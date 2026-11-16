@@ -353,6 +353,8 @@ pub fn panel_badged(
     let fraction = if rows.is_empty() { 0.0 } else {
         done as f32 / rows.len() as f32
     };
+    let progress = [34u8, 160, 135, 255];
+    let check_ink = [32u8, 150, 120];
     sw::fill_round(&mut face, SIDE, 80.0, CARD_W, 6.0, 3.0, sw::surface());
     if fraction > 0.0 {
         sw::fill_round(
@@ -362,7 +364,7 @@ pub fn panel_badged(
             (CARD_W * fraction).max(6.0),
             6.0,
             3.0,
-            accent(),
+            progress,
         );
     }
     sw::fill_round(&mut face, SIDE, ICON_TOP - 4.0, CARD_W, 278.0, 14.0, sw::surface());
@@ -417,11 +419,17 @@ pub fn panel_badged(
                 state,
                 15.0,
                 10.0,
-                20.0,
                 icon_x + 44.0,
                 y + 5.0,
                 20.0,
-                if lit && row.unlocked { sw::ink_selected() } else { sw::accent() },
+                20.0,
+                if lit && row.unlocked {
+                    sw::ink_selected()
+                } else if row.unlocked {
+                    check_ink
+                } else {
+                    sw::ink_dim()
+                },
             );
             kb::draw_left(
                 &mut face,
@@ -450,11 +458,11 @@ pub fn panel_badged(
                 &row.points,
                 13.0,
                 10.0,
-                54.0,
                 SIDE + CARD_W - 70.0,
                 y + 8.0,
+                54.0,
                 22.0,
-                if row.unlocked { sw::accent() } else { sub_ink },
+                if row.unlocked { check_ink } else { sub_ink },
             );
         }
     }
