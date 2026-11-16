@@ -1,20 +1,20 @@
 # LSP 扩展包
 
-扩展包用于给已发布的 linkSlot 增加**可选核心**等资源，不需要重新刷整包，也不需要
-手动拷卡。首期只支持 `kind = "core"`：
+扩展包用于给已发布的 linkSlot 增加**可选核心**、**成就定义/徽章**等资源，不需要重新刷整包，也不需要手动拷卡。支持 `kind = "core"` 和 `kind = "achievements"`。
 
 | 扩展包 | 机种 | 说明 |
 |---|---|---|
 | `linkslot-pack-supafaust-v1.0.0.lsp` | SFC | 第二个 SFC 核心，兼容性选项 |
 | `linkslot-pack-nestopia-v1.0.0.lsp` | FC | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
+| `linkslot-pack-contra-1447-v1.0.0.lsp` | FC | 《魂斗罗》RA 中文化成就 + 徽章 |
 
 ## 使用
 
 1. 下载 `linkslot-pack-<id>-v<version>.lsp`；
 2. 设备 Web → **关于** → **扩展包** → 选择文件 → **上传并安装**；
-3. 安装成功后，重开对应卡带的插槽选择器：
-   - SFC：在卡带界面按 Start（或长按 A）打开插槽选择器，多出一颗芯片；
-   - 其他机种同理（选择器按卡上实际存在的核心过滤）。
+3. 安装成功后：
+   - 核心包：重开对应卡带的插槽选择器，多出一颗芯片；
+   - 成就包：刷新 Web「成就」页，即可看到新增定义和徽章。
 
 不需要重启，也不需要解压。卸载在同一张卡片里点「卸载」。
 
@@ -58,7 +58,7 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 | 字段 | 说明 |
 |---|---|
 | `schema` | 固定 `1` |
-| `kind` | `core`（后续会加 `theme` / `cheat` 等） |
+| `kind` | `core` 或 `achievements` |
 | `id` | 核心 id，必须是 linkSlot 已知核心（`mgba`/`gpsp`/`fceumm`/`snes9x`/`supafaust`/`genesis_plus_gx`） |
 | `version` | 扩展包版本（字符串，≤ 32 字符） |
 | `min_app` | 可选；要求的最低 linkSlot 版本，格式 `x.y.z` |
@@ -67,12 +67,16 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 
 安装限制（v1）：
 
-- 只允许写 `System/linkSlot/cores/<id>/<id>_libretro.so`；
+- `core`：只允许写 `System/linkSlot/cores/<id>/<id>_libretro.so`；
+- `achievements`：只允许写
+  `linkSlot/Achievements/defs/<平台>/<名称>.json` 和
+  `linkSlot/Achievements/badges/<平台>/<sha256>/<成就ID>.png`；
 - `bin/`、`shell/`、`linkSlot/Config/`、游戏/存档等目录一律拒绝；
 - 不允许 `..`、绝对路径、反斜杠、符号链接；
 - 压缩包内除 `pack.json` 外不能有多余文件，清单里的文件也不能缺失；
 - 安装记录在 `linkSlot/Config/packs/installed.json`，卸载只删除记录中的文件；
-- 同一 `id` 重装会覆盖旧文件并更新记录。
+- 同一 `id` 重装会覆盖旧文件并更新记录；
+- 成就包不包含解锁记录，不会覆盖已有进度。
 
 ## 打包
 

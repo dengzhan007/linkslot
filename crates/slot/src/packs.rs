@@ -22,14 +22,15 @@ use sha2::{Digest, Sha256};
 use crate::upgrade::parse_zip;
 
 pub(crate) const MANIFEST: &str = "pack.json";
-pub(crate) const KINDS: &[&str] = &["core"];
+pub(crate) const KINDS: &[&str] = &["core", "achievements"];
 pub(crate) const RECORD_DIR: &str = "linkSlot/Config/packs";
 pub(crate) const RECORD_FILE: &str = "installed.json";
 const STAGE_DIR: &str = "stage";
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = 512;
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 const CORE_PREFIX: [&str; 3] = ["System", "linkSlot", "cores"];
+const ACHIEVEMENTS_PREFIX: [&str; 2] = ["linkSlot", "Achievements"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PackFile {
@@ -79,8 +80,14 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
     if !KINDS.contains(&meta.kind.as_str()) {
         return Err(format!("不支持的扩展包类型：{}", meta.kind));
     }
-    if slot_model::core(&meta.id).is_none() {
-        return Err(format!("未知的核心 id：{}", meta.id));
+    match meta.kind.as_str() {
+        "core" => {
+            if slot_model::core(&meta.id).is_none() {
+                return Err(format!("未知的核心 id：{}", meta.id));
+            }
+        }
+        "achievements" => validate_pack_id(&meta.id)?,
+        _ => unreachable!("KINDS and the match must stay in sync"),
     }
     if meta.version.trim().is_empty() || meta.version.len() > 32 {
         return Err("version 不能为空且不超过 32 字符".into());
@@ -116,7 +123,7 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut total = 0usize;
     for file in &meta.files {
-        core_target(&meta.id, &file.path)?;
+        pack_target(&meta.kind, &meta.id, &file.path)?;
         if !seen.insert(file.path.clone()) {
             return Err(format!("pack.json 重复文件：{}", file.path));
         }
@@ -233,7 +240,7 @@ pub(crate) fn uninstall(root: &Path, id: &str) -> Result<InstalledPack, String> 
         .ok_or_else(|| format!("没有安装扩展包：{id}"))?;
     let pack = packs.remove(index);
     for path in &pack.files {
-        core_target(&pack.id, path)?;
+        pack_target(&pack.kind, &pack.id, path)?;
         let target = root.join(path);
         let metadata = match std::fs::symlink_metadata(&target) {
             Ok(metadata) => metadata,
@@ -246,12 +253,14 @@ pub(crate) fn uninstall(root: &Path, id: &str) -> Result<InstalledPack, String> 
         std::fs::remove_file(&target)
             .map_err(|error| format!("删除 {} 失败：{error}", target.display()))?;
     }
-    let dir = root
-        .join(CORE_PREFIX[0])
-        .join(CORE_PREFIX[1])
-        .join(CORE_PREFIX[2])
-        .join(&pack.id);
-    let _ = std::fs::remove_dir(&dir);
+    if pack.kind == "core" {
+        let dir = root
+            .join(CORE_PREFIX[0])
+            .join(CORE_PREFIX[1])
+            .join(CORE_PREFIX[2])
+            .join(&pack.id);
+        let _ = std::fs::remove_dir(&dir);
+    }
     write_installed(root, &packs)?;
     Ok(pack)
 }
@@ -325,6 +334,62 @@ fn core_target(id: &str, path: &str) -> Result<(), String> {
         return Err(format!("文件名必须是 {expected}：{path}"));
     }
     Ok(())
+}
+
+fn pack_target(kind: &str, id: &str, path: &str) -> Result<(), String> {
+    match kind {
+        "core" => core_target(id, path),
+        "achievements" => achievements_target(path),
+        _ => Err(format!("不支持的扩展包类型：{kind}")),
+    }
+}
+
+fn achievements_target(path: &str) -> Result<(), String> {
+    let segments = normalize_segments(path)?;
+    if segments.len() == 5
+        && segments[0] == ACHIEVEMENTS_PREFIX[0]
+        && segments[1] == ACHIEVEMENTS_PREFIX[1]
+        && segments[2] == "defs"
+        && valid_platform(&segments[3])
+        && segments[4].ends_with(".json")
+        && segments[4].len() > 5
+    {
+        return Ok(());
+    }
+    if segments.len() == 6
+        && segments[0] == ACHIEVEMENTS_PREFIX[0]
+        && segments[1] == ACHIEVEMENTS_PREFIX[1]
+        && segments[2] == "badges"
+        && valid_platform(&segments[3])
+        && segments[4].len() == 64
+        && segments[4].chars().all(|c| c.is_ascii_hexdigit())
+        && segments[5]
+            .strip_suffix(".png")
+            .is_some_and(|id| !id.is_empty() && id.len() <= 10 && id.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "成就包只允许 linkSlot/Achievements/defs/<平台>/<名称>.json 或 linkSlot/Achievements/badges/<平台>/<sha256>/<ID>.png：{path}"
+    ))
+}
+
+fn validate_pack_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!("扩展包 id 不合法：{id}"));
+    }
+    Ok(())
+}
+
+fn valid_platform(platform: &str) -> bool {
+    !platform.is_empty()
+        && platform.len() <= 16
+        && platform.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn ensure_plain_dirs(root: &Path, segments: &[String]) -> Result<PathBuf, String> {
@@ -593,6 +658,79 @@ mod tests {
             ],
         );
         assert!(install(root.path(), &zip).is_err());
+    }
+
+    #[test]
+    fn installs_and_uninstalls_an_achievements_pack() {
+        let root = tempfile::tempdir().unwrap();
+        let definition = br#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"Test"},"achievements":[]}"#;
+        let badge = b"fake badge png";
+        let sha = sha_hex(b"rom");
+        let definition_path = "linkSlot/Achievements/defs/FC/Test.json";
+        let badge_path = format!("linkSlot/Achievements/badges/FC/{sha}/4266.png");
+        let meta = json!({
+            "schema": 1,
+            "kind": "achievements",
+            "id": "contra-1447",
+            "name": "Test achievements",
+            "version": "1.0.0",
+            "files": [
+                {
+                    "path": definition_path,
+                    "size": definition.len(),
+                    "sha256": sha_hex(definition),
+                },
+                {
+                    "path": badge_path,
+                    "size": badge.len(),
+                    "sha256": sha_hex(badge),
+                },
+            ],
+        });
+        let zip = pack(
+            &meta,
+            &[(definition_path, definition), (&badge_path, badge)],
+        );
+        let installed_pack = install(root.path(), &zip).unwrap();
+        assert_eq!(installed_pack.kind, "achievements");
+        assert!(root.path().join(definition_path).is_file());
+        assert!(root.path().join(&badge_path).is_file());
+
+        let removed = uninstall(root.path(), "contra-1447").unwrap();
+        assert_eq!(removed.kind, "achievements");
+        assert!(!root.path().join(definition_path).exists());
+        assert!(!root.path().join(&badge_path).exists());
+        assert!(installed(root.path()).is_empty());
+    }
+
+    #[test]
+    fn achievements_packs_cannot_write_outside_their_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"x";
+        let mut meta = json!({
+            "schema": 1,
+            "kind": "achievements",
+            "id": "contra-1447",
+            "name": "Test",
+            "version": "1.0.0",
+            "files": [{
+                "path": "linkSlot/Achievements/games/FC/deadbeef.json",
+                "size": data.len(),
+                "sha256": sha_hex(data),
+            }],
+        });
+        let zip = pack(
+            &meta,
+            &[("linkSlot/Achievements/games/FC/deadbeef.json", data)],
+        );
+        assert!(install(root.path(), &zip).is_err(), "unlock records are not installable");
+
+        meta["files"][0]["path"] = json!("linkSlot/Achievements/defs/FC/Test.json");
+        let zip = pack(
+            &meta,
+            &[("linkSlot/Achievements/defs/FC/Test.json", data)],
+        );
+        assert!(install(root.path(), &zip).is_ok());
     }
 
     #[test]

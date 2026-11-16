@@ -68,8 +68,8 @@ def main(argv: list[str]) -> int:
     if meta.get("schema") != 1:
         raise SystemExit("pack.json schema 必须是 1")
     kind = meta.get("kind")
-    if kind != "core":
-        raise SystemExit(f"当前只支持 core 扩展包：{kind}")
+    if kind not in ("core", "achievements"):
+        raise SystemExit(f"不支持的扩展包类型：{kind}")
     pack_id = str(meta.get("id") or "")
     if not pack_id:
         raise SystemExit("pack.json 缺少 id")
@@ -77,11 +77,19 @@ def main(argv: list[str]) -> int:
     payloads = load_payloads(args.payload)
     files = []
     for card_path, data in sorted(payloads.items()):
-        expected_prefix = f"{CORE_PREFIX}{pack_id}/"
-        if not card_path.startswith(expected_prefix):
-            raise SystemExit(f"核心包路径必须在 {expected_prefix} 下：{card_path}")
-        if not card_path.endswith(f"{pack_id}_libretro.so"):
-            raise SystemExit(f"核心文件名必须是 {pack_id}_libretro.so：{card_path}")
+        if kind == "core":
+            expected_prefix = f"{CORE_PREFIX}{pack_id}/"
+            if not card_path.startswith(expected_prefix):
+                raise SystemExit(f"核心包路径必须在 {expected_prefix} 下：{card_path}")
+            if not card_path.endswith(f"{pack_id}_libretro.so"):
+                raise SystemExit(f"核心文件名必须是 {pack_id}_libretro.so：{card_path}")
+        else:
+            if not card_path.startswith("linkSlot/Achievements/"):
+                raise SystemExit(
+                    f"成就包路径必须在 linkSlot/Achievements/ 下：{card_path}"
+                )
+            if not card_path.endswith((".json", ".png")):
+                raise SystemExit(f"成就包只接受 .json/.png：{card_path}")
         files.append({"path": card_path, "size": len(data), "sha256": sha256(data)})
     meta["files"] = files
 
