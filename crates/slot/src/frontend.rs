@@ -1081,7 +1081,7 @@ impl Frontend {
                 let (body_face, max_scroll) = intro_scrolling_face(
                     &description,
                     width,
-                    270,
+                    252,
                     scroll,
                     crate::app::INTRO_INK,
                 );
@@ -1100,6 +1100,7 @@ impl Frontend {
         }
         let description = intro.description.clone();
         let stats = intro.stats.clone();
+        let achievements = intro.achievements.clone();
         let demo = intro.demo.clone();
         let platform = intro.platform;
         let shell = intro.shell;
@@ -1115,9 +1116,9 @@ impl Frontend {
         // was the "shelf title" showing through on the paper. Only a demo video
         // keeps a side column.
         let (body_w, body_h) = if demo.is_some() {
-            (300, 270)
+            (300, 252)
         } else {
-            (576, 270)
+            (576, 252)
         };
         let (body_face, max_scroll) =
             intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_INK);
@@ -1156,6 +1157,12 @@ impl Frontend {
             self.intro_texs.push(tex);
             (tex, face.w, face.h)
         });
+        let achievements_face = intro_stats_face(&achievements);
+        let achievements_tex = achievements_face.as_ref().map(|face| {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.intro_texs.push(tex);
+            (tex, face.w, face.h)
+        });
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures.
         self.release_intro(compositor);
@@ -1187,6 +1194,7 @@ impl Frontend {
                 hint: (hint_tex, hint.w, hint.h),
                 hint_delete: (hint_delete_tex, hint_delete.w, hint_delete.h),
                 stats: stats_tex,
+                achievements: achievements_tex,
             });
         self.session.app_mut().set_game_intro_scroll(max_scroll);
         self.start_intro_video(demo);

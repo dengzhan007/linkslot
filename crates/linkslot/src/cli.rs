@@ -64,7 +64,7 @@ pub const USAGE: &str = "\
   --action <id>    mods check：动作目录名；省略时检查该 mod 的全部动作；mods boot/run：只执行这一个动作
   --profile <id>   mods test：要测试远程根的同步方式 id
   --choice <k=v>   mods run：预先回答 mods.choose 的选择，可重复
-  --json           mods list：输出 JSON
+  --json           mods list / achievements status：输出 JSON
   --rom <文件>     指定游戏 ROM 文件（按全文件 SHA-256 识别游戏）；省略时在 <root>/Games/<平台>/ 下自动查找与 --game 同名的唯一 ROM
   --verbose        输出详细步骤到 stderr，并写入 <root>/Logs/linkSlot.log
   --resolve <方向>  sync 冲突时强制覆盖：upload=覆盖云端，download=覆盖本地；也可按单元指定 state=...,sav=...（覆盖前自动备份被覆盖方）
@@ -1152,8 +1152,8 @@ fn parse(args: &[String]) -> Result<ParsedArgs> {
     if profile.is_some() && command != Command::ModsTest {
         return Err(LinkError::config("--profile 仅用于 mods test"));
     }
-    if json && command != Command::ModsList {
-        return Err(LinkError::config("--json 仅用于 mods list"));
+    if json && !matches!(command, Command::ModsList | Command::AchievementsStatus) {
+        return Err(LinkError::config("--json 仅用于 mods list / achievements status"));
     }
 
     if net_up

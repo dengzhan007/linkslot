@@ -186,7 +186,7 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
 
 /// The in-game menu, top to bottom.
 ///
-/// One flat list, six rows — exactly what `navigation::panel` shows on a page
+/// One flat list, eight rows — exactly what `navigation::panel` shows on a page
 /// before it starts asking the player to flip with left/right, so the whole
 /// menu is one screen. The order is the safety rule: the three that only read
 /// (save album, cheats, shortcut list) come first, then linking, then the two
@@ -204,6 +204,7 @@ enum GameMenuRow {
     Album,
     Cheats,
     Guide,
+    Achievements,
     Shortcuts,
     Link,
     Restart,
@@ -211,10 +212,11 @@ enum GameMenuRow {
 }
 
 impl GameMenuRow {
-    const ALL: [GameMenuRow; 7] = [
+    const ALL: [GameMenuRow; 8] = [
         GameMenuRow::Album,
         GameMenuRow::Cheats,
         GameMenuRow::Guide,
+        GameMenuRow::Achievements,
         GameMenuRow::Link,
         GameMenuRow::Shortcuts,
         GameMenuRow::Restart,
@@ -226,6 +228,7 @@ impl GameMenuRow {
             GameMenuRow::Album => slot_i18n::t(lang, "device.app.menu.album"),
             GameMenuRow::Cheats => slot_i18n::t(lang, "device.app.menu.cheats"),
             GameMenuRow::Guide => slot_i18n::t(lang, "device.app.menu.guide"),
+            GameMenuRow::Achievements => slot_i18n::t(lang, "device.app.menu.achievements"),
             GameMenuRow::Shortcuts => slot_i18n::t(lang, "device.app.menu.shortcuts"),
             GameMenuRow::Link => slot_i18n::t(lang, "device.app.menu.link"),
             GameMenuRow::Restart => slot_i18n::t(lang, "device.app.menu.restart"),
@@ -279,6 +282,8 @@ const GAME_HELP: u8 = 11;
 
 /// A small modal shown when the game has no readable guide.
 const GUIDE_MISSING: u8 = 12;
+/// Phase 1 achievements list page (opened from the game menu).
+const ACHIEVEMENTS_PAGE: u8 = 13;
 
 /// How long the slot_i18n::t(lang, "device.app.common.cancelled") banner stays up after a cancelled sync.
 const SYNC_CANCEL_MS: Millis = 1_000;
@@ -1192,6 +1197,11 @@ pub struct GameIntro {
     pub description: String,
     /// 已玩次数 / 最近启动时间（`device.app.intro.stats*` 已格式化）。
     pub stats: String,
+    /// 成就摘要（`device.app.achievement.summary` 已格式化）。
+    pub achievements: String,
+    /// 已解锁数 / 总数，用于卡片底部进度条。
+    pub ach_done: u32,
+    pub ach_total: u32,
     pub cover: Option<PathBuf>,
     pub demo: Option<PathBuf>,
     pub started: Millis,
@@ -1228,6 +1238,8 @@ pub struct GameIntroFaces {
     pub hint_delete: (TexId, u32, u32),
     /// "已玩 N 次 · 最近 YYYY-MM-DD HH:MM:SS" under the description.
     pub stats: Option<(TexId, u32, u32)>,
+    /// "成就 3/15 · 累计 25 分" progress line under the stats.
+    pub achievements: Option<(TexId, u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1693,6 +1705,13 @@ pub struct App {
     wifi_pending: Option<(String, String)>,
     playtime_dir: Option<PathBuf>,
     playtime_ms: u64,
+    /// Phase 1 global achievements: unlock set, aggregate cache and the
+    /// per-session baseline used to add playtime deltas.
+    achievements: crate::achievements::Unlocks,
+    ach_totals: crate::achievements::Totals,
+    ach_ready: bool,
+    ach_baseline: Option<(PathBuf, u64, u64)>,
+    ach_notices: std::collections::VecDeque<(String, String)>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     invalidated_faces: Vec<TexId>,
@@ -2121,6 +2140,11 @@ impl App {
             wifi_pending: None,
             playtime_dir: None,
             playtime_ms: 0,
+            achievements: crate::achievements::Unlocks::default(),
+            ach_totals: crate::achievements::Totals::default(),
+            ach_ready: false,
+            ach_baseline: None,
+            ach_notices: std::collections::VecDeque::new(),
             shelves,
             shelf_at,
             invalidated_faces: Vec::new(),
@@ -4656,11 +4680,11 @@ impl App {
         GameMenuRow::ALL.to_vec()
     }
 
-    /// The game menu lists all seven rows on one page; every other utility
+    /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
         if matches!(self.utility, Some((0, _))) {
-            7
+            8
         } else {
             6
         }
@@ -4897,7 +4921,10 @@ impl App {
             }
             self.utility =
                 if kind == 1
-                    || ((kind == 2 || kind == GAME_HELP || kind == GUIDE_MISSING)
+                    || ((kind == 2
+                        || kind == GAME_HELP
+                        || kind == GUIDE_MISSING
+                        || kind == ACHIEVEMENTS_PAGE)
                         && matches!(self.phase, Phase::Playing { .. }))
                 {
                     Some((0, 0))
@@ -4925,6 +4952,7 @@ impl App {
         }
         let count = match kind {
             0 => self.game_menu_rows().len(),
+            ACHIEVEMENTS_PAGE => crate::achievements::ACHIEVEMENTS.len().max(1),
             1 => self.cheat_rows.len().max(1),
             2 => slot_ui::navigation::help(self.language).len(),
             3 => self.link_admin().0.len().max(1),
@@ -4961,6 +4989,10 @@ impl App {
                 }
                 Some(GameMenuRow::Cheats) => self.open_cheats(),
                 Some(GameMenuRow::Guide) => self.open_guide(),
+                Some(GameMenuRow::Achievements) => {
+                    self.achievement_init();
+                    self.utility = Some((ACHIEVEMENTS_PAGE, 0));
+                }
                 Some(GameMenuRow::Shortcuts) => self.utility = Some((GAME_HELP, 0)),
                 Some(GameMenuRow::Link) => self.open_link_from_menu(),
                 Some(GameMenuRow::Restart) => {
@@ -5272,6 +5304,15 @@ impl App {
                 let rows = self.game_help_rows();
                 let selected = index.min(rows.len().saturating_sub(1));
                 (slot_i18n::t(lang, "device.app.menu.keys_title").into(), rows, selected)
+            }
+            ACHIEVEMENTS_PAGE => {
+                let rows = crate::achievements::rows(lang, &self.achievements, &self.ach_totals);
+                let selected = index.min(rows.len().saturating_sub(1));
+                (
+                    slot_i18n::t(lang, "device.app.achievement.title").into(),
+                    rows,
+                    selected,
+                )
             }
             GUIDE_MISSING => (
                 slot_i18n::t(lang, "device.app.guide.none_title").into(),
@@ -8737,6 +8778,7 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.achievement_tick();
         self.clock += dt as f64 * 1000.0;
         if self.front_deck.is_some() && self.core_picker.is_none() {
             self.close_front_deck();
@@ -9225,10 +9267,132 @@ impl App {
         let Some(dir) = self.playtime_target() else {
             return;
         };
+        let before = crate::playtime::read(&dir);
         let now = self.utc_secs().max(0) as u64;
         if let Err(error) = crate::playtime::record_start(&dir, now) {
             eprintln!("slot: playtime: {error}");
         }
+        self.achievement_init();
+        if self.ach_ready {
+            crate::achievements::add_launch(&mut self.ach_totals, before.total_seconds, before.plays);
+            if let Some(root) = self.root.clone() {
+                let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+            }
+            self.ach_baseline = Some((dir, before.total_seconds, before.plays));
+            self.achievement_evaluate();
+        }
+    }
+
+    /// Evaluate achievements once the shelves are loaded. Runs at most once per
+    /// boot; a missing root or empty shelf defers it to the next frame.
+    fn achievement_init(&mut self) {
+        if self.ach_ready {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.shelves.is_empty() {
+            return;
+        }
+        let (carts, platforms) = self.shelf_achievement_counts();
+        self.achievements = crate::achievements::load_unlocks(&root);
+        self.ach_totals = crate::achievements::refresh_totals(&root, carts, platforms);
+        self.ach_ready = true;
+        self.achievement_evaluate();
+    }
+
+    fn achievement_tick(&mut self) {
+        if !self.ach_ready {
+            self.achievement_init();
+        }
+        if self.ach_notices.front().is_some() && self.notice_view().is_none() {
+            if let Some((title, detail)) = self.ach_notices.pop_front() {
+                self.say_notice(title, detail);
+            }
+        }
+    }
+
+    /// Unlock every newly reached achievement, write the file, queue the
+    /// notices. A failed write means no notice and a retry next evaluation.
+    fn achievement_evaluate(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let reached = crate::achievements::evaluate(&self.achievements, &self.ach_totals);
+        if reached.is_empty() {
+            return;
+        }
+        let now = self.utc_secs().max(0) as u64;
+        match crate::achievements::unlock(&root, &mut self.achievements, &reached, now) {
+            Ok(newly) => {
+                let title = slot_i18n::t(self.language, "device.app.achievement.unlocked").to_string();
+                for achievement in newly {
+                    let name = slot_i18n::t(self.language, achievement.name_key);
+                    self.ach_notices.push_back((
+                        title.clone(),
+                        format!("{name} · +{}", achievement.points),
+                    ));
+                }
+            }
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+    }
+
+    /// Add the just-flushed playtime delta for the current game and re-evaluate.
+    fn achievement_on_playtime(&mut self, dir: &Path) {
+        if !self.ach_ready {
+            return;
+        }
+        let Some((baseline_dir, seconds_before, _plays_before)) = self.ach_baseline.clone() else {
+            return;
+        };
+        if baseline_dir != dir {
+            return;
+        }
+        let now_playtime = crate::playtime::read(dir);
+        crate::achievements::add_playtime(
+            &mut self.ach_totals,
+            seconds_before,
+            now_playtime.total_seconds,
+        );
+        self.ach_baseline = Some((
+            baseline_dir,
+            now_playtime.total_seconds,
+            now_playtime.plays,
+        ));
+        if let Some(root) = self.root.clone() {
+            let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+        }
+        self.achievement_evaluate();
+    }
+
+    /// Saves are written on eject; rescan the count and re-evaluate then.
+    fn achievement_refresh_saves(&mut self) {
+        if !self.ach_ready {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.ach_totals.saves = crate::achievements::count_saves(&root);
+        let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+        self.achievement_evaluate();
+    }
+
+    fn shelf_achievement_counts(&self) -> (u64, u8) {
+        let mut carts = 0u64;
+        let mut platforms = 0u8;
+        for (rack, shelf) in &self.shelves {
+            if rack.platform().is_some() {
+                let count = shelf.carts.len() as u64;
+                if count > 0 {
+                    platforms = platforms.saturating_add(1);
+                }
+                carts = carts.saturating_add(count);
+            }
+        }
+        (carts, platforms)
     }
 
     fn playtime_target(&self) -> Option<PathBuf> {
@@ -9316,12 +9480,18 @@ impl App {
     /// sub-second remainder (used when play stops); periodic flushes keep it.
     fn flush_playtime(&mut self, all: bool) {
         let secs = self.playtime_ms / 1000;
+        let mut written_dir = None;
         if secs > 0 {
             if let Some(dir) = self.playtime_dir.clone() {
                 if let Err(error) = crate::playtime::add(&dir, secs) {
                     eprintln!("slot: playtime: {error}");
+                } else {
+                    written_dir = Some(dir);
                 }
             }
+        }
+        if let Some(dir) = written_dir {
+            self.achievement_on_playtime(&dir);
         }
         if all {
             self.playtime_ms = 0;
@@ -9334,6 +9504,7 @@ impl App {
     pub(crate) fn flush_playtime_now(&mut self) {
         self.flush_playtime(true);
         self.invalidate_shelf_playtime();
+        self.achievement_refresh_saves();
     }
 
     fn persist(&self) {
@@ -10307,11 +10478,46 @@ impl App {
         if let Some((tex, w, h)) = faces.stats {
             out.push(Draw::Tex {
                 x: plate_x + 32.0,
-                y: plate_y + 344.0,
+                y: plate_y + 326.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: 1.0,
+            });
+        }
+        if let Some((tex, w, h)) = faces.achievements {
+            out.push(Draw::Tex {
+                x: plate_x + 32.0,
+                y: plate_y + 346.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if intro.ach_total > 0 {
+            let bar_w = 240.0;
+            let bar_x = plate_x + 32.0;
+            let bar_y = plate_y + 366.0;
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: bar_w,
+                h: 8.0,
+                colour: [
+                    INTRO_INK[0] as f32 / 255.0,
+                    INTRO_INK[1] as f32 / 255.0,
+                    INTRO_INK[2] as f32 / 255.0,
+                    0.16,
+                ],
+            });
+            let done = intro.ach_done.min(intro.ach_total) as f32 / intro.ach_total as f32;
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: bar_w * done,
+                h: 8.0,
+                colour: [0.0, 0.62, 0.52, 1.0],
             });
         }
         if intro.armed && intro.max_scroll > 0 {
@@ -10358,7 +10564,7 @@ impl App {
             }
             out.push(Draw::Tex {
                 x: hint_x,
-                y: plate_y + INTRO_PLATE_H - 42.0,
+                y: plate_y + INTRO_PLATE_H - 28.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -12758,18 +12964,22 @@ impl App {
         if !matches!(self.phase, Phase::Shelf) {
             return;
         }
-        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
         let now = self.now();
-        let shell = slot_ui::shell_for(cart).colour;
-        let title = slot_ui::label_text(cart);
+        let shell = slot_ui::shell_for(&cart).colour;
+        let title = slot_ui::label_text(&cart);
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
+        self.achievement_init();
+        let achievements = crate::achievements::summary(lang, &self.achievements);
+        let ach_done = crate::achievements::unlocked_count(&self.achievements) as u32;
+        let ach_total = crate::achievements::ACHIEVEMENTS.len() as u32;
         let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
-            if let Some(text_path) = slot_store::cart_meta::intro_path(&root, cart) {
+            if let Some(text_path) = slot_store::cart_meta::intro_path(&root, &cart) {
                 if let Ok(text) = std::fs::read_to_string(text_path) {
                     let text = text.trim();
                     if !text.is_empty() {
@@ -12777,7 +12987,7 @@ impl App {
                     }
                 }
             }
-            demo = slot_store::cart_meta::video_path(&root, cart);
+            demo = slot_store::cart_meta::video_path(&root, &cart);
             let states = root.join("States").join(cart.platform.dir_name());
             let (plays, last_played_at) = crate::playtime::game_stats(&states, &cart.stem);
             if plays > 0 || last_played_at > 0 {
@@ -12805,6 +13015,9 @@ impl App {
             title,
             description,
             stats,
+            achievements,
+            ach_done,
+            ach_total,
             cover,
             demo,
             started: now,

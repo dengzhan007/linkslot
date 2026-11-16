@@ -39,6 +39,7 @@ States/SFC
 States/MD
 Wallpapers
 linkSlot
+linkSlot/Achievements
 linkSlot/Config
 linkSlot/Fronts
 linkSlot/Logs
