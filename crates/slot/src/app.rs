@@ -1190,6 +1190,8 @@ pub struct GameIntro {
     pub shell: [u8; 3],
     pub title: String,
     pub description: String,
+    /// 已玩次数 / 最近启动时间（`device.app.intro.stats*` 已格式化）。
+    pub stats: String,
     pub cover: Option<PathBuf>,
     pub demo: Option<PathBuf>,
     pub started: Millis,
@@ -1224,6 +1226,8 @@ pub struct GameIntroFaces {
     /// Separate cap face for Y so it matches the B cap instead of being plain
     /// text inside the B label.
     pub hint_delete: (TexId, u32, u32),
+    /// "已玩 N 次 · 最近 YYYY-MM-DD HH:MM:SS" under the description.
+    pub stats: Option<(TexId, u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8826,6 +8830,7 @@ impl App {
             self.shelf_mut().release_hold();
         }
         let mut touched = false;
+        let mut fresh_launch = false;
         let at = self.shelf_at;
         let next = match &mut self.phase {
             Phase::Shelf => {
@@ -8845,7 +8850,11 @@ impl App {
                 *t += dt;
                 let at = SEATED_AT - Sfx::Insert.lead();
                 touched = !*resumed && was < at && *t >= at;
-                (*t >= INSERT_S && *core_ready).then(|| Phase::Playing {
+                let started = *t >= INSERT_S && *core_ready;
+                if started {
+                    fresh_launch = !*resumed;
+                }
+                started.then(|| Phase::Playing {
                     cart: std::mem::take(cart),
                 })
             }
@@ -8884,6 +8893,9 @@ impl App {
                 self.link_loaded = None;
             }
             self.record_cart(seated);
+            if fresh_launch {
+                self.record_play_start();
+            }
             // Following the host: the cart that has to go in is the peer's,
             // not the one that just came out.
             if returned_to_shelf {
@@ -9206,6 +9218,17 @@ impl App {
             && !self.powering_off
             && !self.restarting
             && !self.shutting_down()
+    }
+
+    /// 记录一次全新启动（休眠/断点续插不算）。时间取 RTC 的 UTC 秒。
+    fn record_play_start(&mut self) {
+        let Some(dir) = self.playtime_target() else {
+            return;
+        };
+        let now = self.utc_secs().max(0) as u64;
+        if let Err(error) = crate::playtime::record_start(&dir, now) {
+            eprintln!("slot: playtime: {error}");
+        }
     }
 
     fn playtime_target(&self) -> Option<PathBuf> {
@@ -10278,6 +10301,16 @@ impl App {
                 w: bw as f32,
                 h: bh as f32,
                 tex: body,
+                alpha: 1.0,
+            });
+        }
+        if let Some((tex, w, h)) = faces.stats {
+            out.push(Draw::Tex {
+                x: plate_x + 32.0,
+                y: plate_y + 344.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
                 alpha: 1.0,
             });
         }
@@ -12733,6 +12766,7 @@ impl App {
         let title = slot_ui::label_text(cart);
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
+        let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
             if let Some(text_path) = slot_store::cart_meta::intro_path(&root, cart) {
@@ -12744,12 +12778,33 @@ impl App {
                 }
             }
             demo = slot_store::cart_meta::video_path(&root, cart);
+            let states = root.join("States").join(cart.platform.dir_name());
+            let (plays, last_played_at) = crate::playtime::game_stats(&states, &cart.stem);
+            if plays > 0 || last_played_at > 0 {
+                let plays_text = plays.to_string();
+                stats = match crate::playtime::format_datetime(
+                    last_played_at,
+                    i32::from(self.state.utc_offset_min),
+                ) {
+                    Some(when) => slot_i18n::t_args(
+                        lang,
+                        "device.app.intro.stats",
+                        &[("plays", plays_text.as_str()), ("when", when.as_str())],
+                    ),
+                    None => slot_i18n::t_args(
+                        lang,
+                        "device.app.intro.stats_no_time",
+                        &[("plays", plays_text.as_str())],
+                    ),
+                };
+            }
         }
         self.game_intro = Some(GameIntro {
             platform: cart.platform,
             shell,
             title,
             description,
+            stats,
             cover,
             demo,
             started: now,

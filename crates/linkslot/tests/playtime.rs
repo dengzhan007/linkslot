@@ -17,13 +17,14 @@ use support::*;
 /// LinkSlot recomputes it as the sum over `devices` during the merge.
 fn playtime(seconds: u64, devices: &[(&str, u64)]) -> Playtime {
     Playtime {
-        schema: 1,
+        schema: 2,
         seconds,
         total_seconds: seconds,
         devices: devices
             .iter()
             .map(|(device, seconds)| ((*device).to_string(), *seconds))
             .collect(),
+        ..Playtime::default()
     }
 }
 
@@ -59,7 +60,7 @@ fn push_merges_and_uploads_the_device_table() {
 
     // Cloud copy: merged table, no local `seconds` counter.
     let cloud = cloud_playtime(&harness, &unit);
-    assert_eq!(cloud.schema, 1);
+    assert_eq!(cloud.schema, 2);
     assert_eq!(cloud.devices.get("rg34xxsp-deadbeef"), Some(&120));
     assert_eq!(cloud.total_seconds, 120);
     assert_eq!(

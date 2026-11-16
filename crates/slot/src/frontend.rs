@@ -1099,6 +1099,7 @@ impl Frontend {
             return;
         }
         let description = intro.description.clone();
+        let stats = intro.stats.clone();
         let demo = intro.demo.clone();
         let platform = intro.platform;
         let shell = intro.shell;
@@ -1149,6 +1150,12 @@ impl Frontend {
             paper_rgb,
             crate::app::INTRO_INK,
         );
+        let stats_face = intro_stats_face(&stats);
+        let stats_tex = stats_face.as_ref().map(|face| {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.intro_texs.push(tex);
+            (tex, face.w, face.h)
+        });
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures.
         self.release_intro(compositor);
@@ -1179,6 +1186,7 @@ impl Frontend {
                 video: None,
                 hint: (hint_tex, hint.w, hint.h),
                 hint_delete: (hint_delete_tex, hint_delete.w, hint_delete.h),
+                stats: stats_tex,
             });
         self.session.app_mut().set_game_intro_scroll(max_scroll);
         self.start_intro_video(demo);
@@ -2345,6 +2353,22 @@ fn intro_label_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Und
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 10.0);
     UndoFace { rgba, w, h }
+}
+
+/// The launch-stats line: "已玩 12 次 · 最近 2026-11-16 21:30:05".
+/// One line at 14 px, shrunk when the text is long.
+fn intro_stats_face(text: &str) -> Option<UndoFace> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let (w, h) = (560u32, 18u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    if let Some(font) = slot_ui::text::label_font() {
+        let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, 14.0, 9.0);
+        let ink = crate::app::INTRO_INK;
+        slot_ui::text::draw_left(&mut rgba, w, h, &layout, ink, 1.0);
+    }
+    Some(UndoFace { rgba, w, h })
 }
 
 /// The card's title, printed in ink on the paper. One line, shrunk to fit.
