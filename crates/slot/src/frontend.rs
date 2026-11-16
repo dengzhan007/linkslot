@@ -1538,9 +1538,19 @@ impl Frontend {
         }
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
+            let custom = self.session.app().achievement_panel();
             let key = (content.0.clone(), content.1.clone(), content.2, notice);
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if notice {
+                let face = if let Some(panel) = custom.as_ref() {
+                    slot_ui::navigation::panel_badged(
+                        &panel.0,
+                        &panel.1,
+                        &panel.2,
+                        &panel.3,
+                        panel.4,
+                        lang,
+                    )
+                } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
                     slot_ui::navigation::panel_with_limit(
@@ -2233,9 +2243,19 @@ impl Frontend {
         self.draw_guide(compositor);
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
+            let custom = self.session.app().achievement_panel();
             let key = (content.0.clone(), content.1.clone(), content.2, notice);
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if notice {
+                let face = if let Some(panel) = custom.as_ref() {
+                    slot_ui::navigation::panel_badged(
+                        &panel.0,
+                        &panel.1,
+                        &panel.2,
+                        &panel.3,
+                        panel.4,
+                        lang,
+                    )
+                } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
                     slot_ui::navigation::panel_with_limit(

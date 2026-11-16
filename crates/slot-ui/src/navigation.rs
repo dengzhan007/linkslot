@@ -300,6 +300,221 @@ pub fn panel_with_limit(
     face
 }
 
+/// One achievement row for the icon list. `badge` is a 40×40 RGBA image
+/// already scaled by the caller; `None` falls back to a neutral tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadgeRow {
+    pub title: String,
+    pub subtitle: String,
+    pub points: String,
+    pub unlocked: bool,
+    pub badge: Option<Vec<u8>>,
+}
+
+/// Achievement list: five larger rows with a badge, title, one-line
+/// description and points. The page keeps the existing heading/footer style.
+pub fn panel_badged(
+    title: &str,
+    game: &str,
+    summary: &str,
+    rows: &[BadgeRow],
+    selected: usize,
+    lang: Language,
+) -> UndoFace {
+    const ICON_TOP: f32 = 96.0;
+    const ICON_H: f32 = 44.0;
+    const ICON_GAP: f32 = 4.0;
+    const ICON_ROWS: usize = 5;
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    heading(&mut face, title);
+    kb::draw_left(
+        &mut face,
+        game,
+        13.0,
+        10.0,
+        CARD_W - 190.0,
+        SIDE,
+        57.0,
+        17.0,
+        sw::ink_dim(),
+    );
+    kb::draw_left(
+        &mut face,
+        summary,
+        12.0,
+        10.0,
+        180.0,
+        SIDE + CARD_W - 180.0,
+        58.0,
+        17.0,
+        sw::ink_dim(),
+    );
+    let done = rows.iter().filter(|row| row.unlocked).count();
+    let fraction = if rows.is_empty() { 0.0 } else {
+        done as f32 / rows.len() as f32
+    };
+    sw::fill_round(&mut face, SIDE, 80.0, CARD_W, 6.0, 3.0, sw::surface());
+    if fraction > 0.0 {
+        sw::fill_round(
+            &mut face,
+            SIDE,
+            80.0,
+            (CARD_W * fraction).max(6.0),
+            6.0,
+            3.0,
+            accent(),
+        );
+    }
+    sw::fill_round(&mut face, SIDE, ICON_TOP - 4.0, CARD_W, 278.0, 14.0, sw::surface());
+    if rows.is_empty() {
+        kb::draw_box(
+            &mut face,
+            slot_i18n::t(lang, "device.quick.nav.empty_states"),
+            24.0,
+            14.0,
+            SIDE,
+            ICON_TOP,
+            CARD_W,
+            EMPTY_CARD_H,
+            sw::ink_dim(),
+        );
+    } else {
+        let selected = selected.min(rows.len().saturating_sub(1));
+        let start = selected / ICON_ROWS * ICON_ROWS;
+        for (i, row) in rows.iter().enumerate().skip(start).take(ICON_ROWS) {
+            let at = i - start;
+            let y = ICON_TOP + at as f32 * (ICON_H + ICON_GAP);
+            let lit = i == selected;
+            if lit {
+                card_at(&mut face, SIDE + 12.0, y, CARD_W - 24.0, ICON_H - 2.0, true);
+            }
+            let ink = if lit {
+                sw::ink_selected()
+            } else if row.unlocked {
+                sw::ink()
+            } else {
+                sw::ink_dim()
+            };
+            let sub_ink = if lit { sw::ink_selected() } else { sw::ink_dim() };
+            let icon_x = SIDE + 24.0;
+            let icon_y = y + 2.0;
+            if let Some(rgba) = row.badge.as_deref().filter(|rgba| rgba.len() == 40 * 40 * 4) {
+                blit_rgba(&mut face, rgba, 40, 40, icon_x, icon_y, if row.unlocked { 1.0 } else { 0.38 });
+            } else {
+                sw::fill_round(
+                    &mut face,
+                    icon_x,
+                    icon_y,
+                    40.0,
+                    40.0,
+                    4.0,
+                    if lit { sw::selected_border() } else { sw::surface_border() },
+                );
+            }
+            let state = if row.unlocked { "√" } else { "○" };
+            kb::draw_box(
+                &mut face,
+                state,
+                15.0,
+                10.0,
+                20.0,
+                icon_x + 44.0,
+                y + 5.0,
+                20.0,
+                if lit && row.unlocked { sw::ink_selected() } else { sw::accent() },
+            );
+            kb::draw_left(
+                &mut face,
+                &row.title,
+                16.0,
+                11.0,
+                CARD_W - 230.0,
+                icon_x + 70.0,
+                y + 3.0,
+                20.0,
+                ink,
+            );
+            kb::draw_left(
+                &mut face,
+                &row.subtitle,
+                11.0,
+                9.0,
+                CARD_W - 230.0,
+                icon_x + 70.0,
+                y + 25.0,
+                15.0,
+                sub_ink,
+            );
+            kb::draw_box(
+                &mut face,
+                &row.points,
+                13.0,
+                10.0,
+                54.0,
+                SIDE + CARD_W - 70.0,
+                y + 8.0,
+                22.0,
+                if row.unlocked { sw::accent() } else { sub_ink },
+            );
+        }
+    }
+    let pages = rows.len().max(1).div_ceil(ICON_ROWS);
+    let page_label = if pages <= 1 {
+        slot_i18n::t_args(
+            lang,
+            "device.quick.nav.panel_count",
+            &[("count", &rows.len().to_string())],
+        )
+    } else {
+        slot_i18n::t_args(
+            lang,
+            "device.quick.nav.panel_page",
+            &[
+                ("page", &(selected / ICON_ROWS + 1).to_string()),
+                ("pages", &pages.to_string()),
+            ],
+        )
+    };
+    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, CARD_W, 24.0, sw::ink_dim());
+    kb::draw_box(
+        &mut face,
+        slot_i18n::t(lang, "device.quick.nav.achievement_hint"),
+        16.0,
+        11.0,
+        SIDE,
+        HINT_Y,
+        CARD_W,
+        HINT_H,
+        sw::ink_dim(),
+    );
+    face
+}
+
+fn blit_rgba(face: &mut UndoFace, src: &[u8], w: u32, h: u32, x: f32, y: f32, alpha: f32) {
+    let x = x.round() as i32;
+    let y = y.round() as i32;
+    for sy in 0..h as i32 {
+        for sx in 0..w as i32 {
+            let dx = x + sx;
+            let dy = y + sy;
+            if dx < 0 || dy < 0 || dx >= face.w as i32 || dy >= face.h as i32 {
+                continue;
+            }
+            let si = ((sy as u32 * w + sx as u32) * 4) as usize;
+            let di = ((dy as u32 * face.w + dx as u32) * 4) as usize;
+            let a = (src[si + 3] as f32 / 255.0) * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                face.rgba[di + c] =
+                    (face.rgba[di + c] as f32 * (1.0 - a) + src[si + c] as f32 * a).round() as u8;
+            }
+            face.rgba[di + 3] = 255;
+        }
+    }
+}
+
 /// Where the hold-to-leave prompt sits, in output pixels: `[x, y, w, h]`.
 ///
 /// Low on the screen on purpose: it replaces the panel's footer hint instead of

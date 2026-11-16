@@ -1713,6 +1713,7 @@ pub struct App {
     ach_notices: std::collections::VecDeque<(String, String)>,
     /// Rows for the shelf's per-game achievement page (loaded on open).
     game_ach_rows: Option<Vec<String>>,
+    game_ach_view: Option<Vec<slot_ui::navigation::BadgeRow>>,
     achievements_from_intro: bool,
     game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
     shelves: Vec<(Rack, Shelf)>,
@@ -2149,7 +2150,8 @@ impl App {
             ach_baseline: None,
             ach_notices: std::collections::VecDeque::new(),
             game_ach_rows: None,
-        achievements_from_intro: false,
+            game_ach_view: None,
+            achievements_from_intro: false,
             game_ach_rules: None,
             shelves,
             shelf_at,
@@ -4730,10 +4732,10 @@ impl App {
     /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
-        if matches!(self.utility, Some((0, _))) {
-            7
-        } else {
-            6
+        match self.utility {
+            Some((0, _)) => 7,
+            Some((ACHIEVEMENTS_PAGE, _)) => 5,
+            _ => 6,
         }
     }
 
@@ -6709,22 +6711,27 @@ impl App {
     /// Build the achievement list for the cart currently under the cursor and
     /// open it as the shelf's secondary-menu page.
     fn open_game_achievements(&mut self) {
-        let (rows, rules) = self.game_achievements();
+        let (rows, rules, view) = self.game_achievements();
         self.game_ach_rows = Some(rows);
         self.game_ach_rules = rules;
+        self.game_ach_view = view;
         self.utility = Some((ACHIEVEMENTS_PAGE, 0));
     }
 
     fn game_achievements(
         &self,
-    ) -> (Vec<String>, Option<Vec<crate::cheevos::Rule>>) {
+    ) -> (
+        Vec<String>,
+        Option<Vec<crate::cheevos::Rule>>,
+        Option<Vec<slot_ui::navigation::BadgeRow>>,
+    ) {
         let lang = self.language;
         let none = vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
         let Some(root) = &self.root else {
-            return (none, None);
+            return (none, None, None);
         };
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
-            return (none, None);
+            return (none, None, None);
         };
         let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
         let set = match crate::cheevos::load_for_game(
@@ -6734,26 +6741,70 @@ impl App {
             &cart.stem,
         ) {
             Ok(Some(set)) => set,
-            Ok(None) => return (none, None),
+            Ok(None) => return (none, None, None),
             Err(error) => {
                 eprintln!("slot: achievements: {error}");
-                return (none, None);
+                return (none, None, None);
             }
         };
         let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
-        let rows = set
-            .rules
-            .iter()
-            .map(|rule| {
-                let mark = if unlocks.unlocks.contains_key(&rule.id) {
-                    "√"
-                } else {
-                    "·"
-                };
-                format!("{mark} {}  +{}", rule.title, rule.points)
-            })
-            .collect();
-        (rows, Some(set.rules))
+        let badge_dir = root
+            .join("linkSlot/Achievements/badges")
+            .join(&set.game.platform)
+            .join(&set.game.sha256);
+        let mut rows = Vec::with_capacity(set.rules.len());
+        let mut view = Vec::with_capacity(set.rules.len());
+        for rule in &set.rules {
+            let unlocked = unlocks.unlocks.contains_key(&rule.id);
+            rows.push(format!(
+                "{} {}  +{}",
+                if unlocked { "√" } else { "·" },
+                rule.title,
+                rule.points
+            ));
+            let badge = rule
+                .id
+                .rsplit(':')
+                .next()
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                .and_then(|id| slot_ui::contain(&badge_dir.join(format!("{id}.png")), 40, 40));
+            view.push(slot_ui::navigation::BadgeRow {
+                title: rule.title.clone(),
+                subtitle: rule.description.clone(),
+                points: format!("+{}", rule.points),
+                unlocked,
+                badge,
+            });
+        }
+        (rows, Some(set.rules), Some(view))
+    }
+
+    /// Data for the custom icon list. Returns `None` when this is not the
+    /// achievement page; the generic text panel remains the fallback.
+    pub fn achievement_panel(
+        &self,
+    ) -> Option<(
+        String,
+        String,
+        String,
+        Vec<slot_ui::navigation::BadgeRow>,
+        usize,
+    )> {
+        let (kind, index) = self.utility?;
+        if kind != ACHIEVEMENTS_PAGE {
+            return None;
+        }
+        let rows = self.game_ach_view.clone()?;
+        let cart = self.shelf().carts.get(self.shelf().index)?;
+        let lang = self.language;
+        let summary = self.game_achievement_summary(cart, lang).0;
+        Some((
+            slot_i18n::t(lang, "device.app.achievement.title").to_string(),
+            slot_ui::label_text(cart),
+            summary,
+            rows,
+            index,
+        ))
     }
 
     fn game_achievement_summary(&self, cart: &Cart, lang: slot_i18n::Language) -> (String, u32, u32) {

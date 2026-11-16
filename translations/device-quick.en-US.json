@@ -184,6 +184,7 @@
     "device.quick.nav.panel_back": "B back",
     "device.quick.nav.panel_count": "{count} items",
     "device.quick.nav.panel_hint": "Up/down picks   A confirms   B back",
+    "device.quick.nav.achievement_hint": "Up/down picks   A details   B back",
     "device.quick.nav.panel_page": "Page {page} of {pages} · left/right",
     "device.quick.nav.picker_empty": "No games here   B / X back",
     "device.quick.nav.picker_hint": "Arrows pick   A jumps   B / X back",

@@ -184,6 +184,7 @@
     "device.quick.nav.panel_back": "B 返回",
     "device.quick.nav.panel_count": "共 {count} 项",
     "device.quick.nav.panel_hint": "上下选择   A 确认 / 开关   B 返回",
+    "device.quick.nav.achievement_hint": "上下选择   A 详情   B 返回",
     "device.quick.nav.panel_page": "第 {page} / {pages} 页 · 左右翻页",
     "device.quick.nav.picker_empty": "该字母暂无游戏   B / X 返回",
     "device.quick.nav.picker_hint": "方向键选择   A 跳转   B / X 返回",
