@@ -1714,7 +1714,6 @@ pub struct App {
     /// Rows for the shelf's per-game achievement page (loaded on open).
     game_ach_rows: Option<Vec<String>>,
     game_ach_view: Option<Vec<slot_ui::navigation::BadgeRow>>,
-    achievements_from_intro: bool,
     game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
@@ -2151,7 +2150,6 @@ impl App {
             ach_notices: std::collections::VecDeque::new(),
             game_ach_rows: None,
             game_ach_view: None,
-            achievements_from_intro: false,
             game_ach_rules: None,
             shelves,
             shelf_at,
@@ -4968,8 +4966,6 @@ impl App {
                 }
                 _ => {}
             }
-            let reopen_intro = kind == ACHIEVEMENTS_PAGE
-                && std::mem::take(&mut self.achievements_from_intro);
             self.utility = if kind == 1
                 || ((kind == 2
                     || kind == GAME_HELP
@@ -4981,9 +4977,6 @@ impl App {
             } else {
                 None
             };
-            if reopen_intro && matches!(self.phase, Phase::Shelf) {
-                self.open_game_intro();
-            }
             return;
         }
         if self.utility_is_notice() {
@@ -5459,6 +5452,9 @@ impl App {
             return self.upgrade_input(action);
         }
         if self.game_intro.is_some() {
+            if matches!(self.utility, Some((ACHIEVEMENTS_PAGE, _))) {
+                return self.utility_input(action);
+            }
             if matches!(self.utility, Some((10, _))) {
                 return self.intro_delete_input(action);
             }
@@ -5490,11 +5486,9 @@ impl App {
                     self.utility = Some((10, 0));
                 }
                 Action::GbaDown(Btn::X) if !closing => {
-                    // The card is the context; open its achievements directly
-                    // and return to this card when B closes the list.
-                    self.game_intro = None;
+                    // The card stays open underneath; the list is an overlay,
+                    // so B only dismisses the list and reveals this card again.
                     self.open_game_achievements();
-                    self.achievements_from_intro = true;
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.close_game_intro();
