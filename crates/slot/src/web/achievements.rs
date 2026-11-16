@@ -80,15 +80,30 @@ pub fn game(shared: &Shared, request: &Request) -> Response {
         Ok(None) => return Response::error(400, "缺少 platform 参数"),
         Err(response) => return response,
     };
-    let stem = match query(request, "stem") {
-        Ok(Some(value)) => value,
-        Ok(None) => return Response::error(400, "缺少 stem 参数"),
+    let sha256 = match query(request, "sha256") {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => None,
         Err(response) => return response,
     };
-    let set = match cheevos::load_for_stem(&shared.root, &platform, &stem) {
-        Ok(Some(set)) => set,
-        Ok(None) => return Response::error(404, "该游戏没有成就定义"),
-        Err(error) => return Response::error(400, error),
+    let stem = match query(request, "stem") {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => None,
+        Err(response) => return response,
+    };
+    let set = if let Some(sha256) = sha256 {
+        match cheevos::load_for_sha(&shared.root, &platform, &sha256) {
+            Ok(Some(set)) => set,
+            Ok(None) => return Response::error(404, "该游戏没有成就定义"),
+            Err(error) => return Response::error(400, error),
+        }
+    } else if let Some(stem) = stem.as_deref() {
+        match cheevos::load_for_stem(&shared.root, &platform, stem) {
+            Ok(Some(set)) => set,
+            Ok(None) => return Response::error(404, "该游戏没有成就定义"),
+            Err(error) => return Response::error(400, error),
+        }
+    } else {
+        return Response::error(400, "缺少 sha256 或 stem 参数");
     };
     let unlocks = cheevos::load_unlocks(&shared.root, &set.game.platform, &set.game.sha256);
     let achievements: Vec<serde_json::Value> = set
@@ -130,14 +145,15 @@ pub fn game(shared: &Shared, request: &Request) -> Response {
         .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
         .map(|rule| rule.points)
         .sum();
+    let stem_label = stem.unwrap_or_else(|| set.game.sha256.clone());
     Response::json(
         200,
         json!({
             "schema": cheevos::SCHEMA,
             "game": {
                 "platform": set.game.platform,
-                "stem": stem,
-                "title": set.game.title.unwrap_or(stem),
+                "stem": stem_label,
+                "title": set.game.title.unwrap_or_else(|| stem_label.clone()),
                 "sha256": set.game.sha256,
             },
             "summary": {

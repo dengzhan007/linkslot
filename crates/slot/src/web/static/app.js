@@ -640,18 +640,20 @@
         select.disabled = false;
         games.forEach(function (game) {
           var option = document.createElement('option');
-          option.value = game.platform + '\u0000' + game.stem;
+          var identity = game.sha256 || game.stem;
+          option.value = game.platform + '\u0000' + identity;
           option.textContent =
             game.title + ' (' + game.platform + ') ' +
             (game.unlocked || 0) + '/' + (game.total || 0);
           select.appendChild(option);
         });
         var saved = state.achGame;
-        var chosen = games.some(function (game) {
-          return game.platform + '\u0000' + game.stem === saved;
-        })
+        var same = function (game) {
+          return game.platform + '\u0000' + (game.sha256 || game.stem) === saved;
+        };
+        var chosen = games.some(same)
           ? saved
-          : games[0].platform + '\u0000' + games[0].stem;
+          : games[0].platform + '\u0000' + (games[0].sha256 || games[0].stem);
         select.value = chosen;
         select.onchange = function () {
           loadAchievementGame(select.value);
@@ -670,11 +672,13 @@
     if (parts.length !== 2 || !parts[0] || !parts[1]) return;
     state.achGame = value;
     list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    var identity = parts[1];
+    var is_sha = /^[0-9a-fA-F]{64}$/.test(identity);
     api(
       '/api/achievements/game?platform=' +
         encodeURIComponent(parts[0]) +
-        '&stem=' +
-        encodeURIComponent(parts[1])
+        (is_sha ? '&sha256=' : '&stem=') +
+        encodeURIComponent(identity)
     )
       .then(renderAchievementGame)
       .catch(function (error) {

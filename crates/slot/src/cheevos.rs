@@ -145,6 +145,38 @@ pub fn load_for_game(
     }
 }
 
+/// Load a definition whose `game.sha256` matches, independent of filename.
+pub fn load_for_sha(
+    root: &Path,
+    platform: &str,
+    sha256: &str,
+) -> Result<Option<GameSet>, String> {
+    let wanted = sha256.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let entries = match std::fs::read_dir(defs_dir(root, platform)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("读取成就定义目录失败：{error}")),
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Ok(Some(set)) = load_path(root, platform, &path) else {
+            continue;
+        };
+        if !set.game.sha256.is_empty() && set.game.sha256.eq_ignore_ascii_case(&wanted) {
+            return Ok(Some(set));
+        }
+    }
+    Ok(None)
+}
+
 fn load_path(
     root: &Path,
     platform: &str,
@@ -390,6 +422,13 @@ pub fn installed_games(root: &Path) -> Vec<InstalledGame> {
         a.platform
             .cmp(&b.platform)
             .then_with(|| a.title.cmp(&b.title))
+    });
+    // The sha256 is the real game identity; duplicate definition files for the
+    // same dump show up once in the Web picker.
+    games.dedup_by(|a, b| {
+        a.platform == b.platform
+            && !a.sha256.is_empty()
+            && a.sha256.eq_ignore_ascii_case(&b.sha256)
     });
     games
 }

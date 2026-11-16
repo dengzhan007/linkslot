@@ -3656,9 +3656,10 @@ fn achievements_api_lists_installed_games_and_one_game() {
     let value = response_json(&get(
         &shared,
         "/api/achievements/game",
-        "platform=FC&stem=Contra",
+        &format!("platform=FC&sha256={sha}"),
     ));
     assert_eq!(value["game"]["title"], "魂斗罗");
+    assert_eq!(value["game"]["sha256"], sha);
     assert_eq!(value["summary"]["unlocked"], 1);
     assert_eq!(value["summary"]["total"], 1);
     assert_eq!(value["achievements"][0]["id"], "ra:4266");
