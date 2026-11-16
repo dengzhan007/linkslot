@@ -7,6 +7,17 @@
 - 写入本机 ROM 的 **sha256**，云同步/改名都按它识别；
 - 保留 `ra_hash` / `ra_game_id` / `console_id` 供以后匹配和排查。
 
+## 支持的平台
+
+| 平台 | RA hash | 设备求值 |
+|---|---|---|
+| FC/NES | 去 16 字节 iNES 头的 MD5 | ✅ 已支持 |
+| SFC/SNES | 有 512 字节 copier 头时去掉，再 MD5 | ⏳ 内存映射未接 |
+| GB / GBC / GBA | 整文件 MD5 | ⏳ 内存映射未接 |
+| MD | 暂不支持（header/interleave 规则待核对） | ⏳ |
+
+> 设备目前只有 FC 的 SYSTEM_RAM 地址映射；其他平台先把定义准备好，求值要等 `SET_MEMORY_MAPS` / 各机种映射补上。
+
 ## 用法
 
 在卡根目录（或任意目录，用 `--out` 指定输出）运行：

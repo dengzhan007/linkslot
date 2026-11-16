@@ -33,14 +33,26 @@ PSEUDO_TITLES = (
 )
 
 
-def ra_nes_hash(data: bytes) -> str:
-    """rcheevos NES hash: MD5 of the ROM after the 16-byte iNES header."""
-    if data[:4] == b"NES\x1a":
-        data = data[16:]
-    elif data[:4] == b"FDS\x1a":
-        # FDS patches hash the whole image; the caller supplies that ROM.
-        pass
-    return hashlib.md5(data).hexdigest()
+def ra_hash(data: bytes, platform: str) -> str:
+    """rcheevos hash for the supported cartridge formats.
+
+    FC strips the 16-byte iNES header (FDS keeps the whole image); SFC
+    strips a 512-byte copier header when the size says it has one;
+    GB/GBC/GBA hash the whole ROM. MD is rejected until its header rules
+    are checked against rcheevos.
+    """
+    platform = platform.upper()
+    if platform == "FC":
+        if data[:4] == b"NES\x1a":
+            data = data[16:]
+        return hashlib.md5(data).hexdigest()
+    if platform == "SFC":
+        if len(data) % 1024 == 512:
+            data = data[512:]
+        return hashlib.md5(data).hexdigest()
+    if platform in ("GB", "GBC", "GBA"):
+        return hashlib.md5(data).hexdigest()
+    raise SystemExit(f"暂不支持 {platform} 的 RA hash；先支持 FC/SFC/GB/GBC/GBA")
 
 
 def parse_patch(raw: dict) -> tuple[int, int, str, list[dict]]:
@@ -67,7 +79,7 @@ def convert(
 ) -> dict:
     data = rom.read_bytes()
     sha256 = hashlib.sha256(data).hexdigest()
-    ra_hash = ra_nes_hash(data) if platform.upper() == "FC" else ""
+    ra_hash_value = ra_hash(data, platform)
     game_id, console_id, title, achievements = parse_patch(patch)
 
     if platform.upper() == "FC" and console_id != CONSOLE_FC:
@@ -115,7 +127,7 @@ def convert(
         "game": {
             "platform": platform.upper(),
             "sha256": sha256,
-            "ra_hash": ra_hash,
+            "ra_hash": ra_hash_value,
             "ra_game_id": game_id,
             "console_id": console_id,
             "title": title or rom.stem,
@@ -135,7 +147,7 @@ def convert(
         encoding="utf-8",
     )
     print(f"RA game id : {game_id} ({title or 'untitled'})")
-    print(f"RA hash    : {ra_hash or '-'}")
+    print(f"RA hash    : {ra_hash_value or '-'}")
     print(f"sha256     : {sha256}")
     print(f"achievements: {len(converted)}")
     print(f"written    : {target}")
