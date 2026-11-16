@@ -180,6 +180,27 @@ pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
     slot_store::atomic_write(&path, &bytes)
 }
 
+/// Create an empty record when a definition is installed, so the next sync can
+/// pull a cloud copy even before the first unlock on this device.
+pub fn ensure_record(root: &Path, game: &GameInfo) -> std::io::Result<()> {
+    if game.platform.trim().is_empty() || game.sha256.trim().is_empty() {
+        return Ok(());
+    }
+    let path = unlock_path(root, &game.platform, &game.sha256);
+    if path.is_file() {
+        return Ok(());
+    }
+    save_unlocks(
+        root,
+        &Unlocks {
+            schema: SCHEMA,
+            platform: game.platform.clone(),
+            sha256: game.sha256.clone(),
+            ..Unlocks::default()
+        },
+    )
+}
+
 /// Add unlocks for `ids`, keeping the earliest timestamp, and persist. Returns
 /// only the ids that were not already present.
 pub fn record(
@@ -311,5 +332,20 @@ mod tests {
         };
         record(&root, &a, &["x".into()], 1).unwrap();
         assert!(load_unlocks(&root, "FC", "bbb").unlocks.is_empty());
+    }
+
+    #[test]
+    fn ensure_record_creates_an_empty_cloud_restore_target() {
+        let root = temp_root("ensure");
+        let game = GameInfo {
+            platform: "FC".into(),
+            sha256: "abc".into(),
+            title: None,
+        };
+        ensure_record(&root, &game).unwrap();
+        let unlocks = load_unlocks(&root, "FC", "abc");
+        assert!(unlocks.unlocks.is_empty());
+        assert_eq!(unlocks.sha256, "abc");
+        assert!(unlock_path(&root, "FC", "abc").is_file());
     }
 }

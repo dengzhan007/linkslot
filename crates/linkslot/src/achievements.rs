@@ -319,9 +319,6 @@ fn sync_one_game(
             return Ok(());
         }
     };
-    if local.is_empty() {
-        return Ok(());
-    }
     let rel = [platform, sha, CLOUD_FILE];
     let cloud = match client.get(rep, &rel)? {
         None => GameUnlocks {

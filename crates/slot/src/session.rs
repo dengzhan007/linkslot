@@ -838,6 +838,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 None
             }
         };
+        if let Some(set) = &cheevos {
+            if let Err(error) = crate::cheevos::ensure_record(&self.root, &set.game) {
+                eprintln!("slot: achievements: {error}");
+            }
+        }
         let rules = cheevos.as_ref().map(|set| set.rules.clone());
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);

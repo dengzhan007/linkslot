@@ -92,6 +92,40 @@ fn per_game_unlocks_sync_to_the_game_folder() {
 }
 
 #[test]
+fn an_empty_local_record_pulls_the_cloud_copy() {
+    let harness = Harness::new("ach-restore");
+    let unit = harness.unit();
+    harness.seed_local(&unit, &[("resume.state", b"ach-restore".as_slice())]);
+    let local_path = harness
+        .root
+        .join("linkSlot/Achievements/games/FC/deadbeef.json");
+    std::fs::create_dir_all(local_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &local_path,
+        br#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{},"updated_at":0}"#,
+    )
+    .unwrap();
+    let cloud_path = format!(
+        "{}/FC/deadbeef/achievements.json",
+        harness.config.webdav().remote_root.trim_end_matches('/')
+    );
+    harness.dav.insert_file(
+        &cloud_path,
+        br#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{"local:look-up":100},"updated_at":100}"#,
+    );
+
+    let result = harness.push(PushOptions::default());
+    assert!(
+        matches!(result.outcome.result(), ResultKind::Ok | ResultKind::Noop),
+        "{}",
+        result.stderr
+    );
+    let local = linkslot::achievements::GameUnlocks::parse(&std::fs::read(&local_path).unwrap())
+        .expect("local record parses");
+    assert_eq!(local.unlocks.get("local:look-up"), Some(&100));
+}
+
+#[test]
 fn a_failed_achievement_upload_keeps_the_save_result() {
     let harness = Harness::new("ach-fail");
     let unit = harness.unit();
