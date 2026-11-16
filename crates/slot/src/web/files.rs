@@ -1,7 +1,8 @@
 //! `/api/files/**`: the card file browser shown on the Web management page.
 //!
 //! Paths are always relative to the card root.  Absolute paths, `.`/`..`,
-//! backslashes and symlinks that escape the card are rejected.  `Config/` is
+//! backslashes and symlinks that escape the card are rejected.  `linkSlot/` is
+//! browsable so achievements/logs can be inspected, but `linkSlot/Config/` is
 //! hidden and read-protected because it contains WebDAV credentials; `System/`
 //! is readable but write-protected so a file-manager mistake cannot remove the
 //! launch scripts.
@@ -22,7 +23,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// are allowed to be bigger than an ordinary file download.
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
-const PROTECTED_READ: &[&str] = &["linkSlot", "Config"];
+const PROTECTED_READ: [&[&str]; 2] = [&["linkSlot", "Config"], &["Config"]];
 const PROTECTED_WRITE: [&[&str]; 2] = [&["linkSlot", "Config"], &["System"]];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +84,9 @@ impl BrowserPath {
     }
 
     fn read_protected(&self) -> bool {
-        self.starts_with(PROTECTED_READ)
+        PROTECTED_READ
+            .iter()
+            .any(|prefix| self.starts_with(prefix))
     }
 
     fn write_protected(&self) -> bool {
@@ -285,9 +288,6 @@ pub(crate) fn list(shared: &Shared, request: &Request) -> Response {
         let reader = std::fs::read_dir(&dir).map_err(|_| Response::error(500, "无法读取目录"))?;
         for entry in reader.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if browser.is_root() && name.eq_ignore_ascii_case(slot_model::layout::APP_ID) {
-                continue;
-            }
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
@@ -631,6 +631,7 @@ mod tests {
             .filter_map(|entry| entry["name"].as_str())
             .collect();
         assert!(names.contains(&"Games"));
+        assert!(names.contains(&"linkSlot"));
         assert!(names.contains(&"README.txt"));
         assert!(!names.contains(&"Config"));
     }
