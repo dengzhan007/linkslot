@@ -41,6 +41,11 @@ pub fn badge(shared: &Shared, request: &Request) -> Response {
         Ok(None) => return Response::error(400, "缺少 platform 参数"),
         Err(response) => return response,
     };
+    let sha256 = match query(request, "sha256") {
+        Ok(Some(value)) => value.to_ascii_lowercase(),
+        Ok(None) => return Response::error(400, "缺少 sha256 参数"),
+        Err(response) => return response,
+    };
     let id = match query(request, "id") {
         Ok(Some(value)) => value,
         Ok(None) => return Response::error(400, "缺少 id 参数"),
@@ -48,6 +53,8 @@ pub fn badge(shared: &Shared, request: &Request) -> Response {
     };
     if platform.is_empty()
         || !platform.chars().all(|character| character.is_ascii_alphanumeric())
+        || sha256.len() != 64
+        || !sha256.chars().all(|character| character.is_ascii_hexdigit())
         || id.is_empty()
         || id.len() > 10
         || !id.chars().all(|character| character.is_ascii_digit())
@@ -58,6 +65,7 @@ pub fn badge(shared: &Shared, request: &Request) -> Response {
         .root
         .join("linkSlot/Achievements/badges")
         .join(&platform)
+        .join(&sha256)
         .join(format!("{id}.png"));
     match std::fs::read(path) {
         Ok(bytes) => Response::new(200, "image/png", bytes)
@@ -95,8 +103,8 @@ pub fn game(shared: &Shared, request: &Request) -> Response {
                 .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
                 .map(|id| {
                     format!(
-                        "/api/achievements/badge?platform={}&id={id}",
-                        set.game.platform
+                        "/api/achievements/badge?platform={}&sha256={}&id={id}",
+                        set.game.platform, set.game.sha256
                     )
                 });
             json!({

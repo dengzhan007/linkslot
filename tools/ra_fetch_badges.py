@@ -35,13 +35,30 @@ def main() -> int:
     parser.add_argument("--api", required=True, type=Path, help="RA API v1 JSON")
     parser.add_argument("--platform", default="FC", help="output platform directory")
     parser.add_argument(
+        "--sha256",
+        help="local ROM sha256; badges are stored under <platform>/<sha256>/",
+    )
+    parser.add_argument(
+        "--definition",
+        type=Path,
+        help="optional local definition; reads game.sha256 when --sha256 is absent",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
-        help="output directory (default tmp/badges/<platform>)",
+        help="output directory (default tmp/badges/<platform>/<sha256>)",
     )
     args = parser.parse_args()
     api = json.loads(args.api.read_text(encoding="utf-8"))
-    target = args.out or Path("tmp") / "badges" / args.platform.upper()
+    sha256 = (args.sha256 or "").strip().lower()
+    if not sha256 and args.definition:
+        definition = json.loads(args.definition.read_text(encoding="utf-8"))
+        sha256 = str(
+            (definition.get("game") or {}).get("sha256") or ""
+        ).strip().lower()
+    if len(sha256) != 64 or any(character not in "0123456789abcdef" for character in sha256):
+        raise SystemExit("需要 64 位 ROM sha256（或用 --definition 提供定义文件）")
+    target = args.out or Path("tmp") / "badges" / args.platform.upper() / sha256
     target.mkdir(parents=True, exist_ok=True)
 
     downloaded = 0

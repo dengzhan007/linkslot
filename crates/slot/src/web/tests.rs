@@ -3627,19 +3627,20 @@ fn gbastation_endpoints_validate_the_origin_and_guard_writes() {
 fn achievements_api_lists_installed_games_and_one_game() {
     let dir = temp_root();
     let root = dir.path();
+    let sha = "d".repeat(64);
     write_file(
         root,
         "linkSlot/Achievements/defs/FC/Contra.json",
-        r#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"魂斗罗"},"achievements":[{"id":"ra:4266","title":"初入丛林","description":"通过第 1 关：丛林。","points":5,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.as_bytes(),
+        r#"{"schema":1,"game":{"platform":"FC","sha256":"SHA256","title":"魂斗罗"},"achievements":[{"id":"ra:4266","title":"初入丛林","description":"通过第 1 关：丛林。","points":5,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.replace("SHA256", &sha).as_bytes(),
     );
     write_file(
         root,
-        "linkSlot/Achievements/games/FC/deadbeef.json",
-        r#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{"ra:4266":100},"updated_at":100}"#.as_bytes(),
+        &format!("linkSlot/Achievements/games/FC/{sha}.json"),
+        r#"{"schema":1,"platform":"FC","sha256":"SHA256","unlocks":{"ra:4266":100},"updated_at":100}"#.replace("SHA256", &sha).as_bytes(),
     );
     write_file(
         root,
-        "linkSlot/Achievements/badges/FC/4266.png",
+        &format!("linkSlot/Achievements/badges/FC/{sha}/4266.png"),
         b"test-badge-png",
     );
     let shared = test_support::test_shared(root.to_path_buf());
@@ -3662,12 +3663,14 @@ fn achievements_api_lists_installed_games_and_one_game() {
     assert_eq!(value["summary"]["total"], 1);
     assert_eq!(value["achievements"][0]["id"], "ra:4266");
     assert_eq!(value["achievements"][0]["unlocked"], true);
-    assert_eq!(
-        value["achievements"][0]["badge"],
-        "/api/achievements/badge?platform=FC&id=4266"
-    );
+    let expected = format!("/api/achievements/badge?platform=FC&sha256={sha}&id=4266");
+    assert_eq!(value["achievements"][0]["badge"], expected);
 
-    let badge = get(&shared, "/api/achievements/badge", "platform=FC&id=4266");
+    let badge = get(
+        &shared,
+        "/api/achievements/badge",
+        &format!("platform=FC&sha256={sha}&id=4266"),
+    );
     assert_eq!(badge.status, 200);
     assert_eq!(badge.content_type, "image/png");
     assert_eq!(badge.body, b"test-badge-png");

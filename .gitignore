@@ -46,3 +46,4 @@ desktop.ini
 /mods
 /doc
 /tmp
+/tools/__pycache__/

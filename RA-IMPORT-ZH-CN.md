@@ -72,10 +72,12 @@ RA 的徽章是公开图片，可以按成就 ID 下载：
 python tools/ra_fetch_badges.py \
   --api contra-1447.api.json \
   --platform FC \
-  --out linkSlot/Achievements/badges/FC
+  --definition tmp/contra-cn.json
 ```
 
-`contra-1447.api.json` 是 `API_GetGameExtended.php` 的返回；脚本会读取每条的 `BadgeName`，下载成 `<成就ID>.png`。复制到卡带上的同一路径后，Web 成就页会显示缩略图。
+输出到 `tmp/badges/FC/<sha256>/`。也可以显式传 `--sha256`。
+
+`contra-1447.api.json` 是 `API_GetGameExtended.php` 的返回；脚本会读取每条的 `BadgeName`，下载成 `<成就ID>.png`。复制到卡带上的 `linkSlot/Achievements/badges/<平台>/<sha256>/` 后，Web 成就页会显示缩略图。
 
 ## 后续
 
