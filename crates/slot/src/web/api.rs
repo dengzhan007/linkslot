@@ -56,6 +56,7 @@ macro_rules! route {
 /// "路径存在但方法不对" 会得到 405 而不是 404。
 pub const ROUTES: &[Route] = &[
     route!(Get, "/api/status", w_status),
+    route!(Get, "/api/achievements", super::achievements::list),
     route!(Get, "/api/saves", w_list_saves),
     route!(Post, "/api/saves/delete", delete_save),
     route!(Get, "/api/file", file_get),

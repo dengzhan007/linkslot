@@ -28,6 +28,7 @@
   </div>
   <nav class="tabs" id="tabs" aria-label="页面导航" data-i18n-aria="web.nav.aria">
     <a class="tab" href="#overview" data-tab="overview" data-i18n="web.nav.overview">概览</a>
+    <a class="tab" href="#achievements" data-tab="achievements" data-i18n="web.nav.achievements">成就</a>
     <a class="tab" href="#roms" data-tab="roms" data-i18n="web.nav.roms">游戏库</a>
     <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
     <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
@@ -88,6 +89,42 @@
         <pre class="log" id="recentLog" data-i18n="web.common.noLog">暂无日志</pre>
       </section>
     </div>
+  </section>
+
+  <!-- ============================ 成就 ============================ -->
+  <section class="page" data-page="achievements" hidden>
+    <div class="grid stats">
+      <div class="card stat">
+        <span class="k" data-i18n="web.achievements.unlocked">已解锁</span>
+        <span class="v" id="achCount">—</span>
+        <span class="sub" id="achSummary">—</span>
+      </div>
+      <div class="card stat">
+        <span class="k" data-i18n="web.achievements.playtime">游戏时长</span>
+        <span class="v small" id="achPlaytime">—</span>
+        <span class="sub" data-i18n="web.achievements.playtimeHint">所有游戏跨设备累计</span>
+      </div>
+      <div class="card stat">
+        <span class="k" data-i18n="web.achievements.carts">卡带</span>
+        <span class="v" id="achCarts">—</span>
+        <span class="sub" id="achPlatforms">—</span>
+      </div>
+      <div class="card stat">
+        <span class="k" data-i18n="web.achievements.saves">电池存档</span>
+        <span class="v" id="achSaves">—</span>
+        <span class="sub" data-i18n="web.achievements.savesHint">Saves 目录内的存档文件</span>
+      </div>
+    </div>
+    <section class="card">
+      <h2>
+        <span data-i18n="web.achievements.title">成就</span>
+        <button class="btn ghost small" type="button" id="refreshAchievements" data-i18n="web.common.refresh">刷新</button>
+      </h2>
+      <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
+      <div class="ach-list" id="achList">
+        <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+      </div>
+    </section>
   </section>
 
   <!-- ============================ 游戏库 ============================ -->

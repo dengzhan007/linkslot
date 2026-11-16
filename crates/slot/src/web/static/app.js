@@ -11,7 +11,7 @@
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
   var POLL_MS = 5000;
-  var TABS = ['overview', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
+  var TABS = ['overview', 'achievements', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
 
@@ -515,6 +515,8 @@
     if (tab === 'overview') {
       refreshStatus().catch(function () {});
       loadRecentLog();
+    } else if (tab === 'achievements') {
+      loadAchievements();
     } else if (tab === 'roms') {
       loadRoms();
     } else if (tab === 'saves') {
@@ -613,6 +615,100 @@
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
     renderUpgradeStatus();
+  }
+
+  // -------------------------------------------------------------- 成就页
+
+  function loadAchievements() {
+    var list = $('achList');
+    if (!list) return;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    api('/api/achievements')
+      .then(renderAchievements)
+      .catch(function (error) {
+        list.textContent = t('web.achievements.loadFailed');
+        showError(error, t('web.achievements.loadFailed'));
+      });
+  }
+
+  function renderAchievements(data) {
+    var summary = (data && data.summary) || {};
+    var totals = (data && data.totals) || {};
+    var unlocked = summary.unlocked || 0;
+    var total = summary.total || 0;
+    var points = summary.points || 0;
+
+    $('achCount').textContent = unlocked + ' / ' + total;
+    $('achSummary').textContent = t('web.achievements.summary', {
+      unlocked: unlocked,
+      total: total,
+      points: points
+    });
+    $('achPlaytime').textContent = fmtDuration(totals.seconds || 0);
+    $('achCarts').textContent = String(totals.carts || 0);
+    $('achPlatforms').textContent = t('web.achievements.platforms', {
+      count: totals.platforms || 0
+    });
+    $('achSaves').textContent = String(totals.saves || 0);
+    $('achBar').style.width = (total ? Math.round((unlocked * 100) / total) : 0) + '%';
+
+    var list = $('achList');
+    list.innerHTML = '';
+    var rows = (data && data.achievements) || [];
+    if (!rows.length) {
+      list.textContent = t('web.achievements.empty');
+      return;
+    }
+    rows.forEach(function (achievement) {
+      var row = document.createElement('div');
+      row.className = 'ach-row' + (achievement.unlocked ? '' : ' locked');
+
+      var mark = document.createElement('span');
+      mark.className = 'ach-mark';
+      mark.textContent = achievement.unlocked ? '✓' : '○';
+
+      var body = document.createElement('div');
+      body.className = 'ach-body';
+      var name = document.createElement('div');
+      name.className = 'ach-name';
+      name.textContent = t(achievement.name_key);
+      var desc = document.createElement('div');
+      desc.className = 'ach-desc';
+      desc.textContent = t(achievement.desc_key);
+      body.appendChild(name);
+      body.appendChild(desc);
+
+      var meta = document.createElement('div');
+      meta.className = 'ach-meta';
+      var pts = document.createElement('span');
+      pts.textContent = t('web.achievements.pointsValue', { points: achievement.points });
+      if (achievement.unlocked) pts.className = 'ok';
+      meta.appendChild(pts);
+      if (
+        !achievement.unlocked &&
+        achievement.progress &&
+        achievement.progress.value > 0 &&
+        achievement.progress.value < achievement.progress.target
+      ) {
+        var progress = document.createElement('span');
+        progress.textContent = t('web.achievements.progress', {
+          value: achievement.progress.value,
+          target: achievement.progress.target,
+          unit: t(achievement.unit_key)
+        });
+        meta.appendChild(progress);
+      }
+      if (achievement.unlocked && achievement.at) {
+        var when = document.createElement('span');
+        when.textContent = new Date(achievement.at * 1000).toLocaleString();
+        meta.appendChild(when);
+      }
+
+      row.appendChild(mark);
+      row.appendChild(body);
+      row.appendChild(meta);
+      list.appendChild(row);
+    });
   }
 
   function renderUpgradeStatus() {
@@ -7838,6 +7934,9 @@
       state.formFilled = false;
       loadSync();
     });
+    if ($('refreshAchievements')) {
+      $('refreshAchievements').addEventListener('click', loadAchievements);
+    }
   }
 
   function startPolling() {

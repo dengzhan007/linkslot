@@ -3621,3 +3621,46 @@ fn gbastation_endpoints_validate_the_origin_and_guard_writes() {
     );
     assert_eq!(bad_origin.status, 400, "{}", body_text(&bad_origin));
 }
+
+
+#[test]
+fn achievements_api_reports_summary_and_rule_progress() {
+    let dir = temp_root();
+    let root = dir.path();
+    write_file(root, "Games/GBA/Test.gba", b"achievement-rom");
+    write_file(root, "Saves/GBA/Test.sav", b"battery");
+    write_file(
+        root,
+        "linkSlot/Achievements/unlocks.json",
+        br#"{"schema":1,"unlocks":{"native:first-launch":100},"updated_at":100}"#,
+    );
+    write_file(
+        root,
+        "linkSlot/Achievements/totals.json",
+        br#"{"schema":1,"seconds":3600,"plays":12,"games_played":3,"saves":1,"carts":1,"platforms":1}"#,
+    );
+    let shared = test_support::test_shared(root.to_path_buf());
+    let value = response_json(&get(&shared, "/api/achievements", ""));
+
+    assert_eq!(value["summary"]["unlocked"], 1);
+    assert_eq!(value["summary"]["total"], crate::achievements::ACHIEVEMENTS.len());
+    assert_eq!(value["totals"]["seconds"], 3600);
+    assert_eq!(value["totals"]["plays"], 12);
+    assert_eq!(value["totals"]["saves"], 1);
+
+    let rows = value["achievements"].as_array().expect("achievement rows");
+    let first = rows
+        .iter()
+        .find(|row| row["id"] == "native:first-launch")
+        .expect("first launch row");
+    assert_eq!(first["unlocked"], true);
+    assert_eq!(first["at"], 100);
+
+    let launch = rows
+        .iter()
+        .find(|row| row["id"] == "native:launch-10")
+        .expect("launch row");
+    assert_eq!(launch["unlocked"], false);
+    assert_eq!(launch["progress"]["value"], 12);
+    assert_eq!(launch["progress"]["target"], 10);
+}

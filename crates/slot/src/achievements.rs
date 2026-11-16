@@ -413,7 +413,7 @@ pub fn summary(lang: slot_i18n::Language, unlocks: &Unlocks) -> String {
     )
 }
 
-fn unit_key(rule: &Rule) -> &'static str {
+pub fn unit_key(rule: &Rule) -> &'static str {
     match rule {
         Rule::PlaySeconds(_) => "device.app.achievement.unit_seconds",
         Rule::TotalPlays(_) => "device.app.achievement.unit_plays",

@@ -17,6 +17,7 @@
 //! web.stop();                              // also happens on Drop
 //! ```
 
+mod achievements;
 mod api;
 mod assets;
 mod files;
