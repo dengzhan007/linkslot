@@ -28,6 +28,7 @@ sha256_of() {
 }
 
 say() { printf '==> %s\n' "$*"; }
+warn() { printf '警告：%s\n' "$*" >&2; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
 command -v python3 >/dev/null 2>&1 || die "需要 python3 读取 manifest/cores.toml"
