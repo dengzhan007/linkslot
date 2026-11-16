@@ -49,6 +49,11 @@ pub enum LinkFail {
     /// link can say this: its save state has no BIOS header to disagree
     /// about, so the exchange is gated on the two ends' own identities.
     DifferentGame,
+    /// Same cart, but one side is running fceumm and the other Nestopia (or
+    /// snes9x/supafaust). The state blob cannot cross cores, so the pair is
+    /// refused with an explicit switch-core instruction instead of a generic
+    /// different-game message.
+    CoreMismatch,
     /// The host started a game this device has no cart for.
     MissingRom,
     /// The other end said it has no cart for the game this one started.
@@ -83,11 +88,12 @@ impl LinkStep {
 }
 
 impl LinkFail {
-    pub const SHOWN: [LinkFail; 7] = [
+    pub const SHOWN: [LinkFail; 8] = [
         LinkFail::Radio,
         LinkFail::NobodyCame,
         LinkFail::PeerVanished,
         LinkFail::DifferentGame,
+        LinkFail::CoreMismatch,
         LinkFail::MissingRom,
         LinkFail::PeerMissingRom,
         LinkFail::PeerDeclined,
@@ -104,6 +110,7 @@ impl LinkFail {
             LinkFail::PeerVanished => "对方已断开连接",
             LinkFail::Cancelled => "已取消",
             LinkFail::DifferentGame => "对方的游戏不一致",
+            LinkFail::CoreMismatch => "双方核心不一致，请切换相同核心",
             LinkFail::MissingRom => "本机没有主机那张卡",
             LinkFail::PeerMissingRom => "对方没有这张卡",
             LinkFail::PeerDeclined => "对方没有切换",

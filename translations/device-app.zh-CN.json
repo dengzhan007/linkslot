@@ -82,6 +82,8 @@
     "device.app.link.disconnect": "断开联机",
     "device.app.link.dropped_detail": "对方已断开连接 · 可继续游戏",
     "device.app.link.dropped_title": "联机已断开",
+  "device.app.link.core_mismatch_title": "核心不一致",
+  "device.app.link.core_mismatch_detail": "对方使用 {peer}，本机使用 {own}。请双方退出游戏，在卡带架上按 Start 选择同一个核心后重试。",
     "device.app.link.ended_detail": "对方已结束联机 · 可继续游戏",
     "device.app.link.gpsp": "gpSP 连接：不传进度",
     "device.app.link.gpsp_hint": "进游戏后两边各自联机",

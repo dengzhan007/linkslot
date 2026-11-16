@@ -41,6 +41,8 @@ pub struct Session {
     link_handshake: Option<Instant>,
     /// The game the other side announced, and the one we announced last.
     peer_game: Option<crate::cable::GameStart>,
+    /// The last same-cart/different-core pair already warned about.
+    core_noted: Option<(Digest, u8, u8)>,
     announced: Option<Digest>,
     /// Keepalive: when anything was last heard, and when we last pinged.
     last_heard: Instant,
@@ -123,6 +125,7 @@ impl Session {
             link_handshake: None,
             run_marker: None,
             peer_game: None,
+            core_noted: None,
             announced: None,
             last_heard: Instant::now(),
             pinged: Instant::now(),
@@ -983,6 +986,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.link_handshake = None;
             self.peer_game = None;
             self.announced = None;
+            self.core_noted = None;
             self.link_wire = None;
             return;
         }
@@ -1147,6 +1151,36 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
     /// The peer started a game this side is not in: offer to switch, or say
     /// why we cannot.
+    /// Same platform and ROM but a different core: the pair cannot attach
+    /// because the host's state blob is core-specific. Tell the player which
+    /// core the peer uses and which one this side is on, once per pair.
+    fn note_core_mismatch(&mut self, peer: &crate::cable::GameStart) -> bool {
+        let Some(own) = self.current_game() else {
+            return false;
+        };
+        if own.platform != peer.platform || own.rom != peer.rom || own.core == peer.core {
+            return false;
+        }
+        let key = (peer.rom, own.core, peer.core);
+        if self.core_noted == Some(key) {
+            return true;
+        }
+        self.core_noted = Some(key);
+        let Some(own_core) = core_from_index(own.core) else {
+            return true;
+        };
+        let Some(peer_core) = core_from_index(peer.core) else {
+            return true;
+        };
+        crate::link_log::warn(format!(
+            "link: same cart, different core (own={} peer={})",
+            own_core.id(),
+            peer_core.id()
+        ));
+        self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
+        true
+    }
+
     fn consider_follow(&mut self) {
         let Some(peer) = self.peer_game.clone() else {
             return;
@@ -1160,6 +1194,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         }
         if self.current_game().is_some_and(|own| own.agrees(&peer)) {
+            return;
+        }
+        if self.note_core_mismatch(&peer) {
             return;
         }
         if self.refused_rom == Some(peer.rom) {
@@ -1398,6 +1435,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             // this one announced, and it needs to know what to compare against.
             if let Some(game) = self.current_game() {
                 self.announce(&game);
+            }
+            if self.note_core_mismatch(&start) {
+                return;
             }
             crate::link_log::debug(format!(
                 "link: peer plays {:?} platform={} core={} rom={} agrees={agrees}",
@@ -1733,4 +1773,11 @@ mod run_marker_tests {
             Some("cart=Emerald\nlinked=1\n")
         );
     }
+}
+
+/// Map a `GameStart`/`Hello` core byte back to the enum.
+fn core_from_index(index: u8) -> Option<slot_store::Core> {
+    slot_store::Core::EVERY
+        .into_iter()
+        .find(|core| core.index() == usize::from(index))
 }

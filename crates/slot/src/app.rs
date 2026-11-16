@@ -4364,6 +4364,47 @@ impl App {
         });
     }
 
+    /// Same cart, different core: show the exact pair and the way out.
+    ///
+    /// The cable carries a core-specific state blob, so the pair must use the
+    /// same core. This is still a hard failure, but the message says *why*
+    /// instead of looking like a different game.
+    pub fn core_mismatch(&mut self, own: Core, peer: Core) {
+        let lang = self.language;
+        if !self.link_active() {
+            return;
+        }
+        crate::link_log::warn(format!(
+            "peer runs another core: own={} peer={}",
+            own.id(),
+            peer.id()
+        ));
+        let role = self
+            .link_client_id()
+            .map_or(self.last_role, LinkRow::from_client_id);
+        if self.link_active() {
+            self.link_game_ended();
+            self.set_peer_game(None);
+        } else {
+            self.end_link();
+        }
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.core_mismatch_title"),
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.core_mismatch_detail",
+                &[("own", own.text()), ("peer", peer.text())],
+            ),
+        );
+        let now = self.now();
+        self.game_menu = Some(GameMenu::Failed {
+            role,
+            fail: crate::link_start::LinkFail::CoreMismatch,
+            worked: now,
+            since: now,
+        });
+    }
+
     pub fn link_badge(&self) -> LinkBadge {
         self.hud.link()
     }

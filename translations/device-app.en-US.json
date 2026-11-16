@@ -82,6 +82,8 @@
     "device.app.link.disconnect": "End Link",
     "device.app.link.dropped_detail": "They disconnected · you can keep playing",
     "device.app.link.dropped_title": "Link dropped",
+  "device.app.link.core_mismatch_title": "Core mismatch",
+  "device.app.link.core_mismatch_detail": "The peer uses {peer}; this device uses {own}. Quit the game, press Start on the shelf and choose the same core on both sides, then retry.",
     "device.app.link.ended_detail": "They ended the link · you can keep playing",
     "device.app.link.gpsp": "gpSP link: progress is not shared",
     "device.app.link.gpsp_hint": "Link separately once both games are running",
