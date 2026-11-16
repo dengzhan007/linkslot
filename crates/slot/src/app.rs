@@ -204,7 +204,6 @@ enum GameMenuRow {
     Album,
     Cheats,
     Guide,
-    Achievements,
     Shortcuts,
     Link,
     Restart,
@@ -212,11 +211,10 @@ enum GameMenuRow {
 }
 
 impl GameMenuRow {
-    const ALL: [GameMenuRow; 8] = [
+    const ALL: [GameMenuRow; 7] = [
         GameMenuRow::Album,
         GameMenuRow::Cheats,
         GameMenuRow::Guide,
-        GameMenuRow::Achievements,
         GameMenuRow::Link,
         GameMenuRow::Shortcuts,
         GameMenuRow::Restart,
@@ -228,7 +226,6 @@ impl GameMenuRow {
             GameMenuRow::Album => slot_i18n::t(lang, "device.app.menu.album"),
             GameMenuRow::Cheats => slot_i18n::t(lang, "device.app.menu.cheats"),
             GameMenuRow::Guide => slot_i18n::t(lang, "device.app.menu.guide"),
-            GameMenuRow::Achievements => slot_i18n::t(lang, "device.app.menu.achievements"),
             GameMenuRow::Shortcuts => slot_i18n::t(lang, "device.app.menu.shortcuts"),
             GameMenuRow::Link => slot_i18n::t(lang, "device.app.menu.link"),
             GameMenuRow::Restart => slot_i18n::t(lang, "device.app.menu.restart"),
@@ -1712,6 +1709,8 @@ pub struct App {
     ach_ready: bool,
     ach_baseline: Option<(PathBuf, u64, u64)>,
     ach_notices: std::collections::VecDeque<(String, String)>,
+    /// Rows for the shelf's per-game achievement page (loaded on open).
+    game_ach_rows: Option<Vec<String>>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     invalidated_faces: Vec<TexId>,
@@ -2145,6 +2144,7 @@ impl App {
             ach_ready: false,
             ach_baseline: None,
             ach_notices: std::collections::VecDeque::new(),
+            game_ach_rows: None,
             shelves,
             shelf_at,
             invalidated_faces: Vec::new(),
@@ -3018,6 +3018,7 @@ impl App {
 
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
         match row {
+            QuickRow::Achievements => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::ColourCorrection => Some(QuickValue::flag(self.state.colour_correction)),
@@ -4684,7 +4685,7 @@ impl App {
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
         if matches!(self.utility, Some((0, _))) {
-            8
+            7
         } else {
             6
         }
@@ -4989,10 +4990,6 @@ impl App {
                 }
                 Some(GameMenuRow::Cheats) => self.open_cheats(),
                 Some(GameMenuRow::Guide) => self.open_guide(),
-                Some(GameMenuRow::Achievements) => {
-                    self.achievement_init();
-                    self.utility = Some((ACHIEVEMENTS_PAGE, 0));
-                }
                 Some(GameMenuRow::Shortcuts) => self.utility = Some((GAME_HELP, 0)),
                 Some(GameMenuRow::Link) => self.open_link_from_menu(),
                 Some(GameMenuRow::Restart) => {
@@ -5306,7 +5303,10 @@ impl App {
                 (slot_i18n::t(lang, "device.app.menu.keys_title").into(), rows, selected)
             }
             ACHIEVEMENTS_PAGE => {
-                let rows = crate::achievements::rows(lang, &self.achievements, &self.ach_totals);
+                let rows = self
+                    .game_ach_rows
+                    .clone()
+                    .unwrap_or_else(|| crate::achievements::rows(lang, &self.achievements, &self.ach_totals));
                 let selected = index.min(rows.len().saturating_sub(1));
                 (
                     slot_i18n::t(lang, "device.app.achievement.title").into(),
@@ -6636,6 +6636,45 @@ impl App {
         }
     }
 
+    /// Build the achievement list for the cart currently under the cursor and
+    /// open it as the shelf's secondary-menu page.
+    fn open_game_achievements(&mut self) {
+        self.game_ach_rows = Some(self.game_achievement_rows());
+        self.utility = Some((ACHIEVEMENTS_PAGE, 0));
+    }
+
+    fn game_achievement_rows(&self) -> Vec<String> {
+        let lang = self.language;
+        let Some(root) = &self.root else {
+            return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+        };
+        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+            return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+        };
+        let set = match crate::cheevos::load_for_stem(root, cart.platform.dir_name(), &cart.stem) {
+            Ok(Some(set)) => set,
+            Ok(None) => {
+                return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+            }
+            Err(error) => {
+                eprintln!("slot: achievements: {error}");
+                return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+            }
+        };
+        let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
+        set.rules
+            .iter()
+            .map(|rule| {
+                let mark = if unlocks.unlocks.contains_key(&rule.id) {
+                    "√"
+                } else {
+                    "·"
+                };
+                format!("{mark} {}  +{}", rule.title, rule.points)
+            })
+            .collect()
+    }
+
     fn open_quick_row(&mut self, row: QuickRow) {
         // Opening 画面 itself only shows the display panel; the mask
         // directories are needed when the user actually enters 遮罩. Scanning
@@ -6647,6 +6686,10 @@ impl App {
             return self.begin_shortcut_capture(shortcut);
         }
         match row {
+            QuickRow::Achievements => {
+                self.phase = Phase::Shelf;
+                self.open_game_achievements();
+            }
             QuickRow::DateTime => {
                 self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
             }
@@ -8441,6 +8484,7 @@ impl App {
         }
         let s = &mut self.state;
         match row {
+            QuickRow::Achievements => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {

@@ -137,6 +137,7 @@
     "device.quick.label.save_gba": "GBA Auto Save",
     "device.quick.label.save_gbc": "GBC Auto Save",
     "device.quick.label.save_settings": "Save Settings",
+  "device.quick.label.achievements": "Achievements",
     "device.quick.label.screen": "Display",
     "device.quick.label.sfc_mask": "SFC Mask",
     "device.quick.label.shelf": "Cartridges",

@@ -137,6 +137,7 @@
     "device.quick.label.save_gba": "GBA 自动保存",
     "device.quick.label.save_gbc": "GBC 自动保存",
     "device.quick.label.save_settings": "存档设置",
+  "device.quick.label.achievements": "成就",
     "device.quick.label.screen": "画面",
     "device.quick.label.sfc_mask": "SFC 遮罩",
     "device.quick.label.shelf": "卡带架",
