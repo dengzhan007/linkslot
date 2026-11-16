@@ -178,7 +178,7 @@ pub fn load_for_sha(
 }
 
 fn load_path(
-    root: &Path,
+    _root: &Path,
     platform: &str,
     path: &Path,
 ) -> Result<Option<GameSet>, String> {
