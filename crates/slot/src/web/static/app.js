@@ -63,7 +63,8 @@
     gameExportPending: null,
     uploadXhr: null,
     toastTimer: null,
-    offlineNotified: false
+    offlineNotified: false,
+    achGame: null
   };
 
   // ------------------------------------------------------------------ i18n
@@ -621,35 +622,81 @@
 
   function loadAchievements() {
     var list = $('achList');
-    if (!list) return;
+    var select = $('achGameSelect');
+    if (!list || !select) return;
     list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    $('achSummary').textContent = '';
+    $('achGameHint').textContent = '';
+    $('achBar').style.width = '0%';
     api('/api/achievements')
-      .then(renderAchievements)
+      .then(function (data) {
+        var games = (data && data.games) || [];
+        select.innerHTML = '';
+        if (!games.length) {
+          select.disabled = true;
+          list.textContent = t('web.achievements.noDefs');
+          return;
+        }
+        select.disabled = false;
+        games.forEach(function (game) {
+          var option = document.createElement('option');
+          option.value = game.platform + '\u0000' + game.stem;
+          option.textContent =
+            game.title + ' (' + game.platform + ') ' +
+            (game.unlocked || 0) + '/' + (game.total || 0);
+          select.appendChild(option);
+        });
+        var saved = state.achGame;
+        var chosen = games.some(function (game) {
+          return game.platform + '\u0000' + game.stem === saved;
+        })
+          ? saved
+          : games[0].platform + '\u0000' + games[0].stem;
+        select.value = chosen;
+        select.onchange = function () {
+          loadAchievementGame(select.value);
+        };
+        loadAchievementGame(chosen);
+      })
       .catch(function (error) {
         list.textContent = t('web.achievements.loadFailed');
         showError(error, t('web.achievements.loadFailed'));
       });
   }
 
-  function renderAchievements(data) {
+  function loadAchievementGame(value) {
+    var list = $('achList');
+    var parts = (value || '').split('\u0000');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return;
+    state.achGame = value;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    api(
+      '/api/achievements/game?platform=' +
+        encodeURIComponent(parts[0]) +
+        '&stem=' +
+        encodeURIComponent(parts[1])
+    )
+      .then(renderAchievementGame)
+      .catch(function (error) {
+        list.textContent = t('web.achievements.gameFailed');
+        showError(error, t('web.achievements.gameFailed'));
+      });
+  }
+
+  function renderAchievementGame(data) {
+    var game = (data && data.game) || {};
     var summary = (data && data.summary) || {};
-    var totals = (data && data.totals) || {};
     var unlocked = summary.unlocked || 0;
     var total = summary.total || 0;
     var points = summary.points || 0;
 
-    $('achCount').textContent = unlocked + ' / ' + total;
     $('achSummary').textContent = t('web.achievements.summary', {
       unlocked: unlocked,
       total: total,
       points: points
     });
-    $('achPlaytime').textContent = fmtDuration(totals.seconds || 0);
-    $('achCarts').textContent = String(totals.carts || 0);
-    $('achPlatforms').textContent = t('web.achievements.platforms', {
-      count: totals.platforms || 0
-    });
-    $('achSaves').textContent = String(totals.saves || 0);
+    $('achGameHint').textContent =
+      (game.title || '') + (game.platform ? ' · ' + game.platform : '');
     $('achBar').style.width = (total ? Math.round((unlocked * 100) / total) : 0) + '%';
 
     var list = $('achList');
@@ -671,10 +718,10 @@
       body.className = 'ach-body';
       var name = document.createElement('div');
       name.className = 'ach-name';
-      name.textContent = t(achievement.name_key);
+      name.textContent = achievement.title || achievement.id || '';
       var desc = document.createElement('div');
       desc.className = 'ach-desc';
-      desc.textContent = t(achievement.desc_key);
+      desc.textContent = achievement.description || '';
       body.appendChild(name);
       body.appendChild(desc);
 
@@ -684,20 +731,6 @@
       pts.textContent = t('web.achievements.pointsValue', { points: achievement.points });
       if (achievement.unlocked) pts.className = 'ok';
       meta.appendChild(pts);
-      if (
-        !achievement.unlocked &&
-        achievement.progress &&
-        achievement.progress.value > 0 &&
-        achievement.progress.value < achievement.progress.target
-      ) {
-        var progress = document.createElement('span');
-        progress.textContent = t('web.achievements.progress', {
-          value: achievement.progress.value,
-          target: achievement.progress.target,
-          unit: t(achievement.unit_key)
-        });
-        meta.appendChild(progress);
-      }
       if (achievement.unlocked && achievement.at) {
         var when = document.createElement('span');
         when.textContent = new Date(achievement.at * 1000).toLocaleString();

@@ -2098,3 +2098,12 @@ dialog.mod-ui-dialog {
   white-space: nowrap;
 }
 .ach-meta .ok { color: var(--ok); font-weight: 600; }
+
+.ach-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 4px;
+}
+.ach-head select { max-width: 100%; }

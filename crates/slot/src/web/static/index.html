@@ -93,33 +93,17 @@
 
   <!-- ============================ 成就 ============================ -->
   <section class="page" data-page="achievements" hidden>
-    <div class="grid stats">
-      <div class="card stat">
-        <span class="k" data-i18n="web.achievements.unlocked">已解锁</span>
-        <span class="v" id="achCount">—</span>
-        <span class="sub" id="achSummary">—</span>
-      </div>
-      <div class="card stat">
-        <span class="k" data-i18n="web.achievements.playtime">游戏时长</span>
-        <span class="v small" id="achPlaytime">—</span>
-        <span class="sub" data-i18n="web.achievements.playtimeHint">所有游戏跨设备累计</span>
-      </div>
-      <div class="card stat">
-        <span class="k" data-i18n="web.achievements.carts">卡带</span>
-        <span class="v" id="achCarts">—</span>
-        <span class="sub" id="achPlatforms">—</span>
-      </div>
-      <div class="card stat">
-        <span class="k" data-i18n="web.achievements.saves">电池存档</span>
-        <span class="v" id="achSaves">—</span>
-        <span class="sub" data-i18n="web.achievements.savesHint">Saves 目录内的存档文件</span>
-      </div>
-    </div>
     <section class="card">
       <h2>
         <span data-i18n="web.achievements.title">成就</span>
         <button class="btn ghost small" type="button" id="refreshAchievements" data-i18n="web.common.refresh">刷新</button>
       </h2>
+      <div class="ach-head">
+        <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
+        <select id="achGameSelect"></select>
+        <span id="achSummary" class="muted small"></span>
+      </div>
+      <p class="hint" id="achGameHint"></p>
       <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
       <div class="ach-list" id="achList">
         <div class="muted small" data-i18n="web.common.reading">正在读取…</div>

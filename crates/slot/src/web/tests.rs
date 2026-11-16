@@ -3624,43 +3624,37 @@ fn gbastation_endpoints_validate_the_origin_and_guard_writes() {
 
 
 #[test]
-fn achievements_api_reports_summary_and_rule_progress() {
+fn achievements_api_lists_installed_games_and_one_game() {
     let dir = temp_root();
     let root = dir.path();
-    write_file(root, "Games/GBA/Test.gba", b"achievement-rom");
-    write_file(root, "Saves/GBA/Test.sav", b"battery");
     write_file(
         root,
-        "linkSlot/Achievements/unlocks.json",
-        br#"{"schema":1,"unlocks":{"native:first-launch":100},"updated_at":100}"#,
+        "linkSlot/Achievements/defs/FC/Contra.json",
+        r#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"魂斗罗"},"achievements":[{"id":"local:look-up","title":"测试：向上看","description":"按住上","points":1,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.as_bytes(),
     );
     write_file(
         root,
-        "linkSlot/Achievements/totals.json",
-        br#"{"schema":1,"seconds":3600,"plays":12,"games_played":3,"saves":1,"carts":1,"platforms":1}"#,
+        "linkSlot/Achievements/games/FC/deadbeef.json",
+        r#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{"local:look-up":100},"updated_at":100}"#.as_bytes(),
     );
     let shared = test_support::test_shared(root.to_path_buf());
-    let value = response_json(&get(&shared, "/api/achievements", ""));
 
+    let list = response_json(&get(&shared, "/api/achievements", ""));
+    let games = list["games"].as_array().expect("installed games");
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["platform"], "FC");
+    assert_eq!(games[0]["stem"], "Contra");
+    assert_eq!(games[0]["total"], 1);
+    assert_eq!(games[0]["unlocked"], 1);
+
+    let value = response_json(&get(
+        &shared,
+        "/api/achievements/game",
+        "platform=FC&stem=Contra",
+    ));
+    assert_eq!(value["game"]["title"], "魂斗罗");
     assert_eq!(value["summary"]["unlocked"], 1);
-    assert_eq!(value["summary"]["total"], crate::achievements::ACHIEVEMENTS.len());
-    assert_eq!(value["totals"]["seconds"], 3600);
-    assert_eq!(value["totals"]["plays"], 12);
-    assert_eq!(value["totals"]["saves"], 1);
-
-    let rows = value["achievements"].as_array().expect("achievement rows");
-    let first = rows
-        .iter()
-        .find(|row| row["id"] == "native:first-launch")
-        .expect("first launch row");
-    assert_eq!(first["unlocked"], true);
-    assert_eq!(first["at"], 100);
-
-    let launch = rows
-        .iter()
-        .find(|row| row["id"] == "native:launch-10")
-        .expect("launch row");
-    assert_eq!(launch["unlocked"], false);
-    assert_eq!(launch["progress"]["value"], 12);
-    assert_eq!(launch["progress"]["target"], 10);
+    assert_eq!(value["summary"]["total"], 1);
+    assert_eq!(value["achievements"][0]["id"], "local:look-up");
+    assert_eq!(value["achievements"][0]["unlocked"], true);
 }

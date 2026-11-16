@@ -1,84 +1,104 @@
-//! `GET /api/achievements`: the persisted achievement state, for the Web page.
+//! Phase 2 achievement data for the Web page.
 //!
-//! The handler is read-only: it reads the unlock file and the totals cache but
-//! never writes either. Live counts (carts, saves) are recomputed because the
-//! page can be opened after a Web upload/delete; playtime totals come from the
-//! cache, falling back to a one-off scan when the cache is missing.
+//! `/api/achievements` lists installed definitions (the game picker);
+//! `/api/achievements/game?platform=FC&stem=...` returns one game's rows and
+//! unlocks. Both are read-only: definitions are user data and the handlers
+//! never create or rewrite them.
 
 use serde_json::json;
 
-use crate::web::http::{Request, Response};
+use crate::cheevos;
+use crate::web::http::{self, Request, Response};
 use crate::web::Shared;
 
-use crate::achievements;
-
 pub fn list(shared: &Shared, _request: &Request) -> Response {
-    let root = &shared.root;
-    let unlocks = achievements::load_unlocks(root);
-
-    let carts = slot_store::scan_quiet(root).unwrap_or_default();
-    let mut platforms: Vec<slot_store::Platform> = Vec::new();
-    for cart in &carts {
-        if !platforms.contains(&cart.platform) {
-            platforms.push(cart.platform);
-        }
-    }
-    let carts = carts.len() as u64;
-    let platforms = platforms.len().min(6) as u8;
-
-    // The totals cache is the normal path; a first boot or a deleted cache
-    // falls back to the same scan the device does once.
-    let mut totals = achievements::load_totals(root).unwrap_or_else(|| {
-        let (seconds, plays, games) = achievements::scan_playtime(root);
-        achievements::Totals {
-            schema: achievements::SCHEMA,
-            seconds,
-            plays,
-            games_played: games,
-            ..achievements::Totals::default()
-        }
-    });
-    totals.schema = achievements::SCHEMA;
-    totals.carts = carts;
-    totals.platforms = platforms;
-    totals.saves = achievements::count_saves(root);
-
-    let items: Vec<serde_json::Value> = achievements::ACHIEVEMENTS
-        .iter()
-        .map(|achievement| {
-            let unlocked_at = unlocks.unlocks.get(achievement.id).copied();
-            let (value, target) = achievements::rule_progress(&achievement.rule, &totals);
+    let games: Vec<serde_json::Value> = cheevos::installed_games(&shared.root)
+        .into_iter()
+        .map(|game| {
             json!({
-                "id": achievement.id,
-                "name_key": achievement.name_key,
-                "desc_key": achievement.desc_key,
-                "unit_key": achievements::unit_key(&achievement.rule),
-                "points": achievement.points,
-                "unlocked": unlocked_at.is_some(),
-                "at": unlocked_at,
-                "progress": { "value": value, "target": target },
+                "platform": game.platform,
+                "stem": game.stem,
+                "title": game.title,
+                "sha256": game.sha256,
+                "total": game.total,
+                "unlocked": game.unlocked,
+                "points": game.points,
             })
         })
         .collect();
-
     Response::json(
         200,
         json!({
-            "schema": achievements::SCHEMA,
-            "summary": {
-                "unlocked": achievements::unlocked_count(&unlocks),
-                "total": achievements::ACHIEVEMENTS.len(),
-                "points": achievements::total_points(&unlocks),
-            },
-            "totals": {
-                "seconds": totals.seconds,
-                "plays": totals.plays,
-                "games": totals.games_played,
-                "carts": totals.carts,
-                "saves": totals.saves,
-                "platforms": totals.platforms,
-            },
-            "achievements": items,
+            "schema": cheevos::SCHEMA,
+            "games": games,
         }),
     )
+}
+
+pub fn game(shared: &Shared, request: &Request) -> Response {
+    let platform = match query(request, "platform") {
+        Ok(Some(value)) => value,
+        Ok(None) => return Response::error(400, "缺少 platform 参数"),
+        Err(response) => return response,
+    };
+    let stem = match query(request, "stem") {
+        Ok(Some(value)) => value,
+        Ok(None) => return Response::error(400, "缺少 stem 参数"),
+        Err(response) => return response,
+    };
+    let set = match cheevos::load_for_stem(&shared.root, &platform, &stem) {
+        Ok(Some(set)) => set,
+        Ok(None) => return Response::error(404, "该游戏没有成就定义"),
+        Err(error) => return Response::error(400, error),
+    };
+    let unlocks = cheevos::load_unlocks(&shared.root, &set.game.platform, &set.game.sha256);
+    let achievements: Vec<serde_json::Value> = set
+        .rules
+        .iter()
+        .map(|rule| {
+            let at = unlocks.unlocks.get(&rule.id).copied();
+            json!({
+                "id": rule.id,
+                "title": rule.title,
+                "description": rule.description,
+                "points": rule.points,
+                "unlocked": at.is_some(),
+                "at": at,
+            })
+        })
+        .collect();
+    let total = set.rules.len() as u32;
+    let unlocked = set
+        .rules
+        .iter()
+        .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+        .count() as u32;
+    let points: u32 = set
+        .rules
+        .iter()
+        .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+        .map(|rule| rule.points)
+        .sum();
+    Response::json(
+        200,
+        json!({
+            "schema": cheevos::SCHEMA,
+            "game": {
+                "platform": set.game.platform,
+                "stem": stem,
+                "title": set.game.title.unwrap_or(stem),
+                "sha256": set.game.sha256,
+            },
+            "summary": {
+                "unlocked": unlocked,
+                "total": total,
+                "points": points,
+            },
+            "achievements": achievements,
+        }),
+    )
+}
+
+fn query(request: &Request, name: &str) -> Result<Option<String>, Response> {
+    http::query_param(request, name).map_err(|error| Response::error(error.status, error.message))
 }

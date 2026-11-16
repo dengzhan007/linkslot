@@ -235,6 +235,106 @@ pub fn record(
     Ok(newly)
 }
 
+/// One installed definition, for the Web game picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledGame {
+    pub platform: String,
+    pub stem: String,
+    pub title: String,
+    pub sha256: String,
+    pub total: u32,
+    pub unlocked: u32,
+    pub points: u32,
+}
+
+/// Scan `linkSlot/Achievements/defs/<platform>/*.json` for the Web picker.
+/// Invalid or future-schema files are skipped; definitions are user data, so a
+/// broken file must not hide the rest.
+pub fn installed_games(root: &Path) -> Vec<InstalledGame> {
+    let base = root.join(DEFS_DIR);
+    let Ok(platforms) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut games = Vec::new();
+    for platform in platforms.flatten() {
+        if !platform.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Some(platform_name) = platform.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(platform.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(definition) = serde_json::from_slice::<GameDefinition>(&bytes) else {
+                continue;
+            };
+            if definition.schema > SCHEMA {
+                continue;
+            }
+            let platform = if definition.game.platform.is_empty() {
+                platform_name.clone()
+            } else {
+                definition.game.platform.clone()
+            };
+            let title = definition
+                .game
+                .title
+                .clone()
+                .unwrap_or_else(|| stem.to_string());
+            let mut ids = std::collections::HashSet::new();
+            let mut total = 0u32;
+            for achievement in &definition.achievements {
+                if achievement.engine == ENGINE_RCHEEVOS
+                    && !achievement.id.trim().is_empty()
+                    && !achievement.condition.trim().is_empty()
+                    && ids.insert(achievement.id.clone())
+                {
+                    total += 1;
+                }
+            }
+            let unlocks = load_unlocks(root, &platform, &definition.game.sha256);
+            let mut unlocked = 0u32;
+            let mut points = 0u32;
+            for achievement in &definition.achievements {
+                if achievement.engine != ENGINE_RCHEEVOS || !ids.contains(&achievement.id) {
+                    continue;
+                }
+                if unlocks.unlocks.contains_key(&achievement.id) {
+                    unlocked += 1;
+                    points += achievement.points;
+                }
+            }
+            games.push(InstalledGame {
+                platform,
+                stem: stem.to_string(),
+                title,
+                sha256: definition.game.sha256,
+                total,
+                unlocked,
+                points,
+            });
+        }
+    }
+    games.sort_by(|a, b| {
+        a.platform
+            .cmp(&b.platform)
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    games
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
