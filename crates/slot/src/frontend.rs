@@ -1151,6 +1151,12 @@ impl Frontend {
             paper_rgb,
             crate::app::INTRO_INK,
         );
+        // A previous intro should already have released these; drain anything
+        // left so reopening cannot silently accumulate GL textures. This must
+        // happen before the new stats faces are uploaded: otherwise the new
+        // textures are in `intro_texs` and get released again, leaving black
+        // rectangles where the two lines should be.
+        self.release_intro(compositor);
         let stats_face = intro_stats_face(&stats);
         let stats_tex = stats_face.as_ref().map(|face| {
             let tex = compositor.create_texture(face.w, face.h, &face.rgba);
@@ -1163,9 +1169,6 @@ impl Frontend {
             self.intro_texs.push(tex);
             (tex, face.w, face.h)
         });
-        // A previous intro should already have released these; drain anything
-        // left so reopening cannot silently accumulate GL textures.
-        self.release_intro(compositor);
         let title_face = intro_title_face(&title);
         let title_tex = compositor.create_texture(title_face.w, title_face.h, &title_face.rgba);
         self.intro_texs.push(title_tex);
