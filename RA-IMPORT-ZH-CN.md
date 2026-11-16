@@ -79,6 +79,19 @@ python tools/ra_fetch_badges.py \
 
 `contra-1447.api.json` 是 `API_GetGameExtended.php` 的返回；脚本会读取每条的 `BadgeName`，下载成 `<成就ID>.png`。复制到卡带上的 `linkSlot/Achievements/badges/<平台>/<sha256>/` 后，Web 成就页会显示缩略图。
 
+## 文件名与 ROM 改名
+
+定义文件的**内容**里 `game.sha256` 才是匹配依据；文件名只是给人看的，可以随意改。
+
+游戏启动时：
+
+- 先按 ROM 的 sha256 在 `defs/<平台>/` 下扫描匹配定义；
+- 文件名暂时对不上也能加载；
+- 老定义没有 `game.sha256` 时才回退到“文件名 = ROM stem”；
+- 同名但 sha256 不一致的定义会被拒绝，避免换 ROM 后串用别人的成就。
+
+所以重命名 ROM、重命名定义 JSON 都不会丢进度；进度本身也一直按 sha256 存在 `games/<平台>/<sha256>.json`。
+
 ## 后续
 
 - 增加 GBA / SFC / GB / MD 的 RA hash 与内存映射；

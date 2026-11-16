@@ -834,13 +834,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         };
         let core = slot_store::core_for_platform(&self.root, stem, platform);
-        let cheevos = match crate::cheevos::load_for_stem(&self.root, platform.dir_name(), stem) {
-            Ok(set) => set,
-            Err(error) => {
-                eprintln!("slot: achievements: {error}");
-                None
-            }
-        };
+        let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
+        let cheevos =
+            match crate::cheevos::load_for_game(&self.root, platform.dir_name(), &sha256, stem) {
+                Ok(set) => set,
+                Err(error) => {
+                    eprintln!("slot: achievements: {error}");
+                    None
+                }
+            };
         if let Some(set) = &cheevos {
             if let Err(error) = crate::cheevos::ensure_record(&self.root, &set.game) {
                 eprintln!("slot: achievements: {error}");

@@ -90,8 +90,67 @@ pub fn def_path(root: &Path, platform: &str, stem: &str) -> PathBuf {
 /// schemas and unsupported engines are reported as `None`/`Err`; the caller
 /// shows "no achievements" rather than guessing.
 pub fn load_for_stem(root: &Path, platform: &str, stem: &str) -> Result<Option<GameSet>, String> {
-    let path = def_path(root, platform, stem);
-    let bytes = match std::fs::read(&path) {
+    load_path(root, platform, &def_path(root, platform, stem))
+}
+
+/// Load the definition for the actual ROM content.
+///
+/// The filename is only a hint: every `.json` in the platform directory is
+/// checked for a matching `game.sha256`, so renaming a ROM (or the definition
+/// file) does not lose its achievements. The stem-named file is tried first
+/// and an old definition with an empty sha256 is still accepted as a fallback.
+/// A stem-named definition whose sha256 disagrees with the live ROM is refused,
+/// so two different dumps cannot accidentally share a name-based definition.
+pub fn load_for_game(
+    root: &Path,
+    platform: &str,
+    sha256: &str,
+    stem: &str,
+) -> Result<Option<GameSet>, String> {
+    let wanted = sha256.trim().to_ascii_lowercase();
+    let exact = def_path(root, platform, stem);
+    let mut paths = Vec::new();
+    if !wanted.is_empty() {
+        if exact.is_file() {
+            paths.push(exact.clone());
+        }
+        if let Ok(entries) = std::fs::read_dir(defs_dir(root, platform)) {
+            let mut rest: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                .filter(|path| path != &exact)
+                .collect();
+            rest.sort();
+            paths.extend(rest);
+        }
+        for path in paths {
+            let Ok(Some(set)) = load_path(root, platform, &path) else {
+                continue;
+            };
+            if !set.game.sha256.is_empty() && set.game.sha256.eq_ignore_ascii_case(&wanted) {
+                return Ok(Some(set));
+            }
+        }
+    }
+    match load_path(root, platform, &exact)? {
+        Some(set)
+            if wanted.is_empty()
+                || set.game.sha256.is_empty()
+                || set.game.sha256.eq_ignore_ascii_case(&wanted) =>
+        {
+            Ok(Some(set))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn load_path(
+    root: &Path,
+    platform: &str,
+    path: &Path,
+) -> Result<Option<GameSet>, String> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("读取成就定义失败 {}：{error}", path.display())),
@@ -397,6 +456,42 @@ mod tests {
     fn missing_definition_is_none() {
         let root = temp_root("missing");
         assert!(load_for_stem(&root, "FC", "NotThere").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_renamed_definition_is_found_by_sha() {
+        let root = temp_root("renamed");
+        let path = defs_dir(&root, "FC").join("renamed.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+        let set = load_for_game(&root, "FC", "abc", "Contra")
+            .unwrap()
+            .unwrap();
+        assert_eq!(set.rules[0].id, "local:look-up");
+    }
+
+    #[test]
+    fn a_stem_definition_with_a_different_sha_is_rejected() {
+        let root = temp_root("wrong-sha");
+        let path = def_path(&root, "FC", "Contra");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+        assert!(load_for_game(&root, "FC", "def", "Contra")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_legacy_definition_without_sha_still_uses_the_stem() {
+        let root = temp_root("legacy");
+        let mut definition = fixture();
+        definition.game.sha256.clear();
+        let path = def_path(&root, "FC", "Contra");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&definition).unwrap()).unwrap();
+        assert!(load_for_game(&root, "FC", "def", "Contra")
+            .unwrap()
+            .is_some());
     }
 
     #[test]
