@@ -27,6 +27,9 @@ pub struct Session {
     root: PathBuf,
     app: App,
     emu: Option<EmuHandle>,
+    /// Definitions for the running game (phase 2); unlocks are recorded by
+    /// `collect_cheevos` when the emu thread reports a triggered id.
+    cheevos: Option<crate::cheevos::GameSet>,
     /// The open Famicom link between games: the socket belongs to the session
     /// and a running game borrows it. `None` while a game holds it.
     link_wire: Option<Box<dyn LinkChannel>>,
@@ -114,6 +117,7 @@ impl Session {
             app,
             root,
             emu: None,
+            cheevos: None,
             link_wire: None,
             link_attached: false,
             link_handshake: None,
@@ -371,6 +375,48 @@ impl Session {
         }
     }
 
+    /// Persist the ids the emu thread just triggered and show one notice per
+    /// newly unlocked achievement. The record file is the source of truth; a
+    /// failed write still leaves the runtime's in-memory dedupe intact.
+    fn collect_cheevos(&mut self) {
+        let Some(emu) = &self.emu else {
+            return;
+        };
+        let numeric = emu.take_cheevos();
+        if numeric.is_empty() {
+            return;
+        }
+        let Some(set) = self.cheevos.clone() else {
+            return;
+        };
+        let mut ids = Vec::new();
+        for id in numeric {
+            if let Some(rule) = set.rule(id) {
+                ids.push(rule.id.clone());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        match crate::cheevos::record(&self.root, &set.game, &ids, now) {
+            Ok(newly) => {
+                for id in newly {
+                    if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
+                        self.app.say_notice(
+                            "成就解锁",
+                            format!("{} · +{}", rule.title, rule.points),
+                        );
+                    }
+                }
+            }
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+    }
+
     fn act(&mut self, action: Action) {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
@@ -418,6 +464,7 @@ impl Session {
         if let Some(emu) = &self.emu {
             emu.set_volume(self.app.output_volume());
         }
+        self.collect_cheevos();
         if let Some((client_id, transport)) = self.app.take_link_transport() {
             // Every link is a session now: the socket is kept between games, so
             // it starts life here rather than inside a worker; `sync_link`
@@ -730,6 +777,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         let stem = match self.app.phase() {
             Phase::Shelf => {
                 self.emu = None;
+                self.cheevos = None;
                 self.restart_in_place = false;
                 return;
             }
@@ -783,6 +831,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         };
         let core = slot_store::core_for_platform(&self.root, stem, platform);
+        let cheevos = match crate::cheevos::load_for_stem(&self.root, platform.dir_name(), stem) {
+            Ok(set) => set,
+            Err(error) => {
+                eprintln!("slot: achievements: {error}");
+                None
+            }
+        };
+        let rules = cheevos.as_ref().map(|set| set.rules.clone());
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);
         self.app.set_platform(platform);
@@ -816,14 +872,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch("save read");
         let ring = self.sink.ring();
         let emu = match player.filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba) {
-            Some(p) => EmuHandle::spawn_linked(opened.core, rom, ring, sav, resume, p),
-            None => EmuHandle::spawn(opened.core, rom, ring, sav, resume),
+            Some(p) => EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules),
+            None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),
         };
         emu.set_volume(self.app.output_volume());
         emu.set_direct_xy(platform == Platform::Md);
         emu.set_driven(self.driven);
         self.app.set_snapshot(Box::new(emu.snapshot()));
         self.emu = Some(emu);
+        self.cheevos = cheevos;
     }
 
     /// How the cable for the cart in the slot is shaped.

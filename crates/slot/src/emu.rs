@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -6,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::cable::{self, Cable};
+use slot_cheevos::{Event, Runtime};
 use slot_retro::{
     ButtonMask, Link, LinkChannel, RetroCore, Rumble, MAX_FRAME_H, MAX_FRAME_W, NETPACKET_RELIABLE,
 };
@@ -157,6 +159,10 @@ struct Shared {
     peer: Mutex<Option<cable::Hello>>,
     clock: Mutex<Clock>,
     clocked: Condvar,
+    /// Achievements triggered by the emu thread, drained by the session.
+    pending_cheevos: Mutex<Vec<u32>>,
+    /// A state load needs the achievement hit state cleared.
+    cheevos_reset: AtomicBool,
 }
 
 #[derive(Default)]
@@ -173,7 +179,18 @@ impl EmuHandle {
         sav: Option<Vec<u8>>,
         resume: Option<Vec<u8>>,
     ) -> Self {
-        Self::spawn_as(core, rom, ring, sav, resume, None)
+        Self::spawn_as(core, rom, ring, sav, resume, None, None)
+    }
+
+    pub fn spawn_with_cheevos(
+        core: Box<dyn RetroCore>,
+        rom: PathBuf,
+        ring: Arc<Ring>,
+        sav: Option<Vec<u8>>,
+        resume: Option<Vec<u8>>,
+        cheevos: Option<Vec<crate::cheevos::Rule>>,
+    ) -> Self {
+        Self::spawn_as(core, rom, ring, sav, resume, None, cheevos)
     }
 
     pub fn spawn_linked(
@@ -184,7 +201,19 @@ impl EmuHandle {
         resume: Option<Vec<u8>>,
         player: u8,
     ) -> Self {
-        Self::spawn_as(core, rom, ring, sav, resume, Some(player))
+        Self::spawn_as(core, rom, ring, sav, resume, Some(player), None)
+    }
+
+    pub fn spawn_linked_with_cheevos(
+        core: Box<dyn RetroCore>,
+        rom: PathBuf,
+        ring: Arc<Ring>,
+        sav: Option<Vec<u8>>,
+        resume: Option<Vec<u8>>,
+        player: u8,
+        cheevos: Option<Vec<crate::cheevos::Rule>>,
+    ) -> Self {
+        Self::spawn_as(core, rom, ring, sav, resume, Some(player), cheevos)
     }
 
     fn spawn_as(
@@ -194,6 +223,7 @@ impl EmuHandle {
         sav: Option<Vec<u8>>,
         resume: Option<Vec<u8>>,
         player: Option<u8>,
+        cheevos: Option<Vec<crate::cheevos::Rule>>,
     ) -> Self {
         let rumble = core.rumble();
         let link = core.net();
@@ -229,6 +259,8 @@ impl EmuHandle {
             peer: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
+            pending_cheevos: Mutex::new(Vec::new()),
+            cheevos_reset: AtomicBool::new(false),
         });
         let (tx, rx) = channel();
         let worker = Worker {
@@ -240,7 +272,7 @@ impl EmuHandle {
         let worker_link = link.clone();
         let join = std::thread::Builder::new()
             .name("slot-emu".into())
-            .spawn(move || worker.run(core, rom, ring, sav, resume, worker_link))
+            .spawn(move || worker.run(core, rom, ring, sav, resume, worker_link, cheevos))
             .ok();
         if join.is_none() {
             shared
@@ -255,6 +287,15 @@ impl EmuHandle {
             rumble,
             link,
         }
+    }
+
+    /// Drain achievement ids triggered since the last call.
+    pub fn take_cheevos(&self) -> Vec<u32> {
+        self.shared
+            .pending_cheevos
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default()
     }
 
     pub fn rumble(&self) -> &Rumble {
@@ -617,6 +658,7 @@ impl Worker {
         sav: Option<Vec<u8>>,
         resume: Option<Vec<u8>>,
         link: Link,
+        cheevos: Option<Vec<crate::cheevos::Rule>>,
     ) {
         #[cfg(windows)]
         let _timer = timer::Resolution::new();
@@ -702,9 +744,15 @@ impl Worker {
         // second. Temporary until the achievement evaluator owns this hook.
         let ach_probe = std::env::var_os("SLOT_ACH_PROBE").is_some();
         let mut ach_probe_frames = 0u64;
+        let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+            }
+            if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
+                if let Some(cheevos) = cheevos.as_mut() {
+                    cheevos.reset();
+                }
             }
 
             let mut drop_link = false;
@@ -827,6 +875,11 @@ impl Worker {
                                         }
                                     }
                                 };
+                                if restored.is_some() {
+                                    if let Some(cheevos) = cheevos.as_mut() {
+                                        cheevos.reset();
+                                    }
+                                }
                                 if let Some(bytes) = restored {
                                     eprintln!(
                                         "slot: cable: restored {} bytes, running the host's game",
@@ -891,6 +944,9 @@ impl Worker {
             if rewinding {
                 if let Some(state) = rewind.pop() {
                     // P2: achievement runtime reset point (rewind).
+                    if let Some(cheevos) = cheevos.as_mut() {
+                        cheevos.reset();
+                    }
                     if let Err(e) = core.unserialize(&state) {
                         eprintln!("slot: rewind: {e}");
                     }
@@ -1044,6 +1100,9 @@ impl Worker {
                             }
                         }
                         None => core.run_frame(input),
+                    }
+                    if let Some(cheevos) = cheevos.as_mut() {
+                        cheevos.frame(core.as_ref(), &self.shared);
                     }
                     if ach_probe && ach_probe_frames % 60 == 0 {
                         probe_system_ram(&*core, ach_probe_frames);
@@ -1222,7 +1281,11 @@ impl Worker {
                 Err(e) => eprintln!("slot: {e}"),
             },
             Cmd::Load(state) => {
-                // P2: achievement runtime reset point (manual load).
+                // P2: the run loop resets the achievement runtime after this
+                // command; apply() only has &self.
+                self.shared
+                    .cheevos_reset
+                    .store(true, Ordering::Relaxed);
                 if let Err(e) = core.unserialize(&self.for_core(state)) {
                     eprintln!("slot: {e}");
                 }
@@ -1753,4 +1816,58 @@ fn probe_system_ram(core: &dyn RetroCore, frame: u64) {
         at(0x00bc),
         at(0x07a0),
     );
+}
+
+/// The active per-game achievement runtime. Created on the emu thread so the
+/// borrowed SYSTEM_RAM slice never crosses a thread boundary.
+struct CheevoRuntime {
+    runtime: Runtime,
+    rules: HashMap<u32, crate::cheevos::Rule>,
+    unlocked: HashSet<u32>,
+}
+
+impl CheevoRuntime {
+    fn new(rules: Vec<crate::cheevos::Rule>) -> Option<Self> {
+        let mut runtime = Runtime::new()?;
+        let mut active = HashMap::new();
+        for rule in rules {
+            match runtime.activate(rule.numeric, &rule.condition) {
+                Ok(()) => {
+                    active.insert(rule.numeric, rule);
+                }
+                Err(error) => eprintln!(
+                    "slot: achievement {:?} skipped: {error}",
+                    rule.id
+                ),
+            }
+        }
+        if active.is_empty() {
+            return None;
+        }
+        Some(Self {
+            runtime,
+            rules: active,
+            unlocked: HashSet::new(),
+        })
+    }
+
+    fn frame(&mut self, core: &dyn RetroCore, shared: &Shared) {
+        let Some(ram) = core.system_ram() else {
+            return;
+        };
+        for event in self.runtime.frame(ram) {
+            if event.event != Event::Triggered || !self.rules.contains_key(&event.id) {
+                continue;
+            }
+            if self.unlocked.insert(event.id) {
+                if let Ok(mut pending) = shared.pending_cheevos.lock() {
+                    pending.push(event.id);
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.runtime.reset();
+    }
 }

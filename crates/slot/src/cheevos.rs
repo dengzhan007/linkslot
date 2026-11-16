@@ -188,6 +188,12 @@ pub fn record(
     ids: &[String],
     now: u64,
 ) -> std::io::Result<Vec<String>> {
+    if game.sha256.trim().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "achievement definition has no sha256",
+        ));
+    }
     let mut unlocks = load_unlocks(root, &game.platform, &game.sha256);
     unlocks.schema = SCHEMA;
     unlocks.platform = game.platform.clone();
