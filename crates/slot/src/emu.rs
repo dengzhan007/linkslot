@@ -1818,10 +1818,10 @@ impl CheevoRuntime {
     }
 
     fn frame(&mut self, core: &dyn RetroCore, shared: &Shared) {
-        let Some(ram) = core.system_ram() else {
-            return;
-        };
-        for event in self.runtime.frame(ram) {
+        for event in self
+            .runtime
+            .frame_with(|address, out| core.read_memory(address, out))
+        {
             if event.event != Event::Triggered || !self.rules.contains_key(&event.id) {
                 continue;
             }

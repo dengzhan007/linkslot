@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use libloading::Library;
 
 use crate::core::{
-    AvInfo, ButtonMask, CoreError, RetroCore, GBA_H, GBA_W, MAX_FRAME_H, MAX_FRAME_W,
+    AvInfo, ButtonMask, CoreError, MemoryRegion, RetroCore, GBA_H, GBA_W, MAX_FRAME_H,
+    MAX_FRAME_W,
 };
 use crate::ffi::*;
 use crate::link::Link;
@@ -46,6 +47,7 @@ struct Host {
     options: std::collections::HashMap<String, std::ffi::CString>,
     options_dirty: bool,
     declared: std::collections::HashMap<String, Vec<String>>,
+    memory_regions: Vec<MemoryRegion>,
 }
 
 impl Host {
@@ -220,6 +222,32 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
             let cb = std::ptr::read(data as *const AudioBufferStatusCallback);
             with_host(|h| h.audio_status = cb.callback).is_some()
+        }
+        SET_MEMORY_MAPS => {
+            if data.is_null() {
+                return false;
+            }
+            let map = &*(data as *const MemoryMap);
+            if map.descriptors.is_null() || map.num_descriptors == 0 {
+                return with_host(|h| h.memory_regions.clear()).is_some();
+            }
+            let descriptors =
+                std::slice::from_raw_parts(map.descriptors, map.num_descriptors as usize);
+            let mut regions = Vec::with_capacity(descriptors.len());
+            for descriptor in descriptors {
+                if descriptor.ptr.is_null() || descriptor.len == 0 {
+                    continue;
+                }
+                regions.push(MemoryRegion {
+                    ptr: descriptor.ptr as usize,
+                    offset: descriptor.offset,
+                    start: descriptor.start,
+                    select: descriptor.select,
+                    disconnect: descriptor.disconnect,
+                    len: descriptor.len,
+                });
+            }
+            with_host(|h| h.memory_regions = regions).is_some()
         }
         SET_NETPACKET_INTERFACE => {
             if data.is_null() {
@@ -518,6 +546,7 @@ impl LibretroCore {
             options: std::collections::HashMap::new(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
+            memory_regions: Vec::new(),
         });
         unsafe {
             let _a = Active::bind(&mut host);
@@ -606,6 +635,7 @@ impl RetroCore for LibretroCore {
     }
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
+        self.host.memory_regions.clear();
         self.unload();
         self.state_size = None;
         self.rom = std::fs::read(rom)?;
@@ -707,6 +737,50 @@ impl RetroCore for LibretroCore {
         self.memory(crate::ffi::MEMORY_SYSTEM_RAM)
     }
 
+    fn memory_regions(&self) -> Option<&[MemoryRegion]> {
+        (!self.host.memory_regions.is_empty()).then_some(self.host.memory_regions.as_slice())
+    }
+
+    fn read_memory(&self, address: u32, out: &mut [u8]) -> usize {
+        for region in &self.host.memory_regions {
+            let Some(start) = region_mapped_address(region, address as usize) else {
+                continue;
+            };
+            let available = region.len.saturating_sub(start);
+            let count = available.min(out.len());
+            if count == 0 {
+                continue;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (region.ptr + region.offset + start) as *const u8,
+                    out.as_mut_ptr(),
+                    count,
+                );
+            }
+            return count;
+        }
+        RetroCore::system_ram(self)
+            .and_then(|ram| {
+                let mut written = 0;
+                for (offset, slot) in out.iter_mut().enumerate() {
+                    let address = address as usize + offset;
+                    let mapped = match address {
+                        0x0000..=0x07FF => address,
+                        0x0800..=0x1FFF => address & 0x07FF,
+                        _ => break,
+                    };
+                    let Some(byte) = ram.get(mapped) else {
+                        break;
+                    };
+                    *slot = *byte;
+                    written += 1;
+                }
+                (written > 0).then_some(written)
+            })
+            .unwrap_or(0)
+    }
+
     fn save_ram(&self) -> Option<Vec<u8>> {
         let mut sav = self.memory(MEMORY_SAVE_RAM)?.to_vec();
         if let Some(rtc) = self.memory(MEMORY_RTC) {
@@ -783,6 +857,7 @@ mod tests {
             options,
             options_dirty,
             declared: HashMap::new(),
+            memory_regions: Vec::new(),
         })
     }
 
@@ -1829,5 +1904,48 @@ mod tests {
             &[100u8, 50, 100 ^ 50],
             "the picture was blanked or moved where a duplicate should have kept it"
         );
+    }
+}
+
+/// Apply libretro's masked mapping rules and return the byte offset inside the
+/// descriptor, or `None` when `address` is not in this region.
+fn region_mapped_address(region: &MemoryRegion, address: usize) -> Option<usize> {
+    if region.select != 0 {
+        if (address & region.select) != (region.start & region.select) {
+            return None;
+        }
+        let physical = (address & !region.disconnect).wrapping_sub(region.start);
+        return (physical < region.len).then_some(physical);
+    }
+    let offset = address.wrapping_sub(region.start);
+    (offset < region.len).then_some(offset)
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::*;
+    fn region(start: usize, select: usize, disconnect: usize, len: usize) -> MemoryRegion {
+        MemoryRegion {
+            ptr: 0x1000,
+            offset: 0,
+            start,
+            select,
+            disconnect,
+            len,
+        }
+    }
+    #[test]
+    fn an_unmasked_gba_region_maps_by_offset() {
+        let gba = region(0x0200_0000, 0, 0, 0x40_000);
+        assert_eq!(region_mapped_address(&gba, 0x0200_0000), Some(0));
+        assert_eq!(region_mapped_address(&gba, 0x0203_FFFF), Some(0x3_FFFF));
+        assert_eq!(region_mapped_address(&gba, 0x0204_0000), None);
+        assert_eq!(region_mapped_address(&gba, 0x0300_0000), None);
+    }
+    #[test]
+    fn a_masked_region_rejects_addresses_that_do_not_match() {
+        let masked = region(0x0200_0000, 0x0F00_0000, 0, 0x40_000);
+        assert_eq!(region_mapped_address(&masked, 0x0200_0004), Some(4));
+        assert_eq!(region_mapped_address(&masked, 0x0300_0000), None);
     }
 }

@@ -72,6 +72,18 @@ struct Memory<'a> {
 }
 
 impl Memory<'_> {
+    fn read(&self, address: u32, out: &mut [u8]) -> usize {
+        let mut written = 0;
+        for (offset, slot) in out.iter_mut().enumerate() {
+            let Some(byte) = self.get(address.saturating_add(offset as u32)) else {
+                break;
+            };
+            *slot = byte;
+            written += 1;
+        }
+        written
+    }
+
     fn get(&self, address: u32) -> Option<u8> {
         let address = address as usize;
         let mapped = match address {
@@ -83,25 +95,25 @@ impl Memory<'_> {
     }
 }
 
-unsafe extern "C" fn read_memory(
+struct Reader<F> {
+    read: F,
+}
+
+unsafe extern "C" fn read_memory<F>(
     address: u32,
     buffer: *mut u8,
     num_bytes: u32,
     ud: *mut c_void,
-) -> u32 {
+) -> u32
+where
+    F: FnMut(u32, &mut [u8]) -> usize,
+{
     if ud.is_null() || buffer.is_null() {
         return 0;
     }
-    let memory = &*(ud as *const Memory<'_>);
-    let mut written = 0;
-    for offset in 0..num_bytes {
-        let Some(byte) = memory.get(address.saturating_add(offset)) else {
-            break;
-        };
-        *buffer.add(offset as usize) = byte;
-        written += 1;
-    }
-    written
+    let reader = &mut *(ud as *mut Reader<F>);
+    let buffer = std::slice::from_raw_parts_mut(buffer, num_bytes as usize);
+    (reader.read)(address, buffer).min(num_bytes as usize) as u32
 }
 
 thread_local! {
@@ -163,17 +175,28 @@ impl Runtime {
         }
     }
 
-    /// Feed one frame; returns the events rcheevos emitted for it.
+    /// Feed one frame of NES-style RAM (the test/fallback path).
     pub fn frame(&mut self, ram: &[u8]) -> Vec<RuntimeEventValue> {
+        let memory = Memory { ram };
+        self.frame_with(|address, out| memory.read(address, out))
+    }
+
+    /// Feed one frame through a caller-provided reader. This is the path the
+    /// device uses once the core exposes a memory map: the closure receives
+    /// emulated addresses and fills as many bytes as it can.
+    pub fn frame_with<F>(&mut self, read: F) -> Vec<RuntimeEventValue>
+    where
+        F: FnMut(u32, &mut [u8]) -> usize,
+    {
         let mut events = Vec::new();
-        let mut memory = Memory { ram };
+        let mut reader = Reader { read };
         EVENT_SINK.with(|sink| sink.set(&mut events as *mut _));
         unsafe {
             rc_runtime_do_frame(
                 self.raw,
                 Some(collect_event),
-                Some(read_memory),
-                &mut memory as *mut Memory<'_> as *mut c_void,
+                Some(read_memory::<F>),
+                &mut reader as *mut Reader<F> as *mut c_void,
                 ptr::null_mut(),
             );
         }
@@ -244,6 +267,32 @@ mod tests {
                 .any(|event| event.id == 2 && event.event == Event::Triggered),
             "expected the transition to trigger: {second:?}"
         );
+    }
+
+    #[test]
+    fn a_custom_reader_can_supply_any_address_space() {
+        let mut runtime = Runtime::new().expect("rcheevos runtime");
+        runtime.activate(4, "0xH1234=1").expect("condition parses");
+        let mut calls = 0;
+        let mut on = false;
+        let mut triggered = false;
+        for _ in 0..3 {
+            let events = runtime.frame_with(|address, out| {
+                calls += 1;
+                if address == 0x1234 && !out.is_empty() {
+                    out[0] = u8::from(on);
+                    1
+                } else {
+                    0
+                }
+            });
+            triggered |= events
+                .iter()
+                .any(|event| event.id == 4 && event.event == Event::Triggered);
+            on = true;
+        }
+        assert!(calls > 0, "the reader must be called");
+        assert!(triggered, "expected the custom reader to trigger");
     }
 
     #[test]

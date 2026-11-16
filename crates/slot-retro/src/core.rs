@@ -82,6 +82,21 @@ impl From<std::io::Error> for CoreError {
     }
 }
 
+/// One addressable region a core exposes through `SET_MEMORY_MAPS`.
+///
+/// `ptr` is stored as an integer because the core owns the buffer for the
+/// whole session; the frontend must never free or move it. `select` and
+/// `disconnect` implement libretro's masked mapping rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRegion {
+    pub ptr: usize,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+}
+
 pub trait RetroCore: Send {
     fn set_cheats(&mut self, _codes: &[String]) {}
     fn load(&mut self, rom: &Path) -> Result<(), CoreError>;
@@ -107,6 +122,34 @@ pub trait RetroCore: Send {
     /// 中重建缓冲区，调用方必须每帧重取，不能跨帧持有。
     fn system_ram(&self) -> Option<&[u8]> {
         None
+    }
+    /// Static address map exposed by the core (GBA EWRAM/IWRAM, ...).
+    fn memory_regions(&self) -> Option<&[MemoryRegion]> {
+        None
+    }
+    /// Read emulated memory at `address`; returns the number of bytes read.
+    ///
+    /// The default maps NES-style 2 KB work RAM through 0x1FFF, which keeps
+    /// the FC test path working. Cores with SET_MEMORY_MAPS override this.
+    fn read_memory(&self, address: u32, out: &mut [u8]) -> usize {
+        let Some(ram) = self.system_ram() else {
+            return 0;
+        };
+        let mut written = 0;
+        for (offset, slot) in out.iter_mut().enumerate() {
+            let address = address as usize + offset;
+            let mapped = match address {
+                0x0000..=0x07FF => address,
+                0x0800..=0x1FFF => address & 0x07FF,
+                _ => break,
+            };
+            let Some(byte) = ram.get(mapped) else {
+                break;
+            };
+            *slot = *byte;
+            written += 1;
+        }
+        written
     }
     fn save_ram(&self) -> Option<Vec<u8>>;
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError>;
