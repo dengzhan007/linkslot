@@ -760,25 +760,40 @@ impl RetroCore for LibretroCore {
             }
             return count;
         }
-        RetroCore::system_ram(self)
-            .and_then(|ram| {
-                let mut written = 0;
-                for (offset, slot) in out.iter_mut().enumerate() {
-                    let address = address as usize + offset;
-                    let mapped = match address {
-                        0x0000..=0x07FF => address,
-                        0x0800..=0x1FFF => address & 0x07FF,
-                        _ => break,
-                    };
-                    let Some(byte) = ram.get(mapped) else {
-                        break;
-                    };
-                    *slot = *byte;
-                    written += 1;
+        // snes9x does not publish SET_MEMORY_MAPS, but SYSTEM_RAM is the
+        // 128 KiB WRAM starting at the SNES 0x7E0000 window.
+        let ram = self.memory(crate::ffi::MEMORY_SYSTEM_RAM);
+        if self.host.memory_regions.is_empty() {
+            if let Some(ram) = ram {
+                if ram.len() >= 0x2_0000 {
+                    let base = 0x7E_0000usize;
+                    let offset = (address as usize).wrapping_sub(base);
+                    if offset < ram.len() {
+                        let count = (ram.len() - offset).min(out.len());
+                        out[..count].copy_from_slice(&ram[offset..offset + count]);
+                        return count;
+                    }
                 }
-                (written > 0).then_some(written)
-            })
-            .unwrap_or(0)
+            }
+        }
+        ram.and_then(|ram| {
+            let mut written = 0;
+            for (offset, slot) in out.iter_mut().enumerate() {
+                let address = address as usize + offset;
+                let mapped = match address {
+                    0x0000..=0x07FF => address,
+                    0x0800..=0x1FFF => address & 0x07FF,
+                    _ => break,
+                };
+                let Some(byte) = ram.get(mapped) else {
+                    break;
+                };
+                *slot = *byte;
+                written += 1;
+            }
+            (written > 0).then_some(written)
+        })
+        .unwrap_or(0)
     }
 
     fn save_ram(&self) -> Option<Vec<u8>> {
