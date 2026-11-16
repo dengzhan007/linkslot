@@ -29,7 +29,7 @@ for f in \
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
 done
 
-echo "==> 核心（5 个）"
+echo "==> 核心（按清单）"
 for core in $(python3 "$ROOT/build/manifest.py" list); do
 	dylib=$(python3 "$ROOT/build/manifest.py" get "$core" dylib)
 	optional=$(python3 "$ROOT/build/manifest.py" get "$core" optional 2>/dev/null || true)

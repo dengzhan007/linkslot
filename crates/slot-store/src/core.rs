@@ -24,6 +24,8 @@ pub enum Core {
     /// Super Famicom / SNES 的官方随包核心（v1.0.0 起默认）；`Snes`（supafaust）
     /// 保留为可选核心，用户自备二进制。
     Snes9x,
+    /// Famicom/NES 的高兼容可选核心（LSP 扩展包安装）。
+    Nestopia,
 }
 
 impl Core {
@@ -35,13 +37,14 @@ impl Core {
 
     /// Every core the app can load, including ones with no picker socket
     /// (the Famicom core is chosen by the cart's platform, not by hand).
-    pub const EVERY: [Core; 6] = [
+    pub const EVERY: [Core; 7] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Nes,
         Core::Snes,
         Core::Gpgx,
         Core::Snes9x,
+        Core::Nestopia,
     ];
 
     /// 核心 id（与 `slot-model` 表一致）。
@@ -53,6 +56,7 @@ impl Core {
             Core::Snes => "supafaust",
             Core::Gpgx => "genesis_plus_gx",
             Core::Snes9x => "snes9x",
+            Core::Nestopia => "nestopia",
         }
     }
 
@@ -63,19 +67,20 @@ impl Core {
 
     /// The cores offered by the manual core picker for a platform.
     ///
-    /// 这是**选择器策略**（只有 GBA 有两槽），不是核心能力；能力见
+    /// 这是**选择器策略**（GBA/SFC/FC 各有两个插槽），不是核心能力；能力见
     /// [`Core::spec().machines`](slot_model::CoreSpec::machines)。
     pub fn options_for(platform: Platform) -> &'static [Core] {
         const GBA: [Core; 2] = [Core::Mgba, Core::Gpsp];
         const MGBA: [Core; 1] = [Core::Mgba];
-        const FCEUMM: [Core; 1] = [Core::Nes];
+        /// FC 默认 fceumm；Nestopia 为可选核心（LSP 扩展包安装）。
+        const FC: [Core; 2] = [Core::Nes, Core::Nestopia];
         /// SFC 默认 snes9x；supafaust 为可选核心（用户自备，见 README）。
         const SFC: [Core; 2] = [Core::Snes9x, Core::Snes];
         const GENESIS: [Core; 1] = [Core::Gpgx];
         match platform {
             Platform::Gba => &GBA,
             Platform::Gb | Platform::Gbc => &MGBA,
-            Platform::Fc => &FCEUMM,
+            Platform::Fc => &FC,
             Platform::Sfc => &SFC,
             Platform::Md => &GENESIS,
         }
@@ -115,6 +120,7 @@ impl Core {
             "fceumm" => Some(Core::Nes),
             "supafaust" | "snes" => Some(Core::Snes),
             "snes9x" | "snes9x_libretro" => Some(Core::Snes9x),
+            "nestopia" | "nestopia_libretro" => Some(Core::Nestopia),
             "genesis_plus_gx" | "genesisplusgx" | "gpgx" | "genplusgx" => Some(Core::Gpgx),
             _ => None,
         }

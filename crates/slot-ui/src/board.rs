@@ -326,7 +326,7 @@ pub fn multi_core_slot(platform: Platform, index: usize) -> Option<(f32, f32, f3
             *CHIP_U.get(index)?,
             CHIP_V,
         )),
-        Platform::Sfc => {
+        Platform::Sfc | Platform::Fc => {
             if index >= 2 {
                 return None;
             }

@@ -575,10 +575,18 @@ fn sfc_has_two_core_sockets_and_other_machines_have_none() {
         "SFC 的第二个插槽间距不对"
     );
     assert!(slot_ui::multi_core_slot(Platform::Sfc, 2).is_none());
-    assert!(
-        slot_ui::multi_core_slot(Platform::Fc, 0).is_none(),
-        "FC 仍是单插槽"
+
+    let fc0 = slot_ui::multi_core_slot(Platform::Fc, 0).unwrap();
+    let fc1 = slot_ui::multi_core_slot(Platform::Fc, 1).unwrap();
+    assert_eq!(
+        fc0, first,
+        "FC 的核心插槽应与 SFC 共用同一块 Famicom 主板"
     );
+    assert!(
+        (fc1.0 - fc0.0 - slot_ui::SFC_SLOT_PITCH).abs() < 1e-3,
+        "FC 的第二个插槽间距不对"
+    );
+    assert!(slot_ui::multi_core_slot(Platform::Fc, 2).is_none());
 
     let gba0 = slot_ui::multi_core_slot(Platform::Gba, 0).unwrap();
     let gba1 = slot_ui::multi_core_slot(Platform::Gba, 1).unwrap();

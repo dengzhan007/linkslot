@@ -654,15 +654,26 @@ mod tests {
     #[test]
     #[ignore = "needs dist/packs/*.lsp built by build/pack_lsp.py"]
     fn a_generated_lsp_pack_installs() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../dist/packs/linkslot-pack-supafaust-v1.0.0.lsp");
-        let bytes = std::fs::read(&path).expect("build the pack first");
         let root = tempfile::tempdir().unwrap();
-        let installed = install(root.path(), &bytes).unwrap();
-        assert_eq!(installed.id, "supafaust");
-        assert_eq!(installed.version, "1.0.0");
-        assert!(root
-            .path()
-            .join("System/linkSlot/cores/supafaust/supafaust_libretro.so")
-            .is_file());
+        let mut checked = 0;
+        for (id, file) in [
+            ("supafaust", "linkslot-pack-supafaust-v1.0.0.lsp"),
+            ("nestopia", "linkslot-pack-nestopia-v1.0.0.lsp"),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../dist/packs")
+                .join(file);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let installed = install(root.path(), &bytes).unwrap();
+            assert_eq!(installed.id, id);
+            assert_eq!(installed.version, "1.0.0");
+            assert!(root
+                .path()
+                .join(format!("System/linkSlot/cores/{id}/{id}_libretro.so"))
+                .is_file());
+            checked += 1;
+        }
+        assert!(checked > 0, "build a pack with build/pack_lsp.py first");
     }

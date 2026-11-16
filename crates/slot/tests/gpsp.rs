@@ -180,6 +180,7 @@ fn both_cores_are_told_about_colour_correction_in_their_own_words() {
             Core::Nes => "fceumm_palette",
             Core::Snes => "supafaust_palette",
             Core::Snes9x => "snes9x_palette",
+            Core::Nestopia => "nestopia_palette",
             Core::Gpgx => "genesis_plus_gx_palette",
         };
         assert_eq!(
