@@ -649,6 +649,7 @@ impl Worker {
                 resume.len(),
                 crate::boot_time::ms()
             );
+            // P2: achievement runtime reset point (boot resume state).
             if let Err(e) = core.unserialize(&self.for_core(resume)) {
                 eprintln!("slot: resume: {e}");
                 self.shared.resume_refused.store(true, Ordering::Release);
@@ -697,6 +698,10 @@ impl Worker {
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
+        // P2-A memory probe: `SLOT_ACH_PROBE=1` logs SYSTEM_RAM once a
+        // second. Temporary until the achievement evaluator owns this hook.
+        let ach_probe = std::env::var_os("SLOT_ACH_PROBE").is_some();
+        let mut ach_probe_frames = 0u64;
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
@@ -786,6 +791,7 @@ impl Worker {
                                             drop_link = true;
                                             None
                                         } else {
+                                            // P2: achievement runtime reset point (link restore).
                                             core.unserialize(&state)
                                                 .map(|()| state.len())
                                                 .map_err(|e| format!("{e}"))
@@ -884,6 +890,7 @@ impl Worker {
             };
             if rewinding {
                 if let Some(state) = rewind.pop() {
+                    // P2: achievement runtime reset point (rewind).
                     if let Err(e) = core.unserialize(&state) {
                         eprintln!("slot: rewind: {e}");
                     }
@@ -1038,6 +1045,10 @@ impl Worker {
                         }
                         None => core.run_frame(input),
                     }
+                    if ach_probe && ach_probe_frames % 60 == 0 {
+                        probe_system_ram(&*core, ach_probe_frames);
+                    }
+                    ach_probe_frames = ach_probe_frames.wrapping_add(1);
                     let took = frame_began.elapsed();
                     if last {
                         drawn = took;
@@ -1211,6 +1222,7 @@ impl Worker {
                 Err(e) => eprintln!("slot: {e}"),
             },
             Cmd::Load(state) => {
+                // P2: achievement runtime reset point (manual load).
                 if let Err(e) = core.unserialize(&self.for_core(state)) {
                     eprintln!("slot: {e}");
                 }
@@ -1718,4 +1730,27 @@ mod tests {
         assert_eq!(link.take_inbound().as_deref(), Some(&b"two"[..]));
         assert_eq!(link.take_inbound(), None);
     }
+}
+
+/// P2-A probe: print a few SYSTEM_RAM bytes so a real device can confirm that
+/// the core exposes `RETRO_MEMORY_SYSTEM_RAM` and that the selected addresses
+/// change during play. Enabled by `SLOT_ACH_PROBE=1`; the achievement runtime
+/// will replace this hook.
+fn probe_system_ram(core: &dyn RetroCore, frame: u64) {
+    let Some(ram) = core.system_ram() else {
+        eprintln!("slot: ach-probe frame={frame} len=0 (no SYSTEM_RAM)");
+        return;
+    };
+    let at = |address: usize| ram.get(address).copied().unwrap_or(0);
+    let checksum = ram
+        .iter()
+        .fold(0u32, |sum, byte| sum.wrapping_add(u32::from(*byte)));
+    eprintln!(
+        "slot: ach-probe frame={frame} len={} 00={:02x} 18={:02x} bc={:02x} 07a0={:02x} sum={checksum:08x}",
+        ram.len(),
+        at(0x0000),
+        at(0x0018),
+        at(0x00bc),
+        at(0x07a0),
+    );
 }

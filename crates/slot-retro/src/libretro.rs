@@ -703,6 +703,10 @@ impl RetroCore for LibretroCore {
         }
     }
 
+    fn system_ram(&self) -> Option<&[u8]> {
+        self.memory(crate::ffi::MEMORY_SYSTEM_RAM)
+    }
+
     fn save_ram(&self) -> Option<Vec<u8>> {
         let mut sav = self.memory(MEMORY_SAVE_RAM)?.to_vec();
         if let Some(rtc) = self.memory(MEMORY_RTC) {

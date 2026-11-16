@@ -101,6 +101,13 @@ pub trait RetroCore: Send {
     fn take_audio(&mut self) -> Vec<i16>;
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError>;
     fn unserialize(&mut self, data: &[u8]) -> Result<(), CoreError>;
+    /// 主机工作内存（libretro `RETRO_MEMORY_SYSTEM_RAM`），用于成就求值。
+    ///
+    /// 返回的切片只在当前帧内有效：核心可能在 `run_frame`/`unserialize`
+    /// 中重建缓冲区，调用方必须每帧重取，不能跨帧持有。
+    fn system_ram(&self) -> Option<&[u8]> {
+        None
+    }
     fn save_ram(&self) -> Option<Vec<u8>>;
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError>;
     fn av_info(&self) -> AvInfo;
@@ -153,6 +160,13 @@ mod tests {
                 sample_rate: 48_000.0,
             }
         }
+    }
+
+    #[test]
+    fn system_ram_is_optional_and_uses_the_libretro_id() {
+        assert_eq!(crate::MEMORY_SYSTEM_RAM, 2);
+        let core = Recorder::default();
+        assert!(core.system_ram().is_none(), "the default is no system RAM");
     }
 
     #[test]
