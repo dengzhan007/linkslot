@@ -11,6 +11,7 @@ pub mod boot_time;
 pub mod bootlogo;
 pub mod build_info;
 pub mod cable;
+pub mod cheevos;
 pub mod cart_faces;
 pub mod cart_transfer;
 pub mod core;

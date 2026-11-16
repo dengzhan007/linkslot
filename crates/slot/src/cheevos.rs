@@ -1,0 +1,309 @@
+//! Phase 2 per-game achievement definitions and local unlock records.
+//!
+//! Definitions are user-supplied data under
+//! `linkSlot/Achievements/defs/<platform>/<stem>.json`; they are never shipped
+//! with the card image. The engine field keeps the door open for native rules,
+//! but phase 2 only evaluates `rcheevos` condition strings.
+//!
+//! Unlocks live under `linkSlot/Achievements/games/<platform>/<sha256>.json`.
+//! The file is keyed by the ROM hash, not the stem, so renaming a ROM keeps its
+//! progress; a different dump starts a separate record.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA: u32 = 1;
+pub const DEFS_DIR: &str = "linkSlot/Achievements/defs";
+pub const GAMES_DIR: &str = "linkSlot/Achievements/games";
+pub const ENGINE_RCHEEVOS: &str = "rcheevos";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GameInfo {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AchievementDef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub points: u32,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub condition: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GameDefinition {
+    #[serde(default)]
+    pub schema: u32,
+    pub game: GameInfo,
+    #[serde(default)]
+    pub achievements: Vec<AchievementDef>,
+}
+
+/// One active condition, already validated and assigned a numeric id for
+/// rcheevos (which uses `u32` ids internally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub numeric: u32,
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub points: u32,
+    pub condition: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GameSet {
+    pub game: GameInfo,
+    pub rules: Vec<Rule>,
+}
+
+impl GameSet {
+    pub fn rule(&self, numeric: u32) -> Option<&Rule> {
+        self.rules.iter().find(|rule| rule.numeric == numeric)
+    }
+}
+
+pub fn defs_dir(root: &Path, platform: &str) -> PathBuf {
+    root.join(DEFS_DIR).join(platform)
+}
+
+pub fn def_path(root: &Path, platform: &str, stem: &str) -> PathBuf {
+    defs_dir(root, platform).join(format!("{stem}.json"))
+}
+
+/// Load and validate the definition for a game stem. Missing files, unknown
+/// schemas and unsupported engines are reported as `None`/`Err`; the caller
+/// shows "no achievements" rather than guessing.
+pub fn load_for_stem(root: &Path, platform: &str, stem: &str) -> Result<Option<GameSet>, String> {
+    let path = def_path(root, platform, stem);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("读取成就定义失败 {}：{error}", path.display())),
+    };
+    let definition: GameDefinition = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("成就定义不是合法 JSON {}：{error}", path.display()))?;
+    if definition.schema > SCHEMA {
+        return Err(format!(
+            "成就定义版本 {} 高于本机支持的 {}",
+            definition.schema, SCHEMA
+        ));
+    }
+    if !definition.game.platform.is_empty() && !definition.game.platform.eq_ignore_ascii_case(platform) {
+        return Err(format!(
+            "成就定义平台 {} 与当前平台 {platform} 不一致",
+            definition.game.platform
+        ));
+    }
+
+    let mut rules = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for achievement in definition.achievements {
+        if achievement.engine != ENGINE_RCHEEVOS {
+            continue;
+        }
+        if achievement.id.trim().is_empty()
+            || achievement.condition.trim().is_empty()
+            || !seen.insert(achievement.id.clone())
+        {
+            continue;
+        }
+        rules.push(Rule {
+            numeric: rules.len() as u32 + 1,
+            id: achievement.id,
+            title: achievement.title,
+            description: achievement.description,
+            points: achievement.points,
+            condition: achievement.condition,
+        });
+    }
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(GameSet {
+        game: definition.game,
+        rules,
+    }))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlocks {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub unlocks: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+pub fn unlock_path(root: &Path, platform: &str, sha256: &str) -> PathBuf {
+    root.join(GAMES_DIR).join(platform).join(format!("{sha256}.json"))
+}
+
+pub fn load_unlocks(root: &Path, platform: &str, sha256: &str) -> Unlocks {
+    let path = unlock_path(root, platform, sha256);
+    let Ok(bytes) = std::fs::read(path) else {
+        return Unlocks::default();
+    };
+    match serde_json::from_slice::<Unlocks>(&bytes) {
+        Ok(unlocks) if unlocks.schema <= SCHEMA => unlocks,
+        _ => Unlocks::default(),
+    }
+}
+
+pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
+    let path = unlock_path(root, &unlocks.platform, &unlocks.sha256);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut bytes = serde_json::to_vec_pretty(unlocks).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    slot_store::atomic_write(&path, &bytes)
+}
+
+/// Add unlocks for `ids`, keeping the earliest timestamp, and persist. Returns
+/// only the ids that were not already present.
+pub fn record(
+    root: &Path,
+    game: &GameInfo,
+    ids: &[String],
+    now: u64,
+) -> std::io::Result<Vec<String>> {
+    let mut unlocks = load_unlocks(root, &game.platform, &game.sha256);
+    unlocks.schema = SCHEMA;
+    unlocks.platform = game.platform.clone();
+    unlocks.sha256 = game.sha256.clone();
+    let mut newly = Vec::new();
+    for id in ids {
+        if unlocks.unlocks.contains_key(id) {
+            continue;
+        }
+        unlocks.unlocks.insert(id.clone(), now);
+        newly.push(id.clone());
+    }
+    if newly.is_empty() {
+        return Ok(newly);
+    }
+    unlocks.updated_at = unlocks.updated_at.max(now);
+    save_unlocks(root, &unlocks)?;
+    Ok(newly)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "slot-cheevos-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn fixture() -> GameDefinition {
+        GameDefinition {
+            schema: SCHEMA,
+            game: GameInfo {
+                platform: "FC".into(),
+                sha256: "abc".into(),
+                title: Some("魂斗罗".into()),
+            },
+            achievements: vec![
+                AchievementDef {
+                    id: "local:look-up".into(),
+                    title: "测试：向上看".into(),
+                    description: String::new(),
+                    points: 1,
+                    engine: "rcheevos".into(),
+                    condition: "0xH00bc=1".into(),
+                },
+                AchievementDef {
+                    id: "native:ignored".into(),
+                    title: "旧规则".into(),
+                    description: String::new(),
+                    points: 0,
+                    engine: "native".into(),
+                    condition: String::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn loads_rcheevos_rules_and_skips_other_engines() {
+        let root = temp_root("load");
+        let path = def_path(&root, "FC", "Contra");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+        let set = load_for_stem(&root, "FC", "Contra").unwrap().unwrap();
+        assert_eq!(set.rules.len(), 1);
+        assert_eq!(set.rules[0].numeric, 1);
+        assert_eq!(set.rules[0].id, "local:look-up");
+        assert_eq!(set.rules[0].condition, "0xH00bc=1");
+    }
+
+    #[test]
+    fn missing_definition_is_none() {
+        let root = temp_root("missing");
+        assert!(load_for_stem(&root, "FC", "NotThere").unwrap().is_none());
+    }
+
+    #[test]
+    fn unlocks_are_keyed_by_sha_and_keep_the_first_time() {
+        let root = temp_root("unlock");
+        let game = GameInfo {
+            platform: "FC".into(),
+            sha256: "deadbeef".into(),
+            title: None,
+        };
+        let ids = vec!["local:look-up".to_string()];
+        let first = record(&root, &game, &ids, 100).unwrap();
+        assert_eq!(first, ids);
+        let again = record(&root, &game, &ids, 200).unwrap();
+        assert!(again.is_empty());
+        let loaded = load_unlocks(&root, "FC", "deadbeef");
+        assert_eq!(loaded.unlocks.get("local:look-up"), Some(&100));
+        assert_eq!(loaded.updated_at, 100);
+    }
+
+    #[test]
+    fn a_different_sha_has_separate_progress() {
+        let root = temp_root("separate");
+        let a = GameInfo {
+            platform: "FC".into(),
+            sha256: "aaa".into(),
+            title: None,
+        };
+        let b = GameInfo {
+            platform: "FC".into(),
+            sha256: "bbb".into(),
+            title: None,
+        };
+        record(&root, &a, &["x".into()], 1).unwrap();
+        assert!(load_unlocks(&root, "FC", "bbb").unlocks.is_empty());
+    }
+}
