@@ -43,6 +43,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::cache::{self, Cache, RemoteRef};
+use crate::achievements;
 use crate::config::{self, Config};
 use crate::error::{fs_error, ErrorKind, LinkError, Result};
 use crate::hash;
@@ -1019,6 +1020,7 @@ pub fn push(
         Err(err) => Outcome::error("push", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_global(ctx, config, rep);
     outcome
 }
 
@@ -1035,6 +1037,7 @@ pub fn pull(
         Err(err) => Outcome::error("pull", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_global(ctx, config, rep);
     outcome
 }
 
@@ -1052,6 +1055,7 @@ pub fn sync(
     };
     // Playtime only merges when every unit succeeded (or had nothing to do).
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_global(ctx, config, rep);
     outcome
 }
 

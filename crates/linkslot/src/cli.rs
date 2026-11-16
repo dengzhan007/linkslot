@@ -54,6 +54,8 @@ pub const USAGE: &str = "\
   linkSlot mods test  --profile <同步方式id>
   linkSlot mods run   --platform GBA --emulator mgba --game <游戏名> [--id <mod id> [--action <action id>]] [--choice key=option] [--net-up] [--timeout 30] [--verbose]
   linkSlot mods boot  --id <mod id> --action <action id> [--root <目录>] [--verbose]
+  linkSlot achievements status [--json]
+  linkSlot achievements sync
 
 通用参数：
   --root <目录>    存储卡根目录（缺省读 SLOT_ROOT，再缺省 /mnt/sdcard）
@@ -91,6 +93,8 @@ enum Command {
     ModsTest,
     ModsRun,
     ModsBoot,
+    AchievementsStatus,
+    AchievementsSync,
     Help,
     Version,
 }
@@ -200,12 +204,18 @@ fn dispatch(parsed: &ParsedArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
         Command::Push | Command::Pull | Command::Status | Command::Sync => {
             run_unit(parsed, action, &mut rep)
         }
+        Command::AchievementsStatus | Command::AchievementsSync => {
+            run_achievements(parsed, &mut rep)
+        }
         Command::Help | Command::Version => unreachable!("handled before dispatch"),
     };
     let code = outcome.exit_code();
     // `mods list --json` is machine-readable: keep stdout pure JSON and skip
     // the human/contract block (the JSON line was already written).
     if parsed.command == Command::ModsList && parsed.json {
+        return code;
+    }
+    if parsed.command == Command::AchievementsStatus {
         return code;
     }
     rep.finish(&outcome);
@@ -222,6 +232,7 @@ fn action_for(command: Command) -> &'static str {
         Command::ConfigInit => "config",
         Command::ModsList | Command::ModsCheck | Command::ModsTest | Command::ModsRun
         | Command::ModsBoot => "mods",
+        Command::AchievementsStatus | Command::AchievementsSync => "achievements",
         Command::Help | Command::Version => "config",
     }
 }
@@ -461,6 +472,50 @@ fn run_unit(parsed: &ParsedArgs, action: &'static str, rep: &mut Reporter) -> Ou
             rep,
         ),
         _ => unreachable!("run_unit only handles unit commands"),
+    }
+}
+
+fn run_achievements(parsed: &ParsedArgs, rep: &mut Reporter) -> Outcome {
+    match parsed.command {
+        Command::AchievementsStatus => {
+            let unlocks = crate::achievements::status(&parsed.root);
+            if parsed.json {
+                let list: Vec<serde_json::Value> = unlocks
+                    .unlocks
+                    .iter()
+                    .map(|(id, at)| serde_json::json!({ "id": id, "at": at }))
+                    .collect();
+                let value = serde_json::json!({
+                    "schema": crate::achievements::SCHEMA,
+                    "count": list.len(),
+                    "unlocks": list,
+                });
+                rep.raw_stdout(&serde_json::to_string_pretty(&value).unwrap_or_default());
+            } else {
+                rep.raw_stdout(&format!("已解锁成就 {} 项", unlocks.unlocks.len()));
+                for (id, at) in &unlocks.unlocks {
+                    rep.raw_stdout(&format!("{id}\t{at}"));
+                }
+            }
+            Outcome::ok(
+                "achievements",
+                None,
+                format!("本地已解锁 {} 项成就", unlocks.unlocks.len()),
+            )
+        }
+        Command::AchievementsSync => {
+            let config = match load_config(parsed) {
+                Ok(config) => config,
+                Err(err) => return Outcome::error("achievements", &err, None, None),
+            };
+            for warning in config.warnings() {
+                rep.warn(warning);
+            }
+            let ctx = Ctx::new(parsed.root.clone());
+            crate::achievements::sync_global(&ctx, &config, rep);
+            Outcome::ok("achievements", None, "成就同步完成")
+        }
+        _ => unreachable!("run_achievements only handles achievements commands"),
     }
 }
 
@@ -932,6 +987,20 @@ fn parse(args: &[String]) -> Result<ParsedArgs> {
         }
         "help" | "--help" | "-h" => Command::Help,
         "version" | "--version" | "-V" => Command::Version,
+        "achievements" => {
+            let Some(sub) = iter.next() else {
+                return Err(LinkError::config("achievements 需要子命令 status 或 sync"));
+            };
+            match sub.as_str() {
+                "status" => Command::AchievementsStatus,
+                "sync" => Command::AchievementsSync,
+                other => {
+                    return Err(LinkError::config(format!(
+                        "未知的 achievements 子命令 {other:?}（支持 status/sync）"
+                    )));
+                }
+            }
+        }
         "mods" => {
             let Some(sub) = iter.next() else {
                 return Err(LinkError::config("mods 需要子命令 list/check/test/run"));
