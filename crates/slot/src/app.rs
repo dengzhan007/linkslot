@@ -1711,6 +1711,7 @@ pub struct App {
     ach_notices: std::collections::VecDeque<(String, String)>,
     /// Rows for the shelf's per-game achievement page (loaded on open).
     game_ach_rows: Option<Vec<String>>,
+    game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     invalidated_faces: Vec<TexId>,
@@ -2145,6 +2146,7 @@ impl App {
             ach_baseline: None,
             ach_notices: std::collections::VecDeque::new(),
             game_ach_rows: None,
+            game_ach_rules: None,
             shelves,
             shelf_at,
             invalidated_faces: Vec::new(),
@@ -4994,7 +4996,11 @@ impl App {
         }
         let count = match kind {
             0 => self.game_menu_rows().len(),
-            ACHIEVEMENTS_PAGE => crate::achievements::ACHIEVEMENTS.len().max(1),
+            ACHIEVEMENTS_PAGE => self
+                .game_ach_rows
+                .as_ref()
+                .map_or(crate::achievements::ACHIEVEMENTS.len(), Vec::len)
+                .max(1),
             1 => self.cheat_rows.len().max(1),
             2 => slot_ui::navigation::help(self.language).len(),
             3 => self.link_admin().0.len().max(1),
@@ -5070,6 +5076,15 @@ impl App {
                 }
             }
             3 => self.link_admin_press(index),
+            ACHIEVEMENTS_PAGE => {
+                if let Some(rule) = self
+                    .game_ach_rules
+                    .as_ref()
+                    .and_then(|rules| rules.get(index))
+                {
+                    self.say_notice(rule.title.clone(), rule.description.clone());
+                }
+            }
             GUIDE_MISSING => self.utility = Some((0, 0)),
             4 => {
                 if index == 0 {
@@ -6680,30 +6695,34 @@ impl App {
     /// Build the achievement list for the cart currently under the cursor and
     /// open it as the shelf's secondary-menu page.
     fn open_game_achievements(&mut self) {
-        self.game_ach_rows = Some(self.game_achievement_rows());
+        let (rows, rules) = self.game_achievements();
+        self.game_ach_rows = Some(rows);
+        self.game_ach_rules = rules;
         self.utility = Some((ACHIEVEMENTS_PAGE, 0));
     }
 
-    fn game_achievement_rows(&self) -> Vec<String> {
+    fn game_achievements(
+        &self,
+    ) -> (Vec<String>, Option<Vec<crate::cheevos::Rule>>) {
         let lang = self.language;
+        let none = vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
         let Some(root) = &self.root else {
-            return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+            return (none, None);
         };
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
-            return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+            return (none, None);
         };
         let set = match crate::cheevos::load_for_stem(root, cart.platform.dir_name(), &cart.stem) {
             Ok(Some(set)) => set,
-            Ok(None) => {
-                return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
-            }
+            Ok(None) => return (none, None),
             Err(error) => {
                 eprintln!("slot: achievements: {error}");
-                return vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+                return (none, None);
             }
         };
         let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
-        set.rules
+        let rows = set
+            .rules
             .iter()
             .map(|rule| {
                 let mark = if unlocks.unlocks.contains_key(&rule.id) {
@@ -6713,7 +6732,49 @@ impl App {
                 };
                 format!("{mark} {}  +{}", rule.title, rule.points)
             })
-            .collect()
+            .collect();
+        (rows, Some(set.rules))
+    }
+
+    fn game_achievement_summary(&self, cart: &Cart, lang: slot_i18n::Language) -> (String, u32, u32) {
+        let Some(root) = &self.root else {
+            return (
+                slot_i18n::t(lang, "device.app.achievement.none").to_string(),
+                0,
+                0,
+            );
+        };
+        let Ok(Some(set)) = crate::cheevos::load_for_stem(root, cart.platform.dir_name(), &cart.stem)
+        else {
+            return (
+                slot_i18n::t(lang, "device.app.achievement.none").to_string(),
+                0,
+                0,
+            );
+        };
+        let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
+        let total = set.rules.len() as u32;
+        let done = set
+            .rules
+            .iter()
+            .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+            .count() as u32;
+        let points: u32 = set
+            .rules
+            .iter()
+            .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+            .map(|rule| rule.points)
+            .sum();
+        let summary = slot_i18n::t_args(
+            lang,
+            "device.app.achievement.game_summary",
+            &[
+                ("unlocked", done.to_string().as_str()),
+                ("total", total.to_string().as_str()),
+                ("points", points.to_string().as_str()),
+            ],
+        );
+        (summary, done, total)
     }
 
     fn open_quick_row(&mut self, row: QuickRow) {
@@ -13058,9 +13119,7 @@ impl App {
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
         self.achievement_init();
-        let achievements = crate::achievements::summary(lang, &self.achievements);
-        let ach_done = crate::achievements::unlocked_count(&self.achievements) as u32;
-        let ach_total = crate::achievements::ACHIEVEMENTS.len() as u32;
+        let (achievements, ach_done, ach_total) = self.game_achievement_summary(&cart, lang);
         let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {

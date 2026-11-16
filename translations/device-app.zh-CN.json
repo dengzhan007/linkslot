@@ -236,6 +236,7 @@
   "device.app.intro.stats_never": "尚未游玩",
   "device.app.achievement.title": "成就",
   "device.app.achievement.summary": "成就 {unlocked}/{total} · 累计 {points} 分",
+  "device.app.achievement.game_summary": "本游戏成就 {unlocked}/{total} · {points} 分",
   "device.app.achievement.unlocked": "成就解锁",
   "device.app.achievement.none": "本游戏暂无成就",
   "device.app.achievement.unit_seconds": "秒",

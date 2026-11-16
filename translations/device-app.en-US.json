@@ -236,6 +236,7 @@
   "device.app.intro.stats_never": "Never played",
   "device.app.achievement.title": "Achievements",
   "device.app.achievement.summary": "Achievements {unlocked}/{total} · {points} pts",
+  "device.app.achievement.game_summary": "Game achievements {unlocked}/{total} · {points} pts",
   "device.app.achievement.unlocked": "Achievement unlocked",
   "device.app.achievement.none": "No achievements for this game",
   "device.app.achievement.unit_seconds": "s",
