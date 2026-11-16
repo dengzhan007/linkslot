@@ -35,6 +35,37 @@ pub fn list(shared: &Shared, _request: &Request) -> Response {
     )
 }
 
+pub fn badge(shared: &Shared, request: &Request) -> Response {
+    let platform = match query(request, "platform") {
+        Ok(Some(value)) => value.to_ascii_uppercase(),
+        Ok(None) => return Response::error(400, "缺少 platform 参数"),
+        Err(response) => return response,
+    };
+    let id = match query(request, "id") {
+        Ok(Some(value)) => value,
+        Ok(None) => return Response::error(400, "缺少 id 参数"),
+        Err(response) => return response,
+    };
+    if platform.is_empty()
+        || !platform.chars().all(|character| character.is_ascii_alphanumeric())
+        || id.is_empty()
+        || id.len() > 10
+        || !id.chars().all(|character| character.is_ascii_digit())
+    {
+        return Response::error(400, "成就图标参数不合法");
+    }
+    let path = shared
+        .root
+        .join("linkSlot/Achievements/badges")
+        .join(&platform)
+        .join(format!("{id}.png"));
+    match std::fs::read(path) {
+        Ok(bytes) => Response::new(200, "image/png", bytes)
+            .with_header("Cache-Control", "public, max-age=86400"),
+        Err(_) => Response::error(404, "没有该成就图标"),
+    }
+}
+
 pub fn game(shared: &Shared, request: &Request) -> Response {
     let platform = match query(request, "platform") {
         Ok(Some(value)) => value,
@@ -57,6 +88,17 @@ pub fn game(shared: &Shared, request: &Request) -> Response {
         .iter()
         .map(|rule| {
             let at = unlocks.unlocks.get(&rule.id).copied();
+            let badge = rule
+                .id
+                .rsplit(':')
+                .next()
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                .map(|id| {
+                    format!(
+                        "/api/achievements/badge?platform={}&id={id}",
+                        set.game.platform
+                    )
+                });
             json!({
                 "id": rule.id,
                 "title": rule.title,
@@ -64,6 +106,7 @@ pub fn game(shared: &Shared, request: &Request) -> Response {
                 "points": rule.points,
                 "unlocked": at.is_some(),
                 "at": at,
+                "badge": badge,
             })
         })
         .collect();

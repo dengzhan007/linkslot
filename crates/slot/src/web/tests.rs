@@ -3630,12 +3630,17 @@ fn achievements_api_lists_installed_games_and_one_game() {
     write_file(
         root,
         "linkSlot/Achievements/defs/FC/Contra.json",
-        r#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"魂斗罗"},"achievements":[{"id":"local:look-up","title":"测试：向上看","description":"按住上","points":1,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.as_bytes(),
+        r#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"魂斗罗"},"achievements":[{"id":"ra:4266","title":"初入丛林","description":"通过第 1 关：丛林。","points":5,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.as_bytes(),
     );
     write_file(
         root,
         "linkSlot/Achievements/games/FC/deadbeef.json",
-        r#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{"local:look-up":100},"updated_at":100}"#.as_bytes(),
+        r#"{"schema":1,"platform":"FC","sha256":"deadbeef","unlocks":{"ra:4266":100},"updated_at":100}"#.as_bytes(),
+    );
+    write_file(
+        root,
+        "linkSlot/Achievements/badges/FC/4266.png",
+        b"test-badge-png",
     );
     let shared = test_support::test_shared(root.to_path_buf());
 
@@ -3655,6 +3660,15 @@ fn achievements_api_lists_installed_games_and_one_game() {
     assert_eq!(value["game"]["title"], "魂斗罗");
     assert_eq!(value["summary"]["unlocked"], 1);
     assert_eq!(value["summary"]["total"], 1);
-    assert_eq!(value["achievements"][0]["id"], "local:look-up");
+    assert_eq!(value["achievements"][0]["id"], "ra:4266");
     assert_eq!(value["achievements"][0]["unlocked"], true);
+    assert_eq!(
+        value["achievements"][0]["badge"],
+        "/api/achievements/badge?platform=FC&id=4266"
+    );
+
+    let badge = get(&shared, "/api/achievements/badge", "platform=FC&id=4266");
+    assert_eq!(badge.status, 200);
+    assert_eq!(badge.content_type, "image/png");
+    assert_eq!(badge.body, b"test-badge-png");
 }

@@ -64,6 +64,19 @@ RA 的 `dorequest.php?r=patch&g=<game id>` 返回的 JSON，支持两种外层�
 - 条件是否合法由 rcheevos 在设备上激活时判断（失败会跳过该条并打日志）；
 - 转好的 RA 数据不要随发布包分发，由用户自己生成/导入。
 
+## 成就图标
+
+RA 的徽章是公开图片，可以按成就 ID 下载：
+
+```bash
+python tools/ra_fetch_badges.py \
+  --api contra-1447.api.json \
+  --platform FC \
+  --out linkSlot/Achievements/badges/FC
+```
+
+`contra-1447.api.json` 是 `API_GetGameExtended.php` 的返回；脚本会读取每条的 `BadgeName`，下载成 `<成就ID>.png`。复制到卡带上的同一路径后，Web 成就页会显示缩略图。
+
 ## 后续
 
 - 增加 GBA / SFC / GB / MD 的 RA hash 与内存映射；

@@ -738,6 +738,17 @@
       }
 
       row.appendChild(mark);
+      if (achievement.badge) {
+        var badge = document.createElement('img');
+        badge.className = 'ach-badge';
+        badge.src = achievement.badge;
+        badge.alt = '';
+        badge.loading = 'lazy';
+        badge.onerror = function () {
+          badge.remove();
+        };
+        row.appendChild(badge);
+      }
       row.appendChild(body);
       row.appendChild(meta);
       list.appendChild(row);
