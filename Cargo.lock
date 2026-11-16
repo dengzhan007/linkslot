@@ -2490,6 +2490,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "slot-cheevos"
+version = "1.0.2"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "slot-device"
 version = "1.0.2"
 
