@@ -119,7 +119,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
-        ["快进", "快进声音", "倒带", "震动", "存档设置", "成就"]
+        ["快进", "快进声音", "倒带", "震动", "存档设置"]
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -171,7 +171,6 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::SystemUpgrade,
             QuickRow::Game,
             QuickRow::SaveSettings,
-            QuickRow::Achievements,
             QuickRow::ButtonLayout,
             QuickRow::ButtonSettings,
             QuickRow::SystemSettings,

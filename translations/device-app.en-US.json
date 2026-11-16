@@ -229,6 +229,7 @@
     "device.app.shelf.hold_intro": "Hold for game intro",
     "device.app.intro.back_scroll": "Back · ↓ scroll",
     "device.app.intro.delete_cart": "Delete cartridge",
+    "device.app.intro.achievements": "Achievements",
     "device.app.rebuild.caching_labels": "Caching new labels",
     "device.app.intro.has_manual": "Includes manual",
   "device.app.intro.stats": "Played {plays} times · last {when}",

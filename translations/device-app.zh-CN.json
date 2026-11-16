@@ -229,6 +229,7 @@
     "device.app.shelf.hold_intro": "长按查看游戏介绍",
     "device.app.intro.back_scroll": "返回 · ↓ 滚动",
     "device.app.intro.delete_cart": "删除卡带",
+    "device.app.intro.achievements": "查看成就",
     "device.app.rebuild.caching_labels": "正在缓存新标签",
     "device.app.intro.has_manual": "内含说明书",
   "device.app.intro.stats": "已玩 {plays} 次 · 最近 {when}",

@@ -26,7 +26,6 @@ pub enum QuickRow {
     BlueLight,
     Game,
     SaveSettings,
-    Achievements,
     LoadGba,
     SaveGba,
     LoadGb,
@@ -128,7 +127,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 87] = [
+    pub const ALL: [QuickRow; 86] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -144,7 +143,6 @@ impl QuickRow {
         QuickRow::BlueLight,
         QuickRow::Game,
         QuickRow::SaveSettings,
-        QuickRow::Achievements,
         QuickRow::LoadGba,
         QuickRow::SaveGba,
         QuickRow::LoadGb,
@@ -334,13 +332,12 @@ impl QuickRow {
         QuickRow::ControlPreset,
     ];
 
-    pub const GAME: [QuickRow; 6] = [
+    pub const GAME: [QuickRow; 5] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
         QuickRow::Rumble,
         QuickRow::SaveSettings,
-        QuickRow::Achievements,
     ];
 
     pub const SAVES: [QuickRow; 8] = [
@@ -418,7 +415,7 @@ impl QuickRow {
             | QuickRow::Rewind
             | QuickRow::Rumble
             | QuickRow::SaveSettings
-            | QuickRow::Achievements => &QuickRow::GAME,
+            => &QuickRow::GAME,
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::LoadGba
@@ -545,8 +542,7 @@ impl QuickRow {
             QuickRow::BlueLight => "蓝",
             QuickRow::Game => "游",
             QuickRow::SaveSettings => "存",
-            QuickRow::Achievements => "成",
-            QuickRow::DefaultLoad => "读",
+                QuickRow::DefaultLoad => "读",
             QuickRow::LoadGba => "读",
             QuickRow::LoadGb => "读",
             QuickRow::LoadGbc => "读",
@@ -638,8 +634,7 @@ impl QuickRow {
             QuickRow::BlueLight => "B",
             QuickRow::Game => "G",
             QuickRow::SaveSettings => "S",
-            QuickRow::Achievements => "A",
-            QuickRow::DefaultLoad => "L",
+                QuickRow::DefaultLoad => "L",
             QuickRow::LoadGba => "L",
             QuickRow::LoadGb => "L",
             QuickRow::LoadGbc => "L",
@@ -728,8 +723,7 @@ impl QuickRow {
             QuickRow::Brightness => '\u{f185}',
             QuickRow::BlueLight => '\u{f0eb}',
             QuickRow::Game => '\u{f11b}',
-            QuickRow::Achievements => '\u{f091}',
-            QuickRow::SaveSettings
+                QuickRow::SaveSettings
             | QuickRow::SaveGba
             | QuickRow::SaveGb
             | QuickRow::SaveGbc => '\u{f0c7}',
@@ -823,7 +817,7 @@ impl QuickRow {
             | QuickRow::Rewind
             | QuickRow::Rumble
             | QuickRow::SaveSettings
-            | QuickRow::Achievements => Some(QuickRow::Game),
+            => Some(QuickRow::Game),
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::LoadGba
@@ -926,8 +920,7 @@ impl QuickRow {
             QuickRow::BlueLight => "device.quick.label.blue_light",
             QuickRow::Game => "device.quick.label.game",
             QuickRow::SaveSettings => "device.quick.label.save_settings",
-            QuickRow::Achievements => "device.quick.label.achievements",
-            QuickRow::LoadGba => "device.quick.label.load_gba",
+                QuickRow::LoadGba => "device.quick.label.load_gba",
             QuickRow::SaveGba => "device.quick.label.save_gba",
             QuickRow::LoadGb => "device.quick.label.load_gb",
             QuickRow::SaveGb => "device.quick.label.save_gb",
@@ -1027,7 +1020,6 @@ impl QuickRow {
                 | QuickRow::Game
                 | QuickRow::Network
                 | QuickRow::SaveSettings
-                | QuickRow::Achievements
                 | QuickRow::ShelfKeys
                 | QuickRow::ShortcutMap
                 | QuickRow::ButtonLayout

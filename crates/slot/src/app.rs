@@ -1233,6 +1233,8 @@ pub struct GameIntroFaces {
     /// Separate cap face for Y so it matches the B cap instead of being plain
     /// text inside the B label.
     pub hint_delete: (TexId, u32, u32),
+    /// X on the card opens the per-game achievement list.
+    pub hint_achievements: (TexId, u32, u32),
     /// "已玩 N 次 · 最近 YYYY-MM-DD HH:MM:SS" under the description.
     pub stats: Option<(TexId, u32, u32)>,
     /// "成就 3/15 · 累计 25 分" progress line under the stats.
@@ -1711,6 +1713,7 @@ pub struct App {
     ach_notices: std::collections::VecDeque<(String, String)>,
     /// Rows for the shelf's per-game achievement page (loaded on open).
     game_ach_rows: Option<Vec<String>>,
+    achievements_from_intro: bool,
     game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
@@ -2146,6 +2149,7 @@ impl App {
             ach_baseline: None,
             ach_notices: std::collections::VecDeque::new(),
             game_ach_rows: None,
+        achievements_from_intro: false,
             game_ach_rules: None,
             shelves,
             shelf_at,
@@ -3020,7 +3024,6 @@ impl App {
 
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
         match row {
-            QuickRow::Achievements => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::ColourCorrection => Some(QuickValue::flag(self.state.colour_correction)),
@@ -4963,18 +4966,22 @@ impl App {
                 }
                 _ => {}
             }
-            self.utility =
-                if kind == 1
-                    || ((kind == 2
-                        || kind == GAME_HELP
-                        || kind == GUIDE_MISSING
-                        || kind == ACHIEVEMENTS_PAGE)
-                        && matches!(self.phase, Phase::Playing { .. }))
-                {
-                    Some((0, 0))
-                } else {
-                    None
-                };
+            let reopen_intro = kind == ACHIEVEMENTS_PAGE
+                && std::mem::take(&mut self.achievements_from_intro);
+            self.utility = if kind == 1
+                || ((kind == 2
+                    || kind == GAME_HELP
+                    || kind == GUIDE_MISSING
+                    || kind == ACHIEVEMENTS_PAGE)
+                    && matches!(self.phase, Phase::Playing { .. }))
+            {
+                Some((0, 0))
+            } else {
+                None
+            };
+            if reopen_intro && matches!(self.phase, Phase::Shelf) {
+                self.open_game_intro();
+            }
             return;
         }
         if self.utility_is_notice() {
@@ -5479,6 +5486,13 @@ impl App {
                 }
                 Action::GbaDown(Btn::Y) if !closing => {
                     self.utility = Some((10, 0));
+                }
+                Action::GbaDown(Btn::X) if !closing => {
+                    // The card is the context; open its achievements directly
+                    // and return to this card when B closes the list.
+                    self.game_intro = None;
+                    self.open_game_achievements();
+                    self.achievements_from_intro = true;
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.close_game_intro();
@@ -6712,7 +6726,13 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
             return (none, None);
         };
-        let set = match crate::cheevos::load_for_stem(root, cart.platform.dir_name(), &cart.stem) {
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let set = match crate::cheevos::load_for_game(
+            root,
+            cart.platform.dir_name(),
+            &sha256,
+            &cart.stem,
+        ) {
             Ok(Some(set)) => set,
             Ok(None) => return (none, None),
             Err(error) => {
@@ -6744,8 +6764,12 @@ impl App {
                 0,
             );
         };
-        let Ok(Some(set)) = crate::cheevos::load_for_stem(root, cart.platform.dir_name(), &cart.stem)
-        else {
+        let Ok(Some(set)) = crate::cheevos::load_for_game(
+            root,
+            cart.platform.dir_name(),
+            &crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom)),
+            &cart.stem,
+        ) else {
             return (
                 slot_i18n::t(lang, "device.app.achievement.none").to_string(),
                 0,
@@ -6788,10 +6812,6 @@ impl App {
             return self.begin_shortcut_capture(shortcut);
         }
         match row {
-            QuickRow::Achievements => {
-                self.phase = Phase::Shelf;
-                self.open_game_achievements();
-            }
             QuickRow::DateTime => {
                 self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
             }
@@ -8586,7 +8606,6 @@ impl App {
         }
         let s = &mut self.state;
         match row {
-            QuickRow::Achievements => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {
@@ -10701,7 +10720,7 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_delete];
+        let hints = [faces.hint, faces.hint_achievements, faces.hint_delete];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {

@@ -1151,6 +1151,13 @@ impl Frontend {
             paper_rgb,
             crate::app::INTRO_INK,
         );
+        let hint_achievements = slot_ui::hint_face_ink(
+            "X",
+            slot_i18n::t(lang, "device.app.intro.achievements"),
+            crate::app::INTRO_INK,
+            paper_rgb,
+            crate::app::INTRO_INK,
+        );
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
         // happen before the new stats faces are uploaded: otherwise the new
@@ -1183,8 +1190,19 @@ impl Frontend {
         let hint_tex = compositor.create_texture(hint.w, hint.h, &hint.rgba);
         let hint_delete_tex =
             compositor.create_texture(hint_delete.w, hint_delete.h, &hint_delete.rgba);
-        self.intro_texs
-            .extend([plate_tex, title_tex, body_tex, hint_tex, hint_delete_tex]);
+        let hint_achievements_tex = compositor.create_texture(
+            hint_achievements.w,
+            hint_achievements.h,
+            &hint_achievements.rgba,
+        );
+        self.intro_texs.extend([
+            plate_tex,
+            title_tex,
+            body_tex,
+            hint_tex,
+            hint_delete_tex,
+            hint_achievements_tex,
+        ]);
         self.session
             .app_mut()
             .set_game_intro_faces(GameIntroFaces {
@@ -1196,6 +1214,7 @@ impl Frontend {
                 video: None,
                 hint: (hint_tex, hint.w, hint.h),
                 hint_delete: (hint_delete_tex, hint_delete.w, hint_delete.h),
+                hint_achievements: (hint_achievements_tex, hint_achievements.w, hint_achievements.h),
                 stats: stats_tex,
                 achievements: achievements_tex,
             });
