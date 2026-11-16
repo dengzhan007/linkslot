@@ -107,6 +107,8 @@ if [ "$RELEASE" = 1 ]; then
 	snes9x_commit=$(python3 "$ROOT/build/manifest.py" get snes9x commit)
 	[ -f "$DIR/System/linkSlot/licenses/snes9x-$snes9x_commit.tar.gz" ] &&
 		ok "snes9x 对应源码" || bad "缺少 snes9x 对应源码"
+	[ -f "$DIR/System/linkSlot/licenses/rcheevos-MIT.txt" ] &&
+		ok "rcheevos 许可证" || bad "缺少 rcheevos 许可证"
 fi
 
 if [ "$fail" -gt 0 ]; then

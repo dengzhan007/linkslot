@@ -202,6 +202,7 @@ run cp "$ROOT/README-ZH-CN.md" "$OUT/README-ZH-CN.md"
 run mkdir -p "$OUT/System/linkSlot/licenses"
 run cp -R "$ROOT/licenses/." "$OUT/System/linkSlot/licenses/"
 run cp "$ROOT/LICENSE" "$OUT/System/linkSlot/licenses/slot-GPL-3.0.txt"
+run cp "$ROOT/third_party/rcheevos/LICENSE" "$OUT/System/linkSlot/licenses/rcheevos-MIT.txt"
 
 for core in $(python3 "$ROOT/build/manifest.py" list); do
 	dylib=$(python3 "$ROOT/build/manifest.py" get "$core" dylib)
