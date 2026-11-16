@@ -2003,3 +2003,16 @@ dialog.mod-ui-dialog {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* -------------------------------------------------------------- 扩展包 */
+.pack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.pack-row:first-child { border-top: 0; }
+.pack-text { min-width: 0; }
+.pack-text b { overflow-wrap: anywhere; }

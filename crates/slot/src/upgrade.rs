@@ -69,9 +69,9 @@ struct Manifest {
 }
 
 #[derive(Debug)]
-struct ZipEntry {
-    name: String,
-    data: Vec<u8>,
+pub(crate) struct ZipEntry {
+    pub(crate) name: String,
+    pub(crate) data: Vec<u8>,
 }
 
 pub(crate) fn upgrade_dir(root: &Path) -> PathBuf {
@@ -388,7 +388,7 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
         .collect()
 }
 
-fn parse_zip(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
+pub(crate) fn parse_zip(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
     if data.len() < 22 {
         return Err("不是完整的 ZIP 文件".into());
     }

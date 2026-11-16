@@ -26,6 +26,7 @@ mod i18n;
 mod logs;
 mod mods;
 mod modui;
+mod packs;
 mod paths;
 mod play;
 pub(crate) mod roms;

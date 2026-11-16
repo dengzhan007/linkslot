@@ -925,6 +925,22 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
     </section>
 
     <section class="card">
+      <h2 data-i18n="web.about.packs">扩展包</h2>
+      <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心）。安装后重开对应卡带的插槽选择器即可使用，不需要解压或手动拷卡。</p>
+      <div class="field">
+        <label for="packFile" data-i18n="web.about.packsFile">扩展包（*.lsp）</label>
+        <input id="packFile" type="file" accept=".lsp,application/zip">
+      </div>
+      <div class="actions">
+        <button id="packInstall" class="btn primary" type="button" data-i18n="web.about.packsInstall">上传并安装</button>
+      </div>
+      <p id="packStatus" class="hint" role="status" data-i18n="web.about.packsEmpty">尚未安装扩展包。</p>
+      <div id="packList"></div>
+      <p class="hint" data-i18n="web.about.packsTrust">
+        只安装可信来源的扩展包：核心是原生代码，会以设备权限运行。
+      </p>
+    </section>
+    <section class="card">
       <h2 data-i18n="web.about.upgrade">系统升级</h2>
       <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 系统升级</b> <span data-i18n="web.about.upgradeHintTail">确认安装。升级会重启设备，但保留游戏、存档、配置和 mods。</span></p>
       <div class="field">

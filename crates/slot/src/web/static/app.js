@@ -55,6 +55,7 @@
     modsBusy: false,
     upgrade: null,
     upgradeBusy: false,
+    packs: [],
     upgradeXhr: null,
     uploadBusy: false,
     uploadInline: false,
@@ -7908,6 +7909,140 @@
     if ($('upgradeUpload')) $('upgradeUpload').addEventListener('click', uploadUpgrade);
   }
 
+  // ------------------------------------------------------------- 扩展包
+
+  function loadPacks() {
+    return api('/api/packs')
+      .then(function (result) {
+        state.packs = (result && result.packs) || [];
+        renderPacks();
+      })
+      .catch(function (error) {
+        var status = $('packStatus');
+        if (status) {
+          status.className = 'hint error';
+          status.textContent = t('web.about.packsLoadFailed', { message: error.message });
+        }
+      });
+  }
+
+  function renderPacks() {
+    var list = $('packList');
+    var status = $('packStatus');
+    if (!list) return;
+    list.textContent = '';
+    var packs = state.packs || [];
+    if (!packs.length) {
+      if (status) {
+        status.className = 'hint';
+        status.textContent = t('web.about.packsEmpty');
+      }
+      return;
+    }
+    if (status) {
+      status.className = 'hint';
+      status.textContent = t('web.about.packsCount', { count: packs.length });
+    }
+    packs.forEach(function (pack) {
+      var row = document.createElement('div');
+      row.className = 'pack-row';
+      var text = document.createElement('div');
+      text.className = 'pack-text';
+      var name = document.createElement('b');
+      name.textContent = pack.name || pack.id;
+      var detail = document.createElement('span');
+      detail.className = 'muted small';
+      detail.textContent = t('web.about.packsVersion', {
+        id: pack.id,
+        version: pack.version
+      });
+      text.appendChild(name);
+      text.appendChild(document.createElement('br'));
+      text.appendChild(detail);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn small';
+      remove.textContent = t('web.about.packsRemove');
+      remove.addEventListener('click', function () {
+        removePack(pack.id);
+      });
+      row.appendChild(text);
+      row.appendChild(remove);
+      list.appendChild(row);
+    });
+  }
+
+  function installPack() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var input = $('packFile');
+    var file = input && input.files && input.files[0] ? input.files[0] : null;
+    if (!file) {
+      toast(t('web.about.packsChoose'), 'warn');
+      return;
+    }
+    if (!/\.lsp$/i.test(file.name || '')) {
+      toast(t('web.about.packsNotLsp'), 'error');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(t('web.about.packsTooLarge', { limit: uploadLimitText() }), 'error');
+      return;
+    }
+    var button = $('packInstall');
+    if (button) {
+      button.disabled = true;
+      button.textContent = t('web.about.packsInstalling');
+    }
+    var status = $('packStatus');
+    if (status) {
+      status.className = 'hint';
+      status.textContent = t('web.about.packsInstalling');
+    }
+    uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null)
+      .then(function (result) {
+        var pack = (result && result.pack) || {};
+        toast(
+          t('web.about.packsInstalled', {
+            id: pack.id || '?',
+            version: pack.version || '?'
+          }),
+          'ok',
+          7000
+        );
+        return loadPacks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.about.packsFailed'));
+        loadPacks();
+      })
+      .then(function () {
+        if (button) {
+          button.disabled = !isWritable();
+          button.textContent = t('web.about.packsInstall');
+        }
+        if (input) input.value = '';
+      });
+  }
+
+  function removePack(id) {
+    if (!window.confirm(t('web.about.packsRemoveConfirm', { id: id }))) return;
+    apiWrite('/api/packs/remove', { id: id })
+      .then(function () {
+        toast(t('web.about.packsRemoved', { id: id }), 'ok');
+        return loadPacks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.about.packsRemoveFailed'));
+      });
+  }
+
+  function bindPacks() {
+    if ($('packInstall')) $('packInstall').addEventListener('click', installPack);
+  }
+
   // One zip with Logs/ (including crash/) and version.json, named after the
   // machine and the local time, so a report can be handed over in one file.
   function exportLogs() {
@@ -7979,6 +8114,7 @@
     bindScan();
     bindUpgrade();
     bindLogExport();
+    bindPacks();
     bindSettings();
     loadI18n().then(function () {
       applyI18n();
