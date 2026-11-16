@@ -512,7 +512,7 @@ fn run_achievements(parsed: &ParsedArgs, rep: &mut Reporter) -> Outcome {
                 rep.warn(warning);
             }
             let ctx = Ctx::new(parsed.root.clone());
-            crate::achievements::sync_global(&ctx, &config, rep);
+            crate::achievements::sync_all(&ctx, &config, rep);
             Outcome::ok("achievements", None, "成就同步完成")
         }
         _ => unreachable!("run_achievements only handles achievements commands"),
