@@ -765,8 +765,12 @@ impl RetroCore for LibretroCore {
         let ram = self.memory(crate::ffi::MEMORY_SYSTEM_RAM);
         if self.host.memory_regions.is_empty() {
             if let Some(ram) = ram {
-                if ram.len() >= 0x2_0000 {
-                    let base = 0x7E_0000usize;
+                let base = match ram.len() {
+                    0x2_0000 => Some(0x7E_0000usize),
+                    0x1_0000 => Some(0xFF_0000usize),
+                    _ => None,
+                };
+                if let Some(base) = base {
                     let offset = (address as usize).wrapping_sub(base);
                     if offset < ram.len() {
                         let count = (ram.len() - offset).min(out.len());

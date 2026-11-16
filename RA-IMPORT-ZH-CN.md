@@ -12,9 +12,9 @@
 | 平台 | RA hash | 设备求值 |
 |---|---|---|
 | FC/NES | 去 16 字节 iNES 头的 MD5 | ✅ 已支持 |
-| SFC/SNES | 有 512 字节 copier 头时去掉，再 MD5 | ⏳ 内存映射未接 |
-| GB / GBC / GBA | 整文件 MD5 | ⏳ 内存映射未接 |
-| MD | 暂不支持（header/interleave 规则待核对） | ⏳ |
+| SFC/SNES | 有 512 字节 copier 头时去掉，再 MD5 | ✅ 0x7E0000 WRAM fallback（待真机） |
+| GB / GBC / GBA | 整文件 MD5 | ✅ SET_MEMORY_MAPS（mgba/gpsp，待真机） |
+| MD | 暂不支持 hash（header 规则待核对） | ⏳ 64KB fallback 已写，待真机 |
 
 > 设备目前只有 FC 的 SYSTEM_RAM 地址映射；其他平台先把定义准备好，求值要等 `SET_MEMORY_MAPS` / 各机种映射补上。
 
