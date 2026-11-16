@@ -740,10 +740,6 @@ impl Worker {
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
-        // P2-A memory probe: `SLOT_ACH_PROBE=1` logs SYSTEM_RAM once a
-        // second. Temporary until the achievement evaluator owns this hook.
-        let ach_probe = std::env::var_os("SLOT_ACH_PROBE").is_some();
-        let mut ach_probe_frames = 0u64;
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
@@ -1104,10 +1100,6 @@ impl Worker {
                     if let Some(cheevos) = cheevos.as_mut() {
                         cheevos.frame(core.as_ref(), &self.shared);
                     }
-                    if ach_probe && ach_probe_frames % 60 == 0 {
-                        probe_system_ram(&*core, ach_probe_frames);
-                    }
-                    ach_probe_frames = ach_probe_frames.wrapping_add(1);
                     let took = frame_began.elapsed();
                     if last {
                         drawn = took;
@@ -1795,29 +1787,6 @@ mod tests {
     }
 }
 
-/// P2-A probe: print a few SYSTEM_RAM bytes so a real device can confirm that
-/// the core exposes `RETRO_MEMORY_SYSTEM_RAM` and that the selected addresses
-/// change during play. Enabled by `SLOT_ACH_PROBE=1`; the achievement runtime
-/// will replace this hook.
-fn probe_system_ram(core: &dyn RetroCore, frame: u64) {
-    let Some(ram) = core.system_ram() else {
-        eprintln!("slot: ach-probe frame={frame} len=0 (no SYSTEM_RAM)");
-        return;
-    };
-    let at = |address: usize| ram.get(address).copied().unwrap_or(0);
-    let checksum = ram
-        .iter()
-        .fold(0u32, |sum, byte| sum.wrapping_add(u32::from(*byte)));
-    eprintln!(
-        "slot: ach-probe frame={frame} len={} 00={:02x} 18={:02x} bc={:02x} 07a0={:02x} sum={checksum:08x}",
-        ram.len(),
-        at(0x0000),
-        at(0x0018),
-        at(0x00bc),
-        at(0x07a0),
-    );
-}
-
 /// The active per-game achievement runtime. Created on the emu thread so the
 /// borrowed SYSTEM_RAM slice never crosses a thread boundary.
 struct CheevoRuntime {
@@ -1835,10 +1804,7 @@ impl CheevoRuntime {
                 Ok(()) => {
                     active.insert(rule.numeric, rule);
                 }
-                Err(error) => eprintln!(
-                    "slot: achievement {:?} skipped: {error}",
-                    rule.id
-                ),
+                Err(error) => eprintln!("slot: achievement {:?} skipped: {error}", rule.id),
             }
         }
         if active.is_empty() {
