@@ -166,6 +166,199 @@ pub fn status(root: &Path) -> Unlocks {
     read_local(root)
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2: per-game unlocks
+// ---------------------------------------------------------------------------
+
+/// Per-game unlock files written by the device:
+/// `linkSlot/Achievements/games/<platform>/<sha256>.json`.
+pub const GAMES_REL: &str = "linkSlot/Achievements/games";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameUnlocks {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub unlocks: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl GameUnlocks {
+    pub fn parse(bytes: &[u8]) -> Option<GameUnlocks> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(self)
+            .map_err(|err| LinkError::fs(format!("游戏成就文件生成失败：{err}")))?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.unlocks.is_empty() && self.updated_at == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MergedGame {
+    local: GameUnlocks,
+    cloud: GameUnlocks,
+    local_changed: bool,
+    cloud_changed: bool,
+}
+
+fn merge_game(local: &GameUnlocks, cloud: &GameUnlocks) -> MergedGame {
+    let mut unlocks = local.unlocks.clone();
+    for (id, at) in &cloud.unlocks {
+        unlocks
+            .entry(id.clone())
+            .and_modify(|current| *current = (*current).min(*at))
+            .or_insert(*at);
+    }
+    let merged = GameUnlocks {
+        schema: SCHEMA,
+        platform: local.platform.clone(),
+        sha256: local.sha256.clone(),
+        unlocks,
+        updated_at: local.updated_at.max(cloud.updated_at),
+    };
+    let touched = !merged.unlocks.is_empty() || merged.updated_at != 0;
+    MergedGame {
+        local: merged.clone(),
+        cloud: merged.clone(),
+        local_changed: touched
+            && (local.unlocks != merged.unlocks
+                || local.updated_at != merged.updated_at
+                || local.schema != SCHEMA),
+        cloud_changed: touched
+            && (cloud.unlocks != merged.unlocks
+                || cloud.updated_at != merged.updated_at
+                || cloud.schema != SCHEMA),
+    }
+}
+
+fn game_files(root: &Path) -> Vec<(String, String, PathBuf)> {
+    let base = root.join(GAMES_REL);
+    let Ok(platforms) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for platform in platforms.flatten() {
+        if !platform.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Some(platform_name) = platform.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(platform.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(sha) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            files.push((platform_name.clone(), sha.to_string(), path));
+        }
+    }
+    files
+}
+
+fn write_game(path: &Path, unlocks: &GameUnlocks) -> Result<()> {
+    store::atomic_write(path, &unlocks.to_bytes()?)
+}
+
+/// Best-effort sync of every per-game unlock file. Failures on one game are
+/// warnings and do not stop the others.
+pub fn sync_games(ctx: &Ctx, config: &Config, rep: &mut Reporter) {
+    let files = game_files(&ctx.root);
+    if files.is_empty() {
+        return;
+    }
+    let client = match DavClient::new(config, rep) {
+        Ok(client) => client,
+        Err(error) => {
+            rep.warn(format!("游戏成就同步失败（不影响存档结果）：{error}"));
+            return;
+        }
+    };
+    for (platform, sha, path) in files {
+        if let Err(error) = sync_one_game(ctx, &client, &platform, &sha, &path, rep) {
+            rep.warn(format!("游戏成就 {platform}/{sha} 同步失败：{error}"));
+        }
+    }
+}
+
+fn sync_one_game(
+    _ctx: &Ctx,
+    client: &DavClient,
+    platform: &str,
+    sha: &str,
+    path: &Path,
+    rep: &mut Reporter,
+) -> Result<()> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| LinkError::fs(format!("读取 {} 失败：{error}", path.display())))?;
+    let local = match GameUnlocks::parse(&bytes) {
+        Some(unlocks) if unlocks.schema <= SCHEMA => unlocks,
+        Some(_) => {
+            rep.warn(format!("{platform}/{sha} 成就文件版本不支持，跳过"));
+            return Ok(());
+        }
+        None => {
+            rep.warn(format!("{platform}/{sha} 成就文件损坏，跳过"));
+            return Ok(());
+        }
+    };
+    if local.is_empty() {
+        return Ok(());
+    }
+    let rel = [platform, sha, CLOUD_FILE];
+    let cloud = match client.get(rep, &rel)? {
+        None => GameUnlocks {
+            schema: SCHEMA,
+            platform: local.platform.clone(),
+            sha256: local.sha256.clone(),
+            ..GameUnlocks::default()
+        },
+        Some(bytes) => match GameUnlocks::parse(&bytes) {
+            Some(unlocks) if unlocks.schema == SCHEMA => unlocks,
+            Some(_) => {
+                rep.warn(format!("云端 {platform}/{sha} 成就版本不支持，跳过（不覆盖）"));
+                return Ok(());
+            }
+            None => {
+                rep.warn(format!("云端 {platform}/{sha} 成就已损坏，跳过（不覆盖）"));
+                return Ok(());
+            }
+        },
+    };
+    let merged = merge_game(&local, &cloud);
+    if merged.local_changed {
+        write_game(path, &merged.local)?;
+    }
+    if merged.cloud_changed {
+        client.ensure_dir(rep, &rel[..2])?;
+        client.put(rep, &rel, &merged.cloud.to_bytes()?)?;
+    }
+    Ok(())
+}
+
+/// Global + per-game unlock sync, called after the save sync.
+pub fn sync_all(ctx: &Ctx, config: &Config, rep: &mut Reporter) {
+    sync_global(ctx, config, rep);
+    sync_games(ctx, config, rep);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1020,7 +1020,7 @@ pub fn push(
         Err(err) => Outcome::error("push", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
-    achievements::sync_global(ctx, config, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
@@ -1037,7 +1037,7 @@ pub fn pull(
         Err(err) => Outcome::error("pull", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
-    achievements::sync_global(ctx, config, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
@@ -1055,7 +1055,7 @@ pub fn sync(
     };
     // Playtime only merges when every unit succeeded (or had nothing to do).
     sync_playtime(&outcome, ctx, config, unit, rep);
-    achievements::sync_global(ctx, config, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
