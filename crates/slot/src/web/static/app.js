@@ -622,6 +622,8 @@
 
   // -------------------------------------------------------------- 成就页
 
+  var achGames = [];
+
   function loadAchievements() {
     var list = $('achList');
     var select = $('achGameSelect');
@@ -632,40 +634,57 @@
     $('achBar').style.width = '0%';
     api('/api/achievements')
       .then(function (data) {
-        var games = (data && data.games) || [];
-        select.innerHTML = '';
-        if (!games.length) {
-          select.disabled = true;
-          list.textContent = t('web.achievements.noDefs');
-          return;
-        }
-        select.disabled = false;
-        games.forEach(function (game) {
-          var option = document.createElement('option');
-          var identity = game.sha256 || game.stem;
-          option.value = game.platform + '\u0000' + identity;
-          option.textContent =
-            game.title + ' (' + game.platform + ') ' +
-            (game.unlocked || 0) + '/' + (game.total || 0);
-          select.appendChild(option);
-        });
-        var saved = state.achGame;
-        var same = function (game) {
-          return game.platform + '\u0000' + (game.sha256 || game.stem) === saved;
-        };
-        var chosen = games.some(same)
-          ? saved
-          : games[0].platform + '\u0000' + (games[0].sha256 || games[0].stem);
-        select.value = chosen;
-        select.onchange = function () {
-          loadAchievementGame(select.value);
-        };
-        loadAchievementGame(chosen);
+        achGames = (data && data.games) || [];
+        if ($('achGameFilter')) $('achGameFilter').value = '';
+        fillAchSelect('');
       })
       .catch(function (error) {
         list.textContent = t('web.achievements.loadFailed');
         showError(error, t('web.achievements.loadFailed'));
       });
+  }
+
+  function fillAchSelect(query) {
+    var select = $('achGameSelect');
+    var list = $('achList');
+    var needle = (query || '').trim().toLowerCase();
+    var games = achGames.filter(function (game) {
+      if (!needle) return true;
+      var title = (game.title || '').toLowerCase();
+      var platform = (game.platform || '').toLowerCase();
+      return title.indexOf(needle) >= 0 || platform.indexOf(needle) >= 0;
+    });
+    select.innerHTML = '';
+    if (!games.length) {
+      select.disabled = true;
+      list.textContent = achGames.length
+        ? t('web.achievements.noMatch')
+        : t('web.achievements.noDefs');
+      $('achSummary').textContent = '';
+      $('achBar').style.width = '0%';
+      return;
+    }
+    select.disabled = false;
+    games.forEach(function (game) {
+      var option = document.createElement('option');
+      var identity = game.sha256 || game.stem;
+      option.value = game.platform + '\u0000' + identity;
+      option.textContent =
+        game.title + ' (' + game.platform + ') ' +
+        (game.unlocked || 0) + '/' + (game.total || 0);
+      select.appendChild(option);
+    });
+    var same = function (game) {
+      return game.platform + '\u0000' + (game.sha256 || game.stem) === state.achGame;
+    };
+    var chosen = games.some(same)
+      ? state.achGame
+      : games[0].platform + '\u0000' + (games[0].sha256 || games[0].stem);
+    select.value = chosen;
+    select.onchange = function () {
+      loadAchievementGame(select.value);
+    };
+    loadAchievementGame(chosen);
   }
 
   function loadAchievementGame(value) {
@@ -7986,6 +8005,11 @@
     });
     if ($('refreshAchievements')) {
       $('refreshAchievements').addEventListener('click', loadAchievements);
+    }
+    if ($('achGameFilter')) {
+      $('achGameFilter').addEventListener('input', function () {
+        fillAchSelect(this.value);
+      });
     }
   }
 

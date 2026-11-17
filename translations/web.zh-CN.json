@@ -76,6 +76,8 @@
     "web.common.reading": "正在读取…",
     "web.common.refresh": "刷新",
   "web.achievements.game": "游戏",
+    "web.achievements.search": "搜索游戏或平台",
+    "web.achievements.noMatch": "没有匹配的成就游戏。",
   "web.achievements.noDefs": "暂无已安装的成就定义。把定义放到 linkSlot/Achievements/defs/<平台>/ 后再刷新。",
   "web.achievements.gameFailed": "该游戏成就读取失败",
   "web.achievements.title": "成就",
