@@ -1661,6 +1661,13 @@ fn signed_deck_offset(index: usize, scroll: f32, count: usize) -> f32 {
     offset
 }
 
+/// 通知的类型：普通提示按键即走；成就通知只允许 SELECT 提前关闭。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Achievement,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -1696,8 +1703,8 @@ pub struct App {
     pub search_results: Option<SearchResults>,
     pub web_popup: Option<WebPopup>,
     pub link_popup: Option<LinkPopup>,
-    /// The non-blocking notice under the status bar: text plus when it started.
-    notice: Option<(String, String, Millis)>,
+    /// The non-blocking notice under the status bar: text, when it started, and its kind.
+    notice: Option<(String, String, Millis, NoticeKind)>,
     web: Option<WebServer>,
     web_starting: Option<Receiver<Result<WebServer, String>>>,
     web_cancel: bool,
@@ -5436,9 +5443,17 @@ impl App {
     pub fn apply(&mut self, action: Action) {
         self.last_input_at = self.now();
         // A notice is not a dialog: the press that dismisses it still does its
-        // usual job, so play never stalls behind the card.
+        // usual job, so play never stalls behind the card.  Achievement notices
+        // stay for their full five seconds; only SELECT closes them early.
         if matches!(action, Action::GbaDown(_) | Action::Insert) {
-            self.clear_notice();
+            match self.notice_kind() {
+                Some(NoticeKind::Achievement) => {
+                    if action == Action::GbaDown(Btn::Select) {
+                        self.clear_notice();
+                    }
+                }
+                _ => self.clear_notice(),
+            }
         }
         self.track_hold_exit(action);
         if self.power_menu.is_some() {
@@ -9518,7 +9533,7 @@ impl App {
         }
         if self.ach_notices.front().is_some() && self.notice_view().is_none() {
             if let Some((title, detail)) = self.ach_notices.pop_front() {
-                self.say_notice(title, detail);
+                self.say_achievement_notice(title, detail);
             }
         }
     }
@@ -10356,12 +10371,26 @@ impl App {
     /// Show the non-blocking notice.  A second one replaces the first: two
     /// stacked cards under the bar would be harder to read than either alone.
     pub fn say_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.notice = Some((title.into(), detail.into(), self.now()));
+        self.notice = Some((title.into(), detail.into(), self.now(), NoticeKind::Info));
+    }
+
+    /// 成就解锁通知：完整显示 5 秒，只允许 SELECT 提前关闭。
+    fn say_achievement_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.notice = Some((
+            title.into(),
+            detail.into(),
+            self.now(),
+            NoticeKind::Achievement,
+        ));
+    }
+
+    fn notice_kind(&self) -> Option<NoticeKind> {
+        self.notice.as_ref().map(|(_, _, _, kind)| *kind)
     }
 
     /// `(title, detail, shown_at)` while the notice is still on screen.
     pub fn notice_view(&self) -> Option<(&str, &str, Millis)> {
-        let (title, detail, shown) = self.notice.as_ref()?;
+        let (title, detail, shown, _kind) = self.notice.as_ref()?;
         if self.now().saturating_sub(*shown) >= slot_ui::notice::NOTICE_MS {
             return None;
         }
@@ -16469,6 +16498,45 @@ mod language_tests {
             app.language(),
             Language::EnUs,
             "a card that lost the file must not flip the menu mid-session"
+        );
+    }
+}
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    fn app() -> App {
+        App::new(Vec::new())
+    }
+
+    #[test]
+    fn an_ordinary_notice_dismisses_on_any_button() {
+        let mut app = app();
+        app.say_notice("saved", "ok");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.notice_view().is_none());
+    }
+
+    #[test]
+    fn an_achievement_notice_ignores_buttons_except_select() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5");
+        assert_eq!(app.notice_kind(), Some(NoticeKind::Achievement));
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(
+            app.notice_view().is_some(),
+            "a normal button dismissed the achievement notice"
+        );
+        app.apply(Action::Insert);
+        assert!(
+            app.notice_view().is_some(),
+            "insert dismissed the achievement notice"
+        );
+        app.apply(Action::GbaDown(Btn::Select));
+        assert!(
+            app.notice_view().is_none(),
+            "select did not dismiss the achievement notice"
         );
     }
 }
