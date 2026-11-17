@@ -19,6 +19,8 @@ use crate::sync::Ctx;
 use crate::webdav::DavClient;
 
 pub const SCHEMA: u32 = 1;
+/// 云端文件在同步期间可能被另一台设备改写；重新读取并重新合并的次数。
+const MERGE_ATTEMPTS: usize = 3;
 pub const LOCAL_REL: &str = "linkSlot/Achievements/unlocks.json";
 pub const CLOUD_FILE: &str = "achievements.json";
 
@@ -134,31 +136,66 @@ pub fn sync_global(ctx: &Ctx, config: &Config, rep: &mut Reporter) {
 fn try_sync(ctx: &Ctx, config: &Config, rep: &mut Reporter) -> Result<()> {
     let local = read_local(&ctx.root);
     let client = DavClient::new(config, rep)?;
-    let cloud = match client.get(rep, &[CLOUD_FILE])? {
-        None => Unlocks::default(),
-        Some(bytes) => match Unlocks::parse(&bytes) {
-            Some(unlocks) if unlocks.schema == SCHEMA => unlocks,
-            Some(_) => {
-                rep.warn("云端 achievements.json 版本不支持，跳过成就同步（不覆盖云端数据）");
-                return Ok(());
-            }
-            None => {
-                rep.warn("云端 achievements.json 已损坏，跳过成就同步（不覆盖云端数据）");
-                return Ok(());
-            }
-        },
+    let mut cloud = match read_global_cloud(&client, rep)? {
+        Some(cloud) => cloud,
+        None => return Ok(()),
     };
     if local.is_empty() && cloud.is_empty() {
         return Ok(());
     }
-    let merged = merge(&local, &cloud);
+
+    // Re-read just before the PUT: another device may have written since our
+    // first GET, and a blind overwrite would drop its unlocks until the next
+    // sync.  Merge again instead; this narrows the lost-update window to the
+    // GET/PUT gap.
+    let mut merged = merge(&local, &cloud);
+    let mut raced = false;
+    let mut wrote = false;
+    for _ in 0..MERGE_ATTEMPTS {
+        if !merged.cloud_changed {
+            break;
+        }
+        let latest = match read_global_cloud(&client, rep)? {
+            Some(cloud) => cloud,
+            None => return Ok(()),
+        };
+        if latest == cloud {
+            client.put(rep, &[CLOUD_FILE], &cloud_bytes(&merged.cloud)?)?;
+            wrote = true;
+            break;
+        }
+        raced = true;
+        cloud = latest;
+        merged = merge(&local, &cloud);
+    }
+
     if merged.local_changed {
         write_local(&ctx.root, &merged.local)?;
     }
-    if merged.cloud_changed {
+    if merged.cloud_changed && !wrote {
         client.put(rep, &[CLOUD_FILE], &cloud_bytes(&merged.cloud)?)?;
     }
+    if raced {
+        rep.warn("云端成就文件在同步期间被其他设备修改，已重新合并");
+    }
     Ok(())
+}
+
+fn read_global_cloud(client: &DavClient, rep: &mut Reporter) -> Result<Option<Unlocks>> {
+    match client.get(rep, &[CLOUD_FILE])? {
+        None => Ok(Some(Unlocks::default())),
+        Some(bytes) => match Unlocks::parse(&bytes) {
+            Some(unlocks) if unlocks.schema == SCHEMA => Ok(Some(unlocks)),
+            Some(_) => {
+                rep.warn("云端 achievements.json 版本不支持，跳过成就同步（不覆盖云端数据）");
+                Ok(None)
+            }
+            None => {
+                rep.warn("云端 achievements.json 已损坏，跳过成就同步（不覆盖云端数据）");
+                Ok(None)
+            }
+        },
+    }
 }
 
 /// Local status for `achievements status [--json]`.
@@ -320,34 +357,75 @@ fn sync_one_game(
         }
     };
     let rel = [platform, sha, CLOUD_FILE];
-    let cloud = match client.get(rep, &rel)? {
-        None => GameUnlocks {
+    let mut cloud = match read_game_cloud(client, &rel, &local, platform, sha, rep)? {
+        Some(cloud) => cloud,
+        None => return Ok(()),
+    };
+
+    let mut merged = merge_game(&local, &cloud);
+    let mut raced = false;
+    let mut wrote = false;
+    for _ in 0..MERGE_ATTEMPTS {
+        if !merged.cloud_changed {
+            break;
+        }
+        let latest = match read_game_cloud(client, &rel, &local, platform, sha, rep)? {
+            Some(cloud) => cloud,
+            None => return Ok(()),
+        };
+        if latest == cloud {
+            client.ensure_dir(rep, &rel[..2])?;
+            client.put(rep, &rel, &merged.cloud.to_bytes()?)?;
+            wrote = true;
+            break;
+        }
+        raced = true;
+        cloud = latest;
+        merged = merge_game(&local, &cloud);
+    }
+
+    if merged.local_changed {
+        write_game(path, &merged.local)?;
+    }
+    if merged.cloud_changed && !wrote {
+        client.ensure_dir(rep, &rel[..2])?;
+        client.put(rep, &rel, &merged.cloud.to_bytes()?)?;
+    }
+    if raced {
+        rep.warn(format!(
+            "云端 {platform}/{sha} 成就在同步期间被其他设备修改，已重新合并"
+        ));
+    }
+    Ok(())
+}
+
+fn read_game_cloud(
+    client: &DavClient,
+    rel: &[&str],
+    local: &GameUnlocks,
+    platform: &str,
+    sha: &str,
+    rep: &mut Reporter,
+) -> Result<Option<GameUnlocks>> {
+    match client.get(rep, rel)? {
+        None => Ok(Some(GameUnlocks {
             schema: SCHEMA,
             platform: local.platform.clone(),
             sha256: local.sha256.clone(),
             ..GameUnlocks::default()
-        },
+        })),
         Some(bytes) => match GameUnlocks::parse(&bytes) {
-            Some(unlocks) if unlocks.schema == SCHEMA => unlocks,
+            Some(unlocks) if unlocks.schema == SCHEMA => Ok(Some(unlocks)),
             Some(_) => {
                 rep.warn(format!("云端 {platform}/{sha} 成就版本不支持，跳过（不覆盖）"));
-                return Ok(());
+                Ok(None)
             }
             None => {
                 rep.warn(format!("云端 {platform}/{sha} 成就已损坏，跳过（不覆盖）"));
-                return Ok(());
+                Ok(None)
             }
         },
-    };
-    let merged = merge_game(&local, &cloud);
-    if merged.local_changed {
-        write_game(path, &merged.local)?;
     }
-    if merged.cloud_changed {
-        client.ensure_dir(rep, &rel[..2])?;
-        client.put(rep, &rel, &merged.cloud.to_bytes()?)?;
-    }
-    Ok(())
 }
 
 /// Global + per-game unlock sync, called after the save sync.
@@ -383,6 +461,30 @@ mod tests {
         assert_eq!(merged.cloud, merged.local);
         assert!(merged.local_changed);
         assert!(merged.cloud_changed);
+    }
+
+    #[test]
+    fn a_second_merge_round_keeps_a_concurrent_write() {
+        let game = |entries: &[(&str, u64)], updated_at: u64| GameUnlocks {
+            schema: SCHEMA,
+            platform: "FC".into(),
+            sha256: "a".repeat(64),
+            unlocks: entries
+                .iter()
+                .map(|(id, at)| ((*id).to_string(), *at))
+                .collect(),
+            updated_at,
+        };
+        let local = game(&[("ra:1", 100)], 100);
+        let first_cloud = game(&[("ra:2", 200)], 200);
+        let merged = merge_game(&local, &first_cloud);
+
+        // Another device wrote ra:3 after our GET but before our PUT.
+        let later_cloud = game(&[("ra:2", 200), ("ra:3", 300)], 300);
+        let merged = merge_game(&merged.local, &later_cloud);
+        assert_eq!(merged.local.unlocks.get("ra:1"), Some(&100));
+        assert_eq!(merged.local.unlocks.get("ra:2"), Some(&200));
+        assert_eq!(merged.local.unlocks.get("ra:3"), Some(&300));
     }
 
     #[test]
