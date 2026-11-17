@@ -1145,14 +1145,14 @@ impl Frontend {
             )
         };
         let hint_delete = slot_ui::hint_face_ink(
-            "Y",
+            "X",
             slot_i18n::t(lang, "device.app.intro.delete_cart"),
             crate::app::INTRO_INK,
             paper_rgb,
             crate::app::INTRO_INK,
         );
         let hint_achievements = slot_ui::hint_face_ink(
-            "X",
+            "Y",
             slot_i18n::t(lang, "device.app.intro.achievements"),
             crate::app::INTRO_INK,
             paper_rgb,

@@ -5508,12 +5508,13 @@ impl App {
                     intro.scroll = intro.scroll.saturating_sub(1);
                 }
                 Action::GbaDown(Btn::Y) if !closing => {
-                    self.utility = Some((10, 0));
+                    // Y is the easier key to reach; achievements are the
+                    // frequent read-only action.
+                    self.open_game_achievements();
                 }
                 Action::GbaDown(Btn::X) if !closing => {
-                    // The card stays open underneath; the list is an overlay,
-                    // so B only dismisses the list and reveals this card again.
-                    self.open_game_achievements();
+                    // X keeps the destructive action off the main button.
+                    self.utility = Some((10, 0));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.close_game_intro();
@@ -10910,7 +10911,7 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_achievements, faces.hint_delete];
+        let hints = [faces.hint, faces.hint_delete, faces.hint_achievements];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
