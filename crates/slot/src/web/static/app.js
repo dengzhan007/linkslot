@@ -1789,7 +1789,7 @@
     state.frontQuickBusy = !!busy;
     var game = state.selectedRom;
     var remaining = game ? frontQuickRemaining(game) : 5;
-    ['frontQuickCover', 'frontQuickBatch'].forEach(function (id) {
+    ['frontQuickCover', 'frontQuickUpload', 'frontQuickBatch'].forEach(function (id) {
       var button = $(id);
       if (button) button.disabled = !!busy || remaining <= 0;
     });
@@ -4523,6 +4523,24 @@
     if (frontQuickCover) {
       frontQuickCover.addEventListener('click', function () {
         if (state.selectedRom) frontQuickAddCover(state.selectedRom);
+      });
+    }
+    var frontQuickUpload = $('frontQuickUpload');
+    if (frontQuickUpload) {
+      frontQuickUpload.addEventListener('click', function () {
+        var input = $('frontQuickImage');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var frontQuickImageInput = $('frontQuickImage');
+    if (frontQuickImageInput) {
+      frontQuickImageInput.addEventListener('change', function () {
+        var files = frontQuickImageInput.files ? Array.prototype.slice.call(frontQuickImageInput.files) : [];
+        frontQuickImageInput.value = '';
+        if (state.selectedRom && files.length) frontQuickAddFiles(state.selectedRom, [files[0]]);
       });
     }
     var frontQuickBatch = $('frontQuickBatch');

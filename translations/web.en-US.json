@@ -813,6 +813,7 @@
     "web.rom.quickFrontTitle": "Quick fronts",
     "web.rom.quickFrontHint": "Keep the shell; change only the cover sticker.",
     "web.rom.quickFrontCover": "Use current cover",
+    "web.rom.quickFrontUpload": "Upload image as front",
     "web.rom.quickFrontBatch": "Add covers",
     "web.rom.quickFrontFit": "Cover fit",
     "web.rom.quickFrontContain": "Fit",

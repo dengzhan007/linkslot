@@ -813,6 +813,7 @@
     "web.rom.quickFrontTitle": "快速前盖",
     "web.rom.quickFrontHint": "外壳保持不变，只替换封面贴纸。",
     "web.rom.quickFrontCover": "用当前封面创建",
+    "web.rom.quickFrontUpload": "上传图片生成前盖",
     "web.rom.quickFrontBatch": "批量添加封面",
     "web.rom.quickFrontFit": "封面适配",
     "web.rom.quickFrontContain": "完整显示",

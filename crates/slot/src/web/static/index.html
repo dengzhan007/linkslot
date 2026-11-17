@@ -1097,6 +1097,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
             </div>
             <div class="front-quick-actions">
               <button class="btn primary" type="button" id="frontQuickCover" data-i18n="web.rom.quickFrontCover">用当前封面创建</button>
+              <button class="btn secondary" type="button" id="frontQuickUpload" data-i18n="web.rom.quickFrontUpload">上传图片生成前盖</button>
               <button class="btn secondary" type="button" id="frontQuickBatch" data-i18n="web.rom.quickFrontBatch">批量添加封面</button>
               <label class="front-quick-fit">
                 <span data-i18n="web.rom.quickFrontFit">封面适配</span>
@@ -1109,6 +1110,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
           </div>
         </div>
         <input id="frontQuickFile" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <input id="frontQuickImage" type="file" accept="image/png,image/jpeg,image/webp" hidden>
         <div class="front-list" id="frontList"></div>
         <div class="rom-cheat-row">
           <select id="frontModel" data-i18n-aria="web.rom.frontModel">
