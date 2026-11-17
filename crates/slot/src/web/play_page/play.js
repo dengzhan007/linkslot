@@ -548,7 +548,38 @@
     resumeGame();
   }
 
+  // EmulatorJS maps the top number row for P2, but not the numeric keypad and
+  // not every browser sends the same keyCode path.  Feed P2 numbers straight
+  // to the emulator while two-player mode is on, for both rows.
+  var P2_NUMBER_CONTROLS = {
+    49: 0, 50: 1, 51: 8, 52: 9, 53: 2, 54: 3,
+    97: 0, 98: 1, 99: 8, 100: 9, 101: 2, 102: 3
+  };
+
+  function p2Number(event, pressed) {
+    if (!state.twoPlayer || !state.emu || !state.emu.gameManager) return false;
+    var index = P2_NUMBER_CONTROLS[event.keyCode];
+    if (index === undefined) return false;
+    var tag = (event.target && event.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+    if (state.emu.isPopupOpen && state.emu.isPopupOpen()) return false;
+    try {
+      state.emu.gameManager.simulateInput(1, index, pressed ? 1 : 0);
+    } catch (error) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
   function bindKeys() {
+    window.addEventListener('keydown', function (event) {
+      if (!event.repeat) p2Number(event, true);
+    }, true);
+    window.addEventListener('keyup', function (event) {
+      p2Number(event, false);
+    }, true);
     window.addEventListener('keydown', forwardKeyToGame);
     window.addEventListener('keyup', forwardKeyToGame);
     window.addEventListener('blur', releaseAllInputs);
