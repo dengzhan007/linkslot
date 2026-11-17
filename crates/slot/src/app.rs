@@ -137,27 +137,16 @@ const PLAY_HOLD_MS: Millis = 500;
 const INTRO_HOLD_MS: Millis = 1200;
 /// A short still beat so the press registers before the cartridge moves.
 const INTRO_ANTICIPATION_MS: Millis = 120;
-/// Front-to-back squeeze of the cartridge: it starts on the press itself.
-const INTRO_FLIP_MS: Millis = 600;
-/// A beat with the back label facing the player before the card grows.
-const INTRO_BACK_MS: Millis = 60;
-/// The paper tongue slides out from under the back label.
-const INTRO_PULL_MS: Millis = 200;
-/// The sheet stays fully out for a beat, so the player sees the paper.
-const INTRO_TONGUE_HOLD_MS: Millis = 60;
-/// Unfolding the pulled-out page up into the full description card.
-const INTRO_ZOOM_MS: Millis = 160;
-/// Flip, pause and zoom, in that order; closing mirrors it.
+/// Pull the cartridge out toward the viewer (no flip to the back).
+const INTRO_CART_PULL_MS: Millis = 240;
+/// Slide the folded manual out above the cartridge.
+const INTRO_PAPER_MS: Millis = 200;
+/// Unfold the manual downward from its top edge.
+const INTRO_UNFOLD_MS: Millis = 320;
 const INTRO_OPEN_MS: Millis = INTRO_HOLD_MS;
-const _: () = assert!(
-    INTRO_ANTICIPATION_MS
-        + INTRO_FLIP_MS
-        + INTRO_BACK_MS
-        + INTRO_PULL_MS
-        + INTRO_TONGUE_HOLD_MS
-        + INTRO_ZOOM_MS
-        == INTRO_OPEN_MS
-);
+const _: () = assert!(INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAPER_MS
+    + INTRO_UNFOLD_MS
+    <= INTRO_OPEN_MS);
 /// Releasing B early plays the whole beat backwards over this span.
 const INTRO_CANCEL_MS: Millis = 260;
 const INTRO_CLOSE_MS: Millis = 420;
@@ -924,174 +913,6 @@ struct SyncModChoice {
     ui: Option<slot_mods::ActionUi>,
 }
 
-/// Rotation progress for the flip beat: front half, a short edge-on hold,
-/// then the back half.  The hold is what makes the turn legible at speed.
-fn flip_turn(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let front = 0.43;
-    let back = 0.57;
-    if t < front {
-        0.5 * (t / front)
-    } else if t <= back {
-        0.5
-    } else {
-        0.5 + 0.5 * ((t - back) / (1.0 - back))
-    }
-}
-
-/// Where the pulled-out paper tongue sits, in screen pixels: a strip hanging
-/// out of the cartridge just under its back label.
-fn intro_tongue_rect(
-    platform: Platform,
-    cart: (f32, f32, f32, f32),
-) -> (f32, f32, f32, f32) {
-    let cart_px = slot_ui::cart_art_box(platform);
-    let (lx, ly, lw, lh) = intro_back_label_box(platform);
-    let sx = cart.2 / cart_px.0 as f32;
-    let sy = cart.3 / cart_px.1 as f32;
-    let width = lw * 0.62 * sx;
-    // The sheet is tucked behind the label: it grows upwards from the label's
-    // top edge.  Its length follows the label, not the empty space above it —
-    // GB/GBC/FC labels sit low, so a fraction of `ly` pulled far too long a
-    // sheet out of them.
-    let bottom = cart.1 + ly * sy;
-    let height = (lh * 1.05).max(40.0) * sy;
-    (
-        cart.0 + (lx + lw * 0.5) * sx - width / 2.0,
-        bottom - height,
-        width,
-        height,
-    )
-}
-
-/// Draw the sheet at `progress` (0 = tucked behind the label, 1 = fully out).
-/// It grows upwards from the label's top edge, so the paper looks like it is
-/// being pulled out from behind the back label.
-fn draw_intro_tongue(rect: (f32, f32, f32, f32), progress: f32, out: &mut Vec<Draw>) {
-    let (x, y, w, full_h) = rect;
-    let h = full_h * progress.clamp(0.0, 1.0);
-    if h <= 0.5 || w <= 0.5 {
-        return;
-    }
-    let top = y + full_h - h;
-    let bottom = y + full_h;
-    let paper = [
-        INTRO_PAPER[0] as f32 / 255.0,
-        INTRO_PAPER[1] as f32 / 255.0,
-        INTRO_PAPER[2] as f32 / 255.0,
-        1.0,
-    ];
-    let border = [
-        INTRO_PAPER_BORDER[0] as f32 / 255.0,
-        INTRO_PAPER_BORDER[1] as f32 / 255.0,
-        INTRO_PAPER_BORDER[2] as f32 / 255.0,
-        1.0,
-    ];
-    let edge = [
-        (INTRO_PAPER[0] as f32 + 18.0).min(255.0) / 255.0,
-        (INTRO_PAPER[1] as f32 + 18.0).min(255.0) / 255.0,
-        (INTRO_PAPER[2] as f32 + 18.0).min(255.0) / 255.0,
-        1.0,
-    ];
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
-    let radius = 5.0f32.min(h / 2.0);
-    // Body from under the rounded top down to the pocket.
-    out.push(Draw::Rect {
-        x,
-        y: top + radius,
-        w,
-        h: h - radius,
-        colour: paper,
-    });
-    // Rounded leading edge.
-    let rows = radius.ceil() as u32;
-    for row in 0..rows {
-        let t = (row as f32 + 1.0) / rows as f32;
-        let inset = radius - (radius * radius - (radius * (1.0 - t)).powi(2)).max(0.0).sqrt();
-        out.push(Draw::Rect {
-            x: x + inset,
-            y: top + row as f32,
-            w: (w - inset * 2.0).max(1.0),
-            h: 1.0,
-            colour: paper,
-        });
-    }
-    // Fold crease near the pocket and the printed rules.
-    out.push(Draw::Rect {
-        x: x + 3.0,
-        y: bottom - 11.0,
-        w: (w - 6.0).max(1.0),
-        h: 1.0,
-        colour: border,
-    });
-    for i in 0..3 {
-        let line_y = top + 12.0 + i as f32 * 13.0;
-        if line_y + 1.5 < bottom - 14.0 {
-            out.push(Draw::Rect {
-                x: x + 10.0,
-                y: line_y,
-                w: (w - 20.0).max(2.0),
-                h: 1.5,
-                colour: [ink[0], ink[1], ink[2], 0.18],
-            });
-        }
-    }
-    // Light edge on the sides and a shadow line where it leaves the label.
-    out.push(Draw::Rect {
-        x: x - 1.0,
-        y: top + radius,
-        w: 1.0,
-        h: (h - radius).max(1.0),
-        colour: edge,
-    });
-    out.push(Draw::Rect {
-        x: x + w,
-        y: top + radius,
-        w: 1.0,
-        h: (h - radius).max(1.0),
-        colour: edge,
-    });
-    out.push(Draw::Rect {
-        x,
-        y: bottom - 1.0,
-        w,
-        h: 1.0,
-        colour: border,
-    });
-}
-
-/// The sheet casts a soft shadow on the cartridge just above its leading edge.
-fn draw_paper_shadow_on_cart(
-    tongue: (f32, f32, f32, f32),
-    progress: f32,
-    out: &mut Vec<Draw>,
-) {
-    let (x, y, w, full_h) = tongue;
-    let h = full_h * progress.clamp(0.0, 1.0);
-    if h <= 1.0 {
-        return;
-    }
-    let top = y + full_h - h;
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
-    for i in 0..3 {
-        out.push(Draw::Rect {
-            x: x - 1.0,
-            y: top - 3.0 + i as f32,
-            w: w + 2.0,
-            h: 1.0,
-            colour: [ink[0], ink[1], ink[2], 0.10 + i as f32 * 0.05],
-        });
-    }
-}
-
 /// A soft shadow plus a dark hairline around the cover/video, so bright box
 /// art (often white titles) does not melt into the paper.
 fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
@@ -1114,54 +935,47 @@ fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
     out.push(Draw::Rect { x: x + w, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
 }
 
-/// Unfold the finished card from the pulled-out tongue: the bottom edge moves
-/// down to the plate, the top edge rises faster, so the sheet grows upwards
-/// like a page being opened instead of a bitmap being scaled.
+/// Unfold the card downward from the top fold line.  The top edge stays fixed,
+/// the sheet only grows downward; the content fades in after the fold has
+/// passed its halfway point.  Text is scaled with the sheet for this short
+/// burst, which keeps the 2D renderer simple and still reads as paper opening.
 fn unfold_intro_draws(
     draws: Vec<Draw>,
-    tongue: (f32, f32, f32, f32),
+    top: f32,
+    width: f32,
+    height: f32,
     k: f32,
 ) -> Vec<Draw> {
-    let plate = (
-        (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
-        (OUT_H as f32 - INTRO_PLATE_H) / 2.0,
-        INTRO_PLATE_W,
-        INTRO_PLATE_H,
-    );
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let k_top = (k * 1.5).min(1.0);
-    let top = mix(tongue.1, plate.1, k_top);
-    let bottom = mix(tongue.1 + tongue.3, plate.1 + plate.3, k);
-    let width = mix(tongue.2, plate.2, k);
-    let centre = mix(tongue.0 + tongue.2 / 2.0, plate.0 + plate.2 / 2.0, k);
-    let rect = (centre - width / 2.0, top, width, (bottom - top).max(1.0));
-    let sx = rect.2 / plate.2;
-    let sy = rect.3 / plate.3;
-    let fade = k.clamp(0.0, 1.0);
+    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
+    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+    let left = plate_x + (INTRO_PLATE_W - width) / 2.0;
+    let sx = width / INTRO_PLATE_W;
+    let sy = height / INTRO_PLATE_H;
+    let fade = ease(((k - 0.62) / 0.38).clamp(0.0, 1.0));
     draws
         .into_iter()
         .map(|draw| match draw {
             Draw::Rect { x, y, w, h, mut colour } => {
                 colour[3] *= fade;
                 Draw::Rect {
-                    x: rect.0 + (x - plate.0) * sx,
-                    y: rect.1 + (y - plate.1) * sy,
+                    x: left + (x - plate_x) * sx,
+                    y: top + (y - plate_y) * sy,
                     w: w * sx,
                     h: h * sy,
                     colour,
                 }
             }
             Draw::Tex { x, y, w, h, tex, alpha } => Draw::Tex {
-                x: rect.0 + (x - plate.0) * sx,
-                y: rect.1 + (y - plate.1) * sy,
+                x: left + (x - plate_x) * sx,
+                y: top + (y - plate_y) * sy,
                 w: w * sx,
                 h: h * sy,
                 tex,
                 alpha: alpha * fade,
             },
             Draw::Turned { x, y, w, h, tex, alpha, turn } => Draw::Turned {
-                x: rect.0 + (x - plate.0) * sx,
-                y: rect.1 + (y - plate.1) * sy,
+                x: left + (x - plate_x) * sx,
+                y: top + (y - plate_y) * sy,
                 w: w * sx,
                 h: h * sy,
                 tex,
@@ -1171,6 +985,57 @@ fn unfold_intro_draws(
             other => other,
         })
         .collect()
+}
+
+/// The folded manual: a thin paper strip that slides out above the cartridge.
+fn draw_intro_manual(x: f32, y: f32, w: f32, h: f32, alpha: f32, out: &mut Vec<Draw>) {
+    let paper = [
+        INTRO_PAPER[0] as f32 / 255.0,
+        INTRO_PAPER[1] as f32 / 255.0,
+        INTRO_PAPER[2] as f32 / 255.0,
+        1.0,
+    ];
+    let border = [
+        INTRO_PAPER_BORDER[0] as f32 / 255.0,
+        INTRO_PAPER_BORDER[1] as f32 / 255.0,
+        INTRO_PAPER_BORDER[2] as f32 / 255.0,
+        1.0,
+    ];
+    out.push(Draw::Rect {
+        x: x + 4.0,
+        y: y + 5.0,
+        w,
+        h,
+        colour: [0.0, 0.0, 0.0, 0.22 * alpha],
+    });
+    out.push(Draw::Rect {
+        x,
+        y,
+        w,
+        h,
+        colour: [paper[0], paper[1], paper[2], alpha],
+    });
+    out.push(Draw::Rect {
+        x,
+        y,
+        w,
+        h: 2.0,
+        colour: [border[0], border[1], border[2], alpha],
+    });
+    out.push(Draw::Rect {
+        x,
+        y,
+        w: 2.0,
+        h,
+        colour: [border[0], border[1], border[2], alpha],
+    });
+    out.push(Draw::Rect {
+        x: x + w - 2.0,
+        y,
+        w: 2.0,
+        h,
+        colour: [border[0], border[1], border[2], alpha],
+    });
 }
 
 fn cloud_sync_choice(lang: Language) -> SyncModChoice {
@@ -10564,30 +10429,30 @@ impl App {
                 * (1.0
                     - ease((now.saturating_sub(cancel) as f32 / INTRO_CANCEL_MS as f32).min(1.0)))
         } else if let Some(since) = intro.closing {
-            // Close from wherever the opening got to, not from a full card:
-            // pressing B mid-flip must not snap the card open first.
             let at_close = progress(since.saturating_sub(intro.started));
             at_close
                 * (1.0 - ease((now.saturating_sub(since) as f32 / INTRO_CLOSE_MS as f32).min(1.0)))
         } else {
             progress(now.saturating_sub(intro.started))
         };
-        // One timeline from the press: lift (150 ms) → flip (420) → pause on
-        // the back label (110) → pull the page out (320).  The hold bar fills
-        // across the same 1000 ms, so the card and the bar finish together.
+
+        // One continuous beat on the same two objects:
+        //   hold -> pull cartridge -> slide manual -> unfold manual.
+        // The cart keeps its front face; the paper is never enlarged from its
+        // centre, it is slid out and then opened around its top edge.
         let ant_end = INTRO_ANTICIPATION_MS as f32 / INTRO_OPEN_MS as f32;
-        let flip_end = (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS) as f32 / INTRO_OPEN_MS as f32;
-        let pause_end =
-            (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS + INTRO_BACK_MS) as f32 / INTRO_OPEN_MS as f32;
-        let pull_end = (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS + INTRO_BACK_MS + INTRO_PULL_MS)
-            as f32
+        let cart_end =
+            (INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS) as f32 / INTRO_OPEN_MS as f32;
+        let paper_end = (INTRO_ANTICIPATION_MS
+            + INTRO_CART_PULL_MS
+            + INTRO_PAPER_MS) as f32
             / INTRO_OPEN_MS as f32;
-        let tongue_end = (INTRO_ANTICIPATION_MS
-            + INTRO_FLIP_MS
-            + INTRO_BACK_MS
-            + INTRO_PULL_MS
-            + INTRO_TONGUE_HOLD_MS) as f32
+        let unfold_end = (INTRO_ANTICIPATION_MS
+            + INTRO_CART_PULL_MS
+            + INTRO_PAPER_MS
+            + INTRO_UNFOLD_MS) as f32
             / INTRO_OPEN_MS as f32;
+
         let hidden = self.selected_stem();
         self.shelf()
             .draw_row(hidden.as_deref(), 0.0, 0.0, 1.0, out);
@@ -10608,8 +10473,6 @@ impl App {
             h: OUT_H as f32,
             colour: [0.0, 0.0, 0.0, 0.72 * ease((p / 0.62).min(1.0))],
         });
-        // The bar runs while the preview is still on its way; once the beat is
-        // committed it goes away and the card owns the screen.
         if !intro.armed && intro.cancel.is_none() && intro.closing.is_none() {
             let accent = self.shelves[self.shelf_at].0.accent();
             let bar_w = 150.0;
@@ -10637,101 +10500,100 @@ impl App {
                 ],
             });
         }
+
+        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+        let tab_w = INTRO_PLATE_W * 0.72;
+        let tab_h = 30.0;
+        let tab_x = (OUT_W as f32 - tab_w) / 2.0;
+        let tab_start = cart.1 + 6.0 - tab_h;
+
         if p < ant_end {
-            // Still frame: the press is acknowledged by the bar and the dim,
-            // then the cartridge turns.  No lift or tilt, so a quick tap does
-            // not look like the card wobbling.
-            self.draw_intro_flip(intro, 0.0, cart, out);
+            self.draw_intro_cart(cart, 1.0, 0.0, 0.0, 1.0, out);
             return;
         }
-        if p < flip_end {
-            let t = (p - ant_end) / (flip_end - ant_end);
-            self.draw_intro_flip(intro, t, cart, out);
+        if p < cart_end {
+            let t = ease(((p - ant_end) / (cart_end - ant_end)).min(1.0));
+            self.draw_intro_cart(cart, 1.0 + 0.16 * t, 0.0, -18.0 * t, 1.0, out);
             return;
         }
-        if p < pause_end {
-            // The back label is fully turned but has not grown yet.
-            self.draw_intro_flip(intro, 1.0, cart, out);
+        if p < paper_end {
+            let t = ease(((p - cart_end) / (paper_end - cart_end)).min(1.0));
+            let tab_y = tab_start + (plate_y - tab_start) * t;
+            // Paper first, cartridge second: the shell hides the part that is
+            // still inside it.
+            draw_intro_manual(tab_x, tab_y, tab_w, tab_h, 1.0, out);
+            self.draw_intro_cart(cart, 1.16, 0.0, -18.0, 1.0, out);
             return;
         }
-        // The manual slides out from behind the cartridge as a narrow tongue,
-        // then unfolds upward from its own top edge.  Paper first, cartridge
-        // second: the shell hides the part that is still inside.
-        let tongue = intro_tongue_rect(intro.platform, cart);
-        if p < pull_end {
-            let t = ((p - pause_end) / (pull_end - pause_end)).min(1.0);
-            let pull = 1.0 - (1.0 - t) * (1.0 - t);
-            self.draw_intro_flip(intro, 1.0, cart, out);
-            draw_paper_shadow_on_cart(tongue, pull, out);
-            draw_intro_tongue(tongue, pull, out);
-            return;
-        }
-        self.draw_intro_flip(intro, 1.0, cart, out);
-        draw_paper_shadow_on_cart(tongue, 1.0, out);
-        draw_intro_tongue(tongue, 1.0, out);
-        if p < tongue_end {
-            return;
-        }
-        let k = ease(((p - tongue_end) / (1.0 - tongue_end)).min(1.0));
+
+        let k = ease(((p - paper_end) / (unfold_end - paper_end).max(0.001)).min(1.0));
+        let width = tab_w + (INTRO_PLATE_W - tab_w) * ease((k * 1.6).min(1.0));
+        let height = tab_h + (INTRO_PLATE_H - tab_h) * k;
+        let cart_alpha = (1.0 - 0.9 * k).max(0.0);
+        self.draw_intro_cart(cart, 1.16, 18.0 * k, -18.0 + 12.0 * k, cart_alpha, out);
         if intro.faces.is_some() {
             let mut card = Vec::new();
             self.push_intro_card(intro, &mut card);
-            out.extend(unfold_intro_draws(card, tongue, k));
+            out.extend(unfold_intro_draws(card, plate_y, width, height, k));
         }
+        // The fold itself: a dark crease with a thin highlight below it.
+        let fx = (OUT_W as f32 - width) / 2.0;
+        let ink = [
+            INTRO_INK[0] as f32 / 255.0,
+            INTRO_INK[1] as f32 / 255.0,
+            INTRO_INK[2] as f32 / 255.0,
+        ];
+        out.push(Draw::Rect {
+            x: fx,
+            y: plate_y,
+            w: width,
+            h: 2.0,
+            colour: [ink[0], ink[1], ink[2], 0.55],
+        });
+        out.push(Draw::Rect {
+            x: fx,
+            y: plate_y + 2.0,
+            w: width,
+            h: 10.0,
+            colour: [0.0, 0.0, 0.0, 0.10 * (1.0 - k * 0.5)],
+        });
     }
 
-    /// Squeeze the cartridge around its vertical axis: front for the first half
-    /// of the beat, the paper back label for the second.
-    fn draw_intro_flip(
+    /// The selected cartridge, still showing its front face. It is scaled and
+    /// slid as one rigid object; it never flips or changes texture.
+    fn draw_intro_cart(
         &self,
-        intro: &GameIntro,
-        t: f32,
         cart: (f32, f32, f32, f32),
+        scale: f32,
+        dx: f32,
+        dy: f32,
+        alpha: f32,
         out: &mut Vec<Draw>,
     ) {
+        let Some(tex) = self.shelf().face(self.shelf().index) else {
+            return;
+        };
         let (x, y, w, h) = cart;
-        // Constant angular speed reads as a real turn; the middle of the beat
-        // holds briefly edge-on so the player sees which way it is going.
-        let angle = std::f32::consts::PI * flip_turn(t);
-        let scale_x = angle.cos().abs().max(0.02);
-        let width = (w * scale_x).max(1.0);
-        let at = x + (w - width) / 2.0;
-        if t < 0.5 {
-            if let Some(tex) = self.shelf().face(self.shelf().index) {
-                out.push(Draw::Tex {
-                    x: at,
-                    y,
-                    w: width,
-                    h,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-        } else if let Some((tex, _, _)) = intro.back {
-            out.push(Draw::Tex {
-                x: at,
-                y,
-                w: width,
-                h,
-                tex,
-                alpha: 1.0,
-            });
-        } else {
-            out.push(Draw::Rect {
-                x: at,
-                y,
-                w: width,
-                h,
-                colour: [
-                    INTRO_PAPER[0] as f32 / 255.0,
-                    INTRO_PAPER[1] as f32 / 255.0,
-                    INTRO_PAPER[2] as f32 / 255.0,
-                    1.0,
-                ],
-            });
-        }
+        let width = w * scale;
+        let height = h * scale;
+        let left = x + (w - width) / 2.0 + dx;
+        let top = y + (h - height) / 2.0 + dy;
+        out.push(Draw::Rect {
+            x: left + 6.0,
+            y: top + 10.0,
+            w: width,
+            h: height,
+            colour: [0.0, 0.0, 0.0, 0.35 * alpha],
+        });
+        out.push(Draw::Tex {
+            x: left,
+            y: top,
+            w: width,
+            h: height,
+            tex,
+            alpha,
+        });
     }
-
     /// The card contents, without the dim veil, so the zoom can transform them.
     fn push_intro_card(&self, intro: &GameIntro, out: &mut Vec<Draw>) {
         let Some(faces) = &intro.faces else {
@@ -16780,5 +16642,28 @@ mod cloud_notice_tests {
 
         assert_eq!(app.ach_notices.len(), 1);
         assert!(!root.join("linkSlot/Achievements/cloud-merged.json").exists());
+    }
+}
+#[cfg(test)]
+mod intro_tests {
+    use super::*;
+
+    #[test]
+    fn unfold_keeps_the_top_edge_fixed_and_grows_downward() {
+        let card = vec![Draw::Rect {
+            x: 40.0,
+            y: 30.0,
+            w: INTRO_PLATE_W,
+            h: INTRO_PLATE_H,
+            colour: [1.0, 1.0, 1.0, 1.0],
+        }];
+        let out = unfold_intro_draws(card, 30.0, 640.0, 378.0, 0.9);
+        match out[0] {
+            Draw::Rect { y, h, .. } => {
+                assert!((y - 30.0).abs() < 0.01, "top edge moved to {y}");
+                assert!((h - 378.0).abs() < 0.01, "height {h}");
+            }
+            _ => panic!("expected a rect"),
+        }
     }
 }
