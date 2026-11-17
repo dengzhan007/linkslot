@@ -1717,7 +1717,10 @@ pub struct App {
     ach_totals: crate::achievements::Totals,
     ach_ready: bool,
     ach_baseline: Option<(PathBuf, u64, u64)>,
-    ach_notices: std::collections::VecDeque<(String, String)>,
+    ach_notices: std::collections::VecDeque<(String, String, Option<Vec<u8>>)>,
+    /// Ordinary notices that arrived while an achievement notice was on
+    /// screen; shown after it ends so the unlock card is never replaced.
+    deferred_notices: std::collections::VecDeque<(String, String)>,
     /// Rows for the shelf's per-game achievement page (loaded on open).
     game_ach_rows: Option<Vec<String>>,
     game_ach_view: Option<Vec<slot_ui::navigation::BadgeRow>>,
@@ -2155,6 +2158,7 @@ impl App {
             ach_ready: false,
             ach_baseline: None,
             ach_notices: std::collections::VecDeque::new(),
+            deferred_notices: std::collections::VecDeque::new(),
             game_ach_rows: None,
             game_ach_view: None,
             game_ach_rules: None,
@@ -9004,6 +9008,7 @@ impl App {
 
     pub fn update(&mut self, dt: f32) {
         self.achievement_tick();
+        self.notice_tick();
         self.clock += dt as f64 * 1000.0;
         if self.front_deck.is_some() && self.core_picker.is_none() {
             self.close_front_deck();
@@ -9532,8 +9537,8 @@ impl App {
             self.achievement_init();
         }
         if self.ach_notices.front().is_some() && self.notice_view().is_none() {
-            if let Some((title, detail)) = self.ach_notices.pop_front() {
-                self.say_achievement_notice(title, detail, None);
+            if let Some((title, detail, badge)) = self.ach_notices.pop_front() {
+                self.say_achievement_notice(title, detail, badge);
             }
         }
     }
@@ -9557,6 +9562,7 @@ impl App {
                     self.ach_notices.push_back((
                         title.clone(),
                         format!("{name} · +{}", achievement.points),
+                        None,
                     ));
                 }
             }
@@ -10371,13 +10377,36 @@ impl App {
     /// Show the non-blocking notice.  A second one replaces the first: two
     /// stacked cards under the bar would be harder to read than either alone.
     pub fn say_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.notice = Some((
-            title.into(),
-            detail.into(),
-            self.now(),
-            NoticeKind::Info,
-            None,
-        ));
+        let title = title.into();
+        let detail = detail.into();
+        if self.notice_kind() == Some(NoticeKind::Achievement) && self.notice_view().is_some() {
+            if self.deferred_notices.len() >= 8 {
+                self.deferred_notices.pop_front();
+            }
+            self.deferred_notices.push_back((title, detail));
+            return;
+        }
+        self.notice = Some((title, detail, self.now(), NoticeKind::Info, None));
+    }
+
+    /// Queue an achievement notice; the current one is never replaced.
+    pub(crate) fn queue_achievement_notice(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        badge: Option<Vec<u8>>,
+    ) {
+        self.ach_notices.push_back((title.into(), detail.into(), badge));
+    }
+
+    fn notice_tick(&mut self) {
+        if self.notice_view().is_some() || !self.ach_notices.is_empty() {
+            return;
+        }
+        let Some((title, detail)) = self.deferred_notices.pop_front() else {
+            return;
+        };
+        self.notice = Some((title, detail, self.now(), NoticeKind::Info, None));
     }
 
     /// 成就解锁通知：完整显示 5 秒，只允许 SELECT 提前关闭。
@@ -16544,6 +16573,32 @@ mod notice_tests {
 
         app.apply(Action::GbaDown(Btn::A));
         assert_eq!(app.notice_badge(), Some(&[1, 2, 3, 4][..]));
+    }
+
+    #[test]
+    fn an_ordinary_notice_waits_for_the_achievement_notice() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", None);
+        app.say_notice("同步完成", "已拉取版本 7");
+        let (title, _, _) = app.notice_view().expect("the achievement notice is still there");
+        assert_eq!(title, "初入丛林");
+
+        app.apply(Action::GbaDown(Btn::Select));
+        app.notice_tick();
+        let (title, _, _) = app.notice_view().expect("the deferred notice appeared");
+        assert_eq!(title, "同步完成");
+    }
+
+    #[test]
+    fn a_second_achievement_notice_waits_for_the_first() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", None);
+        app.queue_achievement_notice("第二个成就", "+3", None);
+
+        app.apply(Action::GbaDown(Btn::Select));
+        app.achievement_tick();
+        let (title, _, _) = app.notice_view().expect("the queued achievement appeared");
+        assert_eq!(title, "第二个成就");
     }
 
     #[test]

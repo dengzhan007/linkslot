@@ -410,7 +410,7 @@ impl Session {
                 for id in newly {
                     if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
                         let badge = crate::cheevos::badge_rgba(&self.root, &set.game, rule, 44);
-                        self.app.say_achievement_notice(
+                        self.app.queue_achievement_notice(
                             "成就解锁",
                             format!("{} · +{}", rule.title, rule.points),
                             badge,
