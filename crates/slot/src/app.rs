@@ -134,22 +134,24 @@ pub const LINK_LOST_MS: Millis = 2000;
 const PLAY_HOLD_MS: Millis = 500;
 /// Hold B this long to commit to the intro; the bar and the animation both
 /// start on the press and finish together at this mark.
-const INTRO_HOLD_MS: Millis = 1200;
+const INTRO_HOLD_MS: Millis = 800;
 /// A short still beat so the press registers before the cartridge moves.
-const INTRO_ANTICIPATION_MS: Millis = 120;
+const INTRO_ANTICIPATION_MS: Millis = 100;
 /// Pull the cartridge out toward the viewer (no flip to the back).
-const INTRO_CART_PULL_MS: Millis = 240;
-/// Slide the folded manual out above the cartridge.
-const INTRO_PAPER_MS: Millis = 200;
-/// Unfold the manual downward from its top edge.
-const INTRO_UNFOLD_MS: Millis = 320;
+const INTRO_CART_PULL_MS: Millis = 200;
+/// Slide the finished, already-populated page up from behind the cartridge.
+const INTRO_PAGE_SLIDE_MS: Millis = 450;
 const INTRO_OPEN_MS: Millis = INTRO_HOLD_MS;
-const _: () = assert!(INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAPER_MS
-    + INTRO_UNFOLD_MS
+const _: () = assert!(INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS
+    + INTRO_PAGE_SLIDE_MS
     <= INTRO_OPEN_MS);
+/// Releasing B before this point plays the beat backwards; after it the
+/// opening finishes on its own ("a third of the page is already out").
+const INTRO_COMMIT_MS: Millis =
+    INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAGE_SLIDE_MS / 3;
 /// Releasing B early plays the whole beat backwards over this span.
-const INTRO_CANCEL_MS: Millis = 260;
-const INTRO_CLOSE_MS: Millis = 420;
+const INTRO_CANCEL_MS: Millis = 220;
+const INTRO_CLOSE_MS: Millis = 340;
 /// The description plate the card zooms out to.
 const INTRO_PLATE_W: f32 = 640.0;
 const INTRO_PLATE_H: f32 = 420.0;
@@ -935,107 +937,39 @@ fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
     out.push(Draw::Rect { x: x + w, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
 }
 
-/// Unfold the card downward from the top fold line.  The top edge stays fixed,
-/// the sheet only grows downward; the content fades in after the fold has
-/// passed its halfway point.  Text is scaled with the sheet for this short
-/// burst, which keeps the 2D renderer simple and still reads as paper opening.
-fn unfold_intro_draws(
-    draws: Vec<Draw>,
-    top: f32,
-    width: f32,
-    height: f32,
-    k: f32,
-) -> Vec<Draw> {
-    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
-    let left = plate_x + (INTRO_PLATE_W - width) / 2.0;
-    let sx = width / INTRO_PLATE_W;
-    let sy = height / INTRO_PLATE_H;
-    let fade = ease(((k - 0.62) / 0.38).clamp(0.0, 1.0));
+/// Move the already-composed card vertically, without changing its size or
+/// aspect ratio.  The content stays crisp while the sheet slides into place.
+fn translate_intro_draws(draws: Vec<Draw>, dy: f32) -> Vec<Draw> {
     draws
         .into_iter()
         .map(|draw| match draw {
-            Draw::Rect { x, y, w, h, mut colour } => {
-                colour[3] *= fade;
-                Draw::Rect {
-                    x: left + (x - plate_x) * sx,
-                    y: top + (y - plate_y) * sy,
-                    w: w * sx,
-                    h: h * sy,
-                    colour,
-                }
-            }
+            Draw::Rect { x, y, w, h, colour } => Draw::Rect {
+                x,
+                y: y + dy,
+                w,
+                h,
+                colour,
+            },
             Draw::Tex { x, y, w, h, tex, alpha } => Draw::Tex {
-                x: left + (x - plate_x) * sx,
-                y: top + (y - plate_y) * sy,
-                w: w * sx,
-                h: h * sy,
+                x,
+                y: y + dy,
+                w,
+                h,
                 tex,
-                alpha: alpha * fade,
+                alpha,
             },
             Draw::Turned { x, y, w, h, tex, alpha, turn } => Draw::Turned {
-                x: left + (x - plate_x) * sx,
-                y: top + (y - plate_y) * sy,
-                w: w * sx,
-                h: h * sy,
+                x,
+                y: y + dy,
+                w,
+                h,
                 tex,
-                alpha: alpha * fade,
+                alpha,
                 turn,
             },
             other => other,
         })
         .collect()
-}
-
-/// The folded manual: a thin paper strip that slides out above the cartridge.
-fn draw_intro_manual(x: f32, y: f32, w: f32, h: f32, alpha: f32, out: &mut Vec<Draw>) {
-    let paper = [
-        INTRO_PAPER[0] as f32 / 255.0,
-        INTRO_PAPER[1] as f32 / 255.0,
-        INTRO_PAPER[2] as f32 / 255.0,
-        1.0,
-    ];
-    let border = [
-        INTRO_PAPER_BORDER[0] as f32 / 255.0,
-        INTRO_PAPER_BORDER[1] as f32 / 255.0,
-        INTRO_PAPER_BORDER[2] as f32 / 255.0,
-        1.0,
-    ];
-    out.push(Draw::Rect {
-        x: x + 4.0,
-        y: y + 5.0,
-        w,
-        h,
-        colour: [0.0, 0.0, 0.0, 0.22 * alpha],
-    });
-    out.push(Draw::Rect {
-        x,
-        y,
-        w,
-        h,
-        colour: [paper[0], paper[1], paper[2], alpha],
-    });
-    out.push(Draw::Rect {
-        x,
-        y,
-        w,
-        h: 2.0,
-        colour: [border[0], border[1], border[2], alpha],
-    });
-    out.push(Draw::Rect {
-        x,
-        y,
-        w: 2.0,
-        h,
-        colour: [border[0], border[1], border[2], alpha],
-    });
-    out.push(Draw::Rect {
-        x: x + w - 2.0,
-        y,
-        w: 2.0,
-        h,
-        colour: [border[0], border[1], border[2], alpha],
-    });
 }
 
 fn cloud_sync_choice(lang: Language) -> SyncModChoice {
@@ -10443,14 +10377,9 @@ impl App {
         let ant_end = INTRO_ANTICIPATION_MS as f32 / INTRO_OPEN_MS as f32;
         let cart_end =
             (INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS) as f32 / INTRO_OPEN_MS as f32;
-        let paper_end = (INTRO_ANTICIPATION_MS
+        let page_end = (INTRO_ANTICIPATION_MS
             + INTRO_CART_PULL_MS
-            + INTRO_PAPER_MS) as f32
-            / INTRO_OPEN_MS as f32;
-        let unfold_end = (INTRO_ANTICIPATION_MS
-            + INTRO_CART_PULL_MS
-            + INTRO_PAPER_MS
-            + INTRO_UNFOLD_MS) as f32
+            + INTRO_PAGE_SLIDE_MS) as f32
             / INTRO_OPEN_MS as f32;
 
         let hidden = self.selected_stem();
@@ -10502,11 +10431,6 @@ impl App {
         }
 
         let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
-        let tab_w = INTRO_PLATE_W * 0.72;
-        let tab_h = 30.0;
-        let tab_x = (OUT_W as f32 - tab_w) / 2.0;
-        let tab_start = cart.1 + 6.0 - tab_h;
-
         if p < ant_end {
             self.draw_intro_cart(cart, 1.0, 0.0, 0.0, 1.0, out);
             return;
@@ -10516,47 +10440,28 @@ impl App {
             self.draw_intro_cart(cart, 1.0 + 0.16 * t, 0.0, -18.0 * t, 1.0, out);
             return;
         }
-        if p < paper_end {
-            let t = ease(((p - cart_end) / (paper_end - cart_end)).min(1.0));
-            let tab_y = tab_start + (plate_y - tab_start) * t;
-            // Paper first, cartridge second: the shell hides the part that is
-            // still inside it.
-            draw_intro_manual(tab_x, tab_y, tab_w, tab_h, 1.0, out);
-            self.draw_intro_cart(cart, 1.16, 0.0, -18.0, 1.0, out);
-            return;
-        }
 
-        let k = ease(((p - paper_end) / (unfold_end - paper_end).max(0.001)).min(1.0));
-        let width = tab_w + (INTRO_PLATE_W - tab_w) * ease((k * 1.6).min(1.0));
-        let height = tab_h + (INTRO_PLATE_H - tab_h) * k;
-        let cart_alpha = (1.0 - 0.9 * k).max(0.0);
-        self.draw_intro_cart(cart, 1.16, 18.0 * k, -18.0 + 12.0 * k, cart_alpha, out);
+        // The page is already fully rendered; it is pulled up from behind the
+        // cartridge rather than scaled from a blank sheet.  The cart stays in
+        // front while the top of the page emerges, then fades as the page
+        // takes over.
+        let t = ease(((p - cart_end) / (page_end - cart_end).max(0.001)).min(1.0));
+        let start_y = cart.1 + cart.3 - 8.0;
+        let page_y = start_y + (plate_y - start_y) * t;
+        let cart_alpha = (1.0 - 0.9 * t).max(0.0);
+        self.draw_intro_cart(cart, 1.16, 8.0 * t, -18.0 + 18.0 * t, cart_alpha, out);
         if intro.faces.is_some() {
             let mut card = Vec::new();
             self.push_intro_card(intro, &mut card);
-            out.extend(unfold_intro_draws(card, plate_y, width, height, k));
+            out.extend(translate_intro_draws(card, page_y - plate_y));
+            out.push(Draw::Rect {
+                x: (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
+                y: page_y - 4.0,
+                w: INTRO_PLATE_W,
+                h: 4.0,
+                colour: [0.0, 0.0, 0.0, 0.18],
+            });
         }
-        // The fold itself: a dark crease with a thin highlight below it.
-        let fx = (OUT_W as f32 - width) / 2.0;
-        let ink = [
-            INTRO_INK[0] as f32 / 255.0,
-            INTRO_INK[1] as f32 / 255.0,
-            INTRO_INK[2] as f32 / 255.0,
-        ];
-        out.push(Draw::Rect {
-            x: fx,
-            y: plate_y,
-            w: width,
-            h: 2.0,
-            colour: [ink[0], ink[1], ink[2], 0.55],
-        });
-        out.push(Draw::Rect {
-            x: fx,
-            y: plate_y + 2.0,
-            w: width,
-            h: 10.0,
-            colour: [0.0, 0.0, 0.0, 0.10 * (1.0 - k * 0.5)],
-        });
     }
 
     /// The selected cartridge, still showing its front face. It is scaled and
@@ -13053,12 +12958,17 @@ impl App {
         }
     }
 
-    /// B was released before the beat finished: play the preview backwards.
+    /// B was released: either play the preview backwards, or, once the manual
+    /// is at least half out, commit and let the opening finish on its own.
     fn cancel_game_intro(&mut self) {
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
-            if intro.cancel.is_none() && intro.closing.is_none() {
-                intro.cancel = Some(now);
+            if intro.cancel.is_none() && intro.closing.is_none() && !intro.armed {
+                if now.saturating_sub(intro.started) >= INTRO_COMMIT_MS {
+                    intro.armed = true;
+                } else {
+                    intro.cancel = Some(now);
+                }
             }
         }
     }
@@ -16649,7 +16559,7 @@ mod intro_tests {
     use super::*;
 
     #[test]
-    fn unfold_keeps_the_top_edge_fixed_and_grows_downward() {
+    fn sliding_the_page_keeps_its_size() {
         let card = vec![Draw::Rect {
             x: 40.0,
             y: 30.0,
@@ -16657,11 +16567,12 @@ mod intro_tests {
             h: INTRO_PLATE_H,
             colour: [1.0, 1.0, 1.0, 1.0],
         }];
-        let out = unfold_intro_draws(card, 30.0, 640.0, 378.0, 0.9);
+        let out = translate_intro_draws(card, 180.0);
         match out[0] {
-            Draw::Rect { y, h, .. } => {
-                assert!((y - 30.0).abs() < 0.01, "top edge moved to {y}");
-                assert!((h - 378.0).abs() < 0.01, "height {h}");
+            Draw::Rect { y, w, h, .. } => {
+                assert!((y - 210.0).abs() < 0.01, "y {y}");
+                assert!((w - INTRO_PLATE_W).abs() < 0.01, "w {w}");
+                assert!((h - INTRO_PLATE_H).abs() < 0.01, "h {h}");
             }
             _ => panic!("expected a rect"),
         }

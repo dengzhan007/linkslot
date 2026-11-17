@@ -1645,7 +1645,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             upload(compositor, &mut self.notice_tex, face);
             self.notice_shown = Some(key);
         }
-        let alpha = slot_ui::notice::notice_alpha(shown, self.now());
+        // `shown` comes from the app clock; the frontend clock starts at a
+        // different point, so using it here made five-second notices expire
+        // after about one second.
+        let alpha = slot_ui::notice::notice_alpha(shown, self.session.app().now());
         if alpha <= 0.0 {
             return;
         }
