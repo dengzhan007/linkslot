@@ -470,6 +470,18 @@ impl Session {
             emu.set_volume(self.app.output_volume());
         }
         self.collect_cheevos();
+        let progress = self
+            .emu
+            .as_ref()
+            .map(|emu| emu.achievement_progress())
+            .unwrap_or_default();
+        self.app.set_achievement_progress(progress);
+        let progress = self
+            .emu
+            .as_ref()
+            .map(|emu| emu.achievement_progress())
+            .unwrap_or_default();
+        self.app.set_achievement_progress(progress);
         if let Some((client_id, transport)) = self.app.take_link_transport() {
             // Every link is a session now: the socket is kept between games, so
             // it starts life here rather than inside a worker; `sync_link`

@@ -309,6 +309,8 @@ pub struct BadgeRow {
     pub points: String,
     pub unlocked: bool,
     pub badge: Option<Vec<u8>>,
+    /// Measured progress (value, target) when the definition has one.
+    pub progress: Option<(u32, u32)>,
 }
 
 /// Achievement list: five larger rows with a badge, title, one-line
@@ -464,6 +466,22 @@ pub fn panel_badged(
                 22.0,
                 if row.unlocked { check_ink } else { sub_ink },
             );
+            if let Some((measured, target)) = row.progress {
+                if target > 0 {
+                    let text = format!("{measured}/{target}");
+                    kb::draw_left(
+                        &mut face,
+                        &text,
+                        10.0,
+                        8.0,
+                        110.0,
+                        SIDE + CARD_W - 140.0,
+                        y + 27.0,
+                        14.0,
+                        sub_ink,
+                    );
+                }
+            }
         }
     }
     let pages = rows.len().max(1).div_ceil(ICON_ROWS);

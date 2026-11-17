@@ -31,6 +31,12 @@ type ReadMemory = unsafe extern "C" fn(u32, *mut u8, u32, *mut c_void) -> u32;
 extern "C" {
     fn rc_runtime_alloc() -> *mut c_void;
     fn rc_runtime_destroy(runtime: *mut c_void);
+    fn rc_runtime_get_achievement_measured(
+        runtime: *mut c_void,
+        id: u32,
+        measured: *mut u32,
+        target: *mut u32,
+    ) -> c_int;
     fn rc_runtime_activate_achievement(
         runtime: *mut c_void,
         id: u32,
@@ -204,6 +210,16 @@ impl Runtime {
         events
     }
 
+    /// Measured progress for one active achievement, if it has a target.
+    pub fn measured(&self, id: u32) -> Option<(u32, u32)> {
+        let mut value = 0u32;
+        let mut target = 0u32;
+        let ok = unsafe {
+            rc_runtime_get_achievement_measured(self.raw, id, &mut value, &mut target)
+        };
+        (ok != 0 && target > 0).then_some((value.min(target), target))
+    }
+
     /// Reset hit counts and trigger state (load/rewind/resume).
     pub fn reset(&mut self) {
         unsafe { rc_runtime_reset(self.raw) };
@@ -267,6 +283,26 @@ mod tests {
                 .any(|event| event.id == 2 && event.event == Event::Triggered),
             "expected the transition to trigger: {second:?}"
         );
+    }
+
+    #[test]
+    fn measured_progress_is_reported_with_its_target() {
+        let mut runtime = Runtime::new().expect("rcheevos runtime");
+        runtime
+            .activate(9, "M:0xH00bc=100")
+            .expect("measured condition parses");
+        let mut ram = nes_ram();
+        ram[0xbc] = 37;
+        runtime.frame(&ram);
+        assert_eq!(runtime.measured(9), Some((37, 100)));
+    }
+
+    #[test]
+    fn an_achievement_without_a_target_has_no_progress() {
+        let mut runtime = Runtime::new().expect("rcheevos runtime");
+        runtime.activate(10, "0xH00bc=1").expect("condition parses");
+        runtime.frame(&nes_ram());
+        assert_eq!(runtime.measured(10), None);
     }
 
     #[test]

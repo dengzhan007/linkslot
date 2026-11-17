@@ -1725,6 +1725,8 @@ pub struct App {
     game_ach_rows: Option<Vec<String>>,
     game_ach_view: Option<Vec<slot_ui::navigation::BadgeRow>>,
     game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
+    /// Measured progress by runtime numeric id while a game runs.
+    ach_progress: std::collections::HashMap<u32, (u32, u32)>,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     invalidated_faces: Vec<TexId>,
@@ -2162,6 +2164,7 @@ impl App {
             game_ach_rows: None,
             game_ach_view: None,
             game_ach_rules: None,
+            ach_progress: std::collections::HashMap::new(),
             shelves,
             shelf_at,
             invalidated_faces: Vec::new(),
@@ -6787,6 +6790,7 @@ impl App {
                 points: format!("+{}", rule.points),
                 unlocked,
                 badge,
+                progress: self.ach_progress.get(&rule.numeric).copied(),
             });
         }
         (rows, Some(set.rules), Some(view))
@@ -10447,6 +10451,22 @@ impl App {
 
     pub fn clear_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Update the measured progress shown on the achievement page.
+    pub fn set_achievement_progress(&mut self, progress: Vec<(u32, u32, u32)>) {
+        let mut map = std::collections::HashMap::with_capacity(progress.len());
+        for (numeric, value, target) in progress {
+            if target > 0 {
+                map.insert(numeric, (value.min(target), target));
+            }
+        }
+        if let (Some(rules), Some(view)) = (&self.game_ach_rules, &mut self.game_ach_view) {
+            for (rule, row) in rules.iter().zip(view.iter_mut()) {
+                row.progress = map.get(&rule.numeric).copied();
+            }
+        }
+        self.ach_progress = map;
     }
 
     pub fn set_link_step_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
@@ -16622,5 +16642,47 @@ mod notice_tests {
             app.notice_view().is_none(),
             "select did not dismiss the achievement notice"
         );
+    }
+}
+#[cfg(test)]
+mod achievement_progress_tests {
+    use super::*;
+
+    fn rule(numeric: u32) -> crate::cheevos::Rule {
+        crate::cheevos::Rule {
+            numeric,
+            id: format!("ra:{numeric}"),
+            title: "测试成就".into(),
+            description: "desc".into(),
+            points: 5,
+            condition: "0xH00bc=1".into(),
+        }
+    }
+
+    fn row() -> slot_ui::navigation::BadgeRow {
+        slot_ui::navigation::BadgeRow {
+            title: "测试成就".into(),
+            subtitle: "desc".into(),
+            points: "+5".into(),
+            unlocked: false,
+            badge: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn measured_progress_reaches_the_page_rows() {
+        let mut app = App::new(Vec::new());
+        app.game_ach_rules = Some(vec![rule(1)]);
+        app.game_ach_view = Some(vec![row()]);
+
+        app.set_achievement_progress(vec![(1, 37, 100), (2, 5, 0)]);
+        assert_eq!(
+            app.game_ach_view.as_ref().unwrap()[0].progress,
+            Some((37, 100))
+        );
+
+        app.set_achievement_progress(vec![(1, 5, 0)]);
+        assert_eq!(app.game_ach_view.as_ref().unwrap()[0].progress, None);
     }
 }

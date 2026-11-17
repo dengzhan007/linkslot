@@ -161,6 +161,8 @@ struct Shared {
     clocked: Condvar,
     /// Achievements triggered by the emu thread, drained by the session.
     pending_cheevos: Mutex<Vec<u32>>,
+    /// Measured progress for the active achievements: (numeric, value, target).
+    ach_progress: Mutex<Vec<(u32, u32, u32)>>,
     /// A state load needs the achievement hit state cleared.
     cheevos_reset: AtomicBool,
 }
@@ -260,6 +262,7 @@ impl EmuHandle {
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
             pending_cheevos: Mutex::new(Vec::new()),
+            ach_progress: Mutex::new(Vec::new()),
             cheevos_reset: AtomicBool::new(false),
         });
         let (tx, rx) = channel();
@@ -295,6 +298,15 @@ impl EmuHandle {
             .pending_cheevos
             .lock()
             .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default()
+    }
+
+    /// Measured progress for the running game's achievements.
+    pub fn achievement_progress(&self) -> Vec<(u32, u32, u32)> {
+        self.shared
+            .ach_progress
+            .lock()
+            .map(|progress| progress.clone())
             .unwrap_or_default()
     }
 
@@ -1099,6 +1111,12 @@ impl Worker {
                     }
                     if let Some(cheevos) = cheevos.as_mut() {
                         cheevos.frame(core.as_ref(), &self.shared);
+                        let progress = cheevos.progress();
+                        if let Ok(mut shared_progress) = self.shared.ach_progress.lock() {
+                            if *shared_progress != progress {
+                                *shared_progress = progress;
+                            }
+                        }
                     }
                     let took = frame_began.elapsed();
                     if last {
@@ -1831,6 +1849,17 @@ impl CheevoRuntime {
                 }
             }
         }
+    }
+
+    fn progress(&self) -> Vec<(u32, u32, u32)> {
+        self.rules
+            .keys()
+            .filter_map(|id| {
+                self.runtime
+                    .measured(*id)
+                    .map(|(value, target)| (*id, value, target))
+            })
+            .collect()
     }
 
     fn reset(&mut self) {
