@@ -80,7 +80,18 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 
 ## 打包
 
-仓库自带构建脚本：
+核心包用本仓库的 `build/pack_lsp.py`；**成就包**用独立工具仓库
+`linkslot_tool`（命令 `linkslot-ra`）生成，不在本仓库：
+
+```bash
+linkslot-ra \
+  --patch-json tmp/contra-patch.json \
+  --rom "Games/FC/Contra (USA).nes" \
+  --badges-dir tmp/badges \
+  --out dist/packs/linkslot-pack-contra-1447-v1.0.0.lsp
+```
+
+核心包：
 
 ```bash
 python3 build/pack_lsp.py \

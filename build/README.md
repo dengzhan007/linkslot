@@ -13,6 +13,7 @@ build/
 ├─ clean-build.sh    # 用 git archive 导出干净树后完整出包（等价 fresh clone）
 ├─ modpack.py        # 把 mods/<id>/ 打成可分发的 mod ZIP（顶层 mods/<id>/）
 ├─ pack_lsp.py       # 把可选核心打成 .lsp 扩展包（Web 关于页上传安装）
+│                     # 成就包用独立工具 linkslot_tool（linkslot-ra）生成
 ├─ manifest.py       # 读取 manifest/cores.toml（无第三方依赖）
 ├─ skeleton.txt      # 卡目录骨架（由 gen-skeleton.py 从 root.rs DIRS 生成）
 ├─ container/        # 构建镜像 Dockerfile
