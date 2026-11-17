@@ -614,7 +614,7 @@ while IFS= read -r file; do
     cp "$file" "$tmp" || fail "无法写入 $rel"
     mv -f "$tmp" "$dest" || fail "无法提交 $rel"
 done < "$UP/files.list"
-VER=$(/lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot_sync" version 2>&1 || true)
+VER=$(/lib/ld-linux-aarch64.so.1 "$SYS/linkSlot/bin/linkslot_sync" version 2>&1 || true)
 case "$VER" in
     *mods=1*) ;;
     *) log "new linkSlot failed: $VER"; fail "新 linkSlot 无法运行" ;;
@@ -638,6 +638,12 @@ log "rebooting is the app's job"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_helper_runs_the_binary_from_the_new_layout() {
+        let script = helper_script();
+        assert!(script.contains("$SYS/linkSlot/bin/linkslot_sync"));
+        assert!(!script.contains("$SYS/bin/linkslot_sync"));
+    }
     use super::*;
 
     fn zip_store(files: &[(&str, &[u8])]) -> Vec<u8> {
