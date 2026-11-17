@@ -535,6 +535,7 @@
     } else if (tab === 'about') {
       renderAbout();
       loadUpgradeStatus();
+      loadSync();
     }
   }
 
