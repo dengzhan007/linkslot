@@ -131,7 +131,7 @@ impl FacesLang {
 pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
-    notice_shown: Option<(String, String)>,
+    notice_shown: Option<(String, String, Option<u64>)>,
     utility_shown: Option<(String, Vec<String>, usize, bool)>,
     guide_tex: Option<TexId>,
     guide_shown: Option<(String, usize)>,
@@ -1625,14 +1625,23 @@ impl Frontend {
     /// The non-blocking link / transfer notice: one card under the status bar
     /// that fades out on its own.  It never takes input and never covers the
     /// game, so a dropped peer no longer freezes play.
-    fn draw_notice(&mut self, compositor: &mut Compositor) {
+    fn badge_hash(badge: Option<&[u8]>) -> Option<u64> {
+    badge.map(|bytes| {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    })
+}
+
+fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some((title, detail, shown)) = self.session.app().notice_view() else {
             self.notice_shown = None;
             return;
         };
-        let key = (title.to_string(), detail.to_string());
+        let badge = self.session.app().notice_badge();
+        let key = (title.to_string(), detail.to_string(), Self::badge_hash(badge));
         if self.notice_shown.as_ref() != Some(&key) {
-            let face = slot_ui::notice::notice_face(&key.0, &key.1);
+            let face = slot_ui::notice::notice_face(&key.0, &key.1, badge);
             upload(compositor, &mut self.notice_tex, face);
             self.notice_shown = Some(key);
         }

@@ -1704,7 +1704,7 @@ pub struct App {
     pub web_popup: Option<WebPopup>,
     pub link_popup: Option<LinkPopup>,
     /// The non-blocking notice under the status bar: text, when it started, and its kind.
-    notice: Option<(String, String, Millis, NoticeKind)>,
+    notice: Option<(String, String, Millis, NoticeKind, Option<Vec<u8>>)>,
     web: Option<WebServer>,
     web_starting: Option<Receiver<Result<WebServer, String>>>,
     web_cancel: bool,
@@ -9533,7 +9533,7 @@ impl App {
         }
         if self.ach_notices.front().is_some() && self.notice_view().is_none() {
             if let Some((title, detail)) = self.ach_notices.pop_front() {
-                self.say_achievement_notice(title, detail);
+                self.say_achievement_notice(title, detail, None);
             }
         }
     }
@@ -10371,30 +10371,49 @@ impl App {
     /// Show the non-blocking notice.  A second one replaces the first: two
     /// stacked cards under the bar would be harder to read than either alone.
     pub fn say_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.notice = Some((title.into(), detail.into(), self.now(), NoticeKind::Info));
+        self.notice = Some((
+            title.into(),
+            detail.into(),
+            self.now(),
+            NoticeKind::Info,
+            None,
+        ));
     }
 
     /// 成就解锁通知：完整显示 5 秒，只允许 SELECT 提前关闭。
-    fn say_achievement_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+    pub(crate) fn say_achievement_notice(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        badge: Option<Vec<u8>>,
+    ) {
         self.notice = Some((
             title.into(),
             detail.into(),
             self.now(),
             NoticeKind::Achievement,
+            badge,
         ));
     }
 
     fn notice_kind(&self) -> Option<NoticeKind> {
-        self.notice.as_ref().map(|(_, _, _, kind)| *kind)
+        self.notice.as_ref().map(|(_, _, _, kind, _)| *kind)
     }
 
     /// `(title, detail, shown_at)` while the notice is still on screen.
     pub fn notice_view(&self) -> Option<(&str, &str, Millis)> {
-        let (title, detail, shown, _kind) = self.notice.as_ref()?;
+        let (title, detail, shown, _kind, _badge) = self.notice.as_ref()?;
         if self.now().saturating_sub(*shown) >= slot_ui::notice::NOTICE_MS {
             return None;
         }
         Some((title.as_str(), detail.as_str(), *shown))
+    }
+
+    /// 当前通知的徽章 RGBA（成就通知才有）。
+    pub fn notice_badge(&self) -> Option<&[u8]> {
+        self.notice
+            .as_ref()
+            .and_then(|(_, _, _, _, badge)| badge.as_deref())
     }
 
     pub fn clear_notice(&mut self) {
@@ -16518,9 +16537,19 @@ mod notice_tests {
     }
 
     #[test]
+    fn an_achievement_notice_carries_its_badge() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", Some(vec![1, 2, 3, 4]));
+        assert_eq!(app.notice_badge(), Some(&[1, 2, 3, 4][..]));
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert_eq!(app.notice_badge(), Some(&[1, 2, 3, 4][..]));
+    }
+
+    #[test]
     fn an_achievement_notice_ignores_buttons_except_select() {
         let mut app = app();
-        app.say_achievement_notice("初入丛林", "+5");
+        app.say_achievement_notice("初入丛林", "+5", None);
         assert_eq!(app.notice_kind(), Some(NoticeKind::Achievement));
 
         app.apply(Action::GbaDown(Btn::A));

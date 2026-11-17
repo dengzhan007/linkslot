@@ -78,6 +78,29 @@ impl GameSet {
     }
 }
 
+/// 成就徽章 PNG 的卡内路径（RA 成就的 `<id>.png`）。
+pub fn badge_path(root: &Path, game: &GameInfo, rule: &Rule) -> Option<PathBuf> {
+    let id = rule.id.rsplit(':').next()?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if game.platform.is_empty() || game.sha256.is_empty() {
+        return None;
+    }
+    Some(
+        root.join("linkSlot/Achievements/badges")
+            .join(&game.platform)
+            .join(&game.sha256)
+            .join(format!("{id}.png")),
+    )
+}
+
+/// 已缩放到 `size x size` 的 RGBA 徽章；没有徽章时返回 None。
+pub fn badge_rgba(root: &Path, game: &GameInfo, rule: &Rule, size: u32) -> Option<Vec<u8>> {
+    let path = badge_path(root, game, rule)?;
+    slot_ui::contain(&path, size, size)
+}
+
 pub fn defs_dir(root: &Path, platform: &str) -> PathBuf {
     root.join(DEFS_DIR).join(platform)
 }
