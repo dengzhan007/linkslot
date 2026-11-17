@@ -6,7 +6,7 @@
 //! `at` keeps the earliest timestamp and `updated_at` the newest. Every failure
 //! is a warning; achievements never change the save-sync result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -336,7 +336,7 @@ pub fn sync_games(ctx: &Ctx, config: &Config, rep: &mut Reporter) {
 }
 
 fn sync_one_game(
-    _ctx: &Ctx,
+    ctx: &Ctx,
     client: &DavClient,
     platform: &str,
     sha: &str,
@@ -361,6 +361,8 @@ fn sync_one_game(
         Some(cloud) => cloud,
         None => return Ok(()),
     };
+    let mut cloud_new = BTreeSet::new();
+    collect_cloud_new(&local, &cloud, &mut cloud_new);
 
     let mut merged = merge_game(&local, &cloud);
     let mut raced = false;
@@ -381,6 +383,7 @@ fn sync_one_game(
         }
         raced = true;
         cloud = latest;
+        collect_cloud_new(&local, &cloud, &mut cloud_new);
         merged = merge_game(&local, &cloud);
     }
 
@@ -391,12 +394,74 @@ fn sync_one_game(
         client.ensure_dir(rep, &rel[..2])?;
         client.put(rep, &rel, &merged.cloud.to_bytes()?)?;
     }
+    if !cloud_new.is_empty() {
+        if let Err(error) = record_cloud_merged(&ctx.root, platform, sha, &cloud_new) {
+            rep.warn(format!("写入云端成就提示失败（不影响结果）：{error}"));
+        }
+    }
     if raced {
         rep.warn(format!(
             "云端 {platform}/{sha} 成就在同步期间被其他设备修改，已重新合并"
         ));
     }
     Ok(())
+}
+
+/// 云端已有、本机尚无的成就 id：同步完成后由掌机提示「云端成就」。
+pub const CLOUD_MERGED_FILE: &str = "linkSlot/Achievements/cloud-merged.json";
+
+fn collect_cloud_new(local: &GameUnlocks, cloud: &GameUnlocks, out: &mut BTreeSet<String>) {
+    for id in cloud.unlocks.keys() {
+        if !local.unlocks.contains_key(id) {
+            out.insert(id.clone());
+        }
+    }
+}
+
+fn record_cloud_merged(
+    root: &Path,
+    platform: &str,
+    sha: &str,
+    ids: &BTreeSet<String>,
+) -> Result<()> {
+    let path = root.join(CLOUD_MERGED_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| LinkError::fs(format!("创建云端成就提示目录失败：{error}")))?;
+    }
+    let mut doc: serde_json::Value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| serde_json::json!({"schema": 1, "entries": []}));
+    doc["schema"] = serde_json::json!(1);
+    if !doc.get("entries").map(|value| value.is_array()).unwrap_or(false) {
+        doc["entries"] = serde_json::json!([]);
+    }
+    let entries = doc["entries"].as_array_mut().expect("entries array");
+    let matching = entries.iter_mut().find(|entry| {
+        entry.get("platform").and_then(|value| value.as_str()) == Some(platform)
+            && entry.get("sha256").and_then(|value| value.as_str()) == Some(sha)
+    });
+    if let Some(entry) = matching {
+        if !entry.get("ids").map(|value| value.is_array()).unwrap_or(false) {
+            entry["ids"] = serde_json::json!([]);
+        }
+        let list = entry["ids"].as_array_mut().expect("ids array");
+        for id in ids {
+            if !list.iter().any(|value| value.as_str() == Some(id)) {
+                list.push(serde_json::json!(id));
+            }
+        }
+    } else {
+        entries.push(serde_json::json!({
+            "platform": platform,
+            "sha256": sha,
+            "ids": ids.iter().collect::<Vec<_>>(),
+        }));
+    }
+    let bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|error| LinkError::fs(format!("成就提示序列化失败：{error}")))?;
+    store::atomic_write(&path, &bytes)
 }
 
 fn read_game_cloud(
@@ -511,6 +576,27 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn cloud_merged_marker_accumulates_and_deduplicates() {
+        let root = temp_root();
+        let sha = "a".repeat(64);
+        let mut first = BTreeSet::new();
+        first.insert("ra:1".to_string());
+        record_cloud_merged(&root, "FC", &sha, &first).unwrap();
+
+        let mut second = BTreeSet::new();
+        second.insert("ra:1".to_string());
+        second.insert("ra:2".to_string());
+        record_cloud_merged(&root, "FC", &sha, &second).unwrap();
+
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(CLOUD_MERGED_FILE)).unwrap()).unwrap();
+        let ids = doc["entries"][0]["ids"].as_array().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().any(|id| id == "ra:1"));
+        assert!(ids.iter().any(|id| id == "ra:2"));
     }
 
     #[test]

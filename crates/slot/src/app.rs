@@ -1727,6 +1727,8 @@ pub struct App {
     game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
     /// Measured progress by runtime numeric id while a game runs.
     ach_progress: std::collections::HashMap<u32, (u32, u32)>,
+    /// Last time the cloud-merged notice file was polled.
+    cloud_merged_checked: Millis,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
     invalidated_faces: Vec<TexId>,
@@ -2165,6 +2167,7 @@ impl App {
             game_ach_view: None,
             game_ach_rules: None,
             ach_progress: std::collections::HashMap::new(),
+            cloud_merged_checked: 0,
             shelves,
             shelf_at,
             invalidated_faces: Vec::new(),
@@ -9540,9 +9543,54 @@ impl App {
         if !self.ach_ready {
             self.achievement_init();
         }
+        self.poll_cloud_merged();
         if self.ach_notices.front().is_some() && self.notice_view().is_none() {
             if let Some((title, detail, badge)) = self.ach_notices.pop_front() {
                 self.say_achievement_notice(title, detail, badge);
+            }
+        }
+    }
+
+    /// Announce unlocks that another device merged into the cloud copy.
+    /// `linkslot sync` leaves a small marker file; it is consumed once.
+    fn poll_cloud_merged(&mut self) {
+        let now = self.now();
+        if now.saturating_sub(self.cloud_merged_checked) < 1000 {
+            return;
+        }
+        self.cloud_merged_checked = now;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let path = root.join("linkSlot/Achievements/cloud-merged.json");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        let Some(entries) = doc.get("entries").and_then(|value| value.as_array()) else {
+            return;
+        };
+        for entry in entries {
+            let platform = entry.get("platform").and_then(|value| value.as_str()).unwrap_or_default();
+            let sha = entry.get("sha256").and_then(|value| value.as_str()).unwrap_or_default();
+            let Some(ids) = entry.get("ids").and_then(|value| value.as_array()) else {
+                continue;
+            };
+            let Ok(Some(set)) = crate::cheevos::load_for_sha(&root, platform, sha) else {
+                continue;
+            };
+            for id in ids.iter().filter_map(|value| value.as_str()) {
+                if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
+                    let badge = crate::cheevos::badge_rgba(&root, &set.game, rule, 44);
+                    self.queue_achievement_notice(
+                        "云端成就",
+                        format!("{} · +{}", rule.title, rule.points),
+                        badge,
+                    );
+                }
             }
         }
     }
@@ -16684,5 +16732,52 @@ mod achievement_progress_tests {
 
         app.set_achievement_progress(vec![(1, 5, 0)]);
         assert_eq!(app.game_ach_view.as_ref().unwrap()[0].progress, None);
+    }
+}
+#[cfg(test)]
+mod cloud_notice_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_merged_marker_queues_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sha = "a".repeat(64);
+        let defs = root.join("linkSlot/Achievements/defs/FC");
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::write(
+            defs.join("Test.json"),
+            serde_json::json!({
+                "schema": 1,
+                "game": {"platform": "FC", "sha256": sha, "title": "Contra"},
+                "achievements": [{
+                    "id": "ra:1",
+                    "title": "初入丛林",
+                    "description": "通过第 1 关",
+                    "points": 5,
+                    "engine": "rcheevos",
+                    "condition": "0xH00bc=1"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("linkSlot/Achievements/cloud-merged.json"),
+            serde_json::json!({
+                "schema": 1,
+                "entries": [{"platform": "FC", "sha256": sha, "ids": ["ra:1"]}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.to_path_buf());
+        app.clock = 2_000.0;
+        app.poll_cloud_merged();
+
+        assert_eq!(app.ach_notices.len(), 1);
+        assert!(!root.join("linkSlot/Achievements/cloud-merged.json").exists());
     }
 }
