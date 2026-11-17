@@ -56,6 +56,8 @@
     upgrade: null,
     upgradeBusy: false,
     packs: [],
+    packFilter: 'all',
+    packBatchFiles: [],
     upgradeXhr: null,
     uploadBusy: false,
     uploadInline: false,
@@ -8062,6 +8064,7 @@
     return api('/api/packs')
       .then(function (result) {
         state.packs = (result && result.packs) || [];
+        renderPackFilters();
         renderPacks();
       })
       .catch(function (error) {
@@ -8073,37 +8076,101 @@
       });
   }
 
+  function packKind(pack) {
+    var kind = String((pack && pack.kind) || 'other');
+    return kind === 'core' || kind === 'achievements' ? kind : 'other';
+  }
+
+  function packKindLabel(kind) {
+    if (kind === 'core') return t('web.about.packsKindCore');
+    if (kind === 'achievements') return t('web.about.packsKindAchievements');
+    return t('web.about.packsKindOther');
+  }
+
+  function packFilterLabel(kind) {
+    if (kind === 'core') return t('web.about.packsFilterCore');
+    if (kind === 'achievements') return t('web.about.packsFilterAchievements');
+    return t('web.about.packsFilterAll');
+  }
+
+  function renderPackFilters() {
+    var box = $('packFilters');
+    if (!box) return;
+    box.textContent = '';
+    var packs = state.packs || [];
+    var counts = { all: packs.length, core: 0, achievements: 0 };
+    packs.forEach(function (pack) {
+      var kind = packKind(pack);
+      if (kind === 'core') counts.core += 1;
+      else if (kind === 'achievements') counts.achievements += 1;
+    });
+    ['all', 'core', 'achievements'].forEach(function (kind) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip' + (state.packFilter === kind ? ' active' : '');
+      button.textContent = packFilterLabel(kind) + ' ' + counts[kind];
+      button.addEventListener('click', function () {
+        state.packFilter = kind;
+        renderPackFilters();
+        renderPacks();
+      });
+      box.appendChild(button);
+    });
+  }
+
+  function packFileCount(pack) {
+    return (pack && pack.files && pack.files.length) || 0;
+  }
+
   function renderPacks() {
     var list = $('packList');
     var status = $('packStatus');
     if (!list) return;
     list.textContent = '';
-    var packs = state.packs || [];
-    if (!packs.length) {
-      if (status) {
-        status.className = 'hint';
-        status.textContent = t('web.about.packsEmpty');
-      }
-      return;
-    }
+    var packs = (state.packs || []).slice().sort(function (left, right) {
+      var a = (left.name || left.id || '').toLowerCase();
+      var b = (right.name || right.id || '').toLowerCase();
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    var filter = state.packFilter || 'all';
+    var visible = packs.filter(function (pack) {
+      return filter === 'all' || packKind(pack) === filter;
+    });
     if (status) {
       status.className = 'hint';
-      status.textContent = t('web.about.packsCount', { count: packs.length });
+      status.textContent = visible.length
+        ? t('web.about.packsCount', { count: visible.length })
+        : t('web.about.packsEmpty');
     }
-    packs.forEach(function (pack) {
+    if (!visible.length) return;
+    var lastKind = '';
+    visible.forEach(function (pack) {
+      var kind = packKind(pack);
+      if (kind !== lastKind) {
+        lastKind = kind;
+        var heading = document.createElement('div');
+        heading.className = 'pack-group';
+        heading.textContent = packKindLabel(kind);
+        list.appendChild(heading);
+      }
       var row = document.createElement('div');
       row.className = 'pack-row';
       var text = document.createElement('div');
       text.className = 'pack-text';
       var name = document.createElement('b');
       name.textContent = pack.name || pack.id;
+      var badge = document.createElement('span');
+      badge.className = 'pack-kind';
+      badge.textContent = packKindLabel(kind);
       var detail = document.createElement('span');
       detail.className = 'muted small';
       detail.textContent = t('web.about.packsVersion', {
         id: pack.id,
         version: pack.version
-      });
+      }) + ' · ' + t('web.about.packsFiles', { count: packFileCount(pack) });
       text.appendChild(name);
+      text.appendChild(document.createTextNode(' '));
+      text.appendChild(badge);
       text.appendChild(document.createElement('br'));
       text.appendChild(detail);
       var remove = document.createElement('button');
@@ -8119,6 +8186,32 @@
     });
   }
 
+  function setPackBusy(busy) {
+    ['packInstall', 'packBatch', 'packFolderPick', 'packFile', 'packFolder'].forEach(function (id) {
+      var element = $(id);
+      if (!element) return;
+      element.disabled = busy || !isWritable() || (id === 'packBatch' && !(state.packBatchFiles || []).length);
+    });
+    var install = $('packInstall');
+    if (install) install.textContent = busy ? t('web.about.packsInstalling') : t('web.about.packsInstall');
+  }
+
+  function validPackFile(file) {
+    if (!file || !/\.lsp$/i.test(file.name || '')) {
+      toast(t('web.about.packsNotLsp'), 'error');
+      return false;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(t('web.about.packsTooLarge', { limit: uploadLimitText() }), 'error');
+      return false;
+    }
+    return true;
+  }
+
+  function installPackFile(file) {
+    return uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null);
+  }
+
   function installPack() {
     if (!isWritable()) {
       toast(t('web.about.packsReadonly'), 'warn');
@@ -8130,25 +8223,14 @@
       toast(t('web.about.packsChoose'), 'warn');
       return;
     }
-    if (!/\.lsp$/i.test(file.name || '')) {
-      toast(t('web.about.packsNotLsp'), 'error');
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.about.packsTooLarge', { limit: uploadLimitText() }), 'error');
-      return;
-    }
-    var button = $('packInstall');
-    if (button) {
-      button.disabled = true;
-      button.textContent = t('web.about.packsInstalling');
-    }
+    if (!validPackFile(file)) return;
     var status = $('packStatus');
     if (status) {
       status.className = 'hint';
       status.textContent = t('web.about.packsInstalling');
     }
-    uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null)
+    setPackBusy(true);
+    installPackFile(file)
       .then(function (result) {
         var pack = (result && result.pack) || {};
         toast(
@@ -8166,12 +8248,102 @@
         loadPacks();
       })
       .then(function () {
-        if (button) {
-          button.disabled = !isWritable();
-          button.textContent = t('web.about.packsInstall');
-        }
+        setPackBusy(false);
         if (input) input.value = '';
       });
+  }
+
+  function packFolderFiles() {
+    var input = $('packFolder');
+    return Array.prototype.slice.call((input && input.files) || [])
+      .filter(function (file) {
+        return /\.lsp$/i.test(file.name || '');
+      })
+      .sort(function (left, right) {
+        return (left.webkitRelativePath || left.name).localeCompare(
+          right.webkitRelativePath || right.name
+        );
+      });
+  }
+
+  function pickPackFolder() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var input = $('packFolder');
+    if (input) input.click();
+  }
+
+  function packFolderChanged() {
+    state.packBatchFiles = packFolderFiles();
+    var status = $('packBatchStatus');
+    if (status) {
+      status.className = 'hint';
+      status.textContent = state.packBatchFiles.length
+        ? t('web.about.packsBatchFound', { count: state.packBatchFiles.length })
+        : t('web.about.packsBatchChoose');
+    }
+    setPackBusy(false);
+  }
+
+  function installPackBatch() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var files = state.packBatchFiles || [];
+    if (!files.length) {
+      toast(t('web.about.packsBatchChoose'), 'warn');
+      return;
+    }
+    var status = $('packBatchStatus');
+    var ok = 0;
+    var failed = [];
+    var total = files.length;
+    setPackBusy(true);
+    var next = function (index) {
+      if (index >= total) {
+        if (status) {
+          status.className = failed.length ? 'hint warn' : 'hint';
+          status.textContent =
+            t('web.about.packsBatchDone', { ok: ok, failed: failed.length }) +
+            (failed.length
+              ? ' ' + t('web.about.packsBatchFailures', { names: failed.join(', ') })
+              : '');
+        }
+        state.packBatchFiles = [];
+        var input = $('packFolder');
+        if (input) input.value = '';
+        return loadPacks().then(function () {
+          setPackBusy(false);
+        });
+      }
+      var file = files[index];
+      if (status) {
+        status.className = 'hint';
+        status.textContent = t('web.about.packsBatchRunning', {
+          index: index + 1,
+          total: total,
+          name: file.name
+        });
+      }
+      if (!validPackFile(file)) {
+        failed.push(file.name);
+        return next(index + 1);
+      }
+      return installPackFile(file)
+        .then(function () {
+          ok += 1;
+          next(index + 1);
+        })
+        .catch(function (error) {
+          failed.push(file.name);
+          showError(error, t('web.about.packsFailed') + ' ' + file.name);
+          next(index + 1);
+        });
+    };
+    next(0);
   }
 
   function removePack(id) {
@@ -8188,6 +8360,9 @@
 
   function bindPacks() {
     if ($('packInstall')) $('packInstall').addEventListener('click', installPack);
+    if ($('packFolderPick')) $('packFolderPick').addEventListener('click', pickPackFolder);
+    if ($('packBatch')) $('packBatch').addEventListener('click', installPackBatch);
+    if ($('packFolder')) $('packFolder').addEventListener('change', packFolderChanged);
   }
 
   // One zip with Logs/ (including crash/) and version.json, named after the

@@ -947,14 +947,19 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
 
     <section class="card">
       <h2 data-i18n="web.about.packs">扩展包</h2>
-      <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心）。安装后重开对应卡带的插槽选择器即可使用，不需要解压或手动拷卡。</p>
+      <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心，或某个游戏的成就包）。安装后不需要解压或手动拷卡。</p>
       <div class="field">
         <label for="packFile" data-i18n="web.about.packsFile">扩展包（*.lsp）</label>
         <input id="packFile" type="file" accept=".lsp,application/zip">
       </div>
       <div class="actions">
         <button id="packInstall" class="btn primary" type="button" data-i18n="web.about.packsInstall">上传并安装</button>
+        <button id="packFolderPick" class="btn ghost" type="button" data-i18n="web.about.packsPickFolder">选择文件夹</button>
+        <input id="packFolder" type="file" accept=".lsp,application/zip" webkitdirectory multiple hidden>
+        <button id="packBatch" class="btn" type="button" data-i18n="web.about.packsBatchInstall" disabled>批量安装</button>
       </div>
+      <p id="packBatchStatus" class="hint" role="status"></p>
+      <div class="pack-filters" id="packFilters" aria-label="扩展包筛选" data-i18n-aria="web.about.packsFilterAria"></div>
       <p id="packStatus" class="hint" role="status" data-i18n="web.about.packsEmpty">尚未安装扩展包。</p>
       <div id="packList"></div>
       <p class="hint" data-i18n="web.about.packsTrust">
