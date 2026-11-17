@@ -548,6 +548,19 @@
     resumeGame();
   }
 
+  function restartFromSidebar() {
+    if (!emulatorRunning()) return;
+    if (!window.confirm(t('play.restartConfirm'))) return;
+    writeBack(false)
+      .then(function () {
+        restartGame();
+        focusGame();
+      })
+      .catch(function (error) {
+        setPill(t('play.saveWriteFailed', { message: error.message }), 'bad', true);
+      });
+  }
+
   // EmulatorJS maps the top number row for P2, but not the numeric keypad and
   // not every browser sends the same keyCode path.  Feed P2 numbers straight
   // to the emulator while two-player mode is on, for both rows.
@@ -623,6 +636,11 @@
           writeBack(true).then(function () { window.location.href = '/'; });
         }
       });
+    }
+
+    var restartButton = $('restart-game');
+    if (restartButton) {
+      restartButton.addEventListener('click', restartFromSidebar);
     }
 
     var twoPlayer = $('two-player');
