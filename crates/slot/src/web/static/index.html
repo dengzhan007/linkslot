@@ -272,6 +272,36 @@
       设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行 mods，语法检查不可用；请升级设备端 linkSlot 以执行 mods。
     </div>
 
+    <div class="mod-tabs" id="modTabs" role="tablist">
+      <button class="mod-tab active" type="button" role="tab" aria-selected="true"
+              data-modtab="packs" data-i18n="web.about.packs">扩展包</button>
+      <button class="mod-tab" type="button" role="tab" aria-selected="false"
+              data-modtab="mods" data-i18n="web.mods.list_title">mods 列表</button>
+    </div>
+    <div data-modpanel="packs">
+    <section class="card">
+      <h2 data-i18n="web.about.packs">扩展包</h2>
+      <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心，或某个游戏的成就包）。安装后不需要解压或手动拷卡。</p>
+      <div class="field">
+        <label for="packFile" data-i18n="web.about.packsFile">扩展包（*.lsp）</label>
+        <input id="packFile" type="file" accept=".lsp,application/zip">
+      </div>
+      <div class="actions">
+        <button id="packInstall" class="btn primary" type="button" data-i18n="web.about.packsInstall">上传并安装</button>
+        <button id="packFolderPick" class="btn ghost" type="button" data-i18n="web.about.packsPickFolder">选择文件夹</button>
+        <input id="packFolder" type="file" accept=".lsp,application/zip" webkitdirectory multiple hidden>
+        <button id="packBatch" class="btn" type="button" data-i18n="web.about.packsBatchInstall" disabled>批量安装</button>
+      </div>
+      <p id="packBatchStatus" class="hint" role="status"></p>
+      <div class="pack-filters" id="packFilters" aria-label="扩展包筛选" data-i18n-aria="web.about.packsFilterAria"></div>
+      <p id="packStatus" class="hint" role="status" data-i18n="web.about.packsEmpty">尚未安装扩展包。</p>
+      <div id="packList"></div>
+      <p class="hint" data-i18n="web.about.packsTrust">
+        只安装可信来源的扩展包：核心是原生代码，会以设备权限运行。
+      </p>
+    </section>
+    </div>
+    <div data-modpanel="mods" hidden>
     <section class="card">
       <h2><span data-i18n="web.mods.list_title">mods 列表</span>
         <span class="mods-toolbar">
@@ -819,6 +849,7 @@ mods.fail(message)
 Files: max read 64 MiB, max write 32 MiB; only States/, Saves/ and the current mod directory.
 All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pre>
     </section>
+    </div>
   </section>
   <section class="page" data-page="network" hidden>
     <div class="grid cols-2">
@@ -947,27 +978,6 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
       <pre class="log tall" id="syncLog" data-i18n="web.common.noLog">暂无日志</pre>
     </section>
 
-    <section class="card">
-      <h2 data-i18n="web.about.packs">扩展包</h2>
-      <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心，或某个游戏的成就包）。安装后不需要解压或手动拷卡。</p>
-      <div class="field">
-        <label for="packFile" data-i18n="web.about.packsFile">扩展包（*.lsp）</label>
-        <input id="packFile" type="file" accept=".lsp,application/zip">
-      </div>
-      <div class="actions">
-        <button id="packInstall" class="btn primary" type="button" data-i18n="web.about.packsInstall">上传并安装</button>
-        <button id="packFolderPick" class="btn ghost" type="button" data-i18n="web.about.packsPickFolder">选择文件夹</button>
-        <input id="packFolder" type="file" accept=".lsp,application/zip" webkitdirectory multiple hidden>
-        <button id="packBatch" class="btn" type="button" data-i18n="web.about.packsBatchInstall" disabled>批量安装</button>
-      </div>
-      <p id="packBatchStatus" class="hint" role="status"></p>
-      <div class="pack-filters" id="packFilters" aria-label="扩展包筛选" data-i18n-aria="web.about.packsFilterAria"></div>
-      <p id="packStatus" class="hint" role="status" data-i18n="web.about.packsEmpty">尚未安装扩展包。</p>
-      <div id="packList"></div>
-      <p class="hint" data-i18n="web.about.packsTrust">
-        只安装可信来源的扩展包：核心是原生代码，会以设备权限运行。
-      </p>
-    </section>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">系统升级</h2>
       <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 系统升级</b> <span data-i18n="web.about.upgradeHintTail">确认安装。升级会重启设备，但保留游戏、存档、配置和 mods。</span></p>

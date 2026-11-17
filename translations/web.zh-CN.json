@@ -675,7 +675,7 @@
     "web.about.upgradeHintTail": "确认安装。升级会重启设备，但保留游戏、存档、配置和 mods。",
     "web.about.upgradeTrust": "只上传可信来源的版本包。网页没有执行升级或重启的按钮；安装必须在掌机上确认。",
     "web.about.usageSyncPrefix": "「云同步」页配置 WebDAV 后，可对单个存档单元执行",
-    "web.nav.mods": "mods",
+    "web.nav.mods": "mod与扩展包",
     "web.mods.import": "导入",
     "web.mods.export": "导出",
     "web.rom.rename": "重命名",

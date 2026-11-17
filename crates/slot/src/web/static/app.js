@@ -504,6 +504,31 @@
     return TABS.indexOf(hash) >= 0 ? hash : 'overview';
   }
 
+  function showModPanel(name) {
+    state.modTab = name === 'mods' ? 'mods' : 'packs';
+    var panels = document.querySelectorAll('[data-modpanel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-modpanel') !== state.modTab;
+    }
+    var tabs = document.querySelectorAll('[data-modtab]');
+    for (var j = 0; j < tabs.length; j += 1) {
+      var active = tabs[j].getAttribute('data-modtab') === state.modTab;
+      tabs[j].classList.toggle('active', active);
+      tabs[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (state.modTab === 'mods') loadMods();
+    else loadPacks();
+  }
+
+  function bindModTabs() {
+    var tabs = document.querySelectorAll('[data-modtab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener('click', function () {
+        showModPanel(this.getAttribute('data-modtab'));
+      });
+    }
+  }
+
   function showTab(tab) {
     if (tab !== 'mods') { closeModDetail(); closeModUi(); }
     if (tab !== 'files') closeFilePreview();
@@ -529,7 +554,7 @@
     } else if (tab === 'sync') {
       loadSync();
     } else if (tab === 'mods') {
-      loadMods();
+      showModPanel(state.modTab || 'packs');
     } else if (tab === 'network') {
       loadNetworkStatus();
     } else if (tab === 'about') {
@@ -8453,6 +8478,7 @@
     bindFileBrowser();
     bindDelegatedActions();
     bindWebdavForm();
+    bindModTabs();
     bindMods();
     bindModDocs();
     bindWifiForm();

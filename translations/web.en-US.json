@@ -675,7 +675,7 @@
     "web.about.upgradeHintTail": "on the device and confirm the install. The update restarts the device but keeps games, saves, settings and mods.",
     "web.about.upgradeTrust": "Only upload update packages from trusted sources. This page cannot start an update or restart the device, so the install must be confirmed on the device.",
     "web.about.usageSyncPrefix": "After configuring WebDAV on the Cloud Sync page, you can run",
-    "web.nav.mods": "Mods",
+    "web.nav.mods": "Mods & Packs",
     "web.mods.import": "Import",
     "web.mods.export": "Export",
     "web.rom.rename": "Rename",
