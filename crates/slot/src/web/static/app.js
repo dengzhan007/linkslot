@@ -4013,6 +4013,28 @@
       });
   }
 
+  function showRomPanel(name) {
+    var panels = document.querySelectorAll('[data-rom-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-rom-panel') !== name;
+    }
+    var tabs = document.querySelectorAll('[data-rom-tab]');
+    for (var j = 0; j < tabs.length; j += 1) {
+      var active = tabs[j].getAttribute('data-rom-tab') === name;
+      tabs[j].classList.toggle('active', active);
+      tabs[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  function bindRomTabs() {
+    var tabs = document.querySelectorAll('[data-rom-tab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener('click', function () {
+        showRomPanel(this.getAttribute('data-rom-tab'));
+      });
+    }
+  }
+
   function openRomDialog(game) {
     if (!game) return;
     state.selectedRom = game;
@@ -4041,6 +4063,7 @@
     renderRomAssets(game);
     applyWritable();
     applyPlayWebGate(isWritable());
+    showRomPanel('overview');
     $('romDialog').showModal();
   }
 
@@ -8490,6 +8513,7 @@
       return;
     }
     bindTabs();
+    bindRomTabs();
     bindRoms();
     bindFrontEditor();
     bindUpload();

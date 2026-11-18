@@ -1049,6 +1049,17 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
       <button class="btn primary" type="button" id="romReplaceCover" data-i18n="web.rom.replaceCover">替换封面</button>
     </div>
     <div class="rom-fields">
+      <div class="rom-tabs" id="romTabs" role="tablist">
+        <button class="rom-tab active" type="button" role="tab" aria-selected="true"
+                data-rom-tab="overview" data-i18n="web.rom.tabOverview">概览</button>
+        <button class="rom-tab" type="button" role="tab" aria-selected="false"
+                data-rom-tab="appearance" data-i18n="web.rom.tabAppearance">外观</button>
+        <button class="rom-tab" type="button" role="tab" aria-selected="false"
+                data-rom-tab="content" data-i18n="web.rom.tabContent">内容</button>
+        <button class="rom-tab" type="button" role="tab" aria-selected="false"
+                data-rom-tab="actions" data-i18n="web.rom.tabActions">操作</button>
+      </div>
+      <div class="rom-panel" data-rom-panel="overview">
       <div class="field">
         <label for="romDialogPlatformText" data-i18n="web.rom.platform">平台</label>
         <input id="romDialogPlatformText" type="text" readonly>
@@ -1065,14 +1076,8 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <label for="romDialogSize" data-i18n="web.common.size">大小</label>
         <input id="romDialogSize" type="text" readonly>
       </div>
-      <div class="field">
-        <label for="romCheatPath" data-i18n="web.rom.cheatFile">金手指文件</label>
-        <div class="rom-cheat-row">
-          <input id="romCheatPath" class="mono" type="text" maxlength="1024" placeholder="Cheats/GBA/mgba/游戏名.cht" data-i18n-placeholder="web.rom.cheatExample">
-          <button class="btn primary" type="button" id="romCheatSave" data-i18n="web.rom.savePath">保存路径</button>
-        </div>
-        <p class="hint" data-i18n="web.rom.cheatHint">相对存储卡根目录的 .cht 文件；留空恢复默认的 Cheats/平台/核心/游戏名.cht。</p>
       </div>
+      <div class="rom-panel" data-rom-panel="appearance" hidden>
       <div class="field">
         <label for="romColor" data-i18n="web.rom.colour">卡带颜色</label>
         <div class="rom-color-row">
@@ -1137,6 +1142,16 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         </div>
         <p class="hint" data-i18n="web.rom.modelHint">仅 FC 机种可切换；默认 FC 卡带。</p>
       </div>
+      </div>
+      <div class="rom-panel" data-rom-panel="content" hidden>
+      <div class="field">
+        <label for="romCheatPath" data-i18n="web.rom.cheatFile">金手指文件</label>
+        <div class="rom-cheat-row">
+          <input id="romCheatPath" class="mono" type="text" maxlength="1024" placeholder="Cheats/GBA/mgba/游戏名.cht" data-i18n-placeholder="web.rom.cheatExample">
+          <button class="btn primary" type="button" id="romCheatSave" data-i18n="web.rom.savePath">保存路径</button>
+        </div>
+        <p class="hint" data-i18n="web.rom.cheatHint">相对存储卡根目录的 .cht 文件；留空恢复默认的 Cheats/平台/核心/游戏名.cht。</p>
+      </div>
       <div class="intro-assets">
         <div class="intro-asset-row">
           <div>
@@ -1171,6 +1186,8 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <p class="hint" data-i18n="web.rom.guideHint">相对存储卡根目录的 .txt 或 .epub 文件；留空恢复默认的 Guides/平台/游戏名.txt（没有 TXT 时自动读取 .epub）。</p>
         <input id="romGuideInput" type="file" accept=".txt,.epub,text/plain,application/epub+zip" hidden>
       </div>
+      </div>
+      <div class="rom-panel" data-rom-panel="actions" hidden>
       <div class="rom-export-card">
         <div class="rom-export-info">
           <strong data-i18n="web.rom.export">导出游戏包</strong>
@@ -1183,6 +1200,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <button class="btn secondary" type="button" id="romReplaceRom" data-i18n="web.rom.replaceRom">替换 ROM</button>
         <button class="btn secondary" type="button" id="romRename" data-i18n="web.rom.rename">重命名</button>
         <button class="btn danger-solid" type="button" id="romDelete" data-i18n="web.rom.delete">删除 ROM</button>
+      </div>
       </div>
       <p class="hint" id="romPlayWebHint" data-i18n="web.rom.playHint">模拟器在浏览器里运行，电池存档自动读写；目前支持 GBA / GB / GBC / FC。</p>
       <p class="hint" data-i18n="web.rom.exportTail">导出后使用右上角「导入游戏/合集」可恢复完整游戏包；替换 ROM 只改当前文件内容。</p>

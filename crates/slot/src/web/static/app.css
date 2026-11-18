@@ -2166,3 +2166,31 @@ dialog.mod-ui-dialog {
   background: var(--surface);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
+
+/* game-detail tabs */
+.rom-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.rom-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  cursor: pointer;
+}
+.rom-tab:hover { color: var(--text); background: var(--tab-hover); }
+.rom-tab.active {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.rom-panel[hidden] { display: none; }
