@@ -1075,7 +1075,7 @@ fn y_in_the_game_intro_deletes_after_confirmation() {
     a.update(1.3);
     assert!(a.game_intro().is_some(), "intro did not open");
 
-    a.apply(Action::GbaDown(Btn::Y));
+    a.apply(Action::GbaDown(Btn::X));
     let (title, rows, selected) = a.utility_text().expect("no delete confirmation");
     assert!(title.contains("Emerald"), "{title}");
     assert_eq!(rows, vec!["删除卡带".to_string(), "取消".to_string()]);

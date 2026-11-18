@@ -104,6 +104,7 @@ fn sprites() -> LinkSprites {
         plug_host: s(2, PLUG_W, PLUG_H),
         plug_join: s(3, PLUG_W, PLUG_H),
         adapter: s(4, ADAPTER_W, ADAPTER_H),
+        router: s(16, ROUTER_W, ROUTER_H),
         arcs_right: [arc(7, 0), arc(8, 1), arc(9, 2)],
         arcs_left: [arc(10, 0), arc(11, 1), arc(12, 2)],
         clicks: s(13, CLICKS_W, CLICKS_H),

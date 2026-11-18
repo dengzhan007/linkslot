@@ -14,7 +14,7 @@ use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
 use crate::rom_id::{self, Digest};
 
 use crate::link_radio::LinkRole;
-use crate::link_start::{LinkFail, LinkProgress, LinkStarter};
+use crate::link_start::{LinkFail, LinkProgress, LinkStarter, LinkTransport};
 
 const MAGIC: &[u8; 4] = b"SCX4";
 const KIND_OFFER: u8 = 1;
@@ -136,12 +136,12 @@ pub struct Transfer {
 }
 
 impl Transfer {
-    pub fn start(host: bool, port: u16) -> Transfer {
+    pub fn start(host: bool, port: u16, transport: LinkTransport) -> Transfer {
         let role = if host { LinkRole::Host } else { LinkRole::Join };
         Transfer {
             host,
             stage: Stage::Connecting,
-            starter: Some(LinkStarter::spawn(role, port)),
+            starter: Some(LinkStarter::spawn_transport(role, port, transport)),
             wire: None,
             selected: None,
             incoming: None,

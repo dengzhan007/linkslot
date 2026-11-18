@@ -66,6 +66,7 @@ fn sprites_and_faces() -> (LinkSprites, Vec<(TexId, Face)>) {
         plug_host: put(art.plug_host),
         plug_join: put(art.plug_join),
         adapter: put(art.adapter),
+        router: put(art.router),
         arcs_right: [put(ar0), put(ar1), put(ar2)],
         arcs_left: [put(al0), put(al1), put(al2)],
         clicks: put(art.clicks),

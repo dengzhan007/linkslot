@@ -36,7 +36,7 @@ use crate::core_picker::{Chip, CorePicker, Outcome, Press, CLOSE_MS, OPEN_MS};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
-use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep};
+use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport};
 use crate::linkcfg;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -1617,6 +1617,8 @@ pub struct App {
     game_menu: Option<GameMenu>,
     link_sprites: Option<LinkSprites>,
     link_hardware: LinkKind,
+    /// Network used by FC/SFC/MD link and cartridge transfer; GBA stays on Hotspot.
+    link_network: LinkTransport,
     last_role: LinkRow,
     link_choices: HashMap<String, LinkKind>,
     link_loaded: Option<&'static str>,
@@ -2051,6 +2053,7 @@ impl App {
             game_menu: None,
             link_sprites: None,
             link_hardware: LinkKind::Cable,
+            link_network: LinkTransport::Hotspot,
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -4186,6 +4189,11 @@ impl App {
             .link_client_id()
             .map_or(self.last_role, LinkRow::from_client_id);
         self.end_link();
+        // A peer ending the link is more urgent than an achievement toast
+        // that may have been queued during the same launch.
+        if self.notice_kind() == Some(NoticeKind::Achievement) {
+            self.notice = None;
+        }
         self.say_notice(slot_i18n::t(lang, "device.app.link.dropped_title"), slot_i18n::t(lang, "device.app.link.ended_detail"));
         self.unplug(role);
     }
@@ -5779,8 +5787,18 @@ impl App {
     fn transfer_rows(&self) -> (String, Vec<String>, usize) {
         let lang = self.language;
         let Some(transfer) = &self.transfer else {
+            let mode = match self.link_network {
+                LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
+                LinkTransport::Wifi => slot_i18n::t(lang, "device.app.transfer.mode_wifi"),
+            };
+            let title = format!(
+                "{} · {} · {}",
+                slot_i18n::t(lang, "device.app.transfer.title"),
+                mode,
+                slot_i18n::t(lang, "device.app.transfer.select_mode")
+            );
             return (
-                slot_i18n::t(lang, "device.app.transfer.title").into(),
+                title,
                 vec![slot_i18n::t(lang, "device.app.transfer.create").into(), slot_i18n::t(lang, "device.app.transfer.join").into(), slot_i18n::t(lang, "device.app.common.back").into()],
                 0,
             );
@@ -5842,7 +5860,7 @@ impl App {
     fn start_transfer_match(&mut self, host: bool) {
         self.wifi_activity_started();
         self.phase = Phase::Shelf;
-        self.transfer = Some(Transfer::start(host, link_port()));
+        self.transfer = Some(Transfer::start(host, link_port(), self.link_network));
         self.utility = Some((5, 0));
         self.hud.toast(Toast::CartTransferWaiting, self.now());
     }
@@ -6023,6 +6041,7 @@ impl App {
                             self.close_cart_transfer();
                         }
                     }
+                    Action::GbaDown(Btn::Select) => self.switch_link_network(),
                     Action::GbaDown(Btn::B) => self.close_cart_transfer(),
                     Action::QuickMenu => {
                         if self.transfer.is_some() {
@@ -11623,7 +11642,14 @@ impl App {
             ]),
         });
         if let Some(sprites) = &self.link_sprites {
-            crate::link_screen::draw_link_art(menu, self.link_hardware, self.now(), sprites, out);
+            crate::link_screen::draw_link_art_transport(
+                menu,
+                self.link_hardware,
+                self.link_network,
+                self.now(),
+                sprites,
+                out,
+            );
         }
         let line = match menu {
             GameMenu::Pick(role) => self.link_menu_faces.get(role.index()).copied(),
@@ -11647,7 +11673,8 @@ impl App {
                 alpha: 1.0,
             });
         }
-        let switchable = self.seated().is_some_and(|stem| self.link_switchable(stem));
+        let switchable = self.platform == Platform::Fc
+            || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
             GameMenu::Pick(_) if switchable => &[
                 LinkLegend::Cancel,
@@ -14924,7 +14951,13 @@ impl App {
                     self.last_role = role.other();
                     self.game_menu = Some(GameMenu::Pick(role.other()));
                 }
-                Action::GbaDown(Btn::Select) => self.switch_hardware(),
+                Action::GbaDown(Btn::Select) => {
+                    if self.platform == Platform::Fc {
+                        self.switch_link_network();
+                    } else {
+                        self.switch_hardware();
+                    }
+                }
                 Action::GbaDown(Btn::A) => self.pick_link(role),
                 Action::GbaDown(Btn::B) | Action::GameMenu => self.close_game_menu(),
                 _ => {}
@@ -14999,9 +15032,25 @@ impl App {
         }
         crate::link_log::debug("host: re-arming the listener");
         self.starting = Some(LinkStarting {
-            starter: LinkStarter::spawn(LinkRole::Host, link_port()),
+            starter: LinkStarter::spawn_transport(
+                LinkRole::Host,
+                link_port(),
+                if self.single_machine_link() {
+                    self.link_network
+                } else {
+                    LinkTransport::Hotspot
+                },
+            ),
             client_id: 0,
         });
+    }
+
+    fn switch_link_network(&mut self) {
+        if self.link_active() || self.transfer.is_some() {
+            return self.refuse();
+        }
+        self.link_network = self.link_network.other();
+        crate::link_log::debug(format!("switch link network to {:?}", self.link_network));
     }
 
     fn switch_hardware(&mut self) {
@@ -15049,7 +15098,7 @@ impl App {
                 self.wifi_connected
             ));
             return self.start_link(
-                LinkStarter::spawn(role.role(), link_port()),
+                LinkStarter::spawn_transport(role.role(), link_port(), self.link_network),
                 role.client_id(),
             );
         }

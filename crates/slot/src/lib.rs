@@ -44,6 +44,7 @@ pub mod link_radio;
 pub mod network_time;
 pub mod link_screen;
 pub mod link_start;
+pub mod link_wifi;
 pub mod link_state;
 pub mod linkcfg;
 pub mod packs;

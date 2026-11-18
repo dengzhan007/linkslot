@@ -1502,6 +1502,7 @@ impl Frontend {
                     plug_host: up(&art.plug_host),
                     plug_join: up(&art.plug_join),
                     adapter: up(&art.adapter),
+                    router: up(&art.router),
                     arcs_right: [
                         up(&art.arcs_right[0]),
                         up(&art.arcs_right[1]),

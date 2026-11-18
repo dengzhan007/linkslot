@@ -4,6 +4,7 @@ use slot_ui::{
 };
 
 use crate::app::{GameMenu, LinkRow};
+use crate::link_start::LinkTransport;
 use crate::link_kind::LinkKind;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub struct LinkSprites {
     pub plug_host: Sprite,
     pub plug_join: Sprite,
     pub adapter: Sprite,
+    pub router: Sprite,
     pub arcs_right: [Sprite; 3],
     pub arcs_left: [Sprite; 3],
     pub clicks: Sprite,
@@ -175,9 +177,10 @@ fn tex(out: &mut Vec<Draw>, s: Sprite, x: f32, y: f32, alpha: f32) {
     });
 }
 
-pub fn draw_link_art(
+pub fn draw_link_art_transport(
     menu: GameMenu,
     kind: LinkKind,
+    transport: LinkTransport,
     now: Millis,
     s: &LinkSprites,
     out: &mut Vec<Draw>,
@@ -185,6 +188,22 @@ pub fn draw_link_art(
     let host = role_of(menu) == LinkRow::Host;
     let alpha = art_alpha(menu, now);
     let centre = OUT_W as f32 / 2.0;
+    // FC/SFC/MD on a home LAN show a router instead of a cable/adapter.
+    if transport == LinkTransport::Wifi {
+        out.push(Draw::Tex {
+            x: (centre - 150.0).round(),
+            y: 72.0,
+            w: 300.0,
+            h: 217.0,
+            tex: s.router.tex,
+            alpha,
+        });
+        if matches!(menu, GameMenu::Pick(_)) {
+            tex(out, s.arrow_left, ARROW_LEFT_X, ARROW_Y, ARROW_ALPHA);
+            tex(out, s.arrow_right, ARROW_RIGHT_X, ARROW_Y, ARROW_ALPHA);
+        }
+        return;
+    }
     match kind {
         LinkKind::Cable => {
             let tip = plug_tip(menu, now);
@@ -235,4 +254,15 @@ pub fn draw_link_art(
         tex(out, s.arrow_left, ARROW_LEFT_X, ARROW_Y, ARROW_ALPHA);
         tex(out, s.arrow_right, ARROW_RIGHT_X, ARROW_Y, ARROW_ALPHA);
     }
+}
+
+/// Compatibility wrapper: existing callers/tests draw the hotspot artwork.
+pub fn draw_link_art(
+    menu: GameMenu,
+    kind: LinkKind,
+    now: Millis,
+    s: &LinkSprites,
+    out: &mut Vec<Draw>,
+) {
+    draw_link_art_transport(menu, kind, LinkTransport::Hotspot, now, s, out);
 }

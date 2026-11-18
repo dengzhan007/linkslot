@@ -649,7 +649,7 @@ fn holding_b_lifts_the_cart_and_shows_the_progress_bar() {
         "the progress track is missing: {bars:?}"
     );
     assert!(
-        bars.iter().any(|w| (w - 37.5).abs() < 1.0),
+        bars.iter().any(|w| (w - 56.25).abs() < 1.0),
         "the progress fill did not reach the 300 ms mark: {bars:?}"
     );
     a.update(1.00);

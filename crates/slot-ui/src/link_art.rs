@@ -8,6 +8,7 @@ const PORT_SVG: &str = include_str!("../assets/link_port.svg");
 const PLUG_HOST_SVG: &str = include_str!("../assets/link_plug_host.svg");
 const PLUG_JOIN_SVG: &str = include_str!("../assets/link_plug_join.svg");
 const ADAPTER_SVG: &str = include_str!("../assets/link_adapter.svg");
+const ROUTER_SVG: &str = include_str!("../assets/link_router.svg");
 
 pub const PORT_W: u32 = 720;
 pub const PORT_H: u32 = 92;
@@ -15,6 +16,8 @@ pub const PORT_Y: f32 = 388.0;
 pub const PLUG_W: u32 = 92;
 pub const PLUG_H: u32 = 244;
 pub const PLUG_TIP_X: f32 = 46.0;
+pub const ROUTER_W: u32 = 360;
+pub const ROUTER_H: u32 = 260;
 pub const ADAPTER_W: u32 = 268;
 pub const ADAPTER_H: u32 = 182;
 pub const ADAPTER_BASE_X: f32 = 134.0;
@@ -44,6 +47,7 @@ pub struct LinkArt {
     pub plug_host: CartFace,
     pub plug_join: CartFace,
     pub adapter: CartFace,
+    pub router: CartFace,
     pub arcs_right: [CartFace; 3],
     pub arcs_left: [CartFace; 3],
     pub clicks: CartFace,
@@ -63,6 +67,7 @@ pub fn link_art(lang: Language) -> LinkArt {
         plug_host: svg_face(PLUG_HOST_SVG, PLUG_W, PLUG_H),
         plug_join: svg_face(PLUG_JOIN_SVG, PLUG_W, PLUG_H),
         adapter: adapter_face(lang),
+        router: svg_face(ROUTER_SVG, ROUTER_W, ROUTER_H),
         arcs_right,
         arcs_left,
         clicks: svg_face(
