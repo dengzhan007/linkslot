@@ -22,4 +22,8 @@
   <circle cx="400" cy="212" r="6" fill="#232534" stroke="#4fc3f7" stroke-width="2"/>
   <line x1="340" y1="184" x2="306" y2="140" stroke="#4fc3f7" stroke-width="4" stroke-linecap="round" stroke-dasharray="7 5"/>
   <polygon points="306,140 315,154 297,155" fill="#4fc3f7"/>
+  <!-- The other handheld is already on the router; a dim dashed line keeps
+       the Host side from looking disconnected. -->
+  <line x1="100" y1="194" x2="174" y2="140" stroke="#646a80" stroke-width="3"
+        stroke-linecap="round" stroke-dasharray="7 5" opacity="0.55"/>
 </svg>
