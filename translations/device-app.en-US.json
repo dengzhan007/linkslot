@@ -199,6 +199,8 @@
     "device.app.wifi.auto_off": "Auto-off Wi-Fi: {value}",
     "device.app.wifi.auto_off_failed": "Could not save the auto-off setting: {message}",
     "device.app.wifi.connected": "Connected",
+  "device.app.wifi.need_title": "Wi-Fi not connected",
+  "device.app.wifi.need_connect": "Connect Wi-Fi",
     "device.app.wifi.connecting": "Connecting to {ssid}…",
     "device.app.wifi.no_ip": "No IP address was obtained",
     "device.app.wifi.off": "Wi-Fi is off — turn it on to scan",

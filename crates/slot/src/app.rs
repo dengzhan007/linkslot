@@ -1619,6 +1619,8 @@ pub struct App {
     link_hardware: LinkKind,
     /// Network used by FC/SFC/MD link and cartridge transfer; GBA stays on Hotspot.
     link_network: LinkTransport,
+    /// Prompt stack position while asking the player to join a Wi-Fi.
+    wifi_prompt_return: Option<Option<(u8, usize)>>,
     last_role: LinkRow,
     link_choices: HashMap<String, LinkKind>,
     link_loaded: Option<&'static str>,
@@ -2054,6 +2056,7 @@ impl App {
             link_sprites: None,
             link_hardware: LinkKind::Cable,
             link_network: LinkTransport::Hotspot,
+            wifi_prompt_return: None,
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -4868,8 +4871,18 @@ impl App {
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
+            11 => 2,
             _ => return,
         };
+        if kind == 11
+            && matches!(
+                action,
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
+            )
+        {
+            self.restore_wifi_prompt();
+            return;
+        }
         let page = self.utility_rows_per_page();
         let next = match action {
             Action::GbaDown(Btn::Up) => (index + count - 1) % count,
@@ -4937,6 +4950,15 @@ impl App {
                 }
             }
             3 => self.link_admin_press(index),
+            11 => {
+                if index == 0 {
+                    self.restore_wifi_prompt();
+                    self.link_network = LinkTransport::Wifi;
+                    self.open_wifi();
+                } else {
+                    self.restore_wifi_prompt();
+                }
+            }
             ACHIEVEMENTS_PAGE => {
                 if let Some(rule) = self
                     .game_ach_rules
@@ -5097,6 +5119,14 @@ impl App {
         let (kind, index) = self.utility?;
         let lang = self.language;
         Some(match kind {
+            11 => (
+                slot_i18n::t(lang, "device.app.wifi.need_title").into(),
+                vec![
+                    slot_i18n::t(lang, "device.app.wifi.need_connect").into(),
+                    slot_i18n::t(lang, "device.app.common.cancel").into(),
+                ],
+                index.min(1),
+            ),
             5 => {
                 let (title, rows, _) = self.transfer_rows();
                 let selected = index.min(rows.len().saturating_sub(1));
@@ -15049,8 +15079,21 @@ impl App {
         if self.link_active() || self.transfer.is_some() {
             return self.refuse();
         }
+        if self.link_network == LinkTransport::Hotspot && !self.wifi_connected {
+            if self.wifi_prompt_return.is_none() {
+                self.wifi_prompt_return = Some(self.utility);
+                self.utility = Some((11, 0));
+            }
+            return;
+        }
         self.link_network = self.link_network.other();
         crate::link_log::debug(format!("switch link network to {:?}", self.link_network));
+    }
+
+    fn restore_wifi_prompt(&mut self) {
+        if let Some(previous) = self.wifi_prompt_return.take() {
+            self.utility = previous;
+        }
     }
 
     fn switch_hardware(&mut self) {

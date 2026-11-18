@@ -199,6 +199,8 @@
     "device.app.wifi.auto_off": "自动关闭 WiFi：{value}",
     "device.app.wifi.auto_off_failed": "保存自动关闭设置失败：{message}",
     "device.app.wifi.connected": "已连接",
+  "device.app.wifi.need_title": "未连接 Wi-Fi",
+  "device.app.wifi.need_connect": "去连接 Wi-Fi",
     "device.app.wifi.connecting": "正在连接 {ssid}…",
     "device.app.wifi.no_ip": "连接后仍没有取得 IP 地址",
     "device.app.wifi.off": "WiFi 已关闭，打开开关后扫描",
