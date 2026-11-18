@@ -202,7 +202,7 @@ pub fn draw_link_art_transport(
         };
         out.push(Draw::Tex {
             x: (centre - 176.0).round(),
-            y: 58.0,
+            y: 120.0,
             w: 352.0,
             h: 208.0,
             tex: art.tex,

@@ -11678,6 +11678,7 @@ impl App {
             ]),
         });
         // A short mode chip at the top-left, just right of the accent bar.
+        let single_machine = self.single_machine_link();
         let mode_index = if self.platform == Platform::Gba {
             match self.link_hardware {
                 LinkKind::Cable => Some(2),
@@ -11694,7 +11695,7 @@ impl App {
             .copied()
         {
             let x = 64.0;
-            let y = 2.0;
+            let y = if single_machine { 10.0 } else { 2.0 };
             let chip_h = h as f32 + 2.0;
             out.push(Draw::Rect {
                 x,
@@ -11750,7 +11751,7 @@ impl App {
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
                 x: ((OUT_W as f32 - w as f32) / 2.0).round(),
-                y: LINK_TEXT_Y,
+                y: if single_machine { 64.0 } else { LINK_TEXT_Y },
                 w: w as f32,
                 h: h as f32,
                 tex,
