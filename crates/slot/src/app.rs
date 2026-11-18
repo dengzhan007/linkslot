@@ -11757,7 +11757,7 @@ impl App {
                 alpha: 1.0,
             });
         }
-        let switchable = self.platform == Platform::Fc
+        let switchable = self.single_machine_link()
             || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
             GameMenu::Pick(_) if switchable => &[
@@ -15055,7 +15055,7 @@ impl App {
                     self.game_menu = Some(GameMenu::Pick(role.other()));
                 }
                 Action::GbaDown(Btn::Select) => {
-                    if self.platform == Platform::Fc {
+                    if self.single_machine_link() {
                         self.switch_link_network();
                     } else {
                         self.switch_hardware();
