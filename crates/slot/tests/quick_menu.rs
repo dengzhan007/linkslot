@@ -119,6 +119,25 @@ fn cart_transfer_opens_the_matching_choices() {
 }
 
 #[test]
+fn switching_to_wifi_offline_waits_until_the_player_starts_a_match() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::CartTransfer);
+    press(&mut a, Btn::A);
+
+    // SELECT may switch to Wi-Fi without a connection.
+    press(&mut a, Btn::Select);
+    let (title, _, _) = a.utility_text().expect("transfer menu disappeared");
+    assert_eq!(title, "卡带传输模式");
+    assert!(a.transfer_view().is_none(), "switching started a match");
+
+    // Starting Create while offline shows the notification and no animation.
+    press(&mut a, Btn::A);
+    let (title, _, _) = a.utility_text().expect("no Wi-Fi prompt");
+    assert_eq!(title, "未连接 Wi-Fi");
+    assert!(a.transfer_view().is_none(), "offline start began animation");
+}
+
+#[test]
 fn menu_opens_the_quick_menu_with_its_top_row_selected_every_time() {
     let (_d, mut a, _) = on_carousel();
     a.apply(Action::QuickMenu);

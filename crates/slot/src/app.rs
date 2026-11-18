@@ -5880,6 +5880,9 @@ impl App {
     }
 
     fn start_transfer_match(&mut self, host: bool) {
+        if !self.ensure_wifi_for_match() {
+            return;
+        }
         self.wifi_activity_started();
         self.phase = Phase::Shelf;
         self.transfer = Some(Transfer::start(host, link_port(), self.link_network));
@@ -15140,15 +15143,22 @@ impl App {
         if self.link_active() || self.transfer.is_some() {
             return self.refuse();
         }
-        if self.link_network == LinkTransport::Hotspot && !self.wifi_connected {
-            if self.wifi_prompt_return.is_none() {
-                self.wifi_prompt_return = Some(self.utility);
-                self.utility = Some((11, 0));
-            }
-            return;
-        }
         self.link_network = self.link_network.other();
         crate::link_log::debug(format!("switch link network to {:?}", self.link_network));
+    }
+
+    /// Wi-Fi mode can be selected offline; only starting a match needs a
+    /// connection. Show the Wi-Fi page prompt and keep the current menu so the
+    /// player can press A again after connecting.
+    fn ensure_wifi_for_match(&mut self) -> bool {
+        if self.link_network == LinkTransport::Wifi && !self.wifi_connected {
+            if self.wifi_prompt_return.is_none() {
+                self.wifi_prompt_return = Some(self.utility);
+            }
+            self.utility = Some((11, 0));
+            return false;
+        }
+        true
     }
 
     fn restore_wifi_prompt(&mut self) {
@@ -15187,6 +15197,9 @@ impl App {
     }
 
     fn pick_link(&mut self, role: LinkRow) {
+        if !self.ensure_wifi_for_match() {
+            return;
+        }
         self.wifi_activity_started();
         // The single-machine path (FC/SFC/MD) first: its link is a session.
         // There is no core option to seed and no serial line to name, so the
