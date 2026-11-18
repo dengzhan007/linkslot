@@ -2116,6 +2116,119 @@ dialog.mod-ui-dialog {
   object-fit: cover;
   background: var(--panel-3);
 }
+.ach-tabs {
+  display: flex;
+  gap: 22px;
+  margin: 12px 0 6px;
+  border-bottom: 1px solid var(--border);
+}
+.ach-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 8px 0 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ach-tab:hover { color: var(--text); }
+.ach-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.public-ach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.public-ach-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 12px 14px;
+}
+.public-ach-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.public-ach-badge {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  image-rendering: auto;
+}
+.public-ach-body { flex: 1; min-width: 0; }
+.public-ach-name { font-weight: 650; }
+.public-ach-desc { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.public-ach-meta { color: var(--text-muted); font-size: 11px; margin-top: 4px; }
+.public-ach-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  align-self: flex-start;
+  border: 1px solid rgba(0, 212, 170, 0.35);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.public-ach-games {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-left: 56px;
+}
+.public-game {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.public-game.extra { display: none; }
+.public-ach-card.show-all .public-game.extra { display: inline-flex; }
+.public-game-platform {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.public-game-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.public-ach-more {
+  appearance: none;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+.public-ach-more:hover { color: var(--accent); border-color: var(--accent); }
+
+@media (max-width: 720px) {
+  .public-ach-card { padding: 10px; }
+  .public-ach-games { padding-left: 0; }
+  .public-game { max-width: 100%; }
+}
 .pack-filters {
   display: flex;
   flex-wrap: wrap;

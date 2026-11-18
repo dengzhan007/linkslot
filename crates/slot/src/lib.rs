@@ -12,6 +12,7 @@ pub mod bootlogo;
 pub mod build_info;
 pub mod cable;
 pub mod cheevos;
+pub mod common_achievements;
 pub mod cart_faces;
 pub mod cart_transfer;
 pub mod core;

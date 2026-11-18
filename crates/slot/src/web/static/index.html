@@ -98,17 +98,33 @@
         <span data-i18n="web.achievements.title">成就</span>
         <button class="btn ghost small" type="button" id="refreshAchievements" data-i18n="web.common.refresh">刷新</button>
       </h2>
-      <div class="ach-head">
-        <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
-        <input class="rom-search" id="achGameFilter" type="search" autocomplete="off"
-               data-i18n-placeholder="web.achievements.search">
-        <select id="achGameSelect"></select>
-        <span id="achSummary" class="muted small"></span>
+      <div class="ach-tabs" role="tablist">
+        <button class="ach-tab active" type="button" role="tab" aria-selected="true"
+                data-ach-tab="public" data-i18n="web.achievements.publicTab">本作公共成就</button>
+        <button class="ach-tab" type="button" role="tab" aria-selected="false"
+                data-ach-tab="pack" data-i18n="web.achievements.packTab">扩展包成就</button>
       </div>
-      <p class="hint" id="achGameHint"></p>
-      <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
-      <div class="ach-list" id="achList">
-        <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+
+      <div data-ach-panel="public">
+        <p class="hint" id="publicAchSummary"></p>
+        <div class="public-ach-list" id="publicAchList">
+          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+        </div>
+      </div>
+
+      <div data-ach-panel="pack" hidden>
+        <div class="ach-head">
+          <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
+          <input class="rom-search" id="achGameFilter" type="search" autocomplete="off"
+                 data-i18n-placeholder="web.achievements.search">
+          <select id="achGameSelect"></select>
+          <span id="achSummary" class="muted small"></span>
+        </div>
+        <p class="hint" id="achGameHint"></p>
+        <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
+        <div class="ach-list" id="achList">
+          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+        </div>
       </div>
     </section>
   </section>

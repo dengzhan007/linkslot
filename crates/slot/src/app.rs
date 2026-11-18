@@ -6587,28 +6587,28 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
             return (none, None, None);
         };
+        let platform = cart.platform.dir_name().to_string();
         let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
-        let set = match crate::cheevos::load_for_game(
-            root,
-            cart.platform.dir_name(),
-            &sha256,
-            &cart.stem,
-        ) {
-            Ok(Some(set)) => set,
-            Ok(None) => return (none, None, None),
-            Err(error) => {
-                eprintln!("slot: achievements: {error}");
-                return (none, None, None);
+        let mut rules = crate::common_achievements::rules(lang);
+        let mut game_platform = platform.clone();
+        let mut game_sha = sha256.clone();
+        match crate::cheevos::load_for_game(root, &platform, &sha256, &cart.stem) {
+            Ok(Some(set)) => {
+                game_platform = set.game.platform.clone();
+                game_sha = set.game.sha256.clone();
+                rules.extend(set.rules);
             }
-        };
-        let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
+            Ok(None) => {}
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+        let unlocks = crate::cheevos::load_unlocks(root, &game_platform, &game_sha);
         let badge_dir = root
             .join("linkSlot/Achievements/badges")
-            .join(&set.game.platform)
-            .join(&set.game.sha256);
-        let mut rows = Vec::with_capacity(set.rules.len());
-        let mut view = Vec::with_capacity(set.rules.len());
-        for rule in &set.rules {
+            .join(&game_platform)
+            .join(&game_sha);
+        let mut rows = Vec::with_capacity(rules.len());
+        let mut view = Vec::with_capacity(rules.len());
+        for rule in &rules {
             let unlocked = unlocks.unlocks.contains_key(&rule.id);
             rows.push(format!(
                 "{} {}  +{}",
@@ -6616,22 +6616,29 @@ impl App {
                 rule.title,
                 rule.points
             ));
-            let badge = rule
-                .id
-                .rsplit(':')
-                .next()
-                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-                .and_then(|id| slot_ui::contain(&badge_dir.join(format!("{id}.png")), 40, 40));
+            let badge = if rule.id.starts_with("builtin:") {
+                crate::common_achievements::badge_rgba(&rule.id, 40)
+            } else {
+                rule.id
+                    .rsplit(':')
+                    .next()
+                    .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                    .and_then(|id| slot_ui::contain(&badge_dir.join(format!("{id}.png")), 40, 40))
+            };
             view.push(slot_ui::navigation::BadgeRow {
                 title: rule.title.clone(),
                 subtitle: rule.description.clone(),
                 points: format!("+{}", rule.points),
                 unlocked,
                 badge,
-                progress: self.ach_progress.get(&rule.numeric).copied(),
+                progress: if rule.numeric >= crate::common_achievements::NUMERIC_BASE {
+                    None
+                } else {
+                    self.ach_progress.get(&rule.numeric).copied()
+                },
             });
         }
-        (rows, Some(set.rules), Some(view))
+        (rows, Some(rules), Some(view))
     }
 
     /// Data for the custom icon list. Returns `None` when this is not the
@@ -6670,27 +6677,27 @@ impl App {
                 0,
             );
         };
-        let Ok(Some(set)) = crate::cheevos::load_for_game(
-            root,
-            cart.platform.dir_name(),
-            &crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom)),
-            &cart.stem,
-        ) else {
-            return (
-                slot_i18n::t(lang, "device.app.achievement.none").to_string(),
-                0,
-                0,
-            );
-        };
-        let unlocks = crate::cheevos::load_unlocks(root, &set.game.platform, &set.game.sha256);
-        let total = set.rules.len() as u32;
-        let done = set
-            .rules
+        let platform = cart.platform.dir_name().to_string();
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let mut rules = crate::common_achievements::rules(lang);
+        let mut game_platform = platform.clone();
+        let mut game_sha = sha256.clone();
+        match crate::cheevos::load_for_game(root, &platform, &sha256, &cart.stem) {
+            Ok(Some(set)) => {
+                game_platform = set.game.platform.clone();
+                game_sha = set.game.sha256.clone();
+                rules.extend(set.rules);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+        let unlocks = crate::cheevos::load_unlocks(root, &game_platform, &game_sha);
+        let total = rules.len() as u32;
+        let done = rules
             .iter()
             .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
             .count() as u32;
-        let points: u32 = set
-            .rules
+        let points: u32 = rules
             .iter()
             .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
             .map(|rule| rule.points)
@@ -9344,6 +9351,8 @@ impl App {
         if let Err(error) = crate::playtime::record_start(&dir, now) {
             eprintln!("slot: playtime: {error}");
         }
+        let after = crate::playtime::read(&dir);
+        self.unlock_common_achievements(&after);
         self.achievement_init();
         if self.ach_ready {
             crate::achievements::add_launch(&mut self.ach_totals, before.total_seconds, before.plays);
@@ -9459,6 +9468,8 @@ impl App {
 
     /// Add the just-flushed playtime delta for the current game and re-evaluate.
     fn achievement_on_playtime(&mut self, dir: &Path) {
+        let current = crate::playtime::read(dir);
+        self.unlock_common_achievements(&current);
         if !self.ach_ready {
             return;
         }
@@ -9468,7 +9479,7 @@ impl App {
         if baseline_dir != dir {
             return;
         }
-        let now_playtime = crate::playtime::read(dir);
+        let now_playtime = current;
         crate::achievements::add_playtime(
             &mut self.ach_totals,
             seconds_before,
@@ -9483,6 +9494,55 @@ impl App {
             let _ = crate::achievements::save_totals(&root, &self.ach_totals);
         }
         self.achievement_evaluate();
+    }
+
+    /// Evaluate the built-in per-ROM achievements from this game's playtime.
+    /// These use the same per-game unlock file as RA achievements, so cloud
+    /// union sync and rename/SHA identity keep working unchanged.
+    fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(cart) = self.playing_cart().cloned() else {
+            return;
+        };
+        let platform = cart.platform.dir_name().to_string();
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let mut unlocks = crate::cheevos::load_unlocks(&root, &platform, &sha256);
+        let now = self.utc_secs().max(0) as u64;
+        let mut newly = Vec::new();
+        for definition in crate::common_achievements::DEFINITIONS {
+            if crate::common_achievements::reached(definition, playtime)
+                && !unlocks.unlocks.contains_key(definition.id)
+            {
+                unlocks.unlocks.insert(definition.id.to_string(), now);
+                newly.push(definition);
+            }
+        }
+        if newly.is_empty() {
+            return;
+        }
+        unlocks.schema = crate::cheevos::SCHEMA;
+        unlocks.platform = platform;
+        unlocks.sha256 = sha256;
+        unlocks.updated_at = now;
+        if let Err(error) = crate::cheevos::save_unlocks(&root, &unlocks) {
+            eprintln!("slot: common achievements: {error}");
+            return;
+        }
+        for definition in newly {
+            let rule = crate::common_achievements::rules(self.language)
+                .into_iter()
+                .find(|rule| rule.id == definition.id);
+            let Some(rule) = rule else {
+                continue;
+            };
+            self.queue_achievement_notice(
+                rule.title,
+                format!("{} · +{}", rule.description, rule.points),
+                crate::common_achievements::badge_rgba(definition.id, 44),
+            );
+        }
     }
 
     /// Saves are written on eject; rescan the count and re-evaluate then.
@@ -10346,6 +10406,10 @@ impl App {
         }
         if let (Some(rules), Some(view)) = (&self.game_ach_rules, &mut self.game_ach_view) {
             for (rule, row) in rules.iter().zip(view.iter_mut()) {
+                // Built-in per-ROM rules are not in the rcheevos runtime map.
+                if rule.numeric >= crate::common_achievements::NUMERIC_BASE {
+                    continue;
+                }
                 row.progress = map.get(&rule.numeric).copied();
             }
         }

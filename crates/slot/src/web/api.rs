@@ -57,6 +57,8 @@ macro_rules! route {
 pub const ROUTES: &[Route] = &[
     route!(Get, "/api/status", w_status),
     route!(Get, "/api/achievements", super::achievements::list),
+    route!(Get, "/api/achievements/public", super::achievements::public),
+    route!(Get, "/api/achievements/public/badge", super::achievements::public_badge),
     route!(Get, "/api/achievements/game", super::achievements::game),
     route!(Get, "/api/achievements/badge", super::achievements::badge),
     route!(Get, "/api/saves", w_list_saves),

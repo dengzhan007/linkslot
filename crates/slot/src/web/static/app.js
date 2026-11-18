@@ -66,7 +66,8 @@
     uploadXhr: null,
     toastTimer: null,
     offlineNotified: false,
-    achGame: null
+    achGame: null,
+    achTab: 'public'
   };
 
   // ------------------------------------------------------------------ i18n
@@ -544,7 +545,7 @@
       refreshStatus().catch(function () {});
       loadRecentLog();
     } else if (tab === 'achievements') {
-      loadAchievements();
+      showAchTab(state.achTab || 'public');
     } else if (tab === 'roms') {
       loadRoms();
     } else if (tab === 'saves') {
@@ -649,6 +650,146 @@
   // -------------------------------------------------------------- 成就页
 
   var achGames = [];
+
+  var ACH_ACCENTS = {
+    'builtin:first-launch': '#00d4aa',
+    'builtin:play-1h': '#4fc3f7',
+    'builtin:play-5h': '#f2b84b',
+    'builtin:launch-10': '#a78bfa',
+    'builtin:launch-30': '#ff6b6b'
+  };
+
+  function showAchTab(tab) {
+    var wanted = tab === 'pack' ? 'pack' : 'public';
+    state.achTab = wanted;
+    var tabs = document.querySelectorAll('[data-ach-tab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      var active = tabs[i].getAttribute('data-ach-tab') === wanted;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    var panels = document.querySelectorAll('[data-ach-panel]');
+    for (var j = 0; j < panels.length; j += 1) {
+      panels[j].hidden = panels[j].getAttribute('data-ach-panel') !== wanted;
+    }
+    if (wanted === 'public') {
+      loadPublicAchievements();
+    } else {
+      loadAchievements();
+    }
+  }
+
+  function loadPublicAchievements() {
+    var list = $('publicAchList');
+    if (!list) return;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    var summary = $('publicAchSummary');
+    if (summary) summary.textContent = '';
+    api('/api/achievements/public')
+      .then(renderPublicAchievements)
+      .catch(function (error) {
+        list.textContent = t('web.achievements.publicLoadFailed');
+        showError(error, t('web.achievements.publicLoadFailed'));
+      });
+  }
+
+  function renderPublicAchievements(data) {
+    var list = $('publicAchList');
+    if (!list) return;
+    var info = (data && data.summary) || {};
+    var summary = $('publicAchSummary');
+    if (summary) {
+      summary.textContent = t('web.achievements.publicSummary', {
+        games: info.games || 0,
+        points: info.points || 0,
+        total_points: info.total_points || 0
+      });
+    }
+    var achievements = (data && data.achievements) || [];
+    list.innerHTML = '';
+    achievements.forEach(function (achievement) {
+      var games = achievement.games || [];
+      var card = document.createElement('div');
+      card.className = 'public-ach-card';
+      card.setAttribute('data-ach-id', achievement.id || '');
+      card.style.borderLeftColor = ACH_ACCENTS[achievement.id] || 'var(--accent)';
+
+      var head = document.createElement('div');
+      head.className = 'public-ach-head';
+
+      if (achievement.badge) {
+        var badge = document.createElement('img');
+        badge.className = 'public-ach-badge';
+        badge.src = achievement.badge;
+        badge.alt = '';
+        badge.loading = 'lazy';
+        badge.onerror = function () { badge.remove(); };
+        head.appendChild(badge);
+      }
+
+      var body = document.createElement('div');
+      body.className = 'public-ach-body';
+      var name = document.createElement('div');
+      name.className = 'public-ach-name';
+      name.textContent = achievement.title || achievement.id || '';
+      var desc = document.createElement('div');
+      desc.className = 'public-ach-desc';
+      desc.textContent = achievement.description || '';
+      var meta = document.createElement('div');
+      meta.className = 'public-ach-meta';
+      meta.textContent = t('web.achievements.pointsValue', {
+        points: achievement.points || 0
+      });
+      body.appendChild(name);
+      body.appendChild(desc);
+      body.appendChild(meta);
+      head.appendChild(body);
+
+      var count = document.createElement('span');
+      count.className = 'public-ach-count';
+      count.textContent = t('web.achievements.publicGames', { count: games.length });
+      head.appendChild(count);
+      card.appendChild(head);
+
+      var gameList = document.createElement('div');
+      gameList.className = 'public-ach-games';
+      if (!games.length) {
+        var empty = document.createElement('span');
+        empty.className = 'muted small';
+        empty.textContent = t('web.achievements.publicEmpty');
+        gameList.appendChild(empty);
+      } else {
+        games.forEach(function (game, index) {
+          var chip = document.createElement('span');
+          chip.className = 'public-game' + (index >= 4 ? ' extra' : '');
+          var platform = document.createElement('span');
+          platform.className = 'public-game-platform';
+          platform.textContent = game.platform || '';
+          var title = document.createElement('span');
+          title.className = 'public-game-title';
+          title.textContent = game.title || game.stem || '';
+          chip.appendChild(platform);
+          chip.appendChild(title);
+          gameList.appendChild(chip);
+        });
+        if (games.length > 4) {
+          var more = document.createElement('button');
+          more.type = 'button';
+          more.className = 'public-ach-more';
+          more.textContent = t('web.achievements.publicMore', { count: games.length });
+          more.addEventListener('click', function () {
+            var open = card.classList.toggle('show-all');
+            more.textContent = open
+              ? t('web.achievements.publicHide')
+              : t('web.achievements.publicMore', { count: games.length });
+          });
+          gameList.appendChild(more);
+        }
+      }
+      card.appendChild(gameList);
+      list.appendChild(card);
+    });
+  }
 
   function loadAchievements() {
     var list = $('achList');
@@ -8071,8 +8212,16 @@
       loadSync();
     });
     if ($('refreshAchievements')) {
-      $('refreshAchievements').addEventListener('click', loadAchievements);
+      $('refreshAchievements').addEventListener('click', function () {
+        if (state.achTab === 'pack') loadAchievements();
+        else loadPublicAchievements();
+      });
     }
+    document.querySelectorAll('[data-ach-tab]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        showAchTab(button.getAttribute('data-ach-tab'));
+      });
+    });
     if ($('achGameFilter')) {
       $('achGameFilter').addEventListener('input', function () {
         fillAchSelect(this.value);
