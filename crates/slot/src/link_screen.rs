@@ -200,8 +200,11 @@ pub fn draw_link_art_transport(
             (LinkTransport::Wifi, true) => s.wifi_host,
             (LinkTransport::Wifi, false) => s.wifi_join,
         };
+        // The Wi-Fi composition is a touch right-heavy in the source art;
+        // nudge the whole group left so the router lands on screen centre.
+        let left = centre - 176.0 - if transport == LinkTransport::Wifi { 16.0 } else { 0.0 };
         out.push(Draw::Tex {
-            x: (centre - 176.0).round(),
+            x: left.round(),
             y: 136.0,
             w: 352.0,
             h: 208.0,
