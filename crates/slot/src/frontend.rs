@@ -132,7 +132,7 @@ pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>)>,
-    utility_shown: Option<(String, Vec<String>, usize, bool)>,
+    utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>)>,
     guide_tex: Option<TexId>,
     guide_shown: Option<(String, usize)>,
     /// The hold-to-leave card, built once: only the bar over it moves.
@@ -447,10 +447,10 @@ impl Frontend {
         let Some((tex, w, h)) = self.session.app().transfer_mode_art() else {
             return;
         };
-        let width = 112.0;
-        let height = 66.0;
-        let x = OUT_W as f32 - width - 14.0;
-        let y = 12.0;
+        let width = 250.0;
+        let height = 148.0;
+        let x = 55.0;
+        let y = 112.0;
         self.draws.push(Draw::Rect {
             x,
             y,
@@ -1585,9 +1585,26 @@ impl Frontend {
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
-            let key = (content.0.clone(), content.1.clone(), content.2, notice);
+            let menu_mode = self
+                .session
+                .app()
+                .transfer_menu_open()
+                .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let key = (
+                content.0.clone(),
+                content.1.clone(),
+                content.2,
+                notice,
+                menu_mode,
+            );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if let Some(panel) = custom.as_ref() {
+                let face = if self.session.app().transfer_menu_open() {
+                    slot_ui::navigation::transfer_menu(
+                        self.session.app().transfer_network_label(lang),
+                        content.2,
+                        lang,
+                    )
+                } else if let Some(panel) = custom.as_ref() {
                     slot_ui::navigation::panel_badged(
                         &panel.0,
                         &panel.1,
@@ -2303,9 +2320,26 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
-            let key = (content.0.clone(), content.1.clone(), content.2, notice);
+            let menu_mode = self
+                .session
+                .app()
+                .transfer_menu_open()
+                .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let key = (
+                content.0.clone(),
+                content.1.clone(),
+                content.2,
+                notice,
+                menu_mode,
+            );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if let Some(panel) = custom.as_ref() {
+                let face = if self.session.app().transfer_menu_open() {
+                    slot_ui::navigation::transfer_menu(
+                        self.session.app().transfer_network_label(lang),
+                        content.2,
+                        lang,
+                    )
+                } else if let Some(panel) = custom.as_ref() {
                     slot_ui::navigation::panel_badged(
                         &panel.0,
                         &panel.1,

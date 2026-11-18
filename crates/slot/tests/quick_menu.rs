@@ -109,7 +109,7 @@ fn cart_transfer_opens_the_matching_choices() {
     press(&mut a, Btn::A);
 
     let (title, rows, _) = a.utility_text().expect("no transfer menu");
-    assert_eq!(title, "卡带传输模式 · 专用热点 · SELECT 切换");
+    assert_eq!(title, "卡带传输模式");
     assert_eq!(
         rows,
         vec!["创建匹配", "加入匹配", "返回"]

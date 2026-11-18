@@ -5819,18 +5819,8 @@ impl App {
     fn transfer_rows(&self) -> (String, Vec<String>, usize) {
         let lang = self.language;
         let Some(transfer) = &self.transfer else {
-            let mode = match self.link_network {
-                LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
-                LinkTransport::Wifi => slot_i18n::t(lang, "device.app.transfer.mode_wifi"),
-            };
-            let title = format!(
-                "{} · {} · {}",
-                slot_i18n::t(lang, "device.app.transfer.title"),
-                mode,
-                slot_i18n::t(lang, "device.app.transfer.select_mode")
-            );
             return (
-                title,
+                slot_i18n::t(lang, "device.app.transfer.title").into(),
                 vec![slot_i18n::t(lang, "device.app.transfer.create").into(), slot_i18n::t(lang, "device.app.transfer.join").into(), slot_i18n::t(lang, "device.app.common.back").into()],
                 0,
             );
@@ -13195,9 +13185,11 @@ impl App {
     /// utility panel is text-only, so the frontend overlays this small
     /// thumbnail at the top-right; moving Host/Join changes the picture.
     pub fn transfer_mode_art(&self) -> Option<(TexId, u32, u32)> {
-        let (host, transport) = match (&self.transfer, self.utility) {
-            (Some(transfer), _) => (transfer.host, self.link_network),
-            (None, Some((5, index))) if index < 2 => (index == 0, self.link_network),
+        if self.transfer.is_some() {
+            return None;
+        }
+        let (host, transport) = match self.utility {
+            Some((5, index)) if index < 2 => (index == 0, self.link_network),
             _ => return None,
         };
         let sprites = self.link_sprites.as_ref()?;
@@ -13208,6 +13200,17 @@ impl App {
             (LinkTransport::Wifi, false) => sprites.wifi_join,
         };
         Some((sprite.tex, sprite.w, sprite.h))
+    }
+
+    pub fn transfer_menu_open(&self) -> bool {
+        self.transfer.is_none() && matches!(self.utility, Some((5, index)) if index < 3)
+    }
+
+    pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
+        match self.link_network {
+            LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
+            LinkTransport::Wifi => slot_i18n::t(lang, "device.app.transfer.mode_wifi"),
+        }
     }
 
     pub fn transfer_view(&self) -> Option<TransferView> {

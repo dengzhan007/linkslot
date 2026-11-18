@@ -174,6 +174,88 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
 /// white card for the selected row and the page / key hints at the bottom.
 /// Six rows per page by default; the in-game menu asks for seven so it fits on
 /// one screen.
+/// Cartridge-transfer matching menu: artwork on the left, the three choices on
+/// the right. The frontend pastes the selected Host/Join artwork into the left
+/// card, so this face deliberately leaves that area blank.
+pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    kb::fill(&mut face, 0.0, 0.0, OUT_W as f32, HEADER_H, sw::bg_top());
+    kb::fill(&mut face, SIDE, 16.0, 5.0, 30.0, accent());
+    let ink = sw::ink();
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.transfer.title"),
+        28.0,
+        64.0,
+        12.0,
+        [ink[0], ink[1], ink[2]],
+    );
+
+    // Mode chip at the top-right, separate from the heading.
+    sw::fill_round(&mut face, 526.0, 16.0, 156.0, 32.0, 10.0, accent());
+    sw::fill_round(&mut face, 528.0, 18.0, 152.0, 28.0, 8.0, sw::surface());
+    let mode_ink = sw::accent();
+    kb::draw_text(
+        &mut face,
+        mode,
+        16.0,
+        538.0,
+        20.0,
+        [mode_ink[0], mode_ink[1], mode_ink[2]],
+    );
+
+    // Left artwork card; the frontend fills it with the current role/mode art.
+    card_at(&mut face, 40.0, 92.0, 280.0, 200.0, false);
+
+    let rows = [
+        ("device.app.transfer.create", "device.app.transfer.create_hint"),
+        ("device.app.transfer.join", "device.app.transfer.join_hint"),
+        ("device.app.common.back", "device.app.transfer.back_hint"),
+    ];
+    for (index, (title_key, hint_key)) in rows.iter().enumerate() {
+        let y = 96.0 + index as f32 * 66.0;
+        let selected = index == selected.min(2);
+        card_at(&mut face, 340.0, y, 354.0, 58.0, selected);
+        let ink = if selected { sw::ink_selected() } else { sw::ink() };
+        let dim = if selected { sw::ink_selected() } else { sw::ink_dim() };
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, title_key),
+            18.0,
+            356.0,
+            y + 9.0,
+            [ink[0], ink[1], ink[2]],
+        );
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, hint_key),
+            11.0,
+            356.0,
+            y + 34.0,
+            [dim[0], dim[1], dim[2]],
+        );
+    }
+
+    let hints = [
+        ("device.app.transfer.hint_nav", 48.0),
+        ("device.app.transfer.hint_confirm", 172.0),
+        ("device.app.transfer.select_mode", 286.0),
+        ("device.app.transfer.hint_back", 470.0),
+    ];
+    for (key, x) in hints {
+        let dim = sw::ink_dim();
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, key),
+            11.0,
+            x,
+            HINT_Y + 8.0,
+            [dim[0], dim[1], dim[2]],
+        );
+    }
+    face
+}
+
 pub fn panel(title: &str, rows: &[String], selected: usize, lang: Language) -> UndoFace {
     panel_with_limit(title, rows, selected, LIST_ROWS, lang)
 }
