@@ -11725,7 +11725,7 @@ impl App {
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
                 x: ((OUT_W as f32 - w as f32) / 2.0).round(),
-                y: if single_machine { 64.0 } else { LINK_TEXT_Y },
+                y: if single_machine { 52.0 } else { LINK_TEXT_Y },
                 w: w as f32,
                 h: h as f32,
                 tex,
