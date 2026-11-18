@@ -900,6 +900,7 @@ impl Frontend {
             })
             .collect();
         let roles = faces.link_roles.into_iter().map(&mut up).collect();
+        let modes = faces.link_modes.into_iter().map(&mut up).collect();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
         let link_legend = faces
@@ -928,6 +929,7 @@ impl Frontend {
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
+        app.set_link_mode_faces(modes);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
         app.set_link_legend_faces(link_legend);
@@ -2740,6 +2742,7 @@ struct UiFaces {
     chip_shadow: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
+    link_modes: Vec<UndoFace>,
     linked: UndoFace,
     link_confirm: UndoFace,
     link_legend: Vec<UndoFace>,
@@ -2833,6 +2836,15 @@ impl UiFaces {
                 hint_face(slot_i18n::t(lang, "device.app.core.up_down_keys"), slot_i18n::t(lang, "device.app.core.up_down_switch")),
             ],
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text(lang))).collect(),
+            link_modes: [
+                "device.app.link.mode_hotspot",
+                "device.app.link.mode_wifi",
+                "device.app.link.mode_cable",
+                "device.app.link.mode_wireless",
+            ]
+            .iter()
+            .map(|key| menu_face(slot_i18n::t(lang, key)))
+            .collect(),
             linked: menu_face(slot_i18n::t(lang, "device.app.link.connected")),
             link_confirm: slot_ui::link_dialog::end_link(lang),
             link_legend: vec![

@@ -1627,6 +1627,7 @@ pub struct App {
     link_reload: Option<(String, &'static str)>,
     reload: Option<Reload>,
     link_menu_faces: Vec<(TexId, u32, u32)>,
+    link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
     link_step_faces: Vec<(TexId, u32, u32)>,
@@ -2063,6 +2064,7 @@ impl App {
             link_reload: None,
             reload: None,
             link_menu_faces: Vec::new(),
+            link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
             link_step_faces: Vec::new(),
@@ -10358,6 +10360,10 @@ impl App {
         self.link_menu_faces = faces;
     }
 
+    pub fn set_link_mode_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_mode_faces = faces;
+    }
+
     pub fn set_link_linked_face(&mut self, face: (TexId, u32, u32)) {
         self.link_linked_face = Some(face);
     }
@@ -11671,6 +11677,53 @@ impl App {
                 255,
             ]),
         });
+        // A short mode chip at the top-left, just right of the accent bar.
+        let mode_index = if self.platform == Platform::Gba {
+            match self.link_hardware {
+                LinkKind::Cable => Some(2),
+                LinkKind::Wireless => Some(3),
+            }
+        } else {
+            match self.link_network {
+                LinkTransport::Hotspot => Some(0),
+                LinkTransport::Wifi => Some(1),
+            }
+        };
+        if let Some((tex, w, h)) = mode_index
+            .and_then(|index| self.link_mode_faces.get(index))
+            .copied()
+        {
+            let x = 64.0;
+            let y = 2.0;
+            let chip_h = h as f32 + 2.0;
+            out.push(Draw::Rect {
+                x,
+                y,
+                w: w as f32 + 18.0,
+                h: chip_h,
+                colour: switch_colour([
+                    slot_ui::switch_style::accent()[0],
+                    slot_ui::switch_style::accent()[1],
+                    slot_ui::switch_style::accent()[2],
+                    255,
+                ]),
+            });
+            out.push(Draw::Rect {
+                x: x + 1.0,
+                y: y + 1.0,
+                w: w as f32 + 16.0,
+                h: chip_h - 2.0,
+                colour: switch_colour(slot_ui::switch_style::bg()),
+            });
+            out.push(Draw::Tex {
+                x: x + 9.0,
+                y: y + 1.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
         if let Some(sprites) = &self.link_sprites {
             crate::link_screen::draw_link_art_transport(
                 menu,
