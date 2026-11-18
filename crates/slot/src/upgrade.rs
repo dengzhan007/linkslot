@@ -116,7 +116,7 @@ pub(crate) fn read_status(root: &Path) -> Status {
 /// the next upload starts clean.  The old-System backup is intentionally kept.
 fn reconcile_installed(root: &Path, status: &mut Status) {
     if (status.state == "applying" || status.state == "rebooting")
-        && status.target == slot_ui::PROJECT_VERSION
+        && version_is_installed_or_older(&status.target, slot_ui::PROJECT_VERSION)
     {
         let dir = upgrade_dir(root);
         let _ = std::fs::remove_dir_all(dir.join(STAGE_DIR));
@@ -346,6 +346,16 @@ fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     format!("{:x}", hasher.finalize())
+}
+
+/// True when the target is already running or has been superseded by a newer
+/// build. A stale `applying`/`rebooting` marker from an older target must not
+/// keep the Web About page saying "do not power off" forever.
+fn version_is_installed_or_older(target: &str, current: &str) -> bool {
+    match (parse_version(target), parse_version(current)) {
+        (Some(target), Some(current)) => target <= current,
+        _ => false,
+    }
 }
 
 fn version_is_newer(target: &str, current: &str) -> bool {
@@ -747,6 +757,32 @@ mod tests {
         assert!(version_is_equal("1.0.0", "1.0.0"));
         assert!(!version_is_equal("1.0.0", "1.0.1"));
         assert!(!version_is_equal("1.0.0", "bad"));
+    }
+
+    #[test]
+    fn a_reboot_marker_from_an_older_target_is_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let status = Status {
+            state: "rebooting".into(),
+            target: "0.0.1".into(),
+            ..Status::default()
+        };
+        write_status(root.path(), &status).unwrap();
+        let value = status_value(root.path());
+        assert_eq!(value["state"], "idle", "stale marker stayed: {value}");
+    }
+
+    #[test]
+    fn a_reboot_marker_for_a_newer_target_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let status = Status {
+            state: "rebooting".into(),
+            target: "99.0.0".into(),
+            ..Status::default()
+        };
+        write_status(root.path(), &status).unwrap();
+        let value = status_value(root.path());
+        assert_eq!(value["state"], "rebooting", "pending target was cleared: {value}");
     }
 
     #[test]
