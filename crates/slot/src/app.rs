@@ -138,21 +138,21 @@ const INTRO_HOLD_MS: Millis = 800;
 /// A short still beat so the press registers before the cartridge moves.
 const INTRO_ANTICIPATION_MS: Millis = 100;
 /// Pull the cartridge out toward the viewer (no flip to the back).
-const INTRO_CART_PULL_MS: Millis = 200;
-/// Slide the finished, already-populated page up from behind the cartridge.
-const INTRO_PAGE_SLIDE_MS: Millis = 450;
+const INTRO_CART_PULL_MS: Millis = 160;
+/// Pull the page out of the slot as a narrow edge, then let it grow.
+const INTRO_PAGE_EMERGE_MS: Millis = 500;
 const INTRO_OPEN_MS: Millis = INTRO_HOLD_MS;
 const _: () = assert!(INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS
-    + INTRO_PAGE_SLIDE_MS
+    + INTRO_PAGE_EMERGE_MS
     <= INTRO_OPEN_MS);
 /// Releasing B before this point plays the beat backwards; after it the
 /// opening finishes on its own ("a third of the page is already out").
 const INTRO_COMMIT_MS: Millis =
-    INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAGE_SLIDE_MS / 3;
+    INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAGE_EMERGE_MS / 3;
 /// Releasing B early plays the whole beat backwards over this span.
 const INTRO_CANCEL_MS: Millis = 220;
-const INTRO_CLOSE_MS: Millis = 340;
-/// The description plate the card zooms out to.
+const INTRO_CLOSE_MS: Millis = 420;
+/// The final page plate the slot-emerge animation grows into.
 const INTRO_PLATE_W: f32 = 640.0;
 const INTRO_PLATE_H: f32 = 420.0;
 /// One paper colour for the back label, the paper tab and the card itself.
@@ -944,37 +944,65 @@ fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
     out.push(Draw::Rect { x: x + w, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
 }
 
-/// Move the already-composed card vertically, without changing its size or
-/// aspect ratio.  The content stays crisp while the sheet slides into place.
-fn translate_intro_draws(draws: Vec<Draw>, dy: f32) -> Vec<Draw> {
+/// The page rectangle during the slot-emerge beat: a narrow edge at the slot
+/// mouth at `t = 0`, the full 640x420 plate at `t = 1`.
+fn intro_emerge_rect(
+    cart: (f32, f32, f32, f32),
+    plate_x: f32,
+    plate_y: f32,
+    t: f32,
+) -> (f32, f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let slot_w = 120.0;
+    let slot_h = 8.0;
+    let slot_x = cart.0 + cart.2 / 2.0 - slot_w / 2.0;
+    let slot_y = cart.1 + cart.3 - slot_h;
+    (
+        slot_x + (plate_x - slot_x) * t,
+        slot_y + (plate_y - slot_y) * t,
+        slot_w + (INTRO_PLATE_W - slot_w) * t,
+        slot_h + (INTRO_PLATE_H - slot_h) * t,
+    )
+}
+
+/// Map the finished card into a target rectangle and multiply its alpha.
+fn transform_intro_draws(
+    draws: Vec<Draw>,
+    target: (f32, f32, f32, f32),
+    alpha: f32,
+) -> Vec<Draw> {
+    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
+    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+    let (tx, ty, tw, th) = target;
+    let sx = tw / INTRO_PLATE_W;
+    let sy = th / INTRO_PLATE_H;
     draws
         .into_iter()
-        .map(|draw| match draw {
-            Draw::Rect { x, y, w, h, colour } => Draw::Rect {
-                x,
-                y: y + dy,
-                w,
-                h,
-                colour,
-            },
-            Draw::Tex { x, y, w, h, tex, alpha } => Draw::Tex {
-                x,
-                y: y + dy,
-                w,
-                h,
-                tex,
-                alpha,
-            },
-            Draw::Turned { x, y, w, h, tex, alpha, turn } => Draw::Turned {
-                x,
-                y: y + dy,
-                w,
-                h,
-                tex,
-                alpha,
-                turn,
-            },
-            other => other,
+        .map(|draw| {
+            let map = |x: f32, y: f32, w: f32, h: f32| {
+                (
+                    tx + (x - plate_x) * sx,
+                    ty + (y - plate_y) * sy,
+                    w * sx,
+                    h * sy,
+                )
+            };
+            match draw {
+                Draw::Rect { x, y, w, h, mut colour } => {
+                    colour[3] *= alpha;
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Rect { x, y, w, h, colour }
+                }
+                Draw::Tex { x, y, w, h, tex, alpha: a } => {
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Tex { x, y, w, h, tex, alpha: a * alpha }
+                }
+                Draw::Turned { x, y, w, h, tex, alpha: a, turn } => {
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Turned { x, y, w, h, tex, alpha: a * alpha, turn }
+                }
+                other => other,
+            }
         })
         .collect()
 }
@@ -10344,9 +10372,8 @@ impl App {
         self.link_sprites.is_some()
     }
 
-    /// The shelf behind the intro: the flip starts in place, so the rack must
-    /// still be on screen (the selected cart is hidden and drawn separately by
-    /// the animation).
+    /// The shelf behind the intro: the selected cart is hidden and drawn by
+    /// the animation itself, so the rack must stay on screen underneath it.
     fn draw_intro_scene(&self, out: &mut Vec<Draw>) {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
@@ -10377,16 +10404,12 @@ impl App {
             progress(now.saturating_sub(intro.started))
         };
 
-        // One continuous beat on the same two objects:
-        //   hold -> pull cartridge -> slide manual -> unfold manual.
-        // The cart keeps its front face; the paper is never enlarged from its
-        // centre, it is slid out and then opened around its top edge.
         let ant_end = INTRO_ANTICIPATION_MS as f32 / INTRO_OPEN_MS as f32;
         let cart_end =
             (INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS) as f32 / INTRO_OPEN_MS as f32;
         let page_end = (INTRO_ANTICIPATION_MS
             + INTRO_CART_PULL_MS
-            + INTRO_PAGE_SLIDE_MS) as f32
+            + INTRO_PAGE_EMERGE_MS) as f32
             / INTRO_OPEN_MS as f32;
 
         let hidden = self.selected_stem();
@@ -10402,6 +10425,8 @@ impl App {
                 1.0,
                 1.0,
             ));
+        let slot_x = cart.0 + cart.2 / 2.0;
+        let slot_y = cart.1 + cart.3;
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -10410,7 +10435,6 @@ impl App {
             colour: [0.0, 0.0, 0.0, 0.72 * ease((p / 0.62).min(1.0))],
         });
         if !intro.armed && intro.cancel.is_none() && intro.closing.is_none() {
-            let accent = self.shelves[self.shelf_at].0.accent();
             let bar_w = 150.0;
             let bar_h = 6.0;
             let bx = cart.0 + (cart.2 - bar_w) / 2.0;
@@ -10437,7 +10461,60 @@ impl App {
             });
         }
 
+        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
         let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+
+        if let Some(since) = intro.closing {
+            let close = ease(((now.saturating_sub(since) as f32) / INTRO_CLOSE_MS as f32).min(1.0));
+            // Page returns into the slot first, then the cartridge seats.
+            let page_back = (1.0 - (close / 0.72).min(1.0)).clamp(0.0, 1.0);
+            if page_back > 0.0 && intro.faces.is_some() {
+                let mut card = Vec::new();
+                self.push_intro_card(intro, &mut card);
+                let rect = intro_emerge_rect(cart, plate_x, plate_y, page_back);
+                out.extend(transform_intro_draws(card, rect, page_back));
+            }
+            let seat = ease(((close - 0.55) / 0.45).clamp(0.0, 1.0));
+            if close >= 0.55 {
+                let left = cart.0 + 26.0 * (1.0 - seat);
+                let down = cart.1 + 20.0 * (1.0 - seat);
+                out.push(Draw::Rect {
+                    x: left + 6.0,
+                    y: down + 10.0,
+                    w: cart.2,
+                    h: cart.3,
+                    colour: [0.0, 0.0, 0.0, 0.35 * seat],
+                });
+                if let Some(tex) = self.shelf().face(self.shelf().index) {
+                    out.push(Draw::Tex {
+                        x: left,
+                        y: down,
+                        w: cart.2,
+                        h: cart.3,
+                        tex,
+                        alpha: seat,
+                    });
+                }
+            }
+            // A short accent pulse at the moment the cartridge is back home.
+            if close > 0.86 {
+                let glow = ((close - 0.86) / 0.14).min(1.0);
+                out.push(Draw::Rect {
+                    x: slot_x - 56.0,
+                    y: slot_y - 2.0,
+                    w: 112.0,
+                    h: 2.0,
+                    colour: [
+                        accent[0] as f32 / 255.0,
+                        accent[1] as f32 / 255.0,
+                        accent[2] as f32 / 255.0,
+                        glow,
+                    ],
+                });
+            }
+            return;
+        }
+
         if p < ant_end {
             self.draw_intro_cart(cart, 1.0, 0.0, 0.0, 1.0, out);
             return;
@@ -10448,27 +10525,53 @@ impl App {
             return;
         }
 
-        // The page is already fully rendered; it is pulled up from behind the
-        // cartridge rather than scaled from a blank sheet.  The cart stays in
-        // front while the top of the page emerges, then fades as the page
-        // takes over.
+        // Pull a narrow edge out of the slot, then let the same page grow to
+        // the full card.  The bottom edge starts at the slot mouth; the card
+        // is not slid in from the bottom of the screen.
         let t = ease(((p - cart_end) / (page_end - cart_end).max(0.001)).min(1.0));
-        let start_y = cart.1 + cart.3 - 8.0;
-        let page_y = start_y + (plate_y - start_y) * t;
-        let cart_alpha = (1.0 - 0.9 * t).max(0.0);
-        self.draw_intro_cart(cart, 1.16, 8.0 * t, -18.0 + 18.0 * t, cart_alpha, out);
+        let page_alpha = (0.20 + 0.80 * (t / 0.55).min(1.0)).min(1.0);
+        let cart_alpha = (1.0 - 0.90 * t).max(0.0);
+        // Slot lip: visible while the page is still being pulled out.
+        self.draw_intro_slot_lip(slot_x, slot_y, accent, (1.0 - t).max(0.0), out);
+        self.draw_intro_cart(cart, 1.16, 26.0 * t, -18.0 + 22.0 * t, cart_alpha, out);
         if intro.faces.is_some() {
             let mut card = Vec::new();
             self.push_intro_card(intro, &mut card);
-            out.extend(translate_intro_draws(card, page_y - plate_y));
-            out.push(Draw::Rect {
-                x: (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
-                y: page_y - 4.0,
-                w: INTRO_PLATE_W,
-                h: 4.0,
-                colour: [0.0, 0.0, 0.0, 0.18],
-            });
+            let rect = intro_emerge_rect(cart, plate_x, plate_y, t);
+            out.extend(transform_intro_draws(card, rect, page_alpha));
         }
+    }
+
+    fn draw_intro_slot_lip(
+        &self,
+        slot_x: f32,
+        slot_y: f32,
+        accent: [u8; 3],
+        alpha: f32,
+        out: &mut Vec<Draw>,
+    ) {
+        if alpha <= 0.0 {
+            return;
+        }
+        out.push(Draw::Rect {
+            x: slot_x - 58.0,
+            y: slot_y - 3.0,
+            w: 116.0,
+            h: 2.0,
+            colour: [
+                accent[0] as f32 / 255.0,
+                accent[1] as f32 / 255.0,
+                accent[2] as f32 / 255.0,
+                alpha,
+            ],
+        });
+        out.push(Draw::Rect {
+            x: slot_x - 68.0,
+            y: slot_y + 1.0,
+            w: 136.0,
+            h: 10.0,
+            colour: [0.0, 0.0, 0.0, 0.22 * alpha],
+        });
     }
 
     /// The selected cartridge, still showing its front face. It is scaled and
@@ -10506,7 +10609,7 @@ impl App {
             alpha,
         });
     }
-    /// The card contents, without the dim veil, so the zoom can transform them.
+    /// The card contents, without the dim veil, so the emergence can transform them.
     fn push_intro_card(&self, intro: &GameIntro, out: &mut Vec<Draw>) {
         let Some(faces) = &intro.faces else {
             return;
@@ -16568,22 +16671,16 @@ mod intro_tests {
     use super::*;
 
     #[test]
-    fn sliding_the_page_keeps_its_size() {
-        let card = vec![Draw::Rect {
-            x: 40.0,
-            y: 30.0,
-            w: INTRO_PLATE_W,
-            h: INTRO_PLATE_H,
-            colour: [1.0, 1.0, 1.0, 1.0],
-        }];
-        let out = translate_intro_draws(card, 180.0);
-        match out[0] {
-            Draw::Rect { y, w, h, .. } => {
-                assert!((y - 210.0).abs() < 0.01, "y {y}");
-                assert!((w - INTRO_PLATE_W).abs() < 0.01, "w {w}");
-                assert!((h - INTRO_PLATE_H).abs() < 0.01, "h {h}");
-            }
-            _ => panic!("expected a rect"),
-        }
+    fn the_emerging_page_starts_as_a_sliver_at_the_slot() {
+        let cart = (200.0, 250.0, 180.0, 120.0);
+        let (x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 0.0);
+        assert!((w - 120.0).abs() < 0.01, "w {w}");
+        assert!((h - 8.0).abs() < 0.01, "h {h}");
+        assert!((y - 362.0).abs() < 0.01, "y {y}");
+        let (x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 1.0);
+        assert!((x - 40.0).abs() < 0.01, "x {x}");
+        assert!((y - 30.0).abs() < 0.01, "y {y}");
+        assert!((w - INTRO_PLATE_W).abs() < 0.01, "w {w}");
+        assert!((h - INTRO_PLATE_H).abs() < 0.01, "h {h}");
     }
 }
