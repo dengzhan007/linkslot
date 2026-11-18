@@ -11694,36 +11694,20 @@ impl App {
             .and_then(|index| self.link_mode_faces.get(index))
             .copied()
         {
-            let x = 64.0;
-            let y = if single_machine { 10.0 } else { 2.0 };
-            let chip_h = h as f32 + 2.0;
-            out.push(Draw::Rect {
-                x,
-                y,
-                w: w as f32 + 18.0,
-                h: chip_h,
-                colour: switch_colour([
-                    slot_ui::switch_style::accent()[0],
-                    slot_ui::switch_style::accent()[1],
-                    slot_ui::switch_style::accent()[2],
-                    255,
-                ]),
-            });
-            out.push(Draw::Rect {
-                x: x + 1.0,
-                y: y + 1.0,
-                w: w as f32 + 16.0,
-                h: chip_h - 2.0,
-                colour: switch_colour(slot_ui::switch_style::bg()),
-            });
-            out.push(Draw::Tex {
-                x: x + 9.0,
-                y: y + 1.0,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
-            });
+            // No chip frame: a short label whose bottom sits on the accent
+            // rule's bottom edge (y=52) and whose height matches the rule.
+            if h > 0 {
+                let label_h = 30.0;
+                let label_w = w as f32 * label_h / h as f32;
+                out.push(Draw::Tex {
+                    x: 64.0,
+                    y: 52.0 - label_h,
+                    w: label_w,
+                    h: label_h,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
         }
         if let Some(sprites) = &self.link_sprites {
             crate::link_screen::draw_link_art_transport(
