@@ -9,6 +9,10 @@ const PLUG_HOST_SVG: &str = include_str!("../assets/link_plug_host.svg");
 const PLUG_JOIN_SVG: &str = include_str!("../assets/link_plug_join.svg");
 const ADAPTER_SVG: &str = include_str!("../assets/link_adapter.svg");
 const ROUTER_SVG: &str = include_str!("../assets/link_router.svg");
+const HOTSPOT_HOST_SVG: &str = include_str!("../assets/link_hotspot_host.svg");
+const HOTSPOT_JOIN_SVG: &str = include_str!("../assets/link_hotspot_join.svg");
+const WIFI_HOST_SVG: &str = include_str!("../assets/link_wifi_host.svg");
+const WIFI_JOIN_SVG: &str = include_str!("../assets/link_wifi_join.svg");
 
 pub const PORT_W: u32 = 720;
 pub const PORT_H: u32 = 92;
@@ -16,6 +20,8 @@ pub const PORT_Y: f32 = 388.0;
 pub const PLUG_W: u32 = 92;
 pub const PLUG_H: u32 = 244;
 pub const PLUG_TIP_X: f32 = 46.0;
+pub const MODE_ART_W: u32 = 440;
+pub const MODE_ART_H: u32 = 260;
 pub const ROUTER_W: u32 = 360;
 pub const ROUTER_H: u32 = 260;
 pub const ADAPTER_W: u32 = 268;
@@ -48,6 +54,10 @@ pub struct LinkArt {
     pub plug_join: CartFace,
     pub adapter: CartFace,
     pub router: CartFace,
+    pub hotspot_host: CartFace,
+    pub hotspot_join: CartFace,
+    pub wifi_host: CartFace,
+    pub wifi_join: CartFace,
     pub arcs_right: [CartFace; 3],
     pub arcs_left: [CartFace; 3],
     pub clicks: CartFace,
@@ -68,6 +78,10 @@ pub fn link_art(lang: Language) -> LinkArt {
         plug_join: svg_face(PLUG_JOIN_SVG, PLUG_W, PLUG_H),
         adapter: adapter_face(lang),
         router: svg_face(ROUTER_SVG, ROUTER_W, ROUTER_H),
+        hotspot_host: svg_face(HOTSPOT_HOST_SVG, MODE_ART_W, MODE_ART_H),
+        hotspot_join: svg_face(HOTSPOT_JOIN_SVG, MODE_ART_W, MODE_ART_H),
+        wifi_host: svg_face(WIFI_HOST_SVG, MODE_ART_W, MODE_ART_H),
+        wifi_join: svg_face(WIFI_JOIN_SVG, MODE_ART_W, MODE_ART_H),
         arcs_right,
         arcs_left,
         clicks: svg_face(

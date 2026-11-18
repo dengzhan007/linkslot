@@ -21,6 +21,10 @@ pub struct LinkSprites {
     pub plug_join: Sprite,
     pub adapter: Sprite,
     pub router: Sprite,
+    pub hotspot_host: Sprite,
+    pub hotspot_join: Sprite,
+    pub wifi_host: Sprite,
+    pub wifi_join: Sprite,
     pub arcs_right: [Sprite; 3],
     pub arcs_left: [Sprite; 3],
     pub clicks: Sprite,
@@ -181,6 +185,7 @@ pub fn draw_link_art_transport(
     menu: GameMenu,
     kind: LinkKind,
     transport: LinkTransport,
+    single_machine: bool,
     now: Millis,
     s: &LinkSprites,
     out: &mut Vec<Draw>,
@@ -188,14 +193,19 @@ pub fn draw_link_art_transport(
     let host = role_of(menu) == LinkRow::Host;
     let alpha = art_alpha(menu, now);
     let centre = OUT_W as f32 / 2.0;
-    // FC/SFC/MD on a home LAN show a router instead of a cable/adapter.
-    if transport == LinkTransport::Wifi {
+    if single_machine {
+        let art = match (transport, host) {
+            (LinkTransport::Hotspot, true) => s.hotspot_host,
+            (LinkTransport::Hotspot, false) => s.hotspot_join,
+            (LinkTransport::Wifi, true) => s.wifi_host,
+            (LinkTransport::Wifi, false) => s.wifi_join,
+        };
         out.push(Draw::Tex {
-            x: (centre - 150.0).round(),
-            y: 72.0,
-            w: 300.0,
-            h: 217.0,
-            tex: s.router.tex,
+            x: (centre - 176.0).round(),
+            y: 58.0,
+            w: 352.0,
+            h: 208.0,
+            tex: art.tex,
             alpha,
         });
         if matches!(menu, GameMenu::Pick(_)) {
@@ -204,6 +214,7 @@ pub fn draw_link_art_transport(
         }
         return;
     }
+    // GBA only has cable and wireless adapter; these never use the FC art.
     match kind {
         LinkKind::Cable => {
             let tip = plug_tip(menu, now);
@@ -264,5 +275,5 @@ pub fn draw_link_art(
     s: &LinkSprites,
     out: &mut Vec<Draw>,
 ) {
-    draw_link_art_transport(menu, kind, LinkTransport::Hotspot, now, s, out);
+    draw_link_art_transport(menu, kind, LinkTransport::Hotspot, false, now, s, out);
 }

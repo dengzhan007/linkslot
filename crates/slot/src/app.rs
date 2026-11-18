@@ -11729,6 +11729,7 @@ impl App {
                 menu,
                 self.link_hardware,
                 self.link_network,
+                self.single_machine_link(),
                 self.now(),
                 sprites,
                 out,
@@ -13205,7 +13206,26 @@ impl App {
         }
     }
 
-        pub fn transfer_view(&self) -> Option<TransferView> {
+        /// The role/mode artwork for the cartridge-transfer menu. The generic
+    /// utility panel is text-only, so the frontend overlays this small
+    /// thumbnail at the top-right; moving Host/Join changes the picture.
+    pub fn transfer_mode_art(&self) -> Option<(TexId, u32, u32)> {
+        let (host, transport) = match (&self.transfer, self.utility) {
+            (Some(transfer), _) => (transfer.host, self.link_network),
+            (None, Some((5, index))) if index < 2 => (index == 0, self.link_network),
+            _ => return None,
+        };
+        let sprites = self.link_sprites.as_ref()?;
+        let sprite = match (transport, host) {
+            (LinkTransport::Hotspot, true) => sprites.hotspot_host,
+            (LinkTransport::Hotspot, false) => sprites.hotspot_join,
+            (LinkTransport::Wifi, true) => sprites.wifi_host,
+            (LinkTransport::Wifi, false) => sprites.wifi_join,
+        };
+        Some((sprite.tex, sprite.w, sprite.h))
+    }
+
+    pub fn transfer_view(&self) -> Option<TransferView> {
         let transfer = self.transfer.as_ref()?;
         match transfer.stage {
             TransferStage::OfferSent

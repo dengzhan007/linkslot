@@ -441,6 +441,33 @@ impl Frontend {
         compositor.set_paper(info.width, &buf[..info.buffer_size()]);
     }
 
+    /// The transfer menu's generic panel is text-only; overlay the role art
+    /// selected by the current Host/Join row and hotspot/Wi-Fi mode.
+    fn draw_transfer_mode_art(&mut self) {
+        let Some((tex, w, h)) = self.session.app().transfer_mode_art() else {
+            return;
+        };
+        let width = 112.0;
+        let height = 66.0;
+        let x = OUT_W as f32 - width - 14.0;
+        let y = 12.0;
+        self.draws.push(Draw::Rect {
+            x,
+            y,
+            w: width,
+            h: height,
+            colour: [0.04, 0.05, 0.08, 0.92],
+        });
+        self.draws.push(Draw::Tex {
+            x,
+            y,
+            w: width,
+            h: height,
+            tex,
+            alpha: 1.0,
+        });
+    }
+
     fn draw_guide(&mut self, compositor: &mut Compositor) {
         let Some((title, lines, page, pages)) = self.session.app().guide_page() else {
             self.guide_shown = None;
@@ -1505,6 +1532,10 @@ impl Frontend {
                     plug_join: up(&art.plug_join),
                     adapter: up(&art.adapter),
                     router: up(&art.router),
+                    hotspot_host: up(&art.hotspot_host),
+                    hotspot_join: up(&art.hotspot_join),
+                    wifi_host: up(&art.wifi_host),
+                    wifi_join: up(&art.wifi_join),
                     arcs_right: [
                         up(&art.arcs_right[0]),
                         up(&art.arcs_right[1]),
@@ -1589,6 +1620,7 @@ impl Frontend {
                     alpha: 1.0,
                 });
             }
+            self.draw_transfer_mode_art();
         }
         self.draw_guide(compositor);
         // The exit prompt sits over the menu it was opened from. Only the bar
@@ -2306,6 +2338,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     alpha: 1.0,
                 });
             }
+            self.draw_transfer_mode_art();
         }
         compositor.draw_list(&self.draws);
         true
