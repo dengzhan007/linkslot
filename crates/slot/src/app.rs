@@ -158,8 +158,15 @@ const INTRO_PLATE_H: f32 = 420.0;
 /// One paper colour for the back label, the paper tab and the card itself.
 pub const INTRO_PAPER: [u8; 4] = [234, 229, 215, 255];
 pub const INTRO_PAPER_BORDER: [u8; 4] = [201, 195, 180, 255];
-/// Ink on that paper.
+/// Ink on that paper; kept for the small cartridge-label art.
 pub const INTRO_INK: [u8; 3] = [58, 60, 66];
+/// Dark dossier surface for the detail card.
+pub const INTRO_PANEL: [u8; 4] = [25, 26, 37, 255];
+pub const INTRO_PANEL_EDGE: [u8; 4] = [52, 54, 74, 255];
+pub const INTRO_TEXT: [u8; 3] = [233, 235, 242];
+pub const INTRO_MUTED: [u8; 3] = [158, 164, 184];
+pub const INTRO_DIM: [u8; 3] = [110, 116, 136];
+pub const INTRO_TRACK: [u8; 3] = [48, 50, 66];
 
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
@@ -918,19 +925,19 @@ struct SyncModChoice {
 /// A soft shadow plus a dark hairline around the cover/video, so bright box
 /// art (often white titles) does not melt into the paper.
 fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
     out.push(Draw::Rect {
         x: x - 4.0,
         y: y - 4.0,
         w: w + 8.0,
         h: h + 8.0,
-        colour: [ink[0], ink[1], ink[2], 0.10],
+        colour: [0.0, 0.0, 0.0, 0.28],
     });
-    let edge = [ink[0], ink[1], ink[2], 0.34];
+    let edge = [
+        INTRO_PANEL_EDGE[0] as f32 / 255.0,
+        INTRO_PANEL_EDGE[1] as f32 / 255.0,
+        INTRO_PANEL_EDGE[2] as f32 / 255.0,
+        0.90,
+    ];
     out.push(Draw::Rect { x: x - 1.0, y: y - 1.0, w: w + 2.0, h: 1.0, colour: edge });
     out.push(Draw::Rect { x: x - 1.0, y: y + h, w: w + 2.0, h: 1.0, colour: edge });
     out.push(Draw::Rect { x: x - 1.0, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
@@ -10507,6 +10514,13 @@ impl App {
         let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
         let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
         let (plate, pw, ph) = faces.plate;
+        out.push(Draw::Rect {
+            x: plate_x + 7.0,
+            y: plate_y + 12.0,
+            w: pw as f32,
+            h: ph as f32,
+            colour: [0.0, 0.0, 0.0, 0.35],
+        });
         out.push(Draw::Tex {
             x: plate_x,
             y: plate_y,
@@ -10515,7 +10529,7 @@ impl App {
             tex: plate,
             alpha: 1.0,
         });
-        // Title bar: the game name printed in ink, then a hairline rule.
+        // Title bar: the game name printed on the dark panel, then a hairline.
         let (title_tex, title_w, title_h) = faces.title;
         out.push(Draw::Tex {
             x: plate_x + 32.0,
@@ -10531,10 +10545,10 @@ impl App {
             w: INTRO_PLATE_W - 64.0,
             h: 2.0,
             colour: [
-                INTRO_INK[0] as f32 / 255.0,
-                INTRO_INK[1] as f32 / 255.0,
-                INTRO_INK[2] as f32 / 255.0,
-                0.22,
+                INTRO_PANEL_EDGE[0] as f32 / 255.0,
+                INTRO_PANEL_EDGE[1] as f32 / 255.0,
+                INTRO_PANEL_EDGE[2] as f32 / 255.0,
+                0.90,
             ],
         });
         let top = plate_y + 72.0;
@@ -10628,10 +10642,10 @@ impl App {
                 w: bar_w,
                 h: 8.0,
                 colour: [
-                    INTRO_INK[0] as f32 / 255.0,
-                    INTRO_INK[1] as f32 / 255.0,
-                    INTRO_INK[2] as f32 / 255.0,
-                    0.16,
+                    INTRO_TRACK[0] as f32 / 255.0,
+                    INTRO_TRACK[1] as f32 / 255.0,
+                    INTRO_TRACK[2] as f32 / 255.0,
+                    1.0,
                 ],
             });
             let done = intro.ach_done.min(intro.ach_total) as f32 / intro.ach_total as f32;
@@ -10640,7 +10654,12 @@ impl App {
                 y: bar_y,
                 w: bar_w * done,
                 h: 8.0,
-                colour: [0.0, 0.62, 0.52, 1.0],
+                colour: [
+                    slot_ui::switch_style::accent()[0] as f32 / 255.0,
+                    slot_ui::switch_style::accent()[1] as f32 / 255.0,
+                    slot_ui::switch_style::accent()[2] as f32 / 255.0,
+                    1.0,
+                ],
             });
         }
         if intro.armed && intro.max_scroll > 0 {
@@ -10652,12 +10671,7 @@ impl App {
                 y: track_y,
                 w: 3.0,
                 h: track_h,
-                colour: [
-                    INTRO_INK[0] as f32 / 255.0,
-                    INTRO_INK[1] as f32 / 255.0,
-                    INTRO_INK[2] as f32 / 255.0,
-                    0.28,
-                ],
+                colour: [1.0, 1.0, 1.0, 0.10],
             });
             let thumb_h = (track_h / (intro.max_scroll as f32 + 1.0)).max(24.0);
             let progress = intro.scroll as f32 / intro.max_scroll as f32;
@@ -10667,12 +10681,7 @@ impl App {
                 y: thumb_y,
                 w: 5.0,
                 h: thumb_h,
-                colour: [
-                    INTRO_INK[0] as f32 / 255.0,
-                    INTRO_INK[1] as f32 / 255.0,
-                    INTRO_INK[2] as f32 / 255.0,
-                    0.80,
-                ],
+                colour: [1.0, 1.0, 1.0, 0.55],
             });
         }
         if !intro.armed {

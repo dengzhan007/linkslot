@@ -1083,7 +1083,7 @@ impl Frontend {
                     width,
                     252,
                     scroll,
-                    crate::app::INTRO_INK,
+                    crate::app::INTRO_TEXT,
                 );
                 let body_tex =
                     compositor.create_texture(body_face.w, body_face.h, &body_face.rgba);
@@ -1105,13 +1105,24 @@ impl Frontend {
         let platform = intro.platform;
         let shell = intro.shell;
         let title = intro.title.clone();
-        let plate = slot_ui::switch_style::rounded_face(
+        let mut plate = slot_ui::switch_style::rounded_face(
             640,
             420,
             18.0,
-            crate::app::INTRO_PAPER,
-            Some(crate::app::INTRO_PAPER_BORDER),
+            crate::app::INTRO_PANEL,
+            Some(crate::app::INTRO_PANEL_EDGE),
         );
+        // A thin accent rule along the top edge, matching the Web panels.
+        let accent = slot_ui::switch_style::accent();
+        for y in 1..4u32 {
+            for x in 18..622u32 {
+                let at = ((y * plate.w + x) * 4) as usize;
+                plate.rgba[at] = accent[0];
+                plate.rgba[at + 1] = accent[1];
+                plate.rgba[at + 2] = accent[2];
+                plate.rgba[at + 3] = 255;
+            }
+        }
         // The card no longer repeats the cartridge label: its white title art
         // was the "shelf title" showing through on the paper. Only a demo video
         // keeps a side column.
@@ -1121,42 +1132,43 @@ impl Frontend {
             (576, 252)
         };
         let (body_face, max_scroll) =
-            intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_INK);
-        let paper_rgb = [
-            crate::app::INTRO_PAPER[0],
-            crate::app::INTRO_PAPER[1],
-            crate::app::INTRO_PAPER[2],
+            intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_TEXT);
+        let accent = slot_ui::switch_style::accent();
+        let hint_cap = [
+            crate::app::INTRO_PANEL_EDGE[0],
+            crate::app::INTRO_PANEL_EDGE[1],
+            crate::app::INTRO_PANEL_EDGE[2],
         ];
         let hint = if max_scroll > 0 {
             slot_ui::hint_face_ink(
                 "B",
                 slot_i18n::t(lang, "device.app.intro.back_scroll"),
-                crate::app::INTRO_INK,
-                paper_rgb,
-                crate::app::INTRO_INK,
+                hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
             )
         } else {
             slot_ui::hint_face_ink(
                 "B",
                 slot_i18n::t(lang, "device.app.common.back"),
-                crate::app::INTRO_INK,
-                paper_rgb,
-                crate::app::INTRO_INK,
+                hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
             )
         };
         let hint_delete = slot_ui::hint_face_ink(
             "X",
             slot_i18n::t(lang, "device.app.intro.delete_cart"),
-            crate::app::INTRO_INK,
-            paper_rgb,
-            crate::app::INTRO_INK,
+            hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
         );
         let hint_achievements = slot_ui::hint_face_ink(
             "Y",
             slot_i18n::t(lang, "device.app.intro.achievements"),
-            crate::app::INTRO_INK,
-            paper_rgb,
-            crate::app::INTRO_INK,
+            hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
         );
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
@@ -1164,13 +1176,13 @@ impl Frontend {
         // textures are in `intro_texs` and get released again, leaving black
         // rectangles where the two lines should be.
         self.release_intro(compositor);
-        let stats_face = intro_stats_face(&stats);
+        let stats_face = intro_stats_face(&stats, crate::app::INTRO_MUTED);
         let stats_tex = stats_face.as_ref().map(|face| {
             let tex = compositor.create_texture(face.w, face.h, &face.rgba);
             self.intro_texs.push(tex);
             (tex, face.w, face.h)
         });
-        let achievements_face = intro_stats_face(&achievements);
+        let achievements_face = intro_stats_face(&achievements, crate::app::INTRO_TEXT);
         let achievements_tex = achievements_face.as_ref().map(|face| {
             let tex = compositor.create_texture(face.w, face.h, &face.rgba);
             self.intro_texs.push(tex);
@@ -2419,7 +2431,7 @@ fn intro_label_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Und
 
 /// The launch-stats line: "已玩 12 次 · 最近 2026-11-16 21:30:05".
 /// One line at 14 px, shrunk when the text is long.
-fn intro_stats_face(text: &str) -> Option<UndoFace> {
+fn intro_stats_face(text: &str, ink: [u8; 3]) -> Option<UndoFace> {
     if text.trim().is_empty() {
         return None;
     }
@@ -2427,7 +2439,6 @@ fn intro_stats_face(text: &str) -> Option<UndoFace> {
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     if let Some(font) = slot_ui::text::label_font() {
         let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, 14.0, 9.0);
-        let ink = crate::app::INTRO_INK;
         slot_ui::text::draw_left(&mut rgba, w, h, &layout, ink, 1.0);
     }
     Some(UndoFace { rgba, w, h })
@@ -2439,7 +2450,7 @@ fn intro_title_face(title: &str) -> UndoFace {
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     if let Some(font) = slot_ui::text::label_font() {
         let layout = slot_ui::text::fit(font, title, w as f32 - 4.0, 1, 22.0, 13.0);
-        slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_INK, 1.0);
+        slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_TEXT, 1.0);
     }
     UndoFace { rgba, w, h }
 }
