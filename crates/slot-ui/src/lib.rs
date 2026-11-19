@@ -46,7 +46,7 @@ mod toast;
 
 pub use backdrop::{
     bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop,
-    favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, SLOT_PLATE_H,
+    favorite_star_face, favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, SLOT_PLATE_H,
     SLOT_PLATE_W,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};

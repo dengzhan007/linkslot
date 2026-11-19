@@ -201,6 +201,17 @@ fn lerp(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)).round() as u8
 }
 
+/// One gold star used as the “favorited” badge on the selected cartridge.
+pub fn favorite_star_face() -> UndoFace {
+    let mut face = UndoFace {
+        rgba: vec![0u8; (40 * 40 * 4) as usize],
+        w: 40,
+        h: 40,
+    };
+    star(&mut face, 20.0, 20.0, 16.0, 6.8, [0xff, 0xe2, 0x8a], 255);
+    face
+}
+
 /// Sparse, low-contrast stars for the Favorites rack.  The texture is uploaded
 /// once and laid over the tinted ground only when Favorites is selected.
 pub fn favorite_stars_face() -> UndoFace {

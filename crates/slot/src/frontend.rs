@@ -696,6 +696,11 @@ impl Frontend {
         let bolt = icon_face(Icon::Charging, BOLT_PX, HUD_INK);
         let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
         self.session.app_mut().set_bolt_face(bolt_id);
+        let star = slot_ui::favorite_star_face();
+        let star_id = compositor.create_texture(star.w, star.h, &star.rgba);
+        self.session
+            .app_mut()
+            .set_favorite_star(star_id, star.w, star.h);
         // Shelf header: Wi-Fi state icon and the bottom key legend. These are
         // static faces uploaded once at boot.
         let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, HUD_INK);

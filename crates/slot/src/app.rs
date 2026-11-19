@@ -1768,6 +1768,8 @@ pub struct App {
     wifi_off_job: Option<WifiJob>,
     wifi_off_retry_at: Millis,
     shelf_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// Gold star pinned to the selected cartridge when it is favorited.
+    favorite_star: Option<(TexId, u32, u32)>,
     headphones: bool,
     headphones_at: Millis,
     battery: Option<Battery>,
@@ -2177,6 +2179,7 @@ impl App {
             wifi_off_job: None,
             wifi_off_retry_at: 0,
             shelf_legend: (Vec::new(), Vec::new()),
+            favorite_star: None,
             headphones: false,
             headphones_at: 0,
             battery: None,
@@ -3300,6 +3303,10 @@ impl App {
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.shelf_legend = (left, right);
+    }
+
+    pub fn set_favorite_star(&mut self, face: TexId, w: u32, h: u32) {
+        self.favorite_star = Some((face, w, h));
     }
 
     pub fn set_shelf_platform_face(&mut self, face: TexId, w: u32) {
@@ -9988,6 +9995,9 @@ impl App {
                         };
                         self.shelf()
                             .draw_row(hidden, self.shelf_shake(), 0.0, 1.0, out);
+                        if hidden.is_none() {
+                            self.draw_favorite_star(out);
+                        }
                         if self.sync_insert.is_some() {
                             // Same sandwich as the normal launch: plastic back,
                             // nameplate, the incoming network cartridge, then
@@ -14037,6 +14047,33 @@ impl App {
         let (w, h) = (cw as f32 * scale, ch as f32 * scale);
         let y = slot_ui::rest_y(ch as f32) + ch as f32 - h;
         Some((self.shelf().index, cart.platform, (x, y, w, h)))
+    }
+
+    fn draw_favorite_star(&self, out: &mut Vec<Draw>) {
+        let Some((_, platform, (x, y, w, _))) = self.selected_cart_rect() else {
+            return;
+        };
+        let Some(stem) = self.selected_stem() else {
+            return;
+        };
+        if !self.state.is_favorite(platform, stem) {
+            return;
+        }
+        let Some((tex, face_w, face_h)) = self.favorite_star else {
+            return;
+        };
+        if face_w == 0 || face_h == 0 {
+            return;
+        }
+        let size = 34.0;
+        out.push(Draw::Tex {
+            x: x + w - size + 2.0 + self.shelf_shake(),
+            y: y + 2.0,
+            w: size,
+            h: size,
+            tex,
+            alpha: 1.0,
+        });
     }
 
     fn draw_shelf_playtime(&self, out: &mut Vec<Draw>) {
