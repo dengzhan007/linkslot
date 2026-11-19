@@ -356,6 +356,31 @@ fn platform_collection_names_use_their_identity_ink() {
 }
 
 #[test]
+fn l2_jumps_from_a_platform_shelf_to_favorites() {
+    let mut a = app_with_platforms(&[(Platform::Gba, "Emerald"), (Platform::Gb, "Tetris")]);
+    assert_eq!(a.selected_stem(), Some("Emerald"));
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::GBA.on_dark
+    );
+
+    a.apply(Action::FfStart);
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::GBA.on_dark,
+        "starring a cart must not leave the current shelf"
+    );
+
+    a.apply(Action::RewindStart);
+    assert_eq!(a.selected_stem(), Some("Emerald"));
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::favorites().on_dark,
+        "L2 did not land on the Favorites rack"
+    );
+}
+
+#[test]
 fn the_shoulders_ring_over_the_shelves() {
     let mut a = app_with_platforms(&[(Platform::Gba, "Emerald"), (Platform::Gb, "Tetris")]);
     assert_eq!(a.selected_stem(), Some("Emerald"));

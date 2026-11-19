@@ -2399,9 +2399,24 @@ impl App {
         let Some(to) = self.next_shelf(by) else {
             return;
         };
+        self.show_shelf(to);
+    }
+
+    /// L2 on the shelf jumps straight to the Favorites rack.  It is a
+    /// deliberate shortcut for filling the collection from a large library.
+    fn jump_to_favorites(&mut self) {
+        if self.shelf_at == FAVORITES_AT || self.shelves[FAVORITES_AT].1.carts.is_empty() {
+            return;
+        }
+        self.shelves[FAVORITES_AT].1.select(0);
+        self.show_shelf(FAVORITES_AT);
+    }
+
+    fn show_shelf(&mut self, to: usize) {
         self.shelf_mut().release_hold();
         self.play_held = None;
         self.shelf_at = to;
+        self.shelves[to].1.release_hold();
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
         self.shelf_named = None;
@@ -5551,6 +5566,7 @@ impl App {
                 }
                 Action::Insert => self.insert(false),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
+                Action::RewindStart => self.jump_to_favorites(),
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
                 Action::GbaDown(Btn::L1) => self.switch_shelf(-1),
                 Action::GbaDown(Btn::R1) => self.switch_shelf(1),

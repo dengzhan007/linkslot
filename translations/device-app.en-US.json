@@ -389,6 +389,7 @@
     "device.app.link_band.two_hint": "Works with 2.4G-only peers; slower",
     "device.app.link_band.unsupported": "This radio has no 5GHz support; unavailable",
     "device.app.link_band.hint": "Both handhelds must choose the same band; applies to new links",
-    "device.app.wifi.need_detail": "No Wi-Fi connection. Connect in Network settings → Wi-Fi, then return and start again."
+    "device.app.wifi.need_detail": "No Wi-Fi connection. Connect in Network settings → Wi-Fi, then return and start again.",
+    "device.app.shelf.jump_favorites": "Favorites"
   }
 }

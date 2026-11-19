@@ -713,7 +713,10 @@ impl Frontend {
         );
         let shelf_right = sized_legend_faces(
             compositor,
-            &[("B", slot_i18n::t(lang, "device.app.shelf.hold_intro"))],
+            &[
+                ("L2", slot_i18n::t(lang, "device.app.shelf.jump_favorites")),
+                ("B", slot_i18n::t(lang, "device.app.shelf.hold_intro")),
+            ],
         );
         self.session
             .app_mut()
@@ -979,7 +982,10 @@ impl Frontend {
         );
         let shelf_right = sized_legend_faces(
             compositor,
-            &[("B", slot_i18n::t(lang, "device.app.shelf.hold_intro"))],
+            &[
+                ("L2", slot_i18n::t(lang, "device.app.shelf.jump_favorites")),
+                ("B", slot_i18n::t(lang, "device.app.shelf.hold_intro")),
+            ],
         );
         self.session
             .app_mut()
@@ -3659,6 +3665,7 @@ mod faces_lang_tests {
         for key in [
             "device.app.shelf.hold_sync",
             "device.app.shelf.search",
+            "device.app.shelf.jump_favorites",
             "device.app.shelf.hold_intro",
         ] {
             let zh = slot_i18n::t(Language::ZhCn, key);
