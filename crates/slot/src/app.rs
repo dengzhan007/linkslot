@@ -14116,8 +14116,10 @@ impl App {
         }
         let size = 34.0;
         out.push(Draw::Tex {
-            x: x + w - size + 2.0 + self.shelf_shake(),
-            y: y + 2.0,
+            // Sit inside the selected shell's top-right corner.  Keeping the
+            // badge inset also works for the narrower GB/GBC boxes.
+            x: x + w - size - 12.0 + self.shelf_shake(),
+            y: y + 8.0,
             w: size,
             h: size,
             tex,
