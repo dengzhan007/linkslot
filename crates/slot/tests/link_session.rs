@@ -477,7 +477,7 @@ fn ending_a_session_reaches_the_emulator_thread_too() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -521,7 +521,7 @@ fn a_critical_battery_reading_reaches_the_emulator_thread_too() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -568,7 +568,7 @@ fn a_live_session_refuses_fast_forward() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -603,7 +603,7 @@ fn the_link_confirmation_over_a_session_leaves_the_core_running() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -671,7 +671,7 @@ fn a_live_session_hides_the_fast_forward_badge() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);

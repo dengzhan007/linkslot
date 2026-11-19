@@ -152,7 +152,7 @@ fn the_rest_of_a_clip_is_mixed_into_the_game_it_lands_over() {
 #[test]
 fn a_clip_plays_with_no_core_running() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     assert!(!s.has_core());
     s.play_sfx(Sfx::Insert);
     assert!(s.audio_queued() > 0, "the clip went nowhere");
@@ -238,7 +238,7 @@ fn sfx_peak(setup: impl Fn(&mut Session)) -> u16 {
         },
     )
     .unwrap();
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     setup(&mut s);
     s.play_sfx(Sfx::Insert);
     let ring = s.audio_ring();

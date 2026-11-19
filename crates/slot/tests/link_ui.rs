@@ -551,7 +551,7 @@ fn session_playing_on_gpsp() -> (Session, TempDir, Millis) {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !matches!(s.app().phase(), Phase::Playing { .. }) {
@@ -1429,7 +1429,7 @@ fn session_on_a_real_core() -> Option<(Session, TempDir, Millis)> {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !matches!(s.app().phase(), Phase::Playing { .. }) {
@@ -1729,7 +1729,7 @@ fn a_session_is_not_declared_silent_just_because_the_device_booted_first() {
     // had been on the shelf for a minute greeted every new peer with
     // "the peer went quiet" and the disconnect popup on the first frame.
     let d = common::tmp_root_with_carts(&["Fusion"]);
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     std::thread::sleep(Duration::from_millis(5_200));
 
     let port = common::free_port();

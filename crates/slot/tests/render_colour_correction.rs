@@ -119,7 +119,6 @@ fn card_cart(root: &Path, from: &str, to: &str) -> Option<PathBuf> {
 #[test]
 fn the_cards_setting_reaches_the_core_through_the_session() {
     use slot::app::Phase;
-    use slot::session::Session;
     use slot_input::{Btn, RawEvent};
     use slot_store::{write_slot_state, SlotState};
     use std::time::{Duration, Instant};
@@ -149,7 +148,7 @@ fn the_cards_setting_reaches_the_core_through_the_session() {
         };
         write_slot_state(d.path(), &state).expect("write slot.state");
 
-        let mut s = Session::boot(d.path().to_path_buf());
+        let mut s = common::boot_session(d.path().to_path_buf());
         s.feed([RawEvent::Down(Btn::A)], 16);
         s.feed([RawEvent::Up(Btn::A)], 32);
         let deadline = Instant::now() + Duration::from_secs(20);

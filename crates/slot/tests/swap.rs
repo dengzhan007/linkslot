@@ -43,7 +43,7 @@ fn the_game_layer_stays_hidden_until_the_new_core_has_published() {
     let d = common::tmp_root_with_real_carts(&["Emerald", "Fusion"]);
     common::clocked(d.path());
     let mut p = Pass {
-        session: Session::boot(d.path().to_path_buf()),
+        session: common::boot_session(d.path().to_path_buf()),
         now: 0,
     };
     assert!(!p.session.game_visible(), "the slot is empty at boot");
@@ -82,7 +82,7 @@ fn nothing_but_the_renderer_takes_a_frame() {
     let d = common::tmp_root_with_real_carts(&["Emerald"]);
     common::clocked(d.path());
     let mut p = Pass {
-        session: Session::boot(d.path().to_path_buf()),
+        session: common::boot_session(d.path().to_path_buf()),
         now: 0,
     };
     p.tap(Btn::A);
@@ -116,7 +116,7 @@ fn nothing_but_the_renderer_takes_a_frame() {
 fn the_core_does_not_run_while_the_cart_is_going_in() {
     let d = common::tmp_root_with_real_carts(&["Emerald"]);
     let mut p = Pass {
-        session: Session::boot(d.path().to_path_buf()),
+        session: common::boot_session(d.path().to_path_buf()),
         now: 0,
     };
     p.tap(Btn::A);

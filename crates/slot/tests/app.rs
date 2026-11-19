@@ -132,7 +132,7 @@ fn the_game_does_not_appear_the_instant_the_cart_seats() {
 fn the_game_does_not_draw_during_the_insert() {
     let d = common::tmp_root_with_real_carts(&["Emerald", "Fusion"]);
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A), RawEvent::Up(Btn::A)], 16);
     for i in 0..120 {
         s.update(1.0 / 60.0);
@@ -2057,7 +2057,7 @@ fn arrows_pressed_while_the_cart_waits_move_nothing() {
 
 fn session_playing(root: &Path) -> Session {
     common::clocked(root);
-    let mut s = Session::boot(root.to_path_buf());
+    let mut s = common::boot_session(root.to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2179,7 +2179,7 @@ fn l_and_r_change_the_mode_on_a_game_boy_cart_and_not_on_a_gba_one() {
 fn a_shoulder_held_across_the_insert_does_not_stick_on_the_pad() {
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::L1)], 16);
     s.feed([RawEvent::Down(Btn::A)], 32);
     s.feed([RawEvent::Up(Btn::A)], 48);
@@ -2212,7 +2212,7 @@ fn a_shoulder_still_held_when_the_cart_seats_never_reaches_a_game_boy_core() {
         ),
     ] {
         common::clocked(root.path());
-        let mut s = Session::boot(root.path().to_path_buf());
+        let mut s = common::boot_session(root.path().to_path_buf());
         s.feed([RawEvent::Down(Btn::L1)], 16);
         s.feed([RawEvent::Down(Btn::A)], 32);
         s.feed([RawEvent::Up(Btn::A)], 48);

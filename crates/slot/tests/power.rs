@@ -369,7 +369,7 @@ fn a_committed_shutdown_holds_the_core_still() {
 fn power_pressed_while_dozing_lights_the_panel_before_the_menu_is_raised() {
     let d = tmp_root_with_carts(&["Emerald"]);
     clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let (power, backlight) = panel(d.path(), Duration::from_secs(180));
     s.app_mut().set_power(power);
     let lit = backlight.load(Ordering::Relaxed);
@@ -422,7 +422,7 @@ fn power_pressed_while_dozing_lights_the_panel_before_the_menu_is_raised() {
 fn the_press_that_woke_the_panel_does_not_doze_again_when_it_is_let_go() {
     let d = tmp_root_with_carts(&["Emerald"]);
     clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let (power, backlight) = panel(d.path(), Duration::from_secs(180));
     s.app_mut().set_power(power);
     let lit = backlight.load(Ordering::Relaxed);

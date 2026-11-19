@@ -4,7 +4,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use slot::app::Phase;
-use slot::session::Session;
 use slot_input::{Btn, RawEvent};
 use slot_store::{core_for_platform, Core, Platform, StateRing};
 
@@ -14,7 +13,7 @@ fn seated_core(root: &Path, stem: &str) -> Core {
 
 fn seat_and_autosave(root: &Path) {
     common::clocked(root);
-    let mut s = Session::boot(root.to_path_buf());
+    let mut s = common::boot_session(root.to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 

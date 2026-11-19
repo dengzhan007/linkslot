@@ -20,7 +20,7 @@ struct Pass {
 impl Pass {
     fn boot(root: &Path) -> Self {
         Pass {
-            session: Session::boot(root.to_path_buf()),
+            session: common::boot_session(root.to_path_buf()),
             root: root.to_path_buf(),
             now: 0,
         }

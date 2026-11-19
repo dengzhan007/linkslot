@@ -1,6 +1,7 @@
+use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::{Arc, OnceLock};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -9,26 +10,86 @@ use super::sink::{AudioError, AudioSink};
 
 pub struct HostAudio {
     ring: Arc<Ring>,
-    device: Option<Device>,
+    stream: Option<u64>,
 }
 
-struct Device {
-    stop: mpsc::Sender<()>,
-    join: JoinHandle<()>,
+enum Cmd {
+    Open {
+        ring: Arc<Ring>,
+        sample_rate: u32,
+        reply: mpsc::Sender<Result<u64, AudioError>>,
+    },
+    Close {
+        id: u64,
+        reply: mpsc::Sender<()>,
+    },
+}
+
+/// cpal caches the WASAPI device enumerator in a process-wide static, and that
+/// enumerator belongs to the COM apartment of the thread that created it. A
+/// fresh "slot-audio" thread per session therefore reused a dead apartment and
+/// crashed inside `GetDefaultAudioEndpoint` on the second session. One
+/// long-lived thread now owns every stream, so the enumerator's apartment
+/// lives as long as the process.
+fn worker() -> &'static mpsc::Sender<Cmd> {
+    static WORKER: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Cmd>();
+        std::thread::Builder::new()
+            .name("slot-audio".into())
+            .spawn(move || audio_worker(rx))
+            .expect("spawn the audio thread");
+        tx
+    })
+}
+
+fn audio_worker(rx: mpsc::Receiver<Cmd>) {
+    let mut streams: HashMap<u64, cpal::Stream> = HashMap::new();
+    let mut next_id = 0u64;
+    for cmd in rx {
+        match cmd {
+            Cmd::Open {
+                ring,
+                sample_rate,
+                reply,
+            } => {
+                let opened =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| open_stream(&ring, sample_rate)));
+                let result = match opened {
+                    Ok(Ok(stream)) => {
+                        let id = next_id;
+                        next_id += 1;
+                        streams.insert(id, stream);
+                        Ok(id)
+                    }
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(AudioError::Device("the audio host panicked".into())),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::Close { id, reply } => {
+                streams.remove(&id);
+                let _ = reply.send(());
+            }
+        }
+    }
 }
 
 impl HostAudio {
     pub fn new() -> Self {
         HostAudio {
             ring: Arc::new(Ring::new(0)),
-            device: None,
+            stream: None,
         }
     }
 
     fn close(&mut self) {
-        if let Some(d) = self.device.take() {
-            drop(d.stop);
-            let _ = d.join.join();
+        let Some(id) = self.stream.take() else {
+            return;
+        };
+        let (reply, done) = mpsc::channel();
+        if worker().send(Cmd::Close { id, reply }).is_ok() {
+            let _ = done.recv();
         }
     }
 }
@@ -48,38 +109,21 @@ impl Drop for HostAudio {
 impl AudioSink for HostAudio {
     fn open(&mut self, sample_rate: u32) -> Result<(), AudioError> {
         self.close();
-        let ring = self.ring.clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let join = std::thread::Builder::new()
-            .name("slot-audio".into())
-            .spawn(move || match open_stream(&ring, sample_rate) {
-                Ok(stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    let _ = stop_rx.recv();
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
+        let (reply, ready) = mpsc::channel();
+        worker()
+            .send(Cmd::Open {
+                ring: self.ring.clone(),
+                sample_rate,
+                reply,
             })
-            .map_err(|e| AudioError::Device(e.to_string()))?;
-        match ready_rx.recv() {
-            Ok(Ok(())) => {
-                self.device = Some(Device {
-                    stop: stop_tx,
-                    join,
-                });
+            .map_err(|_| AudioError::Device("the audio thread is gone".into()))?;
+        match ready.recv() {
+            Ok(Ok(id)) => {
+                self.stream = Some(id);
                 Ok(())
             }
-            Ok(Err(e)) => {
-                let _ = join.join();
-                Err(e)
-            }
-            Err(_) => {
-                let _ = join.join();
-                Err(AudioError::Device("output thread stopped".into()))
-            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(AudioError::Device("the audio thread is gone".into())),
         }
     }
 
