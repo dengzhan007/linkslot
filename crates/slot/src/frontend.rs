@@ -2264,10 +2264,6 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.step_emulator(present, timeout)
     }
 
-    pub fn rebuilding_labels(&self) -> bool {
-        self.rebuild.is_some()
-    }
-
     fn check_labels(
         root: &std::path::Path,
         carts: Vec<slot_store::Cart>,

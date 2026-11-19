@@ -88,28 +88,6 @@ pub struct SlotChrome<'a> {
 }
 
 impl SlotChrome<'_> {
-    /// The card rectangle this chrome would draw for the current seat.  The
-    /// sync flow overlays its capability module on exactly this rectangle, so
-    /// the module travels with the same insertion curve as a normal launch.
-    pub fn card_rect(&self) -> (f32, f32, f32, f32) {
-        let seat = self.seat.clamp(0.0, 1.0);
-        let (cw, ch) = cart_box(self.cart.platform);
-        let (cw, ch) = (cw as f32, ch as f32);
-        let scale = self.scale.clamp(0.0, 1.0);
-        let (w0, h0) = (cw * scale, ch * scale);
-        let (sw, sh) = seated_box(self.cart.platform);
-        let (sw, sh) = (sw as f32, sh as f32);
-        let (foot0, seated_foot) = (foot_y(ch), SEATED_Y + sh);
-        let catch = catch_at(foot0, seated_foot);
-        let travel = travel(seat, catch);
-        let k = (travel / catch).min(1.0);
-        let (cw, ch) = (w0 + (sw - w0) * k, h0 + (sh - h0) * k);
-        let centre = self.rest + w0 / 2.0;
-        let x = centre + (CX - centre) * k - cw / 2.0;
-        let y = foot0 + (seated_foot - foot0) * travel - ch;
-        (x, y, cw, ch)
-    }
-
     pub fn draw(&self, out: &mut Vec<Draw>) {
         let seat = self.seat.clamp(0.0, 1.0);
         let dim = self.dim.clamp(0.0, 1.0);

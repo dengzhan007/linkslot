@@ -814,11 +814,6 @@ timeout_secs = 5
             .unwrap()
     }
 
-    /// SHA-256 of the fixed fixture ROM (equals `unit().rom_sha256`).
-    pub fn fixture_rom_digest(&self) -> String {
-        hash::sha256_hex(FIXTURE_ROM)
-    }
-
     pub fn unit_dir(&self, unit: &Unit) -> PathBuf {
         unit.local_dir(&self.root)
     }
@@ -892,11 +887,6 @@ timeout_secs = 5
     /// Local `Saves/GBA/<game>.sav` path.
     pub fn sav_path(&self, unit: &Unit) -> PathBuf {
         unit.local_sav_path(&self.root)
-    }
-
-    /// Local `Saves/GBA/<game>.srm` path.
-    pub fn srm_path(&self, unit: &Unit) -> PathBuf {
-        unit.local_srm_path(&self.root)
     }
 
     /// Write the local battery save (`ext` = `sav` / `srm`), creating `Saves/`.
@@ -1315,10 +1305,6 @@ timeout_secs = 5
             String::from_utf8_lossy(&stdout).to_string(),
             String::from_utf8_lossy(&stderr).to_string(),
         )
-    }
-
-    pub fn config_dir(&self) -> PathBuf {
-        self.root.join("linkSlot/Config")
     }
 }
 

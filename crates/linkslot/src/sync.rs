@@ -2974,7 +2974,6 @@ pub fn managed_dirs(root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::cache::RemoteRef;
-    use crate::unit::ScanFile;
 
     fn unit() -> Unit {
         Unit::new("GBA", "mgba", "合金弹头").unwrap()
@@ -3006,19 +3005,6 @@ mod tests {
 
     fn cache(meta: &Meta) -> Cache {
         Cache::from_meta(meta, &unit(), virtual_remote())
-    }
-
-    #[allow(dead_code)]
-    fn non_empty_scan() -> Scan {
-        Scan {
-            files: vec![ScanFile {
-                name: "resume.state".to_string(),
-                path: PathBuf::from("/tmp/resume.state"),
-                size: 1,
-            }],
-            has_resume: true,
-            ring_count: 0,
-        }
     }
 
     /// Local `(name, size, sha256)` triples in scan order (name bytes).

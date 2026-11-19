@@ -68,14 +68,3 @@ pub fn advertise(port: u16, cancel: Cancel) {
         }
     });
 }
-
-/// Best-effort local IPv4 for the host status line. A UDP connect does not
-/// send a packet; it only asks the kernel which source address it would use.
-pub fn local_ipv4() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("8.8.8.8:80").ok()?;
-    match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
-        _ => None,
-    }
-}

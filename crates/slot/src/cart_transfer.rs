@@ -437,13 +437,6 @@ impl Transfer {
         }
     }
 
-    pub fn display_name(&self) -> Option<&str> {
-        self.selected
-            .as_ref()
-            .map(|selected| selected.offer.name.as_str())
-            .or_else(|| self.incoming.as_ref().map(|offer| offer.name.as_str()))
-    }
-
     /// Final on-disk stem chosen by the receiver (may have a collision suffix).
     pub fn target_stem(&self) -> Option<&str> {
         self.target_stem.as_deref()

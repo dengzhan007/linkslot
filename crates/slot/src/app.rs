@@ -3120,13 +3120,6 @@ impl App {
         files.get(index.checked_sub(1)?).map(String::as_str)
     }
 
-    /// The FC mask file, for the existing FC tests and callers.
-    pub fn current_fc_mask(&self) -> Option<&str> {
-        self.fc_masks
-            .get(self.fc_mask_index.checked_sub(1)?)
-            .map(String::as_str)
-    }
-
     /// What the menu row for one machine prints: 无 or the chosen file name.
     pub fn mask_label_for(&self, platform: Platform) -> String {
         let lang = self.language;
@@ -3680,12 +3673,6 @@ impl App {
         if let Some(session) = &mut self.link {
             session.peer_game = game;
         }
-    }
-
-    /// The peer's game as text, for the link page.
-    pub fn peer_game_name(&self) -> Option<&str> {
-        let game = self.link.as_ref()?.peer_game.as_ref()?;
-        (!game.name.is_empty()).then_some(game.name.as_str())
     }
 
     pub fn peer_game(&self) -> Option<&crate::cable::GameStart> {
@@ -10235,15 +10222,6 @@ impl App {
         self.network_face_off = Some(face);
     }
 
-    pub fn set_sync_picker_face(&mut self, face: TexId) {
-        self.sync_picker_face = Some(face);
-        self.sync_picker_prev = None;
-    }
-
-    pub fn set_sync_picker_face_lit(&mut self, face: TexId) {
-        self.sync_picker_face_lit = Some(face);
-    }
-
     /// Drop any in-flight swap so reopening the picker starts from a still
     /// chip instead of sliding in from a stale face.
     pub fn clear_sync_picker_swap(&mut self) {
@@ -13345,19 +13323,6 @@ impl App {
         }
     }
 
-    /// Streamed decode path: the first frame starts playback immediately and
-    /// later frames are appended without resetting the clock.
-    pub fn append_game_intro_video_frame(&mut self, frame: (TexId, u32)) {
-        if let Some(video) = self
-            .game_intro
-            .as_mut()
-            .and_then(|intro| intro.faces.as_mut())
-            .and_then(|faces| faces.video.as_mut())
-        {
-            video.frames.push(frame);
-        }
-    }
-
     fn intro_delete_input(&mut self, action: Action) {
         let index = self.utility.map(|(_, index)| index).unwrap_or(0).min(1);
         match action {
@@ -15184,13 +15149,6 @@ impl App {
         (selected, self.five_ghz_supported)
     }
 
-    pub fn link_band_label(&self) -> &'static str {
-        match self.link_band {
-            linkcfg::LinkBand::FiveGhz => "5G",
-            linkcfg::LinkBand::TwoPointFourGhz => "2.4G",
-        }
-    }
-
     fn open_link_band_menu(&mut self) {
         if self.link_active() || self.transfer.is_some() {
             return self.refuse();
@@ -16048,40 +16006,6 @@ fn unit_error_text(error: &str, lang: Language) -> String {
         "changed-since" => slot_i18n::t(lang, "device.app.error.cloud_moved").to_string(),
         other => other.to_string(),
     }
-}
-
-#[allow(dead_code)]
-fn outline(out: &mut Vec<Draw>, rect: SyncRect, t: f32, colour: [f32; 4], alpha: f32) {
-    let (x, y, w, h) = rect;
-    let colour = with_alpha(colour, alpha);
-    out.push(Draw::Rect {
-        x,
-        y,
-        w,
-        h: t,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x,
-        y: y + h - t,
-        w,
-        h: t,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x,
-        y,
-        w: t,
-        h,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x: x + w - t,
-        y,
-        w: t,
-        h,
-        colour,
-    });
 }
 
 fn keyboard_push(kb: &mut KeyboardState, c: char, lang: Language) {

@@ -4,7 +4,7 @@
 //! peer, a failed cartridge transfer.  It never takes input and never covers
 //! the game — five seconds and it is gone.
 
-use slot_gfx::{OUT_H, OUT_W};
+use slot_gfx::OUT_W;
 
 use crate::keyboard as kb;
 use crate::switch_style as sw;
@@ -122,11 +122,6 @@ fn blit_rgba(face: &mut UndoFace, src: &[u8], w: u32, h: u32, x: f32, y: f32) {
             face.rgba[di + 3] = 255;
         }
     }
-}
-
-/// Clamp the card to the screen even if a future panel size changes.
-pub fn notice_bottom() -> f32 {
-    (NOTICE_TOP + NOTICE_H).min(OUT_H as f32)
 }
 
 #[cfg(test)]
