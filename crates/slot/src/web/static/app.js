@@ -11,7 +11,6 @@
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
   var STATUS_POLL_MS = 10000;
-  var NETWORK_POLL_MS = 30000;
   var TABS = ['overview', 'achievements', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
@@ -8563,19 +8562,28 @@
     }
   }
 
+  function refreshNetworkIfVisible() {
+    if (!document.hidden && currentTab() === 'network') {
+      loadNetworkStatus().catch(function () {});
+    }
+  }
+
   function startPolling() {
-    // The status chip needs a modest heartbeat; the network page is more
-    // expensive and only refreshes slowly while the user is actually on it.
+    // The status chip needs a modest heartbeat; the network page is refreshed
+    // only when it becomes visible, after an action, or when the tab regains
+    // focus.  There is no background network-script polling.
     setInterval(function () {
       if (!document.hidden) refreshStatus().catch(function () {});
     }, STATUS_POLL_MS);
-    setInterval(function () {
-      if (!document.hidden && currentTab() === 'network') {
-        loadNetworkStatus().catch(function () {});
-      }
-    }, NETWORK_POLL_MS);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) refreshStatus().catch(function () {});
+      if (!document.hidden) {
+        refreshStatus().catch(function () {});
+        refreshNetworkIfVisible();
+      }
+    });
+    window.addEventListener('focus', function () {
+      refreshStatus().catch(function () {});
+      refreshNetworkIfVisible();
     });
   }
 
