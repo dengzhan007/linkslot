@@ -330,7 +330,7 @@ fn the_adapter_calls_out_with_its_arcs_while_working() {
 
 
 #[test]
-fn wifi_handshake_draws_a_line_then_matching_hides_it() {
+fn wifi_handshake_uses_packets_then_matching_hides_them() {
     let s = sprites();
     let mut out = Vec::new();
     draw_link_art_transport(
@@ -343,8 +343,12 @@ fn wifi_handshake_draws_a_line_then_matching_hides_it() {
         &mut out,
     );
     assert!(
-        out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)),
-        "handshake did not draw the Wi-Fi line"
+        !out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)),
+        "handshake drew a connection line"
+    );
+    assert!(
+        out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.dot_cyan.tex)),
+        "handshake showed no travelling packets"
     );
     let mut out = Vec::new();
     draw_link_art_transport(

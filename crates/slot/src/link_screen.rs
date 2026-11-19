@@ -367,13 +367,9 @@ fn draw_single_machine_animation(
                 selection(out, elapsed as f32 / 620.0);
                 if wifi {
                     let end = if host { (158.0, 132.0) } else { (282.0, 132.0) };
-                    let line = if host { s.wifi_line_host } else { s.wifi_line_join };
-                    let line_alpha = if t < 0.7 {
-                        t / 0.7 * 0.85
-                    } else {
-                        (1.0 - t) / 0.3 * 0.85
-                    };
-                    art_tex(out, line, ART_X, ART_Y, ART_W, ART_H, line_alpha);
+                    // No connection line during handshake: the travelling
+                    // packets alone show the attempt.  The line locks only
+                    // after the peer is linked.
                     for i in 0..5 {
                         let u = (t * 1.5 - i as f32 * 0.17).clamp(0.0, 1.0);
                         if u > 0.0 && u < 1.0 {
