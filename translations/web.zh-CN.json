@@ -866,6 +866,7 @@
     "web.mod.cap.": "能力",
     "web.mods.exportDocs": "导出开发文档",
     "web.mods.exportDocsTitle": "导出 API、AI 提示词、模板和 Web Bridge 文档",
-    "web.mods.docsVersion": "Mod API 1.1"
+    "web.mods.docsVersion": "Mod API 1.1",
+    "web.mod.cap.rom:manage": "新增/重命名/替换 ROM 与 ZIP 导入（高风险）"
   }
 }

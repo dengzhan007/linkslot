@@ -18,7 +18,7 @@
    - 通过 `LinkSlotMod.request` 调用宿主 bridge，不能直接 `fetch('/api/...')`
 4. 如果需求缺少关键信息（服务地址、API 格式、同步方向、冲突策略），先列出问题再等待，不要编造。
 5. 路径中的 `<id>` 只能使用小写字母、数字、`_`、`-`，以字母或数字开头；mod id 与 action id 分开。
-6. 需要访问 Web API 时，在 `mod.json` 的 `permissions` 或 `action.json` 的 `capabilities` 声明能力；用户授权后 Web bridge 才能调用。默认不要申请 `files:any`、`packs:install`、`network:connect`、`sync:run`。
+6. 需要访问 Web API 时，在 `mod.json` 的 `permissions` 或 `action.json` 的 `capabilities` 声明能力；用户授权后 Web bridge 才能调用。默认不要申请 `files:any`、`packs:install`、`network:connect`、`sync:run`、`rom:manage`。
 
 【安全边界】
 

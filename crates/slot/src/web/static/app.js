@@ -6246,6 +6246,13 @@
     if (clean === '/api/packs/install') {
       return method === 'POST' ? 'packs:install' : null;
     }
+    if (clean === '/api/rom/add' || clean === '/api/rom/rename' ||
+        clean === '/api/rom/zip/list' || clean === '/api/rom/zip/extract' ||
+        (clean === '/api/rom' && method === 'PUT')) {
+      return (clean === '/api/rom/zip/list' ? method === 'GET' : method === 'POST' || method === 'PUT')
+        ? 'rom:manage'
+        : null;
+    }
     if (clean === '/api/rom/cover' || clean === '/api/rom/intro' ||
         clean === '/api/rom/video' || clean === '/api/rom/color' ||
         clean === '/api/rom/model' || clean === '/api/rom/cheat' ||
@@ -6285,7 +6292,13 @@
     }
     var headers = { 'X-Slot-Web': '1' };
     var body = params && params.body;
-    if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+    if (params && typeof params.body_base64 === 'string') {
+      var binary = atob(params.body_base64);
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      body = bytes;
+      headers['Content-Type'] = params.content_type || 'application/octet-stream';
+    } else if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
       if (typeof body === 'string') {
         headers['Content-Type'] = (params && params.content_type) || 'text/plain;charset=utf-8';
       } else {

@@ -402,6 +402,7 @@ sync:read        /api/sync
 sync:run         /api/sync/run
 files:any        /api/file /api/files*（高风险）
 packs:install    /api/packs/install（高风险）
+rom:manage       /api/rom/add /api/rom/rename PUT /api/rom /api/rom/zip/*（高风险）
 
 LinkSlotMod.request('api', { method:'GET', path:'/api/status' })
 LinkSlotMod.request('api', { method:'POST', path:'/api/network/connect', body:{ssid,psk} })

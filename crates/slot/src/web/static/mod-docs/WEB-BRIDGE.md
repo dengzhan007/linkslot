@@ -40,6 +40,7 @@ linkSlot/Config/mod_permissions.toml
 | `sync:run` | `/api/sync/run` |
 | `files:any` | `/api/file`、`/api/files*`（高危） |
 | `packs:install` | `/api/packs/install`（高危） |
+| `rom:manage` | `/api/rom/add`、`/api/rom/rename`、`PUT /api/rom`、`/api/rom/zip/*`（高危） |
 
 动作/Lua 既有能力：
 
@@ -64,6 +65,13 @@ await LinkSlotMod.request('api', {
   path: '/api/file?path=Mods/note.txt',
   content_type: 'text/plain;charset=utf-8',
   body: 'hello'
+});
+
+// Binary ROM replacement / upload (rom:manage)
+await LinkSlotMod.request('api', {
+  method: 'PUT',
+  path: '/api/rom?rom=Games/GBA/Game.gba',
+  body_base64: base64FromArrayBuffer(romBytes)
 });
 ```
 

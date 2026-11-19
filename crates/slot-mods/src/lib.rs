@@ -107,7 +107,7 @@ pub const CATEGORIES: [&str; 4] = ["sync", "info", "tool", "theme"];
 /// v1.1 起才按集合收紧运行时权限）。
 ///
 /// 未声明任何能力的动作视为 `legacy`：v1.0.0 仍按旧行为全允许，但 Web/设备会提示。
-pub const CAPABILITIES: [&str; 16] = [
+pub const CAPABILITIES: [&str; 17] = [
     "fs:saves",
     "fs:states",
     "fs:mod",
@@ -124,10 +124,11 @@ pub const CAPABILITIES: [&str; 16] = [
     "sync:run",
     "files:any",
     "packs:install",
+    "rom:manage",
 ];
 
 /// 动作最多可声明多少项能力（防止清单膨胀）。
-pub const MAX_CAPABILITIES: usize = 16;
+pub const MAX_CAPABILITIES: usize = 17;
 /// Gap the device leaves between neighbours when it renumbers a reordered list.
 pub const ORDER_STEP: i32 = 10;
 pub const MIN_ORDER: i32 = -9999;

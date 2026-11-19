@@ -866,6 +866,7 @@
     "web.mod.cap.": "Capability",
     "web.mods.exportDocs": "Export mod docs",
     "web.mods.exportDocsTitle": "Download API, AI prompt, templates and Web Bridge docs",
-    "web.mods.docsVersion": "Mod API 1.1"
+    "web.mods.docsVersion": "Mod API 1.1",
+    "web.mod.cap.rom:manage": "Add/rename/replace ROMs and ZIP import (high risk)"
   }
 }

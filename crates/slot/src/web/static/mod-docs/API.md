@@ -440,6 +440,7 @@ const { storages, timings } = await LinkSlotMod.request('context.storages');
 | `sync:run` | `/api/sync/run` |
 | `files:any` | `/api/file`、`/api/files*`（高风险） |
 | `packs:install` | `/api/packs/install`（高风险） |
+| `rom:manage` | 新增、重命名、替换 ROM，以及 `/api/rom/zip/*`（高风险） |
 
 能力默认**不授予**。用户在 Web「mod 详情 → 权限」勾选并保存后，`linkSlot/Config/mod_permissions.toml` 记录授权；`mod.json` 只能申请，不能自己批准。
 
