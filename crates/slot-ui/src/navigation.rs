@@ -174,6 +174,109 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
 /// white card for the selected row and the page / key hints at the bottom.
 /// Six rows per page by default; the in-game menu asks for seven so it fits on
 /// one screen.
+/// Hotspot band picker: two large cards, with 5 GHz greyed out when the radio
+/// cannot use it.  Kept beside the transfer menu because both are small
+/// purpose-built overlays rather than generic lists.
+pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoFace {
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
+    let ink = sw::ink();
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.link_band.hint"),
+        13.0,
+        48.0,
+        72.0,
+        [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
+    );
+
+    let cards = [
+        (
+            slot_i18n::t(lang, "device.app.link_band.five"),
+            slot_i18n::t(lang, "device.app.link_band.five_hint"),
+            five_supported,
+        ),
+        (
+            slot_i18n::t(lang, "device.app.link_band.two"),
+            slot_i18n::t(lang, "device.app.link_band.two_hint"),
+            true,
+        ),
+    ];
+    for (i, (title, hint, enabled)) in cards.iter().enumerate() {
+        let y = 112.0 + i as f32 * 116.0;
+        let chosen = i == selected.min(1) && *enabled;
+        if chosen {
+            card_at(&mut face, 48.0, y, 624.0, 100.0, true);
+        } else if *enabled {
+            card_at(&mut face, 48.0, y, 624.0, 100.0, false);
+        } else {
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 10.0, [0x1c, 0x1d, 0x26, 0xff]);
+        }
+        let mark = if *enabled { if chosen { "●" } else { "○" } } else { "×" };
+        let mark_ink = if !*enabled {
+            sw::ink_dim()
+        } else if chosen {
+            sw::ink_selected()
+        } else {
+            ink
+        };
+        kb::draw_text(
+            &mut face,
+            mark,
+            22.0,
+            70.0,
+            y + 30.0,
+            [mark_ink[0], mark_ink[1], mark_ink[2]],
+        );
+        let title_ink = if !*enabled {
+            sw::ink_dim()
+        } else if chosen {
+            sw::ink_selected()
+        } else {
+            ink
+        };
+        kb::draw_text(
+            &mut face,
+            title,
+            20.0,
+            108.0,
+            y + 24.0,
+            [title_ink[0], title_ink[1], title_ink[2]],
+        );
+        let hint = if !*enabled {
+            slot_i18n::t(lang, "device.app.link_band.unsupported")
+        } else {
+            hint
+        };
+        let hint_ink = if chosen { sw::ink_selected() } else { sw::ink_dim() };
+        kb::draw_text(
+            &mut face,
+            hint,
+            11.0,
+            108.0,
+            y + 58.0,
+            [hint_ink[0], hint_ink[1], hint_ink[2]],
+        );
+    }
+
+    let hint = [
+        ("device.app.transfer.hint_nav", 48.0),
+        ("device.app.transfer.hint_confirm", 180.0),
+        ("device.app.transfer.hint_back", 330.0),
+    ];
+    for (key, x) in hint {
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, key),
+            12.0,
+            x,
+            HINT_Y + 8.0,
+            [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
+        );
+    }
+    face
+}
+
 /// Cartridge-transfer matching menu: artwork on the left, the three choices on
 /// the right. The frontend pastes the selected Host/Join artwork into the left
 /// card, so this face deliberately leaves that area blank.

@@ -111,6 +111,94 @@ pub fn clear_last_run(root: &Path) {
     let _ = std::fs::remove_file(root.join(LAST_RUN_REL));
 }
 
+/// The hotspot band chosen in Network → Hotspot band.  A small sidecar file
+/// rather than `config.toml`: the device UI owns it, and an interrupted write
+/// must not affect WebDAV settings.
+pub const LINK_BAND_REL: &str = "linkSlot/Config/link_band.txt";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkBand {
+    #[default]
+    FiveGhz,
+    TwoPointFourGhz,
+}
+
+impl LinkBand {
+    pub fn frequency(self) -> u32 {
+        match self {
+            LinkBand::FiveGhz => 5745,
+            LinkBand::TwoPointFourGhz => 2412,
+        }
+    }
+
+    pub fn file_value(self) -> &'static str {
+        match self {
+            LinkBand::FiveGhz => "5g",
+            LinkBand::TwoPointFourGhz => "2.4g",
+        }
+    }
+}
+
+pub fn read_link_band(root: &Path) -> LinkBand {
+    std::fs::read_to_string(root.join(LINK_BAND_REL))
+        .ok()
+        .map(|text| match text.trim().to_ascii_lowercase().as_str() {
+            "2.4g" | "2g" | "24" | "2.4" => LinkBand::TwoPointFourGhz,
+            _ => LinkBand::FiveGhz,
+        })
+        .unwrap_or_default()
+}
+
+pub fn write_link_band(root: &Path, band: LinkBand) -> Result<(), String> {
+    let path = root.join(LINK_BAND_REL);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", dir.display()))?;
+    }
+    atomic_write(&path, format!("{}\n", band.file_value()).as_bytes())
+        .map_err(|error| format!("无法写入热点频段 {}：{error}", path.display()))
+}
+
+/// Whether this machine's radio advertises any 5 GHz channel.
+///
+/// `iw phy` is the cheapest source of truth and is already used by the
+/// diagnostics helpers.  If the command is unavailable we keep the old,
+/// optimistic answer: both bands remain selectable rather than locking a
+/// capable device out of 5 GHz.
+pub fn five_ghz_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(detect_five_ghz)
+}
+
+#[cfg(feature = "device")]
+fn detect_five_ghz() -> bool {
+    for args in [["phy"], ["list"]] {
+        let Ok(output) = Command::new("iw").args(args).output() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        for token in text.split_whitespace() {
+            let Some(freq) = token.strip_suffix("MHz") else {
+                continue;
+            };
+            if let Ok(freq) = freq.parse::<u32>() {
+                if (4900..5925).contains(&freq) {
+                    return true;
+                }
+            }
+        }
+        if output.status.success() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(feature = "device"))]
+fn detect_five_ghz() -> bool {
+    true
+}
+
 /// The name this device shows to a link peer.
 ///
 /// Its own small file rather than a `config.toml` field: the name is set from
@@ -1774,6 +1862,24 @@ pub(crate) fn config_path(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotspot_band_round_trips_through_its_own_file() {
+        let dir = temp_root();
+        assert_eq!(read_link_band(dir.path()), LinkBand::FiveGhz);
+        write_link_band(dir.path(), LinkBand::TwoPointFourGhz).unwrap();
+        assert_eq!(read_link_band(dir.path()), LinkBand::TwoPointFourGhz);
+        assert_eq!(read_link_band(dir.path()).frequency(), 2412);
+    }
+
+    #[test]
+    fn a_blank_hotspot_band_file_keeps_the_fast_default() {
+        let dir = temp_root();
+        let path = dir.path().join(LINK_BAND_REL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "  \n").unwrap();
+        assert_eq!(read_link_band(dir.path()), LinkBand::FiveGhz);
+    }
 
     #[test]
     fn a_device_name_round_trips_through_its_own_file() {

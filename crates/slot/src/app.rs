@@ -1619,6 +1619,9 @@ pub struct App {
     link_hardware: LinkKind,
     /// Network used by FC/SFC/MD link and cartridge transfer; GBA stays on Hotspot.
     link_network: LinkTransport,
+    link_band: linkcfg::LinkBand,
+    five_ghz_supported: bool,
+    link_band_faces: Vec<(TexId, u32, u32)>,
     /// Prompt stack position while asking the player to join a Wi-Fi.
     wifi_prompt_return: Option<Option<(u8, usize)>>,
     last_role: LinkRow,
@@ -2057,6 +2060,9 @@ impl App {
             link_sprites: None,
             link_hardware: LinkKind::Cable,
             link_network: LinkTransport::Hotspot,
+            link_band: linkcfg::LinkBand::default(),
+            five_ghz_supported: true,
+            link_band_faces: Vec::new(),
             wifi_prompt_return: None,
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
@@ -2276,6 +2282,13 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        app.link_band = linkcfg::read_link_band(root);
+        app.five_ghz_supported = linkcfg::five_ghz_supported();
+        if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
+            app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
+            let _ = linkcfg::write_link_band(root, app.link_band);
+        }
+        crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
         // (crash, rail cut): say so once, in the same log the link uses.
@@ -2962,6 +2975,7 @@ impl App {
             QuickRow::Rewind => Some(QuickValue::flag(self.state.rewind)),
             QuickRow::SyncContent => Some(sync_mode_value(self.sync_mode)),
             QuickRow::CartTransfer => None,
+            QuickRow::HotspotBand => None,
             QuickRow::FcMask => Some(QuickValue::flag(self.fc_mask_index > 0)),
             QuickRow::GbMask => Some(QuickValue::flag(self.gb_mask_index > 0)),
             QuickRow::GbcMask => Some(QuickValue::flag(self.gbc_mask_index > 0)),
@@ -4874,6 +4888,7 @@ impl App {
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
             11 => 2,
+            14 => 2,
             _ => return,
         };
         if kind == 11
@@ -4883,6 +4898,15 @@ impl App {
             )
         {
             self.restore_wifi_prompt();
+            return;
+        }
+        if kind == 14
+            && matches!(
+                action,
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
+            )
+        {
+            self.utility = None;
             return;
         }
         let page = self.utility_rows_per_page();
@@ -4952,6 +4976,14 @@ impl App {
                 }
             }
             3 => self.link_admin_press(index),
+            14 => {
+                let band = if index == 0 {
+                    linkcfg::LinkBand::FiveGhz
+                } else {
+                    linkcfg::LinkBand::TwoPointFourGhz
+                };
+                self.set_link_band(band);
+            }
             11 => {
                 if index == 0 {
                     self.restore_wifi_prompt();
@@ -5121,6 +5153,14 @@ impl App {
         let (kind, index) = self.utility?;
         let lang = self.language;
         Some(match kind {
+            14 => (
+                slot_i18n::t(lang, "device.app.link_band.title").into(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link_band.five").into(),
+                    slot_i18n::t(lang, "device.app.link_band.two").into(),
+                ],
+                index.min(1),
+            ),
             11 => (
                 slot_i18n::t(lang, "device.app.wifi.need_title").into(),
                 vec![
@@ -6791,6 +6831,7 @@ impl App {
             // 「云同步内容」只有左右三档，A 没有子页面（proposal §8.2）。
             QuickRow::SyncContent => {}
             QuickRow::CartTransfer => self.open_cart_transfer(),
+            QuickRow::HotspotBand => self.open_link_band_menu(),
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::FcMask
@@ -8672,6 +8713,7 @@ impl App {
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink
             | QuickRow::Shelf
             | QuickRow::ShelfLook
@@ -10357,6 +10399,10 @@ impl App {
         self.link_mode_faces = faces;
     }
 
+    pub fn set_link_band_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_band_faces = faces;
+    }
+
     pub fn set_link_linked_face(&mut self, face: (TexId, u32, u32)) {
         self.link_linked_face = Some(face);
     }
@@ -11700,6 +11746,22 @@ impl App {
                     tex,
                     alpha: 1.0,
                 });
+                if self.single_machine_link() && self.link_network == LinkTransport::Hotspot {
+                    let band_index = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
+                    if let Some((band_tex, band_w, band_h)) = self.link_band_faces.get(band_index).copied() {
+                        if band_h > 0 {
+                            let bw = band_w as f32 * label_h / band_h as f32;
+                            let x = 64.0 + label_w + 14.0;
+                            let colour = if band_index == 0 {
+                                [79.0 / 255.0, 195.0 / 255.0, 247.0 / 255.0, 1.0]
+                            } else {
+                                [242.0 / 255.0, 184.0 / 255.0, 75.0 / 255.0, 1.0]
+                            };
+                            out.push(Draw::Rect { x, y: 22.0, w: bw + 16.0, h: 30.0, colour });
+                            out.push(Draw::Tex { x: x + 8.0, y: 22.0, w: bw, h: 30.0, tex: band_tex, alpha: 1.0 });
+                        }
+                    }
+                }
             }
         }
         if let Some(sprites) = &self.link_sprites {
@@ -15137,6 +15199,53 @@ impl App {
             ),
             client_id: 0,
         });
+    }
+
+    pub fn link_band_menu_open(&self) -> bool {
+        matches!(self.utility, Some((14, _)))
+    }
+
+    pub fn link_band_state(&self) -> (usize, bool) {
+        let selected = match self.utility {
+            Some((14, index)) => index.min(1),
+            _ => usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz),
+        };
+        (selected, self.five_ghz_supported)
+    }
+
+    pub fn link_band_label(&self) -> &'static str {
+        match self.link_band {
+            linkcfg::LinkBand::FiveGhz => "5G",
+            linkcfg::LinkBand::TwoPointFourGhz => "2.4G",
+        }
+    }
+
+    fn open_link_band_menu(&mut self) {
+        if self.link_active() || self.transfer.is_some() {
+            return self.refuse();
+        }
+        self.five_ghz_supported = linkcfg::five_ghz_supported();
+        if !self.five_ghz_supported && self.link_band == linkcfg::LinkBand::FiveGhz {
+            self.link_band = linkcfg::LinkBand::TwoPointFourGhz;
+            crate::link_radio::set_hotspot_freq(self.link_band.frequency());
+            if let Some(root) = self.root.as_deref() {
+                let _ = linkcfg::write_link_band(root, self.link_band);
+            }
+        }
+        let selected = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
+        self.utility = Some((14, selected));
+    }
+
+    fn set_link_band(&mut self, band: linkcfg::LinkBand) {
+        if band == linkcfg::LinkBand::FiveGhz && !self.five_ghz_supported {
+            return self.refuse();
+        }
+        self.link_band = band;
+        crate::link_radio::set_hotspot_freq(band.frequency());
+        if let Some(root) = self.root.as_deref() {
+            let _ = linkcfg::write_link_band(root, band);
+        }
+        self.utility = None;
     }
 
     fn switch_link_network(&mut self) {

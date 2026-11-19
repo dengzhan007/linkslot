@@ -137,7 +137,7 @@
     "device.quick.label.save_gba": "GBA Auto Save",
     "device.quick.label.save_gbc": "GBC Auto Save",
     "device.quick.label.save_settings": "Save Settings",
-  "device.quick.label.achievements": "Achievements",
+    "device.quick.label.achievements": "Achievements",
     "device.quick.label.screen": "Display",
     "device.quick.label.sfc_mask": "SFC Mask",
     "device.quick.label.shelf": "Cartridges",
@@ -316,6 +316,7 @@
     "device.toast.theme_saved": "Theme saved — restart",
     "device.toast.upgrade_failed": "Update failed",
     "device.toast.upgrade_no_package": "Upload a package first",
-    "device.toast.upgrade_started": "Updating — restarting"
+    "device.toast.upgrade_started": "Updating — restarting",
+    "device.quick.label.hotspot_band": "Hotspot band"
   }
 }

@@ -137,7 +137,7 @@
     "device.quick.label.save_gba": "GBA 自动保存",
     "device.quick.label.save_gbc": "GBC 自动保存",
     "device.quick.label.save_settings": "存档设置",
-  "device.quick.label.achievements": "成就",
+    "device.quick.label.achievements": "成就",
     "device.quick.label.screen": "画面",
     "device.quick.label.sfc_mask": "SFC 遮罩",
     "device.quick.label.shelf": "卡带架",
@@ -316,6 +316,7 @@
     "device.toast.theme_saved": "主题已保存，重启后生效",
     "device.toast.upgrade_failed": "系统升级失败",
     "device.toast.upgrade_no_package": "请先在网页上传版本包",
-    "device.toast.upgrade_started": "正在升级，设备将重启"
+    "device.toast.upgrade_started": "正在升级，设备将重启",
+    "device.quick.label.hotspot_band": "热点频段"
   }
 }

@@ -138,6 +138,25 @@ fn switching_to_wifi_offline_waits_until_the_player_starts_a_match() {
 }
 
 #[test]
+fn the_hotspot_band_page_writes_the_compatible_choice() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::Network);
+    press(&mut a, Btn::A);
+    for _ in 0..5 {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
+    press(&mut a, Btn::A);
+    let (title, _, _) = a.utility_text().expect("band panel did not open");
+    assert_eq!(title, "热点频段");
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::A);
+    assert!(a.utility_text().is_none(), "band panel stayed open");
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/link_band.txt")).unwrap();
+    assert_eq!(text.trim(), "2.4g");
+}
+
+#[test]
 fn menu_opens_the_quick_menu_with_its_top_row_selected_every_time() {
     let (_d, mut a, _) = on_carousel();
     a.apply(Action::QuickMenu);
@@ -1168,6 +1187,7 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::CartTransfer,
+        QuickRow::HotspotBand,
     ] {
         press(&mut a, Btn::Down);
         assert_eq!(a.quick_menu(), Some(expected));
@@ -1176,7 +1196,7 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the five network rows should wrap"
+        "the six network rows should wrap"
     );
     // The main menu now has six rows; the three button pages live under
     // 按键设置 and 日期/关于 live under 系统设置.

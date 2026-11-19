@@ -132,7 +132,7 @@ pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>)>,
-    utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>)>,
+    utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>, Option<(usize, bool)>)>,
     guide_tex: Option<TexId>,
     guide_shown: Option<(String, usize)>,
     /// The hold-to-leave card, built once: only the bar over it moves.
@@ -928,6 +928,7 @@ impl Frontend {
             .collect();
         let roles = faces.link_roles.into_iter().map(&mut up).collect();
         let modes = faces.link_modes.into_iter().map(&mut up).collect();
+        let bands = faces.link_bands.into_iter().map(&mut up).collect();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
         let link_legend = faces
@@ -957,6 +958,7 @@ impl Frontend {
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
         app.set_link_mode_faces(modes);
+        app.set_link_band_faces(bands);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
         app.set_link_legend_faces(link_legend);
@@ -1612,15 +1614,24 @@ impl Frontend {
                 .app()
                 .transfer_menu_open()
                 .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let band_state = self
+                .session
+                .app()
+                .link_band_menu_open()
+                .then(|| self.session.app().link_band_state());
             let key = (
                 content.0.clone(),
                 content.1.clone(),
                 content.2,
                 notice,
                 menu_mode,
+                band_state,
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().transfer_menu_open() {
+                let face = if self.session.app().link_band_menu_open() {
+                    let (selected, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if self.session.app().transfer_menu_open() {
                     slot_ui::navigation::transfer_menu(
                         self.session.app().transfer_network_label(lang),
                         content.2,
@@ -2347,15 +2358,24 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 .app()
                 .transfer_menu_open()
                 .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let band_state = self
+                .session
+                .app()
+                .link_band_menu_open()
+                .then(|| self.session.app().link_band_state());
             let key = (
                 content.0.clone(),
                 content.1.clone(),
                 content.2,
                 notice,
                 menu_mode,
+                band_state,
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().transfer_menu_open() {
+                let face = if self.session.app().link_band_menu_open() {
+                    let (selected, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if self.session.app().transfer_menu_open() {
                     slot_ui::navigation::transfer_menu(
                         self.session.app().transfer_network_label(lang),
                         content.2,
@@ -2832,6 +2852,7 @@ struct UiFaces {
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
     link_modes: Vec<UndoFace>,
+    link_bands: Vec<UndoFace>,
     linked: UndoFace,
     link_confirm: UndoFace,
     link_legend: Vec<UndoFace>,
@@ -2934,6 +2955,7 @@ impl UiFaces {
             .iter()
             .map(|key| menu_face(slot_i18n::t(lang, key)))
             .collect(),
+            link_bands: vec![menu_face("5G"), menu_face("2.4G")],
             linked: menu_face(slot_i18n::t(lang, "device.app.link.connected")),
             link_confirm: slot_ui::link_dialog::end_link(lang),
             link_legend: vec![

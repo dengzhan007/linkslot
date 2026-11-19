@@ -120,6 +120,8 @@ pub enum QuickRow {
     /// the one row outside `QuickRow::ALL`, and `index()` is the enum's
     /// discriminant: keeping `SplitLink` last keeps `Language` inside the value
     /// table.
+    HotspotBand,
+    /// The system language row.  It stays last in QuickRow::ALL.
     Language,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
@@ -127,7 +129,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 86] = [
+    pub const ALL: [QuickRow; 87] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -213,6 +215,7 @@ impl QuickRow {
         QuickRow::ThemeDefault,
         QuickRow::ThemeWeb,
         QuickRow::ThemeWarm,
+        QuickRow::HotspotBand,
         QuickRow::Language,
     ];
 
@@ -285,12 +288,13 @@ impl QuickRow {
         QuickRow::About,
     ];
 
-    pub const NETWORK: [QuickRow; 5] = [
+    pub const NETWORK: [QuickRow; 6] = [
         QuickRow::Wifi,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::CartTransfer,
+        QuickRow::HotspotBand,
     ];
 
     pub const SHELF_KEYS: [QuickRow; 3] = [
@@ -429,6 +433,7 @@ impl QuickRow {
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink => &QuickRow::NETWORK,
             // 按键: shortcuts, the mapping page and the pad remap live together.
             QuickRow::Shortcuts
@@ -570,6 +575,7 @@ impl QuickRow {
             QuickRow::SyncStorage => "同",
             QuickRow::SyncContent => "云",
             QuickRow::CartTransfer => "传",
+            QuickRow::HotspotBand => "段",
             QuickRow::SplitLink => "联",
             QuickRow::Theme => "主",
             QuickRow::ThemeDefault => "色",
@@ -662,6 +668,7 @@ impl QuickRow {
             QuickRow::SyncStorage => "M",
             QuickRow::SyncContent => "C",
             QuickRow::CartTransfer => "T",
+            QuickRow::HotspotBand => "B",
             QuickRow::SplitLink => "L",
             QuickRow::Theme => "T",
             QuickRow::ThemeDefault => "P",
@@ -747,6 +754,7 @@ impl QuickRow {
             QuickRow::SyncStorage => '\u{f0c2}',
             QuickRow::SyncContent => '\u{f0c2}',
             QuickRow::CartTransfer => '\u{f0c7}',
+            QuickRow::HotspotBand => '\u{f1eb}',
             QuickRow::SplitLink => '\u{f0c1}',
             QuickRow::Theme
             | QuickRow::ThemeDefault
@@ -862,6 +870,7 @@ impl QuickRow {
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink => Some(QuickRow::Network),
             QuickRow::DateTime
             | QuickRow::Language
@@ -974,6 +983,7 @@ impl QuickRow {
             QuickRow::ControlPreset => "device.quick.label.control_preset",
             QuickRow::SyncContent => "device.quick.label.sync_content",
             QuickRow::CartTransfer => "device.quick.label.cart_transfer",
+            QuickRow::HotspotBand => "device.quick.label.hotspot_band",
             QuickRow::ShortcutReset => "device.quick.label.shortcut_reset",
             QuickRow::DisplayPanel => "device.quick.label.display_panel",
             QuickRow::DisplayEffects => "device.quick.label.display_effects",
