@@ -127,6 +127,7 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/network/connect", network_connect),
     route!(Post, "/api/log/level", log_level_set),
     route!(Get, "/api/mods", w_mods_list),
+    route!(Get, "/api/mods/docs.zip", super::mod_docs::export),
     route!(Get, "/api/mods/item", super::mods::item),
     route!(Get, "/api/mods/permissions", super::mods::permissions),
     route!(Post, "/api/mods/permissions", super::mods::save_permissions),

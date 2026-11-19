@@ -863,6 +863,9 @@
     "web.mod.cap.sync:run": "运行云同步",
     "web.mod.cap.files:any": "读写存储卡任意文件",
     "web.mod.cap.packs:install": "安装资源包",
-    "web.mod.cap.": "能力"
+    "web.mod.cap.": "能力",
+    "web.mods.exportDocs": "导出开发文档",
+    "web.mods.exportDocsTitle": "导出 API、AI 提示词、模板和 Web Bridge 文档",
+    "web.mods.docsVersion": "Mod API 1.1"
   }
 }

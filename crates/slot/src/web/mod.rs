@@ -25,6 +25,7 @@ mod gbastation;
 mod http;
 mod i18n;
 mod logs;
+mod mod_docs;
 mod mods;
 mod modui;
 mod packs;

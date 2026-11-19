@@ -1,0 +1,99 @@
+//! One-click export of every embedded mod-development document.
+//!
+//! The files are compiled into the binary so the export works offline and
+//! always matches the running build.  The archive is intentionally small and
+//! can be handed directly to an AI together with a feature request.
+
+use std::io::{Cursor, Write};
+
+use crate::web::http::{self, Response};
+
+const README: &str = include_str!("static/mod-docs/README.md");
+const AI_PROMPT: &str = include_str!("static/mod-docs/AI-PROMPT.md");
+const API: &str = include_str!("static/mod-docs/API.md");
+const WEB_BRIDGE: &str = include_str!("static/mod-docs/WEB-BRIDGE.md");
+const TEMPLATE_MOD: &str = include_str!("static/mod-docs/templates/basic/mod.json");
+const TEMPLATE_ACTION: &str =
+    include_str!("static/mod-docs/templates/basic/actions/demo/action.json");
+const TEMPLATE_LUA: &str =
+    include_str!("static/mod-docs/templates/basic/actions/demo/main.lua");
+const TEMPLATE_README: &str = include_str!("static/mod-docs/templates/basic/README.md");
+const TEMPLATE_HTML: &str = include_str!("static/mod-docs/templates/basic/web/index.html");
+const TEMPLATE_JS: &str = include_str!("static/mod-docs/templates/basic/web/app.js");
+const TEMPLATE_CONFIG: &str =
+    include_str!("static/mod-docs/templates/basic/config.example.json");
+
+const FILES: &[(&str, &str)] = &[
+    ("README.md", README),
+    ("AI-PROMPT.md", AI_PROMPT),
+    ("API.md", API),
+    ("WEB-BRIDGE.md", WEB_BRIDGE),
+    ("templates/basic/mod.json", TEMPLATE_MOD),
+    ("templates/basic/actions/demo/action.json", TEMPLATE_ACTION),
+    ("templates/basic/actions/demo/main.lua", TEMPLATE_LUA),
+    ("templates/basic/README.md", TEMPLATE_README),
+    ("templates/basic/web/index.html", TEMPLATE_HTML),
+    ("templates/basic/web/app.js", TEMPLATE_JS),
+    ("templates/basic/config.example.json", TEMPLATE_CONFIG),
+];
+
+pub(crate) fn export(_shared: &crate::web::Shared, _request: &crate::web::http::Request) -> Response {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, content) in FILES {
+            if zip.start_file(*name, options).is_err()
+                || zip.write_all(content.as_bytes()).is_err()
+            {
+                return Response::error(500, "无法生成 mod 开发文档包");
+            }
+        }
+        if zip.finish().is_err() {
+            return Response::error(500, "无法生成 mod 开发文档包");
+        }
+    }
+    Response::new(200, "application/zip", cursor.into_inner())
+        .with_header(
+            "Content-Disposition",
+            http::content_disposition("attachment", "linkslot-mod-docs.zip"),
+        )
+        .with_header("Cache-Control", "no-store")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_docs_archive_contains_the_ai_prompt_and_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::web::test_support::test_shared(dir.path().to_path_buf());
+        let request = crate::web::test_support::request(
+            crate::web::http::Method::Get,
+            "/api/mods/docs.zip",
+            "",
+        );
+        let response = export(&shared, &request);
+        assert_eq!(response.status, 200);
+        let mut archive = zip::ZipArchive::new(Cursor::new(response.body))
+            .expect("mod docs archive is not a zip");
+        let mut names: Vec<String> = (0..archive.len())
+            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .collect();
+        names.sort();
+        assert!(names.contains(&"AI-PROMPT.md".to_string()));
+        assert!(names.contains(&"API.md".to_string()));
+        assert!(names.contains(&"WEB-BRIDGE.md".to_string()));
+        assert!(names.contains(&"templates/basic/actions/demo/main.lua".to_string()));
+        use std::io::Read;
+        let mut text = String::new();
+        archive
+            .by_name("AI-PROMPT.md")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.contains("Mod API 1.1"));
+    }
+}

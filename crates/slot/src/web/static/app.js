@@ -8011,6 +8011,12 @@
     if (savePermissions) {
       savePermissions.addEventListener('click', saveModPermissions);
     }
+    var exportDocs = document.querySelectorAll('[data-export-mod-docs]');
+    for (var i = 0; i < exportDocs.length; i += 1) {
+      exportDocs[i].addEventListener('click', function () {
+        window.location.href = '/api/mods/docs.zip';
+      });
+    }
     var reset = $('resetWebSettings');
     if (reset) {
       reset.addEventListener('click', function () {

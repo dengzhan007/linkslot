@@ -346,7 +346,9 @@
         <p class="hint">以下是 linkSlot 自己的管理页使用的 <span class="mono">/api/mods/**</span> 接口，普通 mod 作者不需要直接调用；mod 自带页面请使用上方文档中的 <span class="mono">LinkSlotMod.request</span> bridge。</p>
         <ul class="api-list">
           <li><span class="mono">GET /api/mods</span><span>mod 列表：版本、作者、动作数、启用状态、<span class="mono">category</span> 分类、是否有管理页面、运行支持标记</span></li>
-          <li><span class="mono">GET /api/mods/item?id=</span><span>mod 详情、版本与动作摘要</span></li>
+          <li><span class="mono">GET /api/mods/item?id=</span><span>mod 详情、版本、动作摘要、已声明/已授权能力</span></li>
+          <li><span class="mono">GET/POST /api/mods/permissions</span><span>读取 / 保存当前 mod 的能力授权</span></li>
+          <li><span class="mono">GET /api/mods/docs.zip</span><span>导出 API、AI 提示词、模板与 Web Bridge 文档包</span></li>
           <li><span class="mono">GET /api/mods/files?id=</span><span>当前 mod 的只读目录树</span></li>
           <li><span class="mono">GET/POST /api/mods/file</span><span>mod bridge 的文本文件读取/保存</span></li>
           <li><span class="mono">GET /mod-ui/&lt;id&gt;/web/*</span><span>sandbox 中的 mod 自带管理页面</span></li>
@@ -369,15 +371,17 @@
 
     <section class="card docs-card" id="modsApiCard">
       <div class="docs-head">
-        <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">API v1</span></h2>
+        <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">Mod API 1.1</span></h2>
         <div class="doc-actions">
+          <button class="btn primary small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
           <button class="btn ghost small" type="button" data-copy="mod-ai-prompt" title="把整段提示词和你的想法一起发给 AI" data-i18n-title="web.mods.copyPromptTitle">复制 AI 提示词</button>
           <button class="btn ghost small" type="button" data-copy="mod-api-quick" title="复制 Lua API 速查" data-i18n-title="web.mods.copyApiTitle">复制 API 速查</button>
         </div>
       </div>
-      <p class="hint">面向社区 mod 作者。当前 linkSlot <span class="mono">v0.6.73</span> / mods API <span class="mono">v1</span>。本页离线可用；完整细节见仓库 <span class="mono">workdoc/lua-mod-api-v1.md</span>。</p>
+      <p class="hint">面向社区 mod 作者。当前 linkSlot <span class="mono">1.0.26</span> / Mod API <span class="mono">1.1</span>。本页离线可用；点「导出开发文档」可得到 API、AI 提示词、模板和 Web Bridge 文档包。</p>
 
       <nav class="docs-toc" aria-label="mod 文档目录" data-i18n-aria="web.mods.docTocTitle">
+        <a href="#doc-capabilities">能力与授权</a>
         <a href="#doc-ai">AI 提示词</a>
         <a href="#doc-layout">目录与清单</a>
         <a href="#doc-lua">Lua API</a>
@@ -387,10 +391,27 @@
         <a href="#doc-limits">限制与排障</a>
       </nav>
 
+      <details class="doc-section" id="doc-capabilities" open>
+        <summary>能力、授权与 Web API bridge</summary>
+        <p class="hint">Web 管理页不能直接 fetch 外部 URL。mod 在 mod.json 的 permissions 或 action.json 的 capabilities 中声明能力，用户在 mod 详情页授权后，才可通过 <span class="mono">LinkSlotMod.request('api', ...)</span> 调用宿主接口。授权记录在 <span class="mono">linkSlot/Config/mod_permissions.toml</span>，位于 mod 目录之外。</p>
+        <pre>context:read     /api/status /api/roms /api/saves /api/achievements* /api/i18n /api/rom/* GET
+game:write       /api/rom/{cover,intro,video,color,model,cheat,guide} /api/play/save PUT
+network:read     /api/network /api/network/scan
+network:connect  /api/network/connect
+sync:read        /api/sync
+sync:run         /api/sync/run
+files:any        /api/file /api/files*（高风险）
+packs:install    /api/packs/install（高风险）
+
+LinkSlotMod.request('api', { method:'GET', path:'/api/status' })
+LinkSlotMod.request('api', { method:'POST', path:'/api/network/connect', body:{ssid,psk} })
+LinkSlotMod.request('api', { method:'PUT', path:'/api/file?path=...', body:'text', content_type:'text/plain' })</pre>
+      </details>
+
       <details class="doc-section" id="doc-ai" open>
         <summary>AI 开发提示词（复制给任意 AI）</summary>
         <p class="hint">先复制下面整段，再补一句你的需求，例如“做一个按游戏备份电池存档到 NAS 的 manual mod”。AI 应按提示词输出完整文件，而不是只给片段。</p>
-        <pre id="mod-ai-prompt">你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot v0.0.32 / mods API v1 编写一个可直接安装的 mod。
+        <pre id="mod-ai-prompt">你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot 1.0.26 / Mod API 1.1 编写一个可直接安装的 mod。
 只使用本提示词列出的 API，不要假设存在 os、io、require、package、debug、任意 socket 或系统命令，也不要访问 Config/、主同步区或其它 mod 的文件。
 
 【输出要求】
@@ -414,8 +435,8 @@ mods/&lt;mod-id&gt;/
     style.css
 
 【mod.json（schema 2）】
-{"schema":2,"name":"显示名称","version":"1.0.0","author":"你的名字","enabled":false}
-enabled 是总开关，建议发布时 false，由用户在设备/Web 启用。
+{"schema":2,"name":"显示名称","version":"1.0.0","author":"你的名字","enabled":false,"permissions":["context:read"]}
+enabled 是总开关，建议发布时 false，由用户在设备/Web 启用。permissions 是 Web 管理页要用的能力，默认不授予，用户在 mod 详情页授权。
 
 【action.json（schema 1）】
 {"schema":1,"name":"动作名称","timing":"manual","enabled":true,"order":100,"boot_delay_minutes":0}
@@ -473,6 +494,7 @@ files.list {} / files.read {path} / files.write {path,content,revision?}
 actions.list {} / actions.get {action} / actions.save {action_id?,name,timing,enabled,order,boot_delay_minutes?,content,revision?} / actions.toggle {action,enabled} / actions.delete {action} / actions.check {action?}
 context.saves {} / context.storages {}
 bridge 只能访问当前 mod；页面不能直接访问 /api/** 或任意网络。config.json 由 mod 页面通过 files.write 保存。
+需要宿主 API 时使用 LinkSlotMod.request("api", {method:"GET", path:"/api/status"})；能力必须在 mod.json permissions 或 action.json capabilities 中声明，并由用户授权。只允许 context:read / game:write / network:read / network:connect / sync:read / sync:run / files:any / packs:install 对应的白名单接口；/api/mods/*、/api/settings、/api/upgrade 不开放。
 
 【限制】
 单脚本 15 秒（manual 90 秒）、Lua 内存 32 MiB、manual 长按 Y 只执行一个动作；日志 200 行；本地读 64 MiB / 写 32 MiB；远程普通时机 16 请求/64 MiB，after_sync 64/128 MiB；http 16/64 MiB；zip 输入 16 MiB、单条解压 32 MiB、总量 64 MiB；网络超时普通 min(sync.timeout_secs,10) 秒，manual 最高 60 秒。
@@ -735,11 +757,12 @@ accent  #cfcfcf
       <div class="docs-head">
         <h2>Mod development docs <span class="pill">API v1</span></h2>
         <div class="doc-actions">
+          <button class="btn primary small" type="button" data-export-mod-docs data-i18n="web.mods.exportDocs">Export mod docs</button>
           <button class="btn ghost small" type="button" data-copy="mod-ai-prompt-en">Copy AI prompt</button>
           <button class="btn ghost small" type="button" data-copy="mod-api-quick-en">Copy API reference</button>
         </div>
       </div>
-      <p class="hint">For community mod authors. linkSlot <span class="mono">v0.9.0</span> / mods API <span class="mono">v1</span>. This page works offline; full reference: <span class="mono">workdoc/lua-mod-api-v1.md</span>.</p>
+      <p class="hint">For community mod authors. linkSlot <span class="mono">1.0.26</span> / Mod API <span class="mono">1.1</span>. This page works offline; use “Export mod docs” for the full API, AI prompt, templates and Web Bridge reference.</p>
 
       <details open>
         <summary>Mod package and lifecycle</summary>
@@ -826,7 +849,9 @@ LinkSlotMod.ready.then(function (info) {
         <div class="docs-body">
           <ul class="api-list">
             <li><span class="mono">GET /api/mods</span><span>List mods: version, author, action count, enabled state, category and UI support.</span></li>
-            <li><span class="mono">GET /api/mods/item?id=</span><span>Mod detail and action summary.</span></li>
+            <li><span class="mono">GET /api/mods/item?id=</span><span>Mod detail, action summary, declared/granted capabilities.</span></li>
+            <li><span class="mono">GET/POST /api/mods/permissions</span><span>Read or save this mod's capability grants.</span></li>
+            <li><span class="mono">GET /api/mods/docs.zip</span><span>Download the API, AI prompt, templates and Web Bridge docs.</span></li>
             <li><span class="mono">GET /api/mods/files?id=</span><span>Read-only tree for this mod.</span></li>
             <li><span class="mono">GET/POST /api/mods/file</span><span>Read or save a text file through the bridge.</span></li>
             <li><span class="mono">GET /mod-ui/&lt;id&gt;/web/*</span><span>Sandboxed mod UI assets.</span></li>
@@ -846,7 +871,7 @@ LinkSlotMod.ready.then(function (info) {
       </details>
 
       <p class="hint">Manual action does not run: check the mod switch, action switch and <span class="mono">timing=manual</span>, then run <span class="mono">linkSlot mods check --id &lt;id&gt; --action &lt;action&gt;</span>. The page does not open: confirm <span class="mono">web/index.html</span> exists under <span class="mono">mods/&lt;id&gt;/</span>.</p>
-      <pre id="mod-ai-prompt-en" class="hidden">You are writing a linkSlot mod for Anbernic H700 running Lua mods API v1. Only use the APIs documented in the bundled linkSlot mod docs. Never ask for terminal access, network access outside the configured base_url, or access to Config/, other mods or arbitrary paths. Return a complete mods/&lt;id&gt;/ tree with mod.json (schema 2), actions/&lt;id&gt;/main.lua, optional README.md, and optional web/index.html plus web/app.js using LinkSlotMod.request. Keep secrets in config.json and never commit them.</pre>
+      <pre id="mod-ai-prompt-en" class="hidden">You are writing a linkSlot mod for Anbernic H700 running Mod API 1.1. Only use the APIs documented in the bundled linkSlot mod docs. Never ask for terminal access, network access outside the configured base_url, or access to Config/, other mods or arbitrary paths. Return a complete mods/&lt;id&gt;/ tree with mod.json (schema 2), actions/&lt;id&gt;/main.lua, optional README.md, and optional web/index.html plus web/app.js using LinkSlotMod.request. Keep secrets in config.json and never commit them.</pre>
       <pre id="mod-api-quick-en" class="hidden">linkSlot mods API v1 quick reference
 ctx.mod: id, name, version, enabled, config, dir
 ctx.timing: manual | before_upload | after_upload | before_download | after_download | after_sync | after_boot
