@@ -914,7 +914,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
       </section>
 
       <section class="card">
-        <h2 data-i18n="web.network.connectTitle">连接新 WiFi</h2>
+        <h2 data-i18n="web.network.saveTitle">保存 WiFi</h2>
         <form id="wifiForm" autocomplete="off">
           <div class="field">
             <label for="ssidInput">SSID</label>
@@ -924,15 +924,15 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
             <label for="pskInput" data-i18n="web.sync.password">密码</label>
             <input id="pskInput" type="password" autocomplete="new-password" placeholder="开放网络留空" data-i18n-placeholder="web.network.passwordTitle">
           </div>
-          <div class="banner info" data-i18n="web.network.switchHint">切换 WiFi 会短暂断开当前网络；如果设备 IP 变化，需要用新地址重新打开本页。</div>
-          <button class="btn primary" type="submit" id="connectBtn" data-i18n="web.network.connect">连接</button>
+          <div class="banner info" data-i18n="web.network.saveHint">只保存账号信息，不会切换当前网络。保存后，掌机到新地点可在设备的 WiFi 列表中选择这个网络连接。</div>
+          <button class="btn primary" type="submit" id="connectBtn" data-i18n="web.network.save">保存</button>
         </form>
       </section>
     </div>
 
     <section class="card">
       <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
-      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；连接成功后会出现在这里。</div></div>
+      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
     </section>
 
     <section class="card">

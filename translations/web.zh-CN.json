@@ -153,7 +153,7 @@
     "web.network.current": "当前网络",
     "web.network.passwordTitle": "开放网络留空",
     "web.network.saved": "已保存 WiFi",
-    "web.network.savedEmpty": "暂无已保存 WiFi；连接成功后会出现在这里。",
+    "web.network.savedEmpty": "暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。",
     "web.network.scan": "扫描附近 WiFi",
     "web.network.scanHint": "扫描通常需要几秒，期间页面保持可用。",
     "web.network.ssidTitle": "WiFi 名称",
@@ -867,6 +867,12 @@
     "web.mods.exportDocs": "导出开发文档",
     "web.mods.exportDocsTitle": "导出 API、AI 提示词、模板和 Web Bridge 文档",
     "web.mods.docsVersion": "Mod API 1.1",
-    "web.mod.cap.rom:manage": "新增/重命名/替换 ROM 与 ZIP 导入（高风险）"
+    "web.mod.cap.rom:manage": "新增/重命名/替换 ROM 与 ZIP 导入（高风险）",
+    "web.network.saveTitle": "保存 WiFi",
+    "web.network.saveHint": "只保存账号信息，不会切换当前网络。保存后，掌机到新地点可在设备的 WiFi 列表中选择这个网络连接。",
+    "web.network.save": "保存",
+    "web.network.saved_to": "已保存 WiFi：{ssid}",
+    "web.network.save_failed": "保存 WiFi 失败",
+    "web.network.saving": "保存中…"
   }
 }

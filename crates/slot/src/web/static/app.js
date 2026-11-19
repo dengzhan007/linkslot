@@ -8335,37 +8335,26 @@
         toast(t('web.network.ssid_required'), 'warn');
         return;
       }
-      var current = state.status && state.status.network ? state.status.network : null;
-      if (current && current.connected && current.ssid === ssid) {
-        if (!window.confirm(t('web.network.reconnect_confirm', { ssid: ssid }))) return;
-      } else if (current && current.connected) {
-        if (!window.confirm(t('web.network.switch_confirm'))) {
-          return;
-        }
-      }
       var button = $('connectBtn');
       if (button) {
         button.disabled = true;
-        button.textContent = t('web.network.connecting');
+        button.textContent = t('web.network.saving');
       }
-      apiWrite('/api/network/connect', { ssid: ssid, psk: value('pskInput') })
+      apiWrite('/api/network/save', { ssid: ssid, psk: value('pskInput') })
         .then(function (result) {
           $('pskInput').value = '';
-          toast(t('web.network.connected_to', {
-          ssid: (result && result.ssid) || ssid
-        }), 'ok', 4000);
-          setTimeout(function () {
-            refreshStatus().catch(function () {});
-            loadNetworkStatus().catch(function () {});
-          }, 2500);
+          toast(t('web.network.saved_to', {
+            ssid: (result && result.ssid) || ssid
+          }), 'ok', 3500);
+          return loadNetworkStatus();
         })
         .catch(function (error) {
-          showError(error, t('web.network.connect_failed'));
+          showError(error, t('web.network.save_failed'));
         })
         .then(function () {
           if (button) {
             button.disabled = !isWritable();
-            button.textContent = t('web.network.connect');
+            button.textContent = t('web.network.save');
           }
         });
     });

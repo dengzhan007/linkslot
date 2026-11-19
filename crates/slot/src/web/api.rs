@@ -125,6 +125,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
     route!(Post, "/api/network/connect", network_connect),
+    route!(Post, "/api/network/save", network_save),
     route!(Post, "/api/log/level", log_level_set),
     route!(Get, "/api/mods", w_mods_list),
     route!(Get, "/api/mods/docs.zip", super::mod_docs::export),
@@ -1267,6 +1268,37 @@ fn network_scan(shared: &Shared) -> Response {
             format!("扫描网络失败：{}", util::summarize(&error, 200)),
         ),
     }
+}
+
+/// `POST /api/network/save`: store credentials for a future connection without
+/// touching the current link.  The device chooses one of the saved networks
+/// later, which is useful when preparing the handheld for a new location.
+fn network_save(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let ssid = required_field(&value, "ssid")?;
+        if ssid.len() > 128 || ssid.contains('\0') || ssid.contains('\n') || ssid.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_ssid_invalid"));
+        }
+        let psk = http::json_string(&value, "psk").unwrap_or_default();
+        if psk.len() > 128 || psk.contains('\0') || psk.contains('\n') || psk.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_password_invalid"));
+        }
+        crate::linkcfg::write_wifi(&shared.root, &ssid, &psk).map_err(|error| {
+            Response::error(500, format!("保存 WiFi 失败：{}", util::summarize(&error, 300)))
+        })?;
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "ssid": ssid,
+                "saved": true,
+                "hint": "已保存；不会切换当前网络，掌机可在设备 WiFi 列表中选择它。",
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
 }
 
 fn network_connect(shared: &Shared, request: &Request) -> Response {

@@ -153,7 +153,7 @@
     "web.network.current": "Current network",
     "web.network.passwordTitle": "Leave empty for an open network",
     "web.network.saved": "Saved networks",
-    "web.network.savedEmpty": "No saved networks yet; they appear here after a successful connection.",
+    "web.network.savedEmpty": "No saved networks yet. Save one above; it will appear here when the handheld connects.",
     "web.network.scan": "Scan for Wi-Fi",
     "web.network.scanHint": "A scan takes a few seconds; the page stays usable.",
     "web.network.ssidTitle": "Wi-Fi name",
@@ -867,6 +867,12 @@
     "web.mods.exportDocs": "Export mod docs",
     "web.mods.exportDocsTitle": "Download API, AI prompt, templates and Web Bridge docs",
     "web.mods.docsVersion": "Mod API 1.1",
-    "web.mod.cap.rom:manage": "Add/rename/replace ROMs and ZIP import (high risk)"
+    "web.mod.cap.rom:manage": "Add/rename/replace ROMs and ZIP import (high risk)",
+    "web.network.saveTitle": "Save Wi-Fi",
+    "web.network.saveHint": "This only stores the credentials; it does not switch the current network. The handheld can select the saved network later when you arrive at a new place.",
+    "web.network.save": "Save",
+    "web.network.saved_to": "Saved Wi-Fi: {ssid}",
+    "web.network.save_failed": "Could not save Wi-Fi",
+    "web.network.saving": "Saving…"
   }
 }

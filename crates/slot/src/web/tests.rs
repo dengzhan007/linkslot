@@ -1866,6 +1866,27 @@ fn sync_run_reports_conflict_exit_code() {
 // ------------------------------------------------------------------ 网络
 
 #[test]
+fn saving_a_wifi_does_not_connect_it() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = post(
+        &shared,
+        "/api/network/save",
+        serde_json::json!({"ssid": "TravelNet", "psk": "secret123"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let saved = body_json(&saved);
+    assert_eq!(saved["ssid"], "TravelNet");
+    assert_eq!(saved["saved"], true);
+    assert!(dir.path().join("linkSlot/Config/wifi_saved.toml").is_file());
+    assert!(
+        !dir.path().join("linkSlot/Config/wifi-up").exists(),
+        "save-only must not run the connect script"
+    );
+}
+
+#[test]
 fn network_writes_are_guarded() {
     let dir = save_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
