@@ -10,7 +10,7 @@
   var WRITE_HEADERS = { 'X-Slot-Web': '1' };
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
-  var STATUS_POLL_MS = 10000;
+  var STATUS_POLL_MS = 30000;
   var TABS = ['overview', 'achievements', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
