@@ -5416,6 +5416,18 @@
       '</span>' +
       '</div>' +
       '<div class="row-actions" style="margin:0 0 0 auto">' +
+      '<button class="btn small" type="button" data-action="upload-save" ' +
+      'data-platform="' +
+      esc(unit.platform) +
+      '" data-emulator="' +
+      esc(unit.emulator) +
+      '" data-game="' +
+      esc(unit.game) +
+      '"' +
+      disabled +
+      '>' +
+      esc(t('web.saves.upload_new')) +
+      '</button>' +
       '<button class="btn primary small" type="button" data-action="sync" ' +
       'data-platform="' +
       esc(unit.platform) +
@@ -8069,6 +8081,22 @@
         toast(t('web.files.readonly_upload'), 'warn');
         return;
       }
+      if (target.save) {
+        var unit = target.save;
+        var name = String(file.name || '').replace(/[\\/]/g, '');
+        if (target.kind === 'state') {
+          if (!/\.state$/i.test(name)) name += '.state';
+          target.path = 'States/' + unit.platform + '/' + unit.emulator + '/' +
+            unit.game + '/' + name;
+          target.label = unit.game + ' / ' + name;
+        } else {
+          var extension = (name.split('.').pop() || '').toLowerCase();
+          if (extension !== 'sav' && extension !== 'srm') extension = 'sav';
+          target.path = 'Saves/' + unit.platform + '/' + unit.game + '.' + extension;
+          target.label = unit.game + ' / ' + extension;
+        }
+        target.save = null;
+      }
       if (file.size > MAX_UPLOAD_BYTES) {
         toast(
           t('web.saves.upload_too_large', { limit: uploadLimitText() }),
@@ -8092,7 +8120,9 @@
         setUploadProgress
       )
         .then(function () {
-          toast(t('web.saves.overwritten', { file: file.name }), 'ok');
+          toast(target.kind
+            ? t('web.saves.uploaded_new', { file: file.name })
+            : t('web.saves.overwritten', { file: file.name }), 'ok');
           loadSaves();
           if (currentTab() === 'sync') loadSync();
         })
@@ -8122,6 +8152,20 @@
           label: target.getAttribute('data-label') || target.getAttribute('data-path') || ''
         };
         $('uploadInput').click();
+      } else if (action === 'upload-save') {
+        if (!isWritable()) {
+          toast(t('web.files.readonly_upload'), 'warn');
+          return;
+        }
+        state.saveUpload = {
+          platform: target.getAttribute('data-platform') || '',
+          emulator: target.getAttribute('data-emulator') || '',
+          game: target.getAttribute('data-game') || ''
+        };
+        $('saveUploadGame').textContent =
+          state.saveUpload.game + ' · ' + state.saveUpload.platform;
+        var saveDialog = $('saveUploadDialog');
+        if (saveDialog && !saveDialog.open) saveDialog.showModal();
       } else if (action === 'sync') {
         runSync(
           {
@@ -8382,6 +8426,38 @@
         .then(function () {
           button.disabled = !isWritable();
         });
+    });
+  }
+
+  function bindSaveUpload() {
+    var dialog = $('saveUploadDialog');
+    if (!dialog) return;
+    document.querySelectorAll('[data-save-upload]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var unit = state.saveUpload;
+        if (!unit) return;
+        var kind = button.getAttribute('data-save-upload');
+        dialog.close();
+        state.upload = {
+          kind: kind,
+          save: unit,
+          path: '',
+          label: unit.game + ' / ' + kind
+        };
+        $('uploadInput').accept = kind === 'state' ? '.state' : '.sav,.srm';
+        $('uploadInput').click();
+      });
+    });
+    $('closeSaveUpload').addEventListener('click', function () {
+      state.saveUpload = null;
+      dialog.close();
+    });
+    $('cancelSaveUpload').addEventListener('click', function () {
+      state.saveUpload = null;
+      dialog.close();
+    });
+    dialog.addEventListener('close', function () {
+      state.saveUpload = null;
     });
   }
 
@@ -8852,6 +8928,7 @@
     bindRoms();
     bindFrontEditor();
     bindUpload();
+    bindSaveUpload();
     bindFileBrowser();
     bindDelegatedActions();
     bindWebdavForm();

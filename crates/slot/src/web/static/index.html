@@ -1491,6 +1491,23 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
   </div>
 </div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+<dialog id="saveUploadDialog" class="modal save-upload-dialog">
+  <div class="dialog-head">
+    <div>
+      <h2 data-i18n="web.saves.upload_title">上传存档</h2>
+      <p class="hint" data-i18n="web.saves.upload_hint">选择要上传的存档类型；文件只会写入当前游戏。</p>
+    </div>
+    <button class="icon-btn" type="button" id="closeSaveUpload" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <p class="hint" id="saveUploadGame">—</p>
+  <div class="row-actions">
+    <button class="btn primary" type="button" data-save-upload="state" data-i18n="web.saves.upload_state">即时存档</button>
+    <button class="btn" type="button" data-save-upload="battery" data-i18n="web.saves.upload_battery">电池存档</button>
+  </div>
+  <div class="actions">
+    <button class="btn ghost" type="button" id="cancelSaveUpload" data-i18n="web.common.cancel">取消</button>
+  </div>
+</dialog>
 <input type="file" id="uploadInput" hidden>
 <script src="/app.js"></script>
 </body>

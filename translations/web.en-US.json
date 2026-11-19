@@ -873,6 +873,14 @@
     "web.network.save": "Save",
     "web.network.saved_to": "Saved Wi-Fi: {ssid}",
     "web.network.save_failed": "Could not save Wi-Fi",
-    "web.network.saving": "Saving…"
+    "web.network.saving": "Saving…",
+    "web.saves.upload_title": "Upload save",
+    "web.saves.upload_hint": "Choose the save type. The file is written only for the current game.",
+    "web.saves.upload_state": "Save state",
+    "web.saves.upload_battery": "Battery save",
+    "web.saves.upload_new": "Upload save",
+    "web.saves.uploaded_new": "Uploaded save: {file}",
+    "web.saves.upload_state_hint": "Choose a .state file. Its name becomes the new state name.",
+    "web.saves.upload_battery_hint": "Choose a .sav or .srm file for the current game's battery save."
   }
 }

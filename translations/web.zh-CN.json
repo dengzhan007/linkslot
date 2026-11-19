@@ -873,6 +873,14 @@
     "web.network.save": "保存",
     "web.network.saved_to": "已保存 WiFi：{ssid}",
     "web.network.save_failed": "保存 WiFi 失败",
-    "web.network.saving": "保存中…"
+    "web.network.saving": "保存中…",
+    "web.saves.upload_title": "上传存档",
+    "web.saves.upload_hint": "选择要上传的存档类型；文件只会写入当前游戏。",
+    "web.saves.upload_state": "即时存档",
+    "web.saves.upload_battery": "电池存档",
+    "web.saves.upload_new": "上传存档",
+    "web.saves.uploaded_new": "已上传存档：{file}",
+    "web.saves.upload_state_hint": "请选择 .state 文件；文件名会成为新的即时存档名。",
+    "web.saves.upload_battery_hint": "请选择 .sav 或 .srm 文件；将写入当前游戏的电池存档。"
   }
 }
