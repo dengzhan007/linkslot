@@ -495,7 +495,7 @@ files.list {} / files.read {path} / files.write {path,content,revision?}
 actions.list {} / actions.get {action} / actions.save {action_id?,name,timing,enabled,order,boot_delay_minutes?,content,revision?} / actions.toggle {action,enabled} / actions.delete {action} / actions.check {action?}
 context.saves {} / context.storages {}
 bridge 只能访问当前 mod；页面不能直接访问 /api/** 或任意网络。config.json 由 mod 页面通过 files.write 保存。
-需要宿主 API 时使用 LinkSlotMod.request("api", {method:"GET", path:"/api/status"})；能力必须在 mod.json permissions 或 action.json capabilities 中声明，并由用户授权。只允许 context:read / game:write / network:read / network:connect / sync:read / sync:run / files:any / packs:install 对应的白名单接口；/api/mods/*、/api/settings、/api/upgrade 不开放。
+需要宿主 API 时使用 LinkSlotMod.request("api", {method:"GET", path:"/api/status"})；能力必须在 mod.json permissions 或 action.json capabilities 中声明，并由用户授权。只允许 context:read / game:write / network:read / network:connect / sync:read / sync:run / files:any / packs:install / rom:manage 对应的白名单接口；/api/mods/*、/api/settings、/api/upgrade 不开放。二进制 ROM 用 body_base64 传。
 
 【限制】
 单脚本 15 秒（manual 90 秒）、Lua 内存 32 MiB、manual 长按 Y 只执行一个动作；日志 200 行；本地读 64 MiB / 写 32 MiB；远程普通时机 16 请求/64 MiB，after_sync 64/128 MiB；http 16/64 MiB；zip 输入 16 MiB、单条解压 32 MiB、总量 64 MiB；网络超时普通 min(sync.timeout_secs,10) 秒，manual 最高 60 秒。
@@ -764,6 +764,19 @@ accent  #cfcfcf
         </div>
       </div>
       <p class="hint">For community mod authors. linkSlot <span class="mono">1.0.26</span> / Mod API <span class="mono">1.1</span>. This page works offline; use “Export mod docs” for the full API, AI prompt, templates and Web Bridge reference.</p>
+      <details class="doc-section" open>
+        <summary>Capabilities and restricted API bridge</summary>
+        <p class="hint">A mod's Web page cannot fetch /api/** directly. Declare capabilities in mod.json permissions or action.json capabilities; the user grants them in the mod detail page. Only granted capabilities reach LinkSlotMod.request('api', ...).</p>
+        <pre>context:read      status / roms / saves / achievements / i18n / rom GET
+game:write        cover, intro, video, color, model, cheat, guide, play/save
+network:read      network status / Wi-Fi scan
+network:connect   Wi-Fi connect
+sync:read         sync status
+sync:run          run sync
+files:any         arbitrary card files (high risk)
+packs:install     install packs (high risk)
+rom:manage        add / rename / replace ROM, ZIP list+extract (high risk)</pre>
+      </details>
 
       <details open>
         <summary>Mod package and lifecycle</summary>
@@ -872,7 +885,7 @@ LinkSlotMod.ready.then(function (info) {
       </details>
 
       <p class="hint">Manual action does not run: check the mod switch, action switch and <span class="mono">timing=manual</span>, then run <span class="mono">linkSlot mods check --id &lt;id&gt; --action &lt;action&gt;</span>. The page does not open: confirm <span class="mono">web/index.html</span> exists under <span class="mono">mods/&lt;id&gt;/</span>.</p>
-      <pre id="mod-ai-prompt-en" class="hidden">You are writing a linkSlot mod for Anbernic H700 running Mod API 1.1. Only use the APIs documented in the bundled linkSlot mod docs. Never ask for terminal access, network access outside the configured base_url, or access to Config/, other mods or arbitrary paths. Return a complete mods/&lt;id&gt;/ tree with mod.json (schema 2), actions/&lt;id&gt;/main.lua, optional README.md, and optional web/index.html plus web/app.js using LinkSlotMod.request. Keep secrets in config.json and never commit them.</pre>
+      <pre id="mod-ai-prompt-en" class="hidden">You are writing a linkSlot mod for Anbernic H700 running Mod API 1.1. Only use the APIs documented in the bundled linkSlot mod docs. Never ask for terminal access, network access outside the configured base_url, or access to Config/, other mods or arbitrary paths. Declare Web bridge needs in mod.json permissions or action.json capabilities; default to no high-risk capability. Return a complete mods/&lt;id&gt;/ tree with mod.json (schema 2), actions/&lt;id&gt;/main.lua, optional README.md, and optional web/index.html plus web/app.js using LinkSlotMod.request. Keep secrets in config.json and never commit them.</pre>
       <pre id="mod-api-quick-en" class="hidden">linkSlot mods API v1 quick reference
 ctx.mod: id, name, version, enabled, config, dir
 ctx.timing: manual | before_upload | after_upload | before_download | after_download | after_sync | after_boot
