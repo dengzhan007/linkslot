@@ -6,10 +6,6 @@ use slot_ui::{
     ROM_H, ROM_W, SHADOW_H, SHADOW_W, SLIDE_SHARE, SLIDE_UP, SOCKET_H, SOCKET_W, TURN_PAD,
 };
 
-/// The board's own units, the space the socket and the cavity are written in.
-const UNITS_W: f32 = 240.0;
-const UNITS_H: f32 = 135.0;
-
 fn cart(stem: &str, code: &str) -> Cart {
     Cart {
         platform: Platform::Gba,

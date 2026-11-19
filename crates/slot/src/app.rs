@@ -16978,7 +16978,7 @@ mod intro_tests {
     #[test]
     fn the_emerging_page_starts_as_a_sliver_at_the_slot() {
         let cart = (200.0, 250.0, 180.0, 120.0);
-        let (x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 0.0);
+        let (_x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 0.0);
         assert!((w - 120.0).abs() < 0.01, "w {w}");
         assert!((h - 8.0).abs() < 0.01, "h {h}");
         assert!((y - 362.0).abs() < 0.01, "y {y}");

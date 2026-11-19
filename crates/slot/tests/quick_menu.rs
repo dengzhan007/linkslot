@@ -1519,7 +1519,7 @@ fn a_shortcut_can_be_switched_off_and_the_page_can_reset_them_all() {
     assert!(a.take_shortcut_reload());
 
     // A reboot keeps it off instead of falling back to the factory chord.
-    let (mut b, _) = app_booting_at(d.path(), CLOCK_IS_SET);
+    let (b, _) = app_booting_at(d.path(), CLOCK_IS_SET);
     assert_eq!(
         b.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Unbound)

@@ -6,6 +6,7 @@ use std::sync::mpsc::{channel, Sender};
 #[cfg(feature = "device")]
 use std::sync::OnceLock;
 
+#[cfg(any(feature = "device", test))]
 use std::{path::Path, process::Command};
 
 use crate::link_net::Cancel;

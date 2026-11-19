@@ -15,7 +15,7 @@ use slot_input::{Action, Btn, Millis, RawEvent};
 use slot_power::{Battery, Charge};
 use slot_retro::{LinkChannel, LoopbackLink, NETPACKET_RELIABLE};
 use slot_store::{write_slot_state, Core, Platform, SlotState, StateRing};
-use slot_ui::{LinkBadge, Toast};
+use slot_ui::LinkBadge;
 
 #[test]
 fn a_packet_survives_the_wire_intact() {

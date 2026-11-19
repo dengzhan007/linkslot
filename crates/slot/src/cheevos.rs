@@ -582,11 +582,6 @@ mod tests {
             sha256: "aaa".into(),
             title: None,
         };
-        let b = GameInfo {
-            platform: "FC".into(),
-            sha256: "bbb".into(),
-            title: None,
-        };
         record(&root, &a, &["x".into()], 1).unwrap();
         assert!(load_unlocks(&root, "FC", "bbb").unlocks.is_empty());
     }

@@ -1,34 +1,10 @@
 use slot_store::scan;
 use slot_ui::{
-    cart_face, gb_shell_of, gba_shell_for, lookup_order_is_exact_then_family_then_default,
+    gb_shell_of, gba_shell_for, lookup_order_is_exact_then_family_then_default,
     shell_for, shell_presets, table_keys, Finish, GbShell, DEFAULT_SHELL, DMG_SHELL,
     DUAL_MODE_SHELL,
 };
 use tempfile::TempDir;
-
-fn tmp_root() -> TempDir {
-    let d = tempfile::tempdir().expect("tempdir");
-    for sub in [
-        "Games",
-        "Games/GBA",
-        "Labels",
-        "Saves",
-        "States",
-        "System",
-        "Config",
-        "linkSlot/Config",
-    ] {
-        std::fs::create_dir(d.path().join(sub)).expect("create content dir");
-    }
-    d
-}
-
-fn write_rom_with_code(d: &TempDir, name: &str, title: &str, code: &str) {
-    let mut rom = vec![0u8; 0x100];
-    rom[0xa0..0xa0 + title.len()].copy_from_slice(title.as_bytes());
-    rom[0xac..0xac + code.len()].copy_from_slice(code.as_bytes());
-    std::fs::write(d.path().join("Games/GBA").join(name), rom).expect("write rom");
-}
 
 #[test]
 fn an_unknown_game_gets_the_default_grey() {
@@ -301,13 +277,6 @@ fn the_presets_are_the_tables_plastics_each_once() {
     let find = |n: &str| presets.iter().find(|(name, _)| *name == n).unwrap().1;
     assert_eq!(find("Game Boy grey"), DMG_SHELL);
     assert_eq!(find("Pokémon Emerald"), gba_shell_for("BPEE"));
-}
-
-fn greenish(face: &slot_ui::CartFace) -> usize {
-    face.rgba
-        .chunks_exact(4)
-        .filter(|p| p[3] > 0 && p[1] as i32 > p[0] as i32 + 10 && p[1] as i32 > p[2] as i32 + 10)
-        .count()
 }
 
 #[test]

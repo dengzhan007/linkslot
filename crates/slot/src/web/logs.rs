@@ -153,7 +153,6 @@ fn zip_stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::web::test_support::{request, test_shared};
     use crate::web::http::Method;
 

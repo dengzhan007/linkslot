@@ -444,7 +444,7 @@ impl Frontend {
     /// The transfer menu's generic panel is text-only; overlay the role art
     /// selected by the current Host/Join row and hotspot/Wi-Fi mode.
     fn draw_transfer_mode_art(&mut self) {
-        let Some((tex, w, h)) = self.session.app().transfer_mode_art() else {
+        let Some((tex, ..)) = self.session.app().transfer_mode_art() else {
             return;
         };
         let width = 250.0;

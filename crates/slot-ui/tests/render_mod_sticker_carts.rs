@@ -9,7 +9,6 @@ use slot_ui::{labelled_cart_face_with_sticker, CartFace, CartSticker, DEFAULT_SH
 
 const CELL_W: usize = 420;
 const CELL_H: usize = 320;
-const GAP: usize = 12;
 
 #[test]
 fn render_mod_sticker_carts() {
