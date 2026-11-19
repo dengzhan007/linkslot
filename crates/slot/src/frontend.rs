@@ -1536,6 +1536,28 @@ impl Frontend {
                     hotspot_join: up(&art.hotspot_join),
                     wifi_host: up(&art.wifi_host),
                     wifi_join: up(&art.wifi_join),
+                    wifi_line_host: up(&art.wifi_line_host),
+                    wifi_line_join: up(&art.wifi_line_join),
+                    hotspot_arcs_cyan: [
+                        up(&art.hotspot_arcs_cyan[0]),
+                        up(&art.hotspot_arcs_cyan[1]),
+                        up(&art.hotspot_arcs_cyan[2]),
+                    ],
+                    hotspot_arcs_amber: [
+                        up(&art.hotspot_arcs_amber[0]),
+                        up(&art.hotspot_arcs_amber[1]),
+                        up(&art.hotspot_arcs_amber[2]),
+                    ],
+                    hotspot_arcs_amber_solid: [
+                        up(&art.hotspot_arcs_amber_solid[0]),
+                        up(&art.hotspot_arcs_amber_solid[1]),
+                        up(&art.hotspot_arcs_amber_solid[2]),
+                    ],
+                    ring_cyan: up(&art.ring_cyan),
+                    ring_amber: up(&art.ring_amber),
+                    dot_cyan: up(&art.dot_cyan),
+                    dot_amber: up(&art.dot_amber),
+                    check: up(&art.check),
                     arcs_right: [
                         up(&art.arcs_right[0]),
                         up(&art.arcs_right[1]),

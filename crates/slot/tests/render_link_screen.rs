@@ -61,6 +61,9 @@ fn sprites_and_faces() -> (LinkSprites, Vec<(TexId, Face)>) {
     };
     let [ar0, ar1, ar2] = art.arcs_right;
     let [al0, al1, al2] = art.arcs_left;
+    let [hc0, hc1, hc2] = art.hotspot_arcs_cyan;
+    let [ha0, ha1, ha2] = art.hotspot_arcs_amber;
+    let [hs0, hs1, hs2] = art.hotspot_arcs_amber_solid;
     let sprites = LinkSprites {
         port: put(art.port),
         plug_host: put(art.plug_host),
@@ -71,6 +74,28 @@ fn sprites_and_faces() -> (LinkSprites, Vec<(TexId, Face)>) {
         hotspot_join: put(art.hotspot_join),
         wifi_host: put(art.wifi_host),
         wifi_join: put(art.wifi_join),
+        wifi_line_host: put(art.wifi_line_host),
+        wifi_line_join: put(art.wifi_line_join),
+        hotspot_arcs_cyan: [
+            put(hc0),
+            put(hc1),
+            put(hc2),
+        ],
+        hotspot_arcs_amber: [
+            put(ha0),
+            put(ha1),
+            put(ha2),
+        ],
+        hotspot_arcs_amber_solid: [
+            put(hs0),
+            put(hs1),
+            put(hs2),
+        ],
+        ring_cyan: put(art.ring_cyan),
+        ring_amber: put(art.ring_amber),
+        dot_cyan: put(art.dot_cyan),
+        dot_amber: put(art.dot_amber),
+        check: put(art.check),
         arcs_right: [put(ar0), put(ar1), put(ar2)],
         arcs_left: [put(al0), put(al1), put(al2)],
         clicks: put(art.clicks),
@@ -648,3 +673,4 @@ fn a_warm_radio_goes_straight_to_looking_for_the_other_player() {
         "the line is not up where the link screen's sentence goes: rows {first}..{last}"
     );
 }
+

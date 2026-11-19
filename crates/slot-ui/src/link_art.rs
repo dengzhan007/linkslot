@@ -58,6 +58,16 @@ pub struct LinkArt {
     pub hotspot_join: CartFace,
     pub wifi_host: CartFace,
     pub wifi_join: CartFace,
+    pub wifi_line_host: CartFace,
+    pub wifi_line_join: CartFace,
+    pub hotspot_arcs_cyan: [CartFace; 3],
+    pub hotspot_arcs_amber: [CartFace; 3],
+    pub hotspot_arcs_amber_solid: [CartFace; 3],
+    pub ring_cyan: CartFace,
+    pub ring_amber: CartFace,
+    pub dot_cyan: CartFace,
+    pub dot_amber: CartFace,
+    pub check: CartFace,
     pub arcs_right: [CartFace; 3],
     pub arcs_left: [CartFace; 3],
     pub clicks: CartFace,
@@ -82,6 +92,28 @@ pub fn link_art(lang: Language) -> LinkArt {
         hotspot_join: svg_face(HOTSPOT_JOIN_SVG, MODE_ART_W, MODE_ART_H),
         wifi_host: svg_face(WIFI_HOST_SVG, MODE_ART_W, MODE_ART_H),
         wifi_join: svg_face(WIFI_JOIN_SVG, MODE_ART_W, MODE_ART_H),
+        wifi_line_host: wifi_line_face("#4fc3f7", true),
+        wifi_line_join: wifi_line_face("#f2b84b", false),
+        hotspot_arcs_cyan: [
+            hotspot_arc_face("#4fc3f7", true, 0, false),
+            hotspot_arc_face("#4fc3f7", true, 1, false),
+            hotspot_arc_face("#4fc3f7", true, 2, false),
+        ],
+        hotspot_arcs_amber: [
+            hotspot_arc_face("#f2b84b", false, 0, true),
+            hotspot_arc_face("#f2b84b", false, 1, true),
+            hotspot_arc_face("#f2b84b", false, 2, true),
+        ],
+        hotspot_arcs_amber_solid: [
+            hotspot_arc_face("#f2b84b", false, 0, false),
+            hotspot_arc_face("#f2b84b", false, 1, false),
+            hotspot_arc_face("#f2b84b", false, 2, false),
+        ],
+        ring_cyan: ring_face("#4fc3f7"),
+        ring_amber: ring_face("#f2b84b"),
+        dot_cyan: dot_face("#4fc3f7"),
+        dot_amber: dot_face("#f2b84b"),
+        check: check_face(),
         arcs_right,
         arcs_left,
         clicks: svg_face(
@@ -94,6 +126,72 @@ pub fn link_art(lang: Language) -> LinkArt {
         arrow_left: svg_face(&arrow_svg("M14 2 L2 11 L14 20 Z"), ARROW_W, ARROW_H),
         arrow_right: svg_face(&arrow_svg("M2 2 L14 11 L2 20 Z"), ARROW_W, ARROW_H),
     }
+}
+
+
+fn wifi_line_face(colour: &str, host: bool) -> CartFace {
+    let (x1, y1, x2, y2) = if host {
+        (108.0, 142.0, 158.0, 132.0)
+    } else {
+        (332.0, 142.0, 282.0, 132.0)
+    };
+    svg_face(
+        &format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 260"><path d="M{x1} {y1} L{x2} {y2}" stroke="{colour}" stroke-width="8" stroke-linecap="round" opacity=".22"/><path d="M{x1} {y1} L{x2} {y2}" stroke="{colour}" stroke-width="3" stroke-linecap="round"/></svg>"#
+        ),
+        MODE_ART_W,
+        MODE_ART_H,
+    )
+}
+
+fn ring_face(colour: &str) -> CartFace {
+    svg_face(
+        &format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="none" stroke="{colour}" stroke-width="3"/></svg>"#
+        ),
+        64,
+        64,
+    )
+}
+
+fn dot_face(colour: &str) -> CartFace {
+    svg_face(
+        &format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="{colour}"/></svg>"#
+        ),
+        16,
+        16,
+    )
+}
+
+fn check_face() -> CartFace {
+    svg_face(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#40dc9f"/><path d="M11 21 L17 27 L30 13" fill="none" stroke="#0a281c" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        40,
+        40,
+    )
+}
+
+fn hotspot_arc_face(colour: &str, host: bool, ring: usize, dashed: bool) -> CartFace {
+    let (rx, ry) = [(68.0f32, 34.0f32), (120.0, 60.0), (172.0, 86.0)][ring];
+    let (cx, cy) = if host { (110.0, 124.0) } else { (332.0, 124.0) };
+    let a = 48.0f32.to_radians();
+    let (dx, dy) = (rx * a.cos(), ry * a.sin());
+    let dash = if dashed && !host { r#" stroke-dasharray="9 7""# } else { "" };
+    let (x0, x1) = if host {
+        (cx + dx, cx + dx)
+    } else {
+        (cx - dx, cx - dx)
+    };
+    let (y0, y1) = (cy - dy, cy + dy);
+    let sweep = if host { 1 } else { 1 };
+    svg_face(
+        &format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 260"><path d="M{x0} {y0} A{rx} {ry} 0 0 {sweep} {x1} {y1}" fill="none" stroke="{colour}" stroke-width="3.5" stroke-linecap="round"{dash}/></svg>"#
+        ),
+        MODE_ART_W,
+        MODE_ART_H,
+    )
 }
 
 fn svg_face(svg: &str, w: u32, h: u32) -> CartFace {

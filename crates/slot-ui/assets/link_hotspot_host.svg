@@ -59,11 +59,6 @@
     <circle cx="402" cy="156" r="5" fill="none" stroke="#646e86" stroke-width="1.8"/>
     <path d="M346 194 H414" stroke="#3d4558" stroke-width="2"/>
   </g>
-  <g transform="translate(110 124)" fill="none" stroke="#4fc3f7" stroke-linecap="round">
-    <path d="M45.5 -25.3 A68 34 0 0 1 45.5 25.3" stroke-width="4.0" opacity="0.92"/>
-    <path d="M80.3 -44.6 A120 60 0 0 1 80.3 44.6" stroke-width="3.6" opacity="0.58"/>
-    <path d="M115.1 -63.9 A172 86 0 0 1 115.1 63.9" stroke-width="3.0" opacity="0.28"/>
-  </g>
   <circle cx="110" cy="124" r="7" fill="#4fc3f7"/>
   <circle cx="110" cy="124" r="13" fill="none" stroke="#4fc3f7" stroke-width="1.5" opacity=".35"/>
 </svg>

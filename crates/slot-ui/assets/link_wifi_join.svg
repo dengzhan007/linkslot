@@ -79,7 +79,4 @@
     <circle cx="85" cy="166" r="2" fill="#7d7588" opacity=".7"/>
     <path d="M5 33 Q3 80 6 130" stroke="#ffffff" stroke-width="2" opacity=".18" fill="none"/>
   </g>
-  <path d="M104 144 Q130 152 158 148" fill="none" stroke="#7c86a0" stroke-width="2.4" stroke-dasharray="7 6" opacity=".65" stroke-linecap="round"/>
-  <path d="M332 142 Q306 136 282 132" fill="none" stroke="#f2b84b" stroke-width="3.2" stroke-linecap="round"/>
-  <path d="M332 142 Q306 136 282 132" fill="none" stroke="#fff3cf" stroke-width="1" opacity=".4" stroke-linecap="round"/>
 </svg>

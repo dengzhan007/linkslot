@@ -1,7 +1,7 @@
 use slot::app::{GameMenu, LinkRow};
 use slot::link_kind::LinkKind;
 use slot::link_screen::*;
-use slot::link_start::{LinkFail, LinkStep};
+use slot::link_start::{LinkFail, LinkStep, LinkTransport};
 use slot_ui::*;
 
 fn working(role: LinkRow, since: u64) -> GameMenu {
@@ -109,6 +109,28 @@ fn sprites() -> LinkSprites {
         hotspot_join: s(18, MODE_ART_W, MODE_ART_H),
         wifi_host: s(19, MODE_ART_W, MODE_ART_H),
         wifi_join: s(20, MODE_ART_W, MODE_ART_H),
+        wifi_line_host: s(21, MODE_ART_W, MODE_ART_H),
+        wifi_line_join: s(22, MODE_ART_W, MODE_ART_H),
+        hotspot_arcs_cyan: [
+            s(23, MODE_ART_W, MODE_ART_H),
+            s(24, MODE_ART_W, MODE_ART_H),
+            s(25, MODE_ART_W, MODE_ART_H),
+        ],
+        hotspot_arcs_amber: [
+            s(26, MODE_ART_W, MODE_ART_H),
+            s(27, MODE_ART_W, MODE_ART_H),
+            s(28, MODE_ART_W, MODE_ART_H),
+        ],
+        hotspot_arcs_amber_solid: [
+            s(34, MODE_ART_W, MODE_ART_H),
+            s(35, MODE_ART_W, MODE_ART_H),
+            s(36, MODE_ART_W, MODE_ART_H),
+        ],
+        ring_cyan: s(29, 64, 64),
+        ring_amber: s(30, 64, 64),
+        dot_cyan: s(31, 16, 16),
+        dot_amber: s(32, 16, 16),
+        check: s(33, 40, 40),
         arcs_right: [arc(7, 0), arc(8, 1), arc(9, 2)],
         arcs_left: [arc(10, 0), arc(11, 1), arc(12, 2)],
         clicks: s(13, CLICKS_W, CLICKS_H),
@@ -304,4 +326,72 @@ fn the_adapter_calls_out_with_its_arcs_while_working() {
         t.contains(&s.arcs_right[0].tex) && t.contains(&s.arcs_left[0].tex),
         "no arcs while working"
     );
+}
+
+
+#[test]
+fn wifi_handshake_draws_a_line_then_matching_hides_it() {
+    let s = sprites();
+    let mut out = Vec::new();
+    draw_link_art_transport(
+        working(LinkRow::Host, 0),
+        LinkKind::Wireless,
+        LinkTransport::Wifi,
+        true,
+        300,
+        &s,
+        &mut out,
+    );
+    assert!(
+        out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)),
+        "handshake did not draw the Wi-Fi line"
+    );
+    let mut out = Vec::new();
+    draw_link_art_transport(
+        working(LinkRow::Host, 0),
+        LinkKind::Wireless,
+        LinkTransport::Wifi,
+        true,
+        800,
+        &s,
+        &mut out,
+    );
+    assert!(
+        !out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)),
+        "matching kept the handshake line"
+    );
+}
+
+#[test]
+fn wifi_linked_locks_the_line_and_shows_a_check() {
+    let s = sprites();
+    let mut out = Vec::new();
+    draw_link_art_transport(
+        GameMenu::Linked { role: LinkRow::Host, worked: 0, since: 0, opened: false },
+        LinkKind::Wireless,
+        LinkTransport::Wifi,
+        true,
+        900,
+        &s,
+        &mut out,
+    );
+    assert!(out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)));
+    assert!(out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.check.tex)));
+}
+
+#[test]
+fn hotspot_uses_signal_arcs_instead_of_a_line() {
+    let s = sprites();
+    let mut out = Vec::new();
+    draw_link_art_transport(
+        working(LinkRow::Host, 0),
+        LinkKind::Wireless,
+        LinkTransport::Hotspot,
+        true,
+        300,
+        &s,
+        &mut out,
+    );
+    assert!(out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.hotspot_arcs_cyan[0].tex)));
+    assert!(!out.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == s.wifi_line_host.tex)));
 }
