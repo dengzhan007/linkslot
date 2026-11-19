@@ -210,9 +210,9 @@ pub fn draw_link_art_transport(
             (LinkTransport::Wifi, true) => s.wifi_host,
             (LinkTransport::Wifi, false) => s.wifi_join,
         };
-        // The single-machine compositions sit a little right-heavy; nudge the
-        // whole group left so the router / host cluster is centred.
-        let left = centre - 176.0 - 24.0;
+        // The GB composition is already centred inside its 440px source:
+        // the router is at x=220 and the two handhelds balance around it.
+        let left = centre - 176.0;
         out.push(Draw::Tex {
             x: left.round(),
             y: 136.0,
