@@ -1501,6 +1501,46 @@ fn web_upload_limit_defaults_to_32_and_is_saved_per_game_card() {
 }
 
 #[test]
+fn mod_permission_grants_are_subset_checked_and_saved() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let root = dir.path().join("linkSlot/mods/demo");
+    std::fs::create_dir_all(root.join("actions/sync")).unwrap();
+    std::fs::write(
+        root.join("mod.json"),
+        r#"{"schema":2,"name":"Demo","enabled":true,"permissions":["context:read","sync:run"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("actions/sync/action.json"),
+        r#"{"schema":1,"name":"Sync","timing":"manual","enabled":true}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("actions/sync/main.lua"), "return true").unwrap();
+
+    let info = body_json(&get(&shared, "/api/mods/permissions", "id=demo"));
+    assert_eq!(info["declared"][0], "context:read", "{info}");
+    let saved = post(
+        &shared,
+        "/api/mods/permissions",
+        serde_json::json!({"id": "demo", "granted": ["context:read"]}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(
+        body_json(&get(&shared, "/api/mods/permissions", "id=demo"))["granted"][0],
+        "context:read"
+    );
+    let bad = post(
+        &shared,
+        "/api/mods/permissions",
+        serde_json::json!({"id": "demo", "granted": ["files:any"]}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
 fn the_forced_network_time_switch_is_saved_and_read_back() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

@@ -174,6 +174,68 @@ pub(crate) fn save_item(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/mods/permissions?id=`: capabilities requested by the actions and
+/// the ones the player has granted.
+pub(crate) fn permissions(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let id = required_query(request, "id")?;
+        let detail = slot_mods::read_mod(&shared.root, &id).map_err(mod_error)?;
+        Ok(Response::json(
+            200,
+            json!({
+                "id": &detail.entry.id,
+                "declared": &detail.entry.declared_capabilities,
+                "granted": &detail.entry.granted_capabilities,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `POST /api/mods/permissions`: replace one mod's granted capability list.
+/// The list must be a subset of what its action manifests declare.
+pub(crate) fn save_permissions(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        super::api::guard_write(shared, request)?;
+        let value = json_request(request)?;
+        let id = required_string(&value, "id", "mod id")?;
+        let detail = slot_mods::read_mod(&shared.root, &id).map_err(mod_error)?;
+        let granted: Vec<String> = match value.get("granted") {
+            None => return Err(Response::error(400, "缺少 granted 参数")),
+            Some(field) => {
+                let Some(items) = field.as_array() else {
+                    return Err(Response::error(400, "granted 必须是字符串数组"));
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(item) = item.as_str() else {
+                        return Err(Response::error(400, "granted 的每一项必须是字符串"));
+                    };
+                    if !detail.entry.declared_capabilities.iter().any(|cap| cap == item) {
+                        return Err(Response::error(
+                            400,
+                            format!("mod 没有声明能力 {item:?}"),
+                        ));
+                    }
+                    out.push(item.to_string());
+                }
+                out
+            }
+        };
+        slot_mods::permissions::set_granted(&shared.root, &id, &granted).map_err(mod_error)?;
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "id": id,
+                "declared": &detail.entry.declared_capabilities,
+                "granted": granted,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `GET /api/mods/action?id=&action=`: full action source + revision.
 pub(crate) fn action_item(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
@@ -444,6 +506,8 @@ fn mod_entry_value(entry: &ModEntry) -> Value {
         "enabled": entry.enabled,
         "action_count": entry.action_count,
         "legacy_actions": entry.legacy_actions,
+        "declared_capabilities": &entry.declared_capabilities,
+        "granted_capabilities": &entry.granted_capabilities,
         "has_ui": entry.has_ui,
         "category": &entry.category,
         "error": &entry.error,

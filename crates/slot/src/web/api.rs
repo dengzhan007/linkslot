@@ -128,6 +128,8 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/log/level", log_level_set),
     route!(Get, "/api/mods", w_mods_list),
     route!(Get, "/api/mods/item", super::mods::item),
+    route!(Get, "/api/mods/permissions", super::mods::permissions),
+    route!(Post, "/api/mods/permissions", super::mods::save_permissions),
     route!(Post, "/api/mods/item", super::mods::save_item),
     route!(Get, "/api/mods/files", super::mods::files),
     route!(Get, "/api/mods/file", super::mods::file_item),

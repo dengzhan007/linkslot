@@ -17,6 +17,7 @@ pub mod error;
 pub mod files;
 pub mod meta;
 pub mod path;
+pub mod permissions;
 pub mod store;
 pub mod timing;
 
@@ -106,7 +107,7 @@ pub const CATEGORIES: [&str; 4] = ["sync", "info", "tool", "theme"];
 /// v1.1 起才按集合收紧运行时权限）。
 ///
 /// 未声明任何能力的动作视为 `legacy`：v1.0.0 仍按旧行为全允许，但 Web/设备会提示。
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 16] = [
     "fs:saves",
     "fs:states",
     "fs:mod",
@@ -115,10 +116,18 @@ pub const CAPABILITIES: [&str; 8] = [
     "webdav:write",
     "library:write",
     "ui:confirm",
+    "context:read",
+    "game:write",
+    "network:read",
+    "network:connect",
+    "sync:read",
+    "sync:run",
+    "files:any",
+    "packs:install",
 ];
 
 /// 动作最多可声明多少项能力（防止清单膨胀）。
-pub const MAX_CAPABILITIES: usize = 8;
+pub const MAX_CAPABILITIES: usize = 16;
 /// Gap the device leaves between neighbours when it renumbers a reordered list.
 pub const ORDER_STEP: i32 = 10;
 pub const MIN_ORDER: i32 = -9999;
@@ -139,6 +148,10 @@ pub struct ModEntry {
     pub action_count: usize,
     /// 动作里没有声明 capabilities 的个数（>0 时 Web 会提示"旧版权限"）。
     pub legacy_actions: usize,
+    /// Union of capability requests declared by this mod action manifests.
+    pub declared_capabilities: Vec<String>,
+    /// Capabilities the user explicitly granted on this device.
+    pub granted_capabilities: Vec<String>,
     /// True when `web/index.html` exists and can be embedded in the Web page.
     pub has_ui: bool,
     /// Non-empty when the mod or one of its actions is invalid.
@@ -411,15 +424,15 @@ pub fn save_mod(root: &Path, edit: ModEdit) -> Result<ModDetail, ModError> {
     // Editing a manifest in the Web UI must not silently reset the priority
     // the player set on the device, so an update keeps whatever order the
     // existing mod.json carries.
-    let (order, category) = if creating {
-        (DEFAULT_ORDER, String::new())
+    let (order, category, permissions) = if creating {
+        (DEFAULT_ORDER, String::new(), Vec::new())
     } else {
         store::read_optional(&path::meta_path(root, &id))
             .ok()
             .flatten()
-            .map_or((DEFAULT_ORDER, String::new()), |bytes| {
+            .map_or((DEFAULT_ORDER, String::new(), Vec::new()), |bytes| {
                 let raw = parse_mod(Some(&bytes));
-                (raw.order, raw.category)
+                (raw.order, raw.category, raw.permissions)
             })
     };
     let meta = ModMeta {
@@ -430,6 +443,7 @@ pub fn save_mod(root: &Path, edit: ModEdit) -> Result<ModDetail, ModError> {
         enabled: edit.enabled,
         order,
         category,
+        permissions,
     };
     meta.validate().map_err(ModError::Invalid)?;
     let dir = path::mod_dir(root, &id);
@@ -641,6 +655,16 @@ pub fn delete_action(root: &Path, mod_id: &str, action_id: &str) -> Result<PathB
     Ok(target)
 }
 
+fn declared_capabilities(meta: &[String], actions: &[ActionEntry]) -> Vec<String> {
+    let mut out = Vec::new();
+    for capability in meta.iter().chain(actions.iter().flat_map(|a| a.capabilities.iter())) {
+        if CAPABILITIES.contains(&capability.as_str()) && !out.contains(capability) {
+            out.push(capability.clone());
+        }
+    }
+    out
+}
+
 fn read_parts(root: &Path, id: &str) -> (ModEntry, Vec<ActionEntry>) {
     let mut errors: Vec<String> = Vec::new();
     let meta_raw = match store::read_optional(&path::meta_path(root, id)) {
@@ -692,6 +716,8 @@ fn read_parts(root: &Path, id: &str) -> (ModEntry, Vec<ActionEntry>) {
         enabled: raw.enabled,
         action_count: actions.len(),
         legacy_actions: actions.iter().filter(|a| !a.capabilities_declared).count(),
+        declared_capabilities: declared_capabilities(&raw.permissions, &actions),
+        granted_capabilities: permissions::granted(root, id),
         order: raw.order,
         category: category_of(root, id, &raw.category, &actions),
         has_ui: files::has_web_ui(root, id),

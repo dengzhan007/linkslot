@@ -1420,6 +1420,17 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
     <h3 data-i18n="web.mod.readme">简介</h3>
     <pre class="log mod-readme" id="modReadme" data-i18n="web.mod.readingReadme">正在读取 README…</pre>
   </div>
+  <div class="battery-block">
+    <h3 data-i18n="web.mod.permissions">权限</h3>
+    <p class="hint" data-i18n="web.mod.permissionsHint">
+      mod 只能使用勾选的能力；敏感权限请确认来源后再授权。
+    </p>
+    <div id="modPermissionList"></div>
+    <div class="row-actions">
+      <button class="btn primary" type="button" id="saveModPermissions" data-i18n="web.mod.savePermissions">保存授权</button>
+    </div>
+    <p class="hint" id="modPermissionStatus" role="status"></p>
+  </div>
 </dialog>
 
 <dialog id="modUiDialog" class="modal mod-ui-dialog" aria-labelledby="modUiTitle">

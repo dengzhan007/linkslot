@@ -6159,7 +6159,156 @@
     }
     $('modDetailStatus').textContent = status;
     $('modReadme').textContent = t('web.mod.readingReadme');
+    if ($('modPermissionStatus')) $('modPermissionStatus').textContent = '';
+    renderModPermissions(detail);
     renderModsControls();
+  }
+
+  function capabilityLabel(capability) {
+    return t('web.mod.cap.' + capability, {}) || capability;
+  }
+
+  function renderModPermissions(detail) {
+    var list = $('modPermissionList');
+    if (!list) return;
+    list.textContent = '';
+    var declared = Array.isArray(detail && detail.declared_capabilities)
+      ? detail.declared_capabilities
+      : [];
+    var granted = Array.isArray(detail && detail.granted_capabilities)
+      ? detail.granted_capabilities
+      : [];
+    if (!declared.length) {
+      var empty = document.createElement('p');
+      empty.className = 'hint';
+      empty.textContent = t('web.mod.noPermissions');
+      list.appendChild(empty);
+      return;
+    }
+    declared.forEach(function (capability) {
+      var label = document.createElement('label');
+      label.className = 'check';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('data-mod-capability', capability);
+      input.checked = granted.indexOf(capability) >= 0;
+      var text = document.createElement('span');
+      text.textContent = capabilityLabel(capability) + ' (' + capability + ')';
+      label.appendChild(input);
+      label.appendChild(text);
+      list.appendChild(label);
+    });
+  }
+
+  function saveModPermissions() {
+    if (!state.selectedMod) return;
+    var status = $('modPermissionStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    var granted = [];
+    var inputs = document.querySelectorAll('[data-mod-capability]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      if (inputs[i].checked) granted.push(inputs[i].getAttribute('data-mod-capability'));
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    apiWrite('/api/mods/permissions', {
+      id: state.selectedMod.id,
+      granted: granted
+    })
+      .then(function (data) {
+        state.selectedMod.granted_capabilities = (data && data.granted) || granted;
+        if (status) status.textContent = t('web.mod.permissionsSaved');
+        toast(t('web.mod.permissionsSaved'), 'ok');
+        return loadMods();
+      })
+      .catch(function (error) {
+        if (status) status.textContent = error && error.message ? error.message : t('web.settings.save_failed');
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  function modCapabilityFor(method, path) {
+    var clean = String(path || '').split('?')[0];
+    method = String(method || 'GET').toUpperCase();
+    if (clean === '/api/status' || clean === '/api/roms' || clean === '/api/saves' ||
+        clean === '/api/i18n' || clean.indexOf('/api/achievements') === 0) {
+      return method === 'GET' ? 'context:read' : null;
+    }
+    if (clean === '/api/network' || clean === '/api/network/scan') {
+      return method === 'GET' ? 'network:read' : null;
+    }
+    if (clean === '/api/network/connect') {
+      return method === 'POST' ? 'network:connect' : null;
+    }
+    if (clean === '/api/sync') {
+      return method === 'GET' ? 'sync:read' : null;
+    }
+    if (clean === '/api/sync/run') {
+      return method === 'POST' ? 'sync:run' : null;
+    }
+    if (clean.indexOf('/api/files') === 0 || clean === '/api/file') {
+      return 'files:any';
+    }
+    if (clean === '/api/packs/install') {
+      return method === 'POST' ? 'packs:install' : null;
+    }
+    if (clean === '/api/rom/cover' || clean === '/api/rom/intro' ||
+        clean === '/api/rom/video' || clean === '/api/rom/color' ||
+        clean === '/api/rom/model' || clean === '/api/rom/cheat' ||
+        clean === '/api/rom/guide' || clean === '/api/play/save') {
+      return method === 'GET' ? 'context:read' : 'game:write';
+    }
+    if (clean.indexOf('/api/rom/fronts') === 0) {
+      return method === 'GET' ? 'context:read' : 'game:write';
+    }
+    return null;
+  }
+
+  function modHasCapability(mod, capability) {
+    return !!(mod && Array.isArray(mod.granted_capabilities) &&
+      mod.granted_capabilities.indexOf(capability) >= 0);
+  }
+
+  function requireModCapability(mod, capability) {
+    if (!modHasCapability(mod, capability)) {
+      throw new Error(t('web.mod.permissionDenied', { capability: capability }));
+    }
+  }
+
+  function modApiRequest(mod, params) {
+    var method = String((params && params.method) || 'GET').toUpperCase();
+    var path = String((params && params.path) || '');
+    if (!/^\/api\//.test(path)) return Promise.reject(new Error('invalid API path'));
+    var capability = modCapabilityFor(method, path);
+    if (!capability) return Promise.reject(new Error(t('web.mod.api_unknown', { method: method + ' ' + path })));
+    try {
+      requireModCapability(mod, capability);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    var headers = { 'X-Slot-Web': '1' };
+    var body = params && params.body;
+    if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+      if (typeof body === 'string') {
+        headers['Content-Type'] = (params && params.content_type) || 'text/plain;charset=utf-8';
+      } else {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(body);
+      }
+    } else {
+      body = undefined;
+    }
+    return fetch(path, { method: method, headers: headers, body: body }).then(function (response) {
+      var type = response.headers.get('Content-Type') || '';
+      return (type.indexOf('application/json') >= 0 ? response.json() : response.text()).then(function (data) {
+        if (!response.ok) {
+          throw new Error((data && data.error) || ('HTTP ' + response.status));
+        }
+        return data;
+      });
+    });
   }
 
   function loadModDetailViews(detail) {
@@ -6345,6 +6494,9 @@
 
   function dispatchModUiRequest(mod, method, params) {
     var id = mod.id;
+    if (method === 'api') {
+      return modApiRequest(mod, params || {});
+    }
     if (method === 'files.list') {
       return api('/api/mods/files?id=' + encodeURIComponent(id));
     }
@@ -7865,6 +8017,10 @@
         event.preventDefault();
         saveWebSettings(parseInt(value('webUploadMb'), 10));
       });
+    }
+    var savePermissions = $('saveModPermissions');
+    if (savePermissions) {
+      savePermissions.addEventListener('click', saveModPermissions);
     }
     var reset = $('resetWebSettings');
     if (reset) {
