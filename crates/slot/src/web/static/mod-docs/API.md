@@ -210,6 +210,19 @@ hash.sha256(text)        -- 十六进制字符串
 hash.sha256_file(rel)    -- 十六进制字符串（走沙箱路径校验）
 ```
 
+### 6.3a `crypto`：字符串加解密
+
+```lua
+crypto.encrypt(text[, key])  -- 返回版本化密文
+crypto.decrypt(token[, key]) -- 返回明文
+```
+
+- 不传 `key` 时使用设备默认密钥，并按当前 mod id 派生作用域；
+- 传入 `key` 时使用调用方密钥，不会把密钥写入磁盘；
+- 使用 AES-256-GCM，随机 nonce，密文带 `v1:` 前缀；
+- 解密失败统一返回“密文格式无效或密钥错误”；
+- 仅用于避免明文落盘，不应把默认密钥当作绝对安全边界。
+
 ### 6.4 `zip`：内存中的 ZIP
 
 ```lua
@@ -441,6 +454,7 @@ const { storages, timings } = await LinkSlotMod.request('context.storages');
 | `files:any` | `/api/file`、`/api/files*`（高风险） |
 | `packs:install` | `/api/packs/install`（高风险） |
 | `rom:manage` | 新增、重命名、替换 ROM，以及 `/api/rom/zip/*`（高风险） |
+| `crypto:use` | `/api/crypto/encrypt`、`/api/crypto/decrypt`（默认密钥或调用方密钥） |
 
 能力默认**不授予**。`rom:manage` 允许新增、重命名、替换 ROM 和 ZIP 导入，属于高风险能力。用户在 Web「mod 详情 → 权限」勾选并保存后，`linkSlot/Config/mod_permissions.toml` 记录授权；`mod.json` 只能申请，不能自己批准。
 

@@ -1866,6 +1866,70 @@ fn sync_run_reports_conflict_exit_code() {
 // ------------------------------------------------------------------ 网络
 
 #[test]
+fn crypto_endpoints_round_trip_and_reject_wrong_keys() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let encrypted = post(
+        &shared,
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "secret"}),
+        true,
+    );
+    assert_eq!(encrypted.status, 200, "{}", body_text(&encrypted));
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let decrypted = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        true,
+    );
+    assert_eq!(decrypted.status, 200, "{}", body_text(&decrypted));
+    assert_eq!(body_json(&decrypted)["text"], "secret");
+
+    let wrong = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token, "key": "wrong-passphrase"}),
+        true,
+    );
+    assert_eq!(wrong.status, 400);
+}
+
+#[test]
+fn crypto_scope_is_bound_to_the_mod_header() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let request = |path: &str, body: Value, mod_id: Option<&str>| {
+        let mut req = json_request(Method::Post, path, body);
+        req = with_slot_header(req);
+        if let Some(id) = mod_id {
+            req.headers.insert("x-slot-mod".to_string(), id.to_string());
+        }
+        route(&shared, &req)
+    };
+
+    let encrypted = request(
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "mod secret"}),
+        Some("demo"),
+    );
+    assert_eq!(encrypted.status, 200, "{}", body_text(&encrypted));
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let same_scope = request(
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        Some("demo"),
+    );
+    assert_eq!(same_scope.status, 200, "{}", body_text(&same_scope));
+    let other_scope = request(
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        Some("other"),
+    );
+    assert_eq!(other_scope.status, 400);
+}
+
+#[test]
 fn saving_a_wifi_does_not_connect_it() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

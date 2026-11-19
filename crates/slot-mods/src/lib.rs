@@ -13,6 +13,7 @@
 //! stay free of a C toolchain.
 
 pub mod choice;
+pub mod crypto;
 pub mod error;
 pub mod files;
 pub mod meta;
@@ -107,7 +108,7 @@ pub const CATEGORIES: [&str; 4] = ["sync", "info", "tool", "theme"];
 /// v1.1 起才按集合收紧运行时权限）。
 ///
 /// 未声明任何能力的动作视为 `legacy`：v1.0.0 仍按旧行为全允许，但 Web/设备会提示。
-pub const CAPABILITIES: [&str; 17] = [
+pub const CAPABILITIES: [&str; 18] = [
     "fs:saves",
     "fs:states",
     "fs:mod",
@@ -125,10 +126,11 @@ pub const CAPABILITIES: [&str; 17] = [
     "files:any",
     "packs:install",
     "rom:manage",
+    "crypto:use",
 ];
 
 /// 动作最多可声明多少项能力（防止清单膨胀）。
-pub const MAX_CAPABILITIES: usize = 17;
+pub const MAX_CAPABILITIES: usize = 18;
 /// Gap the device leaves between neighbours when it renumbers a reordered list.
 pub const ORDER_STEP: i32 = 10;
 pub const MIN_ORDER: i32 = -9999;

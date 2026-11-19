@@ -124,6 +124,8 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/settings", settings_save),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
+    route!(Post, "/api/crypto/encrypt", crypto_encrypt),
+    route!(Post, "/api/crypto/decrypt", crypto_decrypt),
     route!(Post, "/api/network/connect", network_connect),
     route!(Post, "/api/network/save", network_save),
     route!(Post, "/api/log/level", log_level_set),
@@ -1164,6 +1166,56 @@ fn log_level_set(shared: &Shared, request: &Request) -> Response {
         ))
     })();
     handled.unwrap_or_else(|response| response)
+}
+
+// ------------------------------------------------------------------ 加密
+
+/// The mod bridge adds `X-Slot-Mod`; official callers use the `app` scope.
+fn crypto_scope(request: &Request) -> String {
+    request
+        .header("x-slot-mod")
+        .filter(|id| slot_mods::validate_id(id).is_ok())
+        .map(|id| format!("mod:{id}"))
+        .unwrap_or_else(|| "app".to_string())
+}
+
+fn crypto_request(
+    shared: &Shared,
+    request: &Request,
+    decrypt: bool,
+) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let field = if decrypt { "token" } else { "text" };
+        let text = http::json_string(&value, field)
+            .ok_or_else(|| Response::error(400, format!("缺少 {field} 参数")))?;
+        let key = http::json_string(&value, "key").filter(|key| !key.is_empty());
+        let scope = crypto_scope(request);
+        let result = if decrypt {
+            slot_mods::crypto::decrypt(&shared.root, &text, &scope, key.as_deref())
+        } else {
+            slot_mods::crypto::encrypt(&shared.root, &text, &scope, key.as_deref())
+        }
+        .map_err(|error| Response::error(400, error))?;
+        Ok(Response::json(
+            200,
+            if decrypt {
+                json!({ "text": result })
+            } else {
+                json!({ "token": result })
+            },
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+fn crypto_encrypt(shared: &Shared, request: &Request) -> Response {
+    crypto_request(shared, request, false)
+}
+
+fn crypto_decrypt(shared: &Shared, request: &Request) -> Response {
+    crypto_request(shared, request, true)
 }
 
 // ------------------------------------------------------------------ 网络

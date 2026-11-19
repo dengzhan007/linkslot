@@ -2532,6 +2532,8 @@ version = "1.0.26"
 name = "slot-mods"
 version = "1.0.26"
 dependencies = [
+ "base64",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

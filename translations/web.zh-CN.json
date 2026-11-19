@@ -881,6 +881,7 @@
     "web.saves.upload_new": "上传存档",
     "web.saves.uploaded_new": "已上传存档：{file}",
     "web.saves.upload_state_hint": "请选择 .state 文件；文件名会成为新的即时存档名。",
-    "web.saves.upload_battery_hint": "请选择 .sav 或 .srm 文件；将写入当前游戏的电池存档。"
+    "web.saves.upload_battery_hint": "请选择 .sav 或 .srm 文件；将写入当前游戏的电池存档。",
+    "web.mod.cap.crypto:use": "使用设备加密/解密"
   }
 }

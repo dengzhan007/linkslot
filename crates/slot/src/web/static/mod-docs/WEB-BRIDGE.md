@@ -41,6 +41,7 @@ linkSlot/Config/mod_permissions.toml
 | `files:any` | `/api/file`、`/api/files*`（高危） |
 | `packs:install` | `/api/packs/install`（高危） |
 | `rom:manage` | `/api/rom/add`、`/api/rom/rename`、`PUT /api/rom`、`/api/rom/zip/*`（高危） |
+| `crypto:use` | `POST /api/crypto/encrypt`、`POST /api/crypto/decrypt` |
 
 动作/Lua 既有能力：
 
@@ -65,6 +66,18 @@ await LinkSlotMod.request('api', {
   path: '/api/file?path=Mods/note.txt',
   content_type: 'text/plain;charset=utf-8',
   body: 'hello'
+});
+
+// Encrypt/decrypt a sensitive string with the device default key or a caller key
+const token = await LinkSlotMod.request('api', {
+  method: 'POST',
+  path: '/api/crypto/encrypt',
+  body: { text: 'secret' }
+});
+const plain = await LinkSlotMod.request('api', {
+  method: 'POST',
+  path: '/api/crypto/decrypt',
+  body: { token }
 });
 
 // Binary ROM replacement / upload (rom:manage)

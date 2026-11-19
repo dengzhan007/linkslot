@@ -6246,6 +6246,9 @@
     if (clean === '/api/network/connect') {
       return method === 'POST' ? 'network:connect' : null;
     }
+    if (clean === '/api/crypto/encrypt' || clean === '/api/crypto/decrypt') {
+      return method === 'POST' ? 'crypto:use' : null;
+    }
     if (clean === '/api/sync') {
       return method === 'GET' ? 'sync:read' : null;
     }
@@ -6303,6 +6306,7 @@
       return Promise.reject(error);
     }
     var headers = { 'X-Slot-Web': '1' };
+    if (/^\/api\/crypto\//.test(path)) headers['X-Slot-Mod'] = mod.id;
     var body = params && params.body;
     if (params && typeof params.body_base64 === 'string') {
       var binary = atob(params.body_base64);

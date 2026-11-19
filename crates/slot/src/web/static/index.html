@@ -365,6 +365,8 @@
           <li><span class="mono">POST /api/files/upload?path=</span><span>原始字节上传；导入 mod 的图片、字体、主题文件走这里</span></li>
           <li><span class="mono">POST /api/files/mkdir</span><span>创建目录；导入 mod 前先建 <span class="mono">web/</span> 等子目录</span></li>
           <li><span class="mono">GET /api/status</span><span>设备是否可写、当前阶段等基础状态</span></li>
+          <li><span class="mono">POST /api/crypto/encrypt</span><span>使用设备密钥或调用方密钥加密文本</span></li>
+          <li><span class="mono">POST /api/crypto/decrypt</span><span>解密文本；失败统一报告密钥错误</span></li>
         </ul>
         <p class="hint">所有写接口都需要页面发送的 <span class="mono">X-Slot-Web: 1</span> 请求头；设备游戏中或同步中时写入返回 409。内置动作编辑器已移除，动作由 mod 自带管理页面通过受限 bridge 管理。</p>
     </section>
@@ -403,6 +405,7 @@ sync:run         /api/sync/run
 files:any        /api/file /api/files*（高风险）
 packs:install    /api/packs/install（高风险）
 rom:manage       /api/rom/add /api/rom/rename PUT /api/rom /api/rom/zip/*（高风险）
+crypto:use       /api/crypto/encrypt /api/crypto/decrypt
 
 LinkSlotMod.request('api', { method:'GET', path:'/api/status' })
 LinkSlotMod.request('api', { method:'POST', path:'/api/network/connect', body:{ssid,psk} })
@@ -580,6 +583,10 @@ files.list(rel)         -- { name, is_dir, size, mtime } 数组
 files.stat(rel)         -- { name, is_dir, size, mtime } 或 nil
 files.exists(rel)       -- boolean
 files.mkdir(rel)        -- true
+
+-- 敏感字符串加密（需要 crypto:use）
+local token = crypto.encrypt("secret" [, key])
+local text = crypto.decrypt(token [, key])
 
 -- 当前游戏资料（仅 timing=manual；不影响 ROM/存档/数据库）
 library.exists("intro"|"guide")       -- boolean
@@ -775,7 +782,8 @@ sync:read         sync status
 sync:run          run sync
 files:any         arbitrary card files (high risk)
 packs:install     install packs (high risk)
-rom:manage        add / rename / replace ROM, ZIP list+extract (high risk)</pre>
+rom:manage        add / rename / replace ROM, ZIP list+extract (high risk)
+crypto:use        encrypt / decrypt strings with device or caller key</pre>
       </details>
 
       <details open>

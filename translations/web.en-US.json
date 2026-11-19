@@ -881,6 +881,7 @@
     "web.saves.upload_new": "Upload save",
     "web.saves.uploaded_new": "Uploaded save: {file}",
     "web.saves.upload_state_hint": "Choose a .state file. Its name becomes the new state name.",
-    "web.saves.upload_battery_hint": "Choose a .sav or .srm file for the current game's battery save."
+    "web.saves.upload_battery_hint": "Choose a .sav or .srm file for the current game's battery save.",
+    "web.mod.cap.crypto:use": "Use device encryption/decryption"
   }
 }
