@@ -341,8 +341,7 @@
       </div>
     </section>
 
-    <div class="grid cols-2">
-      <section class="card" id="modsInternalApiCard">
+    <section class="card" id="modsInternalApiCard">
         <h2>linkSlot mods 管理 API（内部）</h2>
         <p class="hint">以下是 linkSlot 自己的管理页使用的 <span class="mono">/api/mods/**</span> 接口，普通 mod 作者不需要直接调用；mod 自带页面请使用上方文档中的 <span class="mono">LinkSlotMod.request</span> bridge。</p>
         <ul class="api-list">
@@ -366,12 +365,7 @@
           <li><span class="mono">GET /api/status</span><span>设备是否可写、当前阶段等基础状态</span></li>
         </ul>
         <p class="hint">所有写接口都需要页面发送的 <span class="mono">X-Slot-Web: 1</span> 请求头；设备游戏中或同步中时写入返回 409。内置动作编辑器已移除，动作由 mod 自带管理页面通过受限 bridge 管理。</p>
-      </section>
-      <section class="card">
-        <h2><span data-i18n="web.overview.recentLog">最近日志</span> <button class="btn ghost small" type="button" id="refreshModsLog" data-i18n="web.common.refresh">刷新</button></h2>
-        <pre class="log" id="modsLog" data-i18n="web.common.noLog">暂无日志</pre>
-      </section>
-    </div>
+    </section>
 
     <section class="card docs-card" id="modsApiCard">
       <div class="docs-head">

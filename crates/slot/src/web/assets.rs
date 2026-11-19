@@ -502,8 +502,6 @@ mod tests {
             "modUiFrame",
             "modUiStatus",
             "closeModUi",
-            "refreshModsLog",
-            "modsLog",
             "modsApiCard",
         ] {
             assert!(

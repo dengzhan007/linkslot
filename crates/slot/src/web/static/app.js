@@ -5955,7 +5955,6 @@
         state.mods = data || {};
         renderMods();
         renderModsRuntime();
-        renderModsLog();
         if (state.selectedMod && state.selectedMod.id) {
           openModDetail(state.selectedMod.id, true).catch(function () {});
         }
@@ -6118,13 +6117,6 @@
           data.runtime_hint || t('web.mods.runtime_missing');
       }
     }
-  }
-
-  function renderModsLog() {
-    var log = $('modsLog');
-    if (!log) return;
-    var lines = (state.mods && state.mods.log_tail) || [];
-    log.textContent = lines.length ? lines.join('\n') : t('web.common.noLog');
   }
 
   function openModDetail(id, quiet) {
@@ -7739,9 +7731,6 @@
     });
     $('modExport').addEventListener('click', exportMods);
     $('refreshMods').addEventListener('click', function () {
-      loadMods();
-    });
-    $('refreshModsLog').addEventListener('click', function () {
       loadMods();
     });
 
