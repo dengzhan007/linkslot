@@ -1623,7 +1623,6 @@ pub struct App {
     five_ghz_supported: bool,
     link_band_faces: Vec<(TexId, u32, u32)>,
     /// Prompt stack position while asking the player to join a Wi-Fi.
-    wifi_prompt_return: Option<Option<(u8, usize)>>,
     last_role: LinkRow,
     link_choices: HashMap<String, LinkKind>,
     link_loaded: Option<&'static str>,
@@ -2063,7 +2062,6 @@ impl App {
             link_band: linkcfg::LinkBand::default(),
             five_ghz_supported: true,
             link_band_faces: Vec::new(),
-            wifi_prompt_return: None,
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -4887,19 +4885,9 @@ impl App {
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
-            11 => 2,
             14 => 2,
             _ => return,
         };
-        if kind == 11
-            && matches!(
-                action,
-                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
-            )
-        {
-            self.restore_wifi_prompt();
-            return;
-        }
         if kind == 14
             && matches!(
                 action,
@@ -4983,15 +4971,6 @@ impl App {
                     linkcfg::LinkBand::TwoPointFourGhz
                 };
                 self.set_link_band(band);
-            }
-            11 => {
-                if index == 0 {
-                    self.restore_wifi_prompt();
-                    self.link_network = LinkTransport::Wifi;
-                    self.open_wifi();
-                } else {
-                    self.restore_wifi_prompt();
-                }
             }
             ACHIEVEMENTS_PAGE => {
                 if let Some(rule) = self
@@ -5158,14 +5137,6 @@ impl App {
                 vec![
                     slot_i18n::t(lang, "device.app.link_band.five").into(),
                     slot_i18n::t(lang, "device.app.link_band.two").into(),
-                ],
-                index.min(1),
-            ),
-            11 => (
-                slot_i18n::t(lang, "device.app.wifi.need_title").into(),
-                vec![
-                    slot_i18n::t(lang, "device.app.wifi.need_connect").into(),
-                    slot_i18n::t(lang, "device.app.common.cancel").into(),
                 ],
                 index.min(1),
             ),
@@ -15257,23 +15228,18 @@ impl App {
     }
 
     /// Wi-Fi mode can be selected offline; only starting a match needs a
-    /// connection. Show the Wi-Fi page prompt and keep the current menu so the
-    /// player can press A again after connecting.
+    /// connection. Explain it with the normal notice card: no forced jump to
+    /// Wi-Fi settings and no link animation.
     fn ensure_wifi_for_match(&mut self) -> bool {
         if self.link_network == LinkTransport::Wifi && !self.wifi_connected {
-            if self.wifi_prompt_return.is_none() {
-                self.wifi_prompt_return = Some(self.utility);
-            }
-            self.utility = Some((11, 0));
+            let lang = self.language;
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.wifi.need_title"),
+                slot_i18n::t(lang, "device.app.wifi.need_detail"),
+            );
             return false;
         }
         true
-    }
-
-    fn restore_wifi_prompt(&mut self) {
-        if let Some(previous) = self.wifi_prompt_return.take() {
-            self.utility = previous;
-        }
     }
 
     fn switch_hardware(&mut self) {

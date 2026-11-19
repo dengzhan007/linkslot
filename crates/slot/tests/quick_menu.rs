@@ -130,11 +130,16 @@ fn switching_to_wifi_offline_waits_until_the_player_starts_a_match() {
     assert_eq!(title, "卡带传输模式");
     assert!(a.transfer_view().is_none(), "switching started a match");
 
-    // Starting Create while offline shows the notification and no animation.
+    // Starting Create while offline shows a plain notice and no animation.
     press(&mut a, Btn::A);
-    let (title, _, _) = a.utility_text().expect("no Wi-Fi prompt");
+    let (title, detail, _) = a.notice_view().expect("no Wi-Fi notice");
     assert_eq!(title, "未连接 Wi-Fi");
+    assert!(!detail.is_empty(), "the Wi-Fi notice has no explanation");
     assert!(a.transfer_view().is_none(), "offline start began animation");
+    assert!(
+        a.utility_text().is_some(),
+        "the transfer menu should stay behind the notice"
+    );
 }
 
 #[test]

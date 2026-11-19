@@ -388,6 +388,7 @@
     "device.app.link_band.five_hint": "更快、干扰少；两端都需支持 5GHz",
     "device.app.link_band.two_hint": "兼容 2.4G 设备；速度较慢",
     "device.app.link_band.unsupported": "本机无线网卡不支持 5GHz，不可选",
-    "device.app.link_band.hint": "两端必须选择同一档；切换后新建联机生效"
+    "device.app.link_band.hint": "两端必须选择同一档；切换后新建联机生效",
+    "device.app.wifi.need_detail": "当前未连接 Wi-Fi，请先在「网络设置 → WiFi 连接」中连接，再回来开始联机。"
   }
 }
