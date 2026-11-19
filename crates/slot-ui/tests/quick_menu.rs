@@ -145,6 +145,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "同步方式",
             "云同步内容",
             "卡带传输模式",
+            "热点频段",
         ]
     );
     assert_eq!(
@@ -492,6 +493,7 @@ fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
             "同步方式",
             "云同步内容",
             "卡带传输模式",
+            "热点频段",
         ]
     );
     let row = QuickRow::SyncContent;
