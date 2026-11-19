@@ -6252,6 +6252,9 @@
         clean === '/api/rom/guide' || clean === '/api/play/save') {
       return method === 'GET' ? 'context:read' : 'game:write';
     }
+    if (clean === '/api/rom/front' || clean === '/api/rom/front/template') {
+      return method === 'GET' ? 'context:read' : null;
+    }
     if (clean.indexOf('/api/rom/fronts') === 0) {
       return method === 'GET' ? 'context:read' : 'game:write';
     }
