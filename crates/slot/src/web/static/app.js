@@ -7946,6 +7946,60 @@
 
   // ---------------------------------------------------------------- 事件
 
+  function loadCryptoKeyStatus() {
+    var status = $('webCryptoStatus');
+    if (!status) return Promise.resolve();
+    return api('/api/crypto/user-key')
+      .then(function (data) {
+        state.cryptoConfigured = !!(data && data.configured);
+        status.textContent = state.cryptoConfigured
+          ? t('web.settings.cryptoConfigured')
+          : t('web.settings.cryptoDefault');
+      })
+      .catch(function (error) {
+        status.textContent = error && error.message ? error.message : t('web.settings.cryptoFailed', { message: '' });
+      });
+  }
+
+  function saveCryptoKey(clear) {
+    var status = $('webCryptoStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var input = $('webCryptoKey');
+    var key = clear ? '' : (input ? input.value : '').trim();
+    if (!clear && !key) {
+      toast(t('web.settings.cryptoKeyRequired'), 'warn');
+      return Promise.resolve();
+    }
+    if (state.cryptoConfigured && !window.confirm(t('web.settings.cryptoChangeConfirm'))) {
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/crypto/user-key', { key: key })
+      .then(function (data) {
+        state.cryptoConfigured = !!(data && data.configured);
+        if (input) input.value = '';
+        if (status) {
+          status.textContent = state.cryptoConfigured
+            ? t('web.settings.cryptoConfigured')
+            : t('web.settings.cryptoDefault');
+        }
+        toast(state.cryptoConfigured
+          ? t('web.settings.cryptoSaved')
+          : t('web.settings.cryptoCleared'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.cryptoFailed', {
+            message: (error && error.message) || ''
+          });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function loadWebSettings() {
     return api('/api/settings')
       .then(function (data) {
@@ -8030,6 +8084,19 @@
       clockForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebClock();
+      });
+    }
+    var cryptoForm = $('webCryptoForm');
+    if (cryptoForm) {
+      cryptoForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveCryptoKey(false);
+      });
+    }
+    var clearCrypto = $('clearWebCrypto');
+    if (clearCrypto) {
+      clearCrypto.addEventListener('click', function () {
+        saveCryptoKey(true);
       });
     }
     var form = $('webSettingsForm');
@@ -8952,6 +9019,7 @@
       showTab(currentTab());
       refreshStatus().catch(function () {});
       loadWebSettings();
+      loadCryptoKeyStatus();
       loadUpgradeStatus();
       startPolling();
     });

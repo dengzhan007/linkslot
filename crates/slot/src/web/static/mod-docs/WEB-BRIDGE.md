@@ -68,7 +68,9 @@ await LinkSlotMod.request('api', {
   body: 'hello'
 });
 
-// Encrypt/decrypt a sensitive string with the device default key or a caller key
+// 默认优先使用 Web「设置 → 加密密钥」里的用户密钥，没有时使用设备默认密钥。
+// 用户密钥由设备密钥包裹保存在 linkSlot/Config/crypto.user，不是明文。
+// 也可以传 key 使用本次调用方密钥；该参数不写盘。
 const token = await LinkSlotMod.request('api', {
   method: 'POST',
   path: '/api/crypto/encrypt',

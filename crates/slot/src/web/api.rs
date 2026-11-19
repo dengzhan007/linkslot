@@ -125,6 +125,8 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
     route!(Post, "/api/crypto/encrypt", crypto_encrypt),
+    route!(Get, "/api/crypto/user-key", crypto_user_key_info),
+    route!(Post, "/api/crypto/user-key", crypto_user_key_save),
     route!(Post, "/api/crypto/decrypt", crypto_decrypt),
     route!(Post, "/api/network/connect", network_connect),
     route!(Post, "/api/network/save", network_save),
@@ -1205,6 +1207,28 @@ fn crypto_request(
             } else {
                 json!({ "token": result })
             },
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+fn crypto_user_key_info(shared: &Shared, _request: &Request) -> Response {
+    let configured = slot_mods::crypto::user_key(&shared.root)
+        .map(|key| key.is_some())
+        .unwrap_or(false);
+    Response::json(200, json!({ "configured": configured }))
+}
+
+fn crypto_user_key_save(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let key = http::json_string(&value, "key").unwrap_or_default();
+        slot_mods::crypto::set_user_key(&shared.root, Some(key.as_str()))
+            .map_err(|error| Response::error(400, error))?;
+        Ok(Response::json(
+            200,
+            json!({ "ok": true, "configured": !key.trim().is_empty() }),
         ))
     })();
     handled.unwrap_or_else(|response| response)

@@ -405,7 +405,7 @@ sync:run         /api/sync/run
 files:any        /api/file /api/files*（高风险）
 packs:install    /api/packs/install（高风险）
 rom:manage       /api/rom/add /api/rom/rename PUT /api/rom /api/rom/zip/*（高风险）
-crypto:use       /api/crypto/encrypt /api/crypto/decrypt
+crypto:use       /api/crypto/encrypt /api/crypto/decrypt（默认用户密钥或设备密钥）
 
 LinkSlotMod.request('api', { method:'GET', path:'/api/status' })
 LinkSlotMod.request('api', { method:'POST', path:'/api/network/connect', body:{ssid,psk} })
@@ -982,6 +982,23 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
             <button class="btn primary" type="submit" id="saveWebClock" data-i18n="web.common.save">保存设置</button>
           </div>
           <p id="webClockStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+      <section class="card">
+        <h2 data-i18n="web.settings.cryptoTitle">加密密钥</h2>
+        <form id="webCryptoForm" autocomplete="off">
+          <div class="field">
+            <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
+            <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
+            <p class="hint" data-i18n="web.settings.cryptoHint">
+              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebCrypto" data-i18n="web.settings.cryptoSave">保存密钥</button>
+            <button class="btn" type="button" id="clearWebCrypto" data-i18n="web.settings.cryptoClear">清除自定义密钥</button>
+          </div>
+          <p id="webCryptoStatus" class="hint" role="status"></p>
         </form>
       </section>
       <section class="card">

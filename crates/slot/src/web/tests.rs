@@ -1896,6 +1896,53 @@ fn crypto_endpoints_round_trip_and_reject_wrong_keys() {
 }
 
 #[test]
+fn a_user_crypto_key_is_persisted_and_used_by_default() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        false
+    );
+    let saved = post(
+        &shared,
+        "/api/crypto/user-key",
+        serde_json::json!({"key": "travel-passphrase"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        true
+    );
+    let encrypted = post(
+        &shared,
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "secret"}),
+        true,
+    );
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let decrypted = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        true,
+    );
+    assert_eq!(body_json(&decrypted)["text"], "secret");
+
+    let cleared = post(
+        &shared,
+        "/api/crypto/user-key",
+        serde_json::json!({"key": ""}),
+        true,
+    );
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        false
+    );
+}
+
+#[test]
 fn crypto_scope_is_bound_to_the_mod_header() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

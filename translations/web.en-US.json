@@ -882,6 +882,19 @@
     "web.saves.uploaded_new": "Uploaded save: {file}",
     "web.saves.upload_state_hint": "Choose a .state file. Its name becomes the new state name.",
     "web.saves.upload_battery_hint": "Choose a .sav or .srm file for the current game's battery save.",
-    "web.mod.cap.crypto:use": "Use device encryption/decryption"
+    "web.mod.cap.crypto:use": "Use device encryption/decryption",
+    "web.settings.cryptoTitle": "Encryption key",
+    "web.settings.cryptoLabel": "Custom key (optional)",
+    "web.settings.cryptoPlaceholder": "Leave empty for the device default key",
+    "web.settings.cryptoHint": "Used for sensitive strings in mods and the app. Changing or clearing it makes data encrypted with the old key undecryptable.",
+    "web.settings.cryptoSave": "Save key",
+    "web.settings.cryptoClear": "Clear custom key",
+    "web.settings.cryptoConfigured": "Using: custom key",
+    "web.settings.cryptoDefault": "Using: device default key",
+    "web.settings.cryptoSaved": "Encryption key saved",
+    "web.settings.cryptoCleared": "Custom key cleared; using the device default key",
+    "web.settings.cryptoFailed": "Could not save encryption key: {message}",
+    "web.settings.cryptoChangeConfirm": "Changing the encryption key makes data encrypted with the old key undecryptable. Continue?",
+    "web.settings.cryptoKeyRequired": "Enter an encryption key"
   }
 }

@@ -882,6 +882,19 @@
     "web.saves.uploaded_new": "已上传存档：{file}",
     "web.saves.upload_state_hint": "请选择 .state 文件；文件名会成为新的即时存档名。",
     "web.saves.upload_battery_hint": "请选择 .sav 或 .srm 文件；将写入当前游戏的电池存档。",
-    "web.mod.cap.crypto:use": "使用设备加密/解密"
+    "web.mod.cap.crypto:use": "使用设备加密/解密",
+    "web.settings.cryptoTitle": "加密密钥",
+    "web.settings.cryptoLabel": "用户自定义密钥（可选）",
+    "web.settings.cryptoPlaceholder": "留空使用设备默认密钥",
+    "web.settings.cryptoHint": "用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。",
+    "web.settings.cryptoSave": "保存密钥",
+    "web.settings.cryptoClear": "清除自定义密钥",
+    "web.settings.cryptoConfigured": "当前使用：自定义密钥",
+    "web.settings.cryptoDefault": "当前使用：设备默认密钥",
+    "web.settings.cryptoSaved": "加密密钥已保存",
+    "web.settings.cryptoCleared": "已清除自定义密钥，恢复设备默认密钥",
+    "web.settings.cryptoFailed": "保存加密密钥失败：{message}",
+    "web.settings.cryptoChangeConfirm": "修改加密密钥后，之前用旧密钥加密的数据将无法解密。确定继续？",
+    "web.settings.cryptoKeyRequired": "请输入加密密钥"
   }
 }
