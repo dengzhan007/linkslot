@@ -177,6 +177,7 @@ supplicant_stop() {
 		i=$((i + 1))
 	done
 	[ -e "$CTRL_DIR/$WLAN" ] && /bin/rm -f "$CTRL_DIR/$WLAN" 2>/dev/null
+	/bin/rm -rf "$RUN/slot-wifi" 2>/dev/null
 
 	# A scan that was cancelled can leave its temporary wpa_supplicant
 	# running.  Two supplicants on the same interface make association fail
@@ -208,6 +209,49 @@ supplicant_stop() {
 		done
 		debug "up: stopped $killed stale wpa_supplicant process(es) for $WLAN"
 	fi
+	return 0
+}
+
+# A previous connect can leave a DHCP client running.  Two clients on the
+# same interface race for the lease and routes, so remove ours before starting
+# a new one.
+dhcp_stop() {
+	killed=0
+	for proc in /proc/[0-9]*; do
+		[ -r "$proc/cmdline" ] || continue
+		cmd=$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null) || continue
+		case "$cmd" in
+		*udhcpc*"-i $WLAN"* | *udhcpc*"-i$WLAN"*)
+			pid=${proc##*/}
+			kill "$pid" 2>/dev/null || true
+			killed=$((killed + 1))
+			;;
+		esac
+	done
+	if [ "$killed" -gt 0 ]; then
+		sleep_short
+		for proc in /proc/[0-9]*; do
+			[ -r "$proc/cmdline" ] || continue
+			cmd=$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null) || continue
+			case "$cmd" in
+			*udhcpc*"-i $WLAN"* | *udhcpc*"-i$WLAN"*)
+				kill -9 "${proc##*/}" 2>/dev/null || true
+				;;
+			esac
+		done
+		debug "up: stopped $killed stale udhcpc process(es) for $WLAN"
+	fi
+	return 0
+}
+
+# A WiFi driver that was left in a half-associated state sometimes refuses a
+# new association until the interface has been cycled.  The caller only gets
+# here when the previous state is not a usable connection.
+wlan_reset() {
+	"$IP" link set "$WLAN" down >/dev/null 2>&1 || true
+	sleep_short
+	"$IP" link set "$WLAN" up >/dev/null 2>&1 || true
+	sleep_short
 	return 0
 }
 
@@ -357,6 +401,9 @@ do_up() {
 		fi
 		log "停止旧的 wpa_supplicant（如有）"
 		supplicant_stop
+		dhcp_stop
+		log "复位无线接口（$WLAN）"
+		wlan_reset
 		write_wpa_conf
 		debug "up: wrote $WPA_CONF (ctrl_interface=$CTRL_DIR, psk_set=$([ -n "$PSK" ] && echo yes || echo no))"
 		log "正在关联 Wi-Fi：$SSID"
@@ -366,7 +413,9 @@ do_up() {
 			return 1
 		}
 		if ! wait_association; then
-			log "关联 Wi-Fi 超时（${ASSOC_WAIT}s）"
+			state=$(supplicant_state)
+			oper=$(cat "$NET/$WLAN/operstate" 2>/dev/null || echo unknown)
+			log "关联 Wi-Fi 超时（${ASSOC_WAIT}s，wpa_state=${state:-unknown}，operstate=${oper}）"
 			return 1
 		fi
 		debug "up: associated ssid=$SSID"
@@ -376,12 +425,14 @@ do_up() {
 	ip=$(wlan_ipv4 || true)
 	if [ -z "$ip" ]; then
 		log "正在获取 IP 地址（udhcpc）"
+		dhcp_stop
 		"$UDHCPC" -i "$WLAN" -b >/dev/null 2>&1 || {
 			log "udhcpc 启动失败"
 			return 1
 		}
 		if ! wait_ipv4; then
-			log "获取 IPv4 地址超时（${DHCP_WAIT}s）"
+			oper=$(cat "$NET/$WLAN/operstate" 2>/dev/null || echo unknown)
+			log "获取 IPv4 地址超时（${DHCP_WAIT}s，operstate=${oper}）"
 			return 1
 		fi
 		ip=$(wlan_ipv4 || true)
