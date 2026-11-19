@@ -159,6 +159,50 @@ pub fn write_link_band(root: &Path, band: LinkBand) -> Result<(), String> {
         .map_err(|error| format!("无法写入热点频段 {}：{error}", path.display()))
 }
 
+/// Clock/timezone ownership flags.  `timezone_explicit` means the player
+/// changed the timezone themselves, so an IP-based lookup must not overwrite
+/// it unless `force_network_time` is enabled.
+pub const CLOCK_CFG_REL: &str = "linkSlot/Config/clock.toml";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClockSettings {
+    pub timezone_explicit: bool,
+    pub force_network_time: bool,
+}
+
+pub fn read_clock_settings(root: &Path) -> ClockSettings {
+    let Ok(text) = std::fs::read_to_string(root.join(CLOCK_CFG_REL)) else {
+        return ClockSettings::default();
+    };
+    let mut settings = ClockSettings::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let on = matches!(value.trim(), "1" | "true" | "yes");
+        match key.trim() {
+            "timezone_explicit" => settings.timezone_explicit = on,
+            "force_network_time" => settings.force_network_time = on,
+            _ => {}
+        }
+    }
+    settings
+}
+
+pub fn write_clock_settings(root: &Path, settings: &ClockSettings) -> Result<(), String> {
+    let path = root.join(CLOCK_CFG_REL);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
+    }
+    let body = format!(
+        "# linkSlot clock settings\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync\ntimezone_explicit = {}\nforce_network_time = {}\n",
+        settings.timezone_explicit as u8, settings.force_network_time as u8
+    );
+    atomic_write(&path, body.as_bytes())
+        .map_err(|error| format!("无法写入时钟设置：{error}"))
+}
+
 /// Whether this machine's radio advertises any 5 GHz channel.
 ///
 /// `iw phy` is the cheapest source of truth and is already used by the
@@ -1862,6 +1906,25 @@ pub(crate) fn config_path(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_settings_round_trip_and_default_to_automatic() {
+        let dir = temp_root();
+        let defaults = read_clock_settings(dir.path());
+        assert!(!defaults.timezone_explicit);
+        assert!(!defaults.force_network_time);
+        write_clock_settings(
+            dir.path(),
+            &ClockSettings {
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        let saved = read_clock_settings(dir.path());
+        assert!(saved.timezone_explicit);
+        assert!(saved.force_network_time);
+    }
 
     #[test]
     fn hotspot_band_round_trips_through_its_own_file() {

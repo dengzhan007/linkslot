@@ -46,6 +46,7 @@
     "web_api.error.save_backup": "备份旧存档失败",
     "web_api.error.save_write": "写回存档失败：{message}",
     "web_api.error.mod_ui_missing": "mod UI 不存在",
-    "web_api.error.generic": "请求失败，请重试"
+    "web_api.error.generic": "请求失败，请重试",
+    "web_api.error.invalid_force_time": "force_network_time 必须是布尔值"
   }
 }

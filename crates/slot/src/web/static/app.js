@@ -7779,6 +7779,7 @@
         if (!data) return;
         useUploadLimit(Number(data.max_upload_mb));
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
+        if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
             max: data.max_upload_mb,
@@ -7828,7 +7829,36 @@
       });
   }
 
+  function saveWebClock() {
+    var status = $('webClockStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', {
+      force_network_time: !!($('webForceTime') && $('webForceTime').checked)
+    })
+      .then(function () {
+        if (status) status.textContent = t('web.settings.forceTimeSaved');
+        toast(t('web.settings.forceTimeSaved'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.forceTimeFailed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function bindSettings() {
+    var clockForm = $('webClockForm');
+    if (clockForm) {
+      clockForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebClock();
+      });
+    }
     var form = $('webSettingsForm');
     if (form) {
       form.addEventListener('submit', function (event) {

@@ -1501,6 +1501,36 @@ fn web_upload_limit_defaults_to_32_and_is_saved_per_game_card() {
 }
 
 #[test]
+fn the_forced_network_time_switch_is_saved_and_read_back() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["force_network_time"], false);
+    assert_eq!(value["timezone_explicit"], false);
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"force_network_time": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/clock.toml").is_file());
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["force_network_time"],
+        true
+    );
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"force_network_time": "yes"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
 fn the_i18n_endpoint_follows_the_language_file() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());

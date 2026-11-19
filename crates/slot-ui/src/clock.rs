@@ -88,6 +88,7 @@ pub struct ClockPicker {
     minute: i64,
     offset_min: i64,
     cursor: usize,
+    show_offset: bool,
 }
 
 impl ClockPicker {
@@ -102,6 +103,7 @@ impl ClockPicker {
             minute: rem / 60 % 60,
             offset_min: 0,
             cursor: 0,
+            show_offset: true,
         }
     }
 
@@ -109,6 +111,7 @@ impl ClockPicker {
         let offset = i64::from(offset_min);
         ClockPicker {
             offset_min: offset,
+            show_offset: true,
             ..ClockPicker::from_secs(utc + offset * 60)
         }
     }
@@ -122,7 +125,17 @@ impl ClockPicker {
             minute: 0,
             offset_min: 0,
             cursor: 0,
+            show_offset: true,
         }
+    }
+
+    /// The first-boot clock screen only needs the wall-clock fields; the
+    /// timezone is filled by the network lookup (or left at the Beijing
+    /// default), so it is not an explicit user choice.
+    pub fn without_offset(mut self) -> Self {
+        self.show_offset = false;
+        self.cursor = 0;
+        self
     }
 
     pub fn secs(&self) -> i64 {
@@ -157,7 +170,8 @@ impl ClockPicker {
     }
 
     pub fn right(&mut self) {
-        self.cursor = (self.cursor + 1).min(Field::ALL.len() - 1);
+        let last = if self.show_offset { Field::ALL.len() - 1 } else { 4 };
+        self.cursor = (self.cursor + 1).min(last);
     }
 
     pub fn up(&mut self) {
@@ -175,10 +189,11 @@ impl ClockPicker {
             Field::Day => self.day = wrap(self.day + by, 1, days_in_month(self.year, self.month)),
             Field::Hour => self.hour = wrap(self.hour + by, 0, 23),
             Field::Minute => self.minute = wrap(self.minute + by, 0, 59),
-            Field::Offset => {
+            Field::Offset if self.show_offset => {
                 self.offset_min = (self.offset_min + by * OFFSET_STEP)
                     .clamp(i64::from(UTC_OFFSET_MIN), i64::from(UTC_OFFSET_MAX))
             }
+            Field::Offset => {}
         }
         self.day = self.day.min(days_in_month(self.year, self.month));
     }
@@ -198,13 +213,16 @@ impl ClockPicker {
     /// The date/time line as a row of rounded Switch-style field cards with
     /// white digits.  The selected field's red underline is drawn by [`draw`].
     pub fn face(&self) -> UndoFace {
-        let w = picker_w();
+        let w = picker_w(self.show_offset);
         let mut face = UndoFace {
             rgba: vec![0u8; (w * PICKER_H * 4) as usize],
             w,
             h: PICKER_H,
         };
         for &field in FIELD_CELL.iter() {
+            if !self.show_offset && field == 10 {
+                continue;
+            }
             let x = cell_x(field) as f32 + 2.0;
             let cw = CELLS[field] as f32 - 4.0;
             let ch = PICKER_H as f32 - 8.0;
@@ -220,6 +238,9 @@ impl ClockPicker {
             );
         }
         for (i, cell) in CELLS.iter().enumerate() {
+            if !self.show_offset && i == 10 {
+                continue;
+            }
             let text = self.cell_text(i);
             if text.is_empty() {
                 continue;
@@ -279,7 +300,7 @@ impl ClockPicker {
             h: OUT_H as f32,
             colour: colour(sw::bg()),
         });
-        let w = picker_w() as f32;
+        let w = picker_w(self.show_offset) as f32;
         let x = (OUT_W as f32 - w) / 2.0;
         let y = (OUT_H as f32 - PICKER_H as f32) / 2.0 - HINT_DROP / 2.0;
         if let Some(tex) = line {
@@ -336,8 +357,10 @@ fn set_clock_label(lang: Language) -> &'static str {
     slot_i18n::t(lang, "device.app.clock.set_time")
 }
 
-fn picker_w() -> u32 {
-    CELLS.iter().sum()
+fn picker_w(show_offset: bool) -> u32 {
+    CELLS[..if show_offset { CELLS.len() } else { 10 }]
+        .iter()
+        .sum()
 }
 
 fn cell_x(cell: usize) -> u32 {

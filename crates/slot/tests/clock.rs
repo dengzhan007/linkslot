@@ -27,6 +27,27 @@ fn the_clock_is_asked_for_once_and_only_once() {
 }
 
 #[test]
+fn confirming_the_first_boot_clock_does_not_mark_a_timezone_choice() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let mut a = App::boot(d.path());
+    a.confirm_clock();
+    assert!(
+        !slot::linkcfg::read_clock_settings(d.path()).timezone_explicit,
+        "first boot should leave timezone ownership automatic"
+    );
+}
+
+#[test]
+fn confirming_the_settings_clock_marks_the_timezone_choice() {
+    let (d, mut a, _clock) = clock_screen(Way::QuickMenu);
+    a.confirm_clock();
+    assert!(
+        slot::linkcfg::read_clock_settings(d.path()).timezone_explicit,
+        "the settings picker should count as an explicit timezone choice"
+    );
+}
+
+#[test]
 fn the_first_clock_picker_starts_at_the_beijing_offset() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let a = App::boot(d.path());
@@ -35,6 +56,16 @@ fn the_first_clock_picker_starts_at_the_beijing_offset() {
         Some(480),
         "a fresh card should not start the clock at UTC"
     );
+}
+
+#[test]
+fn the_first_clock_picker_does_not_offer_a_timezone_field() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let a = App::boot(d.path());
+    let mut picker = a.picker().cloned().expect("clock picker");
+    picker.field(Field::Minute);
+    picker.right();
+    assert_eq!(picker.cursor(), Field::Minute);
 }
 
 #[test]
@@ -163,19 +194,18 @@ fn the_offset_is_part_of_the_line_of_type() {
 
 #[test]
 fn confirming_persists_the_offset_and_sets_the_platform_to_utc() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, clock) = app_booting_at(d.path(), 1_700_000_000);
+    let (d, mut a, clock) = clock_screen(Way::QuickMenu);
     for _ in 0..8 {
         a.apply(Action::GbaDown(Btn::Right));
     }
-    for _ in 0..20 {
+    for _ in 0..4 {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.confirm_clock();
-    assert_eq!(read_slot_state(d.path()).utc_offset_min, -120);
+    assert_eq!(read_slot_state(d.path()).utc_offset_min, -420);
     assert_eq!(
         clock.get(),
-        1_700_000_000 + 600 * 60,
+        AT + 120 * 60,
         "the platform was set to local rather than to utc"
     );
 }
@@ -313,7 +343,9 @@ fn changing_the_minute_moves_the_clock_by_exactly_that_minute() {
 
 #[test]
 fn changing_only_the_offset_moves_utc_by_exactly_that_change() {
-    for way in [Way::FirstBoot, Way::QuickMenu] {
+    // The first-boot picker intentionally has no timezone field; the
+    // settings-page picker does.
+    for way in [Way::QuickMenu] {
         let (d, mut a, clock) = clock_screen(way);
         let before = a.picker().expect("on the clock").offset_min();
         for _ in 0..5 {

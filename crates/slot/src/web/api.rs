@@ -492,6 +492,9 @@ fn settings_info(shared: &Shared) -> Response {
             "min_upload_mb": super::settings::MIN_UPLOAD_MB,
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
             "upload_limit_bytes": shared.upload_limit(),
+            "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
+            "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+            "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -544,7 +547,13 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 Some(mb)
             }
         };
-        if language.is_none() && upload.is_none() {
+        let force_time = match value.get("force_network_time") {
+            None => None,
+            Some(field) => Some(field.as_bool().ok_or_else(|| {
+                localized_error(shared, 400, "web_api.error.invalid_force_time")
+            })?),
+        };
+        if language.is_none() && upload.is_none() && force_time.is_none() {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
             let message = slot_i18n::t(
@@ -562,6 +571,12 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 .map_err(|error| Response::error(400, error))?;
             shared.set_upload_limit(mb as usize * 1024 * 1024);
         }
+        if let Some(force) = force_time {
+            let mut settings = crate::linkcfg::read_clock_settings(&shared.root);
+            settings.force_network_time = force;
+            crate::linkcfg::write_clock_settings(&shared.root, &settings)
+                .map_err(|error| Response::error(400, error))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -569,6 +584,9 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
+                "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
+                "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+                "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
             }),
         ))
     })();

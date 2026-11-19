@@ -13,6 +13,21 @@ const NTP_PORT: u16 = 123;
 const NTP_UNIX_OFFSET: i64 = 2_208_988_800;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const HOSTS: &[&str] = &["pool.ntp.org", "time.cloudflare.com", "ntp.aliyun.com"];
+const IP_TIME_URLS: [(&str, fn(&str) -> Result<(i16, String), String>); 2] = [
+    ("http://ip-api.com/json/?fields=status,timezone,offset", parse_timezone),
+    ("http://ipwho.is/", parse_timezone_ipwho),
+];
+const IP_TIME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One network clock result.  `offset_min` is present only when the IP
+/// geolocation lookup returned a usable zone; the SNTP result alone carries no
+/// timezone information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockSync {
+    pub utc: i64,
+    pub offset_min: Option<i16>,
+    pub timezone: Option<String>,
+}
 
 /// Spawn one best-effort SNTP lookup.  The receiver yields Unix UTC seconds.
 pub fn spawn() -> Receiver<Result<i64, String>> {
@@ -23,6 +38,114 @@ pub fn spawn() -> Receiver<Result<i64, String>> {
             let _ = tx.send(sync());
         });
     rx
+}
+
+/// Spawn SNTP plus an IP-based timezone lookup.  The timezone lookup is
+/// best-effort: a blocked geolocation service must not prevent the UTC clock
+/// from being corrected.
+pub fn spawn_clock() -> Receiver<Result<ClockSync, String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("slot-clock".into())
+        .spawn(move || {
+            let result = sync().map(|utc| {
+                let (offset_min, timezone) = match lookup_timezone() {
+                    Ok((offset, zone)) => (Some(offset), Some(zone)),
+                    Err(_) => (None, None),
+                };
+                ClockSync {
+                    utc,
+                    offset_min,
+                    timezone,
+                }
+            });
+            let _ = tx.send(result);
+        });
+    rx
+}
+
+/// Resolve a timezone offset from the public IP.  Uses the free ip-api
+/// endpoint (HTTP, no account).  A failed lookup is not fatal to time sync.
+pub fn lookup_timezone() -> Result<(i16, String), String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(IP_TIME_TIMEOUT))
+        .max_redirects(1)
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = config.into();
+    let mut errors = Vec::new();
+    for (url, parse) in IP_TIME_URLS {
+        let result = (|| -> Result<(i16, String), String> {
+            let mut response = agent
+                .get(url)
+                .call()
+                .map_err(|error| format!("请求 {url} 失败：{error}"))?;
+            if !(200..300).contains(&response.status().as_u16()) {
+                return Err(format!("IP 定位 HTTP {}", response.status().as_u16()));
+            }
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(16 * 1024)
+                .read_to_string()
+                .map_err(|error| format!("IP 定位响应读取失败：{error}"))?;
+            parse(&body)
+        })();
+        match result {
+            Ok(found) => return Ok(found),
+            Err(error) => errors.push(error),
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// Parse the ipwho.is JSON, whose timezone block nests the offset in seconds.
+pub fn parse_timezone_ipwho(body: &str) -> Result<(i16, String), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| format!("IP 定位 JSON 无效：{error}"))?;
+    if value.get("success").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("IP 定位没有返回 success".into());
+    }
+    let zone = value
+        .get("timezone")
+        .ok_or_else(|| "IP 定位缺少 timezone".to_string())?;
+    let offset = zone
+        .get("offset")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "IP 定位缺少 offset".to_string())?;
+    let offset = i16::try_from(offset / 60).map_err(|_| "IP 定位时区超出范围".to_string())?;
+    if !(-720..=840).contains(&offset) {
+        return Err("IP 定位时区超出范围".into());
+    }
+    let timezone = zone
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok((offset, timezone))
+}
+
+/// Parse the ip-api JSON.  Split out for tests so no network is needed.
+pub fn parse_timezone(body: &str) -> Result<(i16, String), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| format!("IP 定位 JSON 无效：{error}"))?;
+    if value.get("status").and_then(|v| v.as_str()) != Some("success") {
+        return Err("IP 定位没有返回 success".into());
+    }
+    let offset = value
+        .get("offset")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "IP 定位缺少 offset".to_string())?;
+    let offset = i16::try_from(offset / 60).map_err(|_| "IP 定位时区超出范围".to_string())?;
+    if !(-720..=840).contains(&offset) {
+        return Err("IP 定位时区超出范围".into());
+    }
+    let timezone = value
+        .get("timezone")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok((offset, timezone))
 }
 
 /// Query the first reachable SNTP host.
@@ -94,5 +217,23 @@ mod tests {
     fn a_client_packet_is_not_accepted_as_a_reply() {
         let reply = [0x1b; 48];
         assert_eq!(parse_reply(&reply), None);
+    }
+
+    #[test]
+    fn ip_timezone_offsets_are_converted_from_seconds_to_minutes() {
+        let body = r#"{"status":"success","offset":28800,"timezone":"Asia/Shanghai"}"#;
+        assert_eq!(parse_timezone(body), Ok((480, "Asia/Shanghai".into())));
+    }
+
+    #[test]
+    fn a_failed_ip_lookup_is_an_error() {
+        assert!(parse_timezone(r#"{"status":"fail"}"#).is_err());
+        assert!(parse_timezone_ipwho(r#"{"success":false}"#).is_err());
+    }
+
+    #[test]
+    fn ipwho_timezone_offsets_are_read_from_the_nested_block() {
+        let body = r#"{"success":true,"timezone":{"id":"Asia/Shanghai","offset":28800}}"#;
+        assert_eq!(parse_timezone_ipwho(body), Ok((480, "Asia/Shanghai".into())));
     }
 }

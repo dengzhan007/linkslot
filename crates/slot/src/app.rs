@@ -54,6 +54,24 @@ use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
 /// Re-sync a healthy clock this often.
 const CLOCK_SYNC_REFRESH_MS: Millis = 6 * 60 * 60 * 1000;
+/// Used when the player never picked a timezone and IP geolocation is
+/// unavailable.  The target device is a China-market handheld.
+const DEFAULT_UTC_OFFSET_MIN: i16 = 480;
+
+/// Pick the offset a successful network sync should apply.  An explicit
+/// timezone is preserved unless the player turned on the Web force switch.
+fn network_clock_offset(
+    timezone_explicit: bool,
+    force_network_time: bool,
+    detected: Option<i16>,
+    current: i16,
+) -> i16 {
+    if force_network_time || !timezone_explicit {
+        detected.unwrap_or(DEFAULT_UTC_OFFSET_MIN)
+    } else {
+        current
+    }
+}
 
 /// How often the shelf stats `linkSlot/Config/language.txt` looking for a change made
 /// from the Web page.  One `metadata` call a second is invisible; a read per
@@ -1756,7 +1774,9 @@ pub struct App {
     battery_at: Millis,
     charge_at: Millis,
     wifi_connected: bool,
-    clock_sync_job: Option<Receiver<Result<i64, String>>>,
+    clock_sync_job: Option<Receiver<Result<crate::network_time::ClockSync, String>>>,
+    timezone_explicit: bool,
+    force_network_time: bool,
     clock_sync_retry_at: Millis,
     wifi_at: Millis,
     wifi_face: Option<(TexId, u32, u32)>,
@@ -2168,6 +2188,8 @@ impl App {
             charge_at: CHARGE_POLL_MS,
             wifi_connected: false,
             clock_sync_job: None,
+            timezone_explicit: false,
+            force_network_time: false,
             clock_sync_retry_at: 0,
             wifi_at: 0,
             wifi_face: None,
@@ -2283,6 +2305,9 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        let clock_settings = linkcfg::read_clock_settings(root);
+        app.timezone_explicit = clock_settings.timezone_explicit;
+        app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
         app.five_ghz_supported = linkcfg::five_ghz_supported();
         if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
@@ -2853,6 +2878,16 @@ impl App {
         }
         self.state.utc_offset_min = offset as i16;
         self.state.clock_set = true;
+        // The first-boot screen is just a clock sanity check; only the
+        // settings-page picker proves the player chose a timezone.
+        if from_menu {
+            self.timezone_explicit = true;
+            if let Some(root) = self.root.as_deref() {
+                let mut settings = linkcfg::read_clock_settings(root);
+                settings.timezone_explicit = true;
+                let _ = linkcfg::write_clock_settings(root, &settings);
+            }
+        }
         self.persist();
         if from_menu {
             self.phase = Phase::QuickMenu {
@@ -8304,7 +8339,7 @@ impl App {
         }
         // Avoid spawning a second lookup while this one is in flight.
         self.clock_sync_retry_at = now.saturating_add(CLOCK_SYNC_RETRY_MS);
-        self.clock_sync_job = Some(crate::network_time::spawn());
+        self.clock_sync_job = Some(crate::network_time::spawn_clock());
     }
 
     fn poll_clock_sync(&mut self) {
@@ -8322,10 +8357,24 @@ impl App {
         };
         self.clock_sync_job = None;
         match result {
-            Ok(utc) => {
-                if let Some(power) = &mut self.power {
-                    power.set_clock(utc);
+            Ok(clock) => {
+                if let Some(root) = self.root.as_deref() {
+                    let settings = linkcfg::read_clock_settings(root);
+                    self.timezone_explicit = settings.timezone_explicit;
+                    self.force_network_time = settings.force_network_time;
                 }
+                if let Some(power) = &mut self.power {
+                    power.set_clock(clock.utc);
+                }
+                // SNTP carries no timezone.  The IP lookup supplies one when
+                // available; only apply it when the player never chose a zone,
+                // or when the Web setting explicitly forces a full sync.
+                self.state.utc_offset_min = network_clock_offset(
+                    self.timezone_explicit,
+                    self.force_network_time,
+                    clock.offset_min,
+                    self.state.utc_offset_min,
+                );
                 self.state.clock_set = true;
                 self.clock_sync_retry_at = self.now().saturating_add(CLOCK_SYNC_REFRESH_MS);
                 self.persist();
@@ -16362,8 +16411,12 @@ fn ff_next(from: u8, right: bool) -> u8 {
 }
 
 fn clock_screen(utc: i64, offset_min: i16, from_menu: bool) -> Phase {
+    let mut picker = ClockPicker::local(utc, offset_min);
+    if !from_menu {
+        picker = picker.without_offset();
+    }
     Phase::SetClock {
-        picker: ClockPicker::local(utc, offset_min),
+        picker,
         seed: utc - utc.rem_euclid(60),
         from_menu,
     }
@@ -16623,6 +16676,43 @@ mod sync_open_tests {
     fn the_flash_settles_before_the_window_is_full() {
         assert!(slot_gfx::screen_brightness(0.0) > 1.4);
         assert_eq!(slot_gfx::screen_brightness(1.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod clock_sync_tests {
+    use super::*;
+
+    #[test]
+    fn a_detected_zone_fills_an_unset_timezone() {
+        assert_eq!(
+            network_clock_offset(false, false, Some(-300), 480),
+            -300
+        );
+    }
+
+    #[test]
+    fn an_explicit_timezone_is_not_overwritten_by_default() {
+        assert_eq!(
+            network_clock_offset(true, false, Some(-300), 480),
+            480
+        );
+    }
+
+    #[test]
+    fn the_force_switch_overrides_an_explicit_timezone() {
+        assert_eq!(
+            network_clock_offset(true, true, Some(60), 480),
+            60
+        );
+    }
+
+    #[test]
+    fn a_failed_zone_lookup_keeps_the_beijing_default_for_unset() {
+        assert_eq!(
+            network_clock_offset(false, false, None, 0),
+            DEFAULT_UTC_OFFSET_MIN
+        );
     }
 }
 

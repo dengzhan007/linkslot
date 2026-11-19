@@ -926,6 +926,24 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <p id="webLanguageStatus" class="hint" role="status"></p>
       </section>
       <section class="card">
+        <h2 data-i18n="web.settings.clockTitle">时间同步</h2>
+        <form id="webClockForm">
+          <div class="field">
+            <label class="check">
+              <input id="webForceTime" type="checkbox">
+              <span data-i18n="web.settings.forceTimeLabel">联网时强制同步时间和时区</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.forceTimeHint">
+              开启后，每次联网都会用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebClock" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webClockStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+      <section class="card">
         <h2 data-i18n="web.settings.uploadTitle">上传限制</h2>
         <form id="webSettingsForm">
           <div class="field">
