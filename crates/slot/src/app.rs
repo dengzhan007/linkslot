@@ -2326,7 +2326,7 @@ impl App {
         if app.state.clock_set {
             app.start();
         } else {
-            app.phase = clock_screen(system_secs(), 0, false);
+            app.phase = clock_screen(system_secs(), app.state.utc_offset_min, false);
         }
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
@@ -4326,7 +4326,7 @@ impl App {
         self.hud.set_headphones(self.headphones);
         let secs = power.now();
         if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
-            self.phase = clock_screen(secs, 0, false);
+            self.phase = clock_screen(secs, self.state.utc_offset_min, false);
         }
         self.power = Some(power);
         self.battery_at = self.now();

@@ -27,6 +27,17 @@ fn the_clock_is_asked_for_once_and_only_once() {
 }
 
 #[test]
+fn the_first_clock_picker_starts_at_the_beijing_offset() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let a = App::boot(d.path());
+    assert_eq!(
+        a.picker().map(|picker| picker.offset_min()),
+        Some(480),
+        "a fresh card should not start the clock at UTC"
+    );
+}
+
+#[test]
 fn the_clock_comes_before_a_seated_cart() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     write_slot_state(
@@ -157,14 +168,14 @@ fn confirming_persists_the_offset_and_sets_the_platform_to_utc() {
     for _ in 0..8 {
         a.apply(Action::GbaDown(Btn::Right));
     }
-    for _ in 0..4 {
+    for _ in 0..20 {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.confirm_clock();
     assert_eq!(read_slot_state(d.path()).utc_offset_min, -120);
     assert_eq!(
         clock.get(),
-        1_700_000_000 + 120 * 60,
+        1_700_000_000 + 600 * 60,
         "the platform was set to local rather than to utc"
     );
 }
