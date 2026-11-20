@@ -160,7 +160,7 @@
     "web.page.title": "linkSlot · Slot 掌机管理",
     "web.rom.cheatExample": "Cheats/GBA/mgba/游戏名.cht",
     "web.rom.cheatFile": "金手指文件",
-    "web.rom.cheatHint": "相对存储卡根目录的 .cht 文件；留空恢复默认的 Cheats/平台/核心/游戏名.cht。",
+    "web.rom.cheatHint": "可手动填写路径或直接上传 .cht；留空恢复默认的 Cheats/平台/核心/游戏名.cht。",
     "web.rom.colour": "卡带颜色",
     "web.rom.colourHex": "卡带颜色十六进制",
     "web.rom.colourHint": "修改后立即写入卡带配置；下次启动或重新扫描时生效。",
@@ -340,7 +340,7 @@
     "web.rom.color_invalid": "颜色格式应为 #rrggbb。",
     "web.rom.color_saved": "卡带颜色已保存。",
     "web.rom.color_save_failed": "保存卡带颜色失败",
-    "web.rom.readonly_cheat": "设备正在游戏或同步中，暂时不能修改金手指路径。",
+    "web.rom.readonly_cheat": "设备正在游戏或同步中，暂时不能修改或上传金手指。",
     "web.rom.cheat_saved": "金手指路径已保存。",
     "web.rom.cheat_reset": "已恢复默认金手指路径。",
     "web.rom.cheat_save_failed": "保存金手指路径失败",
@@ -934,6 +934,12 @@
     "web.mod.grantAll": "一键赋权",
     "web.mod.grantAllTitle": "勾选 mod 声明的全部能力；点「保存授权」后生效。",
     "web.mod.grantedPending": "已勾选声明的权限，点「保存授权」生效。",
-    "web.rom.frontAddCurrentDesc": "使用游戏列表里已有的封面，自动套外壳。"
+    "web.rom.frontAddCurrentDesc": "使用游戏列表里已有的封面，自动套外壳。",
+    "web.rom.uploadCheat": "上传 .cht",
+    "web.rom.uploading_cheat": "正在上传金手指",
+    "web.rom.cheat_must_cht": "金手指必须是 .cht 文件",
+    "web.rom.cheat_too_large": "金手指文件不能超过 1MB",
+    "web.rom.cheat_uploaded": "金手指已上传",
+    "web.rom.cheat_upload_failed": "金手指上传失败"
   }
 }

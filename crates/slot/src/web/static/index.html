@@ -755,8 +755,10 @@
         <div class="rom-cheat-row">
           <input id="romCheatPath" class="mono" type="text" maxlength="1024" placeholder="Cheats/GBA/mgba/游戏名.cht" data-i18n-placeholder="web.rom.cheatExample">
           <button class="btn primary" type="button" id="romCheatSave" data-i18n="web.rom.savePath">保存路径</button>
+          <button class="btn secondary" type="button" id="romCheatUpload" data-i18n="web.rom.uploadCheat">上传 .cht</button>
         </div>
-        <p class="hint" data-i18n="web.rom.cheatHint">相对存储卡根目录的 .cht 文件；留空恢复默认的 Cheats/平台/核心/游戏名.cht。</p>
+        <p class="hint" data-i18n="web.rom.cheatHint">可手动填写路径或直接上传 .cht；留空恢复默认的 Cheats/平台/核心/游戏名.cht。</p>
+        <input id="romCheatFile" type="file" accept=".cht,text/plain" hidden>
       </div>
       <div class="intro-assets">
         <div class="intro-asset-row">

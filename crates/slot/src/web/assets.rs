@@ -772,6 +772,16 @@ mod tests {
     }
 
     #[test]
+    fn the_cheat_panel_can_upload_a_file() {
+        assert!(INDEX_HTML.contains("id=\"romCheatUpload\""));
+        assert!(INDEX_HTML.contains("id=\"romCheatFile\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.rom.uploadCheat\""));
+        assert!(APP_JS.contains("function uploadRomCheat"));
+        assert!(APP_JS.contains("/api/rom/cheat/upload"));
+        assert!(APP_JS.contains("web.rom.uploading_cheat"));
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");

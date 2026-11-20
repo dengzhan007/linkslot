@@ -101,6 +101,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/rom/zip/list", super::zip_import::list),
     route!(Post, "/api/rom/zip/extract", super::zip_import::extract),
     route!(Put, "/api/rom/cheat", super::roms::cheat_put),
+    route!(Put, "/api/rom/cheat/upload", super::roms::cheat_upload),
     route!(Put, "/api/rom/guide", super::roms::guide_put),
     route!(Post, "/api/rom/guide", super::roms::guide_set),
     route!(Post, "/api/library/migrate", library_migrate),

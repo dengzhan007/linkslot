@@ -1237,7 +1237,7 @@
       var control = $(id);
       if (control) control.disabled = !writable;
     });
-    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel', 'frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
+    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romCheatUpload', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel', 'frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
       var control = $(id);
       if (control) control.disabled = !writable;
     });
@@ -3946,6 +3946,50 @@
       .then(endUpload);
   }
 
+  function uploadRomCheat() {
+    var game = state.selectedRom;
+    var input = $('romCheatFile');
+    if (!game || !input || !input.files || !input.files.length) return;
+    if (!isWritable()) {
+      toast(t('web.rom.readonly_cheat'), 'warn');
+      return;
+    }
+    var file = input.files[0];
+    input.value = '';
+    if (!/\.cht$/i.test(file.name || '')) {
+      toast(t('web.rom.cheat_must_cht'), 'warn');
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      toast(t('web.rom.cheat_too_large'), 'warn');
+      return;
+    }
+    var pathInput = $('romCheatPath');
+    var customPath = pathInput ? pathInput.value.trim() : '';
+    var query =
+      '?rom=' +
+      encodePath(game.rom) +
+      (customPath ? '&path=' + encodeURIComponent(customPath) : '');
+    if (!beginUpload(t('web.rom.uploading_cheat'), file.name)) return;
+    uploadWithProgress(
+      'PUT',
+      '/api/rom/cheat/upload' + query,
+      file,
+      'text/plain; charset=utf-8',
+      setUploadProgress
+    )
+      .then(function (data) {
+        game.cheat = (data && data.cheat) || null;
+        game.has_cheat = !!game.cheat;
+        if (pathInput) pathInput.value = game.cheat || '';
+        toast(t('web.rom.cheat_uploaded'));
+      })
+      .catch(function (error) {
+        toast((error && error.message) || t('web.rom.cheat_upload_failed'), 'warn');
+      })
+      .then(endUpload);
+  }
+
   // ------------------------------------------------------------ 添加游戏
   var ADD_GAME_PLATFORMS = {
     GBA: { accept: '.gba', dir: 'GBA', hint: '.gba' },
@@ -4989,6 +5033,18 @@
     }
     var romCheatSave = $('romCheatSave');
     if (romCheatSave) romCheatSave.addEventListener('click', saveRomCheat);
+    var romCheatUpload = $('romCheatUpload');
+    if (romCheatUpload) {
+      romCheatUpload.addEventListener('click', function () {
+        var input = $('romCheatFile');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var romCheatFile = $('romCheatFile');
+    if (romCheatFile) romCheatFile.addEventListener('change', uploadRomCheat);
     var romGuideSave = $('romGuideSave');
     if (romGuideSave) romGuideSave.addEventListener('click', saveRomGuide);
     var romGuidePick = $('romGuidePick');

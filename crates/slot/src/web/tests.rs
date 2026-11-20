@@ -2581,6 +2581,80 @@ fn setting_a_cheat_path_writes_the_per_game_metadata() {
 }
 
 #[test]
+fn uploading_a_cheat_writes_the_file_and_metadata() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+
+    let default = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &query,
+        b"cheat0_code=AA",
+        true,
+    );
+    assert_eq!(default.status, 200, "{}", body_text(&default));
+    let default_body = response_json(&default);
+    assert_eq!(default_body["cheat"], "Cheats/GBA/mgba/宝可梦.cht");
+    assert_eq!(default_body["size"], 14);
+    assert_eq!(
+        std::fs::read_to_string(root.join("Cheats/GBA/mgba/宝可梦.cht")).unwrap(),
+        "cheat0_code=AA"
+    );
+
+    let custom = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &format!("{query}&path=Cheats%2FGBA%2Fcustom.cht"),
+        b"cheat1_code=BB",
+        true,
+    );
+    assert_eq!(custom.status, 200, "{}", body_text(&custom));
+    assert_eq!(
+        response_json(&custom)["cheat"],
+        "Cheats/GBA/custom.cht"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("Cheats/GBA/custom.cht")).unwrap(),
+        "cheat1_code=BB"
+    );
+    let saved = slot_store::cart_meta::read(
+        root,
+        slot_store::Platform::Gba,
+        &root.join("Games/GBA/宝可梦.gba"),
+        "宝可梦",
+    )
+    .unwrap();
+    assert_eq!(saved.cheat.as_deref(), Some("Cheats/GBA/custom.cht"));
+
+    let value = body_json(&get(&shared, "/api/roms", ""));
+    let game = value["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(game["has_cheat"], true);
+    assert_eq!(game["cheat"], "Cheats/GBA/custom.cht");
+
+    let wrong_extension = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &format!("{query}&path=Cheats%2FGBA%2Fbad.txt"),
+        b"cheat0_code=AA",
+        true,
+    );
+    assert_eq!(wrong_extension.status, 400);
+    let binary = put(&shared, "/api/rom/cheat/upload", &query, &[0xff, 0xfe], true);
+    assert_eq!(binary.status, 400);
+    let empty = put(&shared, "/api/rom/cheat/upload", &query, b"", true);
+    assert_eq!(empty.status, 400);
+    let readonly = put(&shared, "/api/rom/cheat/upload", &query, b"cheat0_code=AA", false);
+    assert_eq!(readonly.status, 403);
+}
+
+#[test]
 fn conventional_guides_and_cheats_are_found_regardless_of_case() {
     let dir = rom_fixture();
     let root = dir.path();
