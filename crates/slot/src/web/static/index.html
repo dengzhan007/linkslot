@@ -576,6 +576,14 @@
       </section>
       </div>
     <section class="card">
+      <h2 data-i18n="web.about.logExport">日志导出</h2>
+      <p class="hint"><span data-i18n="web.about.logHintPrefix">一键打包</span> <span class="mono">Logs/</span> <span data-i18n="web.about.logHintMid1">下的运行日志（含</span> <span class="mono">crash/</span> <span data-i18n="web.about.logHintMid2">崩溃记录）与版本信息，文件名带设备型号与本地时间，例如</span> <span class="mono">rg34xx_20261029223000_log.zip</span><span data-i18n="web.about.logHintTail">，便于发回分析。</span></p>
+      <div class="actions">
+        <button id="exportLogs" class="btn primary" type="button" data-i18n="web.about.logExportButton">一键导出日志</button>
+      </div>
+      <p id="exportLogsStatus" class="hint" role="status" data-i18n="web.about.logExportEmpty">尚未导出。</p>
+    </section>
+    <section class="card">
       <h2 data-i18n="web.sync.serviceLog">服务日志（最后 200 行）</h2>
       <div class="row-actions">
         <label for="logLevel" class="muted small" data-i18n="web.sync.logLevel">日志级别</label>
@@ -589,14 +597,6 @@
       </div>
       <p class="hint" data-i18n="web.sync.debugHint">调试级别会记录 WiFi 扫描、关联、DHCP 等细节，日志增长较快；排查完建议切回「信息」。</p>
       <pre class="log tall" id="syncLog" data-i18n="web.common.noLog">暂无日志</pre>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.about.logExport">日志导出</h2>
-      <p class="hint"><span data-i18n="web.about.logHintPrefix">一键打包</span> <span class="mono">Logs/</span> <span data-i18n="web.about.logHintMid1">下的运行日志（含</span> <span class="mono">crash/</span> <span data-i18n="web.about.logHintMid2">崩溃记录）与版本信息，文件名带设备型号与本地时间，例如</span> <span class="mono">rg34xx_20261029223000_log.zip</span><span data-i18n="web.about.logHintTail">，便于发回分析。</span></p>
-      <div class="actions">
-        <button id="exportLogs" class="btn primary" type="button" data-i18n="web.about.logExportButton">一键导出日志</button>
-      </div>
-      <p id="exportLogsStatus" class="hint" role="status" data-i18n="web.about.logExportEmpty">尚未导出。</p>
     </section>
     </div>
 

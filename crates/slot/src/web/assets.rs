@@ -402,6 +402,12 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"exportLogs\""));
         assert!(INDEX_HTML.contains("id=\"exportLogsStatus\""));
         assert!(APP_JS.contains("/api/logs/export"));
+        // Users look for the one-click export before the long service-log view.
+        assert!(
+            INDEX_HTML.find("id=\"exportLogs\"").unwrap()
+                < INDEX_HTML.find("id=\"syncLog\"").unwrap(),
+            "log export should precede the service log"
+        );
         assert!(INDEX_HTML.contains("id=\"upgradeProgressText\""));
         for id in [
             "uploadProgressOverlay",
