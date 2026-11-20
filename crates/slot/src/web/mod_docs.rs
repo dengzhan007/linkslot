@@ -66,6 +66,11 @@ pub(crate) fn export(_shared: &crate::web::Shared, _request: &crate::web::http::
 mod tests {
     use super::*;
 
+    const EXPORT_README: &str = include_str!("static/mod-docs/README.md");
+    const EXPORT_API: &str = include_str!("static/mod-docs/API.md");
+    const EXPORT_BRIDGE: &str = include_str!("static/mod-docs/WEB-BRIDGE.md");
+    const EXPORT_AI: &str = include_str!("static/mod-docs/AI-PROMPT.md");
+
     #[test]
     fn the_docs_archive_contains_the_ai_prompt_and_api() {
         let dir = tempfile::tempdir().unwrap();
@@ -95,5 +100,35 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         assert!(text.contains("Mod API 1.1"));
+    }
+
+    /// The embedded docs page and the export bundle are edited separately
+    /// today.  This is the cheap guard that keeps the important capability
+    /// list and the bridge contract from drifting apart before the two are
+    /// generated from one Markdown source.
+    #[test]
+    fn the_docs_page_and_export_agree_on_key_capabilities() {
+        let page = crate::web::assets::MOD_DOCS_HTML;
+        for needle in ["crypto:use", "rom:manage", "LinkSlotMod.request"] {
+            assert!(EXPORT_API.contains(needle), "API.md is missing {needle}");
+            assert!(page.contains(needle), "the docs page is missing {needle}");
+        }
+        assert!(EXPORT_BRIDGE.contains("LinkSlotMod.request"));
+        assert!(EXPORT_AI.contains("Mod API 1.1"));
+    }
+
+    #[test]
+    fn the_exported_docs_do_not_reference_removed_files_or_fixed_versions() {
+        assert!(!EXPORT_README.contains("templates/web-ui"));
+        for (name, text) in [
+            ("README.md", EXPORT_README),
+            ("API.md", EXPORT_API),
+            ("WEB-BRIDGE.md", EXPORT_BRIDGE),
+            ("AI-PROMPT.md", EXPORT_AI),
+        ] {
+            for stale in ["0.6.79", "1.0.26"] {
+                assert!(!text.contains(stale), "{name} still mentions {stale}");
+            }
+        }
     }
 }

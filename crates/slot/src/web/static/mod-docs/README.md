@@ -11,8 +11,7 @@
 | `AI-PROMPT.md` | 可直接发给 AI 的开发提示词 |
 | `API.md` | 完整 mod 清单、Lua API、执行时机、限制和 Web Bridge |
 | `WEB-BRIDGE.md` | Web 管理页能力授权与 `LinkSlotMod.request('api')` |
-| `templates/basic/` | 最小可安装 mod 模板 |
-| `templates/web-ui/` | 带管理页面的 Web Bridge 示例 |
+| `templates/basic/` | 最小可安装 mod 模板（含 `web/index.html` 管理页示例） |
 
 ## 快速开始
 
