@@ -7946,6 +7946,92 @@
 
   // ---------------------------------------------------------------- 事件
 
+  function renderBackdrops(data) {
+    var container = $('backdropList');
+    if (!container) return;
+    var rows = (data && data.platforms) || [];
+    container.textContent = '';
+    rows.forEach(function (row) {
+      var item = document.createElement('div');
+      item.className = 'net-item';
+      var preview = document.createElement('div');
+      preview.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = row.platform;
+      var state = document.createElement('div');
+      state.className = 'net-sub';
+      state.textContent = row.configured
+        ? t('web.settings.backdropsSet')
+        : t('web.settings.backdropsDefault');
+      preview.appendChild(title);
+      preview.appendChild(state);
+      item.appendChild(preview);
+      if (row.configured) {
+        var image = document.createElement('img');
+        image.alt = row.platform;
+        image.className = 'backdrop-thumb';
+        image.src = '/api/file?path=' + encodePath(row.path) + '&v=' + Date.now();
+        item.appendChild(image);
+      }
+      var upload = document.createElement('button');
+      upload.className = 'btn small';
+      upload.type = 'button';
+      upload.textContent = t('web.settings.backdropsUpload');
+      upload.setAttribute('data-backdrop-upload', row.platform);
+      item.appendChild(upload);
+      if (row.configured) {
+        var remove = document.createElement('button');
+        remove.className = 'btn danger small';
+        remove.type = 'button';
+        remove.textContent = t('web.settings.backdropsDelete');
+        remove.setAttribute('data-backdrop-delete', row.platform);
+        item.appendChild(remove);
+      }
+      container.appendChild(item);
+    });
+  }
+
+  function loadBackdrops() {
+    var container = $('backdropList');
+    if (!container) return Promise.resolve();
+    return api('/api/backdrops')
+      .then(renderBackdrops)
+      .catch(function (error) {
+        container.textContent = t('web.settings.backdropsFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function uploadBackdrop(file) {
+    var platform = state.backdropPlatform;
+    if (!platform || !file) return;
+    var status = t('web.settings.backdropsUploaded', { platform: platform });
+    putBinary('/api/backdrops?platform=' + encodeURIComponent(platform), file, file.type || 'image/png')
+      .then(function () {
+        toast(status, 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsFailed', { message: '' }));
+      });
+  }
+
+  function deleteBackdrop(platform) {
+    if (!platform) return;
+    if (!window.confirm(t('web.settings.backdropsDeleteConfirm', { platform: platform }))) {
+      return;
+    }
+    apiWrite('/api/backdrops/delete', { platform: platform })
+      .then(function () {
+        toast(t('web.settings.backdropsDeleted', { platform: platform }), 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsFailed', { message: '' }));
+      });
+  }
+
   function loadCryptoKeyStatus() {
     var status = $('webCryptoStatus');
     if (!status) return Promise.resolve();
@@ -8097,6 +8183,29 @@
     if (clearCrypto) {
       clearCrypto.addEventListener('click', function () {
         saveCryptoKey(true);
+      });
+    }
+    var backdropInput = $('backdropInput');
+    if (backdropInput) {
+      backdropInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        uploadBackdrop(file);
+      });
+    }
+    var backdropList = $('backdropList');
+    if (backdropList) {
+      backdropList.addEventListener('click', function (event) {
+        var upload = event.target.closest('[data-backdrop-upload]');
+        if (upload) {
+          state.backdropPlatform = upload.getAttribute('data-backdrop-upload');
+          $('backdropInput').click();
+          return;
+        }
+        var remove = event.target.closest('[data-backdrop-delete]');
+        if (remove) {
+          deleteBackdrop(remove.getAttribute('data-backdrop-delete'));
+        }
       });
     }
     var form = $('webSettingsForm');
@@ -9034,6 +9143,7 @@
       refreshStatus().catch(function () {});
       loadWebSettings();
       loadCryptoKeyStatus();
+      loadBackdrops();
       loadUpgradeStatus();
       startPolling();
     });

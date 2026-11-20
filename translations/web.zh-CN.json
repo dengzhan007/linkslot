@@ -895,6 +895,16 @@
     "web.settings.cryptoCleared": "已清除自定义密钥，恢复设备默认密钥",
     "web.settings.cryptoFailed": "保存加密密钥失败：{message}",
     "web.settings.cryptoChangeConfirm": "修改加密密钥后，之前用旧密钥加密的数据将无法解密。确定继续？",
-    "web.settings.cryptoKeyRequired": "请输入加密密钥"
+    "web.settings.cryptoKeyRequired": "请输入加密密钥",
+    "web.settings.backdropsTitle": "机种背景图",
+    "web.settings.backdropsHint": "为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。",
+    "web.settings.backdropsSet": "已设置",
+    "web.settings.backdropsDefault": "使用默认背景",
+    "web.settings.backdropsUpload": "上传",
+    "web.settings.backdropsDelete": "删除",
+    "web.settings.backdropsDeleteConfirm": "删除 {platform} 的自定义背景图？",
+    "web.settings.backdropsUploaded": "{platform} 背景图已上传，重启掌机后生效",
+    "web.settings.backdropsDeleted": "{platform} 背景图已删除",
+    "web.settings.backdropsFailed": "背景图操作失败：{message}"
   }
 }

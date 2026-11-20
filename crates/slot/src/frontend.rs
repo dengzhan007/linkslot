@@ -794,6 +794,7 @@ impl Frontend {
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);
         crate::boot_time::mark("wallpaper");
+        self.upload_collection_backdrops(compositor);
     }
 
     fn poll_ui_faces(&mut self, compositor: &mut Compositor) {
@@ -989,6 +990,29 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+    }
+
+    fn upload_collection_backdrops(&mut self, compositor: &mut Compositor) {
+        let Some(root) = self.session.app().root().map(Path::to_path_buf) else {
+            return;
+        };
+        let dir = root.join("linkSlot/Backdrops");
+        for (kind, file) in [
+            (slot_ui::CollectionKind::Gba, "gba.png"),
+            (slot_ui::CollectionKind::Gb, "gb.png"),
+            (slot_ui::CollectionKind::Gbc, "gbc.png"),
+            (slot_ui::CollectionKind::Fc, "fc.png"),
+            (slot_ui::CollectionKind::Sfc, "sfc.png"),
+            (slot_ui::CollectionKind::Md, "md.png"),
+        ] {
+            let face = slot_ui::wallpaper_face(&dir.join(file));
+            let Some(rgba) = face else {
+                self.session.app_mut().set_collection_backdrop(kind, None);
+                continue;
+            };
+            let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+            self.session.app_mut().set_collection_backdrop(kind, Some(id));
+        }
     }
 
     fn upload_wallpaper(&mut self, compositor: &mut Compositor) {

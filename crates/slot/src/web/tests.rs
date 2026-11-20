@@ -1896,6 +1896,35 @@ fn crypto_endpoints_round_trip_and_reject_wrong_keys() {
 }
 
 #[test]
+fn backdrop_upload_is_scoped_and_can_be_deleted() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGMUkdP4z4AHMOGTHD4KAGhbAWkfkDthAAAAAElFTkSuQmCC")
+        .unwrap();
+    let saved = put(&shared, "/api/backdrops", "platform=GBA", &png, true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Backdrops/gba.png").is_file());
+    let list = body_json(&get(&shared, "/api/backdrops", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    assert_eq!(gba["configured"], true);
+
+    let removed = post(
+        &shared,
+        "/api/backdrops/delete",
+        serde_json::json!({"platform": "GBA"}),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
+}
+
+#[test]
 fn a_user_crypto_key_is_persisted_and_used_by_default() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

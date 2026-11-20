@@ -1002,6 +1002,14 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         </form>
       </section>
       <section class="card">
+        <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
+        <p class="hint" data-i18n="web.settings.backdropsHint">
+          为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
+        </p>
+        <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
+        <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
+      </section>
+      <section class="card">
         <h2 data-i18n="web.settings.uploadTitle">上传限制</h2>
         <form id="webSettingsForm">
           <div class="field">

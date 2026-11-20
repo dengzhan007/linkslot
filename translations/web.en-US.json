@@ -895,6 +895,16 @@
     "web.settings.cryptoCleared": "Custom key cleared; using the device default key",
     "web.settings.cryptoFailed": "Could not save encryption key: {message}",
     "web.settings.cryptoChangeConfirm": "Changing the encryption key makes data encrypted with the old key undecryptable. Continue?",
-    "web.settings.cryptoKeyRequired": "Enter an encryption key"
+    "web.settings.cryptoKeyRequired": "Enter an encryption key",
+    "web.settings.backdropsTitle": "Platform backgrounds",
+    "web.settings.backdropsHint": "Upload a full-screen PNG/JPEG for each platform. Restart the handheld to apply it to that platform shelf.",
+    "web.settings.backdropsSet": "Custom",
+    "web.settings.backdropsDefault": "Default background",
+    "web.settings.backdropsUpload": "Upload",
+    "web.settings.backdropsDelete": "Remove",
+    "web.settings.backdropsDeleteConfirm": "Remove the custom background for {platform}?",
+    "web.settings.backdropsUploaded": "{platform} background uploaded; restart the handheld to apply it",
+    "web.settings.backdropsDeleted": "{platform} background removed",
+    "web.settings.backdropsFailed": "Background operation failed: {message}"
   }
 }

@@ -1744,6 +1744,8 @@ pub struct App {
     previous_run_note: Option<String>,
     shelf_backdrop: Option<TexId>,
     collection_overlays: [Option<TexId>; COLLECTION_KINDS],
+    /// Per-machine background images uploaded from the Web settings page.
+    collection_backdrops: [Option<TexId>; COLLECTION_KINDS],
     /// Per-rack nameplate drawn inside the cartridge slot (built-in plate or
     /// the card's `System/linkSlot/assets/carts/slot_back_*.png`).
     collection_slot_back: [Option<(TexId, u32, u32)>; COLLECTION_KINDS],
@@ -2159,6 +2161,7 @@ impl App {
             previous_run_note: None,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
+            collection_backdrops: [None; COLLECTION_KINDS],
             collection_slot_back: [None; COLLECTION_KINDS],
             battery_percent: slot_ui::Printed::default(),
             bolt: None,
@@ -3304,6 +3307,10 @@ impl App {
         self.shelf_backdrop = Some(face);
     }
 
+    pub fn set_collection_backdrop(&mut self, kind: slot_ui::CollectionKind, face: Option<TexId>) {
+        self.collection_backdrops[kind.index()] = face;
+    }
+
     pub fn set_collection_overlay(&mut self, kind: slot_ui::CollectionKind, face: TexId) {
         self.collection_overlays[kind.index()] = Some(face);
     }
@@ -3322,6 +3329,10 @@ impl App {
         kind: slot_ui::CollectionKind,
     ) -> Option<(TexId, u32, u32)> {
         self.collection_slot_back[kind.index()]
+    }
+
+    fn collection_backdrop(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
+        self.collection_backdrops[kind.index()].or(self.wallpaper)
     }
 
     fn collection_overlay(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
@@ -9969,7 +9980,7 @@ impl App {
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 let plate = self.collection_slot_back(kind);
                 draw_backdrop(
-                    self.wallpaper,
+                    self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
@@ -10104,7 +10115,7 @@ impl App {
                     let accent = self.shelves[self.shelf_at].0.accent();
                     let kind = self.shelves[self.shelf_at].0.collection_kind();
                     draw_backdrop(
-                        self.wallpaper,
+                        self.collection_backdrop(kind),
                         self.shelf_backdrop,
                         accent,
                         kind,
@@ -10120,7 +10131,7 @@ impl App {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 draw_backdrop(
-                    self.wallpaper,
+                    self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
@@ -10561,7 +10572,7 @@ impl App {
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
         draw_backdrop(
-            self.wallpaper,
+            self.collection_backdrop(kind),
             self.shelf_backdrop,
             accent,
             kind,

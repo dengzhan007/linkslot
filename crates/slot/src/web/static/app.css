@@ -853,6 +853,13 @@ pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
 .net-item .grow { flex: 1; min-width: 120px; }
 .net-item b { font-size: 13px; overflow-wrap: anywhere; }
 .net-item .net-sub { color: var(--muted); font-size: 12px; }
+.net-item .backdrop-thumb {
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
 
 .signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
 .signal i { width: 3px; border-radius: 1px; background: var(--border); }
