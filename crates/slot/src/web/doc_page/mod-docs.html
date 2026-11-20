@@ -432,6 +432,10 @@ accent  #cfcfcf
           <li><span class="mono">POST /api/files/upload?path=</span><span>原始字节上传；导入 mod 的图片、字体、主题文件走这里</span></li>
           <li><span class="mono">POST /api/files/mkdir</span><span>创建目录；导入 mod 前先建 <span class="mono">web/</span> 等子目录</span></li>
           <li><span class="mono">GET /api/status</span><span>设备是否可写、当前阶段等基础状态</span></li>
+          <li><span class="mono">GET/POST /api/clock</span><span>读取设备时间/时区，或请求用浏览器时间校准</span></li>
+          <li><span class="mono">POST /api/network/save</span><span>保存 WiFi 凭据，不切换当前网络</span></li>
+          <li><span class="mono">POST /api/network/connect</span><span>切换并连接 WiFi</span></li>
+          <li><span class="mono">POST /api/network/forget</span><span>忘记已保存的 WiFi；当前连接会被拒绝</span></li>
           <li><span class="mono">POST /api/crypto/encrypt</span><span>使用设备密钥或调用方密钥加密文本</span></li>
           <li><span class="mono">POST /api/crypto/decrypt</span><span>解密文本；失败统一报告密钥错误</span></li>
         </ul>
@@ -593,6 +597,10 @@ LinkSlotMod.ready.then(function (info) {
       <li><span class="mono">POST /api/mods/test</span><span>linkSlot mods test --profile</span></li>
       <li><span class="mono">POST /api/mods/check</span><span>linkSlot mods check --id [--action]</span></li>
       <li><span class="mono">GET /api/status</span><span>Writability and device state.</span></li>
+      <li><span class="mono">GET/POST /api/clock</span><span>Read device time/zone or set it from the browser.</span></li>
+      <li><span class="mono">POST /api/network/save</span><span>Save Wi-Fi credentials without switching.</span></li>
+      <li><span class="mono">POST /api/network/connect</span><span>Switch and connect Wi-Fi.</span></li>
+      <li><span class="mono">POST /api/network/forget</span><span>Forget a saved Wi-Fi; the connected one is refused.</span></li>
     </ul>
   </details>
 

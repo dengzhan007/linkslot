@@ -9302,22 +9302,36 @@
     }
   }
 
+  /// Keep the "device time" line roughly current while the settings page is
+  /// open; the clock only needs minute precision, so the 30 s status poll is
+  /// enough and does not add another timer.
+  function refreshClockIfVisible() {
+    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'general') {
+      loadClock().catch(function () {});
+    }
+  }
+
   function startPolling() {
     // The status chip needs a modest heartbeat; the network page is refreshed
     // only when it becomes visible, after an action, or when the tab regains
     // focus.  There is no background network-script polling.
     setInterval(function () {
-      if (!document.hidden) refreshStatus().catch(function () {});
+      if (!document.hidden) {
+        refreshStatus().catch(function () {});
+        refreshClockIfVisible();
+      }
     }, STATUS_POLL_MS);
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) {
         refreshStatus().catch(function () {});
         refreshNetworkIfVisible();
+        refreshClockIfVisible();
       }
     });
     window.addEventListener('focus', function () {
       refreshStatus().catch(function () {});
       refreshNetworkIfVisible();
+      refreshClockIfVisible();
     });
   }
 
