@@ -47,6 +47,7 @@
     frontEditor: null,
     frontCardTarget: null,
     romAchToken: 0,
+    romShaToken: 0,
     coverGame: null,
     coverImage: null,
     coverZoom: 1,
@@ -1584,11 +1585,13 @@
     var count = $('romAchCount');
     if (!box || !icons || !count || !game || !game.platform || !game.stem) return;
     var token = state.romAchToken;
+    var identity = game.sha256
+      ? '&sha256=' + encodeURIComponent(game.sha256)
+      : '&stem=' + encodeURIComponent(game.stem);
     fetch(
       '/api/achievements/game?platform=' +
         encodeURIComponent(game.platform) +
-        '&stem=' +
-        encodeURIComponent(game.stem),
+        identity,
       { cache: 'no-store' }
     )
       .then(function (response) {
@@ -1662,6 +1665,59 @@
       icons.appendChild(more);
     }
     box.hidden = false;
+  }
+
+  function clearRomSha256() {
+    state.romShaToken += 1;
+    var input = $('romDialogSha256');
+    if (input) {
+      input.value = '';
+      input.placeholder = '—';
+    }
+    var button = $('romCopySha256');
+    if (button) button.disabled = true;
+  }
+
+  function renderRomSha256(game) {
+    var input = $('romDialogSha256');
+    var button = $('romCopySha256');
+    if (!input) return;
+    state.romShaToken += 1;
+    var token = state.romShaToken;
+    input.value = (game && game.sha256) || '';
+    input.placeholder = t('web.rom.sha256Loading');
+    if (button) button.disabled = !input.value;
+    if (!game || game.sha256 || !game.rom) return;
+    fetch('/api/rom/sha256?rom=' + encodePath(game.rom), { cache: 'no-store' })
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        if (token !== state.romShaToken) return;
+        var digest = (data && data.sha256) || '';
+        if (!digest) {
+          input.placeholder = t('web.rom.sha256Failed');
+          return;
+        }
+        game.sha256 = digest;
+        input.value = digest;
+        if (button) button.disabled = false;
+      })
+      .catch(function () {
+        if (token === state.romShaToken) input.placeholder = t('web.rom.sha256Failed');
+      });
+  }
+
+  function copyRomSha256() {
+    var input = $('romDialogSha256');
+    if (!input || !input.value) return;
+    copyPlainText(input.value)
+      .then(function () {
+        toast(t('web.rom.sha256Copied'));
+      })
+      .catch(function () {
+        toast(t('web.files.copyFailed'), 'warn');
+      });
   }
 
   function renderRomAssets(game) {
@@ -4521,6 +4577,7 @@
     $('romDialogFile').value = game.file || '';
     $('romDialogPath').value = game.rom || '';
     $('romDialogSize').value = fmtBytes(game.size);
+    renderRomSha256(game);
     var isFc = String(game.platform || '').toUpperCase() === 'FC';
     var modelField = $('romModelField');
     if (modelField) modelField.hidden = !isFc;
@@ -4551,6 +4608,7 @@
     closeFrontAddDialog();
     closeFrontCardDialog();
     clearRomAchievements();
+    clearRomSha256();
     var dialog = $('romDialog');
     if (dialog && dialog.open) dialog.close();
     state.selectedRom = null;
@@ -4894,7 +4952,10 @@
     )
       .then(function (result) {
         game.size = (result && result.size) || file.size;
+        game.sha256 = (result && result.sha256) || null;
         $('romDialogSize').value = fmtBytes(game.size);
+        renderRomSha256(game);
+        loadRomAchievements(game);
         renderRoms();
         toast(t('web.rom.replaced'), 'ok');
       })
@@ -4989,6 +5050,7 @@
       closeFrontAddDialog();
       closeFrontCardDialog();
       clearRomAchievements();
+      clearRomSha256();
       state.selectedRom = null;
     });
     var romColor = $('romColor');
@@ -5146,6 +5208,8 @@
     }
     var romCheatFile = $('romCheatFile');
     if (romCheatFile) romCheatFile.addEventListener('change', uploadRomCheat);
+    var romCopySha256 = $('romCopySha256');
+    if (romCopySha256) romCopySha256.addEventListener('click', copyRomSha256);
     var romGuideSave = $('romGuideSave');
     if (romGuideSave) romGuideSave.addEventListener('click', saveRomGuide);
     var romGuidePick = $('romGuidePick');

@@ -692,6 +692,14 @@
         <label for="romDialogSize" data-i18n="web.common.size">大小</label>
         <input id="romDialogSize" type="text" readonly>
       </div>
+      <div class="field">
+        <label for="romDialogSha256" data-i18n="web.rom.sha256">SHA256</label>
+        <div class="rom-cheat-row">
+          <input id="romDialogSha256" class="mono" type="text" readonly placeholder="—" data-i18n-placeholder="web.rom.sha256Loading">
+          <button class="btn ghost small" type="button" id="romCopySha256" data-i18n="web.common.copy">复制</button>
+        </div>
+        <p class="hint" data-i18n="web.rom.sha256Hint">ROM 内容的 SHA256，可用于校验版本或匹配成就数据。</p>
+      </div>
       </div>
       <div class="rom-panel" data-rom-panel="appearance" hidden>
       <div class="field">

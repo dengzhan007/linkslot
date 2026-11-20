@@ -80,6 +80,7 @@ pub const ROUTES: &[Route] = &[
     route!(Put, "/api/play/save", super::play::save_put),
     route!(Get, "/api/roms", w_roms_list),
     route!(Get, "/api/rom/cover", super::roms::cover),
+    route!(Get, "/api/rom/sha256", super::roms::sha256_get),
     route!(Put, "/api/rom/cover", super::roms::cover_put),
     route!(Get, "/api/rom/intro", super::roms::intro_get),
     route!(Put, "/api/rom/intro", super::roms::intro_put),

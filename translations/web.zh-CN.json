@@ -943,6 +943,12 @@
     "web.rom.cheat_upload_failed": "金手指上传失败",
     "web.rom.achievementsTitle": "已解锁成就",
     "web.rom.achNoneUnlocked": "还没有解锁成就",
-    "web.rom.achMoreTitle": "还有 {count} 个"
+    "web.rom.achMoreTitle": "还有 {count} 个",
+    "web.common.copy": "复制",
+    "web.rom.sha256": "SHA256",
+    "web.rom.sha256Loading": "计算中…",
+    "web.rom.sha256Failed": "读取失败",
+    "web.rom.sha256Copied": "SHA256 已复制",
+    "web.rom.sha256Hint": "ROM 内容的 SHA256，可用于校验版本或匹配成就数据。"
   }
 }

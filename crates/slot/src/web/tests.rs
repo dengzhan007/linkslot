@@ -2655,6 +2655,35 @@ fn uploading_a_cheat_writes_the_file_and_metadata() {
 }
 
 #[test]
+fn the_content_hash_is_available_for_the_game_detail() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+    let expected = crate::rom_id::sha256_file(&root.join("Games/GBA/宝可梦.gba")).unwrap();
+
+    let response = get(&shared, "/api/rom/sha256", &query);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["sha256"], expected);
+
+    // Most rows come back with the cached hash in the list; either way the
+    // detail can fall back to the endpoint above.
+    let value = body_json(&get(&shared, "/api/roms", ""));
+    let game = value["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    if let Some(cached) = game["sha256"].as_str() {
+        assert_eq!(cached, expected);
+    }
+
+    let again = get(&shared, "/api/rom/sha256", &query);
+    assert_eq!(response_json(&again)["sha256"], expected);
+}
+
+#[test]
 fn conventional_guides_and_cheats_are_found_regardless_of_case() {
     let dir = rom_fixture();
     let root = dir.path();

@@ -802,6 +802,21 @@ mod tests {
     }
 
     #[test]
+    fn the_game_detail_shows_the_content_hash() {
+        for id in ["romDialogSha256", "romCopySha256"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        for function in ["function renderRomSha256", "function copyRomSha256"] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+        assert!(APP_JS.contains("/api/rom/sha256"));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.rom.sha256\""));
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");

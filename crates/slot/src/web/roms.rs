@@ -49,6 +49,7 @@ struct Entry {
     cheat: Option<String>,
     guide: Option<String>,
     has_guide: bool,
+    sha256: Option<String>,
 }
 
 /// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"}`.
@@ -1239,6 +1240,39 @@ pub(super) fn color_put(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/rom/sha256?rom=Games/GBA/Game.gba` — the content hash.  Most rows
+/// already have it in the cart metadata; a newly added or renamed ROM is hashed
+/// on first request and cached for the next `/api/roms` response.
+pub(super) fn sha256_get(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let entry = find(shared, request)?;
+        if let Some(digest) = entry.sha256 {
+            return Ok(Response::json(200, json!({"sha256": digest})));
+        }
+        let path = shared.root.join(&entry.rom);
+        let digest = crate::rom_id::sha256_file(&path)
+            .map_err(|error| Response::error(500, format!("计算 SHA256 失败：{error}")))?;
+        if let Some(meta) = slot_store::cart_meta::read(
+            &shared.root,
+            entry.cart.platform,
+            &path,
+            &entry.cart.stem,
+        ) {
+            if let (Some(size), Some(mtime)) = (meta.size, meta.mtime) {
+                let _ = slot_store::cart_meta::set_sha256(
+                    &shared.root,
+                    &path,
+                    &digest,
+                    size,
+                    mtime,
+                );
+            }
+        }
+        Ok(Response::json(200, json!({"sha256": digest})))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `PUT /api/rom/cheat?rom=Games/GBA/Game.gba` — JSON
 /// `{"cheat":"Cheats/GBA/mgba/Game.cht"}`.  An empty string clears the override
 /// and restores the conventional `Cheats/<platform>/<core>/<stem>.cht` lookup.
@@ -2078,6 +2112,7 @@ fn entry_value(entry: &Entry) -> Value {
         "cover_width": entry.cover_width,
         "cover_height": entry.cover_height,
         "color": entry.color,
+        "sha256": entry.sha256,
     })
 }
 
@@ -2132,6 +2167,7 @@ fn collect(root: &Path) -> Result<Vec<Entry>, Response> {
             cheat,
             guide,
             has_guide,
+            sha256: meta.and_then(|meta| meta.sha256.clone()),
         });
     }
     Ok(entries)

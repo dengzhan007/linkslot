@@ -943,6 +943,12 @@
     "web.rom.cheat_upload_failed": "Cheat upload failed",
     "web.rom.achievementsTitle": "Unlocked achievements",
     "web.rom.achNoneUnlocked": "No achievements unlocked yet",
-    "web.rom.achMoreTitle": "{count} more"
+    "web.rom.achMoreTitle": "{count} more",
+    "web.common.copy": "Copy",
+    "web.rom.sha256": "SHA256",
+    "web.rom.sha256Loading": "Calculating…",
+    "web.rom.sha256Failed": "Could not read",
+    "web.rom.sha256Copied": "SHA256 copied",
+    "web.rom.sha256Hint": "SHA256 of the ROM content; useful for verifying a version or matching achievements."
   }
 }
