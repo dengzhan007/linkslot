@@ -4190,49 +4190,12 @@ impl App {
         self.core_faces_stem = None;
     }
 
-    /// Re-read cart labels after the Web page or a manual mod edits a cover,
-    /// intro or guide.  ROM bytes share the same path, so only the label and
-    /// resource metadata can change here.
+    /// Re-read the library after the Web page or a manual mod edited ROMs,
+    /// folders, covers or sidecars.  This has to rebuild the shelf table and
+    /// the folder catalog: a file moved into or out of a directory changes the
+    /// browse sets, not only the cart labels.
     fn refresh_library_after_web(&mut self) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let carts = match slot_store::scan_quiet(&root) {
-            Ok(carts) => carts,
-            Err(error) => {
-                eprintln!("slot: web library refresh: {error}");
-                return;
-            }
-        };
-        let _ = slot_store::cart_meta::ensure_all(&root, &carts);
-        let labels: HashMap<PathBuf, (Option<PathBuf>, Option<slot_store::ShellChoice>, slot_store::CartModel, Option<PathBuf>)> = carts
-            .into_iter()
-            .map(|cart| {
-                (
-                    cart.rom.clone(),
-                    (cart.label, cart.shell, cart.model, cart.front),
-                )
-            })
-            .collect();
-        let refresh = |cart: &mut Cart| {
-            if let Some((label, shell, model, front)) = labels.get(&cart.rom) {
-                cart.label = label.clone();
-                cart.shell = *shell;
-                cart.model = *model;
-                cart.front = front.clone();
-            }
-        };
-        for (_, shelf) in &mut self.shelves {
-            for cart in &mut shelf.carts {
-                refresh(cart);
-            }
-        }
-        if let Some(view) = &mut self.folder_view {
-            for cart in &mut view.shelf.carts {
-                refresh(cart);
-            }
-        }
-        self.invalidate_cart_faces();
+        self.reload_shelves();
     }
 
     pub(crate) fn fallback_cover_enabled(&self) -> bool {
@@ -6125,6 +6088,16 @@ impl App {
 
     pub fn apply(&mut self, action: Action) {
         self.last_input_at = self.now();
+        // The browser can edit `Games/` while the Web service is still up on
+        // the device.  Pick that up before the first shelf key, so folder mode
+        // never has to wait for a reboot (or for the service to be stopped).
+        if self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed())
+        {
+            self.refresh_library_after_web();
+        }
         // A notice is not a dialog: the press that dismisses it still does its
         // usual job, so play never stalls behind the card.  Achievement notices
         // stay for their full five seconds; only SELECT closes them early.
@@ -7224,18 +7197,99 @@ impl App {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let carts = slot_store::scan_quiet(&root).unwrap_or_default();
+        let carts = match slot_store::scan_quiet(&root) {
+            Ok(carts) => carts,
+            Err(error) => {
+                eprintln!("slot: library refresh: {error}");
+                return;
+            }
+        };
+        // Cards added or moved by the Web page may not have metadata rows yet.
+        let _ = slot_store::cart_meta::ensure_all(&root, &carts);
         let folder_catalog = FolderCatalog::build(&root, &carts);
-        if let Some(mut view) = self.folder_view.take() {
-            self.invalidated_faces.extend(view.shelf.take_faces());
+
+        let current = self.shelves[self.shelf_at].0.key();
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let folder_mode = self.folder_mode;
+        let folder_path = if folder_mode {
+            self.current_group_path()
+        } else {
+            None
+        };
+        // Keep every rack's cursor where it was; a Web-side move should not
+        // send the player back to the first cartridge of every platform.
+        let mut cursors: Vec<(String, Option<(Platform, String)>)> = self
+            .shelves
+            .iter()
+            .map(|(rack, shelf)| {
+                let cursor = shelf
+                    .carts
+                    .get(shelf.index)
+                    .map(|cart| (cart.platform, cart.stem.clone()));
+                (rack.key(), cursor)
+            })
+            .collect();
+        if folder_mode {
+            if let Some(cart) = &selected {
+                if let Some(entry) = cursors.iter_mut().find(|(key, _)| *key == current) {
+                    entry.1 = Some((cart.platform, cart.stem.clone()));
+                }
+            }
         }
-        self.bump_face_generation();
+
+        // Drops the full shelves' and the folder view's covers together; the
+        // rebuilt shelves request fresh ones through the normal face path.
+        self.invalidate_cart_faces();
+        self.folder_view = None;
+        self.folder_mode = false;
+        self.folder_anim = None;
         self.shelves = shelves_of(carts, &self.state);
         self.folder_catalog = folder_catalog;
-        self.folder_mode = false;
-        self.shelf_at = self.shelf_at.min(self.shelves.len().saturating_sub(1));
-        self.invalidate_cart_faces();
-        self.restore_folder_mode();
+        self.shelf_at = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == current)
+            .unwrap_or(self.shelf_at.min(self.shelves.len().saturating_sub(1)));
+        for (rack, shelf) in &mut self.shelves {
+            let Some((_, Some((platform, stem)))) =
+                cursors.iter().find(|(key, _)| *key == rack.key())
+            else {
+                continue;
+            };
+            if let Some(index) = shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == *platform && cart.stem == *stem)
+            {
+                shelf.select(index);
+            }
+        }
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        self.invalidate_shelf_playtime();
+
+        if folder_mode {
+            self.state.folder_mode = true;
+            self.state.folder_path = folder_path;
+            self.state.shelf = Some(current);
+            self.state.shelf_cart = selected.as_ref().map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+            self.restore_folder_mode();
+            if !self.folder_mode && !self.state.folder_mode {
+                // The move removed the last browsable folder; make sure the
+                // next boot does not try to restore it again.
+                self.persist();
+            }
+        }
+        if !self.folder_mode && self.shelves[self.shelf_at].1.carts.is_empty() {
+            if let Some(next) = self.shelves.iter().position(|(_, shelf)| !shelf.carts.is_empty()) {
+                self.shelf_at = next;
+            }
+        }
     }
 
     pub fn transfer_preview_cart(&self) -> Option<Cart> {
@@ -18036,6 +18090,57 @@ mod folder_tests {
         });
         assert_eq!(app.selected_stem(), Some("耀西岛"));
         assert!(app.folder_mode(), "a search hit closed folder mode");
+    }
+
+    #[test]
+    fn a_web_move_into_a_new_folder_rebuilds_the_catalog_without_reboot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let games = root.join("Games/GBA");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::write(games.join("Game.gba"), b"rom").unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let mut app = App::new(carts);
+        app.root = Some(root.to_path_buf());
+        assert!(!app.folder_mode());
+
+        // The Web file manager moves the only ROM into a new folder.
+        let folder = games.join("动作");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::rename(games.join("Game.gba"), folder.join("Game.gba")).unwrap();
+        app.refresh_library_after_web();
+
+        app.apply_at(Action::GbaDown(Btn::Select), 0);
+        app.update(1.01);
+        assert!(
+            app.folder_mode(),
+            "the Web move left folder mode unavailable until a reboot"
+        );
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+        assert_eq!(app.selected_stem(), Some("Game"));
+    }
+
+    #[test]
+    fn a_web_move_that_empties_the_browsed_folder_leaves_folder_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let games = root.join("Games/GBA");
+        let folder = games.join("动作");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Game.gba"), b"rom").unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let mut app = App::new(carts);
+        app.root = Some(root.to_path_buf());
+        enter(&mut app);
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+
+        std::fs::rename(folder.join("Game.gba"), games.join("Game.gba")).unwrap();
+        app.refresh_library_after_web();
+        assert!(
+            !app.folder_mode(),
+            "folder mode survived a library with no folders left"
+        );
+        assert!(!app.state.folder_mode);
     }
 
     #[test]
