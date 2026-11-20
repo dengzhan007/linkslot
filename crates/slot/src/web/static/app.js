@@ -9155,6 +9155,26 @@
     }
   }
 
+  function bindSearchFields() {
+    var fields = document.querySelectorAll('.search-field');
+    Array.prototype.forEach.call(fields, function (field) {
+      var input = field.querySelector('input');
+      var clear = field.querySelector('.search-clear');
+      if (!input || !clear) return;
+      clear.addEventListener('click', function () {
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      });
+      input.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && input.value) {
+          input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+    });
+  }
+
   function bindTabs() {
     window.addEventListener('hashchange', function () {
       showTab(currentTab());
@@ -10077,6 +10097,7 @@
     bindTabs();
     bindPageSwitches();
     bindRomTabs();
+    bindSearchFields();
     bindRoms();
     bindFrontEditor();
     bindUpload();

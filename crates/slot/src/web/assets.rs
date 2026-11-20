@@ -817,6 +817,28 @@ mod tests {
     }
 
     #[test]
+    fn search_fields_share_one_styled_component() {
+        assert_eq!(
+            INDEX_HTML
+                .matches("class=\"search-field rom-search\"")
+                .count(),
+            4,
+            "all four search boxes should use the shared field wrapper"
+        );
+        assert_eq!(INDEX_HTML.matches("class=\"search-clear\"").count(), 4);
+        for id in ["romSearch", "achGameFilter", "savesSearch", "fileSearch"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "search input {id} is missing"
+            );
+        }
+        assert!(APP_JS.contains("function bindSearchFields"));
+        assert!(APP_JS.contains("querySelectorAll('.search-field')"));
+        assert!(APP_CSS.contains(".search-field:focus-within"));
+        assert!(APP_CSS.contains(":placeholder-shown + .search-clear"));
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");

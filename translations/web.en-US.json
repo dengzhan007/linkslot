@@ -949,6 +949,8 @@
     "web.rom.sha256Loading": "Calculating…",
     "web.rom.sha256Failed": "Could not read",
     "web.rom.sha256Copied": "SHA256 copied",
-    "web.rom.sha256Hint": "SHA256 of the ROM content; useful for verifying a version or matching achievements."
+    "web.rom.sha256Hint": "SHA256 of the ROM content; useful for verifying a version or matching achievements.",
+    "web.common.search": "Search",
+    "web.common.clearSearch": "Clear search"
   }
 }

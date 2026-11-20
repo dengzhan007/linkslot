@@ -97,7 +97,11 @@
         <button class="chip" type="button" data-platform="SFC">SFC</button>
         <button class="chip" type="button" data-platform="MD">MD</button>
       </div>
-      <input class="rom-search" id="romSearch" type="search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" autocomplete="off">
+      <div class="search-field rom-search">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+        <input id="romSearch" type="search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+        <button class="search-clear" type="button" data-search-clear="romSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+      </div>
       <button class="btn primary" type="button" id="addGame" title="选择机种并上传一个 ROM" data-i18n-title="web.roms.addTitle" data-i18n="web.roms.add">添加游戏</button>
       <button class="btn ghost" type="button" id="collectionImport" title="导入合集，或导入单个游戏包" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入游戏/合集</button>
       <button class="btn ghost" type="button" id="collectionExport" disabled title="先在平台上选中一个集合" data-i18n-title="web.roms.exportTitle" data-i18n="web.roms.export">导出合集</button>
@@ -143,8 +147,11 @@
       <div data-ach-panel="pack" hidden>
         <div class="ach-head">
           <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
-          <input class="rom-search" id="achGameFilter" type="search" autocomplete="off"
-                 data-i18n-placeholder="web.achievements.search">
+          <div class="search-field rom-search">
+            <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+            <input id="achGameFilter" type="search" autocomplete="off" placeholder="搜索游戏" data-i18n-placeholder="web.achievements.search" data-i18n-aria="web.common.search">
+            <button class="search-clear" type="button" data-search-clear="achGameFilter" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+          </div>
           <select id="achGameSelect"></select>
           <span id="achSummary" class="muted small"></span>
         </div>
@@ -164,7 +171,11 @@
       <button class="btn" type="button" id="refreshSaves" data-i18n="web.saves.refresh">刷新存档</button>
       <span class="muted small" id="savesSummary" data-i18n="web.common.reading">正在读取…</span>
       <div class="toolbar-filter">
-        <input class="rom-search" id="savesSearch" type="search" placeholder="搜索游戏名、机种或核心" data-i18n-placeholder="web.saves.searchPlaceholder" autocomplete="off">
+        <div class="search-field rom-search">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+          <input id="savesSearch" type="search" placeholder="搜索游戏名、机种或核心" data-i18n-placeholder="web.saves.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+          <button class="search-clear" type="button" data-search-clear="savesSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+        </div>
         <select id="savesSort" class="sort-select" aria-label="排序" data-i18n-aria="web.saves.sortLabel">
           <option value="recent" data-i18n="web.saves.sortRecent">最近活动</option>
           <option value="name" data-i18n="web.saves.sortName">名称</option>
@@ -191,7 +202,11 @@
       </h2>
       <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、mod 与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
       <div class="file-tools">
-        <input class="rom-search" id="fileSearch" type="search" placeholder="搜索当前目录" data-i18n-placeholder="web.files.searchPlaceholder" autocomplete="off">
+        <div class="search-field rom-search">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+          <input id="fileSearch" type="search" placeholder="搜索当前目录" data-i18n-placeholder="web.files.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+          <button class="search-clear" type="button" data-search-clear="fileSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+        </div>
         <select id="fileSort" class="sort-select" aria-label="排序" data-i18n-aria="web.files.sortLabel">
           <option value="name" data-i18n="web.files.sortName">名称</option>
           <option value="size" data-i18n="web.files.sortSize">大小</option>

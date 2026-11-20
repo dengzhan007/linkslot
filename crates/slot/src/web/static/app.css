@@ -1110,6 +1110,88 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
 }
 
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text);
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--input-focus);
+}
+.search-field .search-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.search-field:focus-within .search-icon {
+  stroke: var(--accent);
+}
+.search-field input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+}
+.search-field input[type="search"]:focus {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.search-field input[type="search"]::-webkit-search-cancel-button,
+.search-field input[type="search"]::-webkit-search-decoration {
+  appearance: none;
+  -webkit-appearance: none;
+}
+/* Empty fields hide the clear affordance without JS toggling; this also works
+   when the value is reset programmatically (for example, an achievements
+   refresh resetting its filter). */
+.search-field input[type="search"]:placeholder-shown + .search-clear {
+  display: none;
+}
+.search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.search-clear:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
 .rom-search {
   width: min(260px, 100%);
   margin-left: auto;
