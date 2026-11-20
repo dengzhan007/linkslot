@@ -102,6 +102,10 @@ pub(crate) struct Shared {
     /// `(built_at, storage json)`: the saves walk touches the whole card, so
     /// the status header reuses it for a few seconds.
     pub(crate) storage_cache: Mutex<Option<(Instant, serde_json::Value)>>,
+    /// Clock request from `POST /api/clock`; the app applies it on its next
+    /// frame so the live `Power`/`SlotState` stay authoritative instead of two
+    /// writers racing over `slot.state`.
+    pub(crate) clock_request: Mutex<Option<(i64, i16)>>,
 }
 
 impl Shared {
@@ -131,6 +135,7 @@ impl Shared {
             library_cache: Mutex::new(None),
             network_cache: Mutex::new(None),
             storage_cache: Mutex::new(None),
+            clock_request: Mutex::new(None),
         })
     }
 
@@ -247,6 +252,16 @@ impl WebServer {
     /// The device shelf re-reads the library and rebuilds cart faces.
     pub fn take_library_changed(&self) -> bool {
         self.shared.library_changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Take a pending `POST /api/clock` request.  The app applies it with its
+    /// live `Power` and `SlotState`, then persists the offset itself.
+    pub fn take_clock_request(&self) -> Option<(i64, i16)> {
+        self.shared
+            .clock_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     /// Stop accepting connections and join the accept thread.  Idempotent.

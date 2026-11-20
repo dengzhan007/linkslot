@@ -521,6 +521,9 @@ mod tests {
             "saveWebSettings",
             "resetWebSettings",
             "webSettingsStatus",
+            "webClockNow",
+            "webClockZone",
+            "syncWebClock",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
@@ -528,6 +531,9 @@ mod tests {
             );
         }
         assert!(APP_JS.contains("/api/settings"));
+        assert!(APP_JS.contains("/api/clock"));
+        assert!(APP_JS.contains("function loadClock"));
+        assert!(APP_JS.contains("function syncWebClock"));
         assert!(APP_JS.contains("loadWebSettings"));
         assert!(APP_JS.contains("bindSettings"));
         assert!(APP_JS.contains("useUploadLimit"));

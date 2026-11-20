@@ -8155,6 +8155,34 @@ impl App {
         }
     }
 
+    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// page does not race the app's own `slot.state` writer.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
+        if !(1_577_836_800..=4_102_444_800).contains(&utc) {
+            return;
+        }
+        if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
+            return;
+        }
+        if let Some(power) = &mut self.power {
+            power.set_clock(utc);
+        }
+        self.state.utc_offset_min = offset;
+        self.state.clock_set = true;
+        self.timezone_explicit = true;
+        if let Some(root) = self.root.as_deref() {
+            let mut settings = linkcfg::read_clock_settings(root);
+            settings.timezone_explicit = true;
+            let _ = linkcfg::write_clock_settings(root, &settings);
+        }
+        self.persist();
+        self.hud.toast(Toast::ClockSynced, self.now());
+    }
+
     fn web_popup_input(&mut self, action: Action) {
         if matches!(&self.web_popup, Some(WebPopup::Starting)) {
             if matches!(
@@ -8175,6 +8203,8 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
+        // Do not lose a clock request queued in the last frame before closing.
+        self.poll_web_clock();
         let library_changed = self
             .web
             .as_ref()
@@ -9331,6 +9361,9 @@ impl App {
         }
         self.poll_upgrade();
         self.poll_web_start();
+        if self.web.is_some() {
+            self.poll_web_clock();
+        }
         self.poll_wifi_power();
         self.poll_boot_mods();
         if let Some(result) = self.power.as_mut().and_then(|power| power.take_repair_result()) {

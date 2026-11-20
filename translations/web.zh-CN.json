@@ -909,6 +909,15 @@
     "web.network.readonly_forget": "设备正在游戏或同步中，暂时不能修改 WiFi。",
     "web.files.more": "更多操作",
     "web.files.actionsTitle": "文件操作",
-    "web.files.actionsHint": "选择要执行的操作。"
+    "web.files.actionsHint": "选择要执行的操作。",
+    "web.settings.clockNow": "设备时间",
+    "web.settings.clockZone": "时区",
+    "web.settings.clockSync": "用浏览器时间校准",
+    "web.settings.clockSyncHint": "把浏览器当前时间和时区写入设备；会覆盖设备时间，并把时区标记为手动选择。",
+    "web.settings.clockSynced": "已把浏览器时间写入设备",
+    "web.settings.clockSyncFailed": "校时失败",
+    "web.settings.clockReadonly": "设备正在游戏或同步中，暂时不能校时。",
+    "web.settings.clockReadFailed": "读取设备时间失败",
+    "web.mods.list_heading": "已安装 mod"
   }
 }

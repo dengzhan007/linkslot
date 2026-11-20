@@ -909,6 +909,15 @@
     "web.network.readonly_forget": "The device is in a game or a sync, so Wi-Fi settings cannot be changed right now.",
     "web.files.more": "More actions",
     "web.files.actionsTitle": "File actions",
-    "web.files.actionsHint": "Choose an action."
+    "web.files.actionsHint": "Choose an action.",
+    "web.settings.clockNow": "Device time",
+    "web.settings.clockZone": "Time zone",
+    "web.settings.clockSync": "Set from this browser",
+    "web.settings.clockSyncHint": "Write this browser's current time and time zone to the device; this overwrites the clock and marks the time zone as manually chosen.",
+    "web.settings.clockSynced": "Device time set from this browser",
+    "web.settings.clockSyncFailed": "Could not set the device time",
+    "web.settings.clockReadonly": "The device is in a game or a sync, so the time cannot be set right now.",
+    "web.settings.clockReadFailed": "Could not read the device time",
+    "web.mods.list_heading": "Installed mods"
   }
 }

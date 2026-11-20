@@ -230,6 +230,7 @@ a:hover { text-decoration: underline; }
   font-size: 13px;
 }
 [data-settings-panel] > * + * { margin-top: 14px; }
+.settings-wide { grid-column: 1 / -1; }
 
 /* ================================================================ 内容区 */
 
@@ -265,7 +266,9 @@ a:hover { text-decoration: underline; }
 h2 {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 8px;
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -621,6 +624,11 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn:disabled { opacity: 0.52; cursor: default; filter: saturate(0.65); }
+.btn.primary:disabled {
+  background: var(--btn-bg);
+  color: var(--muted);
+  box-shadow: none;
+}
 .btn.primary {
   border-color: transparent;
   color: var(--on-accent);
@@ -2088,7 +2096,9 @@ dialog.mod-ui-dialog {
   .version { display: none; }
   .status-chip { padding: 5px 10px; font-size: 11px; }
   .tabs { min-height: 46px; }
-  .tab { min-height: 46px; padding: 0 12px; }
+  .tab { min-height: 46px; padding: 0 9px; }
+  .tabs { padding: 0 8px; gap: 2px; }
+  .page-switch .chip { padding: 5px 12px; }
   .card { padding: 14px; border-radius: 12px; }
   .unit-head, .unit-body { padding-left: 14px; padding-right: 14px; }
   .unit-head .row-actions { width: 100%; margin: 6px 0 0 !important; }
@@ -2099,6 +2109,36 @@ dialog.mod-ui-dialog {
   .state-actions .btn { flex: 1 1 0; min-width: 0; padding: 8px 10px; }
   .battery-item .btn { flex: 1 1 0; }
   .kv { gap: 10px; }
+  /* The desktop storage rows float the active control and reserve 96px for
+     it; on a phone that squeezes the URL into one character per line. */
+  .storage-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .storage-item .storage-meta {
+    flex: 1 1 100%;
+    padding-right: 0;
+  }
+  .storage-item .storage-active {
+    float: none;
+    margin: 0 0 0 auto;
+  }
+  .storage-item .btn {
+    float: none;
+    margin-left: 0;
+  }
+  /* Keep the cache's unit + action columns; version/time/remote stay on
+     larger screens instead of forcing a horizontal scroll here. */
+  .sync-cache-table th:nth-child(2),
+  .sync-cache-table td:nth-child(2),
+  .sync-cache-table th:nth-child(3),
+  .sync-cache-table td:nth-child(3),
+  .sync-cache-table th:nth-child(4),
+  .sync-cache-table td:nth-child(4) {
+    display: none;
+  }
   .toast { left: 12px; right: 12px; max-width: none; }
   .rom-toolbar .rom-search { width: 100%; margin-left: 0; }
   .toolbar-filter {

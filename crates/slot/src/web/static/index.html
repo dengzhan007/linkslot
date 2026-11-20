@@ -28,15 +28,12 @@
   </div>
   <nav class="tabs" id="tabs" aria-label="页面导航" data-i18n-aria="web.nav.aria">
     <a class="tab" href="#overview" data-tab="overview" data-i18n="web.nav.overview">概览</a>
-    <a class="tab" href="#achievements" data-tab="achievements" data-i18n="web.nav.achievements">成就</a>
     <a class="tab" href="#roms" data-tab="roms" data-i18n="web.nav.roms">游戏库</a>
     <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
-    <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
     <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
     <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">扩展</a>
-    <a class="tab" href="#network" data-tab="network" data-i18n="web.nav.network">网络</a>
+    <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
     <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
-    <a class="tab" href="#about" data-tab="about" data-i18n="web.nav.about">关于</a>
   </nav>
 </header>
 
@@ -355,7 +352,6 @@
     </div>
     <div data-modpanel="packs">
     <section class="card">
-      <h2 data-i18n="web.about.packs">扩展包</h2>
       <p class="hint" data-i18n="web.about.packsHint">上传 LSP 扩展包（例如 SFC 的 supafaust 核心，或某个游戏的成就包）。安装后不需要解压或手动拷卡。</p>
       <div class="field">
         <label for="packFile" data-i18n="web.about.packsFile">扩展包（*.lsp）</label>
@@ -378,7 +374,7 @@
     </div>
     <div data-modpanel="mods" hidden>
     <section class="card">
-      <h2><span data-i18n="web.mods.list_title">mods 列表</span>
+      <h2><span data-i18n="web.mods.list_heading">已安装 mod</span>
         <span class="mods-toolbar">
           <button class="btn ghost small" type="button" id="refreshMods" data-i18n="web.common.refresh">刷新</button>
           <button class="btn ghost small" type="button" id="modImport" title="导入完整 mod ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
@@ -440,6 +436,12 @@
       </section>
         <section class="card">
         <h2 data-i18n="web.settings.clockTitle">时间同步</h2>
+        <div class="kv"><span data-i18n="web.settings.clockNow">设备时间</span><b class="mono" id="webClockNow">—</b></div>
+        <div class="kv"><span data-i18n="web.settings.clockZone">时区</span><b class="mono" id="webClockZone">—</b></div>
+        <div class="actions">
+          <button class="btn" type="button" id="syncWebClock" data-i18n="web.settings.clockSync">用浏览器时间校准</button>
+        </div>
+        <p class="hint" data-i18n="web.settings.clockSyncHint">把浏览器当前时间和时区写入设备；会覆盖设备时间，并把时区标记为手动选择。</p>
         <form id="webClockForm">
           <div class="field">
             <label class="check">
@@ -456,7 +458,7 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
-        <section class="card">
+        <section class="card settings-wide">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。

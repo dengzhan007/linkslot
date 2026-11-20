@@ -595,6 +595,7 @@
     if (wanted === 'general') {
       loadWebSettings();
       loadBackdrops();
+      loadClock();
     } else if (wanted === 'network') {
       loadNetworkStatus();
     } else if (wanted === 'maintenance') {
@@ -1199,6 +1200,8 @@
     if (testButton) testButton.disabled = !writable;
     var connectButton = $('connectBtn');
     if (connectButton) connectButton.disabled = !writable;
+    var syncClock = $('syncWebClock');
+    if (syncClock) syncClock.disabled = !writable;
     var romCover = $('romReplaceCover');
     if (romCover) romCover.disabled = !writable;
     var introPick = $('romIntroPick');
@@ -6265,7 +6268,7 @@
       );
     }
     container.innerHTML =
-      '<table><thead><tr><th>' + esc(t('web.sync.table_unit')) +
+      '<table class="sync-cache-table"><thead><tr><th>' + esc(t('web.sync.table_unit')) +
       '</th><th>' + esc(t('web.sync.table_version')) +
       '</th><th>' + esc(t('web.sync.table_synced')) +
       '</th><th>' + esc(t('web.sync.table_remote')) +
@@ -8598,6 +8601,73 @@
       });
   }
 
+  /// Format the device's wall clock from UTC + its chosen offset.  Using the
+  /// UTC getters after shifting avoids the browser's own time zone.
+  function fmtClockTime(utc, offsetMin) {
+    var date = new Date((Number(utc) + Number(offsetMin) * 60) * 1000);
+    if (isNaN(date.getTime())) return '—';
+    return (
+      date.getUTCFullYear() +
+      '-' +
+      pad2(date.getUTCMonth() + 1) +
+      '-' +
+      pad2(date.getUTCDate()) +
+      ' ' +
+      pad2(date.getUTCHours()) +
+      ':' +
+      pad2(date.getUTCMinutes())
+    );
+  }
+
+  function fmtClockZone(offsetMin) {
+    var offset = Number(offsetMin) || 0;
+    var sign = offset < 0 ? '-' : '+';
+    var abs = Math.abs(offset);
+    return 'UTC' + sign + pad2(Math.floor(abs / 60)) + ':' + pad2(abs % 60);
+  }
+
+  function renderClock(info) {
+    info = info || {};
+    if ($('webClockNow')) $('webClockNow').textContent = fmtClockTime(info.utc, info.offset_min);
+    if ($('webClockZone')) $('webClockZone').textContent = fmtClockZone(info.offset_min);
+  }
+
+  function loadClock() {
+    return api('/api/clock')
+      .then(renderClock)
+      .catch(function () {
+        if ($('webClockNow')) $('webClockNow').textContent = t('web.settings.clockReadFailed');
+        if ($('webClockZone')) $('webClockZone').textContent = '—';
+      });
+  }
+
+  /// Send the browser's clock and offset; the app applies them on its next
+  /// frame with the live Power/state (direct slot.state writes would race).
+  function syncWebClock() {
+    if (!isWritable()) {
+      toast(t('web.settings.clockReadonly'), 'warn');
+      return;
+    }
+    var button = $('syncWebClock');
+    if (button) button.disabled = true;
+    var utc = Math.floor(Date.now() / 1000);
+    var offsetMin = -new Date().getTimezoneOffset();
+    apiWrite('/api/clock', { utc: utc, offset_min: offsetMin })
+      .then(function (data) {
+        renderClock(data || { utc: utc, offset_min: offsetMin });
+        toast(t('web.settings.clockSynced'), 'ok');
+        window.setTimeout(function () {
+          loadClock();
+        }, 600);
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.clockSyncFailed'));
+      })
+      .then(function () {
+        if (button) button.disabled = !isWritable();
+      });
+  }
+
   function saveWebClock() {
     var status = $('webClockStatus');
     if (!isWritable()) {
@@ -8628,6 +8698,8 @@
         saveWebClock();
       });
     }
+    var syncClock = $('syncWebClock');
+    if (syncClock) syncClock.addEventListener('click', syncWebClock);
     var cryptoForm = $('webCryptoForm');
     if (cryptoForm) {
       cryptoForm.addEventListener('submit', function (event) {

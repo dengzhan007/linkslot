@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -121,6 +121,8 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sync/run", sync_run),
     route!(Get, "/api/network", w_network_status),
     route!(Get, "/api/settings", w_settings_info),
+    route!(Get, "/api/clock", clock_info),
+    route!(Post, "/api/clock", clock_set),
     route!(Get, "/api/backdrops", super::backdrops::list),
     route!(Put, "/api/backdrops", super::backdrops::save),
     route!(Post, "/api/backdrops/delete", super::backdrops::delete),
@@ -599,6 +601,68 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `GET /api/clock`: current system time and the offset the device uses.
+fn clock_info(shared: &Shared, _request: &Request) -> Response {
+    let settings = crate::linkcfg::read_clock_settings(&shared.root);
+    let offset_min = slot_store::read_slot_state(&shared.root).utc_offset_min;
+    let utc = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    Response::json(
+        200,
+        json!({
+            "utc": utc,
+            "offset_min": offset_min,
+            "timezone_explicit": settings.timezone_explicit,
+            "force_network_time": settings.force_network_time,
+        }),
+    )
+}
+
+/// `POST /api/clock`: ask the app to set the clock and offset.  The app owns
+/// the live `Power` and `SlotState`, so the request is queued and applied on
+/// the next frame; writing `slot.state` here directly would be overwritten.
+fn clock_set(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request)
+            .map_err(|error| Response::error(error.status, error.message))?;
+        let utc = value
+            .get("utc")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Response::error(400, "缺少 utc"))?;
+        let offset = value
+            .get("offset_min")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Response::error(400, "缺少 offset_min"))?;
+        // 2020-01-01 .. 2100-01-01, matching the device's own clock floor.
+        if !(1_577_836_800..=4_102_444_800).contains(&utc) {
+            return Err(Response::error(400, "设备时间超出允许范围"));
+        }
+        let min = i64::from(slot_store::UTC_OFFSET_MIN);
+        let max = i64::from(slot_store::UTC_OFFSET_MAX);
+        if !(min..=max).contains(&offset) {
+            return Err(Response::error(400, "时区偏移超出范围"));
+        }
+        let offset = offset as i16;
+        *shared
+            .clock_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((utc, offset));
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "queued": true,
+                "utc": utc,
+                "offset_min": offset,
             }),
         ))
     })();

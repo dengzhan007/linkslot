@@ -57,4 +57,9 @@ body.docs-page {
   .docs-page .container {
     padding: 12px 10px 40px;
   }
+  /* Long API lines and the AI prompt must stay readable on a phone. */
+  .docs-page .doc-section pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }

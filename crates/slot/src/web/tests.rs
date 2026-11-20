@@ -1571,6 +1571,51 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
 }
 
 #[test]
+fn the_clock_endpoint_queues_a_validated_request() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/clock", ""));
+    assert!(value["utc"].as_i64().unwrap() > 0);
+    assert!(value["offset_min"].is_i64());
+
+    // Missing header, read-only device, bad offset and valid request.
+    let no_header = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        false,
+    );
+    assert_eq!(no_header.status, 403);
+    shared.writable.store(false, Ordering::Relaxed);
+    let readonly = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        true,
+    );
+    assert_eq!(readonly.status, 409);
+    shared.writable.store(true, Ordering::Relaxed);
+    let bad_offset = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 4800}),
+        true,
+    );
+    assert_eq!(bad_offset.status, 400);
+    let queued = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        true,
+    );
+    assert_eq!(queued.status, 200, "{}", body_text(&queued));
+    assert_eq!(
+        shared.clock_request.lock().unwrap().take(),
+        Some((1_700_000_000, 480))
+    );
+}
+
+#[test]
 fn the_i18n_endpoint_follows_the_language_file() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());
