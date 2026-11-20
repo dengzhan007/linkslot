@@ -68,32 +68,14 @@ pub fn folder_header(
     const W: f32 = 664.0;
     const H: f32 = 76.0;
     const CARD_H: f32 = 44.0;
-    const PAD: f32 = 18.0;
+    const PAD: f32 = 22.0;
+    const ICON_W: f32 = 28.0;
+    const GAP: f32 = 24.0;
+    const MIN_CARD_W: f32 = 350.0;
+    /// Leave the status bar's clock and battery corners alone even when a deep
+    /// folder path has to be trimmed.
+    const MAX_CARD_W: f32 = 520.0;
     let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
-
-    let surface = sw::surface();
-    let border = sw::surface_border();
-    sw::fill_round(&mut face, 0.0, 0.0, W, CARD_H, 13.0, [border[0], border[1], border[2], 0xcc]);
-    sw::fill_round(
-        &mut face,
-        1.0,
-        1.0,
-        W - 2.0,
-        CARD_H - 2.0,
-        12.0,
-        [surface[0], surface[1], surface[2], 0xe8],
-    );
-
-    // A folder outline, drawn from thin bars so it reads at any theme.
-    let icon_x = PAD;
-    let icon_y = 15.0;
-    let ink = [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff];
-    kb::fill(&mut face, icon_x, icon_y, 8.0, 2.0, ink);
-    kb::fill(&mut face, icon_x + 6.0, icon_y + 1.0, 2.0, 3.0, ink);
-    kb::fill(&mut face, icon_x, icon_y + 3.0, 18.0, 2.0, ink);
-    kb::fill(&mut face, icon_x, icon_y + 3.0, 2.0, 10.0, ink);
-    kb::fill(&mut face, icon_x + 16.0, icon_y + 3.0, 2.0, 10.0, ink);
-    kb::fill(&mut face, icon_x, icon_y + 11.0, 18.0, 2.0, ink);
 
     let status = format!(
         "{} · {} {}/{}",
@@ -104,7 +86,49 @@ pub fn folder_header(
     );
     let status_px = 12.0;
     let status_w = kb::ink_width(&status, status_px);
-    let status_x = (W - PAD - status_w).max(PAD + 24.0);
+    // Fit the folder name into the widest card first; the card itself then
+    // shrinks towards its minimum so the short Chinese names stay compact and
+    // keep the status-bar clock and battery clear.
+    let max_name_w = (MAX_CARD_W - 2.0 * PAD - ICON_W - GAP - status_w).max(40.0);
+    let (folder_line, folder_px) = kb::fit_line(folder, max_name_w, 20.0, 13.0);
+    let folder_w = kb::ink_width(&folder_line, folder_px);
+    let card_w = (PAD + ICON_W + folder_w + GAP + status_w + PAD)
+        .clamp(MIN_CARD_W, MAX_CARD_W);
+    let card_x = ((W - card_w) / 2.0).round();
+
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(
+        &mut face,
+        card_x,
+        0.0,
+        card_w,
+        CARD_H,
+        13.0,
+        [border[0], border[1], border[2], 0xcc],
+    );
+    sw::fill_round(
+        &mut face,
+        card_x + 1.0,
+        1.0,
+        card_w - 2.0,
+        CARD_H - 2.0,
+        12.0,
+        [surface[0], surface[1], surface[2], 0xe8],
+    );
+
+    // A folder outline, drawn from thin bars so it reads at any theme.
+    let icon_x = card_x + PAD;
+    let icon_y = 15.0;
+    let ink = [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff];
+    kb::fill(&mut face, icon_x, icon_y, 8.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 6.0, icon_y + 1.0, 2.0, 3.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 18.0, 2.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x + 16.0, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 11.0, 18.0, 2.0, ink);
+
+    let status_x = card_x + card_w - PAD - status_w;
     let status_top = (CARD_H - kb::line_height(status_px)) / 2.0;
     kb::draw_text(
         &mut face,
@@ -115,9 +139,7 @@ pub fn folder_header(
         FOLDER_STATUS_INK,
     );
 
-    let name_x = icon_x + 28.0;
-    let name_w = (status_x - name_x - 14.0).max(40.0);
-    let (folder_line, folder_px) = kb::fit_line(folder, name_w, 20.0, 13.0);
+    let name_x = icon_x + ICON_W;
     let folder_top = (CARD_H - kb::line_height(folder_px)) / 2.0;
     kb::draw_text(
         &mut face,
@@ -131,8 +153,8 @@ pub fn folder_header(
     if let Some(game) = game {
         let (game_line, game_px) = kb::fit_line(game, 540.0, 17.0, 12.0);
         let text_w = kb::ink_width(&game_line, game_px);
-        let chip_w = (text_w + 48.0).min(W);
-        let chip_x = (W - chip_w) / 2.0;
+        let chip_w = (text_w + 90.0).clamp(150.0, 600.0);
+        let chip_x = ((W - chip_w) / 2.0).round();
         sw::fill_round(
             &mut face,
             chip_x,
@@ -1108,7 +1130,12 @@ mod tests {
     fn the_folder_header_has_a_status_band_and_a_game_chip() {
         let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
         assert_eq!((face.w, face.h), (664, 76));
-        assert!(alpha(&face, 20, 20) > 0, "the status card is missing");
+        assert!(alpha(&face, 332, 20) > 0, "the status card is missing");
+        assert_eq!(
+            alpha(&face, 80, 20),
+            0,
+            "the status card covers the clock corner again"
+        );
         assert!(alpha(&face, 332, 60) > 0, "the game chip is missing");
         // The game chip only appears when the game title is allowed.
         let bare = folder_header("动作游戏", None, "GBA", 2, 6, Language::ZhCn);
@@ -1136,13 +1163,15 @@ mod tests {
             12,
             Language::EnUs,
         );
-        // The right-hand status must still have room: its ink starts before the
-        // 664 px edge and the folder name is fitted into the space before it.
-        let right = (640..664)
-            .flat_map(|x| (0..44).map(move |y| (x, y)))
-            .filter(|(x, y)| alpha(&face, *x, *y) > 0)
-            .count();
-        assert!(right > 0, "the status text was pushed off the card");
+        // The card may grow but never spans the whole 664 px face, so the
+        // status-bar clock and battery keep their corners.
+        let row: Vec<u32> = (0..face.w).filter(|x| alpha(&face, *x, 30) > 0).collect();
+        let (left, right) = (*row.first().unwrap(), *row.last().unwrap());
+        assert!(
+            right - left + 1 <= 520,
+            "the folder card grew over the status bar: {left}..{right}"
+        );
+        assert!(right < 664, "the card reached the face edge");
     }
 
     #[test]
@@ -1154,12 +1183,25 @@ mod tests {
                 .filter(|(x, y)| rgb(&face, *x, *y) == colour)
                 .collect::<Vec<(u32, u32)>>()
         };
+        let card: Vec<u32> = (0..face.w).filter(|x| alpha(&face, *x, 30) > 0).collect();
+        let (left, right) = (*card.first().unwrap(), *card.last().unwrap());
+        assert!(
+            right - left + 1 < 600,
+            "the compact folder card is still full width: {left}..{right}"
+        );
+        assert!(
+            ((left as f32 + right as f32) / 2.0 - 332.0).abs() < 2.0,
+            "the folder card is not centred: {left}..{right}"
+        );
         let status = pixels(0, 44, FOLDER_STATUS_INK);
-        let right = status.iter().map(|(x, _)| *x).max().unwrap_or(0);
-        assert!(right > 600, "the right-hand status ended at x={right}");
+        let status_right = status.iter().map(|(x, _)| *x).max().unwrap_or(0);
+        assert!(
+            status_right + 14 <= right && status_right + 40 >= right,
+            "the status is not right-aligned to the card ({status_right} vs {right})"
+        );
         let folder = pixels(0, 44, FOLDER_INK);
         assert!(
-            folder.iter().any(|(x, _)| *x > 40 && *x < 500),
+            folder.iter().any(|(x, _)| *x > left + 30 && *x < left + 260),
             "the folder name did not use the left part of the band"
         );
         let game = pixels(47, 76, sw::ink());
