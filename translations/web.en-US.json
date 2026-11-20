@@ -930,6 +930,9 @@
     "web.rom.frontAddReadyDesc": "Upload a finished full-card PNG; no shell is applied.",
     "web.rom.frontAddNewDesc": "Open the editor on an empty shell with layers and text.",
     "web.rom.frontAddImportDesc": "Continue editing a previously exported .json project.",
-    "web.rom.frontAddBatchDesc": "Pick several images for this game at once (up to 5)."
+    "web.rom.frontAddBatchDesc": "Pick several images for this game at once (up to 5).",
+    "web.mod.grantAll": "Grant all declared",
+    "web.mod.grantAllTitle": "Check every declared capability; click Save grants to apply.",
+    "web.mod.grantedPending": "Declared capabilities checked; click Save grants to apply."
   }
 }

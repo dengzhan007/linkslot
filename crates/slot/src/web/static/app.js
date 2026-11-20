@@ -6760,6 +6760,8 @@
     var granted = Array.isArray(detail && detail.granted_capabilities)
       ? detail.granted_capabilities
       : [];
+    var grantAll = $('grantDeclaredPermissions');
+    if (grantAll) grantAll.disabled = !declared.length;
     if (!declared.length) {
       var empty = document.createElement('p');
       empty.className = 'hint';
@@ -6780,6 +6782,18 @@
       label.appendChild(text);
       list.appendChild(label);
     });
+  }
+
+  function grantDeclaredPermissions() {
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    var inputs = document.querySelectorAll('[data-mod-capability]');
+    if (!inputs.length) return;
+    for (var i = 0; i < inputs.length; i += 1) inputs[i].checked = true;
+    var status = $('modPermissionStatus');
+    if (status) status.textContent = t('web.mod.grantedPending');
   }
 
   function saveModPermissions() {
@@ -8871,6 +8885,10 @@
     var savePermissions = $('saveModPermissions');
     if (savePermissions) {
       savePermissions.addEventListener('click', saveModPermissions);
+    }
+    var grantAll = $('grantDeclaredPermissions');
+    if (grantAll) {
+      grantAll.addEventListener('click', grantDeclaredPermissions);
     }
     var exportDocs = document.querySelectorAll('[data-export-mod-docs]');
     for (var i = 0; i < exportDocs.length; i += 1) {

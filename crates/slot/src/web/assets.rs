@@ -746,6 +746,19 @@ mod tests {
     }
 
     #[test]
+    fn mod_permissions_offer_a_grant_all_shortcut() {
+        assert!(INDEX_HTML.contains("id=\"grantDeclaredPermissions\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.mod.grantAll\""));
+        assert!(APP_JS.contains("function grantDeclaredPermissions"));
+        assert!(APP_JS.contains("querySelectorAll('[data-mod-capability]')"));
+        assert!(
+            INDEX_HTML.find("id=\"grantDeclaredPermissions\"").unwrap()
+                < INDEX_HTML.find("id=\"saveModPermissions\"").unwrap(),
+            "grant-all should sit next to the save button"
+        );
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");

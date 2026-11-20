@@ -930,6 +930,9 @@
     "web.rom.frontAddReadyDesc": "上传已经做好的整张卡面 PNG，不再套外壳。",
     "web.rom.frontAddNewDesc": "从空外壳打开编辑器，可加图层和文字。",
     "web.rom.frontAddImportDesc": "继续编辑之前导出的 .json 项目。",
-    "web.rom.frontAddBatchDesc": "一次选多张图片，给当前游戏批量生成（最多 5 张）。"
+    "web.rom.frontAddBatchDesc": "一次选多张图片，给当前游戏批量生成（最多 5 张）。",
+    "web.mod.grantAll": "一键赋权",
+    "web.mod.grantAllTitle": "勾选 mod 声明的全部能力；点「保存授权」后生效。",
+    "web.mod.grantedPending": "已勾选声明的权限，点「保存授权」生效。"
   }
 }
