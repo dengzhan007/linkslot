@@ -207,6 +207,21 @@
     return url + (String(url).indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
   }
 
+  /// The cover URL used by both the library tile and the detail dialog.  Reuse
+  /// the file's mtime instead of Date.now() so opening a game hits the image
+  /// the browser already cached for its tile instead of issuing (and possibly
+  /// losing) a second request on the handheld.
+  function romCoverUrl(game) {
+    if (!game || !game.cover) return '';
+    var url = String(game.cover);
+    return (
+      url +
+      (url.indexOf('?') >= 0 ? '&' : '?') +
+      't=' +
+      encodeURIComponent(String(game.mtime || 0))
+    );
+  }
+
   function pad2(number) {
     return number < 10 ? '0' + number : String(number);
   }
@@ -1401,9 +1416,7 @@
       ? '<img loading="lazy" decoding="async" alt="' +
         esc(t('web.roms.cover_alt', { name: game.stem })) +
         '" src="' +
-        esc(game.cover) +
-        '&amp;t=' +
-        encodeURIComponent(String(game.mtime || 0)) +
+        esc(romCoverUrl(game)) +
         '">'
       : '<span class="rom-cover-empty">' + esc(game.platform) + '</span>';
     return (
@@ -1532,10 +1545,20 @@
     var image = $('romDialogCover');
     var empty = $('romDialogNoCover');
     if (!image || !empty) return;
+    // A broken/missing cover must show the same placeholder as the tile
+    // instead of leaving an empty dark box.
+    image.onload = function () {
+      image.hidden = false;
+      empty.hidden = true;
+    };
+    image.onerror = function () {
+      image.hidden = true;
+      empty.hidden = false;
+    };
     if (game && game.has_cover) {
       image.hidden = false;
       empty.hidden = true;
-      image.src = cacheBust(game.cover);
+      image.src = romCoverUrl(game);
     } else {
       image.hidden = true;
       empty.hidden = false;
@@ -4413,7 +4436,7 @@
     $('coverZoomText').textContent = '100%';
     $('coverEmpty').hidden = !game.has_cover;
     if (game.has_cover) {
-      loadCoverImage(cacheBust(game.cover));
+      loadCoverImage(romCoverUrl(game));
     } else {
       state.coverImage = null;
       $('coverEmpty').hidden = false;

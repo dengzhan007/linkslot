@@ -645,6 +645,12 @@ mod tests {
         assert!(APP_JS.contains("/api/rom?rom="));
         assert!(APP_JS.contains("function loadRoms"));
         assert!(APP_JS.contains("function saveCover"));
+        // The tile and the detail dialog must request the same cover URL, so a
+        // cached tile image is reused and a failed second request cannot leave
+        // the dialog with an empty cover box.
+        assert!(APP_JS.contains("function romCoverUrl"));
+        assert!(APP_JS.contains("image.src = romCoverUrl(game)"));
+        assert!(!APP_JS.contains("cacheBust(game.cover)"));
         assert!(APP_JS.contains("function saveRomColor"));
         // Play time (task-7): formatter + both API fields consumed.
         assert!(APP_JS.contains("function fmtDuration"));
