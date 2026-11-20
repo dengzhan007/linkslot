@@ -933,6 +933,7 @@
     "web.rom.frontAddBatchDesc": "一次选多张图片，给当前游戏批量生成（最多 5 张）。",
     "web.mod.grantAll": "一键赋权",
     "web.mod.grantAllTitle": "勾选 mod 声明的全部能力；点「保存授权」后生效。",
-    "web.mod.grantedPending": "已勾选声明的权限，点「保存授权」生效。"
+    "web.mod.grantedPending": "已勾选声明的权限，点「保存授权」生效。",
+    "web.rom.frontAddCurrentDesc": "使用游戏列表里已有的封面，自动套外壳。"
   }
 }

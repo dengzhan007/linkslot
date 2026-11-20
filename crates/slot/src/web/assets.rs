@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn front_creation_entries_live_in_one_dialog() {
+    fn front_creation_entries_are_grouped() {
         for id in [
             "frontAddMore",
             "frontAddDialog",
@@ -739,6 +739,13 @@ mod tests {
                 "{id} should appear exactly once in index.html"
             );
         }
+        // Uploading a custom sticker is the primary path; the other entries
+        // (including "use the current cover") live behind More ways.
+        assert!(
+            INDEX_HTML.find("id=\"frontQuickUpload\"").unwrap()
+                < INDEX_HTML.find("id=\"frontAddMore\"").unwrap(),
+            "uploading a sticker should be the primary quick action"
+        );
         assert!(INDEX_HTML.contains("class=\"front-add-row\""));
         for function in [
             "function openFrontAddDialog",
