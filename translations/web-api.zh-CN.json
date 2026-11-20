@@ -23,6 +23,7 @@
     "web_api.error.wifi_ssid_invalid": "SSID 不合法",
     "web_api.error.wifi_password_invalid": "WiFi 密码不合法",
     "web_api.error.wifi_saved_missing": "已保存 WiFi「{ssid}」不存在",
+    "web_api.error.wifi_forget_current": "不能忘记当前已连接的 WiFi",
     "web_api.error.missing_param": "缺少 {key} 参数",
     "web_api.error.empty_field": "{label} 不能为空",
     "web_api.error.too_long": "{label} 过长",

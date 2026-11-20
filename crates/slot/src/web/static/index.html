@@ -75,19 +75,10 @@
       </div>
     </div>
 
-    <div class="grid cols-2">
-      <section class="card">
-        <h2 data-i18n="web.overview.versions">设备与版本</h2>
-        <div class="kv"><span data-i18n="web.overview.slotVersion">Slot 版本</span><b id="ovVersion">—</b></div>
-        <div class="kv"><span>linkSlot CLI</span><b id="ovLinkVersion">—</b></div>
-        <div class="kv"><span data-i18n="web.overview.states">状态存档</span><b id="ovStates">—</b></div>
-        <div class="kv"><span data-i18n="web.overview.battery">电池存档</span><b id="ovBattery">—</b></div>
-      </section>
-      <section class="card">
-        <h2><span data-i18n="web.overview.recentLog">最近日志</span> <button class="btn ghost small" type="button" id="ovRefreshLog" data-i18n="web.common.refresh">刷新</button></h2>
-        <pre class="log" id="recentLog" data-i18n="web.common.noLog">暂无日志</pre>
-      </section>
-    </div>
+    <section class="card">
+      <h2><span data-i18n="web.overview.recentLog">最近日志</span> <button class="btn ghost small" type="button" id="ovRefreshLog" data-i18n="web.common.refresh">刷新</button></h2>
+      <pre class="log" id="recentLog" data-i18n="web.common.noLog">暂无日志</pre>
+    </section>
   </section>
 
   <!-- ============================ 游戏库 ============================ -->
@@ -175,6 +166,15 @@
     <div class="toolbar">
       <button class="btn" type="button" id="refreshSaves" data-i18n="web.saves.refresh">刷新存档</button>
       <span class="muted small" id="savesSummary" data-i18n="web.common.reading">正在读取…</span>
+      <div class="toolbar-filter">
+        <input class="rom-search" id="savesSearch" type="search" placeholder="搜索游戏名、机种或核心" data-i18n-placeholder="web.saves.searchPlaceholder" autocomplete="off">
+        <select id="savesSort" class="sort-select" aria-label="排序" data-i18n-aria="web.saves.sortLabel">
+          <option value="recent" data-i18n="web.saves.sortRecent">最近活动</option>
+          <option value="name" data-i18n="web.saves.sortName">名称</option>
+          <option value="playtime" data-i18n="web.saves.sortPlaytime">游戏时长</option>
+          <option value="platform" data-i18n="web.saves.sortPlatform">机种</option>
+        </select>
+      </div>
     </div>
     <div id="savesList" class="units">
       <div class="empty" data-i18n="web.saves.loading">正在读取存档…</div>
@@ -193,11 +193,19 @@
         </span>
       </h2>
       <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、mod 与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
+      <div class="file-tools">
+        <input class="rom-search" id="fileSearch" type="search" placeholder="搜索当前目录" data-i18n-placeholder="web.files.searchPlaceholder" autocomplete="off">
+        <select id="fileSort" class="sort-select" aria-label="排序" data-i18n-aria="web.files.sortLabel">
+          <option value="name" data-i18n="web.files.sortName">名称</option>
+          <option value="size" data-i18n="web.files.sortSize">大小</option>
+          <option value="modified" data-i18n="web.files.sortModified">修改时间</option>
+        </select>
+      </div>
       <div class="file-breadcrumb" id="fileBreadcrumb"></div>
       <p class="muted small" id="fileSummary" data-i18n="web.common.reading">正在读取…</p>
       <input id="fileUploadInput" type="file" multiple hidden>
       <div class="file-list-wrap">
-        <table class="file-table">
+        <table class="file-table file-table-main">
           <thead><tr><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
           <tbody id="fileList">
             <tr><td colspan="4" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
@@ -223,6 +231,34 @@
         <a class="btn" id="filePreviewDownload" href="#" download data-i18n="web.files.download">下载文件</a>
       </div>
     </dialog>
+
+    <dialog id="fileMoveDialog" class="modal file-move-dialog" aria-labelledby="fileMoveTitle">
+      <div class="dialog-head">
+        <div>
+          <h2 id="fileMoveTitle" data-i18n="web.files.moveTitle">移动到</h2>
+          <p class="hint" id="fileMoveSource">—</p>
+        </div>
+        <button class="btn ghost small" type="button" id="fileMoveClose" data-i18n="web.common.close">关闭</button>
+      </div>
+      <div class="file-breadcrumb" id="fileMoveBreadcrumb"></div>
+      <div class="file-move-nav">
+        <button class="btn ghost small" type="button" id="fileMoveUp" data-i18n="web.files.up">上一级</button>
+        <span class="muted small" id="fileMoveSummary"></span>
+      </div>
+      <div class="file-list-wrap">
+        <table class="file-table">
+          <thead><tr><th data-i18n="web.files.folder">文件夹</th><th data-i18n="web.common.actions">操作</th></tr></thead>
+          <tbody id="fileMoveList">
+            <tr><td colspan="2" class="empty" data-i18n="web.common.reading">正在读取…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint" id="fileMoveHint"></p>
+      <div class="row-actions">
+        <button class="btn primary" type="button" id="fileMoveConfirm" data-i18n="web.files.moveHere">移动到此目录</button>
+        <button class="btn ghost" type="button" id="fileMoveCancel" data-i18n="web.common.cancel">取消</button>
+      </div>
+    </dialog>
   </section>
 
   <!-- =========================== 云同步 =========================== -->
@@ -230,7 +266,7 @@
     <div class="grid cols-2">
       <section class="card">
         <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加 WebDAV</button></h2>
-        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；选择后点「保存设置」生效。</p>
+        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方 WebDAV 表单后，点「保存设置」生效。</p>
         <div id="storageList" class="storage-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <p class="hint warn" id="storageWarning" hidden></p>
       </section>

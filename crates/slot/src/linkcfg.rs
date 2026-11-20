@@ -1156,6 +1156,51 @@ pub fn activate_saved_wifi(root: &Path, ssid: &str) -> Result<(), String> {
     write_wifi(root, ssid, &psk)
 }
 
+/// Remove one saved network from the sidecar (and the legacy single-network
+/// profile when it points at the same SSID).  The live connection is left
+/// alone: the Web API refuses to forget the network the device is using.
+///
+/// Returns `false` when the SSID was not saved.
+pub fn forget_saved_wifi(root: &Path, ssid: &str) -> Result<bool, String> {
+    validate_ssid(ssid)?;
+    let mut file = read_wifi_saved_file(root)?.unwrap_or_default();
+    let before = file.saved.len();
+    file.saved.retain(|entry| entry.ssid != ssid);
+    let removed_sidecar = file.saved.len() != before;
+    if file.active == ssid {
+        file.active = file
+            .saved
+            .first()
+            .map(|entry| entry.ssid.clone())
+            .unwrap_or_default();
+    }
+    let removed_raw = existing_raw(root).ssid == ssid;
+    if !removed_sidecar && !removed_raw {
+        return Ok(false);
+    }
+    save_wifi_saved_file(root, &file)?;
+    if removed_raw {
+        // `read_saved_wifi` falls back to the legacy `[wifi]` profile, so clear
+        // it as well or the forgotten SSID would reappear in the list.
+        let text = ensure_config(root)?;
+        let edits = [
+            Edit {
+                section: Section::Wifi,
+                key: "ssid",
+                value: EditValue::Str(""),
+            },
+            Edit {
+                section: Section::Wifi,
+                key: "psk",
+                value: EditValue::Str(""),
+            },
+        ];
+        let updated = apply_edits(&text, &edits);
+        write_config(root, &updated)?;
+    }
+    Ok(true)
+}
+
 fn wifi_saved_path(root: &Path) -> PathBuf {
     root.join(WIFI_SAVED_REL)
 }
@@ -2304,6 +2349,19 @@ this line is not toml
         assert_eq!(config.wifi.ssid, "home");
         assert!(config.wifi.psk_set);
         assert_eq!(read_saved_wifi(root.path())[0].ssid, "home");
+    }
+
+    #[test]
+    fn forgetting_a_saved_wifi_removes_its_sidecar_and_legacy_profile() {
+        let root = temp_root();
+        write_wifi(root.path(), "home", "secret123").expect("home");
+        write_wifi(root.path(), "office", "office123").expect("office");
+        assert!(forget_saved_wifi(root.path(), "office").expect("forget office"));
+        let saved = read_saved_wifi(root.path());
+        assert_eq!(saved.len(), 1, "office should be gone: {saved:?}");
+        assert_eq!(saved[0].ssid, "home");
+        assert_eq!(read(root.path()).wifi.ssid, "");
+        assert!(!forget_saved_wifi(root.path(), "missing").expect("missing"));
     }
 
     #[test]

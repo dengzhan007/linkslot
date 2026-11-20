@@ -444,6 +444,38 @@ mod tests {
         }
         assert!(APP_JS.contains("/api/files"));
         assert!(APP_JS.contains("function bindFileBrowser"));
+        // Directory search/sort and the folder picker that replaced the old
+        // "type the destination path" prompt.
+        for id in [
+            "fileSearch",
+            "fileSort",
+            "fileMoveDialog",
+            "fileMoveTitle",
+            "fileMoveSource",
+            "fileMoveBreadcrumb",
+            "fileMoveUp",
+            "fileMoveSummary",
+            "fileMoveList",
+            "fileMoveConfirm",
+            "fileMoveCancel",
+            "fileMoveHint",
+        ] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function loadMoveDir"));
+        assert!(APP_JS.contains("function confirmMove"));
+        assert!(APP_JS.contains("moveIsInvalid"));
+        for id in ["refreshSaves", "savesSearch", "savesSort", "savesSummary"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function filteredSaves"));
+        assert!(APP_JS.contains("function saveActivity"));
         for id in [
             "romList",
             "romsSummary",

@@ -23,6 +23,11 @@
     modGroupsClosed: {},
     romsView: 'library',
     settingsTab: 'general',
+    savesQuery: '',
+    savesSort: 'recent',
+    filesQuery: '',
+    filesSort: 'name',
+    fileMove: null,
     status: null,
     saves: null,
     files: null,
@@ -632,7 +637,10 @@
 
   function showTab(tab) {
     if (tab !== 'mods') { closeModDetail(); closeModUi(); }
-    if (tab !== 'files') closeFilePreview();
+    if (tab !== 'files') {
+      closeFilePreview();
+      closeMoveDialog();
+    }
     var tabs = document.querySelectorAll('.tab');
     for (var index = 0; index < tabs.length; index += 1) {
       tabs[index].classList.toggle('active', tabs[index].getAttribute('data-tab') === tab);
@@ -721,10 +729,6 @@
     $('ovWritable').className = 'v ' + (status.writable ? 'ok' : 'warn');
     $('ovUptime').textContent = t('web.overview.running', { duration: fmtUptime(status.uptime_secs) });
     $('ovPlaytime').textContent = fmtDuration(storage.playtime_seconds);
-    $('ovVersion').textContent = status.slot || '—';
-    $('ovLinkVersion').textContent = status.linkslot || 'unknown';
-    $('ovStates').textContent = String(storage.states || 0);
-    $('ovBattery').textContent = String(storage.battery || 0);
 
     renderAbout();
   }
@@ -1230,6 +1234,12 @@
     for (var index = 0; index < dynamic.length; index += 1) {
       dynamic[index].disabled = !writable;
     }
+    var forgetButtons = document.querySelectorAll('[data-action="forget-wifi"]');
+    for (var forgetIndex = 0; forgetIndex < forgetButtons.length; forgetIndex += 1) {
+      // The connected network stays disabled even when the card is writable.
+      forgetButtons[forgetIndex].disabled =
+        !writable || forgetButtons[forgetIndex].getAttribute('data-network-current') === '1';
+    }
     var fileWrites = document.querySelectorAll('[data-file-write]');
     for (var fileIndex = 0; fileIndex < fileWrites.length; fileIndex += 1) {
       fileWrites[fileIndex].disabled = !writable || state.filesBusy;
@@ -1244,6 +1254,8 @@
     for (var packIndex = 0; packIndex < packWrites.length; packIndex += 1) {
       packWrites[packIndex].disabled = !writable || state.packsBusy;
     }
+    var moveConfirm = $('fileMoveConfirm');
+    if (moveConfirm) moveConfirm.disabled = !writable || moveIsInvalid();
     frontQuickBusy(state.frontQuickBusy || false);
     if ($('fileUpload')) $('fileUpload').disabled = !writable || state.filesBusy;
     if ($('upgradeUpload')) {
@@ -5053,24 +5065,59 @@
     $('fileBreadcrumb').innerHTML = html;
   }
 
+  function fileEntryMatches(entry) {
+    var needle = (state.filesQuery || '').trim().toLowerCase();
+    if (!needle) return true;
+    return String(entry.name || '').toLowerCase().indexOf(needle) >= 0;
+  }
+
+  function sortedFileEntries(entries) {
+    var sort = state.filesSort;
+    entries.sort(function (left, right) {
+      if (left.is_dir !== right.is_dir) return left.is_dir ? -1 : 1;
+      if (sort === 'size') return (Number(right.size) || 0) - (Number(left.size) || 0);
+      if (sort === 'modified') {
+        return (Number(right.modified) || 0) - (Number(left.modified) || 0);
+      }
+      return String(left.name || '').localeCompare(String(right.name || ''), undefined, {
+        numeric: true,
+        sensitivity: 'base'
+      });
+    });
+    return entries;
+  }
+
   function renderFiles() {
     var data = state.files;
     if (!data) return;
     renderFileBreadcrumb();
-    var entries = data.entries || [];
+    var all = data.entries || [];
+    var entries = sortedFileEntries(all.filter(fileEntryMatches));
+    var filtered = entries.length !== all.length;
     $('fileUp').disabled = data.parent === null || data.parent === undefined;
-    $('fileSummary').textContent = t('web.files.summary', {
-      count: entries.length,
-      path: data.path || t('web.files.root')
-    });
+    if (filtered) {
+      $('fileSummary').textContent = t('web.files.summary_filtered', {
+        shown: entries.length,
+        total: all.length,
+        path: data.path || t('web.files.root')
+      });
+    } else {
+      $('fileSummary').textContent = t('web.files.summary', {
+        count: all.length,
+        path: data.path || t('web.files.root')
+      });
+    }
     $('fileNotice').hidden = !data.truncated;
     $('fileNotice').textContent = data.truncated
-      ? t('web.files.too_many', { count: data.max_entries || entries.length })
+      ? t('web.files.too_many', { count: data.max_entries || all.length })
       : '';
     var root = $('fileList');
     if (!entries.length) {
+      var emptyText = all.length
+        ? t('web.files.none_match')
+        : t('web.files.empty');
       root.innerHTML =
-        '<tr><td colspan="4" class="empty">' + esc(t('web.files.empty')) + '</td></tr>';
+        '<tr><td colspan="4" class="empty">' + esc(emptyText) + '</td></tr>';
       applyWritable();
       return;
     }
@@ -5078,12 +5125,18 @@
     for (var index = 0; index < entries.length; index += 1) {
       var entry = entries[index];
       var size = entry.is_dir ? esc(t('web.files.folder')) : fmtBytes(entry.size);
-      var actions =
-        '<button class="btn ghost small" type="button" data-file-open="' +
-        esc(entry.path) +
-        '">' +
-        esc(entry.is_dir ? t('web.files.open') : t('web.files.preview_download')) +
-        '</button>';
+      var previewable = entry.is_dir || fileIsImage(entry) || fileIsText(entry);
+      var actions = '';
+      // A binary file cannot be previewed: its name button already downloads,
+      // so do not add a second, identical "preview / download" action.
+      if (previewable) {
+        actions +=
+          '<button class="btn ghost small" type="button" data-file-open="' +
+          esc(entry.path) +
+          '">' +
+          esc(entry.is_dir ? t('web.files.open') : t('web.files.preview_download')) +
+          '</button>';
+      }
       if (!entry.is_dir) {
         actions +=
           '<button class="btn ghost small" type="button" data-file-download="' +
@@ -5210,20 +5263,154 @@
       });
   }
 
-  function moveBrowserFile(path) {
+  function moveSourceParent(path) {
+    var parts = String(path || '').split('/');
+    parts.pop();
+    return parts.join('/');
+  }
+
+  /// A move to the current folder is a no-op, and a folder cannot move into
+  /// itself; both would be rejected by the API, so disable the button first.
+  function moveIsInvalid() {
+    var move = state.fileMove;
+    if (!move) return true;
+    if (move.dir === moveSourceParent(move.path)) return true;
+    if (move.isDir && (move.dir === move.path || move.dir.indexOf(move.path + '/') === 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  function renderMoveBreadcrumb(path) {
+    var html =
+      '<button class="file-crumb" type="button" data-move-path="">' +
+      esc(t('web.files.card')) +
+      '</button>';
+    var parts = path ? path.split('/') : [];
+    var accumulated = '';
+    for (var index = 0; index < parts.length; index += 1) {
+      accumulated = accumulated ? accumulated + '/' + parts[index] : parts[index];
+      html += '<span class="file-crumb-sep">/</span>';
+      html +=
+        '<button class="file-crumb" type="button" data-move-path="' +
+        esc(accumulated) +
+        '">' +
+        esc(parts[index]) +
+        '</button>';
+    }
+    $('fileMoveBreadcrumb').innerHTML = html;
+  }
+
+  function renderMoveList(data) {
+    var move = state.fileMove;
+    if (!move) return;
+    var dirs = (data.entries || []).filter(function (entry) {
+      return entry.is_dir;
+    });
+    var list = $('fileMoveList');
+    if (!dirs.length) {
+      list.innerHTML =
+        '<tr><td colspan="2" class="empty">' + esc(t('web.files.moveEmpty')) + '</td></tr>';
+    } else {
+      list.innerHTML = dirs
+        .map(function (entry) {
+          return (
+            '<tr><td><button class="file-open" type="button" data-move-enter="' +
+            esc(entry.path) +
+            '"><span class="file-icon">📁</span>' +
+            esc(entry.name) +
+            '</button></td>' +
+            '<td><div class="file-actions"><button class="btn ghost small" type="button" data-move-enter="' +
+            esc(entry.path) +
+            '">' +
+            esc(t('web.files.open')) +
+            '</button></div></td></tr>'
+          );
+        })
+        .join('');
+    }
+    $('fileMoveUp').disabled = data.parent === null || data.parent === undefined;
+    $('fileMoveSummary').textContent = t('web.files.moveTarget', {
+      path: data.path || t('web.files.root')
+    });
+    var invalid = moveIsInvalid();
+    $('fileMoveConfirm').disabled = invalid || !isWritable();
+    $('fileMoveHint').textContent = invalid ? t('web.files.moveInvalid') : '';
+  }
+
+  function loadMoveDir(path) {
+    var move = state.fileMove;
+    if (!move) return;
+    move.dir = path || '';
+    $('fileMoveList').innerHTML =
+      '<tr><td colspan="2" class="empty">' + esc(t('web.common.reading')) + '</td></tr>';
+    api('/api/files?path=' + encodePath(move.dir))
+      .then(function (data) {
+        if (state.fileMove !== move) return;
+        move.dir = (data && data.path) || '';
+        move.parent = data ? data.parent : null;
+        renderMoveBreadcrumb(move.dir);
+        renderMoveList(data || {});
+      })
+      .catch(function (error) {
+        if (state.fileMove !== move) return;
+        $('fileMoveList').innerHTML =
+          '<tr><td colspan="2" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
+        showError(error, t('web.error.files_read'));
+      });
+  }
+
+  function openMoveDialog(path) {
     var entry = findFileEntry(path);
     if (!entry) return;
-    var dest = window.prompt(t('web.files.move_prompt'), state.files.path || '');
-    if (dest === null || dest === undefined) return;
-    dest = String(dest).replace(/^\/+|\/+$/g, '');
-    apiWrite('/api/files/move', { path: entry.path, dest: dest })
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    state.fileMove = {
+      path: entry.path,
+      name: entry.name,
+      isDir: !!entry.is_dir,
+      dir: '',
+      parent: null
+    };
+    $('fileMoveSource').textContent = t('web.files.moveSource', { name: entry.name });
+    $('fileMoveHint').textContent = '';
+    $('fileMoveConfirm').disabled = true;
+    var dialog = $('fileMoveDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    loadMoveDir((state.files && state.files.path) || '');
+  }
+
+  function closeMoveDialog() {
+    var dialog = $('fileMoveDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.fileMove = null;
+  }
+
+  function confirmMove() {
+    var move = state.fileMove;
+    if (!move || moveIsInvalid()) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    var button = $('fileMoveConfirm');
+    if (button) button.disabled = true;
+    apiWrite('/api/files/move', { path: move.path, dest: move.dir })
       .then(function () {
         toast(t('web.files.moved'), 'ok');
+        closeMoveDialog();
         loadFiles();
       })
       .catch(function (error) {
         showError(error, t('web.error.move_failed'));
+        if (button) button.disabled = moveIsInvalid() || !isWritable();
       });
+  }
+
+  function moveBrowserFile(path) {
+    openMoveDialog(path);
   }
 
   function deleteBrowserFile(path) {
@@ -5355,9 +5542,10 @@
 
   function bindFileBrowser() {
     $('fileList').addEventListener('click', function (event) {
-      var target = event.target;
-      while (target && target !== this && !target.getAttribute) target = target.parentNode;
-      if (!target || target === this) return;
+      var target = event.target.closest(
+        '[data-file-open],[data-file-download],[data-file-rename],[data-file-move],[data-file-delete]'
+      );
+      if (!target) return;
       var open = target.getAttribute('data-file-open');
       var download = target.getAttribute('data-file-download');
       var rename = target.getAttribute('data-file-rename');
@@ -5370,9 +5558,8 @@
       else if (remove) deleteBrowserFile(remove);
     });
     $('fileBreadcrumb').addEventListener('click', function (event) {
-      var target = event.target;
-      while (target && target !== this && !target.getAttribute) target = target.parentNode;
-      if (!target || target === this) return;
+      var target = event.target.closest('[data-file-path]');
+      if (!target) return;
       var path = target.getAttribute('data-file-path');
       if (path !== null) loadFiles(path);
     });
@@ -5380,8 +5567,17 @@
       if (state.files && state.files.parent !== null && state.files.parent !== undefined) {
         loadFiles(state.files.parent);
       }
-    });    $('fileRefresh').addEventListener('click', function () {
+    });
+    $('fileRefresh').addEventListener('click', function () {
       loadFiles();
+    });
+    $('fileSearch').addEventListener('input', function () {
+      state.filesQuery = this.value;
+      renderFiles();
+    });
+    $('fileSort').addEventListener('change', function () {
+      state.filesSort = this.value;
+      renderFiles();
     });
     $('fileNewFolder').addEventListener('click', createBrowserFolder);
     $('fileUpload').addEventListener('click', function () {
@@ -5397,6 +5593,32 @@
     $('filePreviewClose').addEventListener('click', closeFilePreview);
     $('filePreviewDialog').addEventListener('click', function (event) {
       if (event.target === this) closeFilePreview();
+    });
+    $('fileMoveClose').addEventListener('click', closeMoveDialog);
+    $('fileMoveCancel').addEventListener('click', closeMoveDialog);
+    $('fileMoveConfirm').addEventListener('click', confirmMove);
+    $('fileMoveDialog').addEventListener('click', function (event) {
+      if (event.target === this) closeMoveDialog();
+    });
+    $('fileMoveDialog').addEventListener('close', function () {
+      state.fileMove = null;
+    });
+    $('fileMoveUp').addEventListener('click', function () {
+      if (state.fileMove && state.fileMove.parent !== null && state.fileMove.parent !== undefined) {
+        loadMoveDir(state.fileMove.parent);
+      }
+    });
+    $('fileMoveBreadcrumb').addEventListener('click', function (event) {
+      var target = event.target.closest('[data-move-path]');
+      if (!target) return;
+      var path = target.getAttribute('data-move-path');
+      if (path !== null) loadMoveDir(path);
+    });
+    $('fileMoveList').addEventListener('click', function (event) {
+      var target = event.target.closest('[data-move-enter]');
+      if (!target) return;
+      var path = target.getAttribute('data-move-enter');
+      if (path !== null) loadMoveDir(path);
     });
   }
 
@@ -5436,7 +5658,63 @@
       });
   }
 
+  /// Newest state/battery timestamp of one unit, used by "recent activity".
+  function saveActivity(unit) {
+    var latest = 0;
+    var groups = [unit.states || [], unit.battery || []];
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      for (var index = 0; index < groups[groupIndex].length; index += 1) {
+        var stamp = Number(groups[groupIndex][index].mtime) || 0;
+        if (stamp > latest) latest = stamp;
+      }
+    }
+    return latest;
+  }
+
+  function savedSortValue(unit) {
+    return {
+      name: String(unit.game || ''),
+      platform: String(unit.platform || '') + '\u0000' + String(unit.game || ''),
+      playtime: Number(unit.playtime_total_seconds) || 0,
+      activity: saveActivity(unit)
+    };
+  }
+
+  /// Client-side filter + sort over the scan result; the API returns every
+  /// unit at once, so this stays instant and never re-reads the card.
+  function filteredSaves(units) {
+    var needle = (state.savesQuery || '').trim().toLowerCase();
+    var list = units.filter(function (unit) {
+      if (!needle) return true;
+      return [unit.game, unit.platform, unit.emulator]
+        .join(' ')
+        .toLowerCase()
+        .indexOf(needle) >= 0;
+    });
+    var sort = state.savesSort;
+    list.sort(function (left, right) {
+      var a = savedSortValue(left);
+      var b = savedSortValue(right);
+      if (sort === 'name') return a.name.localeCompare(b.name, undefined, { numeric: true });
+      if (sort === 'platform') {
+        return a.platform.localeCompare(b.platform, undefined, { numeric: true });
+      }
+      if (sort === 'playtime') return b.playtime - a.playtime;
+      return b.activity - a.activity;
+    });
+    return list;
+  }
+
   function savesSummary(view) {
+    if (view.total !== view.allTotal) {
+      $('savesSummary').textContent = t('web.saves.summary_filtered', {
+        shown: view.total,
+        all: view.allTotal,
+        states: view.states,
+        battery: view.battery
+      });
+      return;
+    }
     var text = t('web.saves.summary_rendered', {
       rendered: view.rendered,
       total: view.total,
@@ -5481,13 +5759,25 @@
 
   function renderSaves() {
     var container = $('savesList');
-    var units = (state.saves && state.saves.units) || [];
+    var all = (state.saves && state.saves.units) || [];
     detachListMore(state.savesView);
     state.savesView = null;
-    if (!units.length) {
+    if (!all.length) {
       container.innerHTML =
         '<div class="empty">' + esc(t('web.saves.none')) + '</div>';
       $('savesSummary').textContent = t('web.saves.summary_zero');
+      return;
+    }
+    var units = filteredSaves(all);
+    if (!units.length) {
+      container.innerHTML =
+        '<div class="empty">' + esc(t('web.saves.none_match')) + '</div>';
+      $('savesSummary').textContent = t('web.saves.summary_filtered', {
+        shown: 0,
+        all: all.length,
+        states: 0,
+        battery: 0
+      });
       return;
     }
     var states = 0;
@@ -5499,6 +5789,7 @@
     var view = {
       units: units,
       total: units.length,
+      allTotal: all.length,
       rendered: 0,
       states: states,
       battery: battery,
@@ -7981,21 +8272,27 @@
     var html = [];
     for (var index = 0; index < saved.length; index += 1) {
       var network = saved[index];
-      var current =
-        network.ssid && network.ssid === currentSsid
-          ? ' · ' + esc(t('web.network.connected_tag'))
-          : '';
+      var isCurrent = !!(network.ssid && network.ssid === currentSsid);
+      var current = isCurrent ? ' · ' + esc(t('web.network.connected_tag')) : '';
+      var ssid = esc(network.ssid || '');
       html.push(
         '<div class="net-item' +
-          (current ? ' connected' : '') +
+          (isCurrent ? ' connected' : '') +
           '"><div class="grow"><b>' +
-          esc(network.ssid || '') +
+          ssid +
           '</b><div class="net-sub">' + esc(t('web.network.saved_label')) + ' · ' +
           esc(network.password_set ? t('web.network.secure') : t('web.network.open')) +
           current +
-          '</div></div><button class="btn small" type="button" data-action="pick-saved-wifi" data-ssid="' +
-          esc(network.ssid || '') +
-          '">' + esc(t('web.network.connect')) + '</button></div>'
+          '</div></div><span class="net-actions">' +
+          '<button class="btn small" type="button" data-action="pick-saved-wifi" data-ssid="' +
+          ssid +
+          '">' + esc(t('web.network.connect')) + '</button>' +
+          '<button class="btn ghost small danger" type="button" data-action="forget-wifi" data-ssid="' +
+          ssid + '"' +
+          (isCurrent ? ' data-network-current="1" disabled' : '') +
+          ' title="' + esc(isCurrent ? t('web.network.forgetCurrent') : t('web.network.forget')) +
+          '">' + esc(t('web.network.forget')) + '</button>' +
+          '</span></div>'
       );
     }
     container.innerHTML = html.join('');
@@ -8494,6 +8791,8 @@
         toast(t('web.network.picked', { ssid: ssid }), 'ok', 3000);
       } else if (action === 'pick-saved-wifi') {
         connectSavedWifi(target.getAttribute('data-ssid') || '', target);
+      } else if (action === 'forget-wifi') {
+        forgetSavedWifi(target.getAttribute('data-ssid') || '', target);
       }
     });
   }
@@ -8638,6 +8937,27 @@
     });
   }
 
+  /// Remove saved credentials. The device refuses to forget the SSID it is
+  /// currently connected to; everything else only touches the saved list.
+  function forgetSavedWifi(ssid, button) {
+    if (!ssid) return;
+    if (!isWritable()) {
+      toast(t('web.network.readonly_forget'), 'warn');
+      return;
+    }
+    if (!window.confirm(t('web.network.forgetConfirm', { ssid: ssid }))) return;
+    if (button) button.disabled = true;
+    apiWrite('/api/network/forget', { ssid: ssid })
+      .then(function () {
+        toast(t('web.network.forgotten', { ssid: ssid }), 'ok');
+        return loadNetworkStatus();
+      })
+      .catch(function (error) {
+        showError(error, t('web.network.forgetFailed'));
+        if (button) button.disabled = false;
+      });
+  }
+
   function connectSavedWifi(ssid, button) {
     if (!ssid) return;
     if (!isWritable()) {
@@ -8774,6 +9094,14 @@
     $('refreshSaves').addEventListener('click', function () {
       $('savesSummary').textContent = t('web.common.reading');
       loadSaves();
+    });
+    $('savesSearch').addEventListener('input', function () {
+      state.savesQuery = this.value;
+      renderSaves();
+    });
+    $('savesSort').addEventListener('change', function () {
+      state.savesSort = this.value;
+      renderSaves();
     });
     $('ovRefreshLog').addEventListener('click', function () {
       loadRecentLog();
@@ -8949,6 +9277,18 @@
       text.appendChild(badge);
       text.appendChild(document.createElement('br'));
       text.appendChild(detail);
+      // Provenance is recorded in installed.json from pack.json; show it when
+      // present so "only install trusted packs" has something to check.
+      var provenance = [];
+      if (pack.license) provenance.push(t('web.about.packsLicense', { license: pack.license }));
+      if (pack.source) provenance.push(t('web.about.packsSource', { source: pack.source }));
+      if (provenance.length) {
+        var provenanceLine = document.createElement('span');
+        provenanceLine.className = 'muted small';
+        provenanceLine.textContent = provenance.join(' · ');
+        text.appendChild(document.createElement('br'));
+        text.appendChild(provenanceLine);
+      }
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'btn small';

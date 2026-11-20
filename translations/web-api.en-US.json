@@ -23,6 +23,7 @@
     "web_api.error.wifi_ssid_invalid": "Invalid SSID",
     "web_api.error.wifi_password_invalid": "Invalid Wi-Fi password",
     "web_api.error.wifi_saved_missing": "Saved Wi-Fi \"{ssid}\" does not exist",
+    "web_api.error.wifi_forget_current": "The currently connected Wi-Fi cannot be forgotten",
     "web_api.error.missing_param": "Missing {key} parameter",
     "web_api.error.empty_field": "{label} cannot be empty",
     "web_api.error.too_long": "{label} is too long",

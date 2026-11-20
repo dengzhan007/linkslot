@@ -133,6 +133,7 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/crypto/decrypt", crypto_decrypt),
     route!(Post, "/api/network/connect", network_connect),
     route!(Post, "/api/network/save", network_save),
+    route!(Post, "/api/network/forget", network_forget),
     route!(Post, "/api/log/level", log_level_set),
     route!(Get, "/api/mods", w_mods_list),
     route!(Get, "/api/mods/docs.zip", super::mod_docs::export),
@@ -1376,6 +1377,47 @@ fn network_save(shared: &Shared, request: &Request) -> Response {
                 "hint": "已保存；不会切换当前网络，掌机可在设备 WiFi 列表中选择它。",
             }),
         ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `POST /api/network/forget`: drop a saved network's credentials. The current
+/// connection is never touched; the connected SSID is rejected.
+fn network_forget(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let ssid = required_field(&value, "ssid")?;
+        if ssid.len() > 128 || ssid.contains('\0') || ssid.contains('\n') || ssid.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_ssid_invalid"));
+        }
+        let current = cached_network(shared);
+        let connected = current
+            .get("connected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if connected && current.get("ssid").and_then(Value::as_str) == Some(ssid.as_str()) {
+            return Err(localized_error(
+                shared,
+                409,
+                "web_api.error.wifi_forget_current",
+            ));
+        }
+        let removed = crate::linkcfg::forget_saved_wifi(&shared.root, &ssid).map_err(|error| {
+            Response::error(
+                500,
+                format!("忘记 WiFi 失败：{}", util::summarize(&error, 300)),
+            )
+        })?;
+        if !removed {
+            return Err(localized_error_args(
+                shared,
+                404,
+                "web_api.error.wifi_saved_missing",
+                &[("ssid", ssid.as_str())],
+            ));
+        }
+        Ok(Response::json(200, json!({ "ok": true, "ssid": ssid })))
     })();
     handled.unwrap_or_else(|response| response)
 }

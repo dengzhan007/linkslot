@@ -545,6 +545,44 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   margin-bottom: 14px;
 }
 
+/* Search + sort cluster at the right edge of a toolbar. */
+.toolbar-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.toolbar-filter .rom-search {
+  width: min(240px, 100%);
+  margin-left: 0;
+}
+.sort-select {
+  width: auto;
+  min-width: 128px;
+}
+
+.file-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.file-tools .rom-search {
+  width: min(260px, 100%);
+  margin-left: 0;
+}
+
+.file-move-dialog { width: min(680px, 94vw); }
+.file-move-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+
 /* ================================================================== 按钮 */
 
 .btn {
@@ -869,6 +907,7 @@ pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
 .net-item .grow { flex: 1; min-width: 120px; }
 .net-item b { font-size: 13px; overflow-wrap: anywhere; }
 .net-item .net-sub { color: var(--muted); font-size: 12px; }
+.net-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .net-item .backdrop-thumb {
   width: 96px;
   height: 54px;
@@ -2000,6 +2039,18 @@ dialog.mod-ui-dialog {
   .file-actions .btn { padding: 3px 6px; }
 }
 
+@media (max-width: 560px) {
+  /* Keep the name and actions visible; size/mtime would force the row to
+     scroll sideways on a phone. */
+  .file-table-main th:nth-child(2),
+  .file-table-main td:nth-child(2),
+  .file-table-main th:nth-child(3),
+  .file-table-main td:nth-child(3) {
+    display: none;
+  }
+  .file-open { max-width: 130px; }
+}
+
 /* ============================================================== 响应式 */
 
 @media (max-width: 900px) {
@@ -2037,6 +2088,18 @@ dialog.mod-ui-dialog {
   .kv { gap: 10px; }
   .toast { left: 12px; right: 12px; max-width: none; }
   .rom-toolbar .rom-search { width: 100%; margin-left: 0; }
+  .toolbar-filter {
+    width: 100%;
+    margin-left: 0;
+  }
+  .toolbar-filter .rom-search {
+    flex: 1 1 160px;
+    width: auto;
+  }
+  .file-tools .rom-search {
+    flex: 1 1 160px;
+    width: auto;
+  }
   .rom-filters { margin-left: 0; }
   .rom-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   dialog.modal { padding: 14px; border-radius: 14px; }
@@ -2060,6 +2123,7 @@ dialog.mod-ui-dialog {
 .pack-row:first-child { border-top: 0; }
 .pack-text { min-width: 0; }
 .pack-text b { overflow-wrap: anywhere; }
+.pack-text span { overflow-wrap: anywhere; }
 
 /* 成就页 */
 .ach-bar {

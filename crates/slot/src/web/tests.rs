@@ -2037,7 +2037,21 @@ fn network_writes_are_guarded() {
         false,
     );
     assert_eq!(response.status, 403);
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "home" }),
+        false,
+    );
+    assert_eq!(response.status, 403);
     shared.writable.store(false, Ordering::Relaxed);
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "home" }),
+        true,
+    );
+    assert_eq!(response.status, 409);
     let response = post(
         &shared,
         "/api/network/connect",
@@ -2272,6 +2286,40 @@ fn network_status_scan_and_connect_use_the_real_script() {
     assert_eq!(config.wifi.ssid, "home");
     assert!(config.wifi.psk_set);
     assert!(config.wifi.manage);
+}
+
+#[test]
+fn network_forget_drops_saved_credentials_but_keeps_the_others() {
+    let dir = save_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    crate::linkcfg::write_wifi(root, "home", "secretpass").unwrap();
+    crate::linkcfg::write_wifi(root, "nas", "secret2pass").unwrap();
+
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "nas" }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let saved = crate::linkcfg::read_saved_wifi(root);
+    assert!(
+        saved.iter().all(|entry| entry.ssid != "nas"),
+        "nas was not forgotten: {saved:?}"
+    );
+    assert!(
+        saved.iter().any(|entry| entry.ssid == "home"),
+        "forgetting one network must keep the others: {saved:?}"
+    );
+
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "missing" }),
+        true,
+    );
+    assert_eq!(response.status, 404, "{}", body_text(&response));
 }
 
 #[cfg(unix)]
