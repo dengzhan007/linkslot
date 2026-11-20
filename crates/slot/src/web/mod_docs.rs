@@ -47,11 +47,19 @@ const FILES: &[(&str, &str)] = &[
 
 pub(crate) fn export(_shared: &crate::web::Shared, _request: &crate::web::http::Request) -> Response {
     let mut cursor = Cursor::new(Vec::new());
+    // The page fills {{version}} from /api/status; an exported prompt is read
+    // outside the device, so bake the build version in instead.
+    let ai_prompt = AI_PROMPT.replace("{{version}}", env!("CARGO_PKG_VERSION"));
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for (name, content) in FILES {
+            let content = if *name == "AI-PROMPT.md" {
+                ai_prompt.as_str()
+            } else {
+                content
+            };
             if zip.start_file(*name, options).is_err()
                 || zip.write_all(content.as_bytes()).is_err()
             {
@@ -108,6 +116,11 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         assert!(text.contains("Mod API 1.1"));
+        assert!(
+            !text.contains("{{version}}"),
+            "the exported AI prompt must not contain a page-only placeholder"
+        );
+        assert!(text.contains(env!("CARGO_PKG_VERSION")));
     }
 
     /// The embedded docs page and the export bundle are edited separately
