@@ -74,6 +74,8 @@ a:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .hidden { display: none !important; }
+/* Author display rules (buttons, cards) otherwise beat the UA `hidden` rule. */
+[hidden] { display: none !important; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
 .danger { color: var(--danger); }
@@ -582,6 +584,17 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   flex-wrap: wrap;
   margin: 0 0 8px;
 }
+.file-action-dialog { width: min(420px, 92vw); }
+.file-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.file-action-list .btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+.file-more { min-width: 34px; }
 
 /* ================================================================== 按钮 */
 
@@ -886,7 +899,7 @@ pre.log {
   overflow-wrap: anywhere;
 }
 pre.log.tall { max-height: 380px; }
-pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
+pre.log:empty::before { content: "—"; color: var(--text-muted); }
 
 /* ================================================================ 网络页 */
 
@@ -2124,6 +2137,19 @@ dialog.mod-ui-dialog {
 .pack-text { min-width: 0; }
 .pack-text b { overflow-wrap: anywhere; }
 .pack-text span { overflow-wrap: anywhere; }
+.pack-files { margin-top: 4px; }
+.pack-files summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pack-files ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 
 /* 成就页 */
 .ach-bar {

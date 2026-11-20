@@ -906,6 +906,9 @@
     "web.network.forgetConfirm": "Forget saved Wi-Fi “{ssid}”? The saved password is removed; the current connection is not affected.",
     "web.network.forgotten": "Forgot Wi-Fi: {ssid}",
     "web.network.forgetFailed": "Could not forget the Wi-Fi",
-    "web.network.readonly_forget": "The device is in a game or a sync, so Wi-Fi settings cannot be changed right now."
+    "web.network.readonly_forget": "The device is in a game or a sync, so Wi-Fi settings cannot be changed right now.",
+    "web.files.more": "More actions",
+    "web.files.actionsTitle": "File actions",
+    "web.files.actionsHint": "Choose an action."
   }
 }

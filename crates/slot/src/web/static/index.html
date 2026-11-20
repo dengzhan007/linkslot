@@ -259,6 +259,25 @@
         <button class="btn ghost" type="button" id="fileMoveCancel" data-i18n="web.common.cancel">取消</button>
       </div>
     </dialog>
+
+    <dialog id="fileActionDialog" class="modal file-action-dialog" aria-labelledby="fileActionTitle">
+      <div class="dialog-head">
+        <div>
+          <h2 id="fileActionTitle" data-i18n="web.files.actionsTitle">文件操作</h2>
+          <p class="hint mono small" id="fileActionSource">—</p>
+        </div>
+        <button class="btn ghost small" type="button" id="fileActionClose" data-i18n="web.common.close">关闭</button>
+      </div>
+      <div class="file-action-list">
+        <button class="btn" type="button" id="fileActionOpen" data-file-action="open" data-i18n="web.files.open">打开</button>
+        <button class="btn" type="button" id="fileActionPreview" data-file-action="preview" data-i18n="web.files.preview_download">预览/下载</button>
+        <button class="btn" type="button" id="fileActionDownload" data-file-action="download" data-i18n="web.files.download">下载</button>
+        <button class="btn" type="button" id="fileActionRename" data-file-action="rename" data-file-write data-i18n="web.files.rename">重命名</button>
+        <button class="btn" type="button" id="fileActionMove" data-file-action="move" data-file-write data-i18n="web.files.move">移动</button>
+        <button class="btn danger" type="button" id="fileActionDelete" data-file-action="delete" data-file-write data-i18n="web.files.delete">删除</button>
+      </div>
+      <p class="hint" data-i18n="web.files.actionsHint">选择要执行的操作。</p>
+    </dialog>
   </section>
 
   <!-- =========================== 云同步 =========================== -->
@@ -818,12 +837,12 @@
   <div class="field">
     <label for="addGamePlatform" data-i18n="web.addGame.platform">机种</label>
     <select id="addGamePlatform">
-      <option value="GBA">GBA · Game Boy Advance（.gba）</option>
-      <option value="GB">GB · Game Boy（.gb / .gbc）</option>
-      <option value="GBC">GBC · Game Boy Color（.gb / .gbc）</option>
-      <option value="FC">FC · Famicom / NES（.nes）</option>
-      <option value="SFC">SFC · Super Famicom / SNES（.sfc / .smc / .fig）</option>
-      <option value="MD">MD · Mega Drive / Genesis（.md / .gen / .smd / .bin）</option>
+      <option value="GBA">GBA · Game Boy Advance (.gba)</option>
+      <option value="GB">GB · Game Boy (.gb / .gbc)</option>
+      <option value="GBC">GBC · Game Boy Color (.gb / .gbc)</option>
+      <option value="FC">FC · Famicom / NES (.nes)</option>
+      <option value="SFC">SFC · Super Famicom / SNES (.sfc / .smc / .fig)</option>
+      <option value="MD">MD · Mega Drive / Genesis (.md / .gen / .smd / .bin)</option>
     </select>
   </div>
   <div class="field">

@@ -468,6 +468,27 @@ mod tests {
         assert!(APP_JS.contains("function loadMoveDir"));
         assert!(APP_JS.contains("function confirmMove"));
         assert!(APP_JS.contains("moveIsInvalid"));
+        for id in [
+            "fileActionDialog",
+            "fileActionTitle",
+            "fileActionSource",
+            "fileActionClose",
+            "fileActionOpen",
+            "fileActionPreview",
+            "fileActionDownload",
+            "fileActionRename",
+            "fileActionMove",
+            "fileActionDelete",
+        ] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function openFileAction"));
+        assert!(APP_JS.contains("function runFileAction"));
+        assert!(APP_JS.contains("data-file-menu"));
+        assert!(APP_JS.contains("pack-files"));
         for id in ["refreshSaves", "savesSearch", "savesSort", "savesSummary"] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),

@@ -906,6 +906,9 @@
     "web.network.forgetConfirm": "忘记已保存的 WiFi「{ssid}」？保存的密码会被移除；当前连接不受影响。",
     "web.network.forgotten": "已忘记 WiFi：{ssid}",
     "web.network.forgetFailed": "忘记 WiFi 失败",
-    "web.network.readonly_forget": "设备正在游戏或同步中，暂时不能修改 WiFi。"
+    "web.network.readonly_forget": "设备正在游戏或同步中，暂时不能修改 WiFi。",
+    "web.files.more": "更多操作",
+    "web.files.actionsTitle": "文件操作",
+    "web.files.actionsHint": "选择要执行的操作。"
   }
 }

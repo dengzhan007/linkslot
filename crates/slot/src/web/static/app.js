@@ -28,6 +28,7 @@
     filesQuery: '',
     filesSort: 'name',
     fileMove: null,
+    fileAction: null,
     status: null,
     saves: null,
     files: null,
@@ -640,6 +641,7 @@
     if (tab !== 'files') {
       closeFilePreview();
       closeMoveDialog();
+      closeFileAction();
     }
     var tabs = document.querySelectorAll('.tab');
     for (var index = 0; index < tabs.length; index += 1) {
@@ -5127,32 +5129,29 @@
       var size = entry.is_dir ? esc(t('web.files.folder')) : fmtBytes(entry.size);
       var previewable = entry.is_dir || fileIsImage(entry) || fileIsText(entry);
       var actions = '';
-      // A binary file cannot be previewed: its name button already downloads,
-      // so do not add a second, identical "preview / download" action.
-      if (previewable) {
+      // One visible primary action plus the "more" sheet: the rename / move /
+      // delete buttons no longer crowd every row.
+      if (entry.is_dir) {
         actions +=
           '<button class="btn ghost small" type="button" data-file-open="' +
           esc(entry.path) +
-          '">' +
-          esc(entry.is_dir ? t('web.files.open') : t('web.files.preview_download')) +
-          '</button>';
-      }
-      if (!entry.is_dir) {
+          '">' + esc(t('web.files.open')) + '</button>';
+      } else if (previewable) {
+        actions +=
+          '<button class="btn ghost small" type="button" data-file-open="' +
+          esc(entry.path) +
+          '">' + esc(t('web.files.preview_download')) + '</button>';
+      } else {
         actions +=
           '<button class="btn ghost small" type="button" data-file-download="' +
           esc(entry.path) +
           '">' + esc(t('web.files.download')) + '</button>';
       }
       actions +=
-        '<button class="btn ghost small" type="button" data-file-write data-file-rename="' +
+        '<button class="btn ghost small file-more" type="button" data-file-menu="' +
         esc(entry.path) +
-        '">' + esc(t('web.files.rename')) + '</button>' +
-        '<button class="btn ghost small" type="button" data-file-write data-file-move="' +
-        esc(entry.path) +
-        '">' + esc(t('web.files.move')) + '</button>' +
-        '<button class="btn ghost small danger" type="button" data-file-write data-file-delete="' +
-        esc(entry.path) +
-        '">' + esc(t('web.files.delete')) + '</button>';
+        '" title="' + esc(t('web.files.more')) + '" aria-label="' + esc(t('web.files.more')) +
+        '">⋯</button>';
       html +=
         '<tr class="' +
         (entry.is_dir ? 'is-dir' : '') +
@@ -5409,6 +5408,39 @@
       });
   }
 
+  function openFileAction(path) {
+    var entry = findFileEntry(path);
+    if (!entry) return;
+    state.fileAction = entry;
+    var isDir = !!entry.is_dir;
+    var previewable = !isDir && (fileIsImage(entry) || fileIsText(entry));
+    $('fileActionSource').textContent = entry.path;
+    $('fileActionOpen').hidden = !isDir;
+    $('fileActionPreview').hidden = !previewable;
+    $('fileActionDownload').hidden = isDir;
+    var dialog = $('fileActionDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFileAction() {
+    var dialog = $('fileActionDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.fileAction = null;
+  }
+
+  function runFileAction(action) {
+    var entry = state.fileAction;
+    if (!entry || !action) return;
+    var path = entry.path;
+    closeFileAction();
+    if (action === 'open') openBrowserFile(path);
+    else if (action === 'preview') openFilePreview(entry);
+    else if (action === 'download') downloadBrowserFile(path);
+    else if (action === 'rename') renameBrowserFile(path);
+    else if (action === 'move') moveBrowserFile(path);
+    else if (action === 'delete') deleteBrowserFile(path);
+  }
+
   function moveBrowserFile(path) {
     openMoveDialog(path);
   }
@@ -5542,20 +5574,14 @@
 
   function bindFileBrowser() {
     $('fileList').addEventListener('click', function (event) {
-      var target = event.target.closest(
-        '[data-file-open],[data-file-download],[data-file-rename],[data-file-move],[data-file-delete]'
-      );
+      var target = event.target.closest('[data-file-open],[data-file-download],[data-file-menu]');
       if (!target) return;
       var open = target.getAttribute('data-file-open');
       var download = target.getAttribute('data-file-download');
-      var rename = target.getAttribute('data-file-rename');
-      var move = target.getAttribute('data-file-move');
-      var remove = target.getAttribute('data-file-delete');
+      var menu = target.getAttribute('data-file-menu');
       if (open) openBrowserFile(open);
       else if (download) downloadBrowserFile(download);
-      else if (rename) renameBrowserFile(rename);
-      else if (move) moveBrowserFile(move);
-      else if (remove) deleteBrowserFile(remove);
+      else if (menu) openFileAction(menu);
     });
     $('fileBreadcrumb').addEventListener('click', function (event) {
       var target = event.target.closest('[data-file-path]');
@@ -5620,6 +5646,19 @@
       var path = target.getAttribute('data-move-enter');
       if (path !== null) loadMoveDir(path);
     });
+    $('fileActionClose').addEventListener('click', closeFileAction);
+    $('fileActionDialog').addEventListener('click', function (event) {
+      if (event.target === this) closeFileAction();
+    });
+    $('fileActionDialog').addEventListener('close', function () {
+      state.fileAction = null;
+    });
+    var actionButtons = document.querySelectorAll('[data-file-action]');
+    for (var actionIndex = 0; actionIndex < actionButtons.length; actionIndex += 1) {
+      actionButtons[actionIndex].addEventListener('click', function () {
+        runFileAction(this.getAttribute('data-file-action'));
+      });
+    }
   }
 
   function stateUrl(unit, name, extension) {
@@ -9220,10 +9259,6 @@
     });
   }
 
-  function packFileCount(pack) {
-    return (pack && pack.files && pack.files.length) || 0;
-  }
-
   function renderPacks() {
     var list = $('packList');
     var status = $('packStatus');
@@ -9271,7 +9306,7 @@
       detail.textContent = t('web.about.packsVersion', {
         id: pack.id,
         version: pack.version
-      }) + ' · ' + t('web.about.packsFiles', { count: packFileCount(pack) });
+      });
       text.appendChild(name);
       text.appendChild(document.createTextNode(' '));
       text.appendChild(badge);
@@ -9289,9 +9324,24 @@
         text.appendChild(document.createElement('br'));
         text.appendChild(provenanceLine);
       }
+      if (pack.files && pack.files.length) {
+        var filesBox = document.createElement('details');
+        filesBox.className = 'pack-files';
+        var filesSummary = document.createElement('summary');
+        filesSummary.textContent = t('web.about.packsFiles', { count: pack.files.length });
+        filesBox.appendChild(filesSummary);
+        var filesList = document.createElement('ul');
+        pack.files.forEach(function (filePath) {
+          var item = document.createElement('li');
+          item.textContent = filePath;
+          filesList.appendChild(item);
+        });
+        filesBox.appendChild(filesList);
+        text.appendChild(filesBox);
+      }
       var remove = document.createElement('button');
       remove.type = 'button';
-      remove.className = 'btn small';
+      remove.className = 'btn danger small';
       remove.setAttribute('data-pack-write', '1');
       remove.disabled = !isWritable();
       remove.textContent = t('web.about.packsRemove');
