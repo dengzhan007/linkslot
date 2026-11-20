@@ -454,6 +454,7 @@ mod tests {
             "fileMoveSource",
             "fileMoveBreadcrumb",
             "fileMoveUp",
+            "fileMoveNewFolder",
             "fileMoveSummary",
             "fileMoveList",
             "fileMoveConfirm",
@@ -467,6 +468,8 @@ mod tests {
         }
         assert!(APP_JS.contains("function loadMoveDir"));
         assert!(APP_JS.contains("function confirmMove"));
+        assert!(APP_JS.contains("function createMoveFolder"));
+        assert!(APP_JS.contains("function copyPlainText"));
         assert!(APP_JS.contains("moveIsInvalid"));
         for id in [
             "fileActionDialog",
@@ -476,6 +479,7 @@ mod tests {
             "fileActionOpen",
             "fileActionPreview",
             "fileActionDownload",
+            "fileActionCopy",
             "fileActionRename",
             "fileActionMove",
             "fileActionDelete",

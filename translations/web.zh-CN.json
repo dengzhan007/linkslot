@@ -918,6 +918,10 @@
     "web.settings.clockSyncFailed": "校时失败",
     "web.settings.clockReadonly": "设备正在游戏或同步中，暂时不能校时。",
     "web.settings.clockReadFailed": "读取设备时间失败",
-    "web.mods.list_heading": "已安装 mod"
+    "web.mods.list_heading": "已安装 mod",
+    "web.files.copyPath": "复制路径",
+    "web.files.copiedPath": "已复制：{path}",
+    "web.files.copyFailed": "复制失败",
+    "web.about.packsMinApp": "最低版本：linkSlot {version}"
   }
 }

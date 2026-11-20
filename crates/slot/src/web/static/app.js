@@ -1261,6 +1261,8 @@
     }
     var moveConfirm = $('fileMoveConfirm');
     if (moveConfirm) moveConfirm.disabled = !writable || moveIsInvalid();
+    var moveNewFolder = $('fileMoveNewFolder');
+    if (moveNewFolder) moveNewFolder.disabled = !writable;
     frontQuickBusy(state.frontQuickBusy || false);
     if ($('fileUpload')) $('fileUpload').disabled = !writable || state.filesBusy;
     if ($('upgradeUpload')) {
@@ -5190,6 +5192,32 @@
     link.remove();
   }
 
+  /// Copy the entry path for pasting into a mod config or a terminal.  The
+  /// page runs on plain HTTP, so `navigator.clipboard` is often unavailable and
+  /// the textarea fallback is the normal path on the handheld LAN.
+  function copyPlainText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', 'readonly');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      try {
+        if (document.execCommand('copy')) resolve();
+        else reject(new Error('copy failed'));
+      } catch (error) {
+        reject(error);
+      } finally {
+        document.body.removeChild(area);
+      }
+    });
+  }
+
   function closeFilePreview() {
     var dialog = $('filePreviewDialog');
     if (dialog && dialog.open) dialog.close();
@@ -5332,6 +5360,7 @@
         .join('');
     }
     $('fileMoveUp').disabled = data.parent === null || data.parent === undefined;
+    $('fileMoveNewFolder').disabled = !isWritable();
     $('fileMoveSummary').textContent = t('web.files.moveTarget', {
       path: data.path || t('web.files.root')
     });
@@ -5439,9 +5468,35 @@
     if (action === 'open') openBrowserFile(path);
     else if (action === 'preview') openFilePreview(entry);
     else if (action === 'download') downloadBrowserFile(path);
-    else if (action === 'rename') renameBrowserFile(path);
+    else if (action === 'copy') {
+      copyPlainText(path)
+        .then(function () {
+          toast(t('web.files.copiedPath', { path: path }), 'ok');
+        })
+        .catch(function () {
+          toast(t('web.files.copyFailed'), 'warn');
+        });
+    } else if (action === 'rename') renameBrowserFile(path);
     else if (action === 'move') moveBrowserFile(path);
     else if (action === 'delete') deleteBrowserFile(path);
+  }
+
+  function createMoveFolder() {
+    var move = state.fileMove;
+    if (!move) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_mkdir'), 'warn');
+      return;
+    }
+    var name = window.prompt(t('web.files.mkdir_prompt'));
+    if (!name) return;
+    apiWrite('/api/files/mkdir', { path: move.dir || '', name: name })
+      .then(function () {
+        return loadMoveDir(move.dir);
+      })
+      .catch(function (error) {
+        showError(error, t('web.error.mkdir_failed'));
+      });
   }
 
   function moveBrowserFile(path) {
@@ -5637,6 +5692,7 @@
         loadMoveDir(state.fileMove.parent);
       }
     });
+    $('fileMoveNewFolder').addEventListener('click', createMoveFolder);
     $('fileMoveBreadcrumb').addEventListener('click', function (event) {
       var target = event.target.closest('[data-move-path]');
       if (!target) return;
@@ -9389,6 +9445,9 @@
       var provenance = [];
       if (pack.license) provenance.push(t('web.about.packsLicense', { license: pack.license }));
       if (pack.source) provenance.push(t('web.about.packsSource', { source: pack.source }));
+      if (pack.min_app) {
+        provenance.push(t('web.about.packsMinApp', { version: pack.min_app }));
+      }
       if (provenance.length) {
         var provenanceLine = document.createElement('span');
         provenanceLine.className = 'muted small';

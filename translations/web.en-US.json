@@ -918,6 +918,10 @@
     "web.settings.clockSyncFailed": "Could not set the device time",
     "web.settings.clockReadonly": "The device is in a game or a sync, so the time cannot be set right now.",
     "web.settings.clockReadFailed": "Could not read the device time",
-    "web.mods.list_heading": "Installed mods"
+    "web.mods.list_heading": "Installed mods",
+    "web.files.copyPath": "Copy path",
+    "web.files.copiedPath": "Copied: {path}",
+    "web.files.copyFailed": "Copy failed",
+    "web.about.packsMinApp": "Requires linkSlot {version}"
   }
 }

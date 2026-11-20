@@ -67,6 +67,9 @@ pub(crate) struct InstalledPack {
     pub license: String,
     #[serde(default)]
     pub source: String,
+    /// Minimum linkSlot version from `pack.json`; empty for older records.
+    #[serde(default)]
+    pub min_app: String,
     pub files: Vec<String>,
 }
 
@@ -223,6 +226,7 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
         installed_at: now_secs(),
         license: meta.license.clone(),
         source: meta.source.clone(),
+        min_app: meta.min_app.clone(),
         files: meta.files.iter().map(|file| file.path.clone()).collect(),
     };
     packs.push(installed.clone());
