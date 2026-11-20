@@ -8,10 +8,14 @@ use std::io::{Cursor, Write};
 
 use crate::web::http::{self, Response};
 
-const README: &str = include_str!("static/mod-docs/README.md");
-const AI_PROMPT: &str = include_str!("static/mod-docs/AI-PROMPT.md");
-const API: &str = include_str!("static/mod-docs/API.md");
-const WEB_BRIDGE: &str = include_str!("static/mod-docs/WEB-BRIDGE.md");
+const README: &str = include_str!("doc_page/content/zh/README.md");
+const AI_PROMPT: &str = include_str!("doc_page/content/zh/AI-PROMPT.md");
+const API: &str = include_str!("doc_page/content/zh/API.md");
+const WEB_BRIDGE: &str = include_str!("doc_page/content/zh/WEB-BRIDGE.md");
+const CAPABILITIES: &str = include_str!("doc_page/content/zh/CAPABILITIES.md");
+const EXAMPLES: &str = include_str!("doc_page/content/zh/EXAMPLES.md");
+const INTERNAL_API: &str = include_str!("doc_page/content/zh/INTERNAL-API.md");
+const QUICK: &str = include_str!("doc_page/content/zh/QUICK.md");
 const TEMPLATE_MOD: &str = include_str!("static/mod-docs/templates/basic/mod.json");
 const TEMPLATE_ACTION: &str =
     include_str!("static/mod-docs/templates/basic/actions/demo/action.json");
@@ -28,6 +32,10 @@ const FILES: &[(&str, &str)] = &[
     ("AI-PROMPT.md", AI_PROMPT),
     ("API.md", API),
     ("WEB-BRIDGE.md", WEB_BRIDGE),
+    ("CAPABILITIES.md", CAPABILITIES),
+    ("EXAMPLES.md", EXAMPLES),
+    ("INTERNAL-API.md", INTERNAL_API),
+    ("QUICK.md", QUICK),
     ("templates/basic/mod.json", TEMPLATE_MOD),
     ("templates/basic/actions/demo/action.json", TEMPLATE_ACTION),
     ("templates/basic/actions/demo/main.lua", TEMPLATE_LUA),
@@ -66,10 +74,10 @@ pub(crate) fn export(_shared: &crate::web::Shared, _request: &crate::web::http::
 mod tests {
     use super::*;
 
-    const EXPORT_README: &str = include_str!("static/mod-docs/README.md");
-    const EXPORT_API: &str = include_str!("static/mod-docs/API.md");
-    const EXPORT_BRIDGE: &str = include_str!("static/mod-docs/WEB-BRIDGE.md");
-    const EXPORT_AI: &str = include_str!("static/mod-docs/AI-PROMPT.md");
+    const EXPORT_README: &str = include_str!("doc_page/content/zh/README.md");
+    const EXPORT_API: &str = include_str!("doc_page/content/zh/API.md");
+    const EXPORT_BRIDGE: &str = include_str!("doc_page/content/zh/WEB-BRIDGE.md");
+    const EXPORT_AI: &str = include_str!("doc_page/content/zh/AI-PROMPT.md");
 
     #[test]
     fn the_docs_archive_contains_the_ai_prompt_and_api() {

@@ -8,7 +8,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "build_support/docs.rs"]
+mod docs;
+
 fn main() {
+    docs::generate();
+
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let root = manifest
         .parent()

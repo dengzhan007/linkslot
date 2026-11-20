@@ -26,7 +26,7 @@ pub const PLAY_FCEUMM_DATA: &[u8] = include_bytes!("play_data/cores/fceumm-legac
 
 /// The mod developer reference, kept off the manager page so the mods tab stays
 /// a management screen instead of a 600-line documentation wall.
-pub const MOD_DOCS_HTML: &str = include_str!("doc_page/mod-docs.html");
+pub const MOD_DOCS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/mod-docs.html"));
 pub const MOD_DOCS_CSS: &str = include_str!("doc_page/mod-docs.css");
 pub const MOD_DOCS_JS: &str = include_str!("doc_page/mod-docs.js");
 

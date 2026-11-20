@@ -62,4 +62,11 @@ body.docs-page {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  /* Code/tree blocks keep their shape and scroll instead of breaking every
+     line; the AI prompt above stays wrapped because it is prose. */
+  .docs-page .doc-section pre.md-code {
+    white-space: pre;
+    overflow-wrap: normal;
+    overflow-x: auto;
+  }
 }

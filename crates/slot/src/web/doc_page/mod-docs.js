@@ -131,7 +131,13 @@
         var target = $(this.getAttribute('href').slice(1));
         if (!target) return;
         event.preventDefault();
-        if (target.tagName === 'DETAILS') target.open = true;
+        // Some TOC entries point at a heading or alias inside the full API
+        // details; open every ancestor so the target is actually visible.
+        var parent = target.parentElement;
+        while (parent) {
+          if (parent.tagName === 'DETAILS') parent.open = true;
+          parent = parent.parentElement;
+        }
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     }
