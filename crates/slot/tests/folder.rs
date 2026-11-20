@@ -82,9 +82,25 @@ fn holding_select_for_a_second_enters_the_current_carts_folder() {
     let header = app.folder_header().expect("folder mode has no header");
     assert_eq!(header.folder, "动作");
     assert_eq!(header.platform, "GBA");
-    assert_eq!(header.index, 3, "动作 is the third GBA group");
-    assert_eq!(header.total, 5, "全部/根目录/动作/动作/横版/角色扮演");
+    assert_eq!(header.index, 1, "动作 is the first GBA folder");
+    assert_eq!(header.total, 3, "动作/动作/横版/角色扮演");
     assert_eq!(header.game.as_deref(), Some("阿拉丁"));
+}
+
+#[test]
+fn a_root_cart_enters_the_first_real_subfolder() {
+    let mut app = App::new(vec![
+        cart(Platform::Gba, "龙珠", ""),
+        cart(Platform::Gba, "阿拉丁", "动作"),
+    ]);
+    // The root cart is selected first, so folder mode has to move into 动作.
+    assert_eq!(app.selected_stem(), Some("龙珠"));
+    enter_folder_mode(&mut app);
+    let header = app.folder_header().expect("no folder header");
+    assert_eq!(header.folder, "动作");
+    assert_eq!(header.index, 1);
+    assert_eq!(header.total, 1);
+    assert_eq!(app.selected_stem(), Some("阿拉丁"));
 }
 
 #[test]
@@ -141,19 +157,17 @@ fn the_gba_groups_finish_before_the_next_platform_begins() {
     tap(&mut app, Btn::R1); // 角色扮演
     assert_eq!(app.folder_header().unwrap().platform, "GBA");
 
-    tap(&mut app, Btn::R1); // GB / 全部
+    tap(&mut app, Btn::R1); // GB / 益智 (GB has no other folder here)
     let header = app.folder_header().unwrap();
     assert_eq!(header.platform, "GB");
-    assert_eq!(header.folder, "全部");
+    assert_eq!(header.folder, "益智");
     assert_eq!(header.index, 1);
+    assert_eq!(header.total, 1);
 
-    tap(&mut app, Btn::R1); // GB / 益智
-    assert_eq!(app.folder_header().unwrap().folder, "益智");
-
-    tap(&mut app, Btn::R1); // wrap to GBA / 全部
+    tap(&mut app, Btn::R1); // wrap to GBA / 动作
     let header = app.folder_header().unwrap();
     assert_eq!(header.platform, "GBA");
-    assert_eq!(header.folder, "全部");
+    assert_eq!(header.folder, "动作");
 }
 
 #[test]
@@ -240,11 +254,12 @@ fn a_booted_folder_mode_restores_the_path_and_selection() {
     assert_eq!(app.selected_stem(), Some("阿拉丁"));
     let header = app.folder_header().expect("no restored header");
     assert_eq!(header.folder, "动作");
-    assert_eq!(header.index, 3, "全部/根目录/动作");
+    assert_eq!(header.index, 1, "动作 is the only folder");
+    assert_eq!(header.total, 1);
 }
 
 #[test]
-fn a_missing_saved_folder_falls_back_to_all_and_says_so() {
+fn a_missing_saved_folder_falls_back_to_the_first_folder_and_says_so() {
     let d = common::tmp_root_with_carts(&["龙珠"]);
     let dir = d.path().join("Games/GBA/动作");
     std::fs::create_dir_all(&dir).unwrap();
@@ -264,7 +279,7 @@ fn a_missing_saved_folder_falls_back_to_all_and_says_so() {
 
     let app = App::boot(d.path());
     assert!(app.folder_mode(), "a missing path closed folder mode");
-    assert_eq!(app.folder_header().unwrap().folder, "全部");
+    assert_eq!(app.folder_header().unwrap().folder, "动作");
     assert_eq!(app.toast(), Some(slot_ui::Toast::FolderMissing));
 }
 

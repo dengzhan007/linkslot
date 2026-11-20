@@ -1865,7 +1865,7 @@ struct FolderView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderHeader {
-    /// 全部 / 根目录 / the relative directory path.
+    /// The relative directory path shown in the status bar.
     pub folder: String,
     pub platform: String,
     /// 1-based position inside this platform's groups.
@@ -2562,16 +2562,13 @@ impl App {
     }
 
     fn current_group_path(&self) -> Option<String> {
-        self.current_group()?.path.clone()
+        let group = self.current_group()?;
+        Some(group.path.clone())
     }
 
     fn folder_display_label(&self) -> Option<String> {
         let group = self.current_group()?;
-        Some(match group.path.as_deref() {
-            None => slot_i18n::t(self.language, "device.app.folder.all").to_string(),
-            Some("") => slot_i18n::t(self.language, "device.app.folder.root").to_string(),
-            Some(path) => path.to_string(),
-        })
+        Some(group.path.clone())
     }
 
     /// The header the frontend draws, or `None` outside folder mode.
@@ -2583,11 +2580,7 @@ impl App {
         let view = self.folder_view.as_ref()?;
         let group = self.folder_catalog.groups.get(view.group_index)?;
         let range = self.folder_catalog.range_for(group.platform)?;
-        let folder = match group.path.as_deref() {
-            None => slot_i18n::t(self.language, "device.app.folder.all").to_string(),
-            Some("") => slot_i18n::t(self.language, "device.app.folder.root").to_string(),
-            Some(path) => path.to_string(),
-        };
+        let folder = group.path.clone();
         let game = if self.state.show_rom_title {
             self.selected_stem().map(str::to_string)
         } else {
@@ -2735,7 +2728,7 @@ impl App {
         };
         let Some(group_index) = self
             .folder_catalog
-            .group_or_all(&cart, self.root.as_deref())
+            .group_or_first(&cart, self.root.as_deref())
         else {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
@@ -3035,7 +3028,7 @@ impl App {
             self.state.folder_path = None;
             return;
         };
-        let Some(all) = self.folder_catalog.all_index(platform) else {
+        let Some(first) = self.folder_catalog.first_index(platform) else {
             self.folder_mode = false;
             self.state.folder_mode = false;
             self.state.folder_path = None;
@@ -3057,13 +3050,21 @@ impl App {
                 .flatten()
         });
         if target.is_none() {
-            target = match self.state.folder_path.as_deref() {
-                None => Some(all),
-                Some(path) => match self.folder_catalog.find(platform, Some(path)) {
+            // Missing and legacy states (`全部` / `根目录`) both land on the
+            // platform's first real folder; only a vanished real folder gets
+            // the "folder is gone" notice.
+            target = match self
+                .state
+                .folder_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+            {
+                None => Some(first),
+                Some(path) => match self.folder_catalog.find(platform, path) {
                     Some(index) => Some(index),
                     None => {
                         missing = true;
-                        Some(all)
+                        Some(first)
                     }
                 },
             };
@@ -17947,6 +17948,7 @@ mod folder_tests {
             cart("龙珠", ""),
             cart("合金弹头", "动作/横版"),
             cart("黄金太阳", "角色扮演"),
+            cart("耀西岛", "动作"),
         ]
     }
 
@@ -18023,19 +18025,16 @@ mod folder_tests {
     fn a_search_hit_selects_inside_the_folder_view() {
         let mut app = App::new(library());
         enter(&mut app);
-        app.update(0.25);
-        app.switch_folder_group(-1); // 动作 -> 根目录
-        app.switch_folder_group(-1); // 根目录 -> 全部
-        assert_eq!(app.folder_header().unwrap().folder, "全部");
-        assert_eq!(app.selected_stem(), Some("龙珠"));
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+        assert_eq!(app.selected_stem(), Some("阿拉丁"));
 
         app.select_search_hit(crate::game_search::SearchHit {
             shelf: FOLDER_VIEW_SHELF,
-            index: 2,
+            index: 1,
             platform: Platform::Gba,
-            label: "合金弹头".into(),
+            label: "耀西岛".into(),
         });
-        assert_eq!(app.selected_stem(), Some("合金弹头"));
+        assert_eq!(app.selected_stem(), Some("耀西岛"));
         assert!(app.folder_mode(), "a search hit closed folder mode");
     }
 

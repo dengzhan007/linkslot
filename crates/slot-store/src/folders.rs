@@ -1,21 +1,20 @@
 //! Flat folder browsing for the cartridge shelf.
 //!
 //! The scanner already walks `Games/<platform>/` recursively.  This module turns
-//! those carts into the shelf's browse sets without touching the full library:
+//! those carts into the shelf's browse sets without touching the full library.
+//! Folder mode deliberately lists **only real subdirectories**, never the
+//! synthetic `全部` or `根目录` sets:
 //!
 //! ```text
-//! 全部
-//! 根目录（仅当根目录直接有 ROM）
 //! 动作
 //! 动作/横版
 //! 角色扮演
 //! ```
 //!
 //! Every group counts only the ROMs directly inside its own directory, so one
-//! cartridge is never shown twice under two different groups.  A platform is
-//! only browsable when at least one subdirectory exists; a platform whose ROMs
-//! all sit in its root would otherwise produce two identical sets (`全部` and
-//! `根目录`) and folder mode would be a no-op.
+//! cartridge is never shown twice under two different groups.  ROMs sitting
+//! directly in `Games/<platform>/` stay reachable from the normal shelf; they
+//! do not create a browse group.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -23,28 +22,17 @@ use std::path::{Component, Path};
 
 use crate::{scan::sort_key, Cart, Platform};
 
-/// One browse set: all of a platform, its root directory, or one directory.
+/// One real directory under `Games/<platform>/` that directly contains ROMs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderGroup {
     pub platform: Platform,
-    /// `None` = 全部, `Some("")` = 根目录, `Some("动作/横版")` = that directory.
-    pub path: Option<String>,
-    /// Carts directly inside this directory (all carts for `None`).
+    /// Relative directory path, e.g. `动作/横版`.  Never empty.
+    pub path: String,
+    /// Carts directly inside this directory.
     pub carts: Vec<Cart>,
 }
 
-impl FolderGroup {
-    pub fn is_all(&self) -> bool {
-        self.path.is_none()
-    }
-
-    pub fn is_root(&self) -> bool {
-        self.path.as_deref() == Some("")
-    }
-}
-
-/// Every browse set, ordered by [`Platform::ALL`] and then by
-/// `全部` / `根目录` / sorted directory path.
+/// Every browse set, ordered by [`Platform::ALL`] and then by directory path.
 #[derive(Clone, Debug, Default)]
 pub struct FolderCatalog {
     pub groups: Vec<FolderGroup>,
@@ -100,27 +88,22 @@ impl FolderCatalog {
         }
     }
 
-    /// A platform is browsable when it has at least one ROM subdirectory.
+    /// A platform is browsable when it has at least one real ROM subdirectory.
     pub fn is_browsable(&self, platform: Platform) -> bool {
-        self.groups_for(platform)
-            .iter()
-            .any(|group| group.path.as_deref().is_some_and(|path| !path.is_empty()))
+        self.range_for(platform).is_some()
     }
 
-    pub fn all_index(&self, platform: Platform) -> Option<usize> {
+    /// The first directory of a platform, used when the remembered directory
+    /// has disappeared or the selected cart lives in the platform root.
+    pub fn first_index(&self, platform: Platform) -> Option<usize> {
         Some(self.range_for(platform)?.start)
     }
 
-    pub fn find(&self, platform: Platform, path: Option<&str>) -> Option<usize> {
+    pub fn find(&self, platform: Platform, path: &str) -> Option<usize> {
         let range = self.range_for(platform)?;
-        range.clone().find(|index| {
-            let group = &self.groups[*index];
-            match (group.path.as_deref(), path) {
-                (None, None) => true,
-                (Some(found), Some(wanted)) => found == wanted,
-                _ => false,
-            }
-        })
+        range
+            .clone()
+            .find(|index| self.groups[*index].path == path)
     }
 
     /// The next browsable group in one direction, wrapping across platforms.
@@ -133,47 +116,36 @@ impl FolderCatalog {
         Some((from + direction.signum()).rem_euclid(count as i32) as usize)
     }
 
-    /// The group index whose directory contains `cart.rom`.
+    /// The group index whose directory directly contains `cart.rom`.
+    ///
+    /// `None` for a cart in the platform root (or outside `Games/<platform>/`);
+    /// the caller then opens the platform's first real directory.
     pub fn group_of_cart(&self, cart: &Cart, root: Option<&Path>) -> Option<usize> {
         let path = relative_folder(cart, root)?;
-        let index = self.find(cart.platform, Some(&path))?;
-        Some(index)
+        if path.is_empty() {
+            return None;
+        }
+        self.find(cart.platform, &path)
     }
 
-    /// Which group to open for `cart`, falling back to 全部.
-    pub fn group_or_all(&self, cart: &Cart, root: Option<&Path>) -> Option<usize> {
+    /// Which group to open for `cart`, falling back to the platform's first
+    /// real directory.
+    pub fn group_or_first(&self, cart: &Cart, root: Option<&Path>) -> Option<usize> {
         self.group_of_cart(cart, root)
-            .or_else(|| self.all_index(cart.platform))
+            .or_else(|| self.first_index(cart.platform))
     }
 }
 
 fn platform_groups(platform: Platform, carts: &[Cart], root: Option<&Path>) -> Vec<FolderGroup> {
-    let mut root_carts = Vec::new();
     let mut directories: BTreeMap<String, Vec<Cart>> = BTreeMap::new();
     for cart in carts {
         match relative_folder(cart, root) {
-            Some(path) if path.is_empty() => root_carts.push(cart.clone()),
-            Some(path) => directories.entry(path).or_default().push(cart.clone()),
-            // A path outside `Games/<platform>/` still belongs to 全部, but it
-            // cannot be placed in a directory group.
-            None => {}
+            // Root ROMs are normal-shelf material, not a browse group.
+            Some(path) if !path.is_empty() => directories.entry(path).or_default().push(cart.clone()),
+            // A path outside `Games/<platform>/` cannot be placed in a
+            // directory group either; the normal shelf still owns it.
+            _ => {}
         }
-    }
-    if directories.is_empty() {
-        return Vec::new();
-    }
-    let mut groups = Vec::with_capacity(directories.len() + 2);
-    groups.push(FolderGroup {
-        platform,
-        path: None,
-        carts: carts.to_vec(),
-    });
-    if !root_carts.is_empty() {
-        groups.push(FolderGroup {
-            platform,
-            path: Some(String::new()),
-            carts: root_carts,
-        });
     }
     let mut directories: Vec<(String, Vec<Cart>)> = directories.into_iter().collect();
     directories.sort_by(|(left, _), (right, _)| {
@@ -181,17 +153,18 @@ fn platform_groups(platform: Platform, carts: &[Cart], root: Option<&Path>) -> V
             .cmp(&sort_key(right))
             .then_with(|| left.cmp(right))
     });
-    for (path, carts) in directories {
-        groups.push(FolderGroup {
+    directories
+        .into_iter()
+        .map(|(path, carts)| FolderGroup {
             platform,
-            path: Some(path),
+            path,
             carts,
-        });
-    }
-    groups
+        })
+        .collect()
 }
 
-/// `None` = 全部, `Some("")` = root, `Some("动作")` = a subdirectory.
+/// `None` = outside the platform directory, `Some("")` = platform root,
+/// `Some("动作")` = a real subdirectory.
 pub fn relative_folder(cart: &Cart, root: Option<&Path>) -> Option<String> {
     let parent = cart.rom.parent()?;
     if let Some(root) = root {
@@ -284,7 +257,7 @@ mod tests {
         }
     }
 
-    fn labels(catalog: &FolderCatalog, platform: Platform) -> Vec<Option<String>> {
+    fn labels(catalog: &FolderCatalog, platform: Platform) -> Vec<String> {
         catalog
             .groups_for(platform)
             .iter()
@@ -293,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_the_all_root_and_direct_subdirectory_sets() {
+    fn plans_only_the_real_subdirectories() {
         let carts = vec![
             root_cart("龙珠"),
             cart("阿拉丁", "动作"),
@@ -303,13 +276,7 @@ mod tests {
         let catalog = FolderCatalog::build_from_paths(&carts);
         assert_eq!(
             labels(&catalog, Platform::Gba),
-            vec![
-                None,
-                Some(String::new()),
-                Some("动作".into()),
-                Some("动作/横版".into()),
-                Some("角色扮演".into())
-            ]
+            vec!["动作", "动作/横版", "角色扮演"]
         );
     }
 
@@ -322,19 +289,18 @@ mod tests {
             cart("黄金太阳", "角色扮演"),
         ];
         let catalog = FolderCatalog::build_from_paths(&carts);
-        let index = |path: Option<&str>| catalog.find(Platform::Gba, path).unwrap();
-        assert_eq!(catalog.groups[index(None)].carts.len(), 4);
-        assert_eq!(catalog.groups[index(Some(""))].carts.len(), 1);
-        assert_eq!(catalog.groups[index(Some("动作"))].carts.len(), 1);
-        assert_eq!(catalog.groups[index(Some("动作/横版"))].carts.len(), 1);
-        assert_eq!(catalog.groups[index(Some("角色扮演"))].carts.len(), 1);
+        let index = |path: &str| catalog.find(Platform::Gba, path).unwrap();
+        assert_eq!(catalog.groups[index("动作")].carts.len(), 1);
+        assert_eq!(catalog.groups[index("动作/横版")].carts.len(), 1);
+        assert_eq!(catalog.groups[index("角色扮演")].carts.len(), 1);
+        assert_eq!(catalog.groups.len(), 3, "root/all leaked into the catalog");
     }
 
     #[test]
     fn a_nested_directory_never_counts_as_its_parent() {
         let carts = vec![cart("合金弹头", "动作/横版"), cart("阿拉丁", "动作")];
         let catalog = FolderCatalog::build_from_paths(&carts);
-        let action = catalog.find(Platform::Gba, Some("动作")).unwrap();
+        let action = catalog.find(Platform::Gba, "动作").unwrap();
         let carts: Vec<&str> = catalog.groups[action]
             .carts
             .iter()
@@ -349,7 +315,27 @@ mod tests {
         let catalog = FolderCatalog::build_from_paths(&carts);
         assert!(catalog.groups.is_empty());
         assert!(!catalog.is_browsable(Platform::Gba));
-        assert_eq!(catalog.all_index(Platform::Gba), None);
+        assert_eq!(catalog.first_index(Platform::Gba), None);
+    }
+
+    #[test]
+    fn a_root_cart_falls_back_to_the_first_real_folder() {
+        let carts = vec![root_cart("龙珠"), cart("阿拉丁", "动作")];
+        let catalog = FolderCatalog::build_from_paths(&carts);
+        assert_eq!(catalog.group_of_cart(&carts[0], None), None);
+        assert_eq!(catalog.group_or_first(&carts[0], None), Some(0));
+        assert_eq!(catalog.group_of_cart(&carts[1], None), Some(0));
+    }
+
+    #[test]
+    fn the_first_index_is_the_first_directory_of_that_platform() {
+        let mut gb = cart("俄罗斯方块", "益智");
+        gb.platform = Platform::Gb;
+        gb.rom = PathBuf::from("Games/GB/益智/俄罗斯方块.gb");
+        let catalog = FolderCatalog::build_from_paths(&[cart("阿拉丁", "动作"), gb]);
+        assert_eq!(catalog.first_index(Platform::Gba), Some(0));
+        assert_eq!(catalog.first_index(Platform::Gb), Some(1));
+        assert_eq!(catalog.first_index(Platform::Sfc), None);
     }
 
     #[test]
@@ -363,15 +349,15 @@ mod tests {
     fn the_same_stem_in_two_folders_stays_two_carts() {
         let carts = vec![cart("同名", "动作"), cart("同名", "角色扮演")];
         let catalog = FolderCatalog::build_from_paths(&carts);
-        let action = catalog.find(Platform::Gba, Some("动作")).unwrap();
-        let role = catalog.find(Platform::Gba, Some("角色扮演")).unwrap();
+        let action = catalog.find(Platform::Gba, "动作").unwrap();
+        let role = catalog.find(Platform::Gba, "角色扮演").unwrap();
         assert_eq!(catalog.groups[action].carts.len(), 1);
         assert_eq!(catalog.groups[role].carts.len(), 1);
         assert_ne!(
             catalog.groups[action].carts[0].rom,
             catalog.groups[role].carts[0].rom
         );
-        assert_eq!(catalog.groups[0].carts.len(), 2);
+        assert_eq!(catalog.groups.len(), 2);
     }
 
     #[test]
@@ -394,23 +380,26 @@ mod tests {
     fn directories_sort_by_the_shelf_order_not_by_raw_bytes() {
         let carts = vec![cart("A", "zeta"), cart("B", "Alpha"), cart("C", "动作")];
         let catalog = FolderCatalog::build_from_paths(&carts);
-        let paths: Vec<Option<&str>> = catalog
+        let paths: Vec<&str> = catalog
             .groups
             .iter()
-            .map(|group| group.path.as_deref())
+            .map(|group| group.path.as_str())
             .collect();
-        assert_eq!(paths, vec![None, Some("Alpha"), Some("动作"), Some("zeta")]);
-        let _ = catalog;
+        assert_eq!(paths, vec!["Alpha", "动作", "zeta"]);
     }
 
     #[test]
-    fn a_rom_outside_games_still_appears_in_all() {
+    fn root_and_outside_roms_never_become_groups() {
         let mut outside = root_cart("局外");
         outside.rom = PathBuf::from("Elsewhere/局外.gba");
-        let carts = vec![cart("阿拉丁", "动作"), outside];
+        let carts = vec![
+            cart("阿拉丁", "动作"),
+            root_cart("龙珠"),
+            outside,
+        ];
         let catalog = FolderCatalog::build_from_paths(&carts);
-        assert_eq!(catalog.groups[0].carts.len(), 2);
-        assert_eq!(catalog.groups.len(), 2);
+        assert_eq!(catalog.groups.len(), 1);
+        assert_eq!(labels(&catalog, Platform::Gba), vec!["动作"]);
     }
 
     #[test]

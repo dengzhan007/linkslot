@@ -85,8 +85,9 @@ pub struct SlotState {
     pub shelf_cart: Option<Recent>,
     /// Whether the shelf was in folder browsing mode.
     pub folder_mode: bool,
-    /// The browsed folder: `None` = 全部, `Some("")` = 根目录, `Some("动作")` =
-    /// a subdirectory of `Games/<platform>/`.
+    /// The browsed folder.  Folder mode writes a real subdirectory such as
+    /// `Some("动作")`; `None` and `Some("")` are legacy "全部" / 根目录 states
+    /// and restore to the platform's first real folder.
     pub folder_path: Option<String>,
 }
 
@@ -406,9 +407,9 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
             r.stem
         ))
     ));
-    // `folder_mode=0` and no path line is also what an old state file looks
-    // like.  A root folder is written as `.`, never as an empty value, so a
-    // missing line can keep meaning 全部 without ambiguity.
+    // The format keeps the old "no line means 全部 / `.` means 根目录"
+    // encoding so existing cards still parse; the shelf itself now only writes
+    // real subdirectory names while folder mode is active.
     text.push_str(&format!("folder_mode={}\n", s.folder_mode as u8));
     if let Some(path) = &s.folder_path {
         text.push_str(&format!(
