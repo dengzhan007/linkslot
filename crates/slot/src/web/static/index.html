@@ -711,8 +711,7 @@
             </div>
             <div class="front-quick-actions">
               <button class="btn primary" type="button" id="frontQuickCover" data-i18n="web.rom.quickFrontCover">用当前封面创建</button>
-              <button class="btn secondary" type="button" id="frontQuickUpload" data-i18n="web.rom.quickFrontUpload">上传图片生成前盖</button>
-              <button class="btn secondary" type="button" id="frontQuickBatch" data-i18n="web.rom.quickFrontBatch">批量添加封面</button>
+              <button class="btn secondary" type="button" id="frontAddMore" aria-haspopup="dialog" data-i18n="web.rom.frontAddMore">更多方式</button>
               <label class="front-quick-fit">
                 <span data-i18n="web.rom.quickFrontFit">封面适配</span>
                 <select id="frontQuickFit">
@@ -726,15 +725,13 @@
         <input id="frontQuickFile" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
         <input id="frontQuickImage" type="file" accept="image/png,image/jpeg,image/webp" hidden>
         <div class="front-list" id="frontList"></div>
-        <div class="rom-cheat-row">
+        <div class="rom-cheat-row front-model-row" id="frontModelRow">
+          <label class="muted small" for="frontModel" data-i18n="web.rom.frontModel">前盖机型</label>
           <select id="frontModel" data-i18n-aria="web.rom.frontModel">
             <option value="any" data-i18n="web.rom.frontModelAny">通用</option>
             <option value="famicom" data-i18n="web.rom.frontModelFamicom">FC 卡带</option>
             <option value="nes" data-i18n="web.rom.frontModelNes">NES 卡带</option>
           </select>
-          <button class="btn secondary" type="button" id="frontNew" data-i18n="web.rom.frontNew">新建前盖</button>
-          <button class="btn secondary" type="button" id="frontImport" data-i18n="web.rom.frontImport">导入前盖</button>
-          <button class="btn primary" type="button" id="frontAdd" data-i18n="web.rom.frontAdd">上传前盖</button>
         </div>
         <p class="hint" data-i18n="web.rom.frontHint">最多 5 张；上传后会被裁成当前平台的固定前盖尺寸，空白处保持透明。</p>
         <input id="frontFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
@@ -818,6 +815,54 @@
       <input id="romVideoInput" type="file" accept=".mp4,video/mp4" hidden>
     </div>
   </div>
+</dialog>
+
+<dialog id="frontAddDialog" class="modal file-action-dialog front-add-dialog" aria-labelledby="frontAddTitle">
+  <div class="dialog-head">
+    <div>
+      <h2 id="frontAddTitle" data-i18n="web.rom.frontAddTitle">添加前盖</h2>
+      <p class="hint" data-i18n="web.rom.frontAddHint">选择创建方式；都会保存为当前平台的前盖。</p>
+    </div>
+    <button class="btn ghost small" type="button" id="frontAddClose" data-i18n="web.common.close">关闭</button>
+  </div>
+  <div class="front-add-list">
+    <button class="front-add-row" type="button" id="frontQuickUpload">
+      <strong data-i18n="web.rom.quickFrontUpload">上传图片生成前盖</strong>
+      <span data-i18n="web.rom.frontAddUploadDesc">自动套用当前平台外壳，只替换封面贴纸。</span>
+    </button>
+    <button class="front-add-row" type="button" id="frontAdd">
+      <strong data-i18n="web.rom.frontAdd">上传前盖</strong>
+      <span data-i18n="web.rom.frontAddReadyDesc">上传已经做好的整张卡面 PNG，不再套外壳。</span>
+    </button>
+    <button class="front-add-row" type="button" id="frontNew">
+      <strong data-i18n="web.rom.frontNew">新建前盖</strong>
+      <span data-i18n="web.rom.frontAddNewDesc">从空外壳打开编辑器，可加图层和文字。</span>
+    </button>
+    <button class="front-add-row" type="button" id="frontImport">
+      <strong data-i18n="web.rom.frontImport">导入前盖</strong>
+      <span data-i18n="web.rom.frontAddImportDesc">继续编辑之前导出的 .json 项目。</span>
+    </button>
+    <button class="front-add-row" type="button" id="frontQuickBatch">
+      <strong data-i18n="web.rom.quickFrontBatch">批量添加封面</strong>
+      <span data-i18n="web.rom.frontAddBatchDesc">一次选多张图片，给当前游戏批量生成（最多 5 张）。</span>
+    </button>
+  </div>
+</dialog>
+
+<dialog id="frontCardDialog" class="modal file-action-dialog" aria-labelledby="frontCardTitle">
+  <div class="dialog-head">
+    <div>
+      <h2 id="frontCardTitle">前盖</h2>
+      <p class="hint mono small" id="frontCardSource">—</p>
+    </div>
+    <button class="btn ghost small" type="button" id="frontCardClose" data-i18n="web.common.close">关闭</button>
+  </div>
+  <div class="file-action-list">
+    <button class="btn" type="button" id="frontCardCopy" data-i18n="web.rom.frontCopy">复制</button>
+    <button class="btn" type="button" id="frontCardExport" data-i18n="web.rom.frontExport">导出</button>
+    <button class="btn danger" type="button" id="frontCardDelete" data-i18n="web.rom.frontDelete">删除</button>
+  </div>
+  <p class="hint" data-i18n="web.files.actionsHint">选择要执行的操作。</p>
 </dialog>
 
 <dialog id="addGameDialog" class="modal add-game-dialog" aria-labelledby="addGameTitle">

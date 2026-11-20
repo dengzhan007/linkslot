@@ -704,6 +704,42 @@ mod tests {
     }
 
     #[test]
+    fn front_creation_entries_live_in_one_dialog() {
+        for id in [
+            "frontAddMore",
+            "frontAddDialog",
+            "frontAddClose",
+            "frontQuickUpload",
+            "frontAdd",
+            "frontNew",
+            "frontImport",
+            "frontQuickBatch",
+            "frontCardDialog",
+            "frontCardClose",
+            "frontCardCopy",
+            "frontCardExport",
+            "frontCardDelete",
+            "frontModelRow",
+        ] {
+            assert_eq!(
+                INDEX_HTML.matches(&format!("id=\"{id}\"")).count(),
+                1,
+                "{id} should appear exactly once in index.html"
+            );
+        }
+        assert!(INDEX_HTML.contains("class=\"front-add-row\""));
+        for function in [
+            "function openFrontAddDialog",
+            "function closeFrontAddDialog",
+            "function openFrontCardDialog",
+            "function closeFrontCardDialog",
+            "function runFrontCardAction",
+        ] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");

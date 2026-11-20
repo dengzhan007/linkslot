@@ -922,6 +922,14 @@
     "web.files.copyPath": "Copy path",
     "web.files.copiedPath": "Copied: {path}",
     "web.files.copyFailed": "Copy failed",
-    "web.about.packsMinApp": "Requires linkSlot {version}"
+    "web.about.packsMinApp": "Requires linkSlot {version}",
+    "web.rom.frontAddMore": "More ways",
+    "web.rom.frontAddTitle": "Add a front",
+    "web.rom.frontAddHint": "Pick how to create the front for this platform.",
+    "web.rom.frontAddUploadDesc": "Applies the platform shell; replaces only the cover sticker.",
+    "web.rom.frontAddReadyDesc": "Upload a finished full-card PNG; no shell is applied.",
+    "web.rom.frontAddNewDesc": "Open the editor on an empty shell with layers and text.",
+    "web.rom.frontAddImportDesc": "Continue editing a previously exported .json project.",
+    "web.rom.frontAddBatchDesc": "Pick several images for this game at once (up to 5)."
   }
 }

@@ -45,6 +45,7 @@
     savesView: null,
     selectedRom: null,
     frontEditor: null,
+    frontCardTarget: null,
     coverGame: null,
     coverImage: null,
     coverZoom: 1,
@@ -1221,10 +1222,14 @@
       var control = $(id);
       if (control) control.disabled = !writable;
     });
-    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel'].forEach(function (id) {
+    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel', 'frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
       var control = $(id);
       if (control) control.disabled = !writable;
     });
+    var frontCardDelete = $('frontCardDelete');
+    if (frontCardDelete) frontCardDelete.disabled = !writable;
+    var frontCardCopy = $('frontCardCopy');
+    if (frontCardCopy) frontCardCopy.disabled = !writable;
     var addGame = $('addGame');
     if (addGame) addGame.disabled = !writable || collectionBusy;
     var collectionImport = $('collectionImport');
@@ -1702,22 +1707,6 @@
             openFrontEditor(game, face);
           });
           actions.appendChild(edit);
-          var copy = document.createElement('button');
-          copy.type = 'button';
-          copy.className = 'btn ghost small';
-          copy.textContent = t('web.rom.frontCopy');
-          copy.addEventListener('click', function () {
-            copyFront(game, face);
-          });
-          actions.appendChild(copy);
-          var exportButton = document.createElement('button');
-          exportButton.type = 'button';
-          exportButton.className = 'btn ghost small';
-          exportButton.textContent = t('web.rom.frontExport');
-          exportButton.addEventListener('click', function () {
-            exportFront(game, face);
-          });
-          actions.appendChild(exportButton);
           if (face.id !== data.selected) {
             var use = document.createElement('button');
             use.type = 'button';
@@ -1728,15 +1717,16 @@
             });
             actions.appendChild(use);
           }
-          var remove = document.createElement('button');
-          remove.type = 'button';
-          remove.className = 'btn ghost small';
-          remove.textContent = t('web.rom.frontDelete');
-          remove.addEventListener('click', function () {
-            if (!window.confirm(t('web.rom.frontDelete') + '?')) return;
-            deleteFront(game, face.id);
+          var more = document.createElement('button');
+          more.type = 'button';
+          more.className = 'btn ghost small file-more';
+          more.textContent = '⋯';
+          more.title = t('web.files.more');
+          more.setAttribute('aria-label', t('web.files.more'));
+          more.addEventListener('click', function () {
+            openFrontCardDialog(game, face);
           });
-          actions.appendChild(remove);
+          actions.appendChild(more);
           card.appendChild(actions);
           box.appendChild(card);
         });
@@ -2053,7 +2043,7 @@
     state.frontQuickBusy = !!busy;
     var game = state.selectedRom;
     var remaining = game ? frontQuickRemaining(game) : 5;
-    ['frontQuickCover', 'frontQuickUpload', 'frontQuickBatch'].forEach(function (id) {
+    ['frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
       var button = $(id);
       if (button) button.disabled = !!busy || remaining <= 0 || !isWritable();
     });
@@ -2242,6 +2232,44 @@
   }
 
   // ---------------------------------------------------------- front editor
+  function openFrontAddDialog() {
+    var dialog = $('frontAddDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFrontAddDialog() {
+    var dialog = $('frontAddDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openFrontCardDialog(game, face) {
+    state.frontCardTarget = { game: game, face: face };
+    $('frontCardTitle').textContent = face.name || t('web.rom.fronts');
+    $('frontCardSource').textContent =
+      (game.stem || game.file || '') +
+      (face.model && face.model !== 'any' ? ' · ' + face.model : '');
+    var dialog = $('frontCardDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFrontCardDialog() {
+    var dialog = $('frontCardDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.frontCardTarget = null;
+  }
+
+  function runFrontCardAction(action) {
+    var target = state.frontCardTarget;
+    if (!target) return;
+    closeFrontCardDialog();
+    if (action === 'copy') copyFront(target.game, target.face);
+    else if (action === 'export') exportFront(target.game, target.face);
+    else if (action === 'delete') {
+      if (!window.confirm(t('web.rom.frontDelete') + '?')) return;
+      deleteFront(target.game, target.face.id);
+    }
+  }
+
   function frontNewProject(game) {
     var size = frontCanvasSize(game);
     var model = (game.platform || '') === 'FC'
@@ -4294,6 +4322,10 @@
   }
 
   function showRomPanel(name) {
+    if (name !== 'appearance') {
+      closeFrontAddDialog();
+      closeFrontCardDialog();
+    }
     var panels = document.querySelectorAll('[data-rom-panel]');
     for (var i = 0; i < panels.length; i += 1) {
       panels[i].hidden = panels[i].getAttribute('data-rom-panel') !== name;
@@ -4333,6 +4365,8 @@
       frontModel.hidden = !isFc;
       frontModel.value = isFc && game.model === 'nes' ? 'nes' : 'any';
     }
+    var frontModelRow = $('frontModelRow');
+    if (frontModelRow) frontModelRow.hidden = !isFc;
     loadFronts(game);
     setRomColor(game.color || '#8fd6c4');
     var cheatInput = $('romCheatPath');
@@ -4348,6 +4382,8 @@
   }
 
   function closeRomDialog() {
+    closeFrontAddDialog();
+    closeFrontCardDialog();
     var dialog = $('romDialog');
     if (dialog && dialog.open) dialog.close();
     state.selectedRom = null;
@@ -4783,6 +4819,8 @@
     });
     $('closeRomDialog').addEventListener('click', closeRomDialog);
     $('romDialog').addEventListener('close', function () {
+      closeFrontAddDialog();
+      closeFrontCardDialog();
       state.selectedRom = null;
     });
     var romColor = $('romColor');
@@ -4856,6 +4894,37 @@
         }
       });
     }
+    var frontAddMore = $('frontAddMore');
+    if (frontAddMore) frontAddMore.addEventListener('click', openFrontAddDialog);
+    var frontAddClose = $('frontAddClose');
+    if (frontAddClose) frontAddClose.addEventListener('click', closeFrontAddDialog);
+    var frontAddDialog = $('frontAddDialog');
+    if (frontAddDialog) {
+      frontAddDialog.addEventListener('click', function (event) {
+        if (event.target === frontAddDialog) closeFrontAddDialog();
+      });
+      frontAddDialog.querySelectorAll('.front-add-row').forEach(function (row) {
+        row.addEventListener('click', function () {
+          window.setTimeout(closeFrontAddDialog, 0);
+        });
+      });
+    }
+    var frontCardClose = $('frontCardClose');
+    if (frontCardClose) frontCardClose.addEventListener('click', closeFrontCardDialog);
+    var frontCardDialog = $('frontCardDialog');
+    if (frontCardDialog) {
+      frontCardDialog.addEventListener('click', function (event) {
+        if (event.target === frontCardDialog) closeFrontCardDialog();
+      });
+    }
+    ['frontCardCopy', 'frontCardExport', 'frontCardDelete'].forEach(function (id) {
+      var button = $(id);
+      if (button) {
+        button.addEventListener('click', function () {
+          runFrontCardAction(id === 'frontCardCopy' ? 'copy' : id === 'frontCardExport' ? 'export' : 'delete');
+        });
+      }
+    });
     var frontQuickFit = $('frontQuickFit');
     if (frontQuickFit) {
       frontQuickFit.addEventListener('change', function () {
