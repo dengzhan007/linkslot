@@ -136,6 +136,33 @@ fn move_reports_unsupported_and_moves_when_supported() {
 }
 
 #[test]
+fn move_onto_an_existing_target_reports_conflict() {
+    let harness = Harness::new("dav-move-conflict");
+    harness.dav.set_move_refuses_overwrite(true);
+    with_reporter(&harness, |rep| {
+        let client = DavClient::new(&harness.config, rep).unwrap();
+        client.ensure_dir(rep, &UNIT_SEGMENTS).unwrap();
+        let tmp = ["GBA", "mgba", GAME, "resume.state.tmp"];
+        let final_rel = ["GBA", "mgba", GAME, "resume.state"];
+        client.put(rep, &tmp, b"first").unwrap();
+        assert_eq!(
+            client.move_to(rep, &tmp, &final_rel).unwrap(),
+            MoveOutcome::Moved
+        );
+
+        // Nutstore answers 409 for a MOVE onto an existing file even with
+        // `Overwrite: T`; the source must stay where it is.
+        client.put(rep, &tmp, b"second").unwrap();
+        assert_eq!(
+            client.move_to(rep, &tmp, &final_rel).unwrap(),
+            MoveOutcome::Conflict
+        );
+        assert_eq!(client.get(rep, &final_rel).unwrap().unwrap(), b"first");
+        assert_eq!(client.get(rep, &tmp).unwrap().unwrap(), b"second");
+    });
+}
+
+#[test]
 fn mkcol_is_idempotent_and_delete_reports_presence() {
     let harness = Harness::new("dav-mkcol");
     with_reporter(&harness, |rep| {

@@ -303,6 +303,54 @@ fn sync_cloud_unchanged_local_newer_pushes() {
 }
 
 #[test]
+fn sync_overwrites_a_file_when_the_server_refuses_move_overwrite() {
+    // Nutstore answers 409 for a MOVE onto an existing file even with
+    // `Overwrite: T`; the upload must fall back to a direct PUT so the second
+    // sync of the same unit succeeds and leaves no temporary files behind.
+    let harness = Harness::new("sync-move-conflict");
+    harness.dav.set_move_refuses_overwrite(true);
+    let unit = harness.unit();
+    harness.seed_local(&unit, &[("resume.state", b"first".as_slice())]);
+    let first = harness.sync(sync_default());
+    assert_eq!(first.outcome.result(), ResultKind::Ok, "{}", first.stderr);
+    assert_eq!(
+        harness
+            .dav
+            .file(&harness.remote_path(&unit, "resume.state"))
+            .unwrap(),
+        b"first"
+    );
+
+    harness.seed_local(&unit, &[("resume.state", b"second".as_slice())]);
+    let second = harness.sync(sync_default());
+    assert_eq!(second.outcome.result(), ResultKind::Ok, "{}", second.stderr);
+    assert_eq!(second.outcome.version(), Some(2));
+    assert!(
+        second.stderr.contains("MOVE"),
+        "no fallback warning: {}",
+        second.stderr
+    );
+    assert_eq!(
+        harness
+            .dav
+            .file(&harness.remote_path(&unit, "resume.state"))
+            .unwrap(),
+        b"second"
+    );
+    let meta = Meta::parse(&harness.dav.file(&harness.remote_meta_path(&unit)).unwrap()).unwrap();
+    assert_eq!(meta.version, 2);
+    assert!(
+        harness
+            .dav
+            .file_names()
+            .iter()
+            .all(|path| !path.contains(".linkslot-tmp.")),
+        "temporary files left behind: {:?}",
+        harness.dav.file_names()
+    );
+}
+
+#[test]
 fn sync_cloud_newer_with_clean_local_pulls() {
     let harness = Harness::new("sync-pull-newer");
     let unit = harness.unit();

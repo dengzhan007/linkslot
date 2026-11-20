@@ -266,6 +266,10 @@ pub enum MoveOutcome {
     Moved,
     /// Server does not implement MOVE (405/501); caller falls back to PUT.
     Unsupported,
+    /// The destination exists and the server refused to replace it (409/412).
+    /// Nutstore answers 409 even when `Overwrite: T` is sent, so the caller
+    /// must fall back to a direct PUT.
+    Conflict,
 }
 
 trait ReadWrite: Read + Write {}
@@ -711,8 +715,10 @@ impl DavClient {
         Ok(())
     }
 
-    /// MOVE with `Overwrite: T`; `Unsupported` when the server rejects MOVE
-    /// with 405/501 so the caller can fall back to a direct PUT.
+    /// MOVE with `Overwrite: T`. `Unsupported` when the server rejects MOVE
+    /// with 405/501 and `Conflict` when the destination exists and the server
+    /// refuses to replace it (409/412, e.g. Nutstore); both let the caller fall
+    /// back to a direct PUT.
     pub fn move_to(&self, rep: &mut Reporter, from: &[&str], to: &[&str]) -> Result<MoveOutcome> {
         let from_url = self.url_for(from);
         let to_url = self.url_for(to);
@@ -724,17 +730,10 @@ impl DavClient {
         match response.status {
             200..=299 => Ok(MoveOutcome::Moved),
             405 | 501 => Ok(MoveOutcome::Unsupported),
+            409 | 412 => Ok(MoveOutcome::Conflict),
             404 | 410 => Err(LinkError::new(
                 ErrorKind::Server,
                 "MOVE 失败：源文件不存在（HTTP 404）",
-            )),
-            409 => Err(LinkError::new(
-                ErrorKind::Server,
-                "MOVE 失败：目标目录不存在（HTTP 409）",
-            )),
-            412 => Err(LinkError::new(
-                ErrorKind::Server,
-                "MOVE 失败：目标已存在且服务器拒绝覆盖（HTTP 412）",
             )),
             status => Err(status_error(status)),
         }

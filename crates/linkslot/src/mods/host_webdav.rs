@@ -187,7 +187,7 @@ impl RemoteClients {
                     let _ = client.delete(rep, &temp_rel);
                     Ok(())
                 }
-                Ok(MoveOutcome::Unsupported) | Err(_) => {
+                Ok(MoveOutcome::Unsupported) | Ok(MoveOutcome::Conflict) | Err(_) => {
                     direct_put_with_backup(client, rep, &rel, &temp_rel, &backup_rel, data).map_err(
                         |message| {
                             crate::error::LinkError::new(crate::error::ErrorKind::Server, message)
