@@ -314,6 +314,8 @@
     "device.toast.state_loaded": "即时存档已读取",
     "device.toast.state_saved": "即时存档已保存",
     "device.toast.theme_saved": "主题已保存，重启后生效",
+    "device.toast.folder_none": "没有可浏览的文件夹",
+    "device.toast.folder_missing": "原文件夹不存在，已回到全部",
     "device.toast.upgrade_failed": "系统升级失败",
     "device.toast.upgrade_no_package": "请先在网页上传版本包",
     "device.toast.upgrade_started": "正在升级，设备将重启",

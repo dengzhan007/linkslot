@@ -314,6 +314,8 @@
     "device.toast.state_loaded": "State loaded",
     "device.toast.state_saved": "State saved",
     "device.toast.theme_saved": "Theme saved — restart",
+    "device.toast.folder_none": "No folders to browse",
+    "device.toast.folder_missing": "Folder is gone — showing all",
     "device.toast.upgrade_failed": "Update failed",
     "device.toast.upgrade_no_package": "Upload a package first",
     "device.toast.upgrade_started": "Updating — restarting",

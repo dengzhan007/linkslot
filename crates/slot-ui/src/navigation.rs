@@ -44,6 +44,204 @@ pub fn title(text: &str) -> UndoFace {
     face
 }
 
+/// The folder name's teal, kept fixed so a theme change does not turn the
+/// browse identity into something that reads as a warning or an accent.
+const FOLDER_INK: [u8; 3] = [0x66, 0xe2, 0xba];
+/// The right-hand status is deliberately brighter than the folder name but
+/// cooler, so it leans back while staying readable.
+const FOLDER_STATUS_INK: [u8; 3] = [0xc2, 0xcd, 0xde];
+
+/// A folder-mode header: a compact single-line status card on top (folder icon,
+/// folder name, then the platform / mode / position right-aligned), with the
+/// selected game's name on a smaller chip underneath.
+///
+/// The face is 664×76, the same rectangle the normal navigation title uses, so
+/// the frontend can cross-fade the two without moving the shelf.
+pub fn folder_header(
+    folder: &str,
+    game: Option<&str>,
+    platform: &str,
+    index: usize,
+    total: usize,
+    lang: Language,
+) -> UndoFace {
+    const W: f32 = 664.0;
+    const H: f32 = 76.0;
+    const CARD_H: f32 = 44.0;
+    const PAD: f32 = 18.0;
+    let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
+
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(&mut face, 0.0, 0.0, W, CARD_H, 13.0, [border[0], border[1], border[2], 0xcc]);
+    sw::fill_round(
+        &mut face,
+        1.0,
+        1.0,
+        W - 2.0,
+        CARD_H - 2.0,
+        12.0,
+        [surface[0], surface[1], surface[2], 0xe8],
+    );
+
+    // A folder outline, drawn from thin bars so it reads at any theme.
+    let icon_x = PAD;
+    let icon_y = 15.0;
+    let ink = [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff];
+    kb::fill(&mut face, icon_x, icon_y, 8.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 6.0, icon_y + 1.0, 2.0, 3.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 18.0, 2.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x + 16.0, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 11.0, 18.0, 2.0, ink);
+
+    let status = format!(
+        "{} · {} {}/{}",
+        platform,
+        slot_i18n::t(lang, "device.app.folder.mode"),
+        index,
+        total
+    );
+    let status_px = 12.0;
+    let status_w = kb::ink_width(&status, status_px);
+    let status_x = (W - PAD - status_w).max(PAD + 24.0);
+    let status_top = (CARD_H - kb::line_height(status_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        &status,
+        status_px,
+        status_x,
+        status_top.max(0.0),
+        FOLDER_STATUS_INK,
+    );
+
+    let name_x = icon_x + 28.0;
+    let name_w = (status_x - name_x - 14.0).max(40.0);
+    let (folder_line, folder_px) = kb::fit_line(folder, name_w, 20.0, 13.0);
+    let folder_top = (CARD_H - kb::line_height(folder_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        &folder_line,
+        folder_px,
+        name_x,
+        folder_top.max(0.0),
+        FOLDER_INK,
+    );
+
+    if let Some(game) = game {
+        let (game_line, game_px) = kb::fit_line(game, 540.0, 17.0, 12.0);
+        let text_w = kb::ink_width(&game_line, game_px);
+        let chip_w = (text_w + 48.0).min(W);
+        let chip_x = (W - chip_w) / 2.0;
+        sw::fill_round(
+            &mut face,
+            chip_x,
+            47.0,
+            chip_w,
+            27.0,
+            9.0,
+            [border[0], border[1], border[2], 0xb8],
+        );
+        sw::fill_round(
+            &mut face,
+            chip_x + 1.0,
+            48.0,
+            chip_w - 2.0,
+            25.0,
+            8.0,
+            [surface[0], surface[1], surface[2], 0xd0],
+        );
+        let top = 47.0 + (27.0 - kb::line_height(game_px)) / 2.0;
+        kb::draw_text(
+            &mut face,
+            &game_line,
+            game_px,
+            chip_x + (chip_w - text_w) / 2.0,
+            top.max(47.0),
+            sw::ink(),
+        );
+    }
+    face
+}
+
+/// The small "hold SELECT" prompt.  Only the card and its track are baked in;
+/// the frontend draws the fill from [`folder_hold_bar`] every frame, so the bar
+/// moves without re-uploading a texture.
+pub fn folder_hold_prompt(lang: Language) -> UndoFace {
+    let mut face = kb::blank(FOLDER_HOLD_W, FOLDER_HOLD_H, [0, 0, 0, 0]);
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(
+        &mut face,
+        0.0,
+        0.0,
+        FOLDER_HOLD_W as f32,
+        FOLDER_HOLD_H as f32,
+        14.0,
+        [border[0], border[1], border[2], 0xcc],
+    );
+    sw::fill_round(
+        &mut face,
+        1.0,
+        1.0,
+        FOLDER_HOLD_W as f32 - 2.0,
+        FOLDER_HOLD_H as f32 - 2.0,
+        13.0,
+        [surface[0], surface[1], surface[2], 0xf0],
+    );
+    kb::fill(
+        &mut face,
+        5.0,
+        13.0,
+        3.0,
+        FOLDER_HOLD_H as f32 - 26.0,
+        [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff],
+    );
+    kb::draw_left(
+        &mut face,
+        slot_i18n::t(lang, "device.app.folder.hold"),
+        15.0,
+        11.0,
+        FOLDER_HOLD_W as f32 - 32.0,
+        18.0,
+        6.0,
+        22.0,
+        FOLDER_INK,
+    );
+    let [bx, by, bw, bh] = folder_hold_bar();
+    sw::fill_round(
+        &mut face,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2.0,
+        [0x0e, 0x10, 0x15, 0xff],
+    );
+    face
+}
+
+pub const FOLDER_HOLD_W: u32 = 288;
+pub const FOLDER_HOLD_H: u32 = 58;
+/// Where the hold prompt sits on the output screen: `[x, y]`.
+pub const FOLDER_HOLD_ORIGIN: [f32; 2] = [216.0, 92.0];
+
+/// The fill area of the hold prompt's bar, relative to the prompt face.
+pub fn folder_hold_bar() -> [f32; 4] {
+    [18.0, 40.0, 252.0, 8.0]
+}
+
+/// The progress bar's fill colour.
+pub fn folder_hold_fill() -> [f32; 4] {
+    [
+        FOLDER_INK[0] as f32 / 255.0,
+        FOLDER_INK[1] as f32 / 255.0,
+        FOLDER_INK[2] as f32 / 255.0,
+        1.0,
+    ]
+}
+
+
 /// The letter picker: a 7×4 grid of rounded cells.  Available letters are light
 /// on charcoal, unavailable ones are dimmer and the selection is a white cell
 /// with a red rim and dark type.
@@ -903,6 +1101,89 @@ mod tests {
         assert!(
             face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
             "the title type disappeared"
+        );
+    }
+
+    #[test]
+    fn the_folder_header_has_a_status_band_and_a_game_chip() {
+        let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
+        assert_eq!((face.w, face.h), (664, 76));
+        assert!(alpha(&face, 20, 20) > 0, "the status card is missing");
+        assert!(alpha(&face, 332, 60) > 0, "the game chip is missing");
+        // The game chip only appears when the game title is allowed.
+        let bare = folder_header("动作游戏", None, "GBA", 2, 6, Language::ZhCn);
+        assert_eq!(alpha(&bare, 332, 60), 0, "an empty game chip was drawn");
+    }
+
+    #[test]
+    fn the_folder_header_status_changes_with_the_position() {
+        let first = folder_header("动作", Some("A"), "GBA", 1, 4, Language::EnUs);
+        let last = folder_header("动作", Some("A"), "GBA", 4, 4, Language::EnUs);
+        assert_ne!(first.rgba, last.rgba, "the right-hand status did not change");
+        assert!(
+            first.rgba.iter().skip(3).step_by(4).any(|alpha| *alpha > 0),
+            "the English header drew nothing"
+        );
+    }
+
+    #[test]
+    fn a_long_folder_name_is_trimmed_inside_the_header() {
+        let face = folder_header(
+            "Documents/Projects/Handheld/LinkSlot/Extremely Long Folder Name",
+            Some("A"),
+            "GBA",
+            1,
+            12,
+            Language::EnUs,
+        );
+        // The right-hand status must still have room: its ink starts before the
+        // 664 px edge and the folder name is fitted into the space before it.
+        let right = (640..664)
+            .flat_map(|x| (0..44).map(move |y| (x, y)))
+            .filter(|(x, y)| alpha(&face, *x, *y) > 0)
+            .count();
+        assert!(right > 0, "the status text was pushed off the card");
+    }
+
+    #[test]
+    fn the_folder_header_right_aligns_its_status_and_centres_the_game_name() {
+        let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
+        let pixels = |y0: u32, y1: u32, colour: [u8; 3]| {
+            (y0..y1)
+                .flat_map(|y| (0..face.w).map(move |x| (x, y)))
+                .filter(|(x, y)| rgb(&face, *x, *y) == colour)
+                .collect::<Vec<(u32, u32)>>()
+        };
+        let status = pixels(0, 44, FOLDER_STATUS_INK);
+        let right = status.iter().map(|(x, _)| *x).max().unwrap_or(0);
+        assert!(right > 600, "the right-hand status ended at x={right}");
+        let folder = pixels(0, 44, FOLDER_INK);
+        assert!(
+            folder.iter().any(|(x, _)| *x > 40 && *x < 500),
+            "the folder name did not use the left part of the band"
+        );
+        let game = pixels(47, 76, sw::ink());
+        let centre = game.iter().map(|(x, _)| *x as f32).sum::<f32>() / game.len() as f32;
+        assert!(
+            (centre - 332.0).abs() < 30.0,
+            "the game name is centred at {centre}"
+        );
+    }
+
+    #[test]
+    fn the_hold_prompt_has_a_track_for_the_live_fill() {
+        let face = folder_hold_prompt(Language::ZhCn);
+        assert_eq!((face.w, face.h), (FOLDER_HOLD_W, FOLDER_HOLD_H));
+        let [x, y, w, h] = folder_hold_bar();
+        assert_eq!(
+            alpha(&face, (x + w / 2.0) as u32, (y + h / 2.0) as u32),
+            255,
+            "the track is open"
+        );
+        assert!(w > 0.0 && h > 0.0);
+        assert!(
+            face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
+            "the prompt drew nothing"
         );
     }
 

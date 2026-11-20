@@ -4,6 +4,7 @@ pub mod cart_color;
 pub mod cart_meta;
 pub mod cart_shell;
 mod cart_model;
+pub mod folders;
 pub mod fronts;
 mod config;
 mod core;
@@ -32,6 +33,7 @@ pub use config::{move_config, CONFIG_DIR};
 pub use core::{
     available_options, core_for, core_for_platform, read_selected_cores, write_selected_core, Core, SELECTED_CORE_FILE,
 };
+pub use folders::{relative_folder, FolderCatalog, FolderGroup};
 pub use gb_palette::GbPalette;
 pub use gba::{header_clean, header_code, header_title, header_title_code};
 pub use language::{

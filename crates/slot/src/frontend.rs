@@ -139,6 +139,12 @@ pub struct Frontend {
     hold_tex: Option<TexId>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
+    folder_tex: Option<TexId>,
+    folder_shown: Option<crate::app::FolderHeader>,
+    folder_prev_tex: Option<TexId>,
+    folder_prev_shown: Option<crate::app::FolderHeader>,
+    folder_hold_tex: Option<TexId>,
+    folder_hold_lang: Option<slot_i18n::Language>,
     session: Session,
     start: Instant,
     last: Instant,
@@ -338,6 +344,9 @@ impl Frontend {
             guide_tex: None, guide_shown: None,
             hold_tex: None,
             nav_title: None, nav_title_shown: String::new(),
+            folder_tex: None, folder_shown: None,
+            folder_prev_tex: None, folder_prev_shown: None,
+            folder_hold_tex: None, folder_hold_lang: None,
             session,
             start: now,
             last: now,
@@ -1624,14 +1633,146 @@ impl Frontend {
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
         if self.session.app().navigation_visible() {
-            if let Some(text) = self.session.app().rom_title() {
+            let anim = self.session.app().folder_animation();
+            let kind = anim.as_ref().map(|anim| anim.kind);
+            let progress = anim.as_ref().map(|anim| anim.progress).unwrap_or(1.0);
+            let eased = slot_ui::ease(progress);
+            let folder_mode = self.session.app().folder_mode();
+            let header = self.session.app().folder_header();
+            let title_text = self.session.app().rom_title().map(str::to_string);
+            let title_alpha = match kind {
+                Some(crate::app::FolderAnimKind::Enter) => 1.0 - eased,
+                Some(crate::app::FolderAnimKind::Leave) => eased,
+                Some(crate::app::FolderAnimKind::Group) => 0.0,
+                None if folder_mode => 0.0,
+                None => 1.0,
+            };
+            if let Some(text) = title_text {
                 if self.nav_title_shown != text || self.nav_title.is_none() {
-                    let face = slot_ui::navigation::title(text);
+                    let face = slot_ui::navigation::title(&text);
                     upload(compositor, &mut self.nav_title, face);
-                    self.nav_title_shown = text.to_string();
+                    self.nav_title_shown = text;
                 }
                 if let Some(tex) = self.nav_title {
-                    self.draws.push(Draw::Tex { x: 28.0, y: 14.0, w: 664.0, h: 76.0, tex, alpha: 1.0 });
+                    if title_alpha > 0.001 {
+                        self.draws.push(Draw::Tex {
+                            x: 28.0,
+                            y: 14.0,
+                            w: 664.0,
+                            h: 76.0,
+                            tex,
+                            alpha: title_alpha,
+                        });
+                    }
+                }
+            }
+            match kind {
+                Some(crate::app::FolderAnimKind::Leave) => {
+                    if let Some(previous) = anim.as_ref().and_then(|anim| anim.previous.as_ref()) {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_prev_tex,
+                            &mut self.folder_prev_shown,
+                            previous,
+                            1.0 - eased,
+                            0.0,
+                            -eased * 6.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                Some(crate::app::FolderAnimKind::Group) => {
+                    let direction = anim.as_ref().map(|anim| anim.direction).unwrap_or(1) as f32;
+                    if let Some(previous) = anim.as_ref().and_then(|anim| anim.previous.as_ref()) {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_prev_tex,
+                            &mut self.folder_prev_shown,
+                            previous,
+                            1.0 - eased,
+                            -direction * 22.0 * eased,
+                            0.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                    if let Some(header) = header.as_ref() {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_tex,
+                            &mut self.folder_shown,
+                            header,
+                            eased,
+                            direction * 22.0 * (1.0 - eased),
+                            0.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                Some(crate::app::FolderAnimKind::Enter) => {
+                    if let Some(header) = header.as_ref() {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_tex,
+                            &mut self.folder_shown,
+                            header,
+                            eased,
+                            0.0,
+                            (1.0 - eased) * 6.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                None => {
+                    if folder_mode {
+                        if let Some(header) = header.as_ref() {
+                            if let Some(draw) = folder_draw(
+                                compositor,
+                                &mut self.folder_tex,
+                                &mut self.folder_shown,
+                                header,
+                                1.0,
+                                0.0,
+                                0.0,
+                            ) {
+                                self.draws.push(draw);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.session.app().navigation_visible() {
+            if let Some(hold) = self.session.app().folder_hold_prompt() {
+                let lang = self.session.app().language();
+                if self.folder_hold_lang != Some(lang) || self.folder_hold_tex.is_none() {
+                    let face = slot_ui::navigation::folder_hold_prompt(lang);
+                    upload(compositor, &mut self.folder_hold_tex, face);
+                    self.folder_hold_lang = Some(lang);
+                }
+                if let Some(tex) = self.folder_hold_tex {
+                    let [ox, oy] = slot_ui::navigation::FOLDER_HOLD_ORIGIN;
+                    self.draws.push(Draw::Tex {
+                        x: ox,
+                        y: oy,
+                        w: slot_ui::navigation::FOLDER_HOLD_W as f32,
+                        h: slot_ui::navigation::FOLDER_HOLD_H as f32,
+                        tex,
+                        alpha: hold.alpha,
+                    });
+                    let [bx, by, bw, bh] = slot_ui::navigation::folder_hold_bar();
+                    let mut colour = slot_ui::navigation::folder_hold_fill();
+                    colour[3] *= hold.alpha;
+                    self.draws.push(Draw::Rect {
+                        x: ox + bx,
+                        y: oy + by,
+                        w: bw * hold.progress,
+                        h: bh,
+                        colour,
+                    });
                 }
             }
         }
@@ -3500,6 +3641,41 @@ fn upload_line(
     let (w, h) = (face.w, face.h);
     let tex = upload(compositor, slot, face);
     Some(SyncFace { tex, w, h })
+}
+
+fn folder_draw(
+    compositor: &mut Compositor,
+    slot: &mut Option<TexId>,
+    shown: &mut Option<crate::app::FolderHeader>,
+    header: &crate::app::FolderHeader,
+    alpha: f32,
+    dx: f32,
+    dy: f32,
+) -> Option<Draw> {
+    if alpha <= 0.001 {
+        return None;
+    }
+    if shown.as_ref() != Some(header) {
+        let face = slot_ui::navigation::folder_header(
+            &header.folder,
+            header.game.as_deref(),
+            &header.platform,
+            header.index,
+            header.total,
+            header.language,
+        );
+        upload(compositor, slot, face);
+        *shown = Some(header.clone());
+    }
+    let tex = (*slot)?;
+    Some(Draw::Tex {
+        x: 28.0 + dx,
+        y: 14.0 + dy,
+        w: 664.0,
+        h: 76.0,
+        tex,
+        alpha,
+    })
 }
 
 fn upload(compositor: &mut Compositor, slot: &mut Option<TexId>, face: slot_ui::UndoFace) -> TexId {

@@ -114,6 +114,16 @@ impl Shelf {
         }
     }
 
+    /// The cartridge backing plate, for a shelf rebuilt around a folder view.
+    pub fn shadow(&self) -> Option<TexId> {
+        self.shadow
+    }
+
+    /// The two Game Boy backing plates, for a shelf rebuilt around a folder view.
+    pub fn gb_shadows(&self) -> (Option<TexId>, Option<TexId>) {
+        (self.gb_shadow, self.gbc_shadow)
+    }
+
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
         let mut faces = faces.into_iter();
         for face in &mut self.faces {

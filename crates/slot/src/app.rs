@@ -12,9 +12,9 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::LinkChannel;
 use slot_store::{
     format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
-    Cart, Controls, Core, Device, GbPalette, GameButton, Modifier, Platform, Recent, ResumeKind, Shader,
-    Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme, ThemePreset, BLUE_LIGHT_MAX,
-    BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
+    Cart, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, Recent,
+    ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
+    ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 use slot_ui::{
     board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend, draw_slot_name,
@@ -150,6 +150,18 @@ pub const UNDO_GRACE_MS: Millis = 30_000;
 pub const LINK_LOST_MS: Millis = 2000;
 
 const PLAY_HOLD_MS: Millis = 500;
+/// Long-pressing SELECT on the shelf enters or leaves folder browsing.
+const FOLDER_HOLD_MS: Millis = 1_000;
+/// The progress bar stays hidden for this long so a tap cannot flash it.
+const FOLDER_HINT_DELAY_MS: Millis = 120;
+/// Releasing before the hold completes fades the bar instead of snapping it off.
+const FOLDER_HOLD_FADE_MS: Millis = 80;
+const FOLDER_ANIM_IN_MS: Millis = 180;
+const FOLDER_ANIM_OUT_MS: Millis = 160;
+const FOLDER_GROUP_ANIM_MS: Millis = 120;
+/// Faces belonging to the filtered shelf use a shelf index outside the real
+/// rack table, so the full library's textures stay keyed as before.
+const FOLDER_VIEW_SHELF: usize = usize::MAX;
 /// Hold B this long to commit to the intro; the bar and the animation both
 /// start on the press and finish together at this mark.
 const INTRO_HOLD_MS: Millis = 800;
@@ -1583,6 +1595,13 @@ pub struct App {
     cloud_merged_checked: Millis,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
+    /// Browse sets for every platform with at least one ROM subdirectory.
+    folder_catalog: FolderCatalog,
+    folder_mode: bool,
+    folder_view: Option<FolderView>,
+    folder_hold_since: Option<Millis>,
+    folder_hold_fade: Option<(Millis, f32)>,
+    folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
     carousel: CarouselKeys,
@@ -1835,6 +1854,86 @@ pub struct App {
 const FACE_AHEAD: i32 = 8;
 const FACE_KEEP: i32 = 12;
 
+/// One browse set currently drawn on the shelf.  The full `shelves` table is
+/// never replaced, so favourites, recents, search and save keys keep seeing the
+/// whole library.
+struct FolderView {
+    rack_at: usize,
+    group_index: usize,
+    shelf: Shelf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderHeader {
+    /// 全部 / 根目录 / the relative directory path.
+    pub folder: String,
+    pub platform: String,
+    /// 1-based position inside this platform's groups.
+    pub index: usize,
+    pub total: usize,
+    /// `None` when `show_rom_title` is off.
+    pub game: Option<String>,
+    /// Part of the frontend's cache key: the status line itself is translated.
+    pub language: Language,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FolderAnimKind {
+    Enter,
+    Leave,
+    Group,
+}
+
+impl FolderAnimKind {
+    fn duration(self) -> Millis {
+        match self {
+            FolderAnimKind::Enter => FOLDER_ANIM_IN_MS,
+            FolderAnimKind::Leave => FOLDER_ANIM_OUT_MS,
+            FolderAnimKind::Group => FOLDER_GROUP_ANIM_MS,
+        }
+    }
+}
+
+/// What the frontend needs to animate the header without moving the shelf.
+#[derive(Clone, Debug)]
+pub struct FolderAnimation {
+    pub kind: FolderAnimKind,
+    pub progress: f32,
+    pub direction: i32,
+    /// The header that was on screen before a group switch or an exit.
+    pub previous: Option<FolderHeader>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FolderHold {
+    pub progress: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Debug)]
+struct FolderAnim {
+    started: Millis,
+    kind: FolderAnimKind,
+    direction: i32,
+    previous: Option<FolderHeader>,
+}
+
+type FaceKey = (Platform, PathBuf);
+
+/// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
+/// a new filtered shelf can keep the covers it still needs and return the rest
+/// to the texture pool instead of leaking them.
+fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+    let mut faces = Vec::new();
+    for index in 0..shelf.carts.len() {
+        let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
+        if let Some(tex) = shelf.take_face(index) {
+            faces.push((key, tex));
+        }
+    }
+    faces
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FaceWant {
     pub shelf: usize,
@@ -1967,6 +2066,7 @@ fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
 
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
+        let folder_catalog = FolderCatalog::build_from_paths(&carts);
         let shelves = shelves_of(carts, &SlotState::default());
         let mut carousel = CarouselKeys::default();
         carousel.set(CarouselAction::Favorite, Binding::plain(Device::R2));
@@ -2035,6 +2135,12 @@ impl App {
             cloud_merged_checked: 0,
             shelves,
             shelf_at,
+            folder_catalog,
+            folder_mode: false,
+            folder_view: None,
+            folder_hold_since: None,
+            folder_hold_fade: None,
+            folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
             carousel,
@@ -2308,6 +2414,8 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        let library: Vec<Cart> = app.carts().cloned().collect();
+        app.folder_catalog = FolderCatalog::build(root, &library);
         let clock_settings = linkcfg::read_clock_settings(root);
         app.timezone_explicit = clock_settings.timezone_explicit;
         app.force_network_time = clock_settings.force_network_time;
@@ -2363,6 +2471,10 @@ impl App {
     }
 
     fn start(&mut self) {
+        // `insert`/`remember_shelf` persist while the game is being resumed.
+        // Keep the state file's folder request across that write; the restore
+        // below is what decides whether it can still be honoured.
+        let wanted_folder_mode = self.state.folder_mode;
         let seated = if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
@@ -2391,6 +2503,8 @@ impl App {
                 self.name_pending = true;
             }
         }
+        self.state.folder_mode = wanted_folder_mode;
+        self.restore_folder_mode();
     }
 
     fn last_shelf(&self) -> Option<(usize, usize)> {
@@ -2415,15 +2529,579 @@ impl App {
             stem: cart.stem.clone(),
         });
         self.state.shelf = Some(self.shelves[self.shelf_at].0.key());
+        self.state.folder_mode = self.folder_mode;
+        if self.folder_mode {
+            self.state.folder_path = self.current_group_path();
+        }
         self.persist();
     }
 
     fn shelf(&self) -> &Shelf {
-        &self.shelves[self.shelf_at].1
+        match &self.folder_view {
+            Some(view) if view.rack_at == self.shelf_at => &view.shelf,
+            _ => &self.shelves[self.shelf_at].1,
+        }
     }
 
     fn shelf_mut(&mut self) -> &mut Shelf {
-        &mut self.shelves[self.shelf_at].1
+        match &mut self.folder_view {
+            Some(view) if view.rack_at == self.shelf_at => &mut view.shelf,
+            _ => &mut self.shelves[self.shelf_at].1,
+        }
+    }
+
+    fn rack_at(&self, platform: Platform) -> Option<usize> {
+        self.shelves
+            .iter()
+            .position(|(rack, _)| rack.platform() == Some(platform))
+    }
+
+    fn current_group(&self) -> Option<&slot_store::FolderGroup> {
+        let view = self.folder_view.as_ref()?;
+        self.folder_catalog.groups.get(view.group_index)
+    }
+
+    fn current_group_path(&self) -> Option<String> {
+        self.current_group()?.path.clone()
+    }
+
+    fn folder_display_label(&self) -> Option<String> {
+        let group = self.current_group()?;
+        Some(match group.path.as_deref() {
+            None => slot_i18n::t(self.language, "device.app.folder.all").to_string(),
+            Some("") => slot_i18n::t(self.language, "device.app.folder.root").to_string(),
+            Some(path) => path.to_string(),
+        })
+    }
+
+    /// The header the frontend draws, or `None` outside folder mode.
+    pub fn folder_mode(&self) -> bool {
+        self.folder_mode
+    }
+
+    pub fn folder_header(&self) -> Option<FolderHeader> {
+        let view = self.folder_view.as_ref()?;
+        let group = self.folder_catalog.groups.get(view.group_index)?;
+        let range = self.folder_catalog.range_for(group.platform)?;
+        let folder = match group.path.as_deref() {
+            None => slot_i18n::t(self.language, "device.app.folder.all").to_string(),
+            Some("") => slot_i18n::t(self.language, "device.app.folder.root").to_string(),
+            Some(path) => path.to_string(),
+        };
+        let game = if self.state.show_rom_title {
+            self.selected_stem().map(str::to_string)
+        } else {
+            None
+        };
+        Some(FolderHeader {
+            folder,
+            platform: self.shelves[view.rack_at]
+                .0
+                .name(self.language)
+                .to_string(),
+            index: view.group_index - range.start + 1,
+            total: range.len(),
+            game,
+            language: self.language,
+        })
+    }
+
+    pub fn folder_animation(&self) -> Option<FolderAnimation> {
+        let anim = self.folder_anim.as_ref()?;
+        let progress =
+            (self.now().saturating_sub(anim.started) as f32 / anim.kind.duration() as f32)
+                .clamp(0.0, 1.0);
+        Some(FolderAnimation {
+            kind: anim.kind,
+            progress,
+            direction: anim.direction,
+            previous: anim.previous.clone(),
+        })
+    }
+
+    /// The hold bar's fill and its fade-out alpha, or `None` when it is hidden.
+    pub fn folder_hold_prompt(&self) -> Option<FolderHold> {
+        let now = self.now();
+        if let Some(since) = self.folder_hold_since {
+            let elapsed = now.saturating_sub(since);
+            if elapsed < FOLDER_HINT_DELAY_MS {
+                return None;
+            }
+            let span = FOLDER_HOLD_MS - FOLDER_HINT_DELAY_MS;
+            let progress = ((elapsed - FOLDER_HINT_DELAY_MS) as f32 / span as f32).clamp(0.0, 1.0);
+            return Some(FolderHold {
+                progress,
+                alpha: 1.0,
+            });
+        }
+        let (at, progress) = self.folder_hold_fade?;
+        let gone = now.saturating_sub(at) as f32 / FOLDER_HOLD_FADE_MS as f32;
+        (gone < 1.0).then_some(FolderHold {
+            progress,
+            alpha: 1.0 - gone,
+        })
+    }
+
+    fn folder_hold_allowed(&self) -> bool {
+        self.navigation_visible()
+            && self.search_results.is_none()
+            && self.search_index.is_none()
+            && self.keyboard.is_none()
+            && self.utility.is_none()
+            && self.web_popup.is_none()
+            && self.link_popup.is_none()
+            && self.wifi_ui.is_none()
+            && self.sync_ui.is_none()
+            && self.mods_ui.is_none()
+            && self.guide.is_none()
+            && self.transfer.is_none()
+            && self.sync_insert.is_none()
+            && matches!(self.shelf_sync, ShelfSync::Idle)
+            && !self.powering_off
+    }
+
+    fn cancel_folder_hold(&mut self) {
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+    }
+
+    /// The SELECT key came back up: keep the bar fading instead of blinking out.
+    fn release_folder_hold(&mut self) {
+        let now = self.now();
+        if let Some(since) = self.folder_hold_since.take() {
+            let elapsed = now.saturating_sub(since);
+            if elapsed >= FOLDER_HINT_DELAY_MS && elapsed < FOLDER_HOLD_MS {
+                let span = FOLDER_HOLD_MS - FOLDER_HINT_DELAY_MS;
+                let progress = (elapsed - FOLDER_HINT_DELAY_MS) as f32 / span as f32;
+                self.folder_hold_fade = Some((now, progress.clamp(0.0, 1.0)));
+            }
+        }
+    }
+
+    fn tick_folder_hold(&mut self, now: Millis) {
+        if let Some((at, _)) = self.folder_hold_fade {
+            if now.saturating_sub(at) >= FOLDER_HOLD_FADE_MS {
+                self.folder_hold_fade = None;
+            }
+        }
+        let Some(since) = self.folder_hold_since else {
+            return;
+        };
+        if !self.folder_hold_allowed() {
+            self.cancel_folder_hold();
+            return;
+        }
+        if now.saturating_sub(since) < FOLDER_HOLD_MS {
+            return;
+        }
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+        self.toggle_folder_mode();
+    }
+
+    fn tick_folder_anim(&mut self, now: Millis) {
+        if self
+            .folder_anim
+            .as_ref()
+            .is_some_and(|anim| now.saturating_sub(anim.started) >= anim.kind.duration())
+        {
+            self.folder_anim = None;
+        }
+    }
+
+    fn toggle_folder_mode(&mut self) {
+        if self.folder_mode {
+            self.leave_folder_mode();
+        } else {
+            self.enter_folder_mode();
+        }
+    }
+
+    fn enter_folder_mode(&mut self) -> bool {
+        if self.folder_mode {
+            return true;
+        }
+        let Some(platform) = self.shelves[self.shelf_at].0.platform() else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        if !self.folder_catalog.is_browsable(platform) {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        }
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        let Some(group_index) = self
+            .folder_catalog
+            .group_or_all(&cart, self.root.as_deref())
+        else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        let rack_at = self.shelf_at;
+        let previous = None;
+        if !self.install_folder_view(rack_at, group_index, Some(&cart)) {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        }
+        self.folder_mode = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = Some(Recent {
+            platform: cart.platform,
+            stem: cart.stem.clone(),
+        });
+        self.bump_face_generation();
+        self.folder_anim = Some(FolderAnim {
+            started: self.now(),
+            kind: FolderAnimKind::Enter,
+            direction: 1,
+            previous,
+        });
+        self.folder_hold_fade = None;
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        self.persist();
+        true
+    }
+
+    fn leave_folder_mode(&mut self) {
+        if !self.folder_mode {
+            return;
+        }
+        let now = self.now();
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let previous = self.folder_header();
+        let rack_at = self
+            .folder_view
+            .as_ref()
+            .map(|view| view.rack_at)
+            .unwrap_or(self.shelf_at);
+        let faces = self.take_view_faces();
+        self.folder_mode = false;
+        self.folder_view = None;
+        self.state.folder_mode = false;
+        self.bump_face_generation();
+        self.apply_view_faces(rack_at, faces);
+        self.shelf_at = rack_at;
+        let shelf = &mut self.shelves[rack_at].1;
+        let index = selected
+            .as_ref()
+            .and_then(|cart| shelf.carts.iter().position(|c| c.rom == cart.rom))
+            .unwrap_or(0);
+        if !shelf.carts.is_empty() {
+            shelf.select(index.min(shelf.carts.len() - 1));
+            self.state.shelf_cart = shelf.carts.get(shelf.index).map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+        }
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.folder_anim = Some(FolderAnim {
+            started: now,
+            kind: FolderAnimKind::Leave,
+            direction: 1,
+            previous,
+        });
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        self.persist();
+    }
+
+    /// Leaving folder mode because another rack took over (favourites, recents,
+    /// a followed game) is immediate: there is no title to cross-fade.
+    fn abandon_folder_mode(&mut self) {
+        if !self.folder_mode {
+            return;
+        }
+        let faces = self.take_view_faces();
+        self.folder_mode = false;
+        self.folder_view = None;
+        self.folder_anim = None;
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+        self.state.folder_mode = false;
+        self.bump_face_generation();
+        self.invalidated_faces.extend(faces.into_iter().map(|(_, tex)| tex));
+        self.persist();
+    }
+
+    fn take_view_faces(&mut self) -> Vec<((Platform, PathBuf), TexId)> {
+        let Some(mut view) = self.folder_view.take() else {
+            return Vec::new();
+        };
+        let mut faces = Vec::new();
+        for index in 0..view.shelf.carts.len() {
+            let key = (
+                view.shelf.carts[index].platform,
+                view.shelf.carts[index].rom.clone(),
+            );
+            if let Some(tex) = view.shelf.take_face(index) {
+                faces.push((key, tex));
+            }
+        }
+        faces
+    }
+
+    fn apply_view_faces(&mut self, rack_at: usize, faces: Vec<((Platform, PathBuf), TexId)>) {
+        if faces.is_empty() {
+            return;
+        }
+        let Some(shelf) = self.shelves.get_mut(rack_at).map(|(_, shelf)| shelf) else {
+            self.invalidated_faces
+                .extend(faces.into_iter().map(|(_, tex)| tex));
+            return;
+        };
+        for (key, tex) in faces {
+            match shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == key.0 && cart.rom == key.1)
+            {
+                Some(index) => {
+                    if let Some(old) = shelf.set_face(index, tex) {
+                        self.invalidated_faces.push(old);
+                    }
+                }
+                None => self.invalidated_faces.push(tex),
+            }
+        }
+    }
+
+    fn install_folder_view(
+        &mut self,
+        rack_at: usize,
+        group_index: usize,
+        selected: Option<&Cart>,
+    ) -> bool {
+        let Some(group) = self.folder_catalog.groups.get(group_index).cloned() else {
+            return false;
+        };
+        if self.rack_at(group.platform) != Some(rack_at) {
+            return false;
+        }
+        let mut shelf = Shelf::new(group.carts.clone());
+        let source = self
+            .folder_view
+            .as_ref()
+            .map(|view| &view.shelf)
+            .unwrap_or(&self.shelves[rack_at].1);
+        if let Some(shadow) = source.shadow() {
+            shelf.set_shadow(shadow);
+        }
+        let (notched, rounded) = source.gb_shadows();
+        if let Some(notched) = notched {
+            shelf.set_gb_shadow(GbShell::Notched, notched);
+        }
+        if let Some(rounded) = rounded {
+            shelf.set_gb_shadow(GbShell::Rounded, rounded);
+        }
+        let faces = match self.folder_view.take() {
+            Some(mut view) => {
+                let mut faces = Vec::new();
+                for index in 0..view.shelf.carts.len() {
+                    let key = (
+                        view.shelf.carts[index].platform,
+                        view.shelf.carts[index].rom.clone(),
+                    );
+                    if let Some(tex) = view.shelf.take_face(index) {
+                        faces.push((key, tex));
+                    }
+                }
+                faces
+            }
+            None => drain_faces(&mut self.shelves[rack_at].1),
+        };
+        let mut free = Vec::new();
+        for (key, tex) in faces {
+            match shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == key.0 && cart.rom == key.1)
+            {
+                Some(index) => {
+                    if let Some(old) = shelf.set_face(index, tex) {
+                        free.push(old);
+                    }
+                }
+                None => free.push(tex),
+            }
+        }
+        if let Some(cart) = selected {
+            if let Some(index) = shelf.carts.iter().position(|c| c.rom == cart.rom) {
+                shelf.select(index);
+            } else if let Some(index) = shelf.carts.iter().position(|c| c.stem == cart.stem) {
+                shelf.select(index);
+            }
+        }
+        self.invalidated_faces.extend(free);
+        self.folder_view = Some(FolderView {
+            rack_at,
+            group_index,
+            shelf,
+        });
+        true
+    }
+
+    fn switch_folder_group(&mut self, direction: i32) {
+        if self
+            .folder_anim
+            .as_ref()
+            .is_some_and(|anim| matches!(anim.kind, FolderAnimKind::Enter | FolderAnimKind::Leave))
+        {
+            return;
+        }
+        let Some(view) = self.folder_view.as_ref() else {
+            return;
+        };
+        let Some(target) = self.folder_catalog.step(view.group_index, direction) else {
+            return;
+        };
+        if target == view.group_index {
+            return;
+        }
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let previous = self.folder_header();
+        let platform = self.folder_catalog.groups[target].platform;
+        let Some(rack_at) = self.rack_at(platform) else {
+            return;
+        };
+        let old_platform = self.shelves[self.shelf_at].0.platform();
+        if !self.install_folder_view(rack_at, target, selected.as_ref()) {
+            return;
+        }
+        self.shelf_at = rack_at;
+        self.bump_face_generation();
+        self.folder_anim = Some(FolderAnim {
+            started: self.now(),
+            kind: FolderAnimKind::Group,
+            direction: direction.signum(),
+            previous,
+        });
+        if old_platform != Some(platform) {
+            self.shelf_platform = slot_ui::Printed::default();
+            self.slot_letter = None;
+            self.shelf_named = None;
+        }
+        self.name_pending = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = self
+            .shelf()
+            .carts
+            .get(self.shelf().index)
+            .map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+        self.invalidate_shelf_playtime();
+        self.persist();
+    }
+
+    fn bump_face_generation(&mut self) {
+        self.face_generation = self.face_generation.wrapping_add(1);
+        self.core_faces_stem = None;
+    }
+
+    fn restore_folder_mode(&mut self) {
+        if let Some(mut view) = self.folder_view.take() {
+            self.invalidated_faces.extend(view.shelf.take_faces());
+        }
+        self.folder_mode = false;
+        self.folder_anim = None;
+        if !self.state.folder_mode {
+            return;
+        }
+        let Some(key) = self.state.shelf.as_deref() else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(rack_at) = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == key)
+        else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(platform) = self.shelves[rack_at].0.platform() else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(all) = self.folder_catalog.all_index(platform) else {
+            self.folder_mode = false;
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let running = self
+            .state
+            .cart
+            .as_ref()
+            .and_then(|stem| self.seat_of(stem, self.state.cart_platform))
+            .and_then(|(at, index)| self.shelves[at].1.carts.get(index).cloned());
+        let mut missing = false;
+        let mut target = running.as_ref().and_then(|cart| {
+            (cart.platform == platform)
+                .then(|| {
+                    self.folder_catalog
+                        .group_of_cart(cart, self.root.as_deref())
+                })
+                .flatten()
+        });
+        if target.is_none() {
+            target = match self.state.folder_path.as_deref() {
+                None => Some(all),
+                Some(path) => match self.folder_catalog.find(platform, Some(path)) {
+                    Some(index) => Some(index),
+                    None => {
+                        missing = true;
+                        Some(all)
+                    }
+                },
+            };
+        }
+        let Some(group_index) = target else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let selected = running.or_else(|| {
+            let want = self.state.shelf_cart.as_ref()?;
+            self.folder_catalog.groups[group_index]
+                .carts
+                .iter()
+                .find(|cart| cart.platform == want.platform && cart.stem == want.stem)
+                .cloned()
+        });
+        self.shelf_at = rack_at;
+        if !self.install_folder_view(rack_at, group_index, selected.as_ref()) {
+            self.folder_mode = false;
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        }
+        self.folder_mode = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = selected.as_ref().map(|cart| Recent {
+            platform: cart.platform,
+            stem: cart.stem.clone(),
+        });
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        if missing {
+            self.hud.toast(Toast::FolderMissing, self.now());
+        }
+        self.persist();
     }
 
     fn switch_shelf(&mut self, by: i32) {
@@ -2444,6 +3122,9 @@ impl App {
     }
 
     fn show_shelf(&mut self, to: usize) {
+        self.cancel_folder_hold();
+        self.abandon_folder_mode();
+        self.folder_anim = None;
         self.shelf_mut().release_hold();
         self.play_held = None;
         self.shelf_at = to;
@@ -3428,7 +4109,11 @@ impl App {
             Phase::Doze { cart: Some(cart) } => cart,
             _ => return None,
         };
-        self.shelf().carts.iter().find(|c| c.stem == *stem)
+        self.shelf()
+            .carts
+            .iter()
+            .find(|c| c.stem == *stem)
+            .or_else(|| self.carts().find(|c| c.stem == *stem))
     }
 
     pub fn single_cart(&self) -> bool {
@@ -3441,12 +4126,28 @@ impl App {
             let n = shelf.carts.len();
             shelf.set_faces(faces.by_ref().take(n).collect());
         }
+        if let Some(view) = &mut self.folder_view {
+            let n = view.shelf.carts.len();
+            view.shelf.set_faces(faces.take(n).collect());
+        }
+    }
+
+    fn face_tex(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face(index);
+        }
+        self.shelves.get(shelf)?.1.face(index)
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
-        let mut wants: Vec<(usize, usize)> = screen.iter().map(|i| (self.shelf_at, *i)).collect();
+        let shelf_key = if self.folder_mode {
+            FOLDER_VIEW_SHELF
+        } else {
+            self.shelf_at
+        };
+        let mut wants: Vec<(usize, usize)> = screen.iter().map(|i| (shelf_key, *i)).collect();
         for at in self.neighbour_shelves() {
             wants.extend(self.shelves[at].1.on_screen().into_iter().map(|i| (at, i)));
         }
@@ -3454,15 +4155,15 @@ impl App {
             here.around(FACE_AHEAD)
                 .into_iter()
                 .filter(|i| !screen.contains(i))
-                .map(|i| (self.shelf_at, i)),
+                .map(|i| (shelf_key, i)),
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.shelves[*at].1.face(*i).is_none())
+            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
-                on_screen: shelf == self.shelf_at && screen.contains(&index),
+                on_screen: shelf == shelf_key && screen.contains(&index),
             })
             .collect()
     }
@@ -3481,7 +4182,10 @@ impl App {
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
         }
-        self.invalidated_faces = faces;
+        if let Some(view) = &mut self.folder_view {
+            faces.extend(view.shelf.take_faces());
+        }
+        self.invalidated_faces.extend(faces);
         self.core_faces_stem = None;
     }
 
@@ -3509,14 +4213,22 @@ impl App {
                 )
             })
             .collect();
+        let refresh = |cart: &mut Cart| {
+            if let Some((label, shell, model, front)) = labels.get(&cart.rom) {
+                cart.label = label.clone();
+                cart.shell = *shell;
+                cart.model = *model;
+                cart.front = front.clone();
+            }
+        };
         for (_, shelf) in &mut self.shelves {
             for cart in &mut shelf.carts {
-                if let Some((label, shell, model, front)) = labels.get(&cart.rom) {
-                    cart.label = label.clone();
-                    cart.shell = *shell;
-                    cart.model = *model;
-                    cart.front = front.clone();
-                }
+                refresh(cart);
+            }
+        }
+        if let Some(view) = &mut self.folder_view {
+            for cart in &mut view.shelf.carts {
+                refresh(cart);
             }
         }
         self.invalidate_cart_faces();
@@ -3527,10 +4239,16 @@ impl App {
     }
 
     pub fn face_cart(&self, shelf: usize, index: usize) -> Option<&Cart> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.carts.get(index);
+        }
         self.shelves.get(shelf)?.1.carts.get(index)
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        }
         self.shelves.get_mut(shelf)?.1.set_face(index, tex)
     }
 
@@ -3538,7 +4256,10 @@ impl App {
         let neighbours = self.neighbour_shelves();
         let mut shed = Vec::new();
         for (at, (_, shelf)) in self.shelves.iter_mut().enumerate() {
-            let keep = if at == self.shelf_at {
+            let keep = if at == self.shelf_at && self.folder_mode {
+                // The filtered view owns this rack's covers now.
+                Vec::new()
+            } else if at == self.shelf_at {
                 shelf.around(FACE_KEEP)
             } else if neighbours.contains(&at) {
                 shelf.on_screen()
@@ -3548,6 +4269,14 @@ impl App {
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
                     shed.extend(shelf.take_face(i));
+                }
+            }
+        }
+        if let Some(view) = &mut self.folder_view {
+            let keep = view.shelf.around(FACE_KEEP);
+            for i in 0..view.shelf.carts.len() {
+                if !keep.contains(&i) {
+                    shed.extend(view.shelf.take_face(i));
                 }
             }
         }
@@ -4016,6 +4745,9 @@ impl App {
         if !matches!(self.phase, Phase::Shelf) {
             return false;
         }
+        // A followed cart can live outside the browsed folder; the full shelf
+        // has to be visible again before its seat can be selected.
+        self.abandon_folder_mode();
         let Some((at, index)) = self.seat_of(stem, Some(platform)) else {
             return false;
         };
@@ -5467,6 +6199,24 @@ impl App {
             return;
         }
         if action == Action::GbaDown(Btn::Select) {
+            let blocked = self
+                .folder_anim
+                .as_ref()
+                .is_some_and(|anim| matches!(anim.kind, FolderAnimKind::Enter | FolderAnimKind::Leave));
+            if self.folder_hold_allowed() && !blocked {
+                self.folder_hold_since = Some(self.now());
+                self.folder_hold_fade = None;
+            }
+        }
+        if action == Action::GbaUp(Btn::Select) {
+            self.release_folder_hold();
+        }
+        // SELECT+START is a core repair / picker chord: it must never be
+        // mistaken for the folder hold that happens to be in progress.
+        if action == Action::GbaDown(Btn::Start) && self.folder_hold_since.is_some() {
+            self.cancel_folder_hold();
+        }
+        if action == Action::GbaDown(Btn::Select) {
             self.select_held = true;
         }
         if action == Action::GbaUp(Btn::Select) {
@@ -5493,8 +6243,20 @@ impl App {
             if let Some(button) = physical {
                 if let Some(carousel) = self.carousel_action_for(button) {
                     match carousel {
-                        CarouselAction::PreviousShelf => self.switch_shelf(-1),
-                        CarouselAction::NextShelf => self.switch_shelf(1),
+                        CarouselAction::PreviousShelf => {
+                            if self.folder_mode {
+                                self.switch_folder_group(-1);
+                            } else {
+                                self.switch_shelf(-1);
+                            }
+                        }
+                        CarouselAction::NextShelf => {
+                            if self.folder_mode {
+                                self.switch_folder_group(1);
+                            } else {
+                                self.switch_shelf(1);
+                            }
+                        }
                         CarouselAction::Favorite => self.toggle_favorite(),
                     }
                     return;
@@ -5621,8 +6383,20 @@ impl App {
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
                 Action::RewindStart => self.jump_to_favorites(),
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
-                Action::GbaDown(Btn::L1) => self.switch_shelf(-1),
-                Action::GbaDown(Btn::R1) => self.switch_shelf(1),
+                Action::GbaDown(Btn::L1) => {
+                    if self.folder_mode {
+                        self.switch_folder_group(-1);
+                    } else {
+                        self.switch_shelf(-1);
+                    }
+                }
+                Action::GbaDown(Btn::R1) => {
+                    if self.folder_mode {
+                        self.switch_folder_group(1);
+                    } else {
+                        self.switch_shelf(1);
+                    }
+                }
                 _ => {}
             },
             Phase::Inserting { .. } if action == Action::Eject => self.eject(),
@@ -6424,6 +7198,7 @@ impl App {
     }
 
     fn reveal_received_cart(&mut self, platform: Platform, stem: &str) {
+        self.abandon_folder_mode();
         let Some(at) = self
             .shelves
             .iter()
@@ -6449,9 +7224,17 @@ impl App {
             return;
         };
         let carts = slot_store::scan_quiet(&root).unwrap_or_default();
+        let folder_catalog = FolderCatalog::build(&root, &carts);
+        if let Some(mut view) = self.folder_view.take() {
+            self.invalidated_faces.extend(view.shelf.take_faces());
+        }
+        self.bump_face_generation();
         self.shelves = shelves_of(carts, &self.state);
+        self.folder_catalog = folder_catalog;
+        self.folder_mode = false;
         self.shelf_at = self.shelf_at.min(self.shelves.len().saturating_sub(1));
         self.invalidate_cart_faces();
+        self.restore_folder_mode();
     }
 
     pub fn transfer_preview_cart(&self) -> Option<Cart> {
@@ -7686,25 +8469,49 @@ impl App {
 
     fn open_game_search(&mut self) {
         let lang = self.language;
-        let index = crate::game_search::GameSearchIndex::build(
-            self.shelves
-                .iter()
-                .enumerate()
-                .filter(|(_, (rack, _))| rack.platform().is_some())
-                .flat_map(|(shelf, (rack, shelf_carts))| {
-                    let platform = rack.platform().unwrap_or_default();
-                    shelf_carts
-                        .carts
-                        .iter()
-                        .enumerate()
-                        .map(move |(number, cart)| (shelf, number, platform, cart))
-                }),
-        );
+        let folder = self
+            .folder_mode
+            .then(|| self.folder_display_label())
+            .flatten();
+        let index = if folder.is_some() {
+            let shelf = self.shelf();
+            crate::game_search::GameSearchIndex::build(
+                shelf
+                    .carts
+                    .iter()
+                    .enumerate()
+                    .map(|(number, cart)| (FOLDER_VIEW_SHELF, number, cart.platform, cart)),
+            )
+        } else {
+            crate::game_search::GameSearchIndex::build(
+                self.shelves
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (rack, _))| rack.platform().is_some())
+                    .flat_map(|(shelf, (rack, shelf_carts))| {
+                        let platform = rack.platform().unwrap_or_default();
+                        shelf_carts
+                            .carts
+                            .iter()
+                            .enumerate()
+                            .map(move |(number, cart)| (shelf, number, platform, cart))
+                    }),
+            )
+        };
+        let title = match folder {
+            Some(folder) => slot_i18n::t_args(
+                lang,
+                "device.app.folder.search",
+                &[("folder", folder.as_str())],
+            )
+            .to_string(),
+            None => slot_i18n::t(lang, "device.app.search.title").to_string(),
+        };
         self.search_index = Some(index);
         self.search_results = None;
         self.keyboard = Some(KeyboardState {
             purpose: KeyboardPurpose::GameSearch,
-            title: slot_i18n::t(lang, "device.app.search.title").into(),
+            title,
             masked: false,
             text: String::new(),
             cursor: slot_ui::keyboard::Cursor::default(),
@@ -7990,7 +8797,23 @@ impl App {
         self.shelf_platform = slot_ui::Printed::default();
     }
 
-    fn select_search_hit(&mut self, hit: crate::game_search::SearchHit) {        if hit.shelf >= self.shelves.len() {
+    fn select_search_hit(&mut self, hit: crate::game_search::SearchHit) {
+        if hit.shelf == FOLDER_VIEW_SHELF {
+            if !self.folder_mode {
+                return;
+            }
+            self.shelf_mut().release_hold();
+            self.play_held = None;
+            self.shelf_platform = slot_ui::Printed::default();
+            self.slot_letter = None;
+            self.shelf_named = None;
+            self.name_pending = true;
+            if hit.index < self.shelf().carts.len() {
+                self.shelf_mut().select(hit.index);
+            }
+            return;
+        }
+        if hit.shelf >= self.shelves.len() {
             return;
         }
         self.shelf_mut().release_hold();
@@ -9016,6 +9839,8 @@ impl App {
         self.achievement_tick();
         self.notice_tick();
         self.clock += dt as f64 * 1000.0;
+        self.tick_folder_hold(self.now());
+        self.tick_folder_anim(self.now());
         if self.front_deck.is_some() && self.core_picker.is_none() {
             self.close_front_deck();
         }
@@ -9112,9 +9937,14 @@ impl App {
         let at = self.shelf_at;
         let next = match &mut self.phase {
             Phase::Shelf => {
-                let shelf = &mut self.shelves[at].1;
-                shelf.tick(now);
-                shelf.update(dt);
+                if let Some(view) = &mut self.folder_view {
+                    view.shelf.tick(now);
+                    view.shelf.update(dt);
+                } else {
+                    let shelf = &mut self.shelves[at].1;
+                    shelf.tick(now);
+                    shelf.update(dt);
+                }
                 None
             }
             Phase::Inserting {
@@ -11903,7 +12733,12 @@ impl App {
     }
 
     fn auto_link(&self, stem: &str) -> Option<(&Cart, LinkKind)> {
-        let cart = self.shelf().carts.iter().find(|c| c.stem == stem)?;
+        let cart = self
+            .shelf()
+            .carts
+            .iter()
+            .find(|c| c.stem == stem)
+            .or_else(|| self.carts().find(|c| c.stem == stem))?;
         let auto = link_kind(&cart.code, &cart.title, slot_store::header_clean(&cart.rom));
         Some((cart, auto))
     }
@@ -17084,6 +17919,150 @@ mod cloud_notice_tests {
         assert!(!root.join("linkSlot/Achievements/cloud-merged.json").exists());
     }
 }
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    fn cart(stem: &str, folder: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(if folder.is_empty() {
+                format!("Games/GBA/{stem}.gba")
+            } else {
+                format!("Games/GBA/{folder}/{stem}.gba")
+            }),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn library() -> Vec<Cart> {
+        vec![
+            cart("阿拉丁", "动作"),
+            cart("龙珠", ""),
+            cart("合金弹头", "动作/横版"),
+            cart("黄金太阳", "角色扮演"),
+        ]
+    }
+
+    fn enter(app: &mut App) {
+        app.apply_at(Action::GbaDown(Btn::Select), 0);
+        app.update(1.01);
+        assert!(app.folder_mode());
+    }
+
+    #[test]
+    fn entering_moves_the_visible_covers_into_the_folder_view() {
+        let mut app = App::new(library());
+        let faces: Vec<TexId> = (0..4).map(|i| TexId::from_raw(600 + i)).collect();
+        app.set_faces(faces.clone());
+        let gba = app.rack_at(Platform::Gba).unwrap();
+        assert_eq!(app.shelves[gba].1.face(0), Some(faces[0]));
+
+        enter(&mut app);
+        let view = app.folder_view.as_ref().expect("no folder view");
+        assert_eq!(view.shelf.face(0), Some(faces[0]), "the selected cover moved");
+        assert_eq!(app.shelves[gba].1.face(0), None, "the full shelf kept a copy");
+        let free = app.take_invalidated_faces();
+        assert!(free.contains(&faces[1]), "龙珠's cover was not freed");
+        assert!(free.contains(&faces[2]), "合金弹头's cover was not freed");
+        assert!(free.contains(&faces[3]), "黄金太阳's cover was not freed");
+
+        app.leave_folder_mode();
+        assert_eq!(
+            app.shelves[gba].1.face(0),
+            Some(faces[0]),
+            "the cover did not come back to the full shelf"
+        );
+    }
+
+    #[test]
+    fn a_group_switch_frees_the_covers_of_the_group_it_leaves() {
+        let mut app = App::new(library());
+        let faces: Vec<TexId> = (0..4).map(|i| TexId::from_raw(700 + i)).collect();
+        app.set_faces(faces.clone());
+        enter(&mut app);
+        app.take_invalidated_faces();
+        app.update(0.25);
+
+        app.switch_folder_group(1); // 动作 -> 动作/横版
+        let view = app.folder_view.as_ref().unwrap();
+        assert_eq!(view.shelf.carts[0].stem, "合金弹头");
+        assert!(view.shelf.face(0).is_none(), "the new group reused a cover");
+        assert!(
+            app.take_invalidated_faces().contains(&faces[0]),
+            "the old group's cover leaked"
+        );
+    }
+
+    #[test]
+    fn search_indexes_only_the_current_folder() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        app.open_game_search();
+        let index = app.search_index.as_ref().expect("no search index");
+        assert_eq!(index.hits("阿拉丁").len(), 1);
+        assert!(index.hits("龙珠").is_empty(), "the root cart leaked in");
+        assert!(index.hits("合金弹头").is_empty(), "a nested cart leaked in");
+        assert_eq!(
+            app.keyboard.as_ref().unwrap().title,
+            slot_i18n::t_args(
+                Language::ZhCn,
+                "device.app.folder.search",
+                &[("folder", "动作")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_search_hit_selects_inside_the_folder_view() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        app.update(0.25);
+        app.switch_folder_group(-1); // 动作 -> 根目录
+        app.switch_folder_group(-1); // 根目录 -> 全部
+        assert_eq!(app.folder_header().unwrap().folder, "全部");
+        assert_eq!(app.selected_stem(), Some("龙珠"));
+
+        app.select_search_hit(crate::game_search::SearchHit {
+            shelf: FOLDER_VIEW_SHELF,
+            index: 2,
+            platform: Platform::Gba,
+            label: "合金弹头".into(),
+        });
+        assert_eq!(app.selected_stem(), Some("合金弹头"));
+        assert!(app.folder_mode(), "a search hit closed folder mode");
+    }
+
+    #[test]
+    fn the_folder_animations_use_their_own_durations() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        let anim = app.folder_animation().expect("no enter animation");
+        assert_eq!(anim.kind, FolderAnimKind::Enter);
+        app.update(0.2);
+        assert!(app.folder_animation().is_none(), "the enter animation stuck");
+
+        app.switch_folder_group(1);
+        let anim = app.folder_animation().expect("no group animation");
+        assert_eq!(anim.kind, FolderAnimKind::Group);
+        assert_eq!(anim.direction, 1);
+        app.update(0.13);
+        assert!(app.folder_animation().is_none(), "the group animation stuck");
+
+        app.leave_folder_mode();
+        let anim = app.folder_animation().expect("no leave animation");
+        assert_eq!(anim.kind, FolderAnimKind::Leave);
+        app.update(0.17);
+        assert!(app.folder_animation().is_none(), "the leave animation stuck");
+    }
+}
+
 #[cfg(test)]
 mod intro_tests {
     use super::*;
