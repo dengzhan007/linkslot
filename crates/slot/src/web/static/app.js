@@ -46,6 +46,7 @@
     selectedRom: null,
     frontEditor: null,
     frontCardTarget: null,
+    romAchToken: 0,
     coverGame: null,
     coverImage: null,
     coverZoom: 1,
@@ -1564,6 +1565,103 @@
       empty.hidden = false;
       image.removeAttribute('src');
     }
+  }
+
+  function clearRomAchievements() {
+    state.romAchToken += 1;
+    var box = $('romAchievements');
+    if (box) box.hidden = true;
+    var icons = $('romAchIcons');
+    if (icons) icons.textContent = '';
+    var count = $('romAchCount');
+    if (count) count.textContent = '';
+  }
+
+  function loadRomAchievements(game) {
+    clearRomAchievements();
+    var box = $('romAchievements');
+    var icons = $('romAchIcons');
+    var count = $('romAchCount');
+    if (!box || !icons || !count || !game || !game.platform || !game.stem) return;
+    var token = state.romAchToken;
+    fetch(
+      '/api/achievements/game?platform=' +
+        encodeURIComponent(game.platform) +
+        '&stem=' +
+        encodeURIComponent(game.stem),
+      { cache: 'no-store' }
+    )
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        if (token !== state.romAchToken || !data) return;
+        renderRomAchievements(data);
+      })
+      .catch(function () {});
+  }
+
+  function renderRomAchievements(data) {
+    var box = $('romAchievements');
+    var icons = $('romAchIcons');
+    var count = $('romAchCount');
+    if (!box || !icons || !count) return;
+    var summary = (data && data.summary) || {};
+    var total = summary.total || 0;
+    var unlocked = summary.unlocked || 0;
+    if (!total) {
+      box.hidden = true;
+      return;
+    }
+    count.textContent = unlocked + ' / ' + total;
+    var list = ((data && data.achievements) || []).filter(function (achievement) {
+      return achievement.unlocked;
+    });
+    list.sort(function (left, right) {
+      return (right.at || 0) - (left.at || 0);
+    });
+    icons.textContent = '';
+    if (!list.length) {
+      var empty = document.createElement('span');
+      empty.className = 'rom-ach-empty';
+      empty.textContent = t('web.rom.achNoneUnlocked');
+      icons.appendChild(empty);
+      box.hidden = false;
+      return;
+    }
+    var shown = list.slice(0, 12);
+    shown.forEach(function (achievement) {
+      var icon = document.createElement('span');
+      icon.className = 'rom-ach-icon';
+      var label = achievement.title || achievement.id || '';
+      var points = achievement.points;
+      icon.title = points
+        ? label + ' · ' + t('web.achievements.pointsValue', { points: points })
+        : label;
+      icon.setAttribute('aria-label', icon.title);
+      if (achievement.badge) {
+        var image = document.createElement('img');
+        image.src = achievement.badge;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.onerror = function () {
+          image.remove();
+          icon.textContent = '✓';
+        };
+        icon.appendChild(image);
+      } else {
+        icon.textContent = '✓';
+      }
+      icons.appendChild(icon);
+    });
+    if (list.length > shown.length) {
+      var more = document.createElement('span');
+      more.className = 'rom-ach-more';
+      more.textContent = '+' + (list.length - shown.length);
+      more.title = t('web.rom.achMoreTitle', { count: list.length - shown.length });
+      icons.appendChild(more);
+    }
+    box.hidden = false;
   }
 
   function renderRomAssets(game) {
@@ -4442,6 +4540,7 @@
     if (guideInput) guideInput.value = game.guide || '';
     renderRomDialogCover(game);
     renderRomAssets(game);
+    loadRomAchievements(game);
     applyWritable();
     applyPlayWebGate(isWritable());
     showRomPanel('overview');
@@ -4451,6 +4550,7 @@
   function closeRomDialog() {
     closeFrontAddDialog();
     closeFrontCardDialog();
+    clearRomAchievements();
     var dialog = $('romDialog');
     if (dialog && dialog.open) dialog.close();
     state.selectedRom = null;
@@ -4888,6 +4988,7 @@
     $('romDialog').addEventListener('close', function () {
       closeFrontAddDialog();
       closeFrontCardDialog();
+      clearRomAchievements();
       state.selectedRom = null;
     });
     var romColor = $('romColor');

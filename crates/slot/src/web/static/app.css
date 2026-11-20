@@ -1267,6 +1267,65 @@ dialog.modal::backdrop {
   gap: 12px;
 }
 
+.rom-achievements {
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.rom-ach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 12px;
+}
+.rom-ach-title {
+  font-weight: 700;
+}
+.rom-ach-count {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.rom-ach-icons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rom-ach-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+.rom-ach-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rom-ach-more {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rom-ach-empty {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
 .rom-dialog-cover-wrap {
   position: relative;
   display: flex;

@@ -940,6 +940,9 @@
     "web.rom.cheat_must_cht": "Cheat files must be .cht",
     "web.rom.cheat_too_large": "Cheat file must be under 1 MB",
     "web.rom.cheat_uploaded": "Cheat file uploaded",
-    "web.rom.cheat_upload_failed": "Cheat upload failed"
+    "web.rom.cheat_upload_failed": "Cheat upload failed",
+    "web.rom.achievementsTitle": "Unlocked achievements",
+    "web.rom.achNoneUnlocked": "No achievements unlocked yet",
+    "web.rom.achMoreTitle": "{count} more"
   }
 }

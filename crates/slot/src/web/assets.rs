@@ -782,6 +782,26 @@ mod tests {
     }
 
     #[test]
+    fn the_game_detail_shows_unlocked_achievement_icons() {
+        for id in ["romAchievements", "romAchCount", "romAchIcons"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        for function in [
+            "function loadRomAchievements",
+            "function renderRomAchievements",
+            "function clearRomAchievements",
+        ] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+        assert!(APP_JS.contains("/api/achievements/game"));
+        assert!(APP_JS.contains("rom-ach-icon"));
+        assert!(APP_CSS.contains(".rom-ach-icons"));
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");
