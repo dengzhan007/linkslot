@@ -633,7 +633,7 @@
         else if (act === 'restart') restartGame();
         else if (act === 'exit') {
           event.preventDefault();
-          writeBack(true).then(function () { window.location.href = '/'; });
+          writeBack(true).then(function () { window.location.href = '/#roms'; });
         }
       });
     }
@@ -641,6 +641,15 @@
     var restartButton = $('restart-game');
     if (restartButton) {
       restartButton.addEventListener('click', restartFromSidebar);
+    }
+
+    var sideToggle = $('side-toggle');
+    var sidePanel = $('side-panel');
+    if (sideToggle && sidePanel) {
+      sideToggle.addEventListener('click', function () {
+        var open = sidePanel.classList.toggle('open');
+        sideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
     }
 
     var twoPlayer = $('two-player');
@@ -682,8 +691,13 @@
           canvas.style.width = '';
           canvas.style.height = '';
         } else {
-          canvas.style.width = 240 * Number(value) + 'px';
-          canvas.style.height = 160 * Number(value) + 'px';
+          // Keep the core's own aspect ratio: a GBA frame is 240x160, GB/GBC
+          // 160x144 and FC 256x240. Forcing 240x160 distorted GB/FC and let the
+          // 3x step overflow the stage.
+          var baseWidth = Number(canvas.width) || 240;
+          var baseHeight = Number(canvas.height) || 160;
+          canvas.style.width = baseWidth * Number(value) + 'px';
+          canvas.style.height = baseHeight * Number(value) + 'px';
         }
       });
     }

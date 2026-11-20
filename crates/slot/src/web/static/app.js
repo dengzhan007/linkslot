@@ -11,12 +11,18 @@
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
   var STATUS_POLL_MS = 30000;
-  var TABS = ['overview', 'achievements', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
+  var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
+  // Old bookmarks keep working after the menu merge: #achievements opens the
+  // library's achievements view, #network and #about open a settings sub-tab.
+  var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
+  var SETTINGS_TABS = ['general', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
 
   var state = {
     modGroupsClosed: {},
+    romsView: 'library',
+    settingsTab: 'general',
     status: null,
     saves: null,
     files: null,
@@ -56,6 +62,7 @@
     upgrade: null,
     upgradeBusy: false,
     packs: [],
+    packsBusy: false,
     packFilter: 'all',
     packBatchFiles: [],
     upgradeXhr: null,
@@ -133,12 +140,6 @@
     }
     var langSelect = $('webLanguage');
     if (langSelect) langSelect.value = i18n.lang;
-    var zhDocs = $('modsApiCard');
-    var enDocs = $('modsApiCardEn');
-    var internalDocs = $('modsInternalApiCard');
-    if (zhDocs) zhDocs.hidden = i18n.lang === 'en-US';
-    if (enDocs) enDocs.hidden = i18n.lang !== 'en-US';
-    if (internalDocs) internalDocs.hidden = i18n.lang === 'en-US';
     var brand = document.querySelector('.brand-sub');
     if (brand) brand.textContent = t('web.page.brandSub');
     var title = document.querySelector('title');
@@ -500,9 +501,30 @@
 
   // ------------------------------------------------------------------- Tab
 
+  function hashName() {
+    return (window.location.hash || '').replace(/^#/, '');
+  }
+
   function currentTab() {
-    var hash = (window.location.hash || '').replace(/^#/, '');
+    var hash = hashName();
+    if (Object.prototype.hasOwnProperty.call(TAB_ALIASES, hash)) {
+      return TAB_ALIASES[hash];
+    }
     return TABS.indexOf(hash) >= 0 ? hash : 'overview';
+  }
+
+  function currentRomsView() {
+    var hash = hashName();
+    if (hash === 'achievements') return 'achievements';
+    if (hash === 'roms') return 'library';
+    return state.romsView === 'achievements' ? 'achievements' : 'library';
+  }
+
+  function currentSettingsTab() {
+    var hash = hashName();
+    if (hash === 'network') return 'network';
+    if (hash === 'about') return 'about';
+    return SETTINGS_TABS.indexOf(state.settingsTab) >= 0 ? state.settingsTab : 'general';
   }
 
   function showModPanel(name) {
@@ -530,6 +552,84 @@
     }
   }
 
+  /// The library hosts two views: the game grid and the achievements page.
+  /// Both are loaded lazily so opening the library never fetches achievements.
+  function showRomsView(view) {
+    var wanted = view === 'achievements' ? 'achievements' : 'library';
+    state.romsView = wanted;
+    var panels = document.querySelectorAll('[data-roms-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-roms-panel') !== wanted;
+    }
+    var buttons = document.querySelectorAll('[data-roms-view]');
+    for (var j = 0; j < buttons.length; j += 1) {
+      var active = buttons[j].getAttribute('data-roms-view') === wanted;
+      buttons[j].classList.toggle('active', active);
+      buttons[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (wanted === 'library') loadRoms();
+    else showAchTab(state.achTab || 'public');
+  }
+
+  /// Settings sub-tabs pull their own data every time they become visible, so a
+  /// value changed on the device (or elsewhere) is not shown stale.
+  function showSettingsTab(name) {
+    var wanted = SETTINGS_TABS.indexOf(name) >= 0 ? name : 'general';
+    state.settingsTab = wanted;
+    var panels = document.querySelectorAll('[data-settings-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-settings-panel') !== wanted;
+    }
+    var buttons = document.querySelectorAll('[data-settings-tab]');
+    for (var j = 0; j < buttons.length; j += 1) {
+      var active = buttons[j].getAttribute('data-settings-tab') === wanted;
+      buttons[j].classList.toggle('active', active);
+      buttons[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (wanted === 'general') {
+      loadWebSettings();
+      loadBackdrops();
+    } else if (wanted === 'network') {
+      loadNetworkStatus();
+    } else if (wanted === 'maintenance') {
+      loadUpgradeStatus();
+      loadWebSettings();
+      loadCryptoKeyStatus();
+      loadSync();
+    } else {
+      renderAbout();
+      loadUpgradeStatus();
+    }
+    if (!state.status) refreshStatus().catch(function () {});
+  }
+
+  function bindPageSwitches() {
+    var romsButtons = document.querySelectorAll('[data-roms-view]');
+    for (var i = 0; i < romsButtons.length; i += 1) {
+      romsButtons[i].addEventListener('click', function () {
+        var view = this.getAttribute('data-roms-view');
+        var hash = view === 'achievements' ? '#achievements' : '#roms';
+        if (window.location.hash !== hash) window.location.hash = hash;
+        else showRomsView(view);
+      });
+    }
+    var settingsButtons = document.querySelectorAll('[data-settings-tab]');
+    for (var j = 0; j < settingsButtons.length; j += 1) {
+      settingsButtons[j].addEventListener('click', function () {
+        var tab = this.getAttribute('data-settings-tab');
+        state.settingsTab = tab;
+        // The menu has one #settings entry; the sub-tab lives in memory so the
+        // back button does not walk through every settings section.
+        try {
+          window.history.replaceState(null, '', '#settings');
+        } catch (error) {
+          /* file:// or a locked history still keeps the in-memory state */
+        }
+        showSettingsTab(tab);
+      });
+    }
+  }
+
   function showTab(tab) {
     if (tab !== 'mods') { closeModDetail(); closeModUi(); }
     if (tab !== 'files') closeFilePreview();
@@ -544,24 +644,18 @@
     if (tab === 'overview') {
       refreshStatus().catch(function () {});
       loadRecentLog();
-    } else if (tab === 'achievements') {
-      showAchTab(state.achTab || 'public');
     } else if (tab === 'roms') {
-      loadRoms();
+      showRomsView(currentRomsView());
     } else if (tab === 'saves') {
       loadSaves();
-    } else if (tab === 'files') {
-      loadFiles();
     } else if (tab === 'sync') {
       loadSync();
     } else if (tab === 'mods') {
       showModPanel(state.modTab || 'packs');
-    } else if (tab === 'network') {
-      loadNetworkStatus();
-    } else if (tab === 'about') {
-      renderAbout();
-      loadUpgradeStatus();
-      loadSync();
+    } else if (tab === 'files') {
+      loadFiles();
+    } else if (tab === 'settings') {
+      showSettingsTab(currentSettingsTab());
     }
   }
 
@@ -621,7 +715,6 @@
     $('ovWifi').textContent = network.connected ? network.ssid || t('web.overview.connected') : t('web.overview.disconnected');
     $('ovIp').textContent = network.ip || t('web.overview.no_ipv4');
     $('ovUrl').textContent = web.url || '—';
-    $('ovUrl2').textContent = web.url || '—';
     $('ovGames').textContent = String(storage.games || 0);
     $('ovCounts').textContent = t('web.overview.states_saves', { states: storage.states || 0, battery: storage.battery || 0 });
     $('ovWritable').textContent = status.writable ? t('web.overview.writable') : t('web.overview.readonly_game');
@@ -1141,6 +1234,17 @@
     for (var fileIndex = 0; fileIndex < fileWrites.length; fileIndex += 1) {
       fileWrites[fileIndex].disabled = !writable || state.filesBusy;
     }
+    // Pack installs write to the card too; grey them out with the rest of the
+    // page instead of only rejecting the click with a toast.
+    ['packInstall', 'packFolderPick', 'packFile', 'packFolder'].forEach(function (id) {
+      var control = $(id);
+      if (control) control.disabled = !writable || state.packsBusy;
+    });
+    var packWrites = document.querySelectorAll('[data-pack-write]');
+    for (var packIndex = 0; packIndex < packWrites.length; packIndex += 1) {
+      packWrites[packIndex].disabled = !writable || state.packsBusy;
+    }
+    frontQuickBusy(state.frontQuickBusy || false);
     if ($('fileUpload')) $('fileUpload').disabled = !writable || state.filesBusy;
     if ($('upgradeUpload')) {
       $('upgradeUpload').disabled = !writable || state.upgradeBusy;
@@ -1932,7 +2036,7 @@
     var remaining = game ? frontQuickRemaining(game) : 5;
     ['frontQuickCover', 'frontQuickUpload', 'frontQuickBatch'].forEach(function (id) {
       var button = $(id);
-      if (button) button.disabled = !!busy || remaining <= 0;
+      if (button) button.disabled = !!busy || remaining <= 0 || !isWritable();
     });
   }
 
@@ -2130,7 +2234,7 @@
       canvas: { width: size[0], height: size[1] },
       platform: game.platform,
       model: model,
-      name: (game.stem || '') + ' 前盖',
+      name: t('web.rom.frontDefaultName', { name: game.stem || '' }),
       background: '#202028',
       layers: []
     };
@@ -3287,6 +3391,9 @@
     if (!force && editor.dirty && !window.confirm(t('web.frontEditor.discard'))) return;
     var dialog = $('frontEditorDialog');
     if (dialog && dialog.open) dialog.close();
+    if (dialog) dialog.classList.remove('inspector-open');
+    var inspectorToggle = $('frontInspectorToggle');
+    if (inspectorToggle) inspectorToggle.setAttribute('aria-pressed', 'false');
     state.frontEditor = null;
   }
 
@@ -3394,6 +3501,9 @@
     var dialog = $('frontEditorDialog');
     if (dialog) {
       dialog.classList.remove('is-maximized');
+      dialog.classList.remove('inspector-open');
+      var inspectorToggle = $('frontInspectorToggle');
+      if (inspectorToggle) inspectorToggle.setAttribute('aria-pressed', 'false');
       var focus = $('frontEditorFocus');
       if (focus) {
         focus.textContent = t('web.frontEditor.focus');
@@ -3404,7 +3514,7 @@
     renderFrontEditor(editor);
     setFrontZoom(frontFitZoom());
     if (!face) {
-      editor.project.name = (game.stem || '') + ' 前盖';
+      editor.project.name = t('web.rom.frontDefaultName', { name: game.stem || '' });
       $('frontNameInput').value = editor.project.name;
       return;
     }
@@ -3477,6 +3587,16 @@
     if (undo) undo.addEventListener('click', frontUndo);
     var redo = $('frontRedo');
     if (redo) redo.addEventListener('click', frontRedo);
+    // Below 900px the inspector is a drawer; the button is hidden on desktop.
+    var inspectorToggle = $('frontInspectorToggle');
+    if (inspectorToggle) {
+      inspectorToggle.addEventListener('click', function () {
+        var dialog = $('frontEditorDialog');
+        if (!dialog) return;
+        var open = dialog.classList.toggle('inspector-open');
+        inspectorToggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+      });
+    }
     var frontFilePickerOpenUntil = 0;
     var addImage = $('frontAddImage');
     if (addImage) addImage.addEventListener('click', function () {
@@ -5517,9 +5637,9 @@
     } else {
       thumb = '<div class="thumb-placeholder">' + esc(t('web.saves.no_thumb')) + '</div>';
     }
-    var name = item.resume ? 'resume' : item.name;
+    var name = item.resume ? t('web.saves.resume') : item.name;
     var tag = item.resume
-      ? '<span class="pill resume">' + esc(t('web.saves.resume')) + '</span>'
+      ? ''
       : '<span class="pill dim">' + esc(t('web.saves.history')) + '</span>';
     var statePath = stateUrl(unit, item.name, 'state');
     return (
@@ -6616,7 +6736,7 @@
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       var body = new Blob([bytes], { type: 'image/png' });
       var query = '?rom=' + encodePath(params.rom || '') +
-        '&name=' + encodeURIComponent(String(params.name || '封面').slice(0, 80)) +
+        '&name=' + encodeURIComponent(String(params.name || t('web.rom.frontCoverName')).slice(0, 80)) +
         '&model=any';
       return fetch('/api/rom/fronts' + query, {
         method: 'POST',
@@ -8285,10 +8405,10 @@
         );
         return;
       }
-      if (!window.confirm(t('web.saves.overwrite_confirm', {
-        file: file.name,
-        target: target.label
-      }))) {
+      var confirmText = target.kind
+        ? t('web.saves.new_confirm', { file: file.name, target: target.label })
+        : t('web.saves.overwrite_confirm', { file: file.name, target: target.label });
+      if (!window.confirm(confirmText)) {
         return;
       }
       if (!beginUpload(t('web.saves.uploading'), file.name)) return;
@@ -8361,8 +8481,17 @@
           target.getAttribute('data-label') || target.getAttribute('data-path') || ''
         );
       } else if (action === 'pick-wifi') {
-        $('ssidInput').value = target.getAttribute('data-ssid') || '';
+        var ssid = target.getAttribute('data-ssid') || '';
+        $('ssidInput').value = ssid;
+        // The old password belongs to the previous network; do not carry it
+        // over to a different SSID.
+        $('pskInput').value = '';
+        var form = $('wifiForm');
+        if (form && form.scrollIntoView) {
+          form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         $('pskInput').focus();
+        toast(t('web.network.picked', { ssid: ssid }), 'ok', 3000);
       } else if (action === 'pick-saved-wifi') {
         connectSavedWifi(target.getAttribute('data-ssid') || '', target);
       }
@@ -8650,7 +8779,8 @@
       loadRecentLog();
     });
     $('refreshSync').addEventListener('click', function () {
-      state.formFilled = false;
+      // Refreshing the cache/log only: do not reset formFilled, or unsaved
+      // WebDAV edits would be silently replaced by the server copy.
       loadSync();
     });
     if ($('refreshAchievements')) {
@@ -8672,7 +8802,7 @@
   }
 
   function refreshNetworkIfVisible() {
-    if (!document.hidden && currentTab() === 'network') {
+    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'network') {
       loadNetworkStatus().catch(function () {});
     }
   }
@@ -8694,58 +8824,6 @@
       refreshStatus().catch(function () {});
       refreshNetworkIfVisible();
     });
-  }
-
-  // ---------------------------------------------------------------- mod 文档
-
-  function copyText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      return navigator.clipboard.writeText(text);
-    }
-    return new Promise(function (resolve, reject) {
-      var area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', 'readonly');
-      area.style.position = 'fixed';
-      area.style.left = '-9999px';
-      document.body.appendChild(area);
-      area.select();
-      try {
-        if (document.execCommand('copy')) resolve();
-        else reject(new Error('copy failed'));
-      } catch (error) {
-        reject(error);
-      } finally {
-        document.body.removeChild(area);
-      }
-    });
-  }
-
-  function bindModDocs() {
-    var buttons = document.querySelectorAll('[data-copy]');
-    for (var i = 0; i < buttons.length; i += 1) {
-      buttons[i].addEventListener('click', function () {
-        var target = document.getElementById(this.getAttribute('data-copy'));
-        if (!target) return;
-        copyText(target.textContent)
-          .then(function () {
-            toast(t('web.mods.copied'), 'ok');
-          })
-          .catch(function () {
-            toast(t('web.mods.copy_failed'), 'warn');
-          });
-      });
-    }
-    var links = document.querySelectorAll('.docs-toc a');
-    for (var j = 0; j < links.length; j += 1) {
-      links[j].addEventListener('click', function (event) {
-        var target = document.getElementById(this.getAttribute('href').slice(1));
-        if (!target) return;
-        event.preventDefault();
-        if (target.tagName === 'DETAILS') target.open = true;
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-    }
   }
 
   // ---------------------------------------------------------------- 启动
@@ -8836,7 +8914,9 @@
       status.className = 'hint';
       status.textContent = visible.length
         ? t('web.about.packsCount', { count: visible.length })
-        : t('web.about.packsEmpty');
+        : filter === 'all'
+          ? t('web.about.packsEmpty')
+          : t('web.about.packsNoneInFilter');
     }
     if (!visible.length) return;
     var lastKind = '';
@@ -8872,6 +8952,8 @@
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'btn small';
+      remove.setAttribute('data-pack-write', '1');
+      remove.disabled = !isWritable();
       remove.textContent = t('web.about.packsRemove');
       remove.addEventListener('click', function () {
         removePack(pack.id);
@@ -8883,6 +8965,7 @@
   }
 
   function setPackBusy(busy) {
+    state.packsBusy = !!busy;
     ['packInstall', 'packBatch', 'packFolderPick', 'packFile', 'packFolder'].forEach(function (id) {
       var element = $(id);
       if (!element) return;
@@ -8890,6 +8973,10 @@
     });
     var install = $('packInstall');
     if (install) install.textContent = busy ? t('web.about.packsInstalling') : t('web.about.packsInstall');
+    var writes = document.querySelectorAll('[data-pack-write]');
+    for (var i = 0; i < writes.length; i += 1) {
+      writes[i].disabled = !!busy || !isWritable();
+    }
   }
 
   function validPackFile(file) {
@@ -9043,6 +9130,10 @@
   }
 
   function removePack(id) {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
     if (!window.confirm(t('web.about.packsRemoveConfirm', { id: id }))) return;
     apiWrite('/api/packs/remove', { id: id })
       .then(function () {
@@ -9118,6 +9209,7 @@
       return;
     }
     bindTabs();
+    bindPageSwitches();
     bindRomTabs();
     bindRoms();
     bindFrontEditor();
@@ -9128,7 +9220,6 @@
     bindWebdavForm();
     bindModTabs();
     bindMods();
-    bindModDocs();
     bindWifiForm();
     bindLogLevel();
     bindRefreshButtons();

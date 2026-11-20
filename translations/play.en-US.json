@@ -4,7 +4,7 @@
   "strings": {
     "play.title": "Play in Browser",
     "play.documentTitle": "Play in Browser · linkSlot",
-    "play.backTitle": "Back to the manager",
+    "play.backTitle": "Back to the games",
     "play.loading": "Loading…",
     "play.saveReadingPill": "Reading save…",
     "play.stageHint": "Battery saves load and write back automatically · the emulator runs in the browser",
@@ -37,7 +37,8 @@
     "play.restartTitle": "Restart",
     "play.restart": "Restart current game",
     "play.restartConfirm": "Restart the current game? Unsaved progress will be lost.",
-    "play.pause.exit": "Exit to game list",
+    "play.pause.exit": "Exit to the games",
+    "play.exitTitle": "Exit",
     "play.starting": "Starting the emulator…",
     "play.romMissing": "Missing rom parameter; open this from the game detail page",
     "play.resourcesFailed": "Could not load the emulator resources; refresh and try again",
@@ -48,6 +49,7 @@
     "play.savedAt": "Saved {time}",
     "play.saveWriteFailed": "Not written back: {message}",
     "play.saveChanged": "The save on the device has changed",
-    "play.titleFallback": "Game"
+    "play.titleFallback": "Game",
+    "play.menu": "Menu"
   }
 }

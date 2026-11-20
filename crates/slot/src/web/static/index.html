@@ -33,7 +33,7 @@
     <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
     <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
     <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
-    <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">mods</a>
+    <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">扩展</a>
     <a class="tab" href="#network" data-tab="network" data-i18n="web.nav.network">网络</a>
     <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
     <a class="tab" href="#about" data-tab="about" data-i18n="web.nav.about">关于</a>
@@ -82,7 +82,6 @@
         <div class="kv"><span>linkSlot CLI</span><b id="ovLinkVersion">—</b></div>
         <div class="kv"><span data-i18n="web.overview.states">状态存档</span><b id="ovStates">—</b></div>
         <div class="kv"><span data-i18n="web.overview.battery">电池存档</span><b id="ovBattery">—</b></div>
-        <div class="kv"><span data-i18n="web.overview.serviceUrl">服务地址</span><b class="mono small" id="ovUrl2">—</b></div>
       </section>
       <section class="card">
         <h2><span data-i18n="web.overview.recentLog">最近日志</span> <button class="btn ghost small" type="button" id="ovRefreshLog" data-i18n="web.common.refresh">刷新</button></h2>
@@ -91,46 +90,13 @@
     </div>
   </section>
 
-  <!-- ============================ 成就 ============================ -->
-  <section class="page" data-page="achievements" hidden>
-    <section class="card">
-      <h2>
-        <span data-i18n="web.achievements.title">成就</span>
-        <button class="btn ghost small" type="button" id="refreshAchievements" data-i18n="web.common.refresh">刷新</button>
-      </h2>
-      <div class="ach-tabs" role="tablist">
-        <button class="ach-tab active" type="button" role="tab" aria-selected="true"
-                data-ach-tab="public" data-i18n="web.achievements.publicTab">本作公共成就</button>
-        <button class="ach-tab" type="button" role="tab" aria-selected="false"
-                data-ach-tab="pack" data-i18n="web.achievements.packTab">扩展包成就</button>
-      </div>
-
-      <div data-ach-panel="public">
-        <p class="hint" id="publicAchSummary"></p>
-        <div class="public-ach-list" id="publicAchList">
-          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
-        </div>
-      </div>
-
-      <div data-ach-panel="pack" hidden>
-        <div class="ach-head">
-          <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
-          <input class="rom-search" id="achGameFilter" type="search" autocomplete="off"
-                 data-i18n-placeholder="web.achievements.search">
-          <select id="achGameSelect"></select>
-          <span id="achSummary" class="muted small"></span>
-        </div>
-        <p class="hint" id="achGameHint"></p>
-        <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
-        <div class="ach-list" id="achList">
-          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
-        </div>
-      </div>
-    </section>
-  </section>
-
   <!-- ============================ 游戏库 ============================ -->
   <section class="page" data-page="roms" hidden>
+    <div class="page-switch" role="tablist" aria-label="游戏库视图" data-i18n-aria="web.roms.viewAria">
+      <button class="chip active" type="button" role="tab" aria-selected="true" data-roms-view="library" aria-controls="romsLibrary" data-i18n="web.roms.viewLibrary">游戏</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-roms-view="achievements" aria-controls="romsAchievements" data-i18n="web.nav.achievements">成就</button>
+    </div>
+    <div id="romsLibrary" data-roms-panel="library" role="tabpanel">
     <div class="toolbar rom-toolbar">
       <button class="btn" type="button" id="refreshRoms" data-i18n="web.roms.refresh">刷新游戏库</button>
       <span class="muted small" id="romsSummary" data-i18n="web.common.reading">正在读取…</span>
@@ -163,6 +129,44 @@
     </div>
     <div id="romList" class="rom-grid">
       <div class="empty" data-i18n="web.roms.loading">正在读取游戏库…</div>
+    </div>
+    </div>
+
+    <div id="romsAchievements" data-roms-panel="achievements" role="tabpanel" hidden>
+      <section class="card">
+      <h2>
+        <span data-i18n="web.achievements.title">成就</span>
+        <button class="btn ghost small" type="button" id="refreshAchievements" data-i18n="web.common.refresh">刷新</button>
+      </h2>
+      <div class="ach-tabs" role="tablist">
+        <button class="ach-tab active" type="button" role="tab" aria-selected="true"
+                data-ach-tab="public" data-i18n="web.achievements.publicTab">通用成就</button>
+        <button class="ach-tab" type="button" role="tab" aria-selected="false"
+                data-ach-tab="pack" data-i18n="web.achievements.packTab">扩展包成就</button>
+      </div>
+
+      <div data-ach-panel="public">
+        <p class="hint" id="publicAchSummary"></p>
+        <div class="public-ach-list" id="publicAchList">
+          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+        </div>
+      </div>
+
+      <div data-ach-panel="pack" hidden>
+        <div class="ach-head">
+          <label class="small muted" for="achGameSelect" data-i18n="web.achievements.game">游戏</label>
+          <input class="rom-search" id="achGameFilter" type="search" autocomplete="off"
+                 data-i18n-placeholder="web.achievements.search">
+          <select id="achGameSelect"></select>
+          <span id="achSummary" class="muted small"></span>
+        </div>
+        <p class="hint" id="achGameHint"></p>
+        <div class="ach-bar" aria-hidden="true"><div id="achBar"></div></div>
+        <div class="ach-list" id="achList">
+          <div class="muted small" data-i18n="web.common.reading">正在读取…</div>
+        </div>
+      </div>
+    </section>
     </div>
   </section>
 
@@ -203,7 +207,7 @@
       <p class="hint warn" id="fileNotice" hidden></p>
     </section>
 
-    <dialog id="filePreviewDialog" class="modal file-preview-dialog">
+    <dialog id="filePreviewDialog" class="modal file-preview-dialog" aria-labelledby="filePreviewTitle">
       <div class="dialog-head">
         <div>
           <h2 id="filePreviewTitle" data-i18n="web.files.preview">文件预览</h2>
@@ -341,618 +345,31 @@
       </div>
     </section>
 
-    <section class="card" id="modsInternalApiCard">
-        <h2>linkSlot mods 管理 API（内部）</h2>
-        <p class="hint">以下是 linkSlot 自己的管理页使用的 <span class="mono">/api/mods/**</span> 接口，普通 mod 作者不需要直接调用；mod 自带页面请使用上方文档中的 <span class="mono">LinkSlotMod.request</span> bridge。</p>
-        <ul class="api-list">
-          <li><span class="mono">GET /api/mods</span><span>mod 列表：版本、作者、动作数、启用状态、<span class="mono">category</span> 分类、是否有管理页面、运行支持标记</span></li>
-          <li><span class="mono">GET /api/mods/item?id=</span><span>mod 详情、版本、动作摘要、已声明/已授权能力</span></li>
-          <li><span class="mono">GET/POST /api/mods/permissions</span><span>读取 / 保存当前 mod 的能力授权</span></li>
-          <li><span class="mono">GET /api/mods/docs.zip</span><span>导出 API、AI 提示词、模板与 Web Bridge 文档包</span></li>
-          <li><span class="mono">GET /api/mods/files?id=</span><span>当前 mod 的只读目录树</span></li>
-          <li><span class="mono">GET/POST /api/mods/file</span><span>mod bridge 的文本文件读取/保存</span></li>
-          <li><span class="mono">GET /mod-ui/&lt;id&gt;/web/*</span><span>sandbox 中的 mod 自带管理页面</span></li>
-          <li><span class="mono">POST /api/mods/item</span><span>新建 / 保存 mod 名称、版本与总开关</span></li>
-          <li><span class="mono">POST /api/mods/toggle</span><span>启用 / 停用 mod</span></li>
-          <li><span class="mono">POST /api/mods/delete</span><span>移动到 mods/.trash/</span></li>
-          <li><span class="mono">POST /api/mods/uninstall</span><span>永久卸载 mod 及其全部动作</span></li>
-          <li><span class="mono">GET /api/mods/action?id=&amp;action=</span><span>动作源码与 revision</span></li>
-          <li><span class="mono">POST /api/mods/action</span><span>新建 / 保存动作</span></li>
-          <li><span class="mono">POST /api/mods/action/toggle</span><span>启用 / 停用动作</span></li>
-          <li><span class="mono">POST /api/mods/action/delete</span><span>删除动作到 mod 回收站</span></li>
-          <li><span class="mono">POST /api/mods/test</span><span>linkSlot mods test --profile</span></li>
-          <li><span class="mono">POST /api/mods/check</span><span>linkSlot mods check --id [--action]</span></li>
-          <li><span class="mono">POST /api/files/upload?path=</span><span>原始字节上传；导入 mod 的图片、字体、主题文件走这里</span></li>
-          <li><span class="mono">POST /api/files/mkdir</span><span>创建目录；导入 mod 前先建 <span class="mono">web/</span> 等子目录</span></li>
-          <li><span class="mono">GET /api/status</span><span>设备是否可写、当前阶段等基础状态</span></li>
-          <li><span class="mono">POST /api/crypto/encrypt</span><span>使用设备密钥或调用方密钥加密文本</span></li>
-          <li><span class="mono">POST /api/crypto/decrypt</span><span>解密文本；失败统一报告密钥错误</span></li>
-        </ul>
-        <p class="hint">所有写接口都需要页面发送的 <span class="mono">X-Slot-Web: 1</span> 请求头；设备游戏中或同步中时写入返回 409。内置动作编辑器已移除，动作由 mod 自带管理页面通过受限 bridge 管理。</p>
-    </section>
-
-    <section class="card docs-card" id="modsApiCard">
+    <section class="card docs-card" id="modsDocsCard">
       <div class="docs-head">
         <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">Mod API 1.1</span></h2>
         <div class="doc-actions">
-          <button class="btn primary small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
-          <button class="btn ghost small" type="button" data-copy="mod-ai-prompt" title="把整段提示词和你的想法一起发给 AI" data-i18n-title="web.mods.copyPromptTitle">复制 AI 提示词</button>
-          <button class="btn ghost small" type="button" data-copy="mod-api-quick" title="复制 Lua API 速查" data-i18n-title="web.mods.copyApiTitle">复制 API 速查</button>
+          <a class="btn primary small" href="/mod-docs" target="_blank" rel="noopener" data-i18n="web.mods.openDocs">打开开发文档</a>
+          <button class="btn ghost small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
         </div>
       </div>
-      <p class="hint">面向社区 mod 作者。当前 linkSlot <span class="mono">1.0.26</span> / Mod API <span class="mono">1.1</span>。本页离线可用；点「导出开发文档」可得到 API、AI 提示词、模板和 Web Bridge 文档包。</p>
-
-      <nav class="docs-toc" aria-label="mod 文档目录" data-i18n-aria="web.mods.docTocTitle">
-        <a href="#doc-capabilities">能力与授权</a>
-        <a href="#doc-ai">AI 提示词</a>
-        <a href="#doc-layout">目录与清单</a>
-        <a href="#doc-lua">Lua API</a>
-        <a href="#doc-web">Web 管理页</a>
-        <a href="#doc-theme">主题包</a>
-        <a href="#doc-example">示例</a>
-        <a href="#doc-limits">限制与排障</a>
-      </nav>
-
-      <details class="doc-section" id="doc-capabilities" open>
-        <summary>能力、授权与 Web API bridge</summary>
-        <p class="hint">Web 管理页不能直接 fetch 外部 URL。mod 在 mod.json 的 permissions 或 action.json 的 capabilities 中声明能力，用户在 mod 详情页授权后，才可通过 <span class="mono">LinkSlotMod.request('api', ...)</span> 调用宿主接口。授权记录在 <span class="mono">linkSlot/Config/mod_permissions.toml</span>，位于 mod 目录之外。</p>
-        <pre>context:read     /api/status /api/roms /api/saves /api/achievements* /api/i18n /api/rom/* GET
-game:write       /api/rom/{cover,intro,video,color,model,cheat,guide} /api/play/save PUT
-network:read     /api/network /api/network/scan
-network:connect  /api/network/connect
-sync:read        /api/sync
-sync:run         /api/sync/run
-files:any        /api/file /api/files*（高风险）
-packs:install    /api/packs/install（高风险）
-rom:manage       /api/rom/add /api/rom/rename PUT /api/rom /api/rom/zip/*（高风险）
-crypto:use       /api/crypto/encrypt /api/crypto/decrypt（默认用户密钥或设备密钥）
-
-LinkSlotMod.request('api', { method:'GET', path:'/api/status' })
-LinkSlotMod.request('api', { method:'POST', path:'/api/network/connect', body:{ssid,psk} })
-LinkSlotMod.request('api', { method:'PUT', path:'/api/file?path=...', body:'text', content_type:'text/plain' })</pre>
-      </details>
-
-      <details class="doc-section" id="doc-ai" open>
-        <summary>AI 开发提示词（复制给任意 AI）</summary>
-        <p class="hint">先复制下面整段，再补一句你的需求，例如“做一个按游戏备份电池存档到 NAS 的 manual mod”。AI 应按提示词输出完整文件，而不是只给片段。</p>
-        <pre id="mod-ai-prompt">你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot 1.0.26 / Mod API 1.1 编写一个可直接安装的 mod。
-只使用本提示词列出的 API，不要假设存在 os、io、require、package、debug、任意 socket 或系统命令，也不要访问 Config/、主同步区或其它 mod 的文件。
-
-【输出要求】
-1. 先输出完整文件树，然后逐个文件给出完整内容，不要只给 diff 或片段。
-2. 必须包含：mod.json、actions/&lt;action-id&gt;/action.json、actions/&lt;action-id&gt;/main.lua、web/index.html、web/app.js、README.md；可选 config.json、web/style.css。
-3. 代码使用 Lua 5.4 语法；Web 页面只使用原生 HTML/CSS/JS，不加载 CDN、外部字体或第三方脚本。
-4. 如果需求缺少关键信息（服务地址、API 格式、同步方向、冲突策略），先列出问题再等待，不要编造。
-5. 文件路径中的 &lt;id&gt; 只能使用小写字母、数字、_、-；mod id 与 action id 分开。
-
-【目录结构】
-mods/&lt;mod-id&gt;/
-  mod.json
-  config.json                  # 可选，linkSlot 不解释，mod 自己读写
-  README.md
-  actions/&lt;action-id&gt;/
-    action.json
-    main.lua
-  web/
-    index.html                 # 必需；社区用户从 Web 打开管理页
-    app.js
-    style.css
-
-【mod.json（schema 2）】
-{"schema":2,"name":"显示名称","version":"1.0.0","author":"你的名字","enabled":false,"permissions":["context:read"]}
-enabled 是总开关，建议发布时 false，由用户在设备/Web 启用。permissions 是 Web 管理页要用的能力，默认不授予，用户在 mod 详情页授权。
-
-【action.json（schema 1）】
-{"schema":1,"name":"动作名称","timing":"manual","enabled":true,"order":100,"boot_delay_minutes":0}
-timing 只能是：
-before_upload / after_upload / before_download / after_download / after_sync / after_boot / manual
-after_boot 在设备启动后执行；boot_delay_minutes 是 0..=1440 的整数（分钟），只对 after_boot 有意义。同一系统启动内只执行一次；没有 ctx.game，ctx.unit 为 "boot"；不要用 mods.report/mods.choose。
-manual 不参与云同步：存在启用的 manual 动作时，卡带界面长按 Y 执行 linkSlot mods run。
-manual 动作可选 ui 复用云同步动画语法：
-"ui":{"animation":"cloud_sync","title":"同步电池存档","units":["sav"],"show_cloud":true,"direction":"upload"}
-animation 目前只支持 cloud_sync；units 只支持 state/sav，空数组显示通用网络数据流；direction 可选 upload/download；没有 ui 的 manual 动作仍显示简洁暗幕和阶段文字。
-order 为整数，越小越先执行。
-
-【Lua 可用 API】
-ctx.api = 1
-ctx.timing / ctx.unit（state|sav|boot）/ ctx.unit_path
-ctx.game = {name, platform, core, rom_sha256, state_dir, sav_path, srm_path}；after_sync / after_boot 时 ctx.game 为 nil
-ctx.mod = {id, dir, config, config_error}
-ctx.action = {id, name, dir}
-ctx.choices = 已确定的 mods.choose 答案
-ctx.webdav = {active, profiles={{id,name,remote_root}, ...}}
-ctx.transfer = 仅 after_upload/after_download：{direction,result,version}
-
-files.read(rel) -> string|nil；files.write(rel,data) -> true；files.list(rel) -> 数组；files.stat(rel) -> table|nil；files.exists(rel) -> boolean；files.mkdir(rel) -> true
-只能访问 States/、Saves/ 和当前 mods/&lt;mod-id&gt;/；States 只允许 .state/.png，Saves 只允许 .sav/.srm；写入是原子的。
-
-webdav.get([profile,] path) -> string|nil；webdav.put([profile,] path,data)；webdav.put_atomic([profile,] path,data)；webdav.list([profile,] path) -> 数组|nil；webdav.stat([profile,] path) -> table|nil；webdav.mkdir([profile,] path)
-profile 省略时使用 ctx.webdav.active；只能访问该同步方式的 remote_root。
-
-http.get(segments[,query]) -> {status,body}；http.post(segments,body,content_type[,query])；http.request(method,segments,opts)
-只能访问当前 mod config.json 的 base_url 来源；method 仅 GET/POST/PUT；不跟随重定向；404 不返回 nil，必须判断 status。
-http.request 的 opts 支持 body / content_type / query / headers；headers 是字符串表，例如 {["Authorization"]="Bearer ..."}。Host、Content-Length、Connection、Transfer-Encoding 不允许覆盖。
-
-library.exists("intro"|"guide") -> bool；library.write("intro"|"guide", text) -> true
-仅 manual 动作可用；只写当前游戏的 Labels/&lt;平台&gt;/&lt;游戏&gt;.txt 和 Guides/&lt;平台&gt;/&lt;游戏&gt;.txt，不能写别的路径。
-
-json.encode(v) / json.decode(text)
-hash.sha256(data) / hash.sha256_file(rel)
-zip.list(data) / zip.read(data,index_or_name) / zip.build({{name=,data=},...})
-log.info/warn/error/debug；print(...) 写入日志
-
-mods.report{status="ok"|"noop"|"error", direction="upload"|"download", error="net"|"config"|"server"|"fs"|"verify"|"timeout", detail="单行中文"}
-mods.choose{key,title,body,options={{id,label},...},default} -> 已选 id
-ui.confirm{title,body,yes,no} -> boolean（manual；B=否）
-ui.message{title,body,button} -> true（manual；单按钮文字弹窗）
-mods.progress{value=0..1,label} 或 {current,total,label}：manual 动画进度条；不上报则扫光
-两者复用 choice 检查点：首次中止并弹窗，恢复后返回结果；不要用 pcall 包住。
-mods.choose 只用于 manual；首次运行会中止并请求设备弹窗，恢复后返回选择。不要在它之前写文件，不要用 pcall 包住它。
-
-【mod 自带 Web 管理页】
-web/index.html 必须引用 /mod-ui/sdk.js，然后使用：
-window.LinkSlotMod.ready.then(info => ...)
-LinkSlotMod.request("files.read", {path:"config.json"})
-可用 bridge：
-files.list {} / files.read {path} / files.write {path,content,revision?}
-actions.list {} / actions.get {action} / actions.save {action_id?,name,timing,enabled,order,boot_delay_minutes?,content,revision?} / actions.toggle {action,enabled} / actions.delete {action} / actions.check {action?}
-context.saves {} / context.storages {}
-bridge 只能访问当前 mod；页面不能直接访问 /api/** 或任意网络。config.json 由 mod 页面通过 files.write 保存。
-需要宿主 API 时使用 LinkSlotMod.request("api", {method:"GET", path:"/api/status"})；能力必须在 mod.json permissions 或 action.json capabilities 中声明，并由用户授权。只允许 context:read / game:write / network:read / network:connect / sync:read / sync:run / files:any / packs:install / rom:manage 对应的白名单接口；/api/mods/*、/api/settings、/api/upgrade 不开放。二进制 ROM 用 body_base64 传。
-
-【限制】
-单脚本 15 秒（manual 90 秒）、Lua 内存 32 MiB、manual 长按 Y 只执行一个动作；日志 200 行；本地读 64 MiB / 写 32 MiB；远程普通时机 16 请求/64 MiB，after_sync 64/128 MiB；http 16/64 MiB；zip 输入 16 MiB、单条解压 32 MiB、总量 64 MiB；网络超时普通 min(sync.timeout_secs,10) 秒，manual 最高 60 秒。
-
-请先确认需求，再按上述结构输出完整实现。</pre>
-      </details>
-
-      <details class="doc-section" id="doc-layout">
-        <summary>1. 目录结构与清单</summary>
-        <pre>mods/&lt;mod-id&gt;/
-├─ mod.json                 # schema 2，名称/版本/作者/总开关
-├─ config.json              # 可选，由 mod 自己解释
-├─ README.md
-├─ actions/&lt;action-id&gt;/
-│  ├─ action.json            # schema 1，timing/order/动作开关/开机延迟
-│  └─ main.lua               # Lua 5.4，单文件上限 256 KiB
-└─ web/
-   ├─ index.html             # 必需
-   ├─ app.js
-   └─ style.css</pre>
-        <div class="table-wrap">
-          <table class="api-table">
-            <thead><tr><th data-i18n="web.nav.files">文件</th><th>作用</th></tr></thead>
-            <tbody>
-              <tr><td><span class="mono">mod.json</span></td><td>mod 身份、版本、作者、总开关。发布时建议 <span class="mono">enabled:false</span>。</td></tr>
-              <tr><td><span class="mono">actions/*/action.json</span></td><td>动作名称、timing、启用状态、排序、after_boot 延迟；<span class="mono">order</span> 越小越先执行。</td></tr>
-              <tr><td><span class="mono">actions/*/main.lua</span></td><td>实际逻辑；每个动作独立沙箱执行。</td></tr>
-              <tr><td><span class="mono">web/index.html</span></td><td>社区用户打开 mod 管理页的入口；缺少它无法导入。</td></tr>
-              <tr><td><span class="mono">config.json</span></td><td>普通文本，linkSlot 不解释；建议由 mod 页面写入。</td></tr>
-              <tr><td><span class="mono">category</span></td><td>可选，Web 列表分组：<span class="mono">sync</span> / <span class="mono">info</span> / <span class="mono">tool</span> / <span class="mono">theme</span>。不写则按能力推断。</td></tr>
-              <tr><td><span class="mono">theme.txt</span></td><td>可选，主题包配色表，键名与 <span class="mono">Config/theme.txt</span> 相同。</td></tr>
-              <tr><td><span class="mono">wallpaper.png</span></td><td>可选，主题包壁纸，替代 <span class="mono">Wallpapers/</span> 的随机壁纸。</td></tr>
-              <tr><td><span class="mono">font.otf / font.ttf / font.ttc</span></td><td>可选，主题包界面字体，需含中文；解析失败自动回退内置字体。</td></tr>
-              <tr><td><span class="mono">slot_back_gba/gb/gbc/fc.png</span></td><td>可选，卡槽铭牌；按 <span class="mono">order</span> 取第一个提供的已启用 mod。</td></tr>
-              <tr><td><span class="mono">sync-chip.png</span></td><td>可选，联网芯片封面，底座与引脚仍由系统绘制。</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="hint">发布包：<span class="mono">mods/&lt;mod-id&gt;/</span> 为根，解压到存储卡根目录。Web 导入也接受包含 <span class="mono">manifest.json</span> + 上述目录的 ZIP。</p>
-        <pre>// mod.json（schema 2）
-{
-  "schema": 2,
-  "name": "显示名称",
-  "version": "1.0.0",
-  "author": "你的名字",
-  "enabled": false
-}
-
-// actions/sync/action.json（schema 1）
-{
-  "schema": 1,
-  "name": "同步",
-  "timing": "manual",
-  "enabled": true,
-  "order": 100,
-  "boot_delay_minutes": 0
-}</pre>
-      </details>
-
-      <details class="doc-section" id="doc-lua">
-        <summary>2. Lua 动作 API</summary>
-        <p class="hint">下面是最常用的完整速查；字段省略规则、错误分类和完整示例见 <span class="mono">workdoc/lua-mod-api-v1.md</span>。</p>
-        <pre id="mod-api-quick">-- 上下文（只读全局 ctx）
-ctx.api                 -- 1
-ctx.timing              -- before_upload / after_upload / before_download / after_download / after_sync / after_boot / manual
-ctx.unit                -- state / sav / boot；after_sync 为 nil；manual 为 sav；after_boot 为 boot
-ctx.unit_path           -- state=目录；sav=现有 .sav/.srm；after_sync / after_boot=nil
-ctx.game                -- {name, platform, core, rom_sha256, state_dir, sav_path, srm_path}；after_sync / after_boot 为 nil
-ctx.mod.id / ctx.mod.dir
-ctx.mod.config          -- 当前 mod config.json 解析结果（不存在为 nil）
-ctx.mod.config_error    -- config.json 读取/解析错误（无错误为 nil）
-ctx.action.id / ctx.action.name / ctx.action.dir
-ctx.choices             -- { key = option }，已确定的 mods.choose 答案
-ctx.webdav.active       -- 当前同步方式 id；没有兼容根时为 nil
-ctx.webdav.profiles     -- { id, name, remote_root } 数组
-ctx.transfer            -- after_upload/after_download：{ direction, result, version }
-
--- 本地文件（相对卡根；只允许 States/、Saves/、当前 mods/&lt;id&gt;/）
-files.read(rel)         -- string 或 nil
-files.write(rel, data)  -- true；States 只允许 .state/.png，Saves 只允许 .sav/.srm
-files.list(rel)         -- { name, is_dir, size, mtime } 数组
-files.stat(rel)         -- { name, is_dir, size, mtime } 或 nil
-files.exists(rel)       -- boolean
-files.mkdir(rel)        -- true
-
--- 敏感字符串加密（需要 crypto:use）
-local token = crypto.encrypt("secret" [, key])
-local text = crypto.decrypt(token [, key])
-
--- 当前游戏资料（仅 timing=manual；不影响 ROM/存档/数据库）
-library.exists("intro"|"guide")       -- boolean
-library.write("intro"|"guide", text)  -- true，写入 Labels/Guides 的约定路径
-
--- 兼容根（省略 profile = ctx.webdav.active）
-webdav.get([profile,] path)         -- string 或 nil（404）
-webdav.put([profile,] path, data)
-webdav.put_atomic([profile,] path, data)
-webdav.list([profile,] path)        -- { name, is_dir, size, modified } 或 nil
-webdav.stat([profile,] path)        -- 条目或 nil
-webdav.mkdir([profile,] path)
-
--- 受控 HTTP：只能访问本 mod config.json 的 base_url 来源
-http.get(segments [, query])                    -- { status, body }
-http.post(segments, body, content_type [, query])
-http.request(method, segments, opts)            -- GET/POST/PUT；opts: body/content_type/query/headers
-
--- 手动动作结果（仅 timing=manual）
-mods.report{ status="ok"|"noop"|"error", direction="upload"|"download",
-             error="net"|"config"|"server"|"fs"|"verify"|"timeout",
-             detail="单行中文" }
-
--- 通用选择弹窗（仅 timing=manual；A 确认 / B 取消）
-local choice = mods.choose{
-  key="conflict", title="存档冲突" data-i18n-title="web.sync.conflictTitle", body="本地和 GBAStation 都改过",
-  default="remote",
-  options={
-    { id="remote", label="用 GBAStation 覆盖本地" },
-    { id="local",  label="用本地覆盖 GBAStation" },
-  },
-}
-
--- 辅助
-json.encode(v) / json.decode(text)
-hash.sha256(data) / hash.sha256_file(rel)
-zip.list(data) / zip.read(data, index_or_name) / zip.build({ {name=, data=}, ... })
-log.info / log.warn / log.error / log.debug
-print(...)              -- 写入日志，不写 stdout</pre>
-      </details>
-
-      <details class="doc-section" id="doc-web">
-        <summary>3. mod 自带 Web 管理页（bridge）</summary>
-        <p class="hint">页面在 sandbox iframe 中运行，不能直接访问 <span class="mono">/api/**</span>；先加载 SDK，再通过受限 bridge 操作当前 mod。</p>
-        <pre>// web/index.html
-&lt;script src="/mod-ui/sdk.js"&gt;&lt;/script&gt;
-&lt;script src="app.js"&gt;&lt;/script&gt;
-
-// web/app.js
-LinkSlotMod.ready.then(function (info) {
-  // info = { id, name, version }
-  return LinkSlotMod.request("files.read", { path: "config.json" });
-}).then(function (file) {
-  // file = { path, content, revision, editable, size }
-});
-
-LinkSlotMod.request("actions.list") // { actions: [...] }
-LinkSlotMod.request("actions.save", {
-  action_id: "sync", name: "同步", timing: "manual",
-  enabled: true, order: 100, boot_delay_minutes: 0, content: luaSource
-});</pre>
-        <div class="table-wrap">
-          <table class="api-table">
-            <thead><tr><th>bridge 方法</th><th>参数</th><th>返回 / 说明</th></tr></thead>
-            <tbody>
-              <tr><td><span class="mono">files.list</span></td><td><span class="mono">{}</span></td><td>当前 mod 的只读文件树。</td></tr>
-              <tr><td><span class="mono">files.read</span></td><td><span class="mono">{path}</span></td><td><span class="mono">{path, content, revision, editable, size}</span></td></tr>
-              <tr><td><span class="mono">files.write</span></td><td><span class="mono">{path, content, revision?}</span></td><td>原子写；revision 用于避免覆盖其它页面修改。</td></tr>
-              <tr><td><span class="mono">actions.list</span></td><td><span class="mono">{}</span></td><td><span class="mono">{ actions: [...] }</span></td></tr>
-              <tr><td><span class="mono">actions.get</span></td><td><span class="mono">{action}</span></td><td>动作详情与 Lua 源码。</td></tr>
-              <tr><td><span class="mono">actions.save</span></td><td><span class="mono">{action_id?,name,timing,enabled,order,boot_delay_minutes?,content,revision?}</span></td><td>新建或保存动作；不传 action_id 表示新建。after_boot 时 boot_delay_minutes 为 0..=1440。</td></tr>
-              <tr><td><span class="mono">actions.toggle</span></td><td><span class="mono">{action, enabled}</span></td><td>启用/停用单个动作。</td></tr>
-              <tr><td><span class="mono">actions.delete</span></td><td><span class="mono">{action}</span></td><td>移动到 mod 回收站。</td></tr>
-              <tr><td><span class="mono">actions.check</span></td><td><span class="mono">{action?}</span></td><td>调用 linkSlot CLI 做 Lua 语法检查。</td></tr>
-              <tr><td><span class="mono">context.saves</span></td><td><span class="mono">{}</span></td><td>当前存档/游戏列表，只读。</td></tr>
-              <tr><td><span class="mono">context.storages</span></td><td><span class="mono">{}</span></td><td><span class="mono">{ storages, timings }</span>，只读。</td></tr>
-              <tr><td><span class="mono">tianma.start</span></td><td><span class="mono">{path, overwrite?}</span></td><td>启动天马G 信息导入（主程序后台任务，只写 Labels/GBA）。</td></tr>
-              <tr><td><span class="mono">tianma.status</span></td><td><span class="mono">{}</span></td><td>导入进度、匹配/导入/跳过数量和错误。</td></tr>
-              <tr><td><span class="mono">tianma.cancel</span></td><td><span class="mono">{}</span></td><td>请求取消当前导入任务。</td></tr>
-              <tr><td><span class="mono">gbastation.games</span></td><td><span class="mono">{base_url}</span></td><td>读取 GBAStation 游戏列表，不下载 ROM；仅 gbastation-rom-sync 可调用。</td></tr>
-              <tr><td><span class="mono">gbastation.start</span></td><td><span class="mono">{base_url, keys, overwrite?}</span></td><td>下载选中 ROM 到 Games/&lt;平台&gt;/。</td></tr>
-              <tr><td><span class="mono">gbastation.status</span></td><td><span class="mono">{}</span></td><td>导入进度、数量、当前游戏和错误。</td></tr>
-              <tr><td><span class="mono">gbastation.cancel</span></td><td><span class="mono">{}</span></td><td>请求取消 GBAStation ROM 导入。</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="hint">所有 bridge 调用只作用于当前 mod；页面无法读取其它 mod 或直接发网络请求。天马导入的 <span class="mono">tianma.*</span> 是主程序提供的受控例外，只读写 <span class="mono">Imports/</span> 和 <span class="mono">Labels/GBA/</span>。GBAStation 的 <span class="mono">gbastation.*</span> 也只允许 <span class="mono">gbastation-rom-sync</span> 调用，并且只写对应的 <span class="mono">Games/</span> 目录。</p>
-      </details>
-
-      <details class="doc-section" id="doc-example">
-        <summary>4. 示例：manual + HTTP / 冲突选择</summary>
-        <pre>-- actions/sync/main.lua（manual）
-local base = ctx.mod.config and ctx.mod.config.base_url
-if not base then
-  mods.report{ status="error", error="config", detail="请先在管理页填写服务地址" }
-  return
-end
-
-local response = http.get({"api", "saves"}, { game = ctx.game.name })
-if response.status ~= 200 then
-  mods.report{ status="error", error="server",
-               detail="服务返回 HTTP " .. tostring(response.status) }
-  return
-end
-
-local choice = mods.choose{
-  key = "conflict",
-  title = "存档冲突",
-  body = "本地和服务端都修改了「" .. ctx.game.name .. "」。",
-  default = "remote",
-  options = {
-    { id="remote", label="用服务端覆盖本地" },
-    { id="local",  label="用本地覆盖服务端" },
-  },
-}
-files.write(ctx.game.sav_path, response.body)
-mods.report{ status="ok", direction="download",
-             detail="已同步（" .. choice .. "）" }</pre>
-        <p class="hint">示例只展示 API 组合方式；实际 mod 应校验长度、哈希、备份和错误分类。GBAStation / SaveDeck 两个完整示例在仓库 <span class="mono">workdoc/examples/</span>。</p>
-      </details>
-
-            <details class="doc-section" id="doc-theme">
-        <summary>主题包（配色 / 壁纸 / 字体 / 铭牌 / 芯片封面）</summary>
-        <p class="hint">一个 mod 只要带下列任意一个文件，就会被当作主题包；全部在启动时读取，改动需要重启生效。关闭或卸载后重启即回到内置外观，不会改写 <span class="mono">Config/theme.txt</span>。</p>
-        <div class="table-wrap">
-          <table class="api-table">
-            <thead><tr><th data-i18n="web.nav.files">文件</th><th>作用</th><th data-i18n="web.settings.notesTitle">说明</th></tr></thead>
-            <tbody>
-              <tr><td><span class="mono">theme.txt</span></td><td>配色</td><td>键名与 <span class="mono">Config/theme.txt</span> 一致：<span class="mono">preset</span>、<span class="mono">housing</span>、<span class="mono">recess</span>、<span class="mono">opening</span>、<span class="mono">edge</span>、<span class="mono">bg</span>、<span class="mono">bg_top</span>、<span class="mono">surface</span>、<span class="mono">surface_border</span>、<span class="mono">selected</span>、<span class="mono">selected_border</span>、<span class="mono">ink</span>、<span class="mono">ink_selected</span>、<span class="mono">ink_dim</span>、<span class="mono">accent</span>、<span class="mono">accent_dim</span></td></tr>
-              <tr><td><span class="mono">wallpaper.png</span></td><td>壁纸</td><td>替代 <span class="mono">Wallpapers/</span> 的随机壁纸，按 720×480 铺满裁切</td></tr>
-              <tr><td><span class="mono">font.otf</span> / <span class="mono">font.ttf</span> / <span class="mono">font.ttc</span></td><td>字体</td><td>需含中文字形；解析失败会记录日志并回退内置字体</td></tr>
-              <tr><td><span class="mono">slot_back_gba/gb/gbc/fc.png</span></td><td>卡槽铭牌</td><td>缺省时用内置刻字铭牌；存储卡里的 <span class="mono">System/Carts/slot_back_*.png</span> 优先级更高</td></tr>
-              <tr><td><span class="mono">sync-chip.png</span></td><td>芯片封面</td><td>只填充封装内部，引脚、外框、Pin 1、状态灯仍由系统绘制</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="hint">优先级：<b>主题 mod</b>（已启用、<span class="mono">order</span> 最小）→ <span class="mono">Config/theme.txt</span> → 内置预设。多个主题 mod 同时启用时，只有 <span class="mono">order</span> 最小的那个生效。</p>
-        <pre>// mods/&lt;id&gt;/theme.txt
-preset default
-bg      #121212
-surface #242424
-ink     #e6e6e6
-accent  #cfcfcf
-
-// mod.json 里声明分类，Web 列表归到「外观」
-{
-  "schema": 2,
-  "name": "我的主题",
-  "version": "1.0.0",
-  "category": "theme"
-}</pre>
-        <p class="hint">字体和铭牌属于第三方素材，请自行确认授权：字体建议 SIL OFL，机种字标请勿随包分发未获授权的商标素材。</p>
-      </details>
-
-<details class="doc-section" id="doc-limits">
-        <summary>5. 限制、安全与排障</summary>
-        <div class="table-wrap">
-          <table class="api-table">
-            <thead><tr><th>项目</th><th>限制 / 行为</th></tr></thead>
-            <tbody>
-              <tr><td>单脚本</td><td>15 秒（manual 90 秒）、32 MiB Lua 内存、200 行日志。</td></tr>
-              <tr><td>manual 动作</td><td>单脚本 90 秒；长按 Y 只执行优先级最高的一个动作，失败则整体失败。</td></tr>
-              <tr><td>本地文件</td><td>读 64 MiB / 写 32 MiB；只能 States/、Saves/、当前 mod 目录；manual 另有当前游戏的 library 资料写入。</td></tr>
-              <tr><td>WebDAV</td><td>普通时机 16 次/64 MiB；after_sync 64 次/128 MiB；超时取 sync.timeout_secs 与 10 秒的较小值。</td></tr>
-              <tr><td>HTTP</td><td>仅 base_url 来源；16 次/64 MiB；普通时机超时取 sync.timeout_secs 与 10 秒的较小值，manual 最高 60 秒；不跟随重定向；404 也要判断 status。</td></tr>
-              <tr><td>ZIP</td><td>输入 16 MiB、256 条、单条解压 32 MiB、总量 64 MiB。</td></tr>
-              <tr><td>安全边界</td><td>不能访问 Config/、主同步区、其它 mod、系统命令或任意 URL；只启用可信 mod。</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="hint">长按 Y 没有执行 manual：确认 mod 总开关、动作开关、timing=manual 均启用，并用 <span class="mono">linkSlot mods check --id &lt;id&gt; --action &lt;action&gt;</span> 检查语法。页面打不开：确认存在 <span class="mono">web/index.html</span> 且已安装到 <span class="mono">mods/&lt;id&gt;/</span>。</p>
-      </details>
+      <p class="hint" data-i18n="web.mods.docsHint">面向 mod 作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
     </section>
 
-    <section class="card docs-card" id="modsApiCardEn" hidden>
-      <div class="docs-head">
-        <h2>Mod development docs <span class="pill">API v1</span></h2>
-        <div class="doc-actions">
-          <button class="btn primary small" type="button" data-export-mod-docs data-i18n="web.mods.exportDocs">Export mod docs</button>
-          <button class="btn ghost small" type="button" data-copy="mod-ai-prompt-en">Copy AI prompt</button>
-          <button class="btn ghost small" type="button" data-copy="mod-api-quick-en">Copy API reference</button>
-        </div>
-      </div>
-      <p class="hint">For community mod authors. linkSlot <span class="mono">1.0.26</span> / Mod API <span class="mono">1.1</span>. This page works offline; use “Export mod docs” for the full API, AI prompt, templates and Web Bridge reference.</p>
-      <details class="doc-section" open>
-        <summary>Capabilities and restricted API bridge</summary>
-        <p class="hint">A mod's Web page cannot fetch /api/** directly. Declare capabilities in mod.json permissions or action.json capabilities; the user grants them in the mod detail page. Only granted capabilities reach LinkSlotMod.request('api', ...).</p>
-        <pre>context:read      status / roms / saves / achievements / i18n / rom GET
-game:write        cover, intro, video, color, model, cheat, guide, play/save
-network:read      network status / Wi-Fi scan
-network:connect   Wi-Fi connect
-sync:read         sync status
-sync:run          run sync
-files:any         arbitrary card files (high risk)
-packs:install     install packs (high risk)
-rom:manage        add / rename / replace ROM, ZIP list+extract (high risk)
-crypto:use        encrypt / decrypt strings with device or caller key</pre>
-      </details>
-
-      <details open>
-        <summary>Mod package and lifecycle</summary>
-        <div class="docs-body">
-          <p>The default package path is <span class="mono">mods/&lt;id&gt;/</span>. The id comes from the folder name; <span class="mono">mod.json</span> is required.</p>
-          <pre>mods/my-mod/
-  mod.json              # required
-  config.json           # optional, owned by the mod
-  README.md             # optional description
-  actions/sync/main.lua # one Lua entry per action
-  web/index.html        # optional sandboxed mod UI
-  web/app.js            # optional assets for that UI</pre>
-          <p>Import through <b>Mods → Import mod ZIP</b>. A ZIP is expected to contain <span class="mono">mods/&lt;id&gt;/</span> or the mod folder itself. Keep the mod off while editing files; enable it again after a syntax check.</p>
-        </div>
-      </details>
-
-      <details>
-        <summary>mod.json</summary>
-        <div class="docs-body">
-          <pre>{
-  "schema": 2,
-  "name": "Example mod",
-  "version": "1.0.0",
-  "author": "you",
-  "enabled": false
-}</pre>
-          <p>Schema 2 is current. Actions are discovered from <span class="mono">actions/&lt;action_id&gt;/main.lua</span>; <span class="mono">timing</span> is one of <span class="mono">manual</span>, <span class="mono">before_upload</span>, <span class="mono">after_upload</span>, <span class="mono">before_download</span>, <span class="mono">after_download</span>, <span class="mono">after_sync</span> or <span class="mono">after_boot</span>.</p>
-          <p>Set <span class="mono">"web": true</span> when <span class="mono">web/index.html</span> exists. The page runs in a sandboxed iframe with an opaque origin and may only call the host bridge.</p>
-        </div>
-      </details>
-
-      <details>
-        <summary>Lua script contract</summary>
-        <div class="docs-body">
-          <p>Each action is a plain Lua file evaluated in an isolated runtime. The host provides one global <span class="mono">ctx</span> and the modules below; no other globals are available.</p>
-          <pre>-- actions/sync/main.lua
-local base = ctx.mod.config and ctx.mod.config.base_url
-if not base then
-  mods.report{ level = "warn", message = "base_url is not configured" }
-  return
-end
-ctx.http.get(base .. "/index.json")
-ctx.files.write("cache/index.json", ctx.http.body())
-mods.report{ message = "sync finished" }</pre>
-          <p><span class="mono">ctx</span> exposes <span class="mono">ctx.mod</span> (id, name, version, enabled, config, data dir), <span class="mono">ctx.timing</span>, <span class="mono">ctx.game</span> (when the host has a current game), <span class="mono">ctx.args</span> and <span class="mono">ctx.run</span>. <span class="mono">mods.report</span> writes a user-visible status line; <span class="mono">mods.fail</span> ends the action.</p>
-        </div>
-      </details>
-
-      <details>
-        <summary>Runtime modules and limits</summary>
-        <div class="docs-body">
-          <table class="docs-table">
-            <thead><tr><th>Module</th><th>What it may do</th></tr></thead>
-            <tbody>
-              <tr><td><span class="mono">ctx.files</span></td><td>Read 64 MiB, write 32 MiB, only States/, Saves/ and this mod's data directory; manual timing may also write the current game's library metadata.</td></tr>
-              <tr><td><span class="mono">ctx.webdav</span></td><td>16 requests / 64 MiB normally; 64 requests / 128 MiB after sync; timeout is the smaller of sync.timeout_secs and 10 seconds.</td></tr>
-              <tr><td><span class="mono">ctx.http</span></td><td>Only the configured base_url origin; 16 requests / 64 MiB; manual timing may use up to 60 seconds; redirects are not followed; check the status even on 404.</td></tr>
-              <tr><td><span class="mono">ctx.zip</span></td><td>Input 16 MiB, 256 entries, 32 MiB per entry, 64 MiB total output.</td></tr>
-            </tbody>
-          </table>
-          <p>Mods cannot read Config/, the main sync area, other mods, run system commands or open arbitrary URLs. Only install mods you trust.</p>
-        </div>
-      </details>
-
-      <details>
-        <summary>Web UI bridge</summary>
-        <div class="docs-body">
-          <p>A mod page is served from <span class="mono">/mod-ui/&lt;id&gt;/web/index.html</span> inside an iframe with <span class="mono">sandbox="allow-scripts"</span>. It never gets the page's cookies or direct <span class="mono">/api</span> access; it uses the injected SDK.</p>
-          <pre>&lt;script src="/mod-ui/sdk.js"&gt;&lt;/script&gt;
-&lt;script&gt;
-LinkSlotMod.ready.then(function (info) {
-  // info.locale is "zh-CN" or "en-US"
-  return LinkSlotMod.request('files.read', { path: 'config.json' });
-}).then(function (file) {
-  console.log(file.content);
-});
-&lt;/script&gt;</pre>
-          <p>Requests: <span class="mono">files.read</span>, <span class="mono">files.write</span>, <span class="mono">files.list</span>, <span class="mono">files.remove</span>, <span class="mono">actions.read</span>, <span class="mono">actions.write</span>, <span class="mono">actions.delete</span>, <span class="mono">library.migrateSidecars</span>, and the read-only query methods listed under the management API. The host checks every request against the current mod id.</p>
-        </div>
-      </details>
-
-      <details>
-        <summary>Management API reference</summary>
-        <div class="docs-body">
-          <ul class="api-list">
-            <li><span class="mono">GET /api/mods</span><span>List mods: version, author, action count, enabled state, category and UI support.</span></li>
-            <li><span class="mono">GET /api/mods/item?id=</span><span>Mod detail, action summary, declared/granted capabilities.</span></li>
-            <li><span class="mono">GET/POST /api/mods/permissions</span><span>Read or save this mod's capability grants.</span></li>
-            <li><span class="mono">GET /api/mods/docs.zip</span><span>Download the API, AI prompt, templates and Web Bridge docs.</span></li>
-            <li><span class="mono">GET /api/mods/files?id=</span><span>Read-only tree for this mod.</span></li>
-            <li><span class="mono">GET/POST /api/mods/file</span><span>Read or save a text file through the bridge.</span></li>
-            <li><span class="mono">GET /mod-ui/&lt;id&gt;/web/*</span><span>Sandboxed mod UI assets.</span></li>
-            <li><span class="mono">POST /api/mods/item</span><span>Create or save name, version and master switch.</span></li>
-            <li><span class="mono">POST /api/mods/toggle</span><span>Enable or disable a mod.</span></li>
-            <li><span class="mono">POST /api/mods/delete</span><span>Move to mods/.trash/.</span></li>
-            <li><span class="mono">POST /api/mods/uninstall</span><span>Permanently remove the mod and its actions.</span></li>
-            <li><span class="mono">GET /api/mods/action?id=&amp;action=</span><span>Action source and revision.</span></li>
-            <li><span class="mono">POST /api/mods/action</span><span>Create or save an action.</span></li>
-            <li><span class="mono">POST /api/mods/action/toggle</span><span>Enable or disable an action.</span></li>
-            <li><span class="mono">POST /api/mods/test</span><span>linkSlot mods test --profile</span></li>
-            <li><span class="mono">POST /api/mods/check</span><span>linkSlot mods check --id [--action]</span></li>
-            <li><span class="mono">GET /api/status</span><span>Writability and current device state.</span></li>
-          </ul>
-          <p>Every write needs the page's <span class="mono">X-Slot-Web: 1</span> header; during a game or sync writes return 409.</p>
-        </div>
-      </details>
-
-      <p class="hint">Manual action does not run: check the mod switch, action switch and <span class="mono">timing=manual</span>, then run <span class="mono">linkSlot mods check --id &lt;id&gt; --action &lt;action&gt;</span>. The page does not open: confirm <span class="mono">web/index.html</span> exists under <span class="mono">mods/&lt;id&gt;/</span>.</p>
-      <pre id="mod-ai-prompt-en" class="hidden">You are writing a linkSlot mod for Anbernic H700 running Mod API 1.1. Only use the APIs documented in the bundled linkSlot mod docs. Never ask for terminal access, network access outside the configured base_url, or access to Config/, other mods or arbitrary paths. Declare Web bridge needs in mod.json permissions or action.json capabilities; default to no high-risk capability. Return a complete mods/&lt;id&gt;/ tree with mod.json (schema 2), actions/&lt;id&gt;/main.lua, optional README.md, and optional web/index.html plus web/app.js using LinkSlotMod.request. Keep secrets in config.json and never commit them.</pre>
-      <pre id="mod-api-quick-en" class="hidden">linkSlot mods API v1 quick reference
-ctx.mod: id, name, version, enabled, config, dir
-ctx.timing: manual | before_upload | after_upload | before_download | after_download | after_sync | after_boot
-ctx.files: read(path), write(path, bytes), list(path), remove(path)
-ctx.webdav: get(path), put(path, bytes), list(path)
-ctx.http: get(url), post(url, body), body(), status()
-ctx.zip: read(path), entries()
-mods.report{ level = "info"|"warn"|"error", message = "..." }
-mods.fail(message)
-Files: max read 64 MiB, max write 32 MiB; only States/, Saves/ and the current mod directory.
-All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pre>
-    </section>
     </div>
   </section>
-  <section class="page" data-page="network" hidden>
-    <div class="grid cols-2">
-      <section class="card">
-        <h2 data-i18n="web.network.current">当前网络</h2>
-        <div class="kv"><span data-i18n="web.network.status">状态</span><b id="netState">—</b></div>
-        <div class="kv"><span>SSID</span><b id="netSsid">—</b></div>
-        <div class="kv"><span>IPv4</span><b class="mono" id="netIp">—</b></div>
-        <div class="row-actions">
-          <button class="btn" type="button" id="scanBtn" data-i18n="web.network.scan">扫描附近 WiFi</button>
-        </div>
-        <p class="hint" id="scanHint" data-i18n="web.network.scanHint">扫描通常需要几秒，期间页面保持可用。</p>
-      </section>
-
-      <section class="card">
-        <h2 data-i18n="web.network.saveTitle">保存 WiFi</h2>
-        <form id="wifiForm" autocomplete="off">
-          <div class="field">
-            <label for="ssidInput">SSID</label>
-            <input id="ssidInput" type="text" spellcheck="false" placeholder="WiFi 名称" data-i18n-placeholder="web.network.ssidTitle">
-          </div>
-          <div class="field">
-            <label for="pskInput" data-i18n="web.sync.password">密码</label>
-            <input id="pskInput" type="password" autocomplete="new-password" placeholder="开放网络留空" data-i18n-placeholder="web.network.passwordTitle">
-          </div>
-          <div class="banner info" data-i18n="web.network.saveHint">只保存账号信息，不会切换当前网络。保存后，掌机到新地点可在设备的 WiFi 列表中选择这个网络连接。</div>
-          <button class="btn primary" type="submit" id="connectBtn" data-i18n="web.network.save">保存</button>
-        </form>
-      </section>
-    </div>
-
-    <section class="card">
-      <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
-      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
-    </section>
-
-    <section class="card">
-      <h2 data-i18n="web.network.available">可用网络</h2>
-      <div id="netList" class="net-list"><div class="empty" data-i18n="web.network.availableEmpty">点击「扫描附近 WiFi」获取列表</div></div>
-    </section>
-  </section>
-
   <!-- ============================ 设置 ============================ -->
   <section class="page" data-page="settings" hidden>
-    <div class="grid cols-2">
-      <section class="card">
+    <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
+      <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
+    </div>
+
+    <div id="settingsGeneral" data-settings-panel="general" role="tabpanel">
+      <div class="grid cols-2">
+        <section class="card">
         <h2 data-i18n="web.settings.languageTitle">语言</h2>
         <div class="field">
           <label for="webLanguage" data-i18n="web.settings.languageLabel">界面语言</label>
@@ -966,7 +383,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         </div>
         <p id="webLanguageStatus" class="hint" role="status"></p>
       </section>
-      <section class="card">
+        <section class="card">
         <h2 data-i18n="web.settings.clockTitle">时间同步</h2>
         <form id="webClockForm">
           <div class="field">
@@ -984,24 +401,7 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
-      <section class="card">
-        <h2 data-i18n="web.settings.cryptoTitle">加密密钥</h2>
-        <form id="webCryptoForm" autocomplete="off">
-          <div class="field">
-            <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
-            <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
-            <p class="hint" data-i18n="web.settings.cryptoHint">
-              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebCrypto" data-i18n="web.settings.cryptoSave">保存密钥</button>
-            <button class="btn" type="button" id="clearWebCrypto" data-i18n="web.settings.cryptoClear">清除自定义密钥</button>
-          </div>
-          <p id="webCryptoStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-      <section class="card">
+        <section class="card">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
@@ -1009,59 +409,48 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
       </section>
-      <section class="card">
-        <h2 data-i18n="web.settings.uploadTitle">上传限制</h2>
-        <form id="webSettingsForm">
+      </div>
+    </div>
+
+    <div id="settingsNetwork" data-settings-panel="network" role="tabpanel" hidden>
+      <div class="grid cols-2">
+        <section class="card">
+        <h2 data-i18n="web.network.current">当前网络</h2>
+        <div class="kv"><span data-i18n="web.network.status">状态</span><b id="netState">—</b></div>
+        <div class="kv"><span>SSID</span><b id="netSsid">—</b></div>
+        <div class="kv"><span>IPv4</span><b class="mono" id="netIp">—</b></div>
+        <div class="row-actions">
+          <button class="btn" type="button" id="scanBtn" data-i18n="web.network.scan">扫描附近 WiFi</button>
+        </div>
+        <p class="hint" id="scanHint" data-i18n="web.network.scanHint">扫描通常需要几秒，期间页面保持可用。</p>
+      </section>
+        <section class="card">
+        <h2 data-i18n="web.network.saveTitle">保存 WiFi</h2>
+        <form id="wifiForm" autocomplete="off">
           <div class="field">
-            <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
-            <input id="webUploadMb" type="number" min="1" max="256" step="1" value="32">
-            <p class="hint" data-i18n="web.settings.uploadHint">
-              默认 32 MB，可设置 1–256 MB。适用于文件浏览、ROM、演示视频和版本包上传；保存后对新的请求生效。
-            </p>
+            <label for="ssidInput">SSID</label>
+            <input id="ssidInput" type="text" spellcheck="false" placeholder="WiFi 名称" data-i18n-placeholder="web.network.ssidTitle">
           </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebSettings" data-i18n="web.common.save">保存设置</button>
-            <button class="btn" type="button" id="resetWebSettings" data-i18n="web.settings.uploadReset">恢复默认 32MB</button>
+          <div class="field">
+            <label for="pskInput" data-i18n="web.sync.password">密码</label>
+            <input id="pskInput" type="password" autocomplete="new-password" placeholder="开放网络留空" data-i18n-placeholder="web.network.passwordTitle">
           </div>
-          <p id="webSettingsStatus" class="hint" role="status" data-i18n="web.settings.loading">正在读取当前设置…</p>
+          <div class="banner info" data-i18n="web.network.saveHint">只保存账号信息，不会切换当前网络。保存后，掌机到新地点可在设备的 WiFi 列表中选择这个网络连接。</div>
+          <button class="btn primary" type="submit" id="connectBtn" data-i18n="web.network.save">保存</button>
         </form>
       </section>
-      <section class="card">
-        <h2 data-i18n="web.settings.notesTitle">说明</h2>
-        <p class="muted small" data-i18n="web.settings.notesBody">
-          上限只限制单个上传请求，不改变卡带库、存档或文件的存储位置。
-          传输大文件时请保持设备有足够内存和电量。
-        </p>
-      </section>
-    </div>
-  </section>
-
-  <!-- ============================ 关于 ============================ -->
-  <section class="page" data-page="about" hidden>
-    <div class="grid cols-2">
-      <section class="card">
-        <h2 data-i18n="web.about.version">版本</h2>
-        <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
-        <div class="kv"><span>linkSlot CLI</span><b id="aboutLinkSlot">—</b></div>
-        <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
-        <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
-      </section>
-      <section class="card">
-        <h2 data-i18n="web.about.license">许可证</h2>
-        <p><span data-i18n="web.about.licensePrefix">Slot 与 linkSlot Web 管理页以</span> <b>GPL-3.0-or-later</b><span data-i18n="web.about.licenseTail">发布。</span></p>
-        <p class="muted small" data-i18n="web.about.embedded">本页面与静态资源全部内嵌在 slot 程序中，不加载任何外部字体、脚本或 CDN 资源。</p>
-      </section>
-    </div>
-
-    <section class="card">
-      <h2 data-i18n="web.about.logExport">日志导出</h2>
-      <p class="hint"><span data-i18n="web.about.logHintPrefix">一键打包</span> <span class="mono">Logs/</span> <span data-i18n="web.about.logHintMid1">下的运行日志（含</span> <span class="mono">crash/</span> <span data-i18n="web.about.logHintMid2">崩溃记录）与版本信息，文件名带设备型号与本地时间，例如</span> <span class="mono">rg34xx_20261029223000_log.zip</span><span data-i18n="web.about.logHintTail">，便于发回分析。</span></p>
-      <div class="actions">
-        <button id="exportLogs" class="btn primary" type="button" data-i18n="web.about.logExportButton">一键导出日志</button>
       </div>
-      <p id="exportLogsStatus" class="hint" role="status" data-i18n="web.about.logExportEmpty">尚未导出。</p>
+    <section class="card">
+      <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
+      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
     </section>
+    <section class="card">
+      <h2 data-i18n="web.network.available">可用网络</h2>
+      <div id="netList" class="net-list"><div class="empty" data-i18n="web.network.availableEmpty">点击「扫描附近 WiFi」获取列表</div></div>
+    </section>
+    </div>
 
+    <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">系统升级</h2>
       <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 系统升级</b> <span data-i18n="web.about.upgradeHintTail">确认安装。升级会重启设备，但保留游戏、存档、配置和 mods。</span></p>
@@ -1091,19 +480,42 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         只上传可信来源的版本包。网页没有执行升级或重启的按钮；安装必须在掌机上确认。
       </p>
     </section>
-
-    <section class="card">
-      <h2 data-i18n="web.about.usage">使用说明</h2>
-      <ol class="about-steps">
-        <li data-i18n="web.about.usageWifi">设备与手机 / 电脑需要连接同一个 WiFi。</li>
-        <li data-i18n="web.about.usageSaves">「存档」页可以预览即时存档缩略图、下载存档、用上传文件覆盖即时存档 / 电池存档，或删除本机存档；删除不影响云同步或远端备份。</li>
-        <li><span data-i18n="web.about.usageSyncPrefix">「云同步」页配置 WebDAV 后，可对单个存档单元执行</span> <b>linkSlot sync</b><span data-i18n="web.about.usageSyncTail">；设备正在游戏或同步时写入会被拒绝。</span></li>
-        <li data-i18n="web.about.usageRoms">「游戏库」页可替换封面、ROM，也可给当前游戏上传介绍 `.txt` 和演示视频 `.mp4`；详情页可导出单个游戏，工具栏可按平台导出/导入包含 ROM、封面、介绍和视频的合集 ZIP。</li>
-        <li data-i18n="web.about.usageSecurity">本服务无登录鉴权，仅限家庭局域网使用，请勿暴露到公网。</li>
-        <li data-i18n="web.about.usageIp">设备 IP 变化（例如切换 WiFi）后，请用设备上显示的新地址重新访问。</li>
-      </ol>
-    </section>
-
+      <div class="grid cols-2">
+        <section class="card">
+        <h2 data-i18n="web.settings.uploadTitle">上传限制</h2>
+        <form id="webSettingsForm">
+          <div class="field">
+            <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
+            <input id="webUploadMb" type="number" min="1" max="256" step="1" value="32">
+            <p class="hint" data-i18n="web.settings.uploadHint">
+              默认 32 MB，可设置 1–256 MB。适用于文件浏览、ROM、演示视频和版本包上传；保存后对新的请求生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebSettings" data-i18n="web.common.save">保存设置</button>
+            <button class="btn" type="button" id="resetWebSettings" data-i18n="web.settings.uploadReset">恢复默认 32MB</button>
+          </div>
+          <p id="webSettingsStatus" class="hint" role="status" data-i18n="web.settings.loading">正在读取当前设置…</p>
+        </form>
+      </section>
+        <section class="card">
+        <h2 data-i18n="web.settings.cryptoTitle">加密密钥</h2>
+        <form id="webCryptoForm" autocomplete="off">
+          <div class="field">
+            <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
+            <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
+            <p class="hint" data-i18n="web.settings.cryptoHint">
+              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebCrypto" data-i18n="web.settings.cryptoSave">保存密钥</button>
+            <button class="btn" type="button" id="clearWebCrypto" data-i18n="web.settings.cryptoClear">清除自定义密钥</button>
+          </div>
+          <p id="webCryptoStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+      </div>
     <section class="card">
       <h2 data-i18n="web.sync.serviceLog">服务日志（最后 200 行）</h2>
       <div class="row-actions">
@@ -1119,10 +531,48 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
       <p class="hint" data-i18n="web.sync.debugHint">调试级别会记录 WiFi 扫描、关联、DHCP 等细节，日志增长较快；排查完建议切回「信息」。</p>
       <pre class="log tall" id="syncLog" data-i18n="web.common.noLog">暂无日志</pre>
     </section>
+    <section class="card">
+      <h2 data-i18n="web.about.logExport">日志导出</h2>
+      <p class="hint"><span data-i18n="web.about.logHintPrefix">一键打包</span> <span class="mono">Logs/</span> <span data-i18n="web.about.logHintMid1">下的运行日志（含</span> <span class="mono">crash/</span> <span data-i18n="web.about.logHintMid2">崩溃记录）与版本信息，文件名带设备型号与本地时间，例如</span> <span class="mono">rg34xx_20261029223000_log.zip</span><span data-i18n="web.about.logHintTail">，便于发回分析。</span></p>
+      <div class="actions">
+        <button id="exportLogs" class="btn primary" type="button" data-i18n="web.about.logExportButton">一键导出日志</button>
+      </div>
+      <p id="exportLogsStatus" class="hint" role="status" data-i18n="web.about.logExportEmpty">尚未导出。</p>
+    </section>
+    </div>
+
+    <div id="settingsAbout" data-settings-panel="about" role="tabpanel" hidden>
+      <div class="grid cols-2">
+        <section class="card">
+        <h2 data-i18n="web.about.version">版本</h2>
+        <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
+        <div class="kv"><span>linkSlot CLI</span><b id="aboutLinkSlot">—</b></div>
+        <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
+        <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
+      </section>
+        <section class="card">
+        <h2 data-i18n="web.about.license">许可证</h2>
+        <p><span data-i18n="web.about.licensePrefix">Slot 与 linkSlot Web 管理页以</span> <b>GPL-3.0-or-later</b><span data-i18n="web.about.licenseTail">发布。</span></p>
+        <p class="muted small" data-i18n="web.about.embedded">本页面与静态资源全部内嵌在 slot 程序中，不加载任何外部字体、脚本或 CDN 资源。</p>
+      </section>
+      </div>
+    <section class="card">
+      <h2 data-i18n="web.about.usage">使用说明</h2>
+      <ol class="about-steps">
+        <li data-i18n="web.about.usageWifi">设备与手机 / 电脑需要连接同一个 WiFi。</li>
+        <li data-i18n="web.about.usageSaves">「存档」页可以预览即时存档缩略图、下载存档、用上传文件覆盖即时存档 / 电池存档，或删除本机存档；删除不影响云同步或远端备份。</li>
+        <li><span data-i18n="web.about.usageSyncPrefix">「云同步」页配置 WebDAV 后，可对单个存档单元执行</span> <b>linkSlot sync</b><span data-i18n="web.about.usageSyncTail">；设备正在游戏或同步时写入会被拒绝。</span></li>
+        <li data-i18n="web.about.usageRoms">「游戏库」页可替换封面、ROM，也可给当前游戏上传介绍 `.txt` 和演示视频 `.mp4`；详情页可导出单个游戏，工具栏可按平台导出/导入包含 ROM、封面、介绍和视频的合集 ZIP。</li>
+        <li data-i18n="web.about.usageSecurity">本服务无登录鉴权，仅限家庭局域网使用，请勿暴露到公网。</li>
+        <li data-i18n="web.about.usageIp">设备 IP 变化（例如切换 WiFi）后，请用设备上显示的新地址重新访问。</li>
+      </ol>
+    </section>
+    </div>
   </section>
+
 </main>
 
-<dialog id="romDialog" class="modal rom-dialog">
+<dialog id="romDialog" class="modal rom-dialog" aria-labelledby="romDialogTitle">
   <div class="dialog-head">
     <div>
       <span class="pill" id="romDialogPlatform">—</span>
@@ -1301,9 +751,9 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
         <button class="btn secondary" type="button" id="romRename" data-i18n="web.rom.rename">重命名</button>
         <button class="btn danger-solid" type="button" id="romDelete" data-i18n="web.rom.delete">删除 ROM</button>
       </div>
-      </div>
       <p class="hint" id="romPlayWebHint" data-i18n="web.rom.playHint">模拟器在浏览器里运行，电池存档自动读写；目前支持 GBA / GB / GBC / FC。</p>
-      <p class="hint" data-i18n="web.rom.exportTail">导出后使用右上角「导入游戏/合集」可恢复完整游戏包；替换 ROM 只改当前文件内容。</p>
+      <p class="hint" data-i18n="web.rom.exportTail">导出后使用工具栏的「导入游戏/合集」可恢复完整游戏包；替换 ROM 只改当前文件内容。</p>
+      </div>
       <input id="romFileInput" type="file" hidden>
       <input id="romIntroInput" type="file" accept=".txt,text/plain" hidden>
       <input id="romVideoInput" type="file" accept=".mp4,video/mp4" hidden>
@@ -1355,10 +805,10 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
   <input id="addGameFile" type="file" accept=".gba" hidden>
 </dialog>
 
-<dialog id="coverDialog" class="modal cover-dialog">
+<dialog id="coverDialog" class="modal cover-dialog" aria-labelledby="coverTitle">
   <div class="dialog-head">
     <div>
-      <h2 data-i18n="web.cover.title">编辑封面</h2>
+      <h2 id="coverTitle" data-i18n="web.cover.title">编辑封面</h2>
       <p class="hint" id="coverTargetHint">—</p>
     </div>
     <button class="icon-btn" type="button" id="closeCoverDialog" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
@@ -1387,13 +837,14 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
   <p class="hint" data-i18n="web.cover.hint">拖动图片调整位置，滑块缩放；想要整张图不被裁切，点「整图显示」再保存。</p>
 </dialog>
 
-<dialog id="frontEditorDialog" class="modal front-editor-dialog">
+<dialog id="frontEditorDialog" class="modal front-editor-dialog" aria-labelledby="frontEditorTitle">
   <div class="dialog-head front-editor-head">
     <div>
       <h2 id="frontEditorTitle" data-i18n="web.frontEditor.title">前盖编辑器</h2>
       <p class="hint" id="frontEditorMeta">—</p>
     </div>
     <div class="front-editor-head-actions">
+      <button class="btn secondary small only-narrow" type="button" id="frontInspectorToggle" aria-pressed="false" aria-controls="frontInspector" data-i18n="web.frontEditor.properties">属性</button>
       <button class="btn secondary small" type="button" id="frontEditorFocus" aria-pressed="false" data-i18n="web.frontEditor.focus">全屏</button>
       <button class="btn ghost small" type="button" id="frontUndo" data-i18n="web.frontEditor.undo">撤销</button>
       <button class="btn ghost small" type="button" id="frontRedo" data-i18n="web.frontEditor.redo">重做</button>
@@ -1524,10 +975,10 @@ All writes require X-Slot-Web: 1; 409 while the device is in a game or sync.</pr
   </div>
 </div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-<dialog id="saveUploadDialog" class="modal save-upload-dialog">
+<dialog id="saveUploadDialog" class="modal save-upload-dialog" aria-labelledby="saveUploadTitle">
   <div class="dialog-head">
     <div>
-      <h2 data-i18n="web.saves.upload_title">上传存档</h2>
+      <h2 id="saveUploadTitle" data-i18n="web.saves.upload_title">上传存档</h2>
       <p class="hint" data-i18n="web.saves.upload_hint">选择要上传的存档类型；文件只会写入当前游戏。</p>
     </div>
     <button class="icon-btn" type="button" id="closeSaveUpload" aria-label="关闭" data-i18n-aria="web.common.close">×</button>

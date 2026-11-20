@@ -1,6 +1,6 @@
 # linkSlot Mod API 参考
 
-适用版本：linkSlot **1.0.26** / Mod API **1.1**（schema 2 mod）。
+适用版本：linkSlot **1.x** / Mod API **1.1**（schema 2 mod）。
 
 - [1. 目录结构](#1-目录结构)
 - [2. `mod.json`](#2-modjson)
@@ -159,7 +159,7 @@ linkSlot/mods/<mod-id>/
 ctx.api          -- 固定 1
 ctx.timing       -- "manual" / "after_boot" / "after_sync" / ...
 ctx.device_id    -- 设备标识
-ctx.app_version  -- linkSlot 版本，例如 "1.0.26"
+ctx.app_version  -- linkSlot 版本，例如 "1.2.0"
 ctx.choices      -- 表：{ [key] = option }（由 --choice 预答或设备回填）
 
 ctx.unit         -- "boot" / "sync" / "state" / "sav"

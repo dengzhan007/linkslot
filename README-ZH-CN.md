@@ -13,7 +13,7 @@
 完成后根目录应有 System、Cheats、Games 等目录。安装包已包含配好的金手指，不必再复制原始大全。ROM、Labels、存档和 linkSlot/Config/slot.state 不在覆盖范围内。
 
 ## 扩展包（LSP）
-SFC 的 `supafaust`、FC 的 `Nestopia` 等可选核心以扩展包形式提供：Web → **关于** → **扩展包** →
+SFC 的 `supafaust`、FC 的 `Nestopia` 等可选核心以扩展包形式提供：Web → **扩展** → **扩展包** →
 选择 `linkslot-pack-*.lsp` → **上传并安装**。安装后重开该卡带的插槽选择器即可
 选择新核心，不需要解压或拷卡；卸载也在同一张卡片里。扩展包是 ZIP 容器（根目录
 `pack.json` + 卡内目标路径），格式与打包方法见 `EXTENSION-PACKS-ZH-CN.md`。

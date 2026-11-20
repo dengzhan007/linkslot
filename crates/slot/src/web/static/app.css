@@ -16,6 +16,7 @@
   --text:       #e8e8f0;
   --muted:      #8888a8;
   --text-muted: #5a5a78;
+  --hint:       #9494b6;
 
   --accent:      #00d4aa;
   --accent-2:    #00b4d8;
@@ -212,6 +213,21 @@ a:hover { text-decoration: underline; }
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
   box-shadow: 0 0 8px var(--accent-glow);
 }
+
+/* 页内视图切换：游戏库（游戏 / 成就）与设置子页签 */
+.page-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.page-switch .chip {
+  min-height: 34px;
+  padding: 5px 18px;
+  font-size: 13px;
+}
+[data-settings-panel] > * + * { margin-top: 14px; }
 
 /* ================================================================ 内容区 */
 
@@ -414,7 +430,7 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   border-left-color: var(--danger);
 }
 
-.hint { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.hint { margin: 6px 0 0; font-size: 12px; color: var(--hint); }
 
 /* Upload bar: a plain track with an accent fill, then a shimmer while the
    device unpacks and verifies the package (the bytes are already in). */
@@ -1352,8 +1368,12 @@ dialog.modal::backdrop {
 .front-editor-head-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
 }
+/* The inspector becomes a drawer below 900px; the toggle only exists there. */
+.only-narrow { display: none; }
 .front-editor-body {
   min-height: 0;
   flex: 1 1 auto;
@@ -1574,12 +1594,29 @@ dialog.modal::backdrop {
 .front-name-row { margin-top: 0; flex: 1 1 auto; max-width: 420px; }
 .front-name-row input { flex: 1 1 auto; }
 .front-editor-dialog > .hint { flex: 0 0 auto; margin: 4px 0 0; font-size: 11px; }
+.front-editor-body { position: relative; }
 @media (max-width: 900px) {
-  .front-editor-body { grid-template-columns: 130px minmax(0, 1fr); }
+  .front-editor-body { grid-template-columns: 120px minmax(0, 1fr); }
   .front-quick { align-items: flex-start; flex-direction: column; }
   .front-quick-preview { width: 100%; flex-basis: auto; }
   .front-inspector { display: none; }
   .front-editor-dialog { height: 94vh; }
+  .only-narrow { display: inline-flex; }
+  .front-editor-dialog.inspector-open .front-inspector {
+    display: block;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 88vw);
+    padding: 14px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-right: 0;
+    border-radius: 14px 0 0 14px;
+    background: var(--panel);
+    box-shadow: -18px 0 44px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .cover-dialog {
@@ -2023,47 +2060,6 @@ dialog.mod-ui-dialog {
 .pack-row:first-child { border-top: 0; }
 .pack-text { min-width: 0; }
 .pack-text b { overflow-wrap: anywhere; }
-
-/* 成就页 */
-.ach-bar {
-  height: 8px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  margin: 14px 0 16px;
-}
-.ach-bar > div {
-  height: 100%;
-  width: 0;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
-  transition: width 0.3s var(--ease);
-}
-.ach-list { display: flex; flex-direction: column; gap: 8px; }
-.ach-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
-}
-.ach-row.locked { opacity: 0.55; }
-.ach-mark { width: 18px; color: var(--accent); font-size: 16px; line-height: 1.2; }
-.ach-row.locked .ach-mark { color: var(--muted); }
-.ach-body { flex: 1; min-width: 0; }
-.ach-name { font-weight: 600; }
-.ach-desc { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
-.ach-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.ach-meta .ok { color: var(--ok); font-weight: 600; }
 
 /* 成就页 */
 .ach-bar {

@@ -1,6 +1,6 @@
 # linkSlot Mod AI 开发提示词
 
-你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot 1.0.26 / Mod API 1.1 编写一个可直接安装的 mod。
+你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot（Mod API 1.1）编写一个可直接安装的 mod。
 
 只使用本提示词和同目录 `API.md`、`WEB-BRIDGE.md` 列出的 API。不要假设存在 `os`、`io`、`require`、`package`、`debug`、任意 socket 或系统命令；不要访问 `Config/`、主同步区或其它 mod 的文件。
 

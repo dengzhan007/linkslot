@@ -24,6 +24,12 @@ pub const PLAY_MGBA_DATA: &[u8] = include_bytes!("play_data/cores/mgba-legacy-wa
 pub const PLAY_GAMBATTE_DATA: &[u8] = include_bytes!("play_data/cores/gambatte-legacy-wasm.data");
 pub const PLAY_FCEUMM_DATA: &[u8] = include_bytes!("play_data/cores/fceumm-legacy-wasm.data");
 
+/// The mod developer reference, kept off the manager page so the mods tab stays
+/// a management screen instead of a 600-line documentation wall.
+pub const MOD_DOCS_HTML: &str = include_str!("doc_page/mod-docs.html");
+pub const MOD_DOCS_CSS: &str = include_str!("doc_page/mod-docs.css");
+pub const MOD_DOCS_JS: &str = include_str!("doc_page/mod-docs.js");
+
 const CACHE_CONTROL: &str = "no-store";
 /// The core blob is big and versioned with the firmware; let the browser keep
 /// it for a day so a second visit does not re-download a megabyte.
@@ -38,6 +44,11 @@ pub fn route(path: &str) -> Response {
         "/play" | "/play/" | "/play/index.html" => text("text/html; charset=utf-8", PLAY_HTML),
         "/play/app.css" => text("text/css; charset=utf-8", PLAY_CSS),
         "/play/app.js" => text("application/javascript; charset=utf-8", PLAY_JS),
+        "/mod-docs" | "/mod-docs/" | "/mod-docs/index.html" => {
+            text("text/html; charset=utf-8", MOD_DOCS_HTML)
+        }
+        "/mod-docs/app.css" => text("text/css; charset=utf-8", MOD_DOCS_CSS),
+        "/mod-docs/app.js" => text("application/javascript; charset=utf-8", MOD_DOCS_JS),
         "/play/data/loader.js" => text("application/javascript; charset=utf-8", PLAY_LOADER_JS),
         "/play/data/emulator.min.js" => {
             text("application/javascript; charset=utf-8", PLAY_EMULATOR_JS)
@@ -101,10 +112,11 @@ mod tests {
         }
         // Translations are text, never markup.
         assert!(!APP_JS.contains("innerHTML = t("), "a translation is injected as HTML");
-        // The long developer reference has a hand-written English sibling; the
-        // Chinese card is hidden in English instead of leaving a half-Chinese page.
-        assert!(INDEX_HTML.contains("id=\"modsApiCardEn\""));
-        assert!(APP_JS.contains("modsApiCardEn"));
+        // The long developer reference lives on its own page with a hand-written
+        // English sibling; the manager page only links to it.
+        assert!(MOD_DOCS_HTML.contains("id=\"docsEn\""));
+        assert!(MOD_DOCS_JS.contains("docsEn"));
+        assert!(INDEX_HTML.contains("href=\"/mod-docs\""));
         // The Chinese page must survive a failed load.
         assert!(INDEX_HTML.contains(">概览<"), "the Chinese fallback markup is gone");
         // The cover editor must not paint a black matte over the uncovered
@@ -472,11 +484,10 @@ mod tests {
         assert!(APP_JS.contains("active_storage"));
         assert!(APP_JS.contains("storageList"));
         assert!(APP_JS.contains("/api/sync/config"));
-        // Lua script page (mods v1): list, detail editor, compatibility card
-        // and read-only API cheat sheet.  The page is the only doc the user has
-        // on the handheld, so every control id is asserted here.
+        // Mod management page: list, detail dialog and the compact docs card
+        // that links to the standalone reference page.
         assert!(INDEX_HTML.contains("data-tab=\"mods\""));
-        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">mods</a>"));
+        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">扩展</a>"));
         assert!(INDEX_HTML.contains("data-page=\"mods\""));
         for id in [
             "modsRuntimeBanner",
@@ -502,31 +513,52 @@ mod tests {
             "modUiFrame",
             "modUiStatus",
             "closeModUi",
-            "modsApiCard",
+            "modsDocsCard",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
                 "index.html is missing {id}"
             );
         }
-        assert!(INDEX_HTML.contains("API 速查"));
-        assert!(INDEX_HTML.contains("mod 开发文档"));
-        assert!(INDEX_HTML.contains("LinkSlotMod"));
-        assert!(INDEX_HTML.contains("复制 AI 提示词"));
+        assert!(MOD_DOCS_HTML.contains("API 速查"));
+        assert!(MOD_DOCS_HTML.contains("mod 开发文档"));
+        assert!(MOD_DOCS_HTML.contains("LinkSlotMod"));
+        assert!(MOD_DOCS_HTML.contains("复制 AI 提示词"));
         for id in ["doc-ai", "mod-ai-prompt", "mod-api-quick", "doc-web", "doc-limits"] {
             assert!(
-                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                MOD_DOCS_HTML.contains(&format!("id=\"{id}\"")),
                 "mod docs is missing {id}"
             );
         }
-        assert!(APP_JS.contains("bindModDocs"));
-        assert!(APP_JS.contains("navigator.clipboard"));
+        assert!(MOD_DOCS_JS.contains("function bindCopy"));
+        assert!(MOD_DOCS_JS.contains("function bindToc"));
+        assert!(MOD_DOCS_JS.contains("navigator.clipboard"));
+        assert!(MOD_DOCS_JS.contains("/api/status"));
         assert!(APP_JS.contains("boot_delay_minutes"));
         assert!(APP_JS.contains("action_id: action.id"));
-        assert!(INDEX_HTML.contains("after_boot"));
-        assert!(INDEX_HTML.contains("boot_delay_minutes"));
+        assert!(MOD_DOCS_HTML.contains("after_boot"));
+        assert!(MOD_DOCS_HTML.contains("boot_delay_minutes"));
         assert!(INDEX_HTML.contains("sandbox=\"allow-scripts allow-forms\""));
-        assert!(INDEX_HTML.contains("X-Slot-Web"));
+        assert!(MOD_DOCS_HTML.contains("X-Slot-Web") || APP_JS.contains("X-Slot-Web"));
+    }
+
+    #[test]
+    fn the_mod_docs_page_is_served_from_the_binary() {
+        assert!(MOD_DOCS_HTML.contains("/mod-docs/app.js"));
+        assert!(MOD_DOCS_HTML.contains("/mod-docs/app.css"));
+        assert!(MOD_DOCS_HTML.contains("href=\"/#mods\""));
+        assert!(MOD_DOCS_HTML.contains("id=\"docsZh\""));
+        assert!(MOD_DOCS_HTML.contains("{{version}}"));
+        assert!(MOD_DOCS_JS.contains("data-doc-version"));
+        let page = route("/mod-docs");
+        assert_eq!(page.status, 200);
+        assert_eq!(page.content_type, "text/html; charset=utf-8");
+        let script = route("/mod-docs/app.js");
+        assert_eq!(script.status, 200);
+        assert_eq!(script.content_type, "application/javascript; charset=utf-8");
+        let style = route("/mod-docs/app.css");
+        assert_eq!(style.status, 200);
+        assert_eq!(style.content_type, "text/css; charset=utf-8");
     }
 
     #[test]

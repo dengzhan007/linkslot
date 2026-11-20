@@ -1,6 +1,6 @@
 # linkSlot Mod 开发文档包
 
-适用版本：linkSlot 1.0.26 / Mod API 1.1（capabilities）
+适用版本：linkSlot 1.x / Mod API 1.1（capabilities）
 
 这个包可以直接交给 AI，要求它按文档开发一个可安装的 linkSlot mod。
 

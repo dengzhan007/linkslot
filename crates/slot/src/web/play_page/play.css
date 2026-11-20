@@ -130,6 +130,27 @@ body.play {
 
 .side { display: flex; flex-direction: column; gap: 12px; overflow: auto; }
 
+/* On phones the side panel is hidden by default; the bar button opens it as a
+ * drawer instead of dropping the restart/speed/exit controls entirely. */
+.side-toggle {
+  display: none;
+  align-items: center;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.side-toggle[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -250,6 +271,25 @@ body.play {
   body.play { grid-template-rows: 48px 1fr auto; }
   .play-main { grid-template-columns: 1fr; padding: 10px; gap: 10px; }
   .stage { min-height: 240px; }
+  .play-bar { gap: 8px; padding: 0 10px; }
+  .play-bar h1 { max-width: 34vw; }
+  #host { display: none; }
   .side { display: none; }
+  .side.open {
+    display: flex;
+    position: fixed;
+    z-index: 40;
+    top: 56px;
+    right: 10px;
+    bottom: 10px;
+    width: min(360px, 92vw);
+    padding: 10px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+  .side-toggle { display: inline-flex; }
   .keys { display: none; }
 }
