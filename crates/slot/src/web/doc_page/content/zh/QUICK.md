@@ -27,7 +27,7 @@ local text = crypto.decrypt(token [, key])
 
 -- 当前游戏资料（仅 timing=manual；不影响 ROM/存档/数据库）
 library.exists("intro"|"guide")       -- boolean
-library.write("intro"|"guide", text)  -- true，写入 Labels/Guides 的约定路径
+library.write("intro"|"guide", text)  -- true，写入 Info/Guides 的约定路径
 
 -- 兼容根（省略 profile = ctx.webdav.active）
 webdav.get([profile,] path)         -- string 或 nil（404）

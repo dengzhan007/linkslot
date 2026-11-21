@@ -57,7 +57,7 @@ http.get(segments[,query]) -> {status,body}；http.post(segments,body,content_ty
 http.request 的 opts 支持 body / content_type / query / headers；headers 是字符串表，例如 {["Authorization"]="Bearer ..."}。Host、Content-Length、Connection、Transfer-Encoding 不允许覆盖。
 
 library.exists("intro"|"guide") -> bool；library.write("intro"|"guide", text) -> true
-仅 manual 动作可用；只写当前游戏的 Labels/<平台>/<游戏>.txt 和 Guides/<平台>/<游戏>.txt，不能写别的路径。
+仅 manual 动作可用；只写当前游戏的 Info/<平台>/<游戏>.txt 和 Guides/<平台>/<游戏>.txt，不能写别的路径。
 
 json.encode(v) / json.decode(text)
 hash.sha256(data) / hash.sha256_file(rel)

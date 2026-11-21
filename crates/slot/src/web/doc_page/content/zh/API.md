@@ -228,7 +228,7 @@ crypto.decrypt(token[, key]) -- 返回明文
 
 ```lua
 local entries = zip.list(bytes)         -- { {index=, name=, size=, is_dir=}, ... }
-local data = zip.read(bytes, "a.txt")   -- string
+local data = zip.read(bytes, "a.txt")   -- string（第二个参数也可以传 zip.list 里的 index）
 local packed = zip.build({              -- 返回新的 zip 字节串
   { name = "a.txt", data = "hello" },
 })
@@ -259,16 +259,16 @@ local res = http.get({ "slot", "1" }, { raw = "1" })   -- 片段 + 查询参数
 local res = http.post("/save", body, "application/octet-stream")
 local res = http.post("/save", body, nil, { mode = "fast" })
 
-local res = http.request({
-  method = "PUT",
-  path = "/slot/1",
+local res = http.request("PUT", "/slot/1", {
   body = "...",
-  headers = { ["Content-Type"] = "application/octet-stream" },
+  content_type = "application/octet-stream",
+  headers = { ["X-Token"] = "..." },
 })
 ```
 
 - 只允许访问 `base_url` 指向的主机；请求路径作为片段拼在它后面，不能越到别的主机。
 - `http.get` / `http.post` 的第三个、第四个参数是 `content_type` 与 `query` 表。
+- `http.request` 的签名是 `(method, segments, opts)`；`opts` 支持 `body` / `content_type` / `query` / `headers`，不要写成 `{ method = ..., path = ... }`。
 - manual 的 HTTP 超时 60 秒；非 manual 用 `Config` 里的同步超时（1–10 秒）。
 
 ### 6.7 `webdav`
@@ -281,6 +281,8 @@ webdav.put_atomic(path, data)   -- 先写临时名再改名
 webdav.list(dir)                -- 数组，同 files.list
 webdav.stat(path)               -- 单个 | nil
 webdav.mkdir(dir)               -- bool
+-- 以上每个方法都可写成 (profile, ...) 指定同步方式，省略 profile 时用当前激活的那个
+-- 例如 webdav.get(profile.id, "Saves/GBA/Emerald.sav")、webdav.put_atomic(profile.id, path, data)
 ```
 
 ### 6.8 `ui`（仅 manual 动作）
@@ -342,7 +344,7 @@ mods.choose({
 
 ```lua
 library.exists("intro")          -- bool
-library.write("intro", text)     -- 写入 Labels/<平台>/<游戏>.txt
+library.write("intro", text)     -- 写入 Info/<平台>/<游戏>.txt
 library.write("guide", text)     -- 写入 Guides/<平台>/<游戏>.txt
 ```
 

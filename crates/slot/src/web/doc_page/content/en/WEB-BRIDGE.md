@@ -20,7 +20,7 @@ LinkSlotMod.ready.then(function (info) {
 | `actions.check` | `{action?}` | Runs `linkSlot mods check`. |
 | `context.saves` | `{}` | Save and game list, read-only. |
 | `context.storages` | `{}` | `{storages, timings}`, read-only. |
-| `tianma.start` | `{path, overwrite?}` | Host-side Tianma import; writes `Labels/GBA` only. |
+| `tianma.start` | `{path, overwrite?}` | Host-side Tianma import; writes the cover to `Labels/GBA` and the text/video to `Info/GBA`. |
 | `tianma.status` / `tianma.cancel` | `{}` | Progress or cancellation of that import. |
 | `gbastation.*` | `{base_url, keys, overwrite?}` | Only for the gbastation-rom-sync mod. |
 | `api` | `{method, path, body?}` | Capability-gated `/api/**` call; `/api/mods/*`, `/api/settings` and `/api/upgrade` are not exposed. |
