@@ -2194,7 +2194,14 @@ impl App {
             game_menu: None,
             link_sprites: None,
             link_hardware: LinkKind::Cable,
-            link_network: LinkTransport::Hotspot,
+            link_network: if cfg!(feature = "device") {
+                LinkTransport::Hotspot
+            } else {
+                // The desktop host already sits on the PC's LAN.  It has no
+                // slot-wifi.sh, so Hotspot's 127.0.0.1 loopback is only useful
+                // for two local instances; default to LAN discovery instead.
+                LinkTransport::Wifi
+            },
             link_band: linkcfg::LinkBand::default(),
             five_ghz_supported: true,
             link_band_faces: Vec::new(),
@@ -16358,7 +16365,10 @@ impl App {
     /// connection. Explain it with the normal notice card: no forced jump to
     /// Wi-Fi settings and no link animation.
     fn ensure_wifi_for_match(&mut self) -> bool {
-        if self.link_network == LinkTransport::Wifi && !self.wifi_connected {
+        if self.link_network == LinkTransport::Wifi
+            && !self.wifi_connected
+            && cfg!(feature = "device")
+        {
             let lang = self.language;
             self.say_notice(
                 slot_i18n::t(lang, "device.app.wifi.need_title"),
@@ -18051,6 +18061,21 @@ mod notice_tests {
         app.utility = Some((1, 0));
         app.dismiss_in_game_menu();
         assert_eq!(app.utility, Some((1, 0)), "an unrelated overlay was closed");
+    }
+
+    #[test]
+    fn the_desktop_host_starts_on_lan_link_without_device_wifi() {
+        let mut app = app();
+        if cfg!(feature = "device") {
+            assert_eq!(app.link_network, LinkTransport::Hotspot);
+        } else {
+            assert_eq!(app.link_network, LinkTransport::Wifi);
+            assert!(!app.wifi_connected);
+            assert!(
+                app.ensure_wifi_for_match(),
+                "the desktop host was blocked by the device Wi-Fi gate"
+            );
+        }
     }
 }
 #[cfg(test)]
