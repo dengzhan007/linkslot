@@ -52,6 +52,9 @@ use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
+/// Anything before 2020 is a dead RTC, not a real user clock.  Fall back to the
+/// firmware's build timestamp until Wi-Fi SNTP supplies the real time.
+const CLOCK_FLOOR: i64 = 1_577_836_800;
 /// Re-sync a healthy clock this often.
 const CLOCK_SYNC_REFRESH_MS: Millis = 6 * 60 * 60 * 1000;
 /// Used when the player never picked a timezone and IP geolocation is
@@ -5070,8 +5073,14 @@ impl App {
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
         let secs = power.now();
+        if secs < CLOCK_FLOOR {
+            let build_epoch = crate::build_info::build_epoch();
+            if build_epoch > 0 {
+                power.set_clock(build_epoch);
+            }
+        }
         if matches!(self.phase, Phase::SetClock { .. }) {
-            self.phase = clock_screen(secs, self.state.utc_offset_min, true);
+            self.phase = clock_screen(power.now(), self.state.utc_offset_min, true);
         }
         self.power = Some(power);
         self.battery_at = self.now();

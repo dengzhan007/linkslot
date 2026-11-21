@@ -27,3 +27,9 @@ impl Build {
         }
     }
 }
+
+/// The build's Unix timestamp (UTC), compiled in by `build.rs`.  `0` means the
+/// environment did not carry a usable clock at build time.
+pub fn build_epoch() -> i64 {
+    env!("SLOT_BUILD_EPOCH").parse().unwrap_or(0)
+}

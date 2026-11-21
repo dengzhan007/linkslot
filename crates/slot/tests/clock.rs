@@ -36,6 +36,25 @@ fn confirming_the_settings_clock_marks_the_timezone_choice() {
 }
 
 #[test]
+fn a_new_device_falls_back_to_the_build_time() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (_a, clock) = app_booting_at(d.path(), 0);
+    assert_eq!(
+        clock.get(),
+        slot::build_info::build_epoch(),
+        "a dead RTC did not fall back to the firmware build time"
+    );
+}
+
+#[test]
+fn a_valid_platform_clock_is_not_replaced_by_the_build_time() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let valid = 1_786_568_000;
+    let (_a, clock) = app_booting_at(d.path(), valid);
+    assert_eq!(clock.get(), valid, "a valid RTC was overwritten");
+}
+
+#[test]
 fn a_seated_cart_is_restored_without_a_clock_screen() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     write_slot_state(

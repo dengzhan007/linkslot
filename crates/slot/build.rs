@@ -50,17 +50,20 @@ fn main() {
                 .map(|value| !value.is_empty())
         })
         .unwrap_or(false);
-    let date = env("SLOT_BUILD_DATE")
-        .or_else(|| {
-            env("SOURCE_DATE_EPOCH")
-                .and_then(|epoch| epoch.parse::<u64>().ok())
-                .map(date_from_unix)
-        })
+    let source_epoch = env("SOURCE_DATE_EPOCH").and_then(|epoch| epoch.parse::<u64>().ok());
+    let epoch = source_epoch
         .or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()
-                .map(|duration| date_from_unix(duration.as_secs()))
+                .map(|duration| duration.as_secs())
+        })
+        .unwrap_or(0);
+    let date = env("SLOT_BUILD_DATE")
+        .or_else(|| {
+            source_epoch
+                .or_else(|| (epoch > 0).then_some(epoch))
+                .map(date_from_unix)
         })
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
@@ -68,6 +71,7 @@ fn main() {
     println!("cargo:rustc-env=SLOT_GIT_HASH={hash}");
     println!("cargo:rustc-env=SLOT_GIT_DIRTY={}", u8::from(dirty));
     println!("cargo:rustc-env=SLOT_BUILD_DATE={date}");
+    println!("cargo:rustc-env=SLOT_BUILD_EPOCH={epoch}");
 }
 
 fn env(key: &str) -> Option<String> {
