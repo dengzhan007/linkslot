@@ -86,7 +86,7 @@ fn the_fast_forward_row_offers_off_and_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
-        ["画面", "主界面", "游戏", "按键与快捷键", "连接", "系统"]
+        ["画面", "主界面", "游戏", "按键与快捷键", "网络", "系统"]
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),

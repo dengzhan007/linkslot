@@ -76,7 +76,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "主界面",
             "游戏",
             "按键与快捷键",
-            "连接",
+            "网络",
             "系统",
         ]
     );

@@ -2260,7 +2260,7 @@ fn start_without_wifi_reports_chinese_hint() {
         Ok(_) => panic!("start must fail without a connected Wi-Fi"),
         Err(error) => error,
     };
-    assert_eq!(error, "请先在 连接 → WiFi 连接 中连接 WiFi");
+    assert_eq!(error, "请先在 网络 → WiFi 连接 中连接 WiFi");
 }
 
 #[cfg(unix)]
