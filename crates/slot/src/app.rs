@@ -5336,7 +5336,15 @@ impl App {
     }
 
     fn open_cheats(&mut self) {
-        if self.link_active() { self.cheat_rows.clear(); self.cheat_key.clear(); self.utility=Some((1,0)); return; }
+        if self.link_active() {
+            self.cheat_rows.clear();
+            self.cheat_key.clear();
+            // The UI clears its rows here; push an empty code list so a core
+            // that still has the old codes applied is cleared as well.
+            self.cheat_pending = Some(Vec::new());
+            self.utility = Some((1, 0));
+            return;
+        }
         let Some(stem)=self.seated().map(str::to_string) else {return};
         let key=format!("{}/{}/{}",self.platform.dir_name(),self.core.as_str(),stem);
         if self.cheat_key!=key {
@@ -9207,7 +9215,9 @@ impl App {
                 match message {
                     WifiMsg::Radio(Ok(on)) => {
                         self.wifi_radio_on = Some(on);
-                        self.wifi_idle.reset();
+                        // A status poll is not user activity.  Resetting the
+                        // idle timer here would keep the default 10-minute
+                        // auto-off from ever firing (the poll runs every 60 s).
                         self.wifi_radio_poll_at = now.saturating_add(RADIO_POLL_MS);
                     }
                     WifiMsg::Radio(Err(message)) => {
@@ -10849,6 +10859,9 @@ impl App {
         }
         if self.game_intro.is_some() {
             self.draw_intro_scene(out);
+            // The confirmation lives above the intro, and the intro branch
+            // returns before the general overlay section below.
+            self.draw_cart_delete_confirm(out);
             return;
         }
         if self.shutting_down() {
@@ -11121,16 +11134,23 @@ impl App {
             }
         }
         if self.cart_delete_confirm {
-            if let Some((tex, _, _)) = self.cart_delete_face {
-                out.push(Draw::Tex {
-                    x: 0.0,
-                    y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
+            self.draw_cart_delete_confirm(out);
+        }
+    }
+
+    fn draw_cart_delete_confirm(&self, out: &mut Vec<Draw>) {
+        if !self.cart_delete_confirm {
+            return;
+        }
+        if let Some((tex, _, _)) = self.cart_delete_face {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: OUT_W as f32,
+                h: OUT_H as f32,
+                tex,
+                alpha: 1.0,
+            });
         }
     }
 
@@ -13444,6 +13464,7 @@ impl App {
     /// own page: ending it is a deliberate second step there (断开联机 asks
     /// first), never the first thing a stray A does.
     fn open_link_from_menu(&mut self) {
+        self.disable_cheats_for_link();
         self.utility = None;
         if self.link_active() {
             self.open_link_admin();
@@ -16530,6 +16551,10 @@ impl App {
             }
             Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
                 crate::link_log::debug("progress cancelled");
+                // Cancelling the search must close the room too; leaving the
+                // link session alive makes ensure_host_waiting rebuild the
+                // hotspot and start another listener on the next frame.
+                self.end_link();
                 self.game_menu = None;
             }
             Some(LinkProgress::Failed(fail)) => {
@@ -18277,6 +18302,36 @@ mod intro_tests {
         app.utility = Some((10, DELETE_CONFIRM_CANCEL));
         app.intro_delete_input(Action::GbaDown(Btn::A));
         assert!(app.utility.is_none(), "A on the default row must cancel");
+    }
+
+    #[test]
+    fn the_delete_confirmation_is_drawn_over_the_intro() {
+        let cart = Cart {
+            platform: Platform::Gba,
+            stem: "Test".into(),
+            rom: PathBuf::from("Games/GBA/Test.gba"),
+            label: None,
+            title: "TEST".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut app = App::new(vec![cart]);
+        app.open_game_intro();
+        assert!(app.game_intro.is_some(), "intro did not open");
+
+        let face = TexId::from_raw(4242);
+        app.cart_delete_face = Some((face, 720, 480));
+        app.cart_delete_confirm = true;
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        assert!(
+            out.iter().any(
+                |draw| matches!(draw, Draw::Tex { tex, .. } if *tex == face)
+            ),
+            "the second delete confirmation was not drawn"
+        );
     }
 
     #[test]

@@ -788,6 +788,16 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             if self.link_attached {
                 self.detach_link(true);
             }
+            // The replacement core starts without the codes of the old one;
+            // carry the still-enabled rows into its first CHEAT_PENDING frame.
+            let codes: Vec<String> = self
+                .app
+                .cheat_rows
+                .iter()
+                .filter(|cheat| cheat.enabled)
+                .map(|cheat| cheat.code.clone())
+                .collect();
+            self.app.cheat_pending = Some(codes);
             self.emu = None;
             self.restart_in_place = true;
         }
