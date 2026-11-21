@@ -406,19 +406,20 @@ fn pull_only_downloads_changed_files() {
 
     // meta.json + layout.json + the changed resume.state + the new ring state;
     // the two unchanged files are never fetched again. The best-effort
-    // playtime merge adds one GET for the (missing) playtime.json.
+    // playtime and achievements merges add their own GETs.
     let gets: Vec<String> = harness
         .dav
         .get_paths()
         .into_iter()
         .skip(gets_before)
         .collect();
-    assert_eq!(gets.len(), 5, "GETs: {gets:?}");
+    assert_eq!(gets.len(), 6, "GETs: {gets:?}");
     assert!(gets.iter().any(|path| path.ends_with("/meta.json")));
     assert!(gets.iter().any(|path| path.ends_with("/layout.json")));
     assert!(gets.iter().any(|path| path.ends_with("/resume.state")));
     assert!(gets.iter().any(|path| path.ends_with(&stamp2)));
     assert!(gets.iter().any(|path| path.ends_with("/playtime.json")));
+    assert!(gets.iter().any(|path| path.ends_with("/achievements.json")));
     assert!(!gets.iter().any(|path| path.ends_with(&stamp1_state)));
     assert!(!gets.iter().any(|path| path.ends_with(&stamp1_png)));
 
@@ -491,7 +492,7 @@ fn pull_full_redownloads_unchanged_files() {
         .collect();
     // meta.json + layout.json + all three cloud files, including the two that
     // were unchanged, plus the best-effort playtime.json GET.
-    assert_eq!(gets.len(), 6, "GETs: {gets:?}");
+    assert_eq!(gets.len(), 7, "GETs: {gets:?}");
 }
 
 #[test]
@@ -521,7 +522,7 @@ fn pull_full_refreshes_even_when_up_to_date() {
         .collect();
     // meta.json + layout.json + all three cloud files even though the local
     // side matched, plus the best-effort playtime.json GET.
-    assert_eq!(gets.len(), 6, "GETs: {gets:?}");
+    assert_eq!(gets.len(), 7, "GETs: {gets:?}");
     assert_eq!(
         harness.local_file(&unit, "resume.state").unwrap(),
         REMOTE_RESUME
@@ -638,15 +639,17 @@ fn pull_removes_local_extras_without_fetching_unchanged_files() {
         .skip(gets_before)
         .collect();
     // only meta.json, the layout check and the best-effort playtime probe are
-    // fetched; no cloud data file is downloaded.
+    // fetched; no cloud data file is downloaded. The achievements merge adds a
+    // best-effort GET of the global achievements.json.
     assert_eq!(
         gets.len(),
-        3,
-        "only meta.json/layout.json/playtime should be fetched: {gets:?}"
+        4,
+        "only meta.json/layout.json/playtime/achievements should be fetched: {gets:?}"
     );
     assert!(gets[0].ends_with("/meta.json"));
     assert!(gets[1].ends_with("/layout.json"));
     assert!(gets[2].ends_with("/playtime.json"));
+    assert!(gets[3].ends_with("/achievements.json"));
     assert_eq!(harness.local_file(&unit, "resume.state").unwrap(), b"same");
     assert!(harness.local_file(&unit, stale_state).is_none());
     assert!(harness.local_file(&unit, stale_png).is_none());
