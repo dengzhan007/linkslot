@@ -13042,15 +13042,6 @@ impl App {
     fn resume_wanted(&self, state: Option<Vec<u8>>) -> Option<Vec<u8>> {
         state.filter(|_| self.state.resume(self.platform, ResumeKind::Save))
     }
-    /// A resume thumbnail is only useful when this ROM has no real cover.
-    /// The resume state itself is still written when a cover exists.
-    fn resume_thumb_wanted(&self, stem: &str) -> bool {
-        self.shelf()
-            .carts
-            .iter()
-            .find(|cart| cart.stem == stem)
-            .is_some_and(|cart| cart.label.is_none())
-    }
 
     fn flush_eject(&mut self, stem: &str) {
         self.settle_saves();
@@ -13063,7 +13054,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "eject");
         let state = self.resume_wanted(state);
-        let thumb = self.resume_thumb_wanted(stem).then(|| snapshot.thumb()).flatten();
+        let thumb = snapshot.thumb();
         match persist::eject_with_thumb(
             root,
             self.platform,
@@ -16703,10 +16694,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "autosave");
         let state = self.resume_wanted(state);
-        let thumb = self
-            .resume_thumb_wanted(cart)
-            .then(|| snapshot.thumb())
-            .flatten();
+        let thumb = snapshot.thumb();
         let (root, platform, core, cart) =
             (root.clone(), self.platform, self.core, cart.to_owned());
         let failing = self.card_failing.clone();
@@ -16747,10 +16735,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "flush");
         let state = self.resume_wanted(state);
-        let thumb = self
-            .resume_thumb_wanted(cart)
-            .then(|| snapshot.thumb())
-            .flatten();
+        let thumb = snapshot.thumb();
         let written = persist::flush_with_thumb(
             root,
             self.platform,

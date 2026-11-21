@@ -112,7 +112,7 @@ fn save_off_does_not_leave_a_stale_thumbnail_without_a_resume() {
 
 
 #[test]
-fn a_real_cover_skips_only_the_resume_thumbnail() {
+fn a_real_cover_still_saves_the_resume_thumbnail() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let labels = d.path().join("Labels/GBA");
     std::fs::create_dir_all(&labels).unwrap();
@@ -131,8 +131,10 @@ fn a_real_cover_skips_only_the_resume_thumbnail() {
         ring.read_resume().unwrap().is_some(),
         "the resume state must still be written"
     );
-    assert!(
-        !d.path().join("States/GBA/mgba/Emerald/resume.png").exists(),
-        "a game with a real cover does not need a fallback thumbnail"
+    assert_eq!(
+        std::fs::read(d.path().join("States/GBA/mgba/Emerald/resume.png"))
+            .expect("a real cover must not suppress the resume screenshot"),
+        b"png",
+        "the Web save page needs the resume thumbnail even when a cover exists"
     );
 }
