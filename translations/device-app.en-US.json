@@ -395,6 +395,10 @@
     "device.app.folder.hold": "Hold SELECT to switch folders",
     "device.app.folder.search": "Search: {folder}",
     "device.app.cheats.cleared_title": "Cheats turned off",
-    "device.app.cheats.cleared_detail": "Cheats are off while linked; re-enable in Game menu"
+    "device.app.cheats.cleared_detail": "Cheats are off while linked; re-enable in Game menu",
+    "device.app.confirm.delete_again_title": "Delete cartridge",
+    "device.app.confirm.delete_again_heading": "Delete this cartridge?",
+    "device.app.confirm.delete_again_body": "The game, cover and intro are removed; saves are kept. This cannot be undone.",
+    "device.app.confirm.delete_again_hint": "A Delete · B Cancel"
   }
 }

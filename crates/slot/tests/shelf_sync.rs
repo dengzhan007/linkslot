@@ -1087,9 +1087,24 @@ fn y_in_the_game_intro_deletes_after_confirmation() {
     assert!(a.game_intro().is_some(), "cancel closed the intro");
     assert!(a.utility_text().is_none(), "confirmation stayed after cancel");
 
-    // Only an explicit move to the delete row may remove the file.
+    // Only an explicit move to the delete row may remove the file, and that
+    // still requires the second modal confirmation.
     a.apply(Action::GbaDown(Btn::X));
     a.apply(Action::GbaDown(Btn::Up));
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(
+        d.path().join("Games/GBA/Emerald.gba").exists(),
+        "the second confirmation was skipped"
+    );
+
+    // B on the second confirmation returns to the intro, still without deleting.
+    a.apply(Action::GbaDown(Btn::B));
+    assert!(d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(a.game_intro().is_some(), "cancel closed the intro");
+
+    a.apply(Action::GbaDown(Btn::X));
+    a.apply(Action::GbaDown(Btn::Up));
+    a.apply(Action::GbaDown(Btn::A));
     a.apply(Action::GbaDown(Btn::A));
     assert!(!d.path().join("Games/GBA/Emerald.gba").exists());
     assert!(d.path().join("Games/GBA/Fusion.gba").exists());

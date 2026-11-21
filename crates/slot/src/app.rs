@@ -1672,6 +1672,8 @@ pub struct App {
     link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
+    cart_delete_face: Option<(TexId, u32, u32)>,
+    cart_delete_confirm: bool,
     link_step_faces: Vec<(TexId, u32, u32)>,
     link_fail_faces: Vec<(TexId, u32, u32)>,
     link_legend_faces: Vec<(TexId, u32)>,
@@ -2204,6 +2206,8 @@ impl App {
             link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
+            cart_delete_face: None,
+            cart_delete_confirm: false,
             link_step_faces: Vec::new(),
             link_fail_faces: Vec::new(),
             link_legend_faces: Vec::new(),
@@ -6126,6 +6130,9 @@ impl App {
             return self.upgrade_input(action);
         }
         if self.game_intro.is_some() {
+            if self.cart_delete_confirm {
+                return self.cart_delete_confirm_input(action);
+            }
             if matches!(self.utility, Some((ACHIEVEMENTS_PAGE, _))) {
                 return self.utility_input(action);
             }
@@ -11113,6 +11120,18 @@ impl App {
                 });
             }
         }
+        if self.cart_delete_confirm {
+            if let Some((tex, _, _)) = self.cart_delete_face {
+                out.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w: OUT_W as f32,
+                    h: OUT_H as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
     }
 
     pub fn screen_shake(&self) -> f32 {
@@ -11367,6 +11386,10 @@ impl App {
 
     pub fn set_link_dialog_faces(&mut self, confirm: (TexId, u32, u32)) {
         self.link_confirm_face = Some(confirm);
+    }
+
+    pub fn set_cart_delete_face(&mut self, face: (TexId, u32, u32)) {
+        self.cart_delete_face = Some(face);
     }
 
     pub fn link_popup_open(&self) -> bool {
@@ -14316,6 +14339,7 @@ impl App {
 
     /// Start the reverse animation instead of dropping the card at once.
     fn close_game_intro(&mut self) {
+        self.cart_delete_confirm = false;
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
             if intro.closing.is_none() {
@@ -14366,7 +14390,12 @@ impl App {
             Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
                 self.utility = Some((10, 1 - index));
             }
-            Action::GbaDown(Btn::A) if index == 0 => self.delete_current_cart(),
+            Action::GbaDown(Btn::A) if index == 0 => {
+                // The row page is the first confirmation; the modal below is
+                // the second, so a single A on Delete cannot remove the card.
+                self.utility = None;
+                self.cart_delete_confirm = true;
+            }
             Action::GbaDown(Btn::A) | Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.utility = None;
             }
@@ -14374,7 +14403,21 @@ impl App {
         }
     }
 
+    fn cart_delete_confirm_input(&mut self, action: Action) {
+        match action {
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                self.cart_delete_confirm = false;
+                self.delete_current_cart();
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.cart_delete_confirm = false;
+            }
+            _ => {}
+        }
+    }
+
     fn delete_current_cart(&mut self) {
+        self.cart_delete_confirm = false;
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -14420,6 +14463,7 @@ impl App {
     }
 
     fn open_game_intro(&mut self) {
+        self.cart_delete_confirm = false;
         let lang = self.language;
         if !matches!(self.phase, Phase::Shelf) {
             return;

@@ -946,6 +946,7 @@ impl Frontend {
         let bands = faces.link_bands.into_iter().map(&mut up).collect();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
+        let cart_delete = up(faces.cart_delete);
         let link_legend = faces
             .link_legend
             .into_iter()
@@ -976,6 +977,7 @@ impl Frontend {
         app.set_link_band_faces(bands);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
+        app.set_cart_delete_face(cart_delete);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
@@ -3021,6 +3023,7 @@ struct UiFaces {
     link_bands: Vec<UndoFace>,
     linked: UndoFace,
     link_confirm: UndoFace,
+    cart_delete: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
     link_fails: Vec<UndoFace>,
@@ -3124,6 +3127,7 @@ impl UiFaces {
             link_bands: vec![menu_face("5G"), menu_face("2.4G")],
             linked: menu_face(slot_i18n::t(lang, "device.app.link.connected")),
             link_confirm: slot_ui::link_dialog::end_link(lang),
+            cart_delete: slot_ui::link_dialog::cart_delete(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),

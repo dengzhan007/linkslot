@@ -395,6 +395,10 @@
     "device.app.folder.hold": "按住 SELECT 切换文件夹",
     "device.app.folder.search": "搜索：{folder}",
     "device.app.cheats.cleared_title": "金手指已关闭",
-    "device.app.cheats.cleared_detail": "进入联机前已关闭全部金手指，可在游戏菜单重新开启"
+    "device.app.cheats.cleared_detail": "进入联机前已关闭全部金手指，可在游戏菜单重新开启",
+    "device.app.confirm.delete_again_title": "删除卡带",
+    "device.app.confirm.delete_again_heading": "确定要删除这张卡带吗？",
+    "device.app.confirm.delete_again_body": "游戏文件、封面和介绍会一起移除；存档会保留。此操作无法撤销。",
+    "device.app.confirm.delete_again_hint": "A 确认删除 · B 取消"
   }
 }
