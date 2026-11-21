@@ -329,6 +329,14 @@ impl Session {
                             &self.pressed,
                         )
                     }) {
+                        if self.menu_down {
+                            // MENU opens the game menu on the press. A
+                            // MENU+key custom shortcut owns that press: drop
+                            // the still-queued QuickMenu and dismiss a menu
+                            // that was already opened a frame earlier.
+                            actions.retain(|queued| !matches!(queued, Action::QuickMenu));
+                            self.app.dismiss_in_game_menu();
+                        }
                         self.custom_held.push((btn, action));
                         actions.push(action);
                         continue;
@@ -1606,8 +1614,8 @@ fn device_btn(device: slot_store::Device) -> Btn {
     }
 }
 
-/// Only Select-chords are translated here. Menu and plain-button shortcuts
-/// remain on the legacy gesture path until the settings UI lands.
+/// Match a custom shortcut binding for a freshly pressed physical button.  The
+/// caller suppresses MENU's quick menu when the binding owns that press.
 fn custom_shortcut(
     keys: &ShortcutKeys,
     physical: Btn,

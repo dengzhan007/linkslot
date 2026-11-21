@@ -5204,6 +5204,14 @@ impl App {
         self.game_menu.is_some()
     }
 
+    /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
+    /// Used when a MENU+key custom shortcut takes over the MENU press.
+    pub fn dismiss_in_game_menu(&mut self) {
+        if matches!(self.utility, Some((0, 0))) {
+            self.utility = None;
+        }
+    }
+
     pub fn game_menu(&self) -> Option<GameMenu> {
         self.game_menu
     }
@@ -6138,6 +6146,33 @@ impl App {
             return self.upgrade_input(action);
         }
         if self.game_intro.is_some() {
+            // The intro overlay otherwise swallows the system keys because its
+            // input branch returns for every unmatched action.  Keep lid and
+            // power handling active here, as it is on the shelf.
+            match action {
+                Action::LidClose => {
+                    self.game_intro = None;
+                    self.cart_delete_confirm = false;
+                    return self.doze();
+                }
+                Action::LidOpen => return self.wake(),
+                Action::PowerPress => {
+                    if self.link_active() {
+                        self.link_popup = None;
+                        self.end_link();
+                        return;
+                    }
+                    self.woke_on_press = matches!(self.phase, Phase::Doze { .. });
+                    if self.woke_on_press {
+                        self.wake();
+                    }
+                    return self.flush_resume();
+                }
+                Action::PowerTap => return self.power_press(),
+                Action::PowerHold => return self.open_power_menu(),
+                Action::PowerOff => return,
+                _ => {}
+            }
             if self.cart_delete_confirm {
                 return self.cart_delete_confirm_input(action);
             }
@@ -10859,6 +10894,11 @@ impl App {
         }
         if self.game_intro.is_some() {
             self.draw_intro_scene(out);
+            // Keep transient feedback (for example a failed delete) visible on
+            // the intro, where the general HUD pass below is not reached.
+            if self.hud.toast_visible(self.now()) {
+                self.hud.draw(self.now(), out);
+            }
             // The confirmation lives above the intro, and the intro branch
             // returns before the general overlay section below.
             self.draw_cart_delete_confirm(out);
@@ -13048,6 +13088,8 @@ impl App {
     fn doze(&mut self) {
         self.flush_playtime_now();
         self.utility = None;
+        self.game_intro = None;
+        self.cart_delete_confirm = false;
         self.stop_web();
         self.cancel_shelf_sync();
         if self.link_active() {
@@ -18007,6 +18049,18 @@ mod notice_tests {
         let mut app = app();
         app.disable_cheats_for_link();
         assert!(app.notice_view().is_none());
+    }
+
+    #[test]
+    fn a_menu_shortcut_dismisses_only_the_in_game_menu() {
+        let mut app = app();
+        app.utility = Some((0, 0));
+        app.dismiss_in_game_menu();
+        assert!(app.utility.is_none());
+
+        app.utility = Some((1, 0));
+        app.dismiss_in_game_menu();
+        assert_eq!(app.utility, Some((1, 0)), "an unrelated overlay was closed");
     }
 }
 #[cfg(test)]
