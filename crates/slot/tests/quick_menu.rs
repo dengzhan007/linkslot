@@ -786,14 +786,13 @@ fn b_on_the_clock_from_the_menu_comes_back_without_changing_anything() {
 }
 
 #[test]
-fn the_first_boot_clock_still_has_no_way_back() {
+fn a_fresh_card_opens_the_quick_menu_without_a_clock_screen() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut a, _) = app_booting_with_clock(d.path());
-    press(&mut a, Btn::B);
     a.apply(Action::QuickMenu);
     assert!(
-        matches!(a.phase(), Phase::SetClock { .. }),
-        "left the first boot clock: {:?}",
+        matches!(a.phase(), Phase::QuickMenu { .. }),
+        "a fresh card did not open the quick menu: {:?}",
         a.phase()
     );
 }
@@ -1127,17 +1126,6 @@ fn only_the_clock_from_the_menu_offers_b_back() {
     assert!(
         drawn(&out, 400),
         "the clock from the menu does not offer B BACK"
-    );
-
-    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
-    let (mut first, _) = app_booting_with_clock(d.path());
-    fake_faces(&mut first);
-    first.set_clock_faces(TexId::from_raw(600), TexId::from_raw(601));
-    let out = frame(&first);
-    assert!(drawn(&out, 601), "the first boot clock lost its key");
-    assert!(
-        !drawn(&out, 400),
-        "the first boot clock offers a way back it does not have"
     );
 }
 

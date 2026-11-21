@@ -344,8 +344,6 @@ const FACES_WAIT_MS: Millis = 1500;
 const ALERT_HOLD: f32 = 0.45;
 const ALERT_GONE: f32 = 0.9;
 
-const CLOCK_FLOOR: i64 = 1_577_836_800;
-
 pub enum PendingUndo {
     Save {
         stamp: String,
@@ -2466,11 +2464,9 @@ impl App {
         app.wifi_auto_off_minutes = config.wifi.auto_off_minutes;
         app.sync_mode = config.sync.mode;
         app.wifi_radio_poll_at = 0;
-        if app.state.clock_set {
-            app.start();
-        } else {
-            app.phase = clock_screen(system_secs(), app.state.utc_offset_min, false);
-        }
+        // A fresh card does not stop at a clock picker: the first Wi-Fi
+        // connection runs SNTP, and the clock remains editable from settings.
+        app.start();
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
@@ -5074,8 +5070,8 @@ impl App {
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
         let secs = power.now();
-        if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
-            self.phase = clock_screen(secs, self.state.utc_offset_min, false);
+        if matches!(self.phase, Phase::SetClock { .. }) {
+            self.phase = clock_screen(secs, self.state.utc_offset_min, true);
         }
         self.power = Some(power);
         self.battery_at = self.now();

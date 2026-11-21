@@ -92,9 +92,6 @@ fn the_whole_pass_from_boot_to_resume() {
     let root = d.path();
     let mut p = Pass::boot(root);
 
-    assert!(matches!(p.session.app().phase(), Phase::SetClock { .. }));
-    p.tap(Btn::A);
-
     assert!(matches!(p.session.app().phase(), Phase::Shelf));
     assert!(!p.session.has_core());
 
