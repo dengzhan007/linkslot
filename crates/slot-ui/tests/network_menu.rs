@@ -95,7 +95,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
-            "启动 Web 服务",
+            "启动网络服务器",
             "同步方式",
             "云同步内容",
             "卡带传输模式",

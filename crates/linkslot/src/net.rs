@@ -206,7 +206,7 @@ pub fn status(root: &Path, cfg: &Config) -> Result<NetStatus> {
     } else {
         Ok(NetStatus {
             connected: false,
-            detail: format!("无法连接 WebDAV 主机 {target}"),
+            detail: format!("无法连接同步服务器主机 {target}"),
         })
     }
 }

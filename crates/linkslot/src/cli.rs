@@ -409,7 +409,7 @@ fn run_net(parsed: &ParsedArgs, rep: &mut Reporter) -> Outcome {
         },
         Command::NetTest => match crate::webdav::DavClient::new(&config, rep) {
             Ok(client) => match client.probe(rep) {
-                Ok(status) => Outcome::ok("net", None, format!("WebDAV 连接成功（HTTP {status}）")),
+                Ok(status) => Outcome::ok("net", None, format!("同步服务器连接成功（HTTP {status}）")),
                 Err(err) => Outcome::error("net", &err, None, None),
             },
             Err(err) => Outcome::error("net", &err, None, None),

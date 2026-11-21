@@ -141,7 +141,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
-            "启动 Web 服务",
+            "启动网络服务器",
             "同步方式",
             "云同步内容",
             "卡带传输模式",
@@ -489,7 +489,7 @@ fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
-            "启动 Web 服务",
+            "启动网络服务器",
             "同步方式",
             "云同步内容",
             "卡带传输模式",
