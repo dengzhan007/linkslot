@@ -4426,7 +4426,9 @@
     $('collectionCount').textContent = '0%';
     $('collectionError').textContent = '';
     $('collectionDownload').hidden = true;
-    var chunkSize = 8 * 1024 * 1024;
+    // The server rejects a chunk above the configured upload limit.  A user
+    // may lower that limit below 8 MiB, so the slice must follow it.
+    var chunkSize = Math.min(8 * 1024 * 1024, MAX_UPLOAD_BYTES);
     var offset = 0;
     function chunk() {
       if (collectionUploadCancelled) return Promise.reject(new Error(t('web.collection.cancelled')));

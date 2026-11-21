@@ -148,6 +148,19 @@ impl Shared {
         self.library_generation.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Claim the shared long-task slot.  Only one sync/import/export may run
+    /// at a time; a second caller must not overwrite the owner's busy flag.
+    pub(crate) fn try_begin_busy(&self) -> bool {
+        self.busy
+            .compare_exchange(
+                false,
+                true,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
     pub(crate) fn upload_limit(&self) -> usize {
         self.upload_limit.load(Ordering::Relaxed)
     }

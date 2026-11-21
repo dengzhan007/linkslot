@@ -221,22 +221,48 @@ pub fn badge(shared: &Shared, request: &Request) -> Response {
     }
 }
 
+fn valid_stem(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value != "."
+        && value != ".."
+        && !value.contains(['/', '\\', '\0'])
+        && !value.chars().any(char::is_control)
+}
+
 pub fn game(shared: &Shared, request: &Request) -> Response {
     let platform = match query(request, "platform") {
         Ok(Some(value)) => value,
         Ok(None) => return Response::error(400, "缺少 platform 参数"),
         Err(response) => return response,
     };
+    let Some(platform) = slot_store::Platform::ALL
+        .iter()
+        .find(|known| known.dir_name().eq_ignore_ascii_case(&platform))
+        .map(|known| known.dir_name().to_string())
+    else {
+        return Response::error(400, "未知平台");
+    };
     let sha256 = match query(request, "sha256") {
         Ok(Some(value)) => Some(value),
         Ok(None) => None,
         Err(response) => return response,
     };
+    if let Some(value) = &sha256 {
+        if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit()) {
+            return Response::error(400, "sha256 参数不合法");
+        }
+    }
     let stem = match query(request, "stem") {
         Ok(Some(value)) => Some(value),
         Ok(None) => None,
         Err(response) => return response,
     };
+    if let Some(value) = &stem {
+        if !valid_stem(value) {
+            return Response::error(400, "stem 参数不合法");
+        }
+    }
     let set = if let Some(sha256) = sha256 {
         match cheevos::load_for_sha(&shared.root, &platform, &sha256) {
             Ok(Some(set)) => set,
@@ -344,6 +370,30 @@ mod tests {
         assert_eq!(body["achievements"].as_array().unwrap().len(), 5);
         assert_eq!(body["achievements"][0]["games"].as_array().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn game_queries_reject_platform_and_stem_path_components() {
+        let shared = test_shared(std::env::temp_dir());
+        let bad_platform = game(
+            &shared,
+            &request(
+                Method::Get,
+                "/api/achievements/game",
+                "platform=..%2F..%2Ftmp&stem=x",
+            ),
+        );
+        assert_eq!(bad_platform.status, 400);
+
+        let bad_stem = game(
+            &shared,
+            &request(
+                Method::Get,
+                "/api/achievements/game",
+                "platform=GBA&stem=..%2Fsecret",
+            ),
+        );
+        assert_eq!(bad_stem.status, 400);
     }
 
     #[test]

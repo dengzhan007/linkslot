@@ -1150,9 +1150,9 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
                 .store(false, std::sync::atomic::Ordering::Release);
         }
     }
-    shared
-        .busy
-        .store(true, std::sync::atomic::Ordering::Release);
+    if !shared.try_begin_busy() {
+        return localized_error(shared, 409, "web_api.error.sync_busy");
+    }
     let _busy = SyncBusy(shared);
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -1360,6 +1360,14 @@ fn cached_network(shared: &Shared) -> Value {
     value
 }
 
+/// Drop the short-lived Wi-Fi status cache after a connection change, so the
+/// next status/forget call cannot keep using the previous SSID for up to 10 s.
+fn invalidate_network_cache(shared: &Shared) {
+    if let Ok(mut cache) = shared.network_cache.lock() {
+        *cache = None;
+    }
+}
+
 /// Storage numbers for the status header, cached for [`STORAGE_CACHE_TTL`].
 fn cached_storage(shared: &Shared) -> Value {
     let now = Instant::now();
@@ -1528,6 +1536,7 @@ fn network_connect(shared: &Shared, request: &Request) -> Response {
                     crate::wifi_job::WifiStatus::Connected { ip, .. } => (true, Some(ip)),
                     _ => (false, None),
                 };
+                invalidate_network_cache(shared);
                 Ok(Response::json(
                     200,
                     json!({

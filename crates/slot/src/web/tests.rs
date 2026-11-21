@@ -4103,3 +4103,17 @@ fn achievements_api_lists_installed_games_and_one_game() {
     assert_eq!(badge.content_type, "image/png");
     assert_eq!(badge.body, b"test-badge-png");
 }
+
+#[test]
+fn only_one_long_task_can_claim_busy() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = test_support::test_shared(root.path().to_path_buf());
+    assert!(shared.try_begin_busy());
+    assert!(
+        !shared.try_begin_busy(),
+        "a second long task overwrote the owner's busy flag"
+    );
+    shared.busy.store(false, Ordering::Release);
+    assert!(shared.try_begin_busy(), "the slot stayed stuck after release");
+    shared.busy.store(false, Ordering::Release);
+}

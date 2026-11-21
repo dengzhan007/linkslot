@@ -377,6 +377,14 @@ mod tests {
     }
 
     #[test]
+    fn collection_chunks_follow_the_configured_upload_limit() {
+        assert!(
+            APP_JS.contains("Math.min(8 * 1024 * 1024, MAX_UPLOAD_BYTES)"),
+            "a collection chunk can exceed a lowered upload limit"
+        );
+    }
+
+    #[test]
     fn the_game_dialog_offers_browser_play() {
         assert!(INDEX_HTML.contains("id=\"romPlayWeb\""));
         assert!(APP_JS.contains("function playInBrowser"));

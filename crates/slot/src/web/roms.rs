@@ -1293,6 +1293,7 @@ pub(super) fn cheat_put(shared: &Shared, request: &Request) -> Response {
                 meta.cheat = None;
             })
             .map_err(|e| Response::error(500, format!("写入卡带元数据失败：{e}")))?;
+            shared.touch_library_changed();
             return Ok(Response::json(200, json!({"ok": true, "cheat": null})));
         }
         if raw.len() > MAX_ROM_PATH_BYTES || raw.contains('\\') || raw.contains('\0') {
@@ -1322,6 +1323,7 @@ pub(super) fn cheat_put(shared: &Shared, request: &Request) -> Response {
             meta.cheat = Some(stored.clone());
         })
         .map_err(|e| Response::error(500, format!("写入卡带元数据失败：{e}")))?;
+        shared.touch_library_changed();
         Ok(Response::json(200, json!({"ok": true, "cheat": stored})))
     })();
     handled.unwrap_or_else(|response| response)

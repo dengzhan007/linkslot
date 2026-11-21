@@ -30,6 +30,9 @@ pub(crate) fn start(shared: &Shared, request: &Request) -> Response {
             .unwrap_or(false);
         let source = tianma::resolve_source(&shared.root, relative)
             .map_err(|error| Response::error(400, error))?;
+        if !shared.try_begin_busy() {
+            return Err(Response::error(409, "设备正在同步或导入，请稍后再试"));
+        }
         {
             let mut state = shared.tianma_status.lock().unwrap_or_else(|e| e.into_inner());
             *state = Status {
@@ -40,10 +43,10 @@ pub(crate) fn start(shared: &Shared, request: &Request) -> Response {
         }
         let status = shared.tianma_status.clone();
         shared.tianma_cancel.store(false, Ordering::Release);
-        shared.busy.store(true, Ordering::Release);
         let cancel = shared.tianma_cancel.clone();
         let busy = shared.busy.clone();
         let changed = shared.library_changed.clone();
+        let generation = shared.library_generation.clone();
         let root = shared.root.clone();
         let panic_status = status.clone();
         std::thread::Builder::new()
@@ -63,8 +66,12 @@ pub(crate) fn start(shared: &Shared, request: &Request) -> Response {
                 }
                 busy.store(false, Ordering::Release);
                 changed.store(true, Ordering::Release);
+                generation.fetch_add(1, Ordering::AcqRel);
             })
-            .map_err(|_| Response::error(500, "无法启动导入任务"))?;
+            .map_err(|_| {
+                shared.busy.store(false, Ordering::Release);
+                Response::error(500, "无法启动导入任务")
+            })?;
         Ok(status_json(shared))
     })();
     handled.unwrap_or_else(|response| response)
