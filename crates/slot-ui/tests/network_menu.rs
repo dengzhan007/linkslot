@@ -73,10 +73,10 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
         [
             "画面",
-            "卡带架",
+            "主界面",
             "游戏",
-            "按键",
-            "网络设置",
+            "按键与快捷键",
+            "连接",
             "系统",
         ]
     );

@@ -317,7 +317,7 @@
     "device.toast.folder_none": "没有可浏览的文件夹",
     "device.toast.folder_missing": "原文件夹不存在，已回到首个",
     "device.toast.upgrade_failed": "安装失败",
-    "device.toast.upgrade_no_package": "请先在手机/电脑管理页上传版本包",
+    "device.toast.upgrade_no_package": "请先上传版本包",
     "device.toast.upgrade_started": "正在安装，设备将重启",
     "device.quick.label.hotspot_band": "热点频段"
   }

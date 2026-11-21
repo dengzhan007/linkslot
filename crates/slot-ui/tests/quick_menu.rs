@@ -86,7 +86,7 @@ fn the_fast_forward_row_offers_off_and_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
-        ["画面", "卡带架", "游戏", "按键", "网络设置", "系统"]
+        ["画面", "主界面", "游戏", "按键与快捷键", "连接", "系统"]
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
@@ -111,7 +111,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "卡带界面按键"]
+        ["外观与显示", "主界面按键"]
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
@@ -132,10 +132,10 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "语言",
             "合盖自动关机",
             "mod 管理",
-            "系统升级",
+            "安装更新",
             "关于",
         ],
-        "系统升级 must sit right above 关于"
+        "安装更新 must sit right above 关于"
     );
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
