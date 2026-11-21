@@ -393,6 +393,8 @@
     "device.app.shelf.jump_favorites": "Favorites",
     "device.app.folder.mode": "Folder mode",
     "device.app.folder.hold": "Hold SELECT to switch folders",
-    "device.app.folder.search": "Search: {folder}"
+    "device.app.folder.search": "Search: {folder}",
+    "device.app.cheats.cleared_title": "Cheats turned off",
+    "device.app.cheats.cleared_detail": "Cheats are off while linked; re-enable in Game menu"
   }
 }

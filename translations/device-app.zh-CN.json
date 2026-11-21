@@ -393,6 +393,8 @@
     "device.app.shelf.jump_favorites": "收藏",
     "device.app.folder.mode": "文件夹模式",
     "device.app.folder.hold": "按住 SELECT 切换文件夹",
-    "device.app.folder.search": "搜索：{folder}"
+    "device.app.folder.search": "搜索：{folder}",
+    "device.app.cheats.cleared_title": "金手指已关闭",
+    "device.app.cheats.cleared_detail": "进入联机前已关闭全部金手指，可在游戏菜单重新开启"
   }
 }

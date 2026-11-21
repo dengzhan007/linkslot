@@ -283,6 +283,9 @@ enum LinkAdminRow {
 const FOLLOW_ASK_MS: Millis = 10_000;
 
 
+/// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
+const DELETE_CONFIRM_CANCEL: usize = 1;
+
 /// How long A must be held on the About page before debug logging is enabled.
 const ABOUT_DEBUG_HOLD_MS: Millis = 1_000;
 
@@ -6159,8 +6162,10 @@ impl App {
                     self.open_game_achievements();
                 }
                 Action::GbaDown(Btn::X) if !closing => {
-                    // X keeps the destructive action off the main button.
-                    self.utility = Some((10, 0));
+                    // X keeps the destructive action off the main button, and
+                    // the confirmation opens on Cancel so a double-press cannot
+                    // delete the cart.
+                    self.utility = Some((10, DELETE_CONFIRM_CANCEL));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.close_game_intro();
@@ -13489,7 +13494,10 @@ impl App {
     }
 
     fn game_menu_shortcut(&mut self) {
-        if self.cheat_rows.iter().any(|c|c.enabled) {for c in &mut self.cheat_rows {c.enabled=false;}self.cheat_pending=Some(Vec::new());}
+        // SELECT+M is the link shortcut, not the seven-row in-game menu (M).
+        // Cheats cannot stay on while linked, so clear them once here and tell
+        // the player instead of changing the state silently.
+        self.disable_cheats_for_link();
         if self.link_active() {
             // Same door as the in-game 「联机」 row: the session page for a
             // Famicom link, the end-of-link question for the Advance's cable.
@@ -13505,6 +13513,22 @@ impl App {
             since: now,
             opened: true,
         });
+    }
+
+    /// SELECT+M is the link shortcut; cheats cannot stay on while linked.
+    fn disable_cheats_for_link(&mut self) {
+        if !self.cheat_rows.iter().any(|cheat| cheat.enabled) {
+            return;
+        }
+        for cheat in &mut self.cheat_rows {
+            cheat.enabled = false;
+        }
+        self.cheat_pending = Some(Vec::new());
+        let lang = self.language;
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.cheats.cleared_title"),
+            slot_i18n::t(lang, "device.app.cheats.cleared_detail"),
+        );
     }
 
     fn end_link_from_menu(&mut self) {
@@ -14333,7 +14357,11 @@ impl App {
     }
 
     fn intro_delete_input(&mut self, action: Action) {
-        let index = self.utility.map(|(_, index)| index).unwrap_or(0).min(1);
+        let index = self
+            .utility
+            .map(|(_, index)| index)
+            .unwrap_or(DELETE_CONFIRM_CANCEL)
+            .min(1);
         match action {
             Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
                 self.utility = Some((10, 1 - index));
@@ -17884,6 +17912,33 @@ mod notice_tests {
             "select did not dismiss the achievement notice"
         );
     }
+
+    #[test]
+    fn clearing_cheats_for_link_announces_it() {
+        let mut app = app();
+        app.cheat_rows = vec![slot_store::cheats::Cheat {
+            description: "无限命".into(),
+            code: "00".into(),
+            enabled: true,
+        }];
+        app.cheat_pending = Some(vec!["00".into()]);
+
+        app.disable_cheats_for_link();
+
+        assert!(!app.cheat_rows[0].enabled);
+        assert_eq!(app.cheat_pending, Some(Vec::new()));
+        assert_eq!(app.notice_kind(), Some(NoticeKind::Info));
+        let (title, detail, _) = app.notice_view().expect("no notice after clearing cheats");
+        assert!(!title.is_empty());
+        assert!(!detail.is_empty());
+    }
+
+    #[test]
+    fn clearing_nothing_does_not_show_a_cheat_notice() {
+        let mut app = app();
+        app.disable_cheats_for_link();
+        assert!(app.notice_view().is_none());
+    }
 }
 #[cfg(test)]
 mod achievement_progress_tests {
@@ -18170,6 +18225,15 @@ mod folder_tests {
 #[cfg(test)]
 mod intro_tests {
     use super::*;
+
+    #[test]
+    fn the_delete_confirmation_defaults_to_cancel() {
+        assert_eq!(DELETE_CONFIRM_CANCEL, 1);
+        let mut app = App::new(Vec::new());
+        app.utility = Some((10, DELETE_CONFIRM_CANCEL));
+        app.intro_delete_input(Action::GbaDown(Btn::A));
+        assert!(app.utility.is_none(), "A on the default row must cancel");
+    }
 
     #[test]
     fn the_emerging_page_starts_as_a_sliver_at_the_slot() {

@@ -1079,8 +1079,17 @@ fn y_in_the_game_intro_deletes_after_confirmation() {
     let (title, rows, selected) = a.utility_text().expect("no delete confirmation");
     assert!(title.contains("Emerald"), "{title}");
     assert_eq!(rows, vec!["删除卡带".to_string(), "取消".to_string()]);
-    assert_eq!(selected, 0);
+    assert_eq!(selected, 1, "the confirmation did not open on Cancel");
 
+    // The safe default must cancel, not delete.
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(a.game_intro().is_some(), "cancel closed the intro");
+    assert!(a.utility_text().is_none(), "confirmation stayed after cancel");
+
+    // Only an explicit move to the delete row may remove the file.
+    a.apply(Action::GbaDown(Btn::X));
+    a.apply(Action::GbaDown(Btn::Up));
     a.apply(Action::GbaDown(Btn::A));
     assert!(!d.path().join("Games/GBA/Emerald.gba").exists());
     assert!(d.path().join("Games/GBA/Fusion.gba").exists());
