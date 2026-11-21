@@ -8812,7 +8812,7 @@
         var image = document.createElement('img');
         image.alt = row.platform;
         image.className = 'backdrop-thumb';
-        image.src = '/api/file?path=' + encodePath(row.path) + '&v=' + Date.now();
+        image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
         item.appendChild(image);
       }
       var upload = document.createElement('button');
@@ -9277,6 +9277,12 @@
           emulator: target.getAttribute('data-emulator') || '',
           game: target.getAttribute('data-game') || ''
         };
+        var stateUpload = $('saveUploadState');
+        if (stateUpload) {
+          var hasStateFolder = !!state.saveUpload.emulator;
+          stateUpload.hidden = !hasStateFolder;
+          stateUpload.disabled = !hasStateFolder;
+        }
         $('saveUploadGame').textContent =
           state.saveUpload.game + ' · ' + state.saveUpload.platform;
         var saveDialog = $('saveUploadDialog');

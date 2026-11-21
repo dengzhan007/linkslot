@@ -360,6 +360,23 @@ mod tests {
     }
 
     #[test]
+    fn backdrops_use_the_file_browser_view_endpoint() {
+        assert!(
+            APP_JS.contains("image.src = '/api/files/view?path=' + encodePath(row.path)"),
+            "the backdrop preview bypassed /api/file, which only serves States/Saves"
+        );
+    }
+
+    #[test]
+    fn a_battery_only_save_hides_the_state_upload_choice() {
+        assert!(INDEX_HTML.contains("id=\"saveUploadState\""));
+        assert!(
+            APP_JS.contains("stateUpload.hidden = !hasStateFolder"),
+            "the state upload choice is still offered for an empty emulator"
+        );
+    }
+
+    #[test]
     fn the_game_dialog_offers_browser_play() {
         assert!(INDEX_HTML.contains("id=\"romPlayWeb\""));
         assert!(APP_JS.contains("function playInBrowser"));

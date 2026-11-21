@@ -90,7 +90,23 @@ impl BrowserPath {
     }
 
     fn write_protected(&self) -> bool {
-        PROTECTED_WRITE.iter().any(|prefix| self.starts_with(prefix))
+        PROTECTED_WRITE
+            .iter()
+            .any(|prefix| self.starts_with(prefix))
+    }
+
+    /// True for a directory that contains a write-protected path, such as
+    /// `linkSlot` (which contains `linkSlot/Config`).  Renaming, moving or
+    /// deleting the parent would otherwise carry the protected files out of
+    /// the literal prefix (or destroy them), so those operations reject it.
+    fn write_ancestor_protected(&self) -> bool {
+        PROTECTED_WRITE.iter().any(|prefix| {
+            self.segments.len() < prefix.len()
+                && prefix
+                    .iter()
+                    .zip(&self.segments)
+                    .all(|(want, segment)| want.eq_ignore_ascii_case(segment))
+        })
     }
 
     fn parent_rel(&self) -> Option<String> {
@@ -505,7 +521,7 @@ pub(crate) fn rename(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() {
+        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
             return Err(Response::error(403, "该路径禁止修改"));
         }
         let name = safe_name(&json_field(&value, "name")?)?;
@@ -532,7 +548,11 @@ pub(crate) fn move_entry(shared: &Shared, request: &Request) -> Response {
             .map_err(|error| Response::error(error.status, error.message))?;
         let source = BrowserPath::parse(&json_field(&value, "path")?)?;
         let destination = BrowserPath::parse(&json_field(&value, "dest")?)?;
-        if source.is_root() || source.write_protected() || destination.write_protected() {
+        if source.is_root()
+            || source.write_protected()
+            || source.write_ancestor_protected()
+            || destination.write_protected()
+        {
             return Err(Response::error(403, "该路径禁止移动"));
         }
         let source_path = resolve_existing(shared, &source)?;
@@ -563,7 +583,7 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() {
+        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
             return Err(Response::error(403, "该路径禁止删除"));
         }
         let target = resolve_existing(shared, &browser)?;
@@ -747,6 +767,45 @@ mod tests {
             200
         );
         assert!(!dir.path().join("Games/renamed.bin").exists());
+    }
+
+    #[test]
+    fn a_protected_directory_cannot_be_renamed_moved_or_deleted() {
+        let (dir, shared) = fixture();
+        let config = dir.path().join("linkSlot/Config/config.toml");
+
+        let rename = json_request(
+            Method::Post,
+            "/api/files/rename",
+            json!({ "path": "linkSlot", "name": "moved-slot" }),
+        );
+        assert_eq!(
+            super::rename(&shared, &with_slot_header(rename)).status,
+            403
+        );
+        assert!(config.is_file(), "rename moved the protected config");
+
+        let moved = json_request(
+            Method::Post,
+            "/api/files/move",
+            json!({ "path": "linkSlot", "dest": "Games" }),
+        );
+        assert_eq!(
+            super::move_entry(&shared, &with_slot_header(moved)).status,
+            403
+        );
+        assert!(config.is_file(), "move moved the protected config");
+
+        let delete = json_request(
+            Method::Post,
+            "/api/files/delete",
+            json!({ "path": "linkSlot", "recursive": true }),
+        );
+        assert_eq!(
+            super::delete(&shared, &with_slot_header(delete)).status,
+            403
+        );
+        assert!(config.is_file(), "recursive delete removed the config");
     }
 
     #[test]
