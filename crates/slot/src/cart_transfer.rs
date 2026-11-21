@@ -293,6 +293,19 @@ impl Transfer {
     }
 
     pub fn accept(&mut self, root: &Path) -> Result<(), String> {
+        let result = self.accept_inner(root);
+        if result.is_err() {
+            // The sender stays in OfferSent until it hears something; a local
+            // error must reject the offer instead of leaving it waiting.
+            self.send_message(KIND_REJECT);
+        }
+        result
+    }
+
+    fn accept_inner(&mut self, root: &Path) -> Result<(), String> {
+        self.metadata_only = false;
+        self.metadata_stem = None;
+        self.metadata_missing.clear();
         let offer = self
             .incoming
             .take()
@@ -314,7 +327,7 @@ impl Transfer {
         if offer.assets.is_empty() || !offer.assets.iter().any(|a| a.kind == ASSET_ROM) {
             return Err("对方没有发送 ROM".into());
         }
-        let stem = unique_stem(root, offer.platform, &offer.name, &offer.extension);
+        let stem = unique_stem(root, offer.platform, &offer.name);
         let mut receiving = Vec::new();
         for asset in &offer.assets {
             let (temp, target) = asset_paths(root, offer.platform, &stem, &offer.extension, asset.kind)?;
@@ -446,6 +459,9 @@ impl Transfer {
         if self.stage == Stage::Done {
             self.selected = None;
             self.incoming = None;
+            self.metadata_only = false;
+            self.metadata_stem = None;
+            self.metadata_missing.clear();
             self.progress = 0.0;
             self.stage = Stage::Shelf;
             self.done_processed = false;
@@ -594,6 +610,11 @@ impl Transfer {
                 self.selected = None;
             }
             KIND_CANCEL => {
+                // Leaving the room after a finished transfer is not a failure:
+                // the ROM is already committed, so keep the Done/Shelf result.
+                if matches!(self.stage, Stage::Done | Stage::Shelf) {
+                    return;
+                }
                 self.error = Some("对方取消了传输".into());
                 self.stage = Stage::Failed;
                 self.abort_receive();
@@ -931,7 +952,7 @@ fn source_assets(root: &Path, cart: &Cart) -> Result<Vec<SourceAsset>, String> {
     Ok(assets)
 }
 
-fn unique_stem(root: &Path, platform: Platform, stem: &str, extension: &str) -> String {
+fn unique_stem(root: &Path, platform: Platform, stem: &str) -> String {
     let dir = root.join("Games").join(platform.dir_name());
     for index in 1..=9999u32 {
         let candidate = if index == 1 {
@@ -939,8 +960,30 @@ fn unique_stem(root: &Path, platform: Platform, stem: &str, extension: &str) -> 
         } else {
             format!("{stem} ({index})")
         };
-        let rom = dir.join(format!("{candidate}.{extension}"));
-        if !rom.exists() {
+        // A stem is the save/state/cover key, so it must be unique across
+        // every extension the platform accepts: Contra.smc and Contra.sfc
+        // would otherwise share Saves/SFC/Contra.sav and all state paths.
+        let occupied = std::fs::read_dir(&dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .any(|name| {
+                let path = Path::new(&name);
+                path.file_stem()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(candidate.as_str()))
+                    && path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            platform
+                                .extensions()
+                                .iter()
+                                .any(|known| extension.eq_ignore_ascii_case(known))
+                        })
+            });
+        if !occupied {
             return candidate;
         }
     }
@@ -1204,6 +1247,92 @@ mod tests {
             .path()
             .join("linkSlot/Config/cart_shell.txt")
             .exists());
+    }
+
+    #[test]
+    fn a_stem_is_unique_across_every_rom_extension() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Games/SFC");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Contra.smc"), b"rom").unwrap();
+
+        assert_eq!(
+            unique_stem(root.path(), Platform::Sfc, "Contra"),
+            "Contra (2)",
+            "an alternate extension did not reserve the stem"
+        );
+        assert_eq!(
+            unique_stem(root.path(), Platform::Sfc, "Other"),
+            "Other"
+        );
+    }
+
+    #[test]
+    fn a_cancel_after_done_keeps_the_transfer_result() {
+        let (mut sender, mut receiver) = pair();
+        sender.stage = Stage::Done;
+        receiver.stage = Stage::Done;
+
+        sender.cancel();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            receiver.update(Path::new("."));
+            std::thread::sleep(Duration::from_millis(1));
+            if receiver.stage != Stage::Done {
+                break;
+            }
+        }
+        assert_eq!(receiver.stage, Stage::Done, "a late cancel failed a finished transfer");
+        assert!(receiver.error.is_none(), "{:?}", receiver.error);
+    }
+
+    #[test]
+    fn a_rejected_offer_returns_the_sender_to_the_shelf() {
+        let sender_root = tempfile::tempdir().unwrap();
+        let receiver_root = tempfile::tempdir().unwrap();
+        let cart = source_cart(sender_root.path());
+        let hash = rom_id::digest_file(&cart.rom).unwrap_or([0u8; 32]);
+        let (mut sender, mut receiver) = pair();
+        sender.select(sender_root.path(), &cart, hash).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while receiver.stage != Stage::Incoming && Instant::now() < deadline {
+            receiver.update(receiver_root.path());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(receiver.stage, Stage::Incoming);
+        receiver.incoming.as_mut().unwrap().size = 65 * 1024 * 1024;
+        assert!(receiver.accept(receiver_root.path()).is_err());
+        assert_eq!(sender.stage, Stage::OfferSent);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sender.stage == Stage::OfferSent && Instant::now() < deadline {
+            sender.update(sender_root.path());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(sender.stage, Stage::Shelf, "{:?}", sender.error);
+    }
+
+    #[test]
+    fn a_full_accept_clears_a_previous_metadata_only_transfer() {
+        let sender_root = tempfile::tempdir().unwrap();
+        let receiver_root = tempfile::tempdir().unwrap();
+        let cart = source_cart(sender_root.path());
+        let hash = rom_id::digest_file(&cart.rom).unwrap_or([0u8; 32]);
+        let (mut sender, mut receiver) = pair();
+        sender.select(sender_root.path(), &cart, hash).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while receiver.stage != Stage::Incoming && Instant::now() < deadline {
+            receiver.update(receiver_root.path());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(receiver.stage, Stage::Incoming);
+        receiver.metadata_only = true;
+        receiver.accept(receiver_root.path()).unwrap();
+        assert!(!receiver.metadata_only);
+        receiver.cancel();
+        sender.cancel();
     }
 
     #[test]
