@@ -231,8 +231,8 @@ fn a_declined_question_is_a_no_and_nothing_moves() {
     assert!(a.link_active());
 }
 
-/// what makes "连一次，玩好几张卡" possible. This walks the real path, M →
-/// 网络设置 → 联机管理 → 开始联机.
+/// what makes "连一次，玩好几张卡" possible. This walks the real path,
+/// SELECT+M → 联机管理 → 开始联机.
 #[test]
 fn the_fc_mask_only_applies_to_the_famicom_and_only_when_switched_on() {
     let d = fc_root_with(&["Mario"]);

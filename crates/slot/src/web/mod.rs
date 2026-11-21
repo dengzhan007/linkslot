@@ -175,7 +175,7 @@ impl WebServer {
                 ip.trim().to_string()
             }
             _ => {
-                return Err("请先在 网络设置 → WiFi 连接 中连接 WiFi".to_string());
+                return Err("请先在 连接 → WiFi 连接 中连接 WiFi".to_string());
             }
         };
         Self::bind(root, ip, PORT_START..=PORT_END)

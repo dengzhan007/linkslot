@@ -282,9 +282,9 @@ pub(crate) fn stage(root: &Path, bytes: &[u8]) -> Result<Status, String> {
         bytes: total,
         build: manifest.build,
         message: if same_version {
-            "已上传同版本安装包，可在掌机 系统设置 → 系统升级 重装".into()
+            "已上传同版本安装包，可在掌机 系统设置 → 安装更新 重装".into()
         } else {
-            "已上传，请在掌机 系统设置 → 系统升级 确认安装".into()
+            "已上传，请在掌机 系统设置 → 安装更新 确认安装".into()
         },
         same_version,
     };
