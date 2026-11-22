@@ -2061,6 +2061,17 @@ pub struct FolderHeader {
     pub language: Language,
 }
 
+/// The transfer room's top-centre header: the mode name and side (host or
+/// joiner) on the card, plus the selected cartridge on the chip underneath.
+/// Same rectangle as [`FolderHeader`], so the frontend swaps the two faces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferHeader {
+    pub host: bool,
+    /// `None` when `show_rom_title` is off.
+    pub game: Option<String>,
+    pub language: Language,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FolderAnimKind {
     Enter,
@@ -6932,7 +6943,11 @@ impl App {
         };
         match transfer.stage {
             TransferStage::Connecting => (
-                slot_i18n::t(lang, "device.app.transfer.title").into(),
+                format!(
+                    "{} · {}",
+                    slot_i18n::t(lang, "device.app.transfer.title"),
+                    self.transfer_role_label(transfer.host)
+                ),
                 vec![slot_i18n::t(lang, "device.app.transfer.matching").into(), slot_i18n::t(lang, "device.app.common.cancel").into()],
                 0,
             ),
@@ -14590,6 +14605,37 @@ impl App {
         self.transfer.is_none() && matches!(self.utility, Some((5, index)) if index < 3)
     }
 
+    /// The side word shown next to the mode name while matching and in the
+    /// room.  "主机 / 副机" is the same wording the link screens use.
+    fn transfer_role_label(&self, host: bool) -> &'static str {
+        let key = if host {
+            "device.app.transfer.role_host"
+        } else {
+            "device.app.transfer.role_join"
+        };
+        slot_i18n::t(self.language, key)
+    }
+
+    /// The top-centre header for a matched transfer room.  The matching and
+    /// progress screens own the whole panel and say the role themselves, so
+    /// this is only for the shelf the user is left on between cartridges.
+    pub fn transfer_header(&self) -> Option<TransferHeader> {
+        let transfer = self.transfer.as_ref()?;
+        // A failed match has no room left to label; the failure notice owns
+        // that moment and the player leaves the mode from there.
+        if transfer.stage == TransferStage::Failed {
+            return None;
+        }
+        if !self.navigation_visible() || self.utility.is_some() || self.transfer_view().is_some() {
+            return None;
+        }
+        Some(TransferHeader {
+            host: transfer.host,
+            game: self.rom_title().map(str::to_string),
+            language: self.language,
+        })
+    }
+
     pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
         match self.link_network {
             LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
@@ -18750,5 +18796,52 @@ mod intro_tests {
         assert!((y - 30.0).abs() < 0.01, "y {y}");
         assert!((w - INTRO_PLATE_W).abs() < 0.01, "w {w}");
         assert!((h - INTRO_PLATE_H).abs() < 0.01, "h {h}");
+    }
+}
+
+#[cfg(test)]
+mod transfer_header_tests {
+    use super::*;
+
+    #[test]
+    fn the_transfer_room_shows_its_side_on_the_shelf() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Shelf));
+        let header = app.transfer_header().expect("no transfer header");
+        assert!(header.host);
+        assert_eq!(header.language, app.language);
+
+        app.transfer = Some(Transfer::stub(false, TransferStage::Shelf));
+        assert!(!app.transfer_header().expect("no joiner header").host);
+
+        // The matching panel and the progress screen carry their own header.
+        app.utility = Some((5, 0));
+        assert!(
+            app.transfer_header().is_none(),
+            "the matching panel kept the shelf header"
+        );
+        app.utility = None;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Sending));
+        assert!(
+            app.transfer_header().is_none(),
+            "the progress screen kept the shelf header"
+        );
+        app.transfer = Some(Transfer::stub(true, TransferStage::Failed));
+        assert!(
+            app.transfer_header().is_none(),
+            "a failed room kept the shelf header"
+        );
+    }
+
+    #[test]
+    fn the_transfer_sides_are_labelled_in_every_language() {
+        let mut app = App::new(Vec::new());
+        app.language = Language::ZhCn;
+        assert_eq!(app.transfer_role_label(true), "主机");
+        assert_eq!(app.transfer_role_label(false), "副机");
+        app.language = Language::EnUs;
+        assert_eq!(app.transfer_role_label(true), "Host");
+        assert_eq!(app.transfer_role_label(false), "Joiner");
     }
 }

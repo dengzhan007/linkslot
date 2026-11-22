@@ -190,6 +190,8 @@
     "device.app.transfer.select_mode": "SELECT to switch",
     "device.app.transfer.waiting": "Waiting for confirmation…",
     "device.app.transfer.waiting_title": "Waiting for confirmation",
+    "device.app.transfer.role_host": "Host",
+    "device.app.transfer.role_join": "Joiner",
     "device.app.upgrade.confirm": "v{from} → v{to}\nThis installs the uploaded package, replaces the System program and restarts the device.\nMake sure it was uploaded on the web page, and do not cut power.",
     "device.app.upgrade.confirm_same": "v{version} → reinstall the current version\nThis development build allows overwriting the same version for testing; the release build requires a newer version.\nDo not cut power during the install.",
     "device.app.upgrade.done_body": "Restarting.\nDo not hold the power button before the boot screen appears.",

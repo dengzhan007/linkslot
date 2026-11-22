@@ -1011,6 +1011,36 @@ fn asset_paths(
 }
 
 #[cfg(test)]
+impl Transfer {
+    /// A transport-free transfer for UI state tests (side + stage only).
+    pub(crate) fn stub(host: bool, stage: Stage) -> Transfer {
+        Transfer {
+            host,
+            stage,
+            starter: None,
+            wire: None,
+            selected: None,
+            incoming: None,
+            progress: 0.0,
+            peer: None,
+            received: false,
+            duplicate_receiver: false,
+            metadata_missing: Vec::new(),
+            metadata_only: false,
+            metadata_stem: None,
+            error: None,
+            sending_index: 0,
+            sending_at: 0,
+            receiving: Vec::new(),
+            receiving_total: 0,
+            received_total: 0,
+            target_stem: None,
+            done_processed: false,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::link_net::TcpLink;

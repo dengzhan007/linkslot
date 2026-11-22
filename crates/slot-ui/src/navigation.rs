@@ -50,6 +50,10 @@ const FOLDER_INK: [u8; 3] = [0x66, 0xe2, 0xba];
 /// The right-hand status is deliberately brighter than the folder name but
 /// cooler, so it leans back while staying readable.
 const FOLDER_STATUS_INK: [u8; 3] = [0xc2, 0xcd, 0xde];
+/// The transfer room marks which side it is with a dot: teal for the host,
+/// blue for the joiner.  The mode name keeps the folder teal.
+const TRANSFER_HOST_DOT: [u8; 3] = [0x66, 0xe2, 0xba];
+const TRANSFER_JOIN_DOT: [u8; 3] = [0x8a, 0xc8, 0xff];
 
 /// A folder-mode header: a compact single-line status card on top (folder icon,
 /// folder name, then the platform / mode / position right-aligned), with the
@@ -148,6 +152,151 @@ pub fn folder_header(
         name_x,
         folder_top.max(0.0),
         FOLDER_INK,
+    );
+
+    if let Some(game) = game {
+        let (game_line, game_px) = kb::fit_line(game, 540.0, 17.0, 12.0);
+        let text_w = kb::ink_width(&game_line, game_px);
+        let chip_w = (text_w + 90.0).clamp(150.0, 600.0);
+        let chip_x = ((W - chip_w) / 2.0).round();
+        sw::fill_round(
+            &mut face,
+            chip_x,
+            47.0,
+            chip_w,
+            27.0,
+            9.0,
+            [border[0], border[1], border[2], 0xb8],
+        );
+        sw::fill_round(
+            &mut face,
+            chip_x + 1.0,
+            48.0,
+            chip_w - 2.0,
+            25.0,
+            8.0,
+            [surface[0], surface[1], surface[2], 0xd0],
+        );
+        let top = 47.0 + (27.0 - kb::line_height(game_px)) / 2.0;
+        kb::draw_text(
+            &mut face,
+            &game_line,
+            game_px,
+            chip_x + (chip_w - text_w) / 2.0,
+            top.max(47.0),
+            sw::ink(),
+        );
+    }
+    face
+}
+
+/// A transfer-room header: the mode name and the current side (host / joiner)
+/// on one compact card, with the selected cartridge's name on a chip
+/// underneath.  Same rectangle as [`folder_header`], so the frontend can swap
+/// the two without moving the shelf.
+pub fn transfer_header(host: bool, game: Option<&str>, lang: Language) -> UndoFace {
+    const W: f32 = 664.0;
+    const H: f32 = 76.0;
+    const CARD_H: f32 = 44.0;
+    const PAD: f32 = 22.0;
+    const ICON_W: f32 = 26.0;
+    const GAP: f32 = 22.0;
+    const MIN_CARD_W: f32 = 320.0;
+    /// Same ceiling as the folder header: the status-bar clock and battery
+    /// keep their corners.
+    const MAX_CARD_W: f32 = 520.0;
+    let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
+
+    let role = slot_i18n::t(
+        lang,
+        if host {
+            "device.app.transfer.role_host"
+        } else {
+            "device.app.transfer.role_join"
+        },
+    );
+    let role_px = 13.0;
+    let role_text_w = kb::ink_width(role, role_px);
+    // The dot sits 6 px before the text and is followed by the same gap.
+    let role_w = role_text_w + 12.0;
+    let max_title_w = (MAX_CARD_W - 2.0 * PAD - ICON_W - GAP - role_w).max(60.0);
+    let (title_line, title_px) = kb::fit_line(
+        slot_i18n::t(lang, "device.app.transfer.title"),
+        max_title_w,
+        20.0,
+        13.0,
+    );
+    let title_w = kb::ink_width(&title_line, title_px);
+    let card_w = (PAD + ICON_W + title_w + GAP + role_w + PAD).clamp(MIN_CARD_W, MAX_CARD_W);
+    let card_x = ((W - card_w) / 2.0).round();
+
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(
+        &mut face,
+        card_x,
+        0.0,
+        card_w,
+        CARD_H,
+        13.0,
+        [border[0], border[1], border[2], 0xcc],
+    );
+    sw::fill_round(
+        &mut face,
+        card_x + 1.0,
+        1.0,
+        card_w - 2.0,
+        CARD_H - 2.0,
+        12.0,
+        [surface[0], surface[1], surface[2], 0xe8],
+    );
+
+    // Exchange arrows: this device sends one card and receives another.
+    let icon_x = card_x + PAD;
+    let icon_y = 11.0;
+    let ink = [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff];
+    kb::fill(&mut face, icon_x + 2.0, icon_y + 6.0, 15.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 14.0, icon_y + 2.0, 2.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 16.0, icon_y + 4.0, 2.0, 6.0, ink);
+    kb::fill(&mut face, icon_x + 14.0, icon_y + 10.0, 2.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 7.0, icon_y + 16.0, 15.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 8.0, icon_y + 12.0, 2.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 6.0, icon_y + 14.0, 2.0, 6.0, ink);
+    kb::fill(&mut face, icon_x + 8.0, icon_y + 20.0, 2.0, 2.0, ink);
+
+    let title_top = (CARD_H - kb::line_height(title_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        &title_line,
+        title_px,
+        icon_x + ICON_W,
+        title_top.max(0.0),
+        FOLDER_INK,
+    );
+
+    let role_x = card_x + card_w - PAD - role_text_w;
+    let dot = if host {
+        TRANSFER_HOST_DOT
+    } else {
+        TRANSFER_JOIN_DOT
+    };
+    sw::fill_round(
+        &mut face,
+        role_x - 12.0,
+        (CARD_H - 6.0) / 2.0,
+        6.0,
+        6.0,
+        3.0,
+        [dot[0], dot[1], dot[2], 0xff],
+    );
+    let role_top = (CARD_H - kb::line_height(role_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        role,
+        role_px,
+        role_x,
+        role_top.max(0.0),
+        FOLDER_STATUS_INK,
     );
 
     if let Some(game) = game {
@@ -1209,6 +1358,51 @@ mod tests {
         assert!(
             (centre - 332.0).abs() < 30.0,
             "the game name is centred at {centre}"
+        );
+    }
+
+    #[test]
+    fn the_transfer_header_names_the_side_and_keeps_the_cart_chip() {
+        let host = transfer_header(true, Some("阿拉丁"), Language::ZhCn);
+        let joiner = transfer_header(false, Some("阿拉丁"), Language::ZhCn);
+        assert_eq!((host.w, host.h), (664, 76));
+        assert!(alpha(&host, 332, 20) > 0, "the mode card is missing");
+        assert_eq!(
+            alpha(&host, 80, 20),
+            0,
+            "the transfer card covers the clock corner again"
+        );
+        assert!(alpha(&host, 332, 60) > 0, "the cart chip is missing");
+        assert_ne!(host.rgba, joiner.rgba, "the side did not change the header");
+        // The cart chip only appears when the game title is allowed.
+        let bare = transfer_header(false, None, Language::ZhCn);
+        assert_eq!(alpha(&bare, 332, 60), 0, "an empty cart chip was drawn");
+        // The longer English role must not push the card over the status bar.
+        let english = transfer_header(false, Some("Emerald"), Language::EnUs);
+        let row: Vec<u32> = (0..english.w)
+            .filter(|x| alpha(&english, *x, 30) > 0)
+            .collect();
+        let (left, right) = (*row.first().unwrap(), *row.last().unwrap());
+        assert!(
+            right - left < 520,
+            "the transfer card grew over the status bar: {left}..{right}"
+        );
+        assert!(((left as f32 + right as f32) / 2.0 - 332.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn the_transfer_header_right_aligns_the_side() {
+        let face = transfer_header(true, Some("阿拉丁"), Language::ZhCn);
+        let card: Vec<u32> = (0..face.w).filter(|x| alpha(&face, *x, 30) > 0).collect();
+        let (left, right) = (*card.first().unwrap(), *card.last().unwrap());
+        let half = left + (right - left) / 2;
+        // The dot and the side word are the only bright ink in the right half.
+        let last_ink = (half..=right)
+            .rfind(|x| (10..34).any(|y| rgb(&face, *x, y).iter().any(|c| *c > 0x80)))
+            .unwrap_or(0);
+        assert!(
+            right - last_ink <= 30,
+            "the side is not right-aligned to the card ({last_ink} vs {right})"
         );
     }
 

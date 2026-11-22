@@ -119,6 +119,25 @@ fn cart_transfer_opens_the_matching_choices() {
 }
 
 #[test]
+fn the_transfer_room_names_the_side_while_matching() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::CartTransfer);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::A); // 创建匹配
+    let (title, _, _) = a.utility_text().expect("no host matching panel");
+    assert_eq!(title, "卡带传输模式 · 主机");
+    press(&mut a, Btn::B);
+
+    open_at(&mut a, QuickRow::CartTransfer);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down); // 加入匹配
+    press(&mut a, Btn::A);
+    let (title, _, _) = a.utility_text().expect("no joiner matching panel");
+    assert_eq!(title, "卡带传输模式 · 副机");
+    press(&mut a, Btn::B);
+}
+
+#[test]
 fn the_hotspot_band_page_writes_the_compatible_choice() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);

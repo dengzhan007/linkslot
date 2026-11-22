@@ -144,6 +144,9 @@ pub struct Frontend {
     folder_shown: Option<crate::app::FolderHeader>,
     folder_prev_tex: Option<TexId>,
     folder_prev_shown: Option<crate::app::FolderHeader>,
+    /// The transfer room's top-centre card, swapped in for the shelf title.
+    transfer_header_tex: Option<TexId>,
+    transfer_header_shown: Option<crate::app::TransferHeader>,
     folder_hold_tex: Option<TexId>,
     folder_hold_lang: Option<slot_i18n::Language>,
     session: Session,
@@ -347,6 +350,7 @@ impl Frontend {
             nav_title: None, nav_title_shown: String::new(),
             folder_tex: None, folder_shown: None,
             folder_prev_tex: None, folder_prev_shown: None,
+            transfer_header_tex: None, transfer_header_shown: None,
             folder_hold_tex: None, folder_hold_lang: None,
             session,
             start: now,
@@ -1648,7 +1652,28 @@ impl Frontend {
         self.sync_transfer(compositor);
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
-        if self.session.app().navigation_visible() {
+        let transfer_header = self.session.app().transfer_header();
+        if let Some(header) = transfer_header {
+            if self.transfer_header_shown.as_ref() != Some(&header) {
+                let face = slot_ui::navigation::transfer_header(
+                    header.host,
+                    header.game.as_deref(),
+                    header.language,
+                );
+                upload(compositor, &mut self.transfer_header_tex, face);
+                self.transfer_header_shown = Some(header);
+            }
+            if let Some(tex) = self.transfer_header_tex {
+                self.draws.push(Draw::Tex {
+                    x: 28.0,
+                    y: 14.0,
+                    w: 664.0,
+                    h: 76.0,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        } else if self.session.app().navigation_visible() {
             let anim = self.session.app().folder_animation();
             let kind = anim.as_ref().map(|anim| anim.kind);
             let progress = anim.as_ref().map(|anim| anim.progress).unwrap_or(1.0);
