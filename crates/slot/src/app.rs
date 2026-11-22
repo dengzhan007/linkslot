@@ -12,7 +12,8 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::LinkChannel;
 use slot_store::{
     format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
-    Cart, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, Recent,
+    Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
+    Platform, Recent,
     ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
@@ -15592,8 +15593,32 @@ impl App {
         Some((self.shelf().index, cart.platform, (x, y, w, h)))
     }
 
+    /// The visible gold star's top-left and diameter for the selected cart.
+    /// The badge anchors to the printable label's top-right corner, six pixels
+    /// in at the cart's native size, and shrinks with the shelf's spring.
+    fn favorite_star_spot(
+        platform: Platform,
+        model: CartModel,
+        (x, y, w, h): (f32, f32, f32, f32),
+    ) -> Option<(f32, f32, f32)> {
+        let (face_w, face_h) = slot_ui::cart_box(platform);
+        if face_w == 0 || face_h == 0 {
+            return None;
+        }
+        let (label_x, label_y, label_w, _) = slot_ui::label_rect(platform, model);
+        let scale_x = w / face_w as f32;
+        let scale_y = h / face_h as f32;
+        let label_right = x + (label_x + label_w) as f32 * scale_x;
+        let label_top = y + label_y as f32 * scale_y;
+        // 30 px at 1:1; the SFC label is only 106 px tall, so its badge is
+        // one step smaller.  Everything scales with the cartridge.
+        let visible = if platform == Platform::Sfc { 26.0 } else { 30.0 } * scale_x;
+        let inset = 6.0 * scale_x;
+        Some((label_right - inset - visible, label_top + inset, visible))
+    }
+
     fn draw_favorite_star(&self, out: &mut Vec<Draw>) {
-        let Some((_, platform, (x, y, w, _))) = self.selected_cart_rect() else {
+        let Some((index, platform, (x, y, w, h))) = self.selected_cart_rect() else {
             return;
         };
         let Some(stem) = self.selected_stem() else {
@@ -15602,20 +15627,30 @@ impl App {
         if !self.state.is_favorite(platform, stem) {
             return;
         }
+        let Some(cart) = self.shelf().carts.get(index) else {
+            return;
+        };
+        let Some((star_x, star_y, visible)) =
+            Self::favorite_star_spot(platform, cart.model, (x, y, w, h))
+        else {
+            return;
+        };
         let Some((tex, face_w, face_h)) = self.favorite_star else {
             return;
         };
         if face_w == 0 || face_h == 0 {
             return;
         }
-        let size = 34.0;
+        // The face carries transparent rim/shadow padding around the gold
+        // star; draw it larger and offset so the visible star lands exactly
+        // on `star_x/star_y`.
+        let draw = visible / slot_ui::FAVORITE_STAR_INK_RATIO;
+        let pad = (draw - visible) / 2.0;
         out.push(Draw::Tex {
-            // Sit inside the selected shell's top-right corner.  Keeping the
-            // badge inset also works for the narrower GB/GBC boxes.
-            x: x + w - size - 12.0 + self.shelf_shake(),
-            y: y + 8.0,
-            w: size,
-            h: size,
+            x: star_x - pad + self.shelf_shake(),
+            y: star_y - pad,
+            w: draw,
+            h: draw,
             tex,
             alpha: 1.0,
         });
@@ -19055,5 +19090,70 @@ mod transfer_header_tests {
         app.tick_ms(left.saturating_add(400));
         assert!(app.transfer.is_none(), "the room never closed");
         assert!(app.transfer_fade().is_some(), "the shelf did not fade in");
+    }
+}
+
+#[cfg(test)]
+mod favorite_star_tests {
+    use super::*;
+
+    #[test]
+    fn the_star_sits_on_every_platforms_label_corner() {
+        let cases = [
+            (Platform::Gba, CartModel::Famicom, 30.0),
+            (Platform::Gb, CartModel::Famicom, 30.0),
+            (Platform::Gbc, CartModel::Famicom, 30.0),
+            (Platform::Fc, CartModel::Famicom, 30.0),
+            (Platform::Fc, CartModel::Nes, 30.0),
+            (Platform::Sfc, CartModel::Famicom, 26.0),
+            (Platform::Md, CartModel::Famicom, 30.0),
+        ];
+        for (platform, model, want) in cases {
+            let (fw, fh) = slot_ui::cart_box(platform);
+            let (x, y) = (100.0, 50.0);
+            let (star_x, star_y, size) =
+                App::favorite_star_spot(platform, model, (x, y, fw as f32, fh as f32))
+                    .unwrap_or_else(|| panic!("no star spot for {platform:?}"));
+            let (lx, ly, lw, lh) = slot_ui::label_rect(platform, model);
+            let right = x + (lx + lw) as f32;
+            let top = y + ly as f32;
+            assert!(
+                (right - (star_x + size) - 6.0).abs() < 0.01,
+                "{platform:?}: the star is not 6 px from the label's right edge"
+            );
+            assert!(
+                (star_y - top - 6.0).abs() < 0.01,
+                "{platform:?}: the star is not 6 px below the label's top edge"
+            );
+            assert!(
+                (size - want).abs() < 0.01,
+                "{platform:?}: the star is {size} px, expected {want}"
+            );
+            assert!(star_x >= x + lx as f32, "{platform:?}: the star left the label");
+            assert!(star_x + size <= right, "{platform:?}: the star left the label");
+            assert!(star_y >= top, "{platform:?}: the star left the label");
+            assert!(
+                star_y + size <= top + lh as f32,
+                "{platform:?}: the star left the label"
+            );
+        }
+    }
+
+    #[test]
+    fn the_star_follows_the_shelf_scale() {
+        let (fw, fh) = slot_ui::cart_box(Platform::Gba);
+        let (_, _, full) = App::favorite_star_spot(
+            Platform::Gba,
+            CartModel::Famicom,
+            (0.0, 0.0, fw as f32, fh as f32),
+        )
+        .expect("no full-size star");
+        let (_, _, half) = App::favorite_star_spot(
+            Platform::Gba,
+            CartModel::Famicom,
+            (0.0, 0.0, fw as f32 / 2.0, fh as f32 / 2.0),
+        )
+        .expect("no half-size star");
+        assert!((full - 2.0 * half).abs() < 0.01);
     }
 }

@@ -47,7 +47,7 @@ mod toast;
 pub use backdrop::{
     bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop,
     favorite_star_face, favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, SLOT_PLATE_H,
-    SLOT_PLATE_W,
+    SLOT_PLATE_W, FAVORITE_STAR_INK_RATIO,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{draw_gauge, gauge_width, BOLT_PX, GAUGE_H, GAUGE_W, WALL};
@@ -62,7 +62,8 @@ pub use board::{
 };
 pub use cart::{
     cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow, clean_label, fc_label_panel,
-    gb_cart_shadow, gb_label_panel, gb_shell_of, label_colour, label_panel, label_size, label_tags,
+    gb_cart_shadow, gb_label_panel, gb_shell_of, label_colour, label_panel, label_rect, label_size,
+    label_tags,
     label_text, labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow,
     sync_cart_face_with_sticker, SYNC_SHELL, front_size, fit_front,
     seated_box, CartFace, CartSticker, CART_H, CART_W,
