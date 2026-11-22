@@ -1677,24 +1677,29 @@ impl Frontend {
         self.session.app().draw(&mut self.draws);
         let transfer_header = self.session.app().transfer_header();
         if let Some(header) = transfer_header {
-            if self.transfer_header_shown.as_ref() != Some(&header) {
-                let face = slot_ui::navigation::transfer_header(
-                    header.host,
-                    header.game.as_deref(),
-                    header.language,
-                );
-                upload(compositor, &mut self.transfer_header_tex, face);
-                self.transfer_header_shown = Some(header);
-            }
-            if let Some(tex) = self.transfer_header_tex {
-                self.draws.push(Draw::Tex {
-                    x: 28.0,
-                    y: 14.0,
-                    w: 664.0,
-                    h: 76.0,
-                    tex,
-                    alpha: 1.0,
-                });
+            // A transient HUD toast owns the top strip while it is up.  The
+            // card painted over it hid "connected" / "they already own this
+            // cart"; yield the strip until the message fades.
+            if !self.session.app().hud_toast_visible() {
+                if self.transfer_header_shown.as_ref() != Some(&header) {
+                    let face = slot_ui::navigation::transfer_header(
+                        header.host,
+                        header.game.as_deref(),
+                        header.language,
+                    );
+                    upload(compositor, &mut self.transfer_header_tex, face);
+                    self.transfer_header_shown = Some(header);
+                }
+                if let Some(tex) = self.transfer_header_tex {
+                    self.draws.push(Draw::Tex {
+                        x: 28.0,
+                        y: 14.0,
+                        w: 664.0,
+                        h: 76.0,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
             }
         } else if self.session.app().navigation_visible() {
             let anim = self.session.app().folder_animation();

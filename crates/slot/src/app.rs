@@ -14668,6 +14668,13 @@ impl App {
         })
     }
 
+    /// True while a transient HUD toast owns the top strip ("connected",
+    /// "they already own this cart", …).  The transfer header yields to it so
+    /// those messages are never painted over.
+    pub fn hud_toast_visible(&self) -> bool {
+        self.hud.toast_visible(self.now())
+    }
+
     pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
         match self.link_network {
             LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
@@ -18888,5 +18895,25 @@ mod transfer_header_tests {
         app.language = Language::EnUs;
         assert_eq!(app.transfer_role_label(true), "Host");
         assert_eq!(app.transfer_role_label(false), "Joiner");
+    }
+
+    #[test]
+    fn a_hud_toast_holds_the_top_strip_away_from_the_transfer_header() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Shelf));
+        assert!(app.transfer_header().is_some(), "the room header disappeared");
+        assert!(!app.hud_toast_visible());
+
+        let now = app.now();
+        app.hud.toast(Toast::CartTransferReady, now);
+        assert!(app.hud_toast_visible(), "the toast was not visible");
+        assert!(
+            app.transfer_header().is_some(),
+            "the header state must stay for the frame after the toast"
+        );
+
+        app.tick_ms(now.saturating_add(2_000));
+        assert!(!app.hud_toast_visible(), "the toast outlived its window");
     }
 }
