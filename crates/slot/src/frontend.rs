@@ -750,6 +750,18 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+        // The transfer room swaps the shelf hints for its own keys.
+        let transfer_left = sized_legend_faces(
+            compositor,
+            &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
+        );
+        let transfer_right = sized_legend_faces(
+            compositor,
+            &[("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))],
+        );
+        self.session
+            .app_mut()
+            .set_transfer_legend_faces(transfer_left, transfer_right);
         let cloud = sync_face(
             compositor,
             slot_ui::sync_overlay::cloud_face(SYNC_CLOUD_PX),
@@ -1019,6 +1031,17 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+        let transfer_left = sized_legend_faces(
+            compositor,
+            &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
+        );
+        let transfer_right = sized_legend_faces(
+            compositor,
+            &[("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))],
+        );
+        self.session
+            .app_mut()
+            .set_transfer_legend_faces(transfer_left, transfer_right);
     }
 
     fn upload_collection_backdrops(&mut self, compositor: &mut Compositor) {
@@ -3908,6 +3931,8 @@ mod faces_lang_tests {
             "device.app.shelf.hold_sync",
             "device.app.shelf.search",
             "device.app.shelf.hold_intro",
+            "device.app.transfer.legend_send",
+            "device.app.transfer.legend_exit",
         ] {
             let zh = slot_i18n::t(Language::ZhCn, key);
             let en = slot_i18n::t(Language::EnUs, key);
