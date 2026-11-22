@@ -4,10 +4,12 @@
 //!
 //! Project book v0.6: the handheld only runs `linkSlot sync`.  A conflict
 //! answer is retried by the UI with `sync --resolve upload|download`; the CLI
-//! then backs up whatever it overwrites.  The CLI is invoked through
-//! `/bin/sh <root>/System/linkSlot/shell/linkslot.sh` (FAT32 cards cannot hold an executable
-//! bit); every argument is passed as its own argv entry, never spliced into a
-//! shell string, so Chinese names and spaces are safe.
+//! then backs up whatever it overwrites.  On the device the CLI is invoked
+//! through `/bin/sh <root>/System/linkSlot/shell/linkslot.sh` (FAT32 cards
+//! cannot hold an executable bit); the desktop host calls the native
+//! `linkSlot` binary directly.  Every argument is passed as its own argv
+//! entry, never spliced into a shell string, so Chinese names and spaces are
+//! safe.
 //!
 //! Progress arrives as `LINKSLOT_STAGE=` and `LINKSLOT_DIRECTION=` lines on
 //! stdout; the final `LINKSLOT_*` block gives the aggregate result, direction,
@@ -843,30 +845,38 @@ pub struct WifiWarmup {
 
 impl WifiWarmup {
     pub fn start(root: &Path) -> Option<Self> {
-        let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
-        if !script.is_file() {
+        #[cfg(not(feature = "device"))]
+        {
+            let _ = root;
             return None;
         }
-        let (tx, rx) = channel();
-        let root = root.to_path_buf();
-        let worker = std::thread::Builder::new()
-            .name("slot-wifi-warmup".to_string())
-            .spawn(move || {
-                let _ = Command::new("/bin/sh")
-                    .arg(&script)
-                    .args(["net", "up", "--timeout", "30"])
-                    .env("SLOT_ROOT", &root)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                let _ = tx.send(());
+        #[cfg(feature = "device")]
+        {
+            let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
+            if !script.is_file() {
+                return None;
+            }
+            let (tx, rx) = channel();
+            let root = root.to_path_buf();
+            let worker = std::thread::Builder::new()
+                .name("slot-wifi-warmup".to_string())
+                .spawn(move || {
+                    let _ = Command::new("/bin/sh")
+                        .arg(&script)
+                        .args(["net", "up", "--timeout", "30"])
+                        .env("SLOT_ROOT", &root)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let _ = tx.send(());
+                })
+                .ok()?;
+            Some(WifiWarmup {
+                rx,
+                worker: Some(worker),
             })
-            .ok()?;
-        Some(WifiWarmup {
-            rx,
-            worker: Some(worker),
-        })
+        }
     }
 
     pub fn finished(&mut self) -> bool {
@@ -882,9 +892,44 @@ impl WifiWarmup {
     }
 }
 
+/// The native CLI beside the desktop frontend.  The handheld has no
+/// `linkSlot.exe`; its CLI is invoked through `linkslot.sh` below.
+#[cfg(not(feature = "device"))]
+pub fn host_cli() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("LINKSLOT_CLI").map(PathBuf::from) {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    for _ in 0..3 {
+        for name in ["linkSlot.exe", "linkSlot"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
 /// The command that runs one sync.  Public so tests can inspect its argv
 /// without spawning anything.
 pub fn system_command(request: &SyncRequest) -> Command {
+    #[cfg(not(feature = "device"))]
+    if let Some(cli) = host_cli() {
+        let mut cmd = Command::new(cli);
+        for arg in request.argv() {
+            cmd.arg(arg);
+        }
+        cmd.env("SLOT_ROOT", &request.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        return cmd;
+    }
+
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(request.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"));
     for arg in request.argv() {
@@ -1534,6 +1579,7 @@ mod tests {
         assert_eq!(parse_direction_line("LINKSLOT_STAGE=upload"), None);
     }
 
+    #[cfg(feature = "device")]
     #[test]
     fn the_system_command_uses_sh_and_direct_argv() {
         let cmd = system_command(&request(Some(Resolve::Upload)));
@@ -1547,6 +1593,24 @@ mod tests {
             .join("linkslot.sh");
         assert_eq!(PathBuf::from(&args[0]), script);
         assert_eq!(args[1], "sync");
+        assert_eq!(args.last().map(String::as_str), Some("upload"));
+    }
+
+    #[cfg(not(feature = "device"))]
+    #[test]
+    fn the_system_command_uses_the_native_cli_on_desktop() {
+        let cmd = system_command(&request(Some(Resolve::Upload)));
+        if let Some(cli) = host_cli() {
+            assert_eq!(PathBuf::from(cmd.get_program()), cli);
+        } else {
+            assert_eq!(cmd.get_program(), "/bin/sh");
+        }
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let sync_at = args.iter().position(|arg| arg == "sync").expect("sync");
+        assert_eq!(args[sync_at], "sync");
         assert_eq!(args.last().map(String::as_str), Some("upload"));
     }
 

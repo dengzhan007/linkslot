@@ -1044,11 +1044,30 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
             test_config = Some(write_test_config(&shared.root, &value)?);
         }
 
+        #[cfg(feature = "device")]
         let mut command = Command::new("/bin/sh");
+        #[cfg(feature = "device")]
         command
             .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
             .arg("net")
             .arg("test");
+        #[cfg(not(feature = "device"))]
+        let mut command = if let Some(cli) = crate::sync_job::host_cli() {
+            let mut command = Command::new(cli);
+            command
+                .arg("net")
+                .arg("test")
+                .arg("--root")
+                .arg(&shared.root);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
+                .arg("net")
+                .arg("test");
+            command
+        };
         if let Some(config) = &test_config {
             command.arg("--config").arg(&config.path);
         }
