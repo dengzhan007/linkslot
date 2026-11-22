@@ -2619,6 +2619,55 @@ fn the_front_deck_shows_the_default_shell_even_without_custom_fronts() {
 }
 
 #[test]
+fn switching_the_front_keeps_the_current_pcb_visible() {
+    let dir = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    let root = dir.path();
+    let mut manifest = slot_store::fronts::FrontManifest::default();
+    let faces = slot_store::fronts::face_dir(root, Platform::Gba, "Emerald");
+    std::fs::create_dir_all(&faces).unwrap();
+    std::fs::write(faces.join("custom.png"), b"not decoded here").unwrap();
+    manifest.faces.push(slot_store::fronts::FrontFace {
+        id: "custom".into(),
+        name: "Custom".into(),
+        file: "custom.png".into(),
+        model: "any".into(),
+        order: 0,
+        created: 0,
+        source: slot_store::fronts::FrontSource::Upload,
+        project: None,
+    });
+    slot_store::fronts::save(
+        root,
+        Platform::Gba,
+        "Emerald",
+        &root.join("Games/GBA/Emerald.gba"),
+        &manifest,
+    )
+    .unwrap();
+    write_slot_state(
+        root,
+        &SlotState {
+            clock_set: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut app = App::boot(root);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.set_core_board_faces(TexId::from_raw(1), TexId::from_raw(2));
+    assert!(app.core_faces_ready());
+
+    app.apply(Action::GbaDown(Btn::X));
+    app.apply(Action::GbaDown(Btn::Right));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.front_deck_status(), None);
+    assert!(
+        app.core_faces_ready(),
+        "the PCB vanished while the new front was being rebuilt"
+    );
+}
+
+#[test]
 fn the_front_deck_shows_default_plus_five_faces_and_wraps() {
     let dir = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     let root = dir.path();

@@ -4200,7 +4200,10 @@ impl App {
             faces.extend(view.shelf.take_faces());
         }
         self.invalidated_faces.extend(faces);
-        self.core_faces_stem = None;
+        // Keep the current PCB/lid face alive while the frontend rebuilds the
+        // changed cartridge skin.  The core picker's own cache key includes
+        // the front path, so the old board stays on screen until the new one
+        // arrives instead of disappearing for several frames.
     }
 
     /// Re-read the library after the Web page or a manual mod edited ROMs,
