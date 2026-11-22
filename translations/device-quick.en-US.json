@@ -301,6 +301,7 @@
     "device.toast.network_time_synced": "Clock synced online",
     "device.toast.no_guide": "No readable guide found",
     "device.toast.no_link": "Link not supported",
+    "device.toast.core_no_link": "This core can't link",
     "device.toast.repair_clean": "Card check: all good",
     "device.toast.repair_done": "Card repaired",
     "device.toast.repair_failed": "Card repair failed",

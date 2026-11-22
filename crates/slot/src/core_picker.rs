@@ -2,7 +2,8 @@
 //!
 //! 选择器是"选项驱动"的：打开时传入当前机种**实际可用**的核心列表
 //! （`slot_store::available_options`），左右键在列表内切换，芯片落位到
-//! 对应插槽。GBA 用它自己的两个插槽；SFC 复用 Famicom 板上的前两个插槽
+//! 对应插槽。GBA 用它自己的两个插槽；装第三颗核心时多一个板下托盘位
+//! （mGBA / gpSP / armGBA）。SFC 复用 Famicom 板上的前两个插槽
 //! （snes9x + 可选的 supafaust）。单核心机种列表只有 1 项：板面只作信息展示。
 
 use slot_store::Core;
@@ -31,7 +32,8 @@ pub enum Outcome {
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Chip {
-    /// 芯片在插槽之间的位置：0 = 第 1 个插槽，1 = 第 2 个插槽（单核心时恒为 0.5）。
+    /// 芯片在选项之间的归一化位置：0 = 第 1 项，1 = 最后一项（单核心恒为 0.5）。
+    /// 2 项时 0/1 就是两个插槽；GBA 3 项时 0/0.5/1 分别是槽 1、槽 2、托盘位。
     pub across: f32,
     pub lift: f32,
     pub tip: f32,

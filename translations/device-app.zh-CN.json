@@ -383,6 +383,7 @@
     "device.app.front_deck.hint": "←/→ 选择 · A 应用 · B 返回",
     "device.app.front_deck.empty": "请先在网页端添加前盖",
     "device.app.core.front_cover": "切换前盖",
+    "device.app.core.tray": "扩展托盘",
     "device.app.front_deck.default": "默认外壳",
     "device.app.front_deck.apply": "使用",
     "device.app.front_deck.close": "关闭",

@@ -266,3 +266,39 @@ fn an_fc_board_with_only_fceumm_is_a_single_information_board() {
     let chip = p.chip(0);
     assert_eq!((chip.seated, chip.across), (Some(Core::Nes), 0.5));
 }
+
+#[test]
+fn a_third_gba_core_moves_from_slot_two_into_the_tray() {
+    let mut p = CorePicker::open(
+        Core::Mgba,
+        vec![Core::Mgba, Core::Gpsp, Core::Armgba],
+        0,
+    );
+    p.start(0);
+    assert!(!p.is_single());
+
+    assert_eq!((p.chip(0).seated, p.chip(0).across), (Some(Core::Mgba), 0.0));
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.seat(), Core::Gpsp);
+    assert_eq!(p.chip(100 + HOP_MS).across, 0.5, "gpSP sits in slot 2");
+
+    assert_eq!(p.press(Press::Right, 100 + HOP_MS), Outcome::Nothing);
+    assert_eq!(p.seat(), Core::Armgba);
+    let mid = p.chip(100 + HOP_MS + HOP_MS / 2);
+    assert_eq!(mid.seated, None, "the chip wears a name in flight");
+    assert!(
+        (mid.across - 0.75).abs() < 0.01,
+        "the tray hop is not the second half: {}",
+        mid.across
+    );
+    let landed = p.chip(100 + 2 * HOP_MS);
+    assert_eq!(landed.seated, Some(Core::Armgba));
+    assert_eq!(landed.across, 1.0, "armGBA lands in the tray");
+
+    assert_eq!(
+        p.press(Press::Right, 500),
+        Outcome::Refused,
+        "there is no fourth seat yet"
+    );
+    assert_eq!(p.press(Press::Keep, 600), Outcome::Write(Core::Armgba));
+}

@@ -226,7 +226,7 @@ fn the_picker_board_has_exactly_two_sockets() {
 
 #[test]
 fn every_core_we_ship_is_in_the_every_list() {
-    assert_eq!(Core::EVERY.len(), 7);
+    assert_eq!(Core::EVERY.len(), 8);
     assert_eq!(
         Core::EVERY,
         [
@@ -236,7 +236,8 @@ fn every_core_we_ship_is_in_the_every_list() {
             Core::Snes,
             Core::Gpgx,
             Core::Snes9x,
-            Core::Nestopia
+            Core::Nestopia,
+            Core::Armgba
         ]
     );
     for core in Core::EVERY {
@@ -257,6 +258,10 @@ fn every_core_we_ship_is_in_the_every_list() {
     assert_eq!(Core::Gpgx.text(), "Genesis Plus GX");
     assert_eq!(Core::Gpgx.chip_text(), "GPGX");
     assert_eq!(Core::parse("genesis_plus_gx"), Some(Core::Gpgx));
+    assert_eq!(Core::Armgba.as_str(), "armgba");
+    assert_eq!(Core::Armgba.text(), "armGBA");
+    assert_eq!(Core::Armgba.chip_text(), "armGBA");
+    assert_eq!(Core::parse("armgba"), Some(Core::Armgba));
 }
 
 #[test]
@@ -340,6 +345,28 @@ fn the_picker_only_lists_cores_present_on_the_card() {
     assert_eq!(
         available_options(d.path(), Platform::Sfc),
         vec![Core::Snes9x, Core::Snes]
+    );
+}
+
+#[test]
+fn gba_lists_mgba_gpsp_and_the_optional_armgba() {
+    assert_eq!(
+        Core::options_for(Platform::Gba),
+        [Core::Mgba, Core::Gpsp, Core::Armgba]
+    );
+    let d = tempfile::tempdir().unwrap();
+    install_core(d.path(), Core::Mgba);
+    install_core(d.path(), Core::Gpsp);
+    assert_eq!(
+        available_options(d.path(), Platform::Gba),
+        vec![Core::Mgba, Core::Gpsp],
+        "没有 armGBA 扩展包时选择器仍是两槽"
+    );
+    install_core(d.path(), Core::Armgba);
+    assert_eq!(
+        available_options(d.path(), Platform::Gba),
+        vec![Core::Mgba, Core::Gpsp, Core::Armgba],
+        "装包后第三颗核心出现在托盘位"
     );
 }
 

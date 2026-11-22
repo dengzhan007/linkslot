@@ -1812,6 +1812,10 @@ pub struct App {
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_lid_face: Option<TexId>,
+    /// The tray plate behind a third GBA core (built from the switch-style
+    /// card face). None until the core page's faces are uploaded.
+    core_tray_face: Option<TexId>,
+    core_tray_label: Option<(TexId, u32, u32)>,
     core_faces_stem: Option<String>,
     core_socket_faces: Vec<TexId>,
     /// Chip faces keyed by platform, then core index.
@@ -2369,6 +2373,8 @@ impl App {
             core_picker: None,
             core_board_face: None,
             core_lid_face: None,
+            core_tray_face: None,
+            core_tray_label: None,
             core_faces_stem: None,
             core_socket_faces: Vec::new(),
             core_chip_faces: Vec::new(),
@@ -11619,6 +11625,14 @@ impl App {
         self.core_faces_stem = self.selected_stem().map(str::to_string);
     }
 
+    pub fn set_core_tray_face(&mut self, tray: TexId) {
+        self.core_tray_face = Some(tray);
+    }
+
+    pub fn set_core_tray_label(&mut self, label: (TexId, u32, u32)) {
+        self.core_tray_label = Some(label);
+    }
+
     pub fn set_network_face(&mut self, face: TexId) {
         self.network_face = Some(face);
     }
@@ -12734,6 +12748,7 @@ impl App {
             .unwrap_or(Platform::Gba);
         let options = picker.options();
         let single = options.len() <= 1;
+        let three = options.len() > 2;
         let now = self.now();
         let progress = picker.openness(now);
         let lift = lift_of(progress);
@@ -12742,7 +12757,12 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
-        let board = board_from_for(platform, shelf, progress);
+        let mut board = board_from_for(platform, shelf, progress);
+        // A third GBA core lives in the tray under the board: lift the board 30px
+        // (within the open animation) to leave it room.
+        if three {
+            board.y -= 30.0 * lift;
+        }
         let zoom = board_zoom(board);
         let core_zoom = zoom * slot_ui::core_chip_scale(platform);
         let ready = self.core_faces_ready();
@@ -12772,6 +12792,51 @@ impl App {
                     alpha: 1.0,
                 });
             }
+            if three {
+                if let Some(tex) = self.core_tray_face {
+                    let (u, v) = (slot_ui::TRAY_PLATE_U, slot_ui::TRAY_PLATE_V);
+                    let (x, y) = on_board_for(platform, board, u, v);
+                    out.push(Draw::Tex {
+                        x: x.round(),
+                        y: y.round(),
+                        w: slot_ui::TRAY_PLATE_W * zoom,
+                        h: slot_ui::TRAY_PLATE_H * zoom,
+                        tex,
+                        alpha: lift,
+                    });
+                    if let Some((tex, w, h)) = self.core_tray_label {
+                        let (tx, ty) = on_board_for(
+                            platform,
+                            board,
+                            u + 10.0 / 1.55,
+                            v + 3.0 / 1.548,
+                        );
+                        out.push(Draw::Tex {
+                            x: tx.round(),
+                            y: ty.round(),
+                            w: w as f32 * zoom,
+                            h: h as f32 * zoom,
+                            tex,
+                            alpha: lift,
+                        });
+                    }
+                    // A small teal lamp marks the tray as the powered extension
+                    // seat, the way the board's network module has its own LED.
+                    let (lx, ly) = on_board_for(
+                        platform,
+                        board,
+                        u + 192.0 / 1.55,
+                        v + 6.0 / 1.548,
+                    );
+                    out.push(Draw::Rect {
+                        x: lx.round(),
+                        y: ly.round(),
+                        w: 4.0 * zoom,
+                        h: 4.0 * zoom,
+                        colour: [0.18, 0.83, 0.69, 1.0],
+                    });
+                }
+            }
             let single_spot = if single {
                 Some(slot_ui::single_core_spot(platform))
             } else {
@@ -12781,8 +12846,8 @@ impl App {
                 let Some(tex) = self.core_socket_faces.get(core.index()).copied() else {
                     continue;
                 };
-                let (socket_u, socket_v) = match slot_ui::multi_core_slot(platform, position) {
-                    Some((u, v, _, _)) => (u, v),
+                let (socket_u, socket_v) = match slot_ui::core_slot(platform, options.len(), position) {
+                    Some((u, v)) => (u, v),
                     None => match single_spot {
                         Some((u, v, _, _)) => (u, v),
                         None => (SOCKET_U.get(position).copied().unwrap_or(SOCKET_U[0]), SOCKET_V),
@@ -12802,7 +12867,7 @@ impl App {
             let chip = picker.chip(now);
             let (u, chip_v) = match single_spot {
                 Some((_, _, u, v)) => (u, v),
-                None => slot_ui::chip_along(platform, chip.across).unwrap_or((
+                None => slot_ui::chip_place(platform, options.len(), chip.across).unwrap_or((
                     CHIP_U[0] + (CHIP_U[1] - CHIP_U[0]) * chip.across,
                     CHIP_V,
                 )),
@@ -12895,6 +12960,7 @@ impl App {
         }
 
         let faces = &self.core_legend_faces;
+        let legend_y = if three { 430.0 } else { CORE_LEGEND_Y };
         if faces.len() >= 3 {
             let cancel = faces[0];
             let swap = faces[1];
@@ -12909,7 +12975,7 @@ impl App {
             for (tex, w, x) in hints {
                 out.push(Draw::Tex {
                     x: x.round(),
-                    y: CORE_LEGEND_Y,
+                    y: legend_y,
                     w: w as f32,
                     h: HINT_H as f32,
                     tex,
@@ -12926,7 +12992,7 @@ impl App {
                 for (tex, w) in extras {
                     out.push(Draw::Tex {
                         x,
-                        y: CORE_LEGEND_Y - 26.0,
+                        y: legend_y - 26.0,
                         w: w as f32,
                         h: HINT_H as f32,
                         tex,
@@ -13897,6 +13963,12 @@ impl App {
             self.link_hardware = LinkKind::Cable;
             self.radio.ask(RadioJob::Warm);
             self.game_menu = Some(GameMenu::Pick(self.last_role));
+            return;
+        }
+        if self.core == Core::Armgba {
+            // armGBA's own netplay isn't linkslot's cable/netpacket session:
+            // say so plainly instead of opening a link that can never pair.
+            self.hud.toast(Toast::CoreNoLink, self.now());
             return;
         }
         if self.platform != Platform::Gba {

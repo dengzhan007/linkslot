@@ -301,6 +301,7 @@
     "device.toast.network_time_synced": "时间已联网同步",
     "device.toast.no_guide": "没有找到可读取的攻略",
     "device.toast.no_link": "不支持联机",
+    "device.toast.core_no_link": "该核心不支持联机",
     "device.toast.repair_clean": "存储卡检查完成，未发现问题",
     "device.toast.repair_done": "存储卡修复完成",
     "device.toast.repair_failed": "存储卡修复失败",

@@ -231,6 +231,13 @@ pub fn apply_core_options(
                 core.set_option(key, value);
             }
         }
+        Core::Armgba => {
+            // armGBA 默认从 system 目录找 gba_bios.bin（linkslot 的 BIOS 目录
+            // 正好是它要的位置）；找不到时它回退到内置 BIOS。
+            if let Some((key, value)) = colour_option(which, colour) {
+                core.set_option(key, value);
+            }
+        }
         _ => {}
     }
 }
@@ -259,6 +266,14 @@ mod tests {
         assert_eq!(
             colour_option(Core::Gpsp, false),
             Some(("gpsp_color_correction", "disabled"))
+        );
+        assert_eq!(
+            colour_option(Core::Armgba, true),
+            Some(("armgba_color_correction", "enabled"))
+        );
+        assert_eq!(
+            colour_option(Core::Armgba, false),
+            Some(("armgba_color_correction", "disabled"))
         );
     }
 

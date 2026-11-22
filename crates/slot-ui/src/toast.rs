@@ -14,6 +14,8 @@ pub enum Toast {
     StateLoaded,
     NeedsGpsp,
     NoLink,
+    /// The selected core (armGBA) has no linkslot-compatible link.
+    CoreNoLink,
     LinkEnded,
     ColourOn,
     ColourOff,
@@ -72,11 +74,12 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 46] = [
+    const FIXED: [Toast; 47] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
         Toast::NoLink,
+        Toast::CoreNoLink,
         Toast::LinkEnded,
         Toast::ColourOn,
         Toast::ColourOff,
@@ -165,6 +168,7 @@ impl Toast {
             Toast::StateLoaded => slot_i18n::t(lang, "device.toast.state_loaded"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
+            Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
             Toast::LinkEnded => slot_i18n::t(lang, "device.toast.link_ended"),
             Toast::ColourOn => slot_i18n::t(lang, "device.toast.colour_on"),
             Toast::ColourOff => slot_i18n::t(lang, "device.toast.colour_off"),

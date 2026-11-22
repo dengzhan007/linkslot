@@ -1152,6 +1152,40 @@ fn choosing_a_core_writes_it_and_closes() {
 }
 
 #[test]
+fn a_third_gba_core_is_selectable_and_written() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    let core_dir = d
+        .path()
+        .join(slot::root::SYSTEM_CORES)
+        .join("armgba");
+    std::fs::create_dir_all(&core_dir).unwrap();
+    std::fs::write(
+        core_dir.join(format!(
+            "armgba_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        )),
+        b"",
+    )
+    .unwrap();
+
+    let mut app = App::boot(d.path());
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    app.apply(Action::GbaDown(Btn::A));
+
+    assert_eq!(
+        slot_store::core_for(d.path(), "Emerald"),
+        Core::Armgba,
+        "the third GBA core was not written"
+    );
+}
+
+#[test]
 fn b_closes_the_picker_without_writing() {
     let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     fake_picker_faces(&mut app);

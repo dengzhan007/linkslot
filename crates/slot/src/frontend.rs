@@ -912,6 +912,8 @@ impl Frontend {
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
         let shadow = cart(faces.chip_shadow);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
+        let tray = up(faces.tray).0;
+        let tray_label = up(faces.tray_label);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
         let cards = faces.quick_cards.map(&mut up);
         let power_cards = faces.power_cards.map(&mut up);
@@ -1001,6 +1003,8 @@ impl Frontend {
             legend,
         });
         app.set_core_part_faces(sockets, chips, blanks, shadow);
+        app.set_core_tray_face(tray);
+        app.set_core_tray_label(tray_label);
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
         app.set_link_mode_faces(modes);
@@ -3085,6 +3089,8 @@ struct UiFaces {
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,
     chip_shadow: CartFace,
+    tray: UndoFace,
+    tray_label: UndoFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
     link_modes: Vec<UndoFace>,
@@ -3174,6 +3180,16 @@ impl UiFaces {
                 .map(|p| chip_face_for(*p, None))
                 .collect(),
             chip_shadow: chip_shadow_face(),
+            tray: slot_ui::switch_style::card_face(
+                slot_ui::TRAY_PLATE_W as u32,
+                slot_ui::TRAY_PLATE_H as u32,
+                false,
+            ),
+            tray_label: slot_ui::large_word_face(
+                slot_i18n::t(lang, "device.app.core.tray"),
+                12.0,
+                [0x7a, 0x80, 0x8f],
+            ),
             core_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 arrows_hint_face(slot_i18n::t(lang, "device.app.core.switch")),

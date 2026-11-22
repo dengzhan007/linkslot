@@ -347,6 +347,50 @@ pub fn chip_along(platform: Platform, across: f32) -> Option<(f32, f32)> {
         first.3 + (second.3 - first.3) * across,
     ))
 }
+
+/// GBA 第三核心（armGBA）的扩展托盘位，单位与 `SOCKET_U/V` 相同（板坐标）。
+///
+/// 托盘不在主板上：它在板下 30px 的独立座上，所以 v 会超过板图高度 135；
+/// `on_board_for` 的线性映射正好把它放在板下。
+pub const TRAY_SOCKET_U: f32 = 171.5;
+pub const TRAY_SOCKET_V: f32 = 142.1;
+pub const TRAY_CHIP_U: f32 = 173.0;
+pub const TRAY_CHIP_V: f32 = 143.6;
+/// 托盘底板的左上角（板坐标）与屏幕尺寸（板缩放为 1 时 200×64）。
+pub const TRAY_PLATE_U: f32 = 127.7;
+pub const TRAY_PLATE_V: f32 = 138.3;
+pub const TRAY_PLATE_W: f32 = 200.0;
+pub const TRAY_PLATE_H: f32 = 64.0;
+
+/// 选择器第 `position` 个选项的 socket 位置（板坐标），按 `count` 个选项布局。
+///
+/// 2 个选项与以前完全一致；GBA 的第 3 个选项落到板下的扩展托盘位。
+pub fn core_slot(platform: Platform, count: usize, position: usize) -> Option<(f32, f32)> {
+    if count > 2 && platform == Platform::Gba && position == 2 {
+        return Some((TRAY_SOCKET_U, TRAY_SOCKET_V));
+    }
+    multi_core_slot(platform, position).map(|(u, v, _, _)| (u, v))
+}
+
+/// 芯片在选择器中的位置（板坐标），`across` ∈ 0..=1，按 `count` 个选项分段。
+///
+/// 2 个选项沿用两槽插值；GBA 的第 3 个选项从槽 2 继续向下落到托盘位。
+pub fn chip_place(platform: Platform, count: usize, across: f32) -> Option<(f32, f32)> {
+    if count <= 2 || platform != Platform::Gba {
+        return chip_along(platform, across);
+    }
+    let t = across.clamp(0.0, 1.0) * 2.0;
+    let (u1, v1) = (CHIP_U[0], CHIP_V);
+    let (u2, v2) = (CHIP_U[1], CHIP_V);
+    if t <= 1.0 {
+        Some((u1 + (u2 - u1) * t, v1 + (v2 - v1) * t))
+    } else {
+        Some((
+            u2 + (TRAY_CHIP_U - u2) * (t - 1.0),
+            v2 + (TRAY_CHIP_V - v2) * (t - 1.0),
+        ))
+    }
+}
 pub fn single_core_spot(platform: Platform) -> (f32, f32, f32, f32) {
     // GBA is normally a two-socket board, but the desktop host may expose only
     // one available core.  Use its first physical socket rather than falling

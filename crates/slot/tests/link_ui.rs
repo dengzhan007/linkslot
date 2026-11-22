@@ -1580,6 +1580,28 @@ fn a_wireless_adapter_cart_on_mgba_still_says_to_switch_to_gpsp() {
     );
 }
 
+#[test]
+fn armgba_is_told_its_core_has_no_linkslot_link() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
+    let mut app = seated_on(&d, Core::Armgba);
+    app.apply(Action::GameMenu);
+    assert!(
+        !app.game_menu_open(),
+        "armGBA opened a link screen its transport cannot drive"
+    );
+    assert_eq!(
+        app.toast(),
+        Some(Toast::CoreNoLink),
+        "armGBA was not told its core has no linkslot link"
+    );
+    assert!(
+        matches!(app.phase(), Phase::Playing { .. }),
+        "the refusal took the game away: {:?}",
+        app.phase()
+    );
+}
+
 /// mGBA's link mode carries the cable only. Offering the SELECT switch here
 /// used to strand the cart on "wireless": both ends connected over TCP and the
 /// session never announced the game, so nothing ever linked.
