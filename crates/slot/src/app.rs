@@ -13207,14 +13207,28 @@ impl App {
                 let Ok(detail) = slot_mods::read_mod(&root, &row.id) else {
                     continue;
                 };
-                let action = detail.actions.iter().find(|action| {
-                    action.enabled
-                        && action.timing == Some(slot_mods::Timing::Manual)
-                        && action
-                            .ui
-                            .as_ref()
-                            .is_some_and(|ui| ui.animation == "cloud_sync")
-                });
+                // New mod actions opt into the cloud animation with
+                // `ui.animation = "cloud_sync"`.  Older manual actions have no
+                // `ui` at all: they were selectable before that field existed
+                // and must stay selectable, using the generic mods screen.
+                let action = detail
+                    .actions
+                    .iter()
+                    .find(|action| {
+                        action.enabled
+                            && action.timing == Some(slot_mods::Timing::Manual)
+                            && action
+                                .ui
+                                .as_ref()
+                                .is_some_and(|ui| ui.animation == "cloud_sync")
+                    })
+                    .or_else(|| {
+                        detail.actions.iter().find(|action| {
+                            action.enabled
+                                && action.timing == Some(slot_mods::Timing::Manual)
+                                && action.ui.is_none()
+                        })
+                    });
                 if let Some(action) = action {
                     choices.push(SyncModChoice {
                         cloud: false,

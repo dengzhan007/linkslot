@@ -543,6 +543,32 @@ fn an_enabled_manual_mod_takes_over_the_long_press() {
 }
 
 #[test]
+fn a_legacy_manual_mod_without_ui_keeps_its_network_card() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    install_manual_mod(d.path(), true, true);
+    let action = d
+        .path()
+        .join("linkSlot/mods/gbastation-battery-sync/actions/sync/action.json");
+    std::fs::write(
+        &action,
+        r#"{"schema":1,"name":"同步","timing":"manual","enabled":true,"order":100}"#,
+    )
+    .unwrap();
+    let (mut a, fake) = rig(d.path());
+    pick_network_card(&mut a, 1);
+    assert!(
+        a.network_label().contains("GBAStation"),
+        "the legacy no-ui action did not get a network card"
+    );
+    start_sync(&mut a);
+    assert_eq!(fake.last().mode, SyncRequestMode::Mods);
+    assert!(
+        fake.last().ui.is_none(),
+        "an absent ui block must not invent an animation"
+    );
+}
+
+#[test]
 fn a_manual_mod_can_bring_its_cloud_animation_declaration() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     install_manual_mod(d.path(), true, true);
