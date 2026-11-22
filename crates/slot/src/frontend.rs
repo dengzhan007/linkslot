@@ -1691,9 +1691,10 @@ impl Frontend {
                     self.transfer_header_shown = Some(header);
                 }
                 if let Some(tex) = self.transfer_header_tex {
+                    let y = 14.0 + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
                         x: 28.0,
-                        y: 14.0,
+                        y: y.round(),
                         w: 664.0,
                         h: 76.0,
                         tex,

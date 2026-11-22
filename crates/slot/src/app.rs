@@ -130,6 +130,10 @@ pub const TRANSFER_MIN_VISIBLE_MS: Millis = 1_000;
 /// menu / room screens are swapped with a fade instead of a hard cut.
 const TRANSFER_FADE_S: f32 = 0.24;
 
+/// The matched-room header drops in from above the screen and lifts back out.
+const TRANSFER_HEADER_SLIDE_S: f32 = 0.28;
+const TRANSFER_HEADER_SLIDE_PX: f32 = 90.0;
+
 const EJECT_HOLD_S: f32 = 0.35;
 
 const POWER_ON_S: f32 = 0.22;
@@ -1872,6 +1876,10 @@ pub struct App {
     transfer_eject_at: Option<Millis>,
     /// Start of the black veil around the last transfer-mode open/close.
     transfer_fade_at: Option<Millis>,
+    /// When the room header first became drawable; drives its drop-in.
+    transfer_header_at: Option<Millis>,
+    /// When a matched room started lifting its header before closing.
+    transfer_leaving_at: Option<Millis>,
     transfer_progress_started: Option<Millis>,
     transfer_done_pending: bool,
     transfer_faces: Option<TransferFaces>,
@@ -2425,6 +2433,8 @@ impl App {
             transfer_seated: false,
             transfer_eject_at: None,
             transfer_fade_at: None,
+            transfer_header_at: None,
+            transfer_leaving_at: None,
             transfer_progress_started: None,
             transfer_done_pending: false,
             transfer_faces: None,
@@ -7089,6 +7099,25 @@ impl App {
     }
 
     fn close_cart_transfer(&mut self) {
+        if self.transfer_leaving_at.is_some() {
+            return;
+        }
+        // A matched room keeps its header for one beat so it can lift back
+        // out.  The quick menu / connecting panels have no header to animate,
+        // so they close at once and the black veil covers the swap.
+        let room = self
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.stage == TransferStage::Shelf);
+        if room && self.transfer_header_at.is_some() {
+            self.utility = None;
+            self.transfer_leaving_at = Some(self.now());
+            return;
+        }
+        self.finish_cart_transfer_close();
+    }
+
+    fn finish_cart_transfer_close(&mut self) {
         if let Some(transfer) = &mut self.transfer {
             transfer.cancel();
         }
@@ -7102,6 +7131,8 @@ impl App {
         self.transfer_done_pending = false;
         self.transfer_faces = None;
         self.transfer_blank_face = None;
+        self.transfer_header_at = None;
+        self.transfer_leaving_at = None;
         self.phase = Phase::Shelf;
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
@@ -7110,6 +7141,10 @@ impl App {
     }
 
     fn transfer_input(&mut self, action: Action) {
+        // The header's exit slide owns the screen; ignore keys until it ends.
+        if self.transfer_leaving_at.is_some() {
+            return;
+        }
         let Some((kind, index)) = self.utility else {
             // Matched shelf: A selects the cartridge to send, M asks before
             // leaving the transfer room.
@@ -10565,6 +10600,7 @@ impl App {
         self.poll_follow_ask();
         self.play_hold();
         self.guide_tick();
+        self.poll_transfer_header_anim();
         self.poll_about_hold();
         self.poll_wifi();
         self.poll_clock_sync();
@@ -14693,6 +14729,44 @@ impl App {
         (t < 1.0).then(|| 1.0 - ease(t))
     }
 
+    /// The room header's vertical offset: negative while it drops in from
+    /// above or lifts back out, zero at rest.  The frontend adds it to the
+    /// header's normal y (`14`).
+    pub fn transfer_header_offset(&self) -> f32 {
+        if let Some(at) = self.transfer_leaving_at {
+            let t = (self.now().saturating_sub(at) as f32
+                / (TRANSFER_HEADER_SLIDE_S * 1000.0))
+                .clamp(0.0, 1.0);
+            return -ease(t) * TRANSFER_HEADER_SLIDE_PX;
+        }
+        let Some(at) = self.transfer_header_at else {
+            return 0.0;
+        };
+        let t = (self.now().saturating_sub(at) as f32 / (TRANSFER_HEADER_SLIDE_S * 1000.0))
+            .clamp(0.0, 1.0);
+        -(1.0 - ease(t)) * TRANSFER_HEADER_SLIDE_PX
+    }
+
+    /// Arm the room header's drop-in once it is actually drawable (after any
+    /// "connected" toast), and finish an exit slide when its beat is over.
+    fn poll_transfer_header_anim(&mut self) {
+        let now = self.now();
+        if self.transfer.is_none() {
+            // The room is gone; the next one starts its own drop-in.
+            self.transfer_header_at = None;
+        } else if self.transfer_header().is_some() && !self.hud.toast_visible(now) {
+            // A panel or the progress screen may cover the header for a
+            // while; keep the original stamp so it does not re-slide after
+            // every cartridge.
+            self.transfer_header_at.get_or_insert(now);
+        }
+        if let Some(at) = self.transfer_leaving_at {
+            if now.saturating_sub(at) as f32 >= TRANSFER_HEADER_SLIDE_S * 1000.0 {
+                self.finish_cart_transfer_close();
+            }
+        }
+    }
+
     pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
         match self.link_network {
             LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
@@ -17021,7 +17095,7 @@ impl App {
         self.cancel_shelf_sync();
         self.link_popup = None;
         if self.transfer.is_some() {
-            self.close_cart_transfer();
+            self.finish_cart_transfer_close();
         }
         if self.link_active() {
             self.end_link();
@@ -18956,5 +19030,33 @@ mod transfer_header_tests {
         );
         app.tick_ms(now.saturating_add(400));
         assert!(app.transfer_fade().is_none(), "the exit veil never lifted");
+    }
+
+    #[test]
+    fn the_room_header_drops_in_and_lifts_out() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Shelf));
+        let now = app.now();
+        app.tick_ms(now);
+        assert!(
+            app.transfer_header_offset() <= -80.0,
+            "the header did not start above the screen"
+        );
+        app.tick_ms(now.saturating_add(400));
+        assert_eq!(app.transfer_header_offset(), 0.0, "the header never landed");
+
+        app.close_cart_transfer();
+        assert!(
+            app.transfer.is_some(),
+            "the room closed before the header lifted"
+        );
+        let left = app.now();
+        app.tick_ms(left.saturating_add(140));
+        let rising = app.transfer_header_offset();
+        assert!(rising < -10.0, "the header did not lift: {rising}");
+        app.tick_ms(left.saturating_add(400));
+        assert!(app.transfer.is_none(), "the room never closed");
+        assert!(app.transfer_fade().is_some(), "the shelf did not fade in");
     }
 }
