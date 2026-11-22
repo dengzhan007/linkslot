@@ -1952,17 +1952,6 @@ impl Frontend {
         self.draw_conflict_page(compositor);
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
-        // A transfer-mode open/close swaps the quick menu and the room screens
-        // under this veil, then lifts it, so the change reads as a fade.
-        if let Some(alpha) = self.session.app().transfer_fade() {
-            self.draws.push(Draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 720.0,
-                h: 480.0,
-                colour: [0.0, 0.0, 0.0, alpha],
-            });
-        }
         compositor.draw_list(&self.draws);
     }
 

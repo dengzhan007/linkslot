@@ -127,14 +127,11 @@ pub const TRANSFER_DUPLICATE_HOLD_MS: Millis = 1_000;
 /// can read the progress instead of seeing a one-frame flash.
 pub const TRANSFER_MIN_VISIBLE_MS: Millis = 1_000;
 
-/// The transfer mode opens and closes under a short black veil, so the quick
-/// menu / room screens are swapped with a fade instead of a hard cut.
-const TRANSFER_FADE_S: f32 = 0.24;
-
-/// One status-card slide beat, shared by the folder header and the transfer
-/// room: the card drops in from this far above and takes this long.
+/// A status card slides down from this far above the screen when a room or
+/// folder opens.  The transfer room and the folder header share the slow beat
+/// so entering and leaving either screen reads as a deliberate curtain.
 pub const HEADER_SLIDE_PX: f32 = 90.0;
-const HEADER_SLIDE_MS: Millis = 280;
+const HEADER_SLIDE_MS: Millis = 450;
 
 const EJECT_HOLD_S: f32 = 0.35;
 
@@ -1874,8 +1871,6 @@ pub struct App {
     /// The card is in the slot until a rejection/duplicate/completion ejects it.
     transfer_seated: bool,
     transfer_eject_at: Option<Millis>,
-    /// Start of the black veil around the last transfer-mode open/close.
-    transfer_fade_at: Option<Millis>,
     /// When the room header first became drawable; drives its drop-in.
     transfer_header_at: Option<Millis>,
     /// When a matched room started lifting its header before closing.
@@ -2431,7 +2426,6 @@ impl App {
             transfer_insert_stem: None,
             transfer_seated: false,
             transfer_eject_at: None,
-            transfer_fade_at: None,
             transfer_header_at: None,
             transfer_leaving_at: None,
             transfer_progress_started: None,
@@ -2936,15 +2930,23 @@ impl App {
         if self.folder_mode {
             return true;
         }
-        let Some(platform) = self.shelves[self.shelf_at].0.platform() else {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         };
+        // Platform racks browse their own folders.  The collection racks
+        // (Recents, Favorites) have no platform of their own, so use the
+        // selected cart's platform and jump to its rack: SELECT still opens
+        // the game's folder from any shelf.
+        let platform = self.shelves[self.shelf_at]
+            .0
+            .platform()
+            .unwrap_or(cart.platform);
         if !self.folder_catalog.is_browsable(platform) {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         }
-        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+        let Some(rack_at) = self.rack_at(platform) else {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         };
@@ -2955,7 +2957,9 @@ impl App {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         };
-        let rack_at = self.shelf_at;
+        if rack_at != self.shelf_at {
+            self.show_shelf(rack_at);
+        }
         let previous = None;
         if !self.install_folder_view(rack_at, group_index, Some(&cart)) {
             self.hud.toast(Toast::FolderNone, self.now());
@@ -6958,7 +6962,6 @@ impl App {
         self.phase = Phase::Shelf;
         self.transfer = None;
         self.utility = Some((5, 0));
-        self.transfer_fade_at = Some(self.now());
     }
 
     fn transfer_rows(&self) -> (String, Vec<String>, usize) {
@@ -7136,7 +7139,6 @@ impl App {
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
         self.wifi_activity_finished();
-        self.transfer_fade_at = Some(self.now());
     }
 
     fn transfer_input(&mut self, action: Action) {
@@ -14719,15 +14721,6 @@ impl App {
         self.hud.toast_visible(self.now())
     }
 
-    /// The black veil that masks the quick-menu / transfer-room swap when the
-    /// mode opens or closes.  `None` once the veil has lifted.
-    pub fn transfer_fade(&self) -> Option<f32> {
-        let started = self.transfer_fade_at?;
-        let t = (self.now().saturating_sub(started) as f32 / (TRANSFER_FADE_S * 1000.0))
-            .clamp(0.0, 1.0);
-        (t < 1.0).then(|| 1.0 - ease(t))
-    }
-
     /// The room header's vertical offset: negative while it drops in from
     /// above or lifts back out, zero at rest.  The frontend adds it to the
     /// header's normal y (`14`).
@@ -18794,7 +18787,7 @@ mod folder_tests {
         app.set_faces(faces.clone());
         enter(&mut app);
         app.take_invalidated_faces();
-        app.update(0.3);
+        app.update(0.6);
 
         app.switch_folder_group(1); // 动作 -> 动作/横版
         let view = app.folder_view.as_ref().unwrap();
@@ -18894,12 +18887,12 @@ mod folder_tests {
     }
 
     #[test]
-    fn the_folder_enter_and_leave_share_the_header_slide_beat() {
+    fn the_folder_enter_and_leave_use_the_header_slide() {
         let mut app = App::new(library());
         enter(&mut app);
         let anim = app.folder_animation().expect("no enter animation");
         assert_eq!(anim.kind, FolderAnimKind::Enter);
-        app.update(0.3);
+        app.update(0.6);
         assert!(app.folder_animation().is_none(), "the enter animation stuck");
 
         app.switch_folder_group(1);
@@ -18912,7 +18905,7 @@ mod folder_tests {
         app.leave_folder_mode();
         let anim = app.folder_animation().expect("no leave animation");
         assert_eq!(anim.kind, FolderAnimKind::Leave);
-        app.update(0.3);
+        app.update(0.6);
         assert!(app.folder_animation().is_none(), "the leave animation stuck");
     }
 }
@@ -19042,29 +19035,6 @@ mod transfer_header_tests {
     }
 
     #[test]
-    fn the_transfer_mode_fades_in_and_out() {
-        let mut app = App::new(Vec::new());
-        app.phase = Phase::Shelf;
-        app.open_cart_transfer();
-        let now = app.now();
-        assert!(
-            app.transfer_fade().unwrap_or(0.0) > 0.9,
-            "entering the mode did not start a veil"
-        );
-        app.tick_ms(now.saturating_add(400));
-        assert!(app.transfer_fade().is_none(), "the entry veil never lifted");
-
-        app.close_cart_transfer();
-        let now = app.now();
-        assert!(
-            app.transfer_fade().unwrap_or(0.0) > 0.9,
-            "leaving the mode did not start a veil"
-        );
-        app.tick_ms(now.saturating_add(400));
-        assert!(app.transfer_fade().is_none(), "the exit veil never lifted");
-    }
-
-    #[test]
     fn the_room_header_drops_in_and_lifts_out() {
         let mut app = App::new(Vec::new());
         app.phase = Phase::Shelf;
@@ -19075,7 +19045,7 @@ mod transfer_header_tests {
             app.transfer_header_offset() <= -80.0,
             "the header did not start above the screen"
         );
-        app.tick_ms(now.saturating_add(400));
+        app.tick_ms(now.saturating_add(HEADER_SLIDE_MS + 50));
         assert_eq!(app.transfer_header_offset(), 0.0, "the header never landed");
 
         app.close_cart_transfer();
@@ -19084,12 +19054,11 @@ mod transfer_header_tests {
             "the room closed before the header lifted"
         );
         let left = app.now();
-        app.tick_ms(left.saturating_add(140));
+        app.tick_ms(left.saturating_add(HEADER_SLIDE_MS / 2));
         let rising = app.transfer_header_offset();
         assert!(rising < -10.0, "the header did not lift: {rising}");
-        app.tick_ms(left.saturating_add(400));
+        app.tick_ms(left.saturating_add(HEADER_SLIDE_MS + 50));
         assert!(app.transfer.is_none(), "the room never closed");
-        assert!(app.transfer_fade().is_some(), "the shelf did not fade in");
     }
 }
 

@@ -56,8 +56,8 @@ fn enter_folder_mode(app: &mut App) {
         app.folder_mode(),
         "the SELECT hold did not enter folder mode"
     );
-    // Let the 280 ms header slide finish before the next key.
-    app.update(0.3);
+    // Let the 450 ms header slide finish before the next key.
+    app.update(0.6);
 }
 
 #[test]
@@ -202,6 +202,25 @@ fn entering_favorites_leaves_folder_mode() {
 }
 
 #[test]
+fn folder_mode_opens_from_the_favorites_rack() {
+    let mut app = app();
+    app.apply(Action::FfStart); // favourite the selected GBA cart
+    app.apply(Action::RewindStart); // L2 jumps to Favorites
+    assert_eq!(app.shelf_platform_name(), Some("收藏"));
+    assert_eq!(app.selected_stem(), Some("阿拉丁"));
+
+    enter_folder_mode(&mut app);
+    assert!(
+        app.folder_mode(),
+        "holding SELECT on Favorites did not open the folder"
+    );
+    let header = app.folder_header().expect("no folder header");
+    assert_eq!(header.platform, "GBA");
+    assert_eq!(header.folder, "动作");
+    assert_eq!(app.selected_stem(), Some("阿拉丁"));
+}
+
+#[test]
 fn search_is_named_after_the_folder() {
     let mut app = app();
     enter_folder_mode(&mut app);
@@ -297,7 +316,7 @@ fn entering_and_switching_write_the_folder_to_the_state_file() {
     assert_eq!(app.selected_stem(), Some("阿拉丁"));
     app.apply(Action::GbaDown(Btn::Select));
     app.update(1.01);
-    app.update(0.3);
+    app.update(0.6);
     let state = slot_store::read_slot_state(d.path());
     assert!(state.folder_mode);
     assert_eq!(state.folder_path.as_deref(), Some("动作"));
@@ -308,7 +327,7 @@ fn entering_and_switching_write_the_folder_to_the_state_file() {
 
     app.apply(Action::GbaDown(Btn::Select));
     app.update(1.01);
-    app.update(0.3);
+    app.update(0.6);
     let state = slot_store::read_slot_state(d.path());
     assert!(!state.folder_mode, "leaving the mode was not persisted");
 }
