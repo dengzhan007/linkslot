@@ -337,7 +337,7 @@
     "device.app.link.ending_hint": "A End link · B keep playing",
     "device.app.core.up_down_keys": "Up/Down",
     "device.app.clock.set_time": "Set time",
-    "device.app.guide.footer": "Page {page} / {pages}  ·  L/R or Up/Down to turn  ·  Start to restart  ·  B back",
+    "device.app.guide.footer": "Page {page} / {pages}  ·  Up/Down to scroll  ·  L/R to turn  ·  Start to restart  ·  B back",
     "device.app.guide.image_footer": "Image · page {page} / {pages}  ·  L/R to turn  ·  Start to restart  ·  B back",
     "device.app.keyboard.space": "Space",
     "device.app.keyboard.backspace": "Backspace",

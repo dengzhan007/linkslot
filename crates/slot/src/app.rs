@@ -1293,32 +1293,110 @@ pub struct GuideImage {
 
 #[derive(Debug)]
 enum GuidePage {
+    /// One scrollable text block: the whole TXT file, or one EPUB chapter.
     Text(Vec<String>),
     Image(Arc<GuideImage>),
 }
 
-/// Where the guide reader's page is stored inside a game's metadata.
+/// Where the guide reader's position is stored inside a game's metadata.  The
+/// value is `{"page": n, "scroll": m}`; a bare number is a bookmark written by
+/// the old fixed-page reader and is read as a page number.
 const GUIDE_PAGE_KEY: &str = "guide_page";
+
+/// Holding the D-pad scrolls one line after this beat, then at these rates.
+const GUIDE_REPEAT_DELAY_MS: Millis = 380;
+const GUIDE_REPEAT_MS: [Millis; 4] = [110, 85, 70, 60];
 
 /// A TXT/EPUB guide, opened from the in-game menu.  The game stays paused
 /// underneath; B returns to the menu rather than resuming immediately.
+///
+/// Text is not cut into fixed pages: `scroll` is the first visible line of the
+/// current text block and the D-pad moves it one line at a time, while L/R move
+/// a whole screen.  EPUB images are their own single screen.
 #[derive(Debug)]
 pub struct GuideView {
     title: String,
     pages: Vec<GuidePage>,
+    /// Index into `pages`, i.e. the current text block or image.
     page: usize,
+    /// First visible line of the current text block.
+    scroll: usize,
+    /// D-pad auto-repeat: direction, next step time, steps fired.
+    held: Option<(i32, Millis, usize)>,
 }
 
 impl GuideView {
-    fn page_count(&self) -> usize {
-        self.pages.len().max(1)
+    fn visible(&self) -> usize {
+        slot_ui::guide::visible_lines()
     }
 
-    fn page_lines(&self) -> Vec<String> {
+    fn lines(&self) -> &[String] {
         match self.pages.get(self.page) {
-            Some(GuidePage::Text(lines)) => lines.clone(),
-            _ => Vec::new(),
+            Some(GuidePage::Text(lines)) => lines,
+            _ => &[],
         }
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.lines().len().saturating_sub(self.visible())
+    }
+
+    fn clamp(&mut self) {
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    /// Screens this block occupies when turning with L/R.  A block whose last
+    /// screen would start exactly on a line boundary needs no extra one; the
+    /// bottom-aligned screen otherwise gets its own page.
+    fn screens_at(&self, page: usize) -> usize {
+        match self.pages.get(page) {
+            Some(GuidePage::Text(lines)) => {
+                let visible = self.visible();
+                let max = lines.len().saturating_sub(visible);
+                max / visible + 1 + usize::from(max % visible != 0)
+            }
+            Some(GuidePage::Image(_)) => 1,
+            None => 0,
+        }
+    }
+
+    fn page_count(&self) -> usize {
+        (0..self.pages.len())
+            .map(|page| self.screens_at(page))
+            .sum::<usize>()
+            .max(1)
+    }
+
+    /// Screen index inside the current block.  The bottom-aligned last screen
+    /// is one past the last line boundary, so it counts as its own page.
+    fn screen_of(&self, scroll: usize) -> usize {
+        let visible = self.visible();
+        let max = self.max_scroll();
+        scroll / visible
+            + usize::from(scroll == max && max % visible != 0)
+    }
+
+    fn scroll_of(&self, screen: usize) -> usize {
+        screen
+            .saturating_mul(self.visible())
+            .min(self.max_scroll())
+    }
+
+    /// Zero-based screen number across the whole guide.
+    fn page_number(&self) -> usize {
+        let before: usize = (0..self.page.min(self.pages.len()))
+            .map(|page| self.screens_at(page))
+            .sum();
+        before + self.screen_of(self.scroll)
+    }
+
+    fn window(&self) -> Vec<String> {
+        self.lines()
+            .iter()
+            .skip(self.scroll)
+            .take(self.visible())
+            .cloned()
+            .collect()
     }
 
     fn image(&self) -> Option<Arc<GuideImage>> {
@@ -1327,18 +1405,114 @@ impl GuideView {
             _ => None,
         }
     }
+
+    fn to_top(&mut self) {
+        self.page = 0;
+        self.scroll = 0;
+    }
+
+    fn scroll_by(&mut self, lines: i32) {
+        let max = self.max_scroll() as i32;
+        self.scroll = (self.scroll as i32 + lines).clamp(0, max) as usize;
+    }
+
+    /// L/R: one screen.  At a boundary the reader crosses into the neighbouring
+    /// block or image instead of stopping dead.  The bottom-aligned last screen
+    /// keeps the final line visible.
+    fn turn(&mut self, forward: bool) {
+        let screen = self.screen_of(self.scroll);
+        let screens = self.screens_at(self.page);
+        if forward {
+            if screen + 1 < screens {
+                self.scroll = self.scroll_of(screen + 1);
+            } else if self.page + 1 < self.pages.len() {
+                self.page += 1;
+                self.scroll = 0;
+            }
+        } else if screen > 0 {
+            self.scroll = self.scroll_of(screen - 1);
+        } else if self.page > 0 {
+            self.page -= 1;
+            self.scroll = self.max_scroll();
+        }
+        self.clamp();
+    }
+
+    /// Restore a bookmark by block and line.
+    fn seek(&mut self, page: usize, scroll: usize) {
+        self.page = page.min(self.pages.len().saturating_sub(1));
+        self.scroll = scroll;
+        self.clamp();
+    }
+
+    /// Restore an old bookmark, which counted whole screens.  It also keeps a
+    /// remembered position from overrunning a guide that got shorter.
+    fn seek_screen(&mut self, screen: usize) {
+        let mut left = screen;
+        for page in 0..self.pages.len() {
+            let screens = self.screens_at(page);
+            if left < screens {
+                self.page = page;
+                self.scroll = self.scroll_of(left);
+                self.clamp();
+                return;
+            }
+            left -= screens;
+        }
+        self.page = self.pages.len().saturating_sub(1);
+        self.scroll = self.max_scroll();
+    }
+
+    fn hold(&mut self, direction: i32, now: Millis) {
+        self.held = Some((direction, now.saturating_add(GUIDE_REPEAT_DELAY_MS), 0));
+    }
+
+    fn release(&mut self) {
+        self.held = None;
+    }
+
+    fn tick(&mut self, now: Millis) {
+        let Some((direction, due, fired)) = self.held else {
+            return;
+        };
+        if now < due {
+            return;
+        }
+        let before = self.scroll;
+        self.scroll_by(direction);
+        if self.scroll == before {
+            // At an edge: stop repeating instead of waking up for nothing.
+            self.held = None;
+            return;
+        }
+        let rate = GUIDE_REPEAT_MS[fired.min(GUIDE_REPEAT_MS.len() - 1)];
+        self.held = Some((direction, now.saturating_add(rate), fired + 1));
+    }
 }
 
-fn guide_text_pages(text: &str) -> Vec<GuidePage> {
+/// Everything one frame of the reader needs: the title, the visible window or
+/// image, and the position that keys the frontend's cached face.
+#[derive(Debug)]
+pub struct GuideFrame {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub image: Option<Arc<GuideImage>>,
+    /// Index of the current text block or image.
+    pub section: usize,
+    /// Zero-based screen number across the whole guide.
+    pub page: usize,
+    pub pages: usize,
+    pub scroll: usize,
+    pub max_scroll: usize,
+}
+
+fn guide_text_page(text: &str) -> Option<GuidePage> {
     let lines = slot_ui::text::wrap_paragraphs(
         text,
         slot_ui::guide::TEXT_PX,
         slot_ui::guide::TEXT_W,
     );
-    lines
-        .chunks(slot_ui::guide::LINES_PER_PAGE)
-        .map(|chunk| GuidePage::Text(chunk.to_vec()))
-        .collect()
+    (!lines.is_empty()).then_some(GuidePage::Text(lines))
 }
 
 fn decode_guide_image(bytes: &[u8]) -> Option<GuideImage> {
@@ -1384,16 +1558,20 @@ fn guide_epub_pages(blocks: Vec<crate::epub::Block>, lang: Language) -> Vec<Guid
     let mut pages = Vec::new();
     for block in blocks {
         match block {
-            crate::epub::Block::Text(text) => pages.extend(guide_text_pages(&text)),
+            crate::epub::Block::Text(text) => {
+                if let Some(page) = guide_text_page(&text) {
+                    pages.push(page);
+                }
+            }
             crate::epub::Block::Image { name, data } => {
                 if let Some(image) = decode_guide_image(&data) {
                     pages.push(GuidePage::Image(Arc::new(image)));
-                } else {
-                    pages.extend(guide_text_pages(&slot_i18n::t_args(
-                        lang,
-                        "device.app.guide.broken_image",
-                        &[("name", name.as_str())],
-                    )));
+                } else if let Some(page) = guide_text_page(&slot_i18n::t_args(
+                    lang,
+                    "device.app.guide.broken_image",
+                    &[("name", name.as_str())],
+                )) {
+                    pages.push(page);
                 }
             }
         }
@@ -5481,18 +5659,18 @@ impl App {
         self.guide.is_some()
     }
 
-    pub fn guide_page(&self) -> Option<(String, Vec<String>, usize, usize)> {
+    pub fn guide_frame(&self) -> Option<GuideFrame> {
         let guide = self.guide.as_ref()?;
-        Some((
-            guide.title.clone(),
-            guide.page_lines(),
-            guide.page,
-            guide.page_count(),
-        ))
-    }
-
-    pub fn guide_image(&self) -> Option<Arc<GuideImage>> {
-        self.guide.as_ref()?.image()
+        Some(GuideFrame {
+            title: guide.title.clone(),
+            lines: guide.window(),
+            image: guide.image(),
+            section: guide.page,
+            page: guide.page_number(),
+            pages: guide.page_count(),
+            scroll: guide.scroll,
+            max_scroll: guide.max_scroll(),
+        })
     }
 
     fn show_no_guide(&mut self) {
@@ -5531,7 +5709,7 @@ impl App {
                 }
             }
         } else {
-            guide_text_pages(&decode_guide_text(&bytes))
+            guide_text_page(&decode_guide_text(&bytes)).into_iter().collect()
         };
         if pages.is_empty() {
             self.show_no_guide();
@@ -5542,56 +5720,98 @@ impl App {
         } else {
             cart.title.clone()
         };
-        // Resume where this game was left: the page is written on close, and a
-        // shorter guide (or a replaced one) clamps instead of overrunning.
-        let start = slot_store::cart_meta::read(&root, cart.platform, &cart.rom, &cart.stem)
-            .and_then(|meta| meta.extra.get(GUIDE_PAGE_KEY).and_then(|page| page.as_u64()))
-            .unwrap_or(0) as usize;
-        let page = start.min(pages.len().saturating_sub(1));
+        let mut guide = GuideView {
+            title,
+            pages,
+            page: 0,
+            scroll: 0,
+            held: None,
+        };
+        // Resume where this game was left.  The position is written on close,
+        // and a shorter guide (or a replaced one) clamps instead of overrunning.
+        let saved = slot_store::cart_meta::read(&root, cart.platform, &cart.rom, &cart.stem)
+            .and_then(|meta| meta.extra.get(GUIDE_PAGE_KEY).cloned());
+        match saved {
+            Some(serde_json::Value::Object(saved)) => {
+                let page = saved.get("page").and_then(|page| page.as_u64()).unwrap_or(0);
+                let scroll = saved.get("scroll").and_then(|scroll| scroll.as_u64()).unwrap_or(0);
+                guide.seek(page as usize, scroll as usize);
+            }
+            Some(serde_json::Value::Number(number)) => {
+                if let Some(screen) = number.as_u64() {
+                    guide.seek_screen(screen as usize);
+                }
+            }
+            _ => {}
+        }
         self.utility = None;
-        self.guide = Some(GuideView { title, pages, page });
+        self.guide = Some(guide);
     }
 
-    /// Write the reader's page into this game's card metadata.  One small row
-    /// per close, never per turn, so the card is not written while reading.
-    fn save_guide_page(&mut self, page: usize) {
+    /// Write the reader's position into this game's card metadata.  One small
+    /// row per close, never per turn, so the card is not written while reading.
+    fn save_guide_position(&mut self, page: usize, scroll: usize) {
         let (Some(cart), Some(root)) = (self.playing_cart().cloned(), self.root.clone()) else {
             return;
         };
         let _ = slot_store::cart_meta::update(&root, &cart, |meta| {
-            meta.extra
-                .insert(GUIDE_PAGE_KEY.to_string(), serde_json::json!(page));
+            meta.extra.insert(
+                GUIDE_PAGE_KEY.to_string(),
+                serde_json::json!({"page": page, "scroll": scroll}),
+            );
         });
     }
 
     fn guide_input(&mut self, action: Action) {
+        let now = self.now();
         let Some(guide) = &mut self.guide else {
             return;
         };
         match action {
             Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
-                let page = guide.page;
+                let (page, scroll) = (guide.page, guide.scroll);
                 self.guide = None;
                 self.utility = Some((0, 0));
-                self.save_guide_page(page);
+                self.save_guide_position(page, scroll);
             }
-            // Start jumps back to the first page without losing the bookmark:
-            // closing now stores 0, exactly like reading it again from the top.
+            // Start jumps back to the first line without losing the bookmark:
+            // closing now stores the top, exactly like reading it again from
+            // the beginning.
             Action::GbaDown(Btn::Start) => {
-                guide.page = 0;
+                guide.release();
+                guide.to_top();
             }
-            Action::GbaDown(Btn::Up)
-            | Action::GbaDown(Btn::Left)
-            | Action::GbaDown(Btn::L1) => {
-                guide.page = guide.page.saturating_sub(1);
+            Action::GbaDown(Btn::Down) => {
+                guide.release();
+                guide.scroll_by(1);
+                guide.hold(1, now);
             }
-            Action::GbaDown(Btn::Down)
-            | Action::GbaDown(Btn::Right)
-            | Action::GbaDown(Btn::R1)
-            | Action::GbaDown(Btn::A) => {
-                guide.page = (guide.page + 1).min(guide.page_count().saturating_sub(1));
+            Action::GbaDown(Btn::Up) => {
+                guide.release();
+                guide.scroll_by(-1);
+                guide.hold(-1, now);
             }
-            _ => {}
+            Action::GbaUp(Btn::Down) | Action::GbaUp(Btn::Up) => guide.release(),
+            // Only the shoulder buttons turn pages: the D-pad is the slow
+            // scroll and must never jump a screen.
+            Action::GbaDown(Btn::L1) => {
+                guide.release();
+                guide.turn(false);
+            }
+            Action::GbaDown(Btn::R1) => {
+                guide.release();
+                guide.turn(true);
+            }
+            _ => guide.release(),
+        }
+    }
+
+    /// Run the D-pad auto-repeat.  Called from the frame timers, not from
+    /// input, so a held key keeps scrolling while the face is being rebuilt.
+    fn guide_tick(&mut self) {
+        let now = self.now();
+        if let Some(guide) = &mut self.guide {
+            guide.tick(now);
         }
     }
 
@@ -10308,6 +10528,7 @@ impl App {
     fn timers(&mut self) {
         self.poll_follow_ask();
         self.play_hold();
+        self.guide_tick();
         self.poll_about_hold();
         self.poll_wifi();
         self.poll_clock_sync();
@@ -17584,14 +17805,10 @@ mod web_refresh_tests {
         assert_eq!(decode_guide_text(&bytes), "中文攻略");
     }
 
-    #[test]
-    fn a_txt_guide_opens_pages_and_returns_to_the_game_menu() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+    fn txt_guide(root: &Path) {
         std::fs::create_dir_all(root.join("Games/GBA")).unwrap();
         std::fs::create_dir_all(root.join("Guides/GBA")).unwrap();
-        let rom = root.join("Games/GBA/Game.gba");
-        std::fs::write(&rom, b"rom").unwrap();
+        std::fs::write(root.join("Games/GBA/Game.gba"), b"rom").unwrap();
         std::fs::write(
             root.join("Guides/GBA/Game.txt"),
             (0..40)
@@ -17599,6 +17816,9 @@ mod web_refresh_tests {
                 .collect::<String>(),
         )
         .unwrap();
+    }
+
+    fn playing_app(root: &Path) -> App {
         let carts = slot_store::scan_quiet(root).unwrap();
         let mut app = App::new(carts);
         app.root = Some(root.to_path_buf());
@@ -17607,19 +17827,107 @@ mod web_refresh_tests {
         app.phase = Phase::Playing {
             cart: "Game".to_string(),
         };
+        app
+    }
+
+    #[test]
+    fn a_txt_guide_scrolls_by_line_and_turns_by_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        txt_guide(dir.path());
+        let mut app = playing_app(dir.path());
 
         app.open_guide();
-        let (_, lines, page, pages) = app.guide_page().expect("guide opened");
-        assert!(!lines.is_empty());
-        assert_eq!(page, 0);
-        assert!(pages > 1);
+        let frame = app.guide_frame().expect("guide opened");
+        assert_eq!(frame.lines.len(), slot_ui::guide::visible_lines());
+        assert_eq!((frame.scroll, frame.page, frame.section), (0, 0, 0));
+        assert!(frame.max_scroll > 0, "the fixture is too short to scroll");
 
         app.guide_input(Action::GbaDown(Btn::Down));
-        assert_eq!(app.guide_page().unwrap().2, 1);
+        assert_eq!(app.guide_frame().unwrap().scroll, 1, "Down did not move a line");
+        app.guide_input(Action::GbaDown(Btn::Up));
+        assert_eq!(app.guide_frame().unwrap().scroll, 0, "Up did not move a line");
+        app.guide_input(Action::GbaDown(Btn::L1));
+        assert_eq!(app.guide_frame().unwrap().scroll, 0, "L left the first screen");
+        app.guide_input(Action::GbaDown(Btn::R1));
+        assert_eq!(
+            app.guide_frame().unwrap().scroll,
+            slot_ui::guide::visible_lines(),
+            "R did not turn a whole screen"
+        );
+        app.guide_input(Action::GbaDown(Btn::A));
+        assert_eq!(
+            app.guide_frame().unwrap().scroll,
+            slot_ui::guide::visible_lines(),
+            "A must not turn pages any more"
+        );
+        app.guide_input(Action::GbaDown(Btn::Start));
+        assert_eq!(app.guide_frame().unwrap().scroll, 0, "Start did not rewind");
 
         app.guide_input(Action::GbaDown(Btn::B));
         assert!(!app.guide_open());
         assert_eq!(app.utility, Some((0, 0)));
+    }
+
+    #[test]
+    fn holding_a_dpad_key_keeps_scrolling() {
+        let dir = tempfile::tempdir().unwrap();
+        txt_guide(dir.path());
+        let mut app = playing_app(dir.path());
+        app.open_guide();
+
+        app.apply_at(Action::GbaDown(Btn::Down), 1_000);
+        assert_eq!(app.guide_frame().unwrap().scroll, 1);
+        app.tick_ms(1_300);
+        assert_eq!(
+            app.guide_frame().unwrap().scroll,
+            1,
+            "the repeat fired before its delay"
+        );
+        app.tick_ms(1_400);
+        assert_eq!(app.guide_frame().unwrap().scroll, 2);
+        app.tick_ms(1_600);
+        assert_eq!(app.guide_frame().unwrap().scroll, 3);
+
+        app.apply_at(Action::GbaUp(Btn::Down), 1_610);
+        app.tick_ms(2_500);
+        assert_eq!(
+            app.guide_frame().unwrap().scroll,
+            3,
+            "the repeat outlived the release"
+        );
+    }
+
+    #[test]
+    fn the_guide_bookmark_remembers_the_line_and_the_old_page_number() {
+        let dir = tempfile::tempdir().unwrap();
+        txt_guide(dir.path());
+        let mut app = playing_app(dir.path());
+
+        app.open_guide();
+        app.guide_input(Action::GbaDown(Btn::Down));
+        app.guide_input(Action::GbaDown(Btn::Down));
+        app.guide_input(Action::GbaDown(Btn::B));
+
+        app.open_guide();
+        let resumed = app.guide_frame().expect("guide reopened");
+        assert_eq!((resumed.page, resumed.scroll), (0, 2), "the line was lost");
+
+        // A bookmark from the fixed-page reader is still a page number.
+        let root = dir.path();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let cart = &carts[0];
+        slot_store::cart_meta::update(root, cart, |meta| {
+            meta.extra
+                .insert(GUIDE_PAGE_KEY.to_string(), serde_json::json!(1));
+        })
+        .unwrap();
+        app.open_guide();
+        let resumed = app.guide_frame().expect("guide reopened at the old page");
+        assert_eq!(
+            resumed.scroll,
+            slot_ui::guide::visible_lines(),
+            "an old page number did not land on that screen"
+        );
     }
 
     #[test]
@@ -17669,17 +17977,17 @@ mod web_refresh_tests {
         };
 
         app.open_guide();
-        let (_, lines, page, pages) = app.guide_page().expect("EPUB guide opened");
-        assert!(lines.iter().any(|line| line.contains("第一章")));
-        assert_eq!(page, 0);
-        assert!(pages > 1);
+        let frame = app.guide_frame().expect("EPUB guide opened");
+        assert!(frame.lines.iter().any(|line| line.contains("第一章")));
+        assert_eq!(frame.page, 0);
+        assert!(frame.pages > 1, "the EPUB has no second screen: {}", frame.pages);
         let mut found_image = false;
-        for _ in 0..pages {
-            if app.guide_image().is_some() {
+        for _ in 0..=frame.pages {
+            if app.guide_frame().is_some_and(|frame| frame.image.is_some()) {
                 found_image = true;
                 break;
             }
-            app.guide_input(Action::GbaDown(Btn::Down));
+            app.guide_input(Action::GbaDown(Btn::R1));
         }
         assert!(found_image, "EPUB image page was not built");
     }

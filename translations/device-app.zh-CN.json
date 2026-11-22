@@ -337,7 +337,7 @@
     "device.app.link.ending_hint": "A 结束联机 · B 继续游戏",
     "device.app.core.up_down_keys": "上/下",
     "device.app.clock.set_time": "设置时间",
-    "device.app.guide.footer": "第 {page} / {pages} 页  ·  L/R 或 上下翻页  ·  Start 从头  ·  B 返回",
+    "device.app.guide.footer": "第 {page} / {pages} 页  ·  上下滚动  ·  L/R 翻页  ·  Start 从头  ·  B 返回",
     "device.app.guide.image_footer": "图片 · 第 {page} / {pages} 页  ·  L/R 翻页  ·  Start 从头  ·  B 返回",
     "device.app.keyboard.space": "空格",
     "device.app.keyboard.backspace": "删除",

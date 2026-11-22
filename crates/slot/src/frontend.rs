@@ -134,7 +134,8 @@ pub struct Frontend {
     notice_shown: Option<(String, String, Option<u64>)>,
     utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>, Option<(usize, bool)>)>,
     guide_tex: Option<TexId>,
-    guide_shown: Option<(String, usize)>,
+    /// Title, block index, first visible line and scroll range of the face.
+    guide_shown: Option<(String, usize, usize, usize)>,
     /// The hold-to-leave card, built once: only the bar over it moves.
     hold_tex: Option<TexId>,
     nav_title: Option<TexId>,
@@ -478,25 +479,38 @@ impl Frontend {
     }
 
     fn draw_guide(&mut self, compositor: &mut Compositor) {
-        let Some((title, lines, page, pages)) = self.session.app().guide_page() else {
+        let Some(frame) = self.session.app().guide_frame() else {
             self.guide_shown = None;
             return;
         };
-        let key = (title.clone(), page);
+        let key = (
+            frame.title.clone(),
+            frame.section,
+            frame.scroll,
+            frame.max_scroll,
+        );
         if self.guide_shown.as_ref() != Some(&key) {
             let lang = self.session.app().language();
-            let face = if let Some(image) = self.session.app().guide_image() {
+            let face = if let Some(image) = &frame.image {
                 slot_ui::guide::image_face(
-                    &title,
+                    &frame.title,
                     &image.rgba,
                     image.width,
                     image.height,
-                    page,
-                    pages,
+                    frame.page,
+                    frame.pages,
                     lang,
                 )
             } else {
-                slot_ui::guide::page_face(&title, &lines, page, pages, lang)
+                slot_ui::guide::page_face(
+                    &frame.title,
+                    &frame.lines,
+                    frame.scroll,
+                    frame.max_scroll,
+                    frame.page,
+                    frame.pages,
+                    lang,
+                )
             };
             upload(compositor, &mut self.guide_tex, face);
             self.guide_shown = Some(key);
