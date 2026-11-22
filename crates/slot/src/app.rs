@@ -126,6 +126,10 @@ pub const TRANSFER_DUPLICATE_HOLD_MS: Millis = 1_000;
 /// can read the progress instead of seeing a one-frame flash.
 pub const TRANSFER_MIN_VISIBLE_MS: Millis = 1_000;
 
+/// The transfer mode opens and closes under a short black veil, so the quick
+/// menu / room screens are swapped with a fade instead of a hard cut.
+const TRANSFER_FADE_S: f32 = 0.24;
+
 const EJECT_HOLD_S: f32 = 0.35;
 
 const POWER_ON_S: f32 = 0.22;
@@ -1866,6 +1870,8 @@ pub struct App {
     /// The card is in the slot until a rejection/duplicate/completion ejects it.
     transfer_seated: bool,
     transfer_eject_at: Option<Millis>,
+    /// Start of the black veil around the last transfer-mode open/close.
+    transfer_fade_at: Option<Millis>,
     transfer_progress_started: Option<Millis>,
     transfer_done_pending: bool,
     transfer_faces: Option<TransferFaces>,
@@ -2418,6 +2424,7 @@ impl App {
             transfer_insert_stem: None,
             transfer_seated: false,
             transfer_eject_at: None,
+            transfer_fade_at: None,
             transfer_progress_started: None,
             transfer_done_pending: false,
             transfer_faces: None,
@@ -6942,6 +6949,7 @@ impl App {
         self.phase = Phase::Shelf;
         self.transfer = None;
         self.utility = Some((5, 0));
+        self.transfer_fade_at = Some(self.now());
     }
 
     fn transfer_rows(&self) -> (String, Vec<String>, usize) {
@@ -7098,6 +7106,7 @@ impl App {
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
         self.wifi_activity_finished();
+        self.transfer_fade_at = Some(self.now());
     }
 
     fn transfer_input(&mut self, action: Action) {
@@ -14675,6 +14684,15 @@ impl App {
         self.hud.toast_visible(self.now())
     }
 
+    /// The black veil that masks the quick-menu / transfer-room swap when the
+    /// mode opens or closes.  `None` once the veil has lifted.
+    pub fn transfer_fade(&self) -> Option<f32> {
+        let started = self.transfer_fade_at?;
+        let t = (self.now().saturating_sub(started) as f32 / (TRANSFER_FADE_S * 1000.0))
+            .clamp(0.0, 1.0);
+        (t < 1.0).then(|| 1.0 - ease(t))
+    }
+
     pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
         match self.link_network {
             LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
@@ -18915,5 +18933,28 @@ mod transfer_header_tests {
 
         app.tick_ms(now.saturating_add(2_000));
         assert!(!app.hud_toast_visible(), "the toast outlived its window");
+    }
+
+    #[test]
+    fn the_transfer_mode_fades_in_and_out() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        app.open_cart_transfer();
+        let now = app.now();
+        assert!(
+            app.transfer_fade().unwrap_or(0.0) > 0.9,
+            "entering the mode did not start a veil"
+        );
+        app.tick_ms(now.saturating_add(400));
+        assert!(app.transfer_fade().is_none(), "the entry veil never lifted");
+
+        app.close_cart_transfer();
+        let now = app.now();
+        assert!(
+            app.transfer_fade().unwrap_or(0.0) > 0.9,
+            "leaving the mode did not start a veil"
+        );
+        app.tick_ms(now.saturating_add(400));
+        assert!(app.transfer_fade().is_none(), "the exit veil never lifted");
     }
 }
