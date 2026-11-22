@@ -33,7 +33,7 @@ static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Ve
     OnceLock::new();
 use crate::boot_mods::{BootJob, BootSchedule};
 use crate::cart_transfer::{Stage as TransferStage, Transfer};
-use crate::core_picker::{Chip, CorePicker, Outcome, Press, CLOSE_MS, OPEN_MS};
+use crate::core_picker::{Chip, CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS, OPEN_MS};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
@@ -1816,6 +1816,8 @@ pub struct App {
     /// card face). None until the core page's faces are uploaded.
     core_tray_face: Option<TexId>,
     core_tray_label: Option<(TexId, u32, u32)>,
+    core_highlight_face: Option<TexId>,
+    core_running_face: Option<(TexId, u32, u32)>,
     core_faces_stem: Option<String>,
     core_socket_faces: Vec<TexId>,
     /// Chip faces keyed by platform, then core index.
@@ -2375,6 +2377,8 @@ impl App {
             core_lid_face: None,
             core_tray_face: None,
             core_tray_label: None,
+            core_highlight_face: None,
+            core_running_face: None,
             core_faces_stem: None,
             core_socket_faces: Vec::new(),
             core_chip_faces: Vec::new(),
@@ -5440,6 +5444,14 @@ impl App {
 
     pub fn core_picker_chip(&self) -> Option<Chip> {
         self.core_picker.as_ref().map(|p| p.chip(self.now()))
+    }
+
+    pub fn core_picker_layout(&self) -> Option<ThreeLayout> {
+        self.core_picker.as_ref().and_then(|p| p.layout())
+    }
+
+    pub fn core_picker_active(&self) -> Option<Core> {
+        self.core_picker.as_ref().map(|p| p.active())
     }
 
     pub fn game_menu_open(&self) -> bool {
@@ -10354,6 +10366,22 @@ impl App {
         if self.core_picker.as_ref().is_some_and(|p| p.finished(now)) {
             self.core_picker = None;
         }
+        // The Web extension-pack page can add/remove a core while the picker is
+        // open.  The options are a snapshot; when the card changes underneath,
+        // close the page instead of drawing a chip that is already gone.
+        let packs_changed = self.core_picker.as_ref().is_some_and(|picker| {
+            let Some(root) = self.root.as_deref() else {
+                return false;
+            };
+            let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+                return false;
+            };
+            slot_store::available_options(root, cart.platform).as_slice() != picker.options()
+        });
+        if packs_changed {
+            self.core_picker = None;
+            self.hud.toast(Toast::PacksChanged, now);
+        }
         if !self.on_shelf() {
             self.shelf_mut().release_hold();
         }
@@ -11633,6 +11661,14 @@ impl App {
         self.core_tray_label = Some(label);
     }
 
+    pub fn set_core_highlight_face(&mut self, face: TexId) {
+        self.core_highlight_face = Some(face);
+    }
+
+    pub fn set_core_running_face(&mut self, face: (TexId, u32, u32)) {
+        self.core_running_face = Some(face);
+    }
+
     pub fn set_network_face(&mut self, face: TexId) {
         self.network_face = Some(face);
     }
@@ -12713,6 +12749,117 @@ impl App {
         }
     }
 
+    /// One chip on the 3-core picker, at a board-space anchor (body top-left).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_picker_chip(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        board: Placed,
+        core: Core,
+        u: f32,
+        v: f32,
+        turn: f32,
+        alpha: f32,
+        lift: f32,
+        shake: f32,
+    ) {
+        let zoom = board_zoom(board);
+        let core_zoom = zoom * slot_ui::core_chip_scale(platform);
+        if lift > 0.0 {
+            if let Some(tex) = self.core_chip_shadow_face {
+                let (cx, cy) = on_board_for(
+                    platform,
+                    board,
+                    u + 19.0 * slot_ui::core_chip_scale(platform),
+                    v + 29.4 * slot_ui::core_chip_scale(platform),
+                );
+                let (w, h) = (SHADOW_W as f32 * core_zoom, SHADOW_H as f32 * core_zoom);
+                out.push(Draw::Tex {
+                    x: cx - w / 2.0,
+                    y: cy - h / 2.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 0.6 * lift * alpha.min(1.0),
+                });
+            }
+        }
+        let Some(tex) = self
+            .core_chip_faces
+            .get(platform.index())
+            .and_then(|row| row.get(core.index()))
+            .copied()
+        else {
+            return;
+        };
+        let (x, y) = on_board_for(platform, board, u, v - HOP_LIFT * lift);
+        let body = Placed {
+            x: x + shake,
+            y,
+            w: CHIP_W as f32 * core_zoom,
+            h: CHIP_H as f32 * core_zoom,
+        };
+        let at = grown(body, TURN_PAD as f32 * zoom);
+        out.push(Draw::Turned {
+            x: at.x.round(),
+            y: at.y.round(),
+            w: at.w,
+            h: at.h,
+            tex,
+            alpha,
+            turn,
+        });
+    }
+
+    fn draw_picker_highlight(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        board: Placed,
+        u: f32,
+        v: f32,
+        alpha: f32,
+    ) {
+        let Some(tex) = self.core_highlight_face else {
+            return;
+        };
+        let zoom = board_zoom(board);
+        let (x, y) = on_board_for(platform, board, u, v);
+        out.push(Draw::Tex {
+            x: (x - 4.0 * zoom).round(),
+            y: (y - 4.0 * zoom).round(),
+            w: 67.0 * zoom,
+            h: 49.0 * zoom,
+            tex,
+            alpha,
+        });
+    }
+
+    fn draw_picker_running(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        board: Placed,
+        u: f32,
+        v: f32,
+        alpha: f32,
+    ) {
+        let Some((tex, w, h)) = self.core_running_face else {
+            return;
+        };
+        let zoom = board_zoom(board);
+        let (x, y) = on_board_for(platform, board, u + 61.0 / 1.55, v + 9.0 / 1.548);
+        out.push(Draw::Tex {
+            x: x.round(),
+            y: y.round(),
+            w: w as f32 * zoom,
+            h: h as f32 * zoom,
+            tex,
+            alpha,
+        });
+    }
+
     fn draw_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         out.push(Draw::Rect {
             x: 0.0,
@@ -12748,7 +12895,7 @@ impl App {
             .unwrap_or(Platform::Gba);
         let options = picker.options();
         let single = options.len() <= 1;
-        let three = options.len() > 2;
+        let three = picker.is_three();
         let now = self.now();
         let progress = picker.openness(now);
         let lift = lift_of(progress);
@@ -12837,81 +12984,174 @@ impl App {
                     });
                 }
             }
-            let single_spot = if single {
-                Some(slot_ui::single_core_spot(platform))
-            } else {
-                None
-            };
-            for (position, core) in options.iter().enumerate() {
-                let Some(tex) = self.core_socket_faces.get(core.index()).copied() else {
-                    continue;
-                };
-                let (socket_u, socket_v) = match slot_ui::core_slot(platform, options.len(), position) {
-                    Some((u, v)) => (u, v),
-                    None => match single_spot {
-                        Some((u, v, _, _)) => (u, v),
-                        None => (SOCKET_U.get(position).copied().unwrap_or(SOCKET_U[0]), SOCKET_V),
-                    },
-                };
-                let (x, y) = on_board_for(platform, board, socket_u, socket_v);
-                out.push(Draw::Tex {
-                    x: x.round(),
-                    y: y.round(),
-                    w: SOCKET_W as f32 * core_zoom,
-                    h: SOCKET_H as f32 * core_zoom,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-
-            let chip = picker.chip(now);
-            let (u, chip_v) = match single_spot {
-                Some((_, _, u, v)) => (u, v),
-                None => slot_ui::chip_place(platform, options.len(), chip.across).unwrap_or((
-                    CHIP_U[0] + (CHIP_U[1] - CHIP_U[0]) * chip.across,
-                    CHIP_V,
-                )),
-            };
-            if chip.lift > 0.0 {
-                if let Some(tex) = self.core_chip_shadow_face {
-                    let (cx, cy) = on_board_for(platform, board, u + 19.0 * slot_ui::core_chip_scale(platform), chip_v + 29.4 * slot_ui::core_chip_scale(platform));
-                    let (w, h) = (SHADOW_W as f32 * core_zoom, SHADOW_H as f32 * core_zoom);
+            if three {
+                let layout = picker.layout().expect("three-core picker without a layout");
+                let seats = [layout.slot1, layout.slot2, layout.tray];
+                for (position, core) in seats.iter().enumerate() {
+                    let Some(tex) = self.core_socket_faces.get(core.index()).copied() else {
+                        continue;
+                    };
+                    let Some((socket_u, socket_v)) =
+                        slot_ui::core_slot(platform, 3, position)
+                    else {
+                        continue;
+                    };
+                    let (x, y) = on_board_for(platform, board, socket_u, socket_v);
                     out.push(Draw::Tex {
-                        x: cx - w / 2.0,
-                        y: cy - h / 2.0,
-                        w,
-                        h,
+                        x: x.round(),
+                        y: y.round(),
+                        w: SOCKET_W as f32 * core_zoom,
+                        h: SOCKET_H as f32 * core_zoom,
                         tex,
-                        alpha: 0.6 * chip.lift * lift,
+                        alpha: 1.0,
                     });
                 }
-            }
-            let face = match chip.seated {
-                Some(core) => self
-                    .core_chip_faces
-                    .get(platform.index())
-                    .and_then(|row| row.get(core.index()))
-                    .copied(),
-                None => self.core_blank_chip_faces.get(platform.index()).copied(),
-            };
-            if let Some(tex) = face {
-                let (x, y) = on_board_for(platform, board, u, chip_v - HOP_LIFT * chip.lift);
-                let body = Placed {
-                    x: x + chip.shake,
-                    y,
-                    w: CHIP_W as f32 * core_zoom,
-                    h: CHIP_H as f32 * core_zoom,
+
+                let selected = picker.selected_pos();
+                let shake = picker.chip(now).shake;
+                if let Some(q) = picker.swap_progress(now) {
+                    let (u0, v0) = slot_ui::core_chip(platform, 0).unwrap();
+                    self.draw_picker_chip(
+                        out, platform, board, layout.slot1, u0, v0, 0.0, 1.0, 0.0, 0.0,
+                    );
+                    let (from_u, from_v) = slot_ui::core_chip(platform, 2).unwrap();
+                    let (to_u, to_v) = slot_ui::core_chip(platform, 1).unwrap();
+                    let e = ease(q);
+                    let arc = (std::f32::consts::PI * q).sin();
+                    let incoming_u = from_u + (to_u - from_u) * e;
+                    let incoming_v = from_v + (to_v - from_v) * e;
+                    self.draw_picker_chip(
+                        out,
+                        platform,
+                        board,
+                        layout.slot2,
+                        incoming_u,
+                        incoming_v,
+                        slot_ui::CHIP_TIP * arc,
+                        1.0,
+                        arc,
+                        0.0,
+                    );
+                    let outgoing_u = to_u + (from_u - to_u) * e;
+                    let outgoing_v = to_v + (from_v - to_v) * e;
+                    self.draw_picker_chip(
+                        out,
+                        platform,
+                        board,
+                        layout.tray,
+                        outgoing_u,
+                        outgoing_v,
+                        -slot_ui::CHIP_TIP * arc,
+                        1.0,
+                        arc,
+                        0.0,
+                    );
+                } else {
+                    for (position, core) in seats.iter().enumerate() {
+                        let Some((u, v)) = slot_ui::core_chip(platform, position) else {
+                            continue;
+                        };
+                        let alpha = if position == 2 && selected != 2 {
+                            0.55
+                        } else {
+                            1.0
+                        };
+                        let chip_shake = if position == selected { shake } else { 0.0 };
+                        self.draw_picker_chip(
+                            out, platform, board, *core, u, v, 0.0, alpha, 0.0, chip_shake,
+                        );
+                    }
+                    if let Some((u, v)) = slot_ui::core_chip(platform, selected) {
+                        self.draw_picker_highlight(out, platform, board, u, v, lift);
+                    }
+                    let active = picker.active();
+                    if let Some(position) = seats.iter().position(|core| *core == active) {
+                        if let Some((u, v)) = slot_ui::core_chip(platform, position) {
+                            self.draw_picker_running(out, platform, board, u, v, lift);
+                        }
+                    }
+                }
+            } else {
+                let single_spot = if single {
+                    Some(slot_ui::single_core_spot(platform))
+                } else {
+                    None
                 };
-                let at = grown(body, TURN_PAD as f32 * zoom);
-                out.push(Draw::Turned {
-                    x: at.x.round(),
-                    y: at.y.round(),
-                    w: at.w,
-                    h: at.h,
-                    tex,
-                    alpha: 1.0,
-                    turn: chip.tip,
-                });
+                for (position, core) in options.iter().enumerate() {
+                    let Some(tex) = self.core_socket_faces.get(core.index()).copied() else {
+                        continue;
+                    };
+                    let (socket_u, socket_v) =
+                        match slot_ui::core_slot(platform, options.len(), position) {
+                            Some((u, v)) => (u, v),
+                            None => match single_spot {
+                                Some((u, v, _, _)) => (u, v),
+                                None => (
+                                    SOCKET_U.get(position).copied().unwrap_or(SOCKET_U[0]),
+                                    SOCKET_V,
+                                ),
+                            },
+                        };
+                    let (x, y) = on_board_for(platform, board, socket_u, socket_v);
+                    out.push(Draw::Tex {
+                        x: x.round(),
+                        y: y.round(),
+                        w: SOCKET_W as f32 * core_zoom,
+                        h: SOCKET_H as f32 * core_zoom,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+
+                let chip = picker.chip(now);
+                let (u, chip_v) = match single_spot {
+                    Some((_, _, u, v)) => (u, v),
+                    None => slot_ui::chip_place(platform, options.len(), chip.across).unwrap_or((
+                        CHIP_U[0] + (CHIP_U[1] - CHIP_U[0]) * chip.across,
+                        CHIP_V,
+                    )),
+                };
+                if chip.lift > 0.0 {
+                    if let Some(tex) = self.core_chip_shadow_face {
+                        let (cx, cy) = on_board_for(platform, board, u + 19.0 * slot_ui::core_chip_scale(platform), chip_v + 29.4 * slot_ui::core_chip_scale(platform));
+                        let (w, h) = (SHADOW_W as f32 * core_zoom, SHADOW_H as f32 * core_zoom);
+                        out.push(Draw::Tex {
+                            x: cx - w / 2.0,
+                            y: cy - h / 2.0,
+                            w,
+                            h,
+                            tex,
+                            alpha: 0.6 * chip.lift * lift,
+                        });
+                    }
+                }
+                let face = match chip.seated {
+                    Some(core) => self
+                        .core_chip_faces
+                        .get(platform.index())
+                        .and_then(|row| row.get(core.index()))
+                        .copied(),
+                    None => self.core_blank_chip_faces.get(platform.index()).copied(),
+                };
+                if let Some(tex) = face {
+                    let (x, y) = on_board_for(platform, board, u, chip_v - HOP_LIFT * chip.lift);
+                    let body = Placed {
+                        x: x + chip.shake,
+                        y,
+                        w: CHIP_W as f32 * core_zoom,
+                        h: CHIP_H as f32 * core_zoom,
+                    };
+                    let at = grown(body, TURN_PAD as f32 * zoom);
+                    out.push(Draw::Turned {
+                        x: at.x.round(),
+                        y: at.y.round(),
+                        w: at.w,
+                        h: at.h,
+                        tex,
+                        alpha: 1.0,
+                        turn: chip.tip,
+                    });
+                }
             }
         }
 
@@ -12963,8 +13203,16 @@ impl App {
         let legend_y = if three { 430.0 } else { CORE_LEGEND_Y };
         if faces.len() >= 3 {
             let cancel = faces[0];
-            let swap = faces[1];
-            let choose = faces[2];
+            let swap = if three {
+                faces.get(6).copied().unwrap_or(faces[1])
+            } else {
+                faces[1]
+            };
+            let choose = if three && picker.selected_pos() == 2 {
+                faces.get(7).copied().unwrap_or(faces[2])
+            } else {
+                faces[2]
+            };
             let right = BOARD_X + BOARD_W as f32;
             let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
             let mut hints = vec![(cancel.0, cancel.1, BOARD_X)];
@@ -13848,7 +14096,14 @@ impl App {
         let options = slot_store::available_options(&root, cart.platform);
         let now = self.now();
         let seat = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
-        let mut picker = CorePicker::open(seat, options, now);
+        let mut picker = if options.len() > 2 && cart.platform == Platform::Gba {
+            let alt = slot_store::tray_alt(&root, cart.platform)
+                .filter(|core| options.contains(core))
+                .or_else(|| options.contains(&Core::Gpsp).then_some(Core::Gpsp));
+            CorePicker::open_three(seat, options, alt, now)
+        } else {
+            CorePicker::open(seat, options, now)
+        };
         if self.core_faces_ready() {
             picker.start(now);
         }
@@ -13893,7 +14148,24 @@ impl App {
         };
         let outcome = picker.press(press, now);
         if let Outcome::Write(core) = outcome {
+            let Some(root) = self.root.clone() else {
+                return;
+            };
+            // A pack can be removed through the Web while this page is open:
+            // never write a core whose .so is no longer on the card.
+            if !core.is_available(&root) {
+                self.core_picker = None;
+                self.hud.toast(Toast::CoreMissing, now);
+                return;
+            }
             self.write_core(core);
+            if let Some(cart) = self.shelf().carts.get(self.shelf().index) {
+                if cart.platform == Platform::Gba && core != Core::Mgba {
+                    if let Err(error) = slot_store::write_tray_alt(&root, cart.platform, core) {
+                        eprintln!("slot: core: could not write core_tray.txt: {error}");
+                    }
+                }
+            }
         }
     }
 
@@ -17491,6 +17763,12 @@ impl App {
 
     pub fn toast(&self) -> Option<Toast> {
         self.hud.said(self.now())
+    }
+
+    /// A cart asked for a core that is no longer on the card (for example an
+    /// extension pack removed from the Web page); the launch fell back.
+    pub(crate) fn note_missing_core(&mut self) {
+        self.hud.toast(Toast::CoreMissing, self.now());
     }
 
     pub fn card_alarm(&self) -> bool {

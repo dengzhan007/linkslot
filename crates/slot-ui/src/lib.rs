@@ -56,7 +56,7 @@ pub use board::{
     lid_from, lid_from_for, lift_of, network_chip_face, network_chip_face_scaled, network_chip_face_scaled_cover,
     network_chip_face_scaled_marked, network_chip_face_scaled_unlit, network_spot, on_board, on_board_for, padded, rom_marking, rom_marking_face, shelf_cart, shelf_cart_at,
     NETWORK_H, NETWORK_U, NETWORK_V, NETWORK_W,
-    chip_along, chip_place, core_slot, multi_core_slot, single_core_spot, slide_of, slide_up_for, SFC_SLOT_PITCH, socket_face, Placed, BOARD_H, BOARD_W, BOARD_X, BOARD_Y, CAVITIES,
+    chip_along, chip_highlight_face, chip_place, core_chip, core_slot, multi_core_slot, running_pill_face, single_core_spot, slide_of, slide_up_for, SFC_SLOT_PITCH, socket_face, Placed, BOARD_H, BOARD_W, BOARD_X, BOARD_Y, CAVITIES,
     CHIP_H, CHIP_TIP, CHIP_U, CHIP_V, CHIP_W, HOP_LIFT, LID_TURN, ROM_H, ROM_W, ROM_X, ROM_Y,
     SHADOW_H, SHADOW_W, SLIDE_SHARE, SLIDE_UP, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
     TRAY_CHIP_U, TRAY_CHIP_V, TRAY_PLATE_H, TRAY_PLATE_U, TRAY_PLATE_V, TRAY_PLATE_W, TRAY_SOCKET_U, TRAY_SOCKET_V,

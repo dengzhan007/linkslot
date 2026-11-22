@@ -1151,13 +1151,8 @@ fn choosing_a_core_writes_it_and_closes() {
     );
 }
 
-#[test]
-fn a_third_gba_core_is_selectable_and_written() {
-    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    let core_dir = d
-        .path()
-        .join(slot::root::SYSTEM_CORES)
-        .join("armgba");
+fn install_armgba(root: &Path) {
+    let core_dir = root.join(slot::root::SYSTEM_CORES).join("armgba");
     std::fs::create_dir_all(&core_dir).unwrap();
     std::fs::write(
         core_dir.join(format!(
@@ -1167,21 +1162,105 @@ fn a_third_gba_core_is_selectable_and_written() {
         b"",
     )
     .unwrap();
+}
+
+#[test]
+fn a_third_gba_core_is_selectable_and_written() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
 
     let mut app = App::boot(d.path());
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
+    let layout = app.core_picker_layout().expect("no three-core layout");
+    assert_eq!(
+        (layout.slot1, layout.slot2, layout.tray),
+        (Core::Mgba, Core::Gpsp, Core::Armgba)
+    );
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Armgba));
-    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
 
+    app.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         slot_store::core_for(d.path(), "Emerald"),
         Core::Armgba,
         "the third GBA core was not written"
+    );
+    let layout = app.core_picker_layout().expect("the swap lost the layout");
+    assert_eq!(
+        (layout.slot1, layout.slot2, layout.tray),
+        (Core::Mgba, Core::Armgba, Core::Gpsp),
+        "armGBA did not swap into slot 2"
+    );
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(
+        slot_store::tray_alt(d.path(), Platform::Gba),
+        Some(Core::Armgba),
+        "the hot socket's last alternative was not remembered"
+    );
+}
+
+#[test]
+fn the_three_core_picker_draws_through_the_swap() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    let _ = frame(&app);
+    app.apply(Action::GbaDown(Btn::Right));
+    let _ = frame(&app);
+    app.apply(Action::GbaDown(Btn::Right));
+    let _ = frame(&app);
+    app.apply(Action::GbaDown(Btn::A));
+    let _ = frame(&app);
+}
+
+#[test]
+fn removing_the_extension_pack_closes_the_core_picker() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert!(app.core_picker().is_some());
+
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("armgba")).unwrap();
+    app.update(0.1);
+
+    assert_eq!(app.core_picker(), None, "the stale picker stayed open");
+    assert_eq!(app.toast(), Some(slot_ui::Toast::PacksChanged));
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert!(app.core_picker_layout().is_none(), "the 2-core board grew a tray");
+}
+
+#[test]
+fn confirming_a_removed_core_does_not_write_it() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.apply(Action::GbaDown(Btn::Right));
+    app.apply(Action::GbaDown(Btn::Right));
+
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("armgba")).unwrap();
+    app.apply(Action::GbaDown(Btn::A));
+
+    assert_eq!(app.core_picker(), None, "the picker stayed on a removed core");
+    assert_eq!(app.toast(), Some(slot_ui::Toast::CoreMissing));
+    assert_eq!(
+        slot_store::core_for(d.path(), "Emerald"),
+        Core::Mgba,
+        "a removed core was written into selected_core"
     );
 }
 

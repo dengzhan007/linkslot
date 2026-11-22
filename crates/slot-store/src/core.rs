@@ -5,6 +5,10 @@ use slot_model::{core as model_core, CoreSpec, Platform};
 
 pub const SELECTED_CORE_FILE: &str = "linkSlot/Config/selected_core.txt";
 
+/// Which alternative core (gpSP or armGBA) was last in the GBA hot socket.
+/// The picker uses it so returning to mGBA does not need to swap the spare.
+pub const TRAY_ALT_FILE: &str = "linkSlot/Config/core_tray.txt";
+
 /// 前端可以直接选择/加载的核心。
 ///
 /// 具体的身份与能力（动态库名、显示名、可运行机种、固定选项、颜色校正）
@@ -189,4 +193,16 @@ pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
 
 pub fn write_selected_core(root: &Path, stem: &str, core: Core) -> std::io::Result<()> {
     crate::ini::write(root, SELECTED_CORE_FILE, stem, core.as_str())
+}
+
+/// The remembered alternative core for a platform's hot socket.
+pub fn tray_alt(root: &Path, platform: Platform) -> Option<Core> {
+    crate::ini::value(root, TRAY_ALT_FILE, platform.dir_name())
+        .as_deref()
+        .and_then(Core::parse)
+        .filter(|core| *core != Core::Mgba && core.runs(platform))
+}
+
+pub fn write_tray_alt(root: &Path, platform: Platform, core: Core) -> std::io::Result<()> {
+    crate::ini::write(root, TRAY_ALT_FILE, platform.dir_name(), core.as_str())
 }

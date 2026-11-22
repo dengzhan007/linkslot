@@ -372,6 +372,21 @@ pub fn core_slot(platform: Platform, count: usize, position: usize) -> Option<(f
     multi_core_slot(platform, position).map(|(u, v, _, _)| (u, v))
 }
 
+/// 3 核选择器里第 `position` 个座位的芯片位置（板坐标）。
+///
+/// 0 = 槽 1，1 = 槽 2，2 = 托盘。其它平台 / 越界返回 `None`。
+pub fn core_chip(platform: Platform, position: usize) -> Option<(f32, f32)> {
+    if platform != Platform::Gba {
+        return None;
+    }
+    match position {
+        0 => Some((CHIP_U[0], CHIP_V)),
+        1 => Some((CHIP_U[1], CHIP_V)),
+        2 => Some((TRAY_CHIP_U, TRAY_CHIP_V)),
+        _ => None,
+    }
+}
+
 /// 芯片在选择器中的位置（板坐标），`across` ∈ 0..=1，按 `count` 个选项分段。
 ///
 /// 2 个选项沿用两槽插值；GBA 的第 3 个选项从槽 2 继续向下落到托盘位。
@@ -1064,6 +1079,88 @@ pub fn chip_shadow_face() -> CartFace {
         }
     }
     CartFace { rgba, w, h }
+}
+
+/// The teal outline drawn around the highlighted chip on a 3-core picker.
+pub fn chip_highlight_face() -> CartFace {
+    const W: u32 = 67;
+    const H: u32 = 49;
+    const OUTER: (f32, f32, f32, f32, f32) = (2.0, 2.0, 63.0, 45.0, 8.0);
+    const INK: [u8; 4] = [47, 212, 176, 255];
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let d = rounded_distance(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                OUTER.0,
+                OUTER.1,
+                OUTER.2,
+                OUTER.3,
+                OUTER.4,
+            );
+            let alpha = if d.abs() <= 1.4 {
+                235.0
+            } else if d > 0.0 && d <= 4.0 {
+                90.0 * (1.0 - d / 4.0)
+            } else {
+                0.0
+            };
+            if alpha <= 0.0 {
+                continue;
+            }
+            let at = ((y * W + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[INK[0], INK[1], INK[2], alpha as u8]);
+        }
+    }
+    CartFace { rgba, w: W, h: H }
+}
+
+/// A small "running" capsule, tinted green, for the active chip.
+pub fn running_pill_face(text: &str) -> CartFace {
+    let Some(font) = text::label_font() else {
+        return CartFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let px = 10.0;
+    let ink_w = text::line_width(font, text, px, text::tracking(px));
+    let w = (ink_w + 14.0).ceil().max(30.0) as u32;
+    let h = 18u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let d = rounded_distance(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                0.5,
+                0.5,
+                w as f32 - 1.0,
+                h as f32 - 1.0,
+                6.0,
+            );
+            if d > 0.0 {
+                continue;
+            }
+            let at = ((y * w + x) * 4) as usize;
+            if d > -1.2 {
+                rgba[at..at + 4].copy_from_slice(&[91, 231, 155, 200]);
+            } else {
+                rgba[at..at + 4].copy_from_slice(&[12, 19, 15, 235]);
+            }
+        }
+    }
+    let layout = text::fit(font, text, (w - 8) as f32, 1, px, 8.0);
+    text::draw_centred(&mut rgba, w, h, &layout, [145, 236, 181]);
+    CartFace { rgba, w, h }
+}
+
+fn rounded_distance(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (px - (x + w / 2.0)).abs() - (w / 2.0 - r);
+    let qy = (py - (y + h / 2.0)).abs() - (h / 2.0 - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
 }
 
 fn name_layout(core: Core, max_w: f32) -> Option<text::Layout> {

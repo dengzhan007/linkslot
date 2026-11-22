@@ -877,7 +877,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         else {
             return;
         };
+        let recorded = slot_store::core_for(&self.root, stem);
         let core = slot_store::core_for_platform(&self.root, stem, platform);
+        if recorded != core && !recorded.is_available(&self.root) {
+            // The selected_core record outlived its extension pack.  Keep the
+            // record (reinstall restores it) but say why this launch changed.
+            self.app.note_missing_core();
+        }
         let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
         let cheevos =
             match crate::cheevos::load_for_game(&self.root, platform.dir_name(), &sha256, stem) {

@@ -911,6 +911,10 @@ impl Frontend {
             .collect();
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
         let shadow = cart(faces.chip_shadow);
+        let highlight = cart(faces.core_highlight);
+        let running_face = faces.core_running;
+        let (running_w, running_h) = (running_face.w, running_face.h);
+        let running = cart(running_face);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
         let tray_label = up(faces.tray_label);
@@ -1005,6 +1009,8 @@ impl Frontend {
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_tray_face(tray);
         app.set_core_tray_label(tray_label);
+        app.set_core_highlight_face(highlight);
+        app.set_core_running_face((running, running_w, running_h));
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
         app.set_link_mode_faces(modes);
@@ -3091,6 +3097,8 @@ struct UiFaces {
     chip_shadow: CartFace,
     tray: UndoFace,
     tray_label: UndoFace,
+    core_highlight: CartFace,
+    core_running: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
     link_modes: Vec<UndoFace>,
@@ -3190,6 +3198,11 @@ impl UiFaces {
                 12.0,
                 [0x7a, 0x80, 0x8f],
             ),
+            core_highlight: slot_ui::chip_highlight_face(),
+            core_running: slot_ui::running_pill_face(slot_i18n::t(
+                lang,
+                "device.app.core.running",
+            )),
             core_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 arrows_hint_face(slot_i18n::t(lang, "device.app.core.switch")),
@@ -3197,6 +3210,8 @@ impl UiFaces {
                 hint_face("Y", slot_i18n::t(lang, "device.app.core.switch_net_chip")),
                 hint_face("X", slot_i18n::t(lang, "device.app.core.front_cover")),
                 hint_face(slot_i18n::t(lang, "device.app.core.up_down_keys"), slot_i18n::t(lang, "device.app.core.up_down_switch")),
+                arrows_hint_face(slot_i18n::t(lang, "device.app.core.select")),
+                hint_face("A", slot_i18n::t(lang, "device.app.core.swap")),
             ],
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text(lang))).collect(),
             link_modes: [
