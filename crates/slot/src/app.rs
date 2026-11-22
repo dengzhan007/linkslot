@@ -1993,6 +1993,9 @@ pub struct App {
     wifi_off_job: Option<WifiJob>,
     wifi_off_retry_at: Millis,
     shelf_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// Bottom hints while a transfer room is open: A sends the selected cart,
+    /// M leaves the room.  The shelf's Y/X/B legend is meaningless there.
+    transfer_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// Gold star pinned to the selected cartridge when it is favorited.
     favorite_star: Option<(TexId, u32, u32)>,
     headphones: bool,
@@ -2514,6 +2517,7 @@ impl App {
             wifi_off_job: None,
             wifi_off_retry_at: 0,
             shelf_legend: (Vec::new(), Vec::new()),
+            transfer_legend: (Vec::new(), Vec::new()),
             favorite_star: None,
             headphones: false,
             headphones_at: 0,
@@ -4233,6 +4237,14 @@ impl App {
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.shelf_legend = (left, right);
+    }
+
+    pub fn set_transfer_legend_faces(
+        &mut self,
+        left: Vec<(TexId, u32)>,
+        right: Vec<(TexId, u32)>,
+    ) {
+        self.transfer_legend = (left, right);
     }
 
     pub fn set_favorite_star(&mut self, face: TexId, w: u32, h: u32) {
@@ -11333,10 +11345,18 @@ impl App {
                     || self.keyboard.is_some()
                     || self.search_results.is_some()
                     || self.sync_insert.is_some()
+                    || self.transfer_view().is_some()
                     || !matches!(self.shelf_sync, ShelfSync::Idle);
                 if !covered {
                     self.draw_shelf_playtime(out);
-                    draw_shelf_legend(&self.shelf_legend.0, &self.shelf_legend.1, out);
+                    // The room has its own keys: A sends the selected cart and
+                    // M leaves.  The shelf's Y/X/B hints would be dead there.
+                    let legend = if self.transfer.is_some() {
+                        &self.transfer_legend
+                    } else {
+                        &self.shelf_legend
+                    };
+                    draw_shelf_legend(&legend.0, &legend.1, out);
                 }
             }
             Phase::About => {
@@ -13809,6 +13829,18 @@ impl App {
             return;
         }
         if self.core == Core::Mgba {
+            // mGBA links over the cable only. A wireless override left over
+            // from another core would keep this screen shut with no way back,
+            // so drop it first and let the cart's own hardware speak.
+            if let Some(stem) = self.seated().map(str::to_string) {
+                if self.link_mode(&stem).0 == LinkKind::Wireless
+                    && self.link_choices.remove(&stem).is_some()
+                {
+                    crate::link_log::debug(format!(
+                        "link: dropped an mGBA wireless override for {stem:?}"
+                    ));
+                }
+            }
             let wireless = self
                 .seated()
                 .is_some_and(|stem| self.link_mode(stem).0 == LinkKind::Wireless);
@@ -16696,6 +16728,12 @@ impl App {
         if self.platform != Platform::Gba {
             return false;
         }
+        // mGBA's link mode carries the cable only; offering the switch there
+        // used to strand the cart on a wireless choice the session then
+        // refused to announce (both ends connected and never linked).
+        if self.core == Core::Mgba {
+            return false;
+        }
         self.auto_link(stem).is_some_and(|(cart, auto)| {
             serial_option(self.link_hardware.other(), auto, &cart.code, &cart.title)
                 != serial_option(self.link_hardware, auto, &cart.code, &cart.title)
@@ -16751,6 +16789,13 @@ impl App {
             self.wifi_connected
         ));
         if self.core == Core::Mgba {
+            if kind == LinkKind::Wireless {
+                // mGBA's link mode carries the cable only. The menu no longer
+                // offers the switch, but a stale choice must never start a
+                // session whose game cannot announce itself.
+                self.hud.toast(Toast::NeedsGpsp, self.now());
+                return;
+            }
             let player = role.client_id() as u8;
             if self.link_player == Some(player) {
                 return self.start_link(
