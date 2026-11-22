@@ -542,6 +542,7 @@ impl Session {
         if let Some((stem, serial)) = self.app.take_link_reload() {
             self.reload_for_link(&stem, serial);
         }
+        let resync = self.emu.as_ref().is_some_and(EmuHandle::take_link_resync);
         if self.app.link_active() {
             if self.emu.as_ref().is_some_and(EmuHandle::peer_mismatch) {
                 if self.session_link() {
@@ -561,6 +562,17 @@ impl Session {
                     self.detach_link(true);
                 }
                 self.bridge_link(|app| app.peer_ended());
+            } else if resync {
+                if self.session_link() && self.link_attached {
+                    // Frame lockstep was lost (one end restarted its cable).
+                    // Drop this cable; the session re-announces and the next
+                    // attach re-sends a fresh state, so both ends start at
+                    // frame 0 together. No masks can fix a frame-number skew.
+                    crate::link_log::warn(
+                        "link: the cable lost frame lockstep; re-arming from a fresh state",
+                    );
+                    self.detach_link(true);
+                }
             } else if self.emu.as_ref().is_some_and(EmuHandle::link_lost) {
                 if self.session_link() && self.link_attached {
                     // A cable that stalls is not necessarily a dead peer: the
@@ -1419,6 +1431,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         for frame in &frames {
             if crate::cable::is_control(frame) {
                 self.link_control(frame);
+            } else if crate::cable::is_resync(frame) {
+                // A re-arm request from the cable we just dropped: the attach
+                // that follows already starts from a fresh state, so replaying
+                // it would only make the new cable detach again.
+                crate::link_log::debug("link: dropped a stale re-arm request");
             } else {
                 // A cable frame that beat the attach: keep it so the hand-over
                 // can replay it. Losing a one-shot hello used to freeze a
