@@ -11,7 +11,7 @@
 //! Lifecycle (owned by `App`):
 //!
 //! ```ignore
-//! let mut web = WebServer::start(root)?;   // needs Wi-Fi + IPv4
+//! let mut web = WebServer::start(root)?;   // device: Wi-Fi + IPv4; desktop: PC LAN or loopback
 //! web.set_writable(false);                 // game or sync running
 //! // ...
 //! web.stop();                              // also happens on Drop
@@ -170,6 +170,21 @@ impl Shared {
     }
 }
 
+#[cfg(not(feature = "device"))]
+fn host_ipv4() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // A connected UDP socket asks the OS to pick the outbound interface; no
+    // packet is sent.  This is the LAN address a phone on the same network can
+    // reach, not the loopback address.
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_ipv4() && !ip.is_loopback() {
+        Some(ip.to_string())
+    } else {
+        None
+    }
+}
+
 /// Handle to the running management server.  Dropping it stops the service.
 pub struct WebServer {
     shared: Arc<Shared>,
@@ -183,6 +198,7 @@ impl WebServer {
     /// Ports 8080–8089 are tried in order; the URL uses the device's Wi-Fi
     /// IPv4 address so the UI can show/print a reachable link.
     pub fn start(root: PathBuf) -> Result<WebServer, String> {
+        #[cfg(feature = "device")]
         let ip = match crate::wifi_job::status_sync(&root) {
             Ok(crate::wifi_job::WifiStatus::Connected { ip, .. }) if !ip.trim().is_empty() => {
                 ip.trim().to_string()
@@ -191,6 +207,11 @@ impl WebServer {
                 return Err("请先在 网络 → WiFi 连接 中连接 WiFi".to_string());
             }
         };
+        // The desktop host is already on the PC's network and has no
+        // slot-wifi.sh.  Advertise the PC's LAN address, with loopback as the
+        // offline fallback; the listener itself still binds 0.0.0.0.
+        #[cfg(not(feature = "device"))]
+        let ip = host_ipv4().unwrap_or_else(|| "127.0.0.1".to_string());
         Self::bind(root, ip, PORT_START..=PORT_END)
     }
 
@@ -243,7 +264,6 @@ impl WebServer {
     pub fn port(&self) -> u16 {
         self.shared.port
     }
-
     /// Pause/resume all mutating endpoints (game or sync running).
     pub fn set_writable(&self, writable: bool) {
         self.shared.writable.store(writable, Ordering::Relaxed);

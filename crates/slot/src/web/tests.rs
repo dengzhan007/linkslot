@@ -2253,6 +2253,7 @@ fn sync_config_saves_named_storages_and_one_active() {
     assert!(body_text(&response).contains("生效"));
 }
 
+#[cfg(feature = "device")]
 #[test]
 fn start_without_wifi_reports_chinese_hint() {
     let dir = temp_root();
@@ -2261,6 +2262,20 @@ fn start_without_wifi_reports_chinese_hint() {
         Err(error) => error,
     };
     assert_eq!(error, "请先在 网络 → WiFi 连接 中连接 WiFi");
+}
+
+#[cfg(not(feature = "device"))]
+#[test]
+fn start_without_wifi_uses_the_pc_network() {
+    let dir = temp_root();
+    let server = WebServer::start(dir.path().to_path_buf())
+        .expect("the desktop web server must not depend on slot-wifi.sh");
+    assert!(
+        server.url().starts_with("http://"),
+        "the desktop server has no URL: {}",
+        server.url()
+    );
+    drop(server);
 }
 
 #[cfg(unix)]
