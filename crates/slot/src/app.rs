@@ -130,9 +130,10 @@ pub const TRANSFER_MIN_VISIBLE_MS: Millis = 1_000;
 /// menu / room screens are swapped with a fade instead of a hard cut.
 const TRANSFER_FADE_S: f32 = 0.24;
 
-/// The matched-room header drops in from above the screen and lifts back out.
-const TRANSFER_HEADER_SLIDE_S: f32 = 0.28;
-const TRANSFER_HEADER_SLIDE_PX: f32 = 90.0;
+/// One status-card slide beat, shared by the folder header and the transfer
+/// room: the card drops in from this far above and takes this long.
+pub const HEADER_SLIDE_PX: f32 = 90.0;
+const HEADER_SLIDE_MS: Millis = 280;
 
 const EJECT_HOLD_S: f32 = 0.35;
 
@@ -167,8 +168,6 @@ const FOLDER_HOLD_MS: Millis = 1_000;
 const FOLDER_HINT_DELAY_MS: Millis = 120;
 /// Releasing before the hold completes fades the bar instead of snapping it off.
 const FOLDER_HOLD_FADE_MS: Millis = 80;
-const FOLDER_ANIM_IN_MS: Millis = 180;
-const FOLDER_ANIM_OUT_MS: Millis = 160;
 const FOLDER_GROUP_ANIM_MS: Millis = 120;
 /// Faces belonging to the filtered shelf use a shelf index outside the real
 /// rack table, so the full library's textures stay keyed as before.
@@ -2099,8 +2098,7 @@ pub enum FolderAnimKind {
 impl FolderAnimKind {
     fn duration(self) -> Millis {
         match self {
-            FolderAnimKind::Enter => FOLDER_ANIM_IN_MS,
-            FolderAnimKind::Leave => FOLDER_ANIM_OUT_MS,
+            FolderAnimKind::Enter | FolderAnimKind::Leave => HEADER_SLIDE_MS,
             FolderAnimKind::Group => FOLDER_GROUP_ANIM_MS,
         }
     }
@@ -14734,17 +14732,16 @@ impl App {
     /// header's normal y (`14`).
     pub fn transfer_header_offset(&self) -> f32 {
         if let Some(at) = self.transfer_leaving_at {
-            let t = (self.now().saturating_sub(at) as f32
-                / (TRANSFER_HEADER_SLIDE_S * 1000.0))
+            let t = (self.now().saturating_sub(at) as f32 / HEADER_SLIDE_MS as f32)
                 .clamp(0.0, 1.0);
-            return -ease(t) * TRANSFER_HEADER_SLIDE_PX;
+            return -ease(t) * HEADER_SLIDE_PX;
         }
         let Some(at) = self.transfer_header_at else {
             return 0.0;
         };
-        let t = (self.now().saturating_sub(at) as f32 / (TRANSFER_HEADER_SLIDE_S * 1000.0))
+        let t = (self.now().saturating_sub(at) as f32 / HEADER_SLIDE_MS as f32)
             .clamp(0.0, 1.0);
-        -(1.0 - ease(t)) * TRANSFER_HEADER_SLIDE_PX
+        -(1.0 - ease(t)) * HEADER_SLIDE_PX
     }
 
     /// Arm the room header's drop-in once it is actually drawable (after any
@@ -14761,7 +14758,7 @@ impl App {
             self.transfer_header_at.get_or_insert(now);
         }
         if let Some(at) = self.transfer_leaving_at {
-            if now.saturating_sub(at) as f32 >= TRANSFER_HEADER_SLIDE_S * 1000.0 {
+            if now.saturating_sub(at) >= HEADER_SLIDE_MS {
                 self.finish_cart_transfer_close();
             }
         }
@@ -18762,7 +18759,7 @@ mod folder_tests {
         app.set_faces(faces.clone());
         enter(&mut app);
         app.take_invalidated_faces();
-        app.update(0.25);
+        app.update(0.3);
 
         app.switch_folder_group(1); // 动作 -> 动作/横版
         let view = app.folder_view.as_ref().unwrap();
@@ -18862,12 +18859,12 @@ mod folder_tests {
     }
 
     #[test]
-    fn the_folder_animations_use_their_own_durations() {
+    fn the_folder_enter_and_leave_share_the_header_slide_beat() {
         let mut app = App::new(library());
         enter(&mut app);
         let anim = app.folder_animation().expect("no enter animation");
         assert_eq!(anim.kind, FolderAnimKind::Enter);
-        app.update(0.2);
+        app.update(0.3);
         assert!(app.folder_animation().is_none(), "the enter animation stuck");
 
         app.switch_folder_group(1);
@@ -18880,7 +18877,7 @@ mod folder_tests {
         app.leave_folder_mode();
         let anim = app.folder_animation().expect("no leave animation");
         assert_eq!(anim.kind, FolderAnimKind::Leave);
-        app.update(0.17);
+        app.update(0.3);
         assert!(app.folder_animation().is_none(), "the leave animation stuck");
     }
 }

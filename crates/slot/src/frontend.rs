@@ -1746,7 +1746,7 @@ impl Frontend {
                             previous,
                             1.0 - eased,
                             0.0,
-                            -eased * 6.0,
+                            -eased * crate::app::HEADER_SLIDE_PX,
                         ) {
                             self.draws.push(draw);
                         }
@@ -1790,7 +1790,7 @@ impl Frontend {
                             header,
                             eased,
                             0.0,
-                            (1.0 - eased) * 6.0,
+                            -(1.0 - eased) * crate::app::HEADER_SLIDE_PX,
                         ) {
                             self.draws.push(draw);
                         }
