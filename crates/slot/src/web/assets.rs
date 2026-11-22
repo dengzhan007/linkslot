@@ -875,4 +875,20 @@ mod tests {
         assert_eq!(route("/nope").status, 404);
         assert_eq!(route("/").status, 200);
     }
+
+    #[test]
+    fn mod_zip_import_and_export_keep_the_action_ui() {
+        assert!(
+            APP_JS.contains("ui: action.ui || undefined"),
+            "the mod importer drops the action's cloud-chip declaration"
+        );
+        assert!(
+            APP_JS.contains("ui: detail.ui || undefined"),
+            "the mod exporter drops the action's cloud-chip declaration"
+        );
+        assert!(
+            APP_JS.contains("capabilities: action.capabilities"),
+            "the mod importer drops the action's capability declarations"
+        );
+    }
 }

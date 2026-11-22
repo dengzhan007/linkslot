@@ -7401,6 +7401,8 @@
         order: params.order,
         boot_delay_minutes: params.boot_delay_minutes || 0,
         content: params.content || '',
+        ui: params.ui || undefined,
+        capabilities: params.capabilities,
         revision: params.revision || undefined
       });
     }
@@ -7649,10 +7651,14 @@
                   data: JSON.stringify(
                     {
                       schema: 1,
+                      id: detail.id,
                       name: detail.name,
                       timing: detail.timing,
                       enabled: !!detail.enabled,
-                      order: detail.order
+                      order: detail.order,
+                      boot_delay_minutes: detail.boot_delay_minutes || 0,
+                      ui: detail.ui || undefined,
+                      capabilities: detail.capabilities
                     },
                     null,
                     2
@@ -8165,6 +8171,7 @@
                         order: action.order,
                         boot_delay_minutes: action.boot_delay_minutes || 0,
                         content: action.content,
+                        ui: action.ui || undefined,
                         capabilities: action.capabilities
                       }).then(function () {
                         actionOk += 1;

@@ -551,7 +551,7 @@ fn a_legacy_manual_mod_without_ui_keeps_its_network_card() {
         .join("linkSlot/mods/gbastation-battery-sync/actions/sync/action.json");
     std::fs::write(
         &action,
-        r#"{"schema":1,"name":"同步","timing":"manual","enabled":true,"order":100}"#,
+        r#"{"schema":1,"name":"同步","timing":"manual","enabled":true,"order":100,"capabilities":["fs:saves"]}"#,
     )
     .unwrap();
     let (mut a, fake) = rig(d.path());

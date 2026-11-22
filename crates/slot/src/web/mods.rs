@@ -271,6 +271,9 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
                 .map(|detail| detail.entry.boot_delay_minutes)
                 .unwrap_or(0),
         };
+        let existing = action_id
+            .as_ref()
+            .and_then(|id| slot_mods::read_action(&shared.root, &mod_id, id).ok());
         let content = http::json_string(&value, "content").unwrap_or_default();
         if content.len() > slot_mods::MAX_SCRIPT_BYTES {
             return Err(Response::error(
@@ -285,14 +288,20 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
             .map(|revision| revision.trim().to_string())
             .filter(|revision| !revision.is_empty());
         let ui = match value.get("ui") {
-            Some(value) if !value.is_null() => Some(
+            Some(value) if value.is_null() => None,
+            Some(value) => Some(
                 serde_json::from_value::<slot_mods::ActionUi>(value.clone())
                     .map_err(|error| Response::error(400, format!("ui 无效：{error}")))?,
             ),
-            _ => None,
+            // The Web action editor saves a script without echoing optional
+            // declarations.  Keep the existing animation instead of deleting it.
+            None => existing
+                .as_ref()
+                .and_then(|detail| detail.entry.ui.clone()),
         };
         let capabilities = match value.get("capabilities") {
-            Some(value) if !value.is_null() => {
+            Some(value) if value.is_null() => None,
+            Some(value) => {
                 let list = value.as_array().ok_or_else(|| {
                     Response::error(400, "capabilities 必须是字符串数组")
                 })?;
@@ -305,7 +314,12 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
                 }
                 Some(parsed)
             }
-            _ => None,
+            None => existing.as_ref().and_then(|detail| {
+                detail
+                    .entry
+                    .capabilities_declared
+                    .then(|| detail.entry.capabilities.clone())
+            }),
         };
         let detail = slot_mods::save_action(
             &shared.root,
@@ -557,6 +571,7 @@ fn action_entry_value(entry: &ActionEntry) -> Value {
         "enabled": entry.enabled,
         "order": entry.order,
         "boot_delay_minutes": entry.boot_delay_minutes,
+        "ui": &entry.ui,
         "capabilities": &entry.capabilities,
         "capabilities_declared": entry.capabilities_declared,
         "legacy_capabilities": !entry.capabilities_declared,

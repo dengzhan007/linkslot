@@ -13227,6 +13227,16 @@ impl App {
                             action.enabled
                                 && action.timing == Some(slot_mods::Timing::Manual)
                                 && action.ui.is_none()
+                                && action.capabilities.iter().any(|capability| {
+                                    matches!(
+                                        capability.as_str(),
+                                        "fs:saves"
+                                            | "fs:states"
+                                            | "webdav:read"
+                                            | "webdav:write"
+                                            | "net:base_url"
+                                    )
+                                })
                         })
                     });
                 if let Some(action) = action {

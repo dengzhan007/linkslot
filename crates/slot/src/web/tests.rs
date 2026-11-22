@@ -4132,3 +4132,71 @@ fn only_one_long_task_can_claim_busy() {
     assert!(shared.try_begin_busy(), "the slot stayed stuck after release");
     shared.busy.store(false, Ordering::Release);
 }
+
+#[test]
+fn a_script_only_save_keeps_the_action_ui_and_capabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = test_support::test_shared(root.path().to_path_buf());
+    let created = create_mod(&shared, "芯片测试", true);
+    assert_eq!(created.status, 200, "{}", body_text(&created));
+    let mod_id = body_json(&created)["id"]
+        .as_str()
+        .expect("mod id")
+        .to_string();
+
+    let created = post(
+        &shared,
+        "/api/mods/action",
+        serde_json::json!({
+            "id": mod_id,
+            "name": "同步",
+            "timing": "manual",
+            "enabled": true,
+            "order": 100,
+            "content": "return",
+            "ui": {
+                "animation": "cloud_sync",
+                "title": "同步测试",
+                "units": ["sav"],
+                "show_cloud": true
+            },
+            "capabilities": ["fs:saves"]
+        }),
+        true,
+    );
+    assert_eq!(created.status, 200, "{}", body_text(&created));
+    let created = body_json(&created);
+    let action_id = created["id"].as_str().expect("action id").to_string();
+    assert_eq!(created["ui"]["animation"], "cloud_sync");
+    assert_eq!(created["capabilities"][0], "fs:saves");
+
+    // The action editor and the Web bridge update scripts without echoing the
+    // optional declarations.  They must survive, or the chip disappears.
+    let updated = post(
+        &shared,
+        "/api/mods/action",
+        serde_json::json!({
+            "id": mod_id,
+            "action_id": action_id,
+            "name": "同步 v2",
+            "timing": "manual",
+            "enabled": true,
+            "order": 100,
+            "content": "return 1",
+            "revision": created["revision"]
+        }),
+        true,
+    );
+    assert_eq!(updated.status, 200, "{}", body_text(&updated));
+    let updated = body_json(&updated);
+    assert_eq!(updated["ui"]["animation"], "cloud_sync");
+    assert_eq!(updated["ui"]["title"], "同步测试");
+    assert_eq!(updated["capabilities"][0], "fs:saves");
+
+    let detail = body_json(&get(
+        &shared,
+        "/api/mods/action",
+        &format!("id={mod_id}&action={action_id}"),
+    ));
+    assert_eq!(detail["ui"]["animation"], "cloud_sync");
+}
