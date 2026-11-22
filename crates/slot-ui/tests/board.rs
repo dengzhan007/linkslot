@@ -593,3 +593,14 @@ fn sfc_has_two_core_sockets_and_other_machines_have_none() {
     let (u1, _) = slot_ui::chip_along(Platform::Sfc, 1.0).unwrap();
     assert!((u1 - u0 - slot_ui::SFC_SLOT_PITCH).abs() < 1e-3);
 }
+
+#[test]
+fn a_single_core_gba_uses_the_first_physical_socket() {
+    let gba_first = slot_ui::multi_core_slot(Platform::Gba, 0).unwrap();
+    assert_eq!(
+        single_core_spot(Platform::Gba),
+        gba_first,
+        "a one-core desktop GBA fell back to the empty board origin"
+    );
+    assert_ne!(single_core_spot(Platform::Gba), (0.0, 0.0, 0.0, 0.0));
+}
