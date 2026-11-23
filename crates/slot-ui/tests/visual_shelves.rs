@@ -69,7 +69,7 @@ fn the_sync_menu_gate_is_visible_as_grey_and_white_states() {
         testing: false,
         active: false,
         can_switch: false,
-        status: Some("首次使用：请先启动 Web 服务配置同步方式"),
+        status: Some("首次使用：请先启动网络服务器配置同步方式"),
         error: None,
         needs_setup: true,
     }, Language::ZhCn);

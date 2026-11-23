@@ -33,6 +33,10 @@ pub struct ModMeta {
     /// Optional Web-UI grouping hint; empty means "infer from behaviour".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub category: String,
+    /// Capabilities a UI-only mod requests.  Lua actions declare their own
+    /// capabilities; the Web bridge uses the union of both lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
 }
 
 fn default_mod_version() -> String {
@@ -63,6 +67,7 @@ impl ModMeta {
         if self.order < MIN_ORDER || self.order > MAX_ORDER {
             return Err(format!("order 必须在 {MIN_ORDER}..={MAX_ORDER} 之间"));
         }
+        validate_capabilities(&self.permissions)?;
         Ok(())
     }
 }
@@ -214,6 +219,7 @@ pub struct RawModMeta {
     pub enabled: bool,
     pub order: i32,
     pub category: String,
+    pub permissions: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -230,6 +236,7 @@ impl RawModMeta {
             enabled: self.enabled,
             order: self.order,
             category: self.category.clone(),
+            permissions: self.permissions.clone(),
         };
         meta.validate()?;
         Ok(meta)
@@ -316,6 +323,7 @@ pub fn parse_mod(bytes: Option<&[u8]>) -> RawModMeta {
         enabled: false,
         order: crate::DEFAULT_ORDER,
         category: String::new(),
+        permissions: Vec::new(),
         error: None,
     };
     let Some(bytes) = bytes else {
@@ -382,6 +390,22 @@ pub fn parse_mod(bytes: Option<&[u8]>) -> RawModMeta {
             }
             Some(_) => errors.push(format!("category 只支持 {}", crate::CATEGORIES.join(" / "))),
             None => errors.push("category 必须是字符串".to_string()),
+        }
+    }
+    if let Some(value) = object.get("permissions") {
+        match value.as_array() {
+            Some(items) => {
+                for item in items {
+                    match item.as_str() {
+                        Some(item) => raw.permissions.push(item.to_string()),
+                        None => errors.push("permissions 的每一项必须是字符串".to_string()),
+                    }
+                }
+                if let Err(error) = validate_capabilities(&raw.permissions) {
+                    errors.push(error);
+                }
+            }
+            None => errors.push("permissions 必须是字符串数组".to_string()),
         }
     }
     if raw.schema == 1 {
@@ -676,6 +700,7 @@ mod tests {
             enabled: false,
             order: crate::DEFAULT_ORDER,
             category: String::new(),
+            permissions: Vec::new(),
         };
         let bytes = mod_meta.to_bytes().unwrap();
         assert_eq!(parse_mod(Some(&bytes)).validated().unwrap(), mod_meta);

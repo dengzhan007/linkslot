@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -56,6 +56,11 @@ macro_rules! route {
 /// "路径存在但方法不对" 会得到 405 而不是 404。
 pub const ROUTES: &[Route] = &[
     route!(Get, "/api/status", w_status),
+    route!(Get, "/api/achievements", super::achievements::list),
+    route!(Get, "/api/achievements/public", super::achievements::public),
+    route!(Get, "/api/achievements/public/badge", super::achievements::public_badge),
+    route!(Get, "/api/achievements/game", super::achievements::game),
+    route!(Get, "/api/achievements/badge", super::achievements::badge),
     route!(Get, "/api/saves", w_list_saves),
     route!(Post, "/api/saves/delete", delete_save),
     route!(Get, "/api/file", file_get),
@@ -75,6 +80,7 @@ pub const ROUTES: &[Route] = &[
     route!(Put, "/api/play/save", super::play::save_put),
     route!(Get, "/api/roms", w_roms_list),
     route!(Get, "/api/rom/cover", super::roms::cover),
+    route!(Get, "/api/rom/sha256", super::roms::sha256_get),
     route!(Put, "/api/rom/cover", super::roms::cover_put),
     route!(Get, "/api/rom/intro", super::roms::intro_get),
     route!(Put, "/api/rom/intro", super::roms::intro_put),
@@ -96,6 +102,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/rom/zip/list", super::zip_import::list),
     route!(Post, "/api/rom/zip/extract", super::zip_import::extract),
     route!(Put, "/api/rom/cheat", super::roms::cheat_put),
+    route!(Put, "/api/rom/cheat/upload", super::roms::cheat_upload),
     route!(Put, "/api/rom/guide", super::roms::guide_put),
     route!(Post, "/api/rom/guide", super::roms::guide_set),
     route!(Post, "/api/library/migrate", library_migrate),
@@ -116,13 +123,27 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sync/run", sync_run),
     route!(Get, "/api/network", w_network_status),
     route!(Get, "/api/settings", w_settings_info),
+    route!(Get, "/api/clock", clock_info),
+    route!(Post, "/api/clock", clock_set),
+    route!(Get, "/api/backdrops", super::backdrops::list),
+    route!(Put, "/api/backdrops", super::backdrops::save),
+    route!(Post, "/api/backdrops/delete", super::backdrops::delete),
     route!(Post, "/api/settings", settings_save),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
+    route!(Post, "/api/crypto/encrypt", crypto_encrypt),
+    route!(Get, "/api/crypto/user-key", crypto_user_key_info),
+    route!(Post, "/api/crypto/user-key", crypto_user_key_save),
+    route!(Post, "/api/crypto/decrypt", crypto_decrypt),
     route!(Post, "/api/network/connect", network_connect),
+    route!(Post, "/api/network/save", network_save),
+    route!(Post, "/api/network/forget", network_forget),
     route!(Post, "/api/log/level", log_level_set),
     route!(Get, "/api/mods", w_mods_list),
+    route!(Get, "/api/mods/docs.zip", super::mod_docs::export),
     route!(Get, "/api/mods/item", super::mods::item),
+    route!(Get, "/api/mods/permissions", super::mods::permissions),
+    route!(Post, "/api/mods/permissions", super::mods::save_permissions),
     route!(Post, "/api/mods/item", super::mods::save_item),
     route!(Get, "/api/mods/files", super::mods::files),
     route!(Get, "/api/mods/file", super::mods::file_item),
@@ -137,6 +158,9 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/mods/test", super::mods::test),
     route!(Post, "/api/mods/check", super::mods::check),
     route!(Post, "/api/upgrade", super::upgrade::upload),
+    route!(Get, "/api/packs", super::packs::list),
+    route!(Post, "/api/packs/install", super::packs::install),
+    route!(Post, "/api/packs/remove", super::packs::remove),
     route!(Get, "/api/upgrade/status", w_upgrade_status),
     route!(Post, "/api/tianma/start", super::tianma::start),
     route!(Get, "/api/tianma/status", w_tianma_status),
@@ -484,6 +508,9 @@ fn settings_info(shared: &Shared) -> Response {
             "min_upload_mb": super::settings::MIN_UPLOAD_MB,
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
             "upload_limit_bytes": shared.upload_limit(),
+            "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
+            "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+            "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -536,7 +563,13 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 Some(mb)
             }
         };
-        if language.is_none() && upload.is_none() {
+        let force_time = match value.get("force_network_time") {
+            None => None,
+            Some(field) => Some(field.as_bool().ok_or_else(|| {
+                localized_error(shared, 400, "web_api.error.invalid_force_time")
+            })?),
+        };
+        if language.is_none() && upload.is_none() && force_time.is_none() {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
             let message = slot_i18n::t(
@@ -554,6 +587,12 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 .map_err(|error| Response::error(400, error))?;
             shared.set_upload_limit(mb as usize * 1024 * 1024);
         }
+        if let Some(force) = force_time {
+            let mut settings = crate::linkcfg::read_clock_settings(&shared.root);
+            settings.force_network_time = force;
+            crate::linkcfg::write_clock_settings(&shared.root, &settings)
+                .map_err(|error| Response::error(400, error))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -561,6 +600,71 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
+                "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
+                "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+                "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `GET /api/clock`: current system time and the offset the device uses.
+fn clock_info(shared: &Shared, _request: &Request) -> Response {
+    let settings = crate::linkcfg::read_clock_settings(&shared.root);
+    let offset_min = slot_store::read_slot_state(&shared.root).utc_offset_min;
+    let utc = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    Response::json(
+        200,
+        json!({
+            "utc": utc,
+            "offset_min": offset_min,
+            "timezone_explicit": settings.timezone_explicit,
+            "force_network_time": settings.force_network_time,
+        }),
+    )
+}
+
+/// `POST /api/clock`: ask the app to set the clock and offset.  The app owns
+/// the live `Power` and `SlotState`, so the request is queued and applied on
+/// the next frame; writing `slot.state` here directly would be overwritten.
+fn clock_set(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request)
+            .map_err(|error| Response::error(error.status, error.message))?;
+        let utc = value
+            .get("utc")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Response::error(400, "缺少 utc"))?;
+        let offset = value
+            .get("offset_min")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Response::error(400, "缺少 offset_min"))?;
+        // 2020-01-01 .. 2100-01-01, matching the device's own clock floor.
+        if !(1_577_836_800..=4_102_444_800).contains(&utc) {
+            return Err(Response::error(400, "设备时间超出允许范围"));
+        }
+        let min = i64::from(slot_store::UTC_OFFSET_MIN);
+        let max = i64::from(slot_store::UTC_OFFSET_MAX);
+        if !(min..=max).contains(&offset) {
+            return Err(Response::error(400, "时区偏移超出范围"));
+        }
+        let offset = offset as i16;
+        *shared
+            .clock_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((utc, offset));
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "queued": true,
+                "utc": utc,
+                "offset_min": offset,
             }),
         ))
     })();
@@ -940,11 +1044,30 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
             test_config = Some(write_test_config(&shared.root, &value)?);
         }
 
+        #[cfg(feature = "device")]
         let mut command = Command::new("/bin/sh");
+        #[cfg(feature = "device")]
         command
             .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
             .arg("net")
             .arg("test");
+        #[cfg(not(feature = "device"))]
+        let mut command = if let Some(cli) = crate::sync_job::host_cli() {
+            let mut command = Command::new(cli);
+            command
+                .arg("net")
+                .arg("test")
+                .arg("--root")
+                .arg(&shared.root);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
+                .arg("net")
+                .arg("test");
+            command
+        };
         if let Some(config) = &test_config {
             command.arg("--config").arg(&config.path);
         }
@@ -1046,9 +1169,9 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
                 .store(false, std::sync::atomic::Ordering::Release);
         }
     }
-    shared
-        .busy
-        .store(true, std::sync::atomic::Ordering::Release);
+    if !shared.try_begin_busy() {
+        return localized_error(shared, 409, "web_api.error.sync_busy");
+    }
     let _busy = SyncBusy(shared);
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -1136,6 +1259,78 @@ fn log_level_set(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+// ------------------------------------------------------------------ 加密
+
+/// The mod bridge adds `X-Slot-Mod`; official callers use the `app` scope.
+fn crypto_scope(request: &Request) -> String {
+    request
+        .header("x-slot-mod")
+        .filter(|id| slot_mods::validate_id(id).is_ok())
+        .map(|id| format!("mod:{id}"))
+        .unwrap_or_else(|| "app".to_string())
+}
+
+fn crypto_request(
+    shared: &Shared,
+    request: &Request,
+    decrypt: bool,
+) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let field = if decrypt { "token" } else { "text" };
+        let text = http::json_string(&value, field)
+            .ok_or_else(|| Response::error(400, format!("缺少 {field} 参数")))?;
+        let key = http::json_string(&value, "key").filter(|key| !key.is_empty());
+        let scope = crypto_scope(request);
+        let result = if decrypt {
+            slot_mods::crypto::decrypt(&shared.root, &text, &scope, key.as_deref())
+        } else {
+            slot_mods::crypto::encrypt(&shared.root, &text, &scope, key.as_deref())
+        }
+        .map_err(|error| Response::error(400, error))?;
+        Ok(Response::json(
+            200,
+            if decrypt {
+                json!({ "text": result })
+            } else {
+                json!({ "token": result })
+            },
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+fn crypto_user_key_info(shared: &Shared, _request: &Request) -> Response {
+    let configured = slot_mods::crypto::user_key(&shared.root)
+        .map(|key| key.is_some())
+        .unwrap_or(false);
+    Response::json(200, json!({ "configured": configured }))
+}
+
+fn crypto_user_key_save(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let key = http::json_string(&value, "key").unwrap_or_default();
+        slot_mods::crypto::set_user_key(&shared.root, Some(key.as_str()))
+            .map_err(|error| Response::error(400, error))?;
+        Ok(Response::json(
+            200,
+            json!({ "ok": true, "configured": !key.trim().is_empty() }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+fn crypto_encrypt(shared: &Shared, request: &Request) -> Response {
+    crypto_request(shared, request, false)
+}
+
+fn crypto_decrypt(shared: &Shared, request: &Request) -> Response {
+    crypto_request(shared, request, true)
+}
+
 // ------------------------------------------------------------------ 网络
 
 fn network_status(shared: &Shared) -> Response {
@@ -1182,6 +1377,14 @@ fn cached_network(shared: &Shared) -> Value {
         *cache = Some((now, value.clone()));
     }
     value
+}
+
+/// Drop the short-lived Wi-Fi status cache after a connection change, so the
+/// next status/forget call cannot keep using the previous SSID for up to 10 s.
+fn invalidate_network_cache(shared: &Shared) {
+    if let Ok(mut cache) = shared.network_cache.lock() {
+        *cache = None;
+    }
 }
 
 /// Storage numbers for the status header, cached for [`STORAGE_CACHE_TTL`].
@@ -1240,6 +1443,78 @@ fn network_scan(shared: &Shared) -> Response {
     }
 }
 
+/// `POST /api/network/save`: store credentials for a future connection without
+/// touching the current link.  The device chooses one of the saved networks
+/// later, which is useful when preparing the handheld for a new location.
+fn network_save(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let ssid = required_field(&value, "ssid")?;
+        if ssid.len() > 128 || ssid.contains('\0') || ssid.contains('\n') || ssid.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_ssid_invalid"));
+        }
+        let psk = http::json_string(&value, "psk").unwrap_or_default();
+        if psk.len() > 128 || psk.contains('\0') || psk.contains('\n') || psk.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_password_invalid"));
+        }
+        crate::linkcfg::write_wifi(&shared.root, &ssid, &psk).map_err(|error| {
+            Response::error(500, format!("保存 WiFi 失败：{}", util::summarize(&error, 300)))
+        })?;
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "ssid": ssid,
+                "saved": true,
+                "hint": "已保存；不会切换当前网络，掌机可在设备 WiFi 列表中选择它。",
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `POST /api/network/forget`: drop a saved network's credentials. The current
+/// connection is never touched; the connected SSID is rejected.
+fn network_forget(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).map_err(http_error)?;
+        let ssid = required_field(&value, "ssid")?;
+        if ssid.len() > 128 || ssid.contains('\0') || ssid.contains('\n') || ssid.contains('\r') {
+            return Err(localized_error(shared, 400, "web_api.error.wifi_ssid_invalid"));
+        }
+        let current = cached_network(shared);
+        let connected = current
+            .get("connected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if connected && current.get("ssid").and_then(Value::as_str) == Some(ssid.as_str()) {
+            return Err(localized_error(
+                shared,
+                409,
+                "web_api.error.wifi_forget_current",
+            ));
+        }
+        let removed = crate::linkcfg::forget_saved_wifi(&shared.root, &ssid).map_err(|error| {
+            Response::error(
+                500,
+                format!("忘记 WiFi 失败：{}", util::summarize(&error, 300)),
+            )
+        })?;
+        if !removed {
+            return Err(localized_error_args(
+                shared,
+                404,
+                "web_api.error.wifi_saved_missing",
+                &[("ssid", ssid.as_str())],
+            ));
+        }
+        Ok(Response::json(200, json!({ "ok": true, "ssid": ssid })))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 fn network_connect(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -1280,6 +1555,7 @@ fn network_connect(shared: &Shared, request: &Request) -> Response {
                     crate::wifi_job::WifiStatus::Connected { ip, .. } => (true, Some(ip)),
                     _ => (false, None),
                 };
+                invalidate_network_cache(shared);
                 Ok(Response::json(
                     200,
                     json!({

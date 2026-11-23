@@ -52,3 +52,11 @@ fn the_current_build_is_populated() {
         b.date
     );
 }
+
+#[test]
+fn the_current_build_has_a_timestamp() {
+    assert!(
+        slot::build_info::build_epoch() > 0,
+        "the build script did not embed a usable timestamp"
+    );
+}

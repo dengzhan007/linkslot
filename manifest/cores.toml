@@ -38,6 +38,17 @@ license_file = "licenses/fceumm-GPL-2.0.txt"
 glibc_max = "2.31"
 # GPL-2.0 §3(a) 对应源码：vendor/fceumm-src.tar.gz。
 
+[core.nestopia]
+kind = "vendor"
+optional = true
+dylib = "nestopia_libretro.so"
+machines = ["FC"]
+# LSP 扩展包安装；libretro buildbot 构建，GLIBC 最高引用 2.33（设备 2.34）。
+glibc_max = "2.33"
+sha256 = "81dc337b0d55d62e6d20d1a592336cad1be5db5f74133de98af05e0f5473fa14"
+size = 6355264
+license = "GPL-2.0"
+
 [core.snes9x]
 kind = "build"
 builder = "cores/snes9x/build.sh"

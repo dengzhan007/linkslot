@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "linkslot"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -2452,7 +2452,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slot"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "base64",
  "cpal",
@@ -2472,6 +2472,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "slot-cheevos",
  "slot-device",
  "slot-gfx",
  "slot-i18n",
@@ -2490,12 +2491,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "slot-cheevos"
+version = "1.0.36"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "slot-device"
-version = "1.0.0"
+version = "1.0.36"
 
 [[package]]
 name = "slot-gfx"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "gl",
  "glutin",
@@ -2507,23 +2515,25 @@ dependencies = [
 
 [[package]]
 name = "slot-i18n"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "slot-input"
-version = "1.0.0"
+version = "1.0.36"
 
 [[package]]
 name = "slot-model"
-version = "1.0.0"
+version = "1.0.36"
 
 [[package]]
 name = "slot-mods"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
+ "base64",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -2532,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "slot-power"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "slot-model",
  "tempfile",
@@ -2540,18 +2550,18 @@ dependencies = [
 
 [[package]]
 name = "slot-retro"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "slot-sfxcut"
-version = "1.0.0"
+version = "1.0.36"
 
 [[package]]
 name = "slot-store"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "libc",
  "rusqlite",
@@ -2565,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "slot-ui"
-version = "1.0.0"
+version = "1.0.36"
 dependencies = [
  "fontdue",
  "png 0.17.16",

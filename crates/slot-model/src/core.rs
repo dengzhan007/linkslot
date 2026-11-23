@@ -1,4 +1,4 @@
-//! 核心表：5 个 libretro 核心的元数据。
+//! 核心表：7 个 libretro 核心的元数据。
 //!
 //! 只放**静态事实**：id、动态库名、显示名、芯片短名、可运行的机种、固定选项、
 //! 颜色校正键名、是否支持连机。依赖运行时上下文的部分（调色板、BIOS、序列号、
@@ -96,6 +96,19 @@ pub const FCEUMM: CoreSpec = CoreSpec {
 };
 
 /// Super Famicom / SNES 的官方随包核心：GPL-2.0，构建时自编译（glibc ≤ 2.31）。
+/// Famicom/NES 的高兼容可选核心：不随包发布，用 LSP 扩展包安装。
+pub const NESTOPIA: CoreSpec = CoreSpec {
+    id: CoreId("nestopia"),
+    dylib: "nestopia",
+    display: "Nestopia",
+    chip: "Nestopia",
+    machines: &[MachineId("FC")],
+    frameskip: false,
+    link: false,
+    fixed_options: &[],
+    colour: None,
+};
+
 pub const SNES9X: CoreSpec = CoreSpec {
     id: CoreId("snes9x"),
     dylib: "snes9x",
@@ -136,7 +149,7 @@ pub const GENESIS: CoreSpec = CoreSpec {
 };
 
 /// 核心表。顺序用于稳定输出（不是落盘契约）。
-pub const CORES: &[CoreSpec] = &[MGBA, GPSP, FCEUMM, SNES9X, SUPAFAUST, GENESIS];
+pub const CORES: &[CoreSpec] = &[MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS];
 
 pub fn core(id: &str) -> Option<&'static CoreSpec> {
     CORES.iter().find(|c| c.id.0 == id)

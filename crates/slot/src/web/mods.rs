@@ -174,6 +174,68 @@ pub(crate) fn save_item(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/mods/permissions?id=`: capabilities requested by the actions and
+/// the ones the player has granted.
+pub(crate) fn permissions(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let id = required_query(request, "id")?;
+        let detail = slot_mods::read_mod(&shared.root, &id).map_err(mod_error)?;
+        Ok(Response::json(
+            200,
+            json!({
+                "id": &detail.entry.id,
+                "declared": &detail.entry.declared_capabilities,
+                "granted": &detail.entry.granted_capabilities,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `POST /api/mods/permissions`: replace one mod's granted capability list.
+/// The list must be a subset of what its action manifests declare.
+pub(crate) fn save_permissions(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        super::api::guard_write(shared, request)?;
+        let value = json_request(request)?;
+        let id = required_string(&value, "id", "mod id")?;
+        let detail = slot_mods::read_mod(&shared.root, &id).map_err(mod_error)?;
+        let granted: Vec<String> = match value.get("granted") {
+            None => return Err(Response::error(400, "缺少 granted 参数")),
+            Some(field) => {
+                let Some(items) = field.as_array() else {
+                    return Err(Response::error(400, "granted 必须是字符串数组"));
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(item) = item.as_str() else {
+                        return Err(Response::error(400, "granted 的每一项必须是字符串"));
+                    };
+                    if !detail.entry.declared_capabilities.iter().any(|cap| cap == item) {
+                        return Err(Response::error(
+                            400,
+                            format!("mod 没有声明能力 {item:?}"),
+                        ));
+                    }
+                    out.push(item.to_string());
+                }
+                out
+            }
+        };
+        slot_mods::permissions::set_granted(&shared.root, &id, &granted).map_err(mod_error)?;
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "id": id,
+                "declared": &detail.entry.declared_capabilities,
+                "granted": granted,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `GET /api/mods/action?id=&action=`: full action source + revision.
 pub(crate) fn action_item(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
@@ -209,6 +271,9 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
                 .map(|detail| detail.entry.boot_delay_minutes)
                 .unwrap_or(0),
         };
+        let existing = action_id
+            .as_ref()
+            .and_then(|id| slot_mods::read_action(&shared.root, &mod_id, id).ok());
         let content = http::json_string(&value, "content").unwrap_or_default();
         if content.len() > slot_mods::MAX_SCRIPT_BYTES {
             return Err(Response::error(
@@ -223,14 +288,20 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
             .map(|revision| revision.trim().to_string())
             .filter(|revision| !revision.is_empty());
         let ui = match value.get("ui") {
-            Some(value) if !value.is_null() => Some(
+            Some(value) if value.is_null() => None,
+            Some(value) => Some(
                 serde_json::from_value::<slot_mods::ActionUi>(value.clone())
                     .map_err(|error| Response::error(400, format!("ui 无效：{error}")))?,
             ),
-            _ => None,
+            // The Web action editor saves a script without echoing optional
+            // declarations.  Keep the existing animation instead of deleting it.
+            None => existing
+                .as_ref()
+                .and_then(|detail| detail.entry.ui.clone()),
         };
         let capabilities = match value.get("capabilities") {
-            Some(value) if !value.is_null() => {
+            Some(value) if value.is_null() => None,
+            Some(value) => {
                 let list = value.as_array().ok_or_else(|| {
                     Response::error(400, "capabilities 必须是字符串数组")
                 })?;
@@ -243,7 +314,12 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
                 }
                 Some(parsed)
             }
-            _ => None,
+            None => existing.as_ref().and_then(|detail| {
+                detail
+                    .entry
+                    .capabilities_declared
+                    .then(|| detail.entry.capabilities.clone())
+            }),
         };
         let detail = slot_mods::save_action(
             &shared.root,
@@ -444,6 +520,8 @@ fn mod_entry_value(entry: &ModEntry) -> Value {
         "enabled": entry.enabled,
         "action_count": entry.action_count,
         "legacy_actions": entry.legacy_actions,
+        "declared_capabilities": &entry.declared_capabilities,
+        "granted_capabilities": &entry.granted_capabilities,
         "has_ui": entry.has_ui,
         "category": &entry.category,
         "error": &entry.error,
@@ -493,6 +571,7 @@ fn action_entry_value(entry: &ActionEntry) -> Value {
         "enabled": entry.enabled,
         "order": entry.order,
         "boot_delay_minutes": entry.boot_delay_minutes,
+        "ui": &entry.ui,
         "capabilities": &entry.capabilities,
         "capabilities_declared": entry.capabilities_declared,
         "legacy_capabilities": !entry.capabilities_declared,

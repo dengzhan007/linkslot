@@ -38,7 +38,7 @@ jobs:
         id: package
         run: |
           set -eu
-          version=$(python3 -c 'import json;print(json.load(open("artifacts/linkslot/version.json"))["version"])')
+          version=$(python3 -c 'import json;print(json.load(open("artifacts/linkslot/linkSlot/version.json"))["version"])')
           zip="linkslot-v${version}-h700.zip"
           python3 build/package.py --dir artifacts/linkslot --out "artifacts/$zip"
           echo "zip=$zip" >> "$GITHUB_OUTPUT"

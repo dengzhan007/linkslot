@@ -419,24 +419,12 @@ impl Meta {
         }
     }
 
-    pub fn is_state(&self) -> bool {
-        self.kind == Kind::State
-    }
-
     pub fn is_sav(&self) -> bool {
         self.kind == Kind::Sav
     }
 
-    pub fn digest_of(&self, name: &str) -> Option<&str> {
-        self.files.get(name).map(|file| file.sha256.as_str())
-    }
-
     pub fn aggregate(&self) -> &str {
         &self.aggregate_hash
-    }
-
-    pub fn has_same_content(&self, other: &Meta) -> bool {
-        hash::digest_eq(&self.aggregate_hash, &other.aggregate_hash)
     }
 }
 

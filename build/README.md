@@ -12,6 +12,8 @@ build/
 ├─ fetch-cores.sh    # 按 manifest/cores.toml 取/编 6 个核心
 ├─ clean-build.sh    # 用 git archive 导出干净树后完整出包（等价 fresh clone）
 ├─ modpack.py        # 把 mods/<id>/ 打成可分发的 mod ZIP（顶层 mods/<id>/）
+├─ pack_lsp.py       # 把可选核心打成 .lsp 扩展包（Web 关于页上传安装）
+│                     # 成就包用独立工具 linkslot_tool（linkslot-ra）生成
 ├─ manifest.py       # 读取 manifest/cores.toml（无第三方依赖）
 ├─ skeleton.txt      # 卡目录骨架（由 gen-skeleton.py 从 root.rs DIRS 生成）
 ├─ container/        # 构建镜像 Dockerfile
@@ -61,7 +63,13 @@ sh build/dist.sh host
 sh build/clean-build.sh
 
 # 打包全部 mod（输出 dist/mods/linkslot-mod-<id>-v<version>.zip + SHA256SUMS）
-python3 build/modpack.py --bundle
+python3 build/modpack.py
+
+# 打包 LSP 扩展包（例如 SFC 的 supafaust 核心）
+python3 build/pack_lsp.py \
+  --meta packs/supafaust/pack.json \
+  --payload System/linkSlot/cores/supafaust/supafaust_libretro.so=vendor/supafaust_libretro.so \
+  --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp --bundle
 # 发布时可固定时间戳，保证同样输入得到同样的 ZIP：
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 build/modpack.py --bundle
 

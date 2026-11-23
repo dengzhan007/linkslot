@@ -42,6 +42,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::achievements;
 use crate::cache::{self, Cache, RemoteRef};
 use crate::config::{self, Config};
 use crate::error::{fs_error, ErrorKind, LinkError, Result};
@@ -300,12 +301,21 @@ fn put_atomic(client: &DavClient, rep: &mut Reporter, rel: &[&str], bytes: &[u8]
     let mut tmp = rel[..rel.len().saturating_sub(1)].to_vec();
     tmp.push(tmp_name.as_str());
     client.put(rep, &tmp, bytes)?;
-    match client.move_to(rep, &tmp, rel)? {
-        MoveOutcome::Moved => Ok(()),
-        MoveOutcome::Unsupported => {
+    match client.move_to(rep, &tmp, rel) {
+        Ok(MoveOutcome::Moved) => Ok(()),
+        Ok(MoveOutcome::Unsupported) => {
             rep.warn("WebDAV 不支持 MOVE，回退为直接 PUT（无原子覆盖）");
             let _ = client.delete(rep, &tmp);
             client.put(rep, rel, bytes)
+        }
+        Ok(MoveOutcome::Conflict) => {
+            rep.warn("服务器拒绝 MOVE 覆盖（HTTP 409），回退为直接 PUT（无原子覆盖）");
+            let _ = client.delete(rep, &tmp);
+            client.put(rep, rel, bytes)
+        }
+        Err(err) => {
+            let _ = client.delete(rep, &tmp);
+            Err(err)
         }
     }
 }
@@ -808,14 +818,25 @@ fn execute_upload(
             let tmp_rel = with_name(&unit_path, tmp.as_str());
             let file_rel = with_name(&unit_path, name);
             client.put(rep, &tmp_rel, &bytes)?;
-            match client.move_to(rep, &tmp_rel, &file_rel)? {
-                MoveOutcome::Moved => rep.info(format!("已上传 {name}")),
-                MoveOutcome::Unsupported => {
+            match client.move_to(rep, &tmp_rel, &file_rel) {
+                Ok(MoveOutcome::Moved) => rep.info(format!("已上传 {name}")),
+                Ok(MoveOutcome::Unsupported) => {
                     move_supported = false;
                     rep.warn("WebDAV 不支持 MOVE，回退为直接 PUT（无原子覆盖）");
                     let _ = client.delete(rep, &tmp_rel);
                     client.put(rep, &file_rel, &bytes)?;
                     rep.info(format!("已上传 {name}（直接 PUT）"));
+                }
+                Ok(MoveOutcome::Conflict) => {
+                    move_supported = false;
+                    rep.warn("服务器拒绝 MOVE 覆盖（HTTP 409），回退为直接 PUT（无原子覆盖）");
+                    let _ = client.delete(rep, &tmp_rel);
+                    client.put(rep, &file_rel, &bytes)?;
+                    rep.info(format!("已上传 {name}（直接 PUT）"));
+                }
+                Err(err) => {
+                    let _ = client.delete(rep, &tmp_rel);
+                    return Err(err);
                 }
             }
         } else {
@@ -833,12 +854,21 @@ fn execute_upload(
         let tmp_meta = format!("meta.json.linkslot-tmp.{token}");
         let tmp_rel = with_name(&unit_path, tmp_meta.as_str());
         client.put(rep, &tmp_rel, &meta_bytes)?;
-        match client.move_to(rep, &tmp_rel, &meta_path)? {
-            MoveOutcome::Moved => {}
-            MoveOutcome::Unsupported => {
+        match client.move_to(rep, &tmp_rel, &meta_path) {
+            Ok(MoveOutcome::Moved) => {}
+            Ok(MoveOutcome::Unsupported) => {
                 rep.warn("WebDAV 不支持 MOVE，回退为直接 PUT meta.json（接受风险）");
                 let _ = client.delete(rep, &tmp_rel);
                 client.put(rep, &meta_path, &meta_bytes)?;
+            }
+            Ok(MoveOutcome::Conflict) => {
+                rep.warn("服务器拒绝 MOVE 覆盖（HTTP 409），回退为直接 PUT meta.json（接受风险）");
+                let _ = client.delete(rep, &tmp_rel);
+                client.put(rep, &meta_path, &meta_bytes)?;
+            }
+            Err(err) => {
+                let _ = client.delete(rep, &tmp_rel);
+                return Err(err);
             }
         }
     } else {
@@ -1019,6 +1049,7 @@ pub fn push(
         Err(err) => Outcome::error("push", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
@@ -1035,6 +1066,7 @@ pub fn pull(
         Err(err) => Outcome::error("pull", &err, None, None),
     };
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
@@ -1052,6 +1084,7 @@ pub fn sync(
     };
     // Playtime only merges when every unit succeeded (or had nothing to do).
     sync_playtime(&outcome, ctx, config, unit, rep);
+    achievements::sync_all(ctx, config, rep);
     outcome
 }
 
@@ -2864,6 +2897,11 @@ fn put_verified_atomic(
             let _ = client.delete(rep, &tmp_rel);
             client.put(rep, &file_rel, bytes)
         }
+        Ok(MoveOutcome::Conflict) => {
+            rep.warn("服务器拒绝 MOVE 覆盖（HTTP 409），回退为直接 PUT（无原子覆盖）");
+            let _ = client.delete(rep, &tmp_rel);
+            client.put(rep, &file_rel, bytes)
+        }
         Err(err) => {
             // Best-effort cleanup: the old data file is still in place.
             let _ = client.delete(rep, &tmp_rel);
@@ -2970,7 +3008,6 @@ pub fn managed_dirs(root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::cache::RemoteRef;
-    use crate::unit::ScanFile;
 
     fn unit() -> Unit {
         Unit::new("GBA", "mgba", "合金弹头").unwrap()
@@ -3002,19 +3039,6 @@ mod tests {
 
     fn cache(meta: &Meta) -> Cache {
         Cache::from_meta(meta, &unit(), virtual_remote())
-    }
-
-    #[allow(dead_code)]
-    fn non_empty_scan() -> Scan {
-        Scan {
-            files: vec![ScanFile {
-                name: "resume.state".to_string(),
-                path: PathBuf::from("/tmp/resume.state"),
-                size: 1,
-            }],
-            has_resume: true,
-            ring_count: 0,
-        }
     }
 
     /// Local `(name, size, sha256)` triples in scan order (name bytes).

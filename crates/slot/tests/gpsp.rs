@@ -180,6 +180,7 @@ fn both_cores_are_told_about_colour_correction_in_their_own_words() {
             Core::Nes => "fceumm_palette",
             Core::Snes => "supafaust_palette",
             Core::Snes9x => "snes9x_palette",
+            Core::Nestopia => "nestopia_palette",
             Core::Gpgx => "genesis_plus_gx_palette",
         };
         assert_eq!(
@@ -371,7 +372,6 @@ fn the_splash_plays_on_a_fresh_start_and_never_over_a_resume() {
 fn a_gpsp_carts_resume_is_read_from_its_own_core_directory_through_the_session() {
     use slot::app::Phase;
     use slot::persist;
-    use slot::session::Session;
     use slot_input::{Btn, RawEvent};
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
@@ -387,7 +387,7 @@ fn a_gpsp_carts_resume_is_read_from_its_own_core_directory_through_the_session()
         .unwrap();
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 
@@ -417,7 +417,6 @@ fn a_gpsp_carts_resume_is_read_from_its_own_core_directory_through_the_session()
 fn a_gpsp_cart_runs_the_dylib_planted_under_its_own_name_through_the_session() {
     use slot::app::Phase;
     use slot::persist;
-    use slot::session::Session;
     use slot_input::{Btn, RawEvent};
     use slot_store::SELECTED_CORE_FILE;
     use std::time::{Duration, Instant};
@@ -437,7 +436,7 @@ fn a_gpsp_cart_runs_the_dylib_planted_under_its_own_name_through_the_session() {
     std::fs::copy(&mgba, &planted).expect("plant a dylib under gpSP's name");
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 
@@ -466,7 +465,6 @@ fn a_gpsp_cart_runs_the_dylib_planted_under_its_own_name_through_the_session() {
 #[test]
 fn changing_the_ini_mid_session_does_not_move_a_seated_carts_autosave() {
     use slot::app::Phase;
-    use slot::session::Session;
     use slot_input::{Btn, RawEvent};
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
@@ -475,7 +473,7 @@ fn changing_the_ini_mid_session_does_not_move_a_seated_carts_autosave() {
     std::fs::write(d.path().join(SELECTED_CORE_FILE), "Emerald = gpsp\n").unwrap();
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 
@@ -514,7 +512,6 @@ fn changing_the_ini_mid_session_does_not_move_a_seated_carts_autosave() {
 #[test]
 fn changing_the_ini_mid_session_does_not_move_a_manual_save_state() {
     use slot::app::Phase;
-    use slot::session::Session;
     use slot_input::{Action, Btn, RawEvent};
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
@@ -523,7 +520,7 @@ fn changing_the_ini_mid_session_does_not_move_a_manual_save_state() {
     std::fs::write(d.path().join(SELECTED_CORE_FILE), "Emerald = gpsp\n").unwrap();
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 
@@ -561,7 +558,6 @@ fn changing_the_ini_mid_session_does_not_move_a_manual_save_state() {
 #[test]
 fn changing_the_ini_mid_session_does_not_move_an_ejected_carts_resume() {
     use slot::app::Phase;
-    use slot::session::Session;
     use slot_input::{Action, Btn, RawEvent};
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
@@ -570,7 +566,7 @@ fn changing_the_ini_mid_session_does_not_move_an_ejected_carts_resume() {
     std::fs::write(d.path().join(SELECTED_CORE_FILE), "Emerald = gpsp\n").unwrap();
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 
@@ -645,7 +641,6 @@ fn a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default() {
     let default = Core::default_for(Platform::Gb);
     use slot::app::Phase;
     use slot::persist;
-    use slot::session::Session;
     use slot_input::{Btn, RawEvent};
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
@@ -657,7 +652,7 @@ fn a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default() {
         .unwrap();
 
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
 

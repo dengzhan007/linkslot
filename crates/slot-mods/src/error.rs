@@ -22,10 +22,6 @@ impl ModError {
         ModError::Io(message.into())
     }
 
-    pub fn not_found(message: impl Into<String>) -> ModError {
-        ModError::NotFound(message.into())
-    }
-
     pub fn invalid(message: impl Into<String>) -> ModError {
         ModError::Invalid(message.into())
     }

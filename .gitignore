@@ -38,10 +38,12 @@ desktop.ini
 /*.tar.gz
 /*.zip
 
-# 手工拷进卡树的编译产物
+# 旧版手工拷入卡树的前端二进制（已被 linkSlot/bin/ 取代）
 /card/System/slot
-/card/System/linkSlot
 
 /build/__pycache__/
 /mods
 /doc
+/tmp
+/tools/__pycache__/
+.workbuddy/

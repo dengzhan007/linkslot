@@ -31,6 +31,7 @@ pub struct CartFaces {
     pending: HashSet<Key>,
     asked: Vec<FaceWant>,
     free: Vec<TexId>,
+    generation: u64,
 }
 
 impl CartFaces {
@@ -53,10 +54,25 @@ impl CartFaces {
             pending: HashSet::new(),
             asked: Vec::new(),
             free: Vec::new(),
+            generation: 0,
         }
     }
 
     pub fn sync(&mut self, app: &mut App, compositor: &mut Compositor) {
+        let generation = app.face_generation();
+        if generation != self.generation {
+            // A folder switch or a cover refresh retired every in-flight job.
+            // Clearing "asked" too makes the new wants schedule immediately
+            // instead of waiting for a key that may now mean another cart.
+            self.generation = generation;
+            self.pending.clear();
+            self.asked.clear();
+            let (lock, _) = &*self.queue;
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .jobs
+                .clear();
+        }
         self.free.extend(app.shed_faces());
         let invalidated = app.take_invalidated_faces();
         if !invalidated.is_empty() {

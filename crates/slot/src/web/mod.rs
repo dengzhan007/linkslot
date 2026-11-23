@@ -11,12 +11,13 @@
 //! Lifecycle (owned by `App`):
 //!
 //! ```ignore
-//! let mut web = WebServer::start(root)?;   // needs Wi-Fi + IPv4
+//! let mut web = WebServer::start(root)?;   // device: Wi-Fi + IPv4; desktop: PC LAN or loopback
 //! web.set_writable(false);                 // game or sync running
 //! // ...
 //! web.stop();                              // also happens on Drop
 //! ```
 
+mod achievements;
 mod api;
 mod assets;
 mod files;
@@ -24,8 +25,11 @@ mod gbastation;
 mod http;
 mod i18n;
 mod logs;
+mod backdrops;
+mod mod_docs;
 mod mods;
 mod modui;
+mod packs;
 mod paths;
 mod play;
 pub(crate) mod roms;
@@ -98,6 +102,10 @@ pub(crate) struct Shared {
     /// `(built_at, storage json)`: the saves walk touches the whole card, so
     /// the status header reuses it for a few seconds.
     pub(crate) storage_cache: Mutex<Option<(Instant, serde_json::Value)>>,
+    /// Clock request from `POST /api/clock`; the app applies it on its next
+    /// frame so the live `Power`/`SlotState` stay authoritative instead of two
+    /// writers racing over `slot.state`.
+    pub(crate) clock_request: Mutex<Option<(i64, i16)>>,
 }
 
 impl Shared {
@@ -127,6 +135,7 @@ impl Shared {
             library_cache: Mutex::new(None),
             network_cache: Mutex::new(None),
             storage_cache: Mutex::new(None),
+            clock_request: Mutex::new(None),
         })
     }
 
@@ -139,12 +148,40 @@ impl Shared {
         self.library_generation.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Claim the shared long-task slot.  Only one sync/import/export may run
+    /// at a time; a second caller must not overwrite the owner's busy flag.
+    pub(crate) fn try_begin_busy(&self) -> bool {
+        self.busy
+            .compare_exchange(
+                false,
+                true,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
     pub(crate) fn upload_limit(&self) -> usize {
         self.upload_limit.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_upload_limit(&self, bytes: usize) {
         self.upload_limit.store(bytes, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(feature = "device"))]
+fn host_ipv4() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // A connected UDP socket asks the OS to pick the outbound interface; no
+    // packet is sent.  This is the LAN address a phone on the same network can
+    // reach, not the loopback address.
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_ipv4() && !ip.is_loopback() {
+        Some(ip.to_string())
+    } else {
+        None
     }
 }
 
@@ -161,14 +198,20 @@ impl WebServer {
     /// Ports 8080–8089 are tried in order; the URL uses the device's Wi-Fi
     /// IPv4 address so the UI can show/print a reachable link.
     pub fn start(root: PathBuf) -> Result<WebServer, String> {
+        #[cfg(feature = "device")]
         let ip = match crate::wifi_job::status_sync(&root) {
             Ok(crate::wifi_job::WifiStatus::Connected { ip, .. }) if !ip.trim().is_empty() => {
                 ip.trim().to_string()
             }
             _ => {
-                return Err("请先在 网络设置 → WiFi 连接 中连接 WiFi".to_string());
+                return Err("请先在 网络 → WiFi 连接 中连接 WiFi".to_string());
             }
         };
+        // The desktop host is already on the PC's network and has no
+        // slot-wifi.sh.  Advertise the PC's LAN address, with loopback as the
+        // offline fallback; the listener itself still binds 0.0.0.0.
+        #[cfg(not(feature = "device"))]
+        let ip = host_ipv4().unwrap_or_else(|| "127.0.0.1".to_string());
         Self::bind(root, ip, PORT_START..=PORT_END)
     }
 
@@ -221,7 +264,6 @@ impl WebServer {
     pub fn port(&self) -> u16 {
         self.shared.port
     }
-
     /// Pause/resume all mutating endpoints (game or sync running).
     pub fn set_writable(&self, writable: bool) {
         self.shared.writable.store(writable, Ordering::Relaxed);
@@ -243,6 +285,16 @@ impl WebServer {
     /// The device shelf re-reads the library and rebuilds cart faces.
     pub fn take_library_changed(&self) -> bool {
         self.shared.library_changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Take a pending `POST /api/clock` request.  The app applies it with its
+    /// live `Power` and `SlotState`, then persists the offset itself.
+    pub fn take_clock_request(&self) -> Option<(i64, i16)> {
+        self.shared
+            .clock_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     /// Stop accepting connections and join the accept thread.  Idempotent.

@@ -112,6 +112,9 @@ pub struct DavState {
     pub dirs: BTreeSet<String>,
     pub requests: Vec<RequestRecord>,
     pub move_supported: bool,
+    /// When set, MOVE onto an existing destination answers 409 like Nutstore
+    /// (it ignores `Overwrite: T` and keeps the source in place).
+    pub move_refuses_overwrite: bool,
     /// Expected `(user, password)`; `None` disables auth checks.
     pub auth: Option<(String, String)>,
     /// Paths whose GET body is corrupted (verification tests).
@@ -126,6 +129,7 @@ impl DavState {
             dirs: BTreeSet::new(),
             requests: Vec::new(),
             move_supported: true,
+            move_refuses_overwrite: false,
             auth: None,
             corrupt: BTreeSet::new(),
             fail_rules: Vec::new(),
@@ -197,6 +201,12 @@ impl MockDav {
 
     pub fn set_move_supported(&self, supported: bool) {
         self.state.lock().unwrap().move_supported = supported;
+    }
+
+    /// Simulate a server that refuses to replace an existing file with MOVE
+    /// (Nutstore answers 409 even when `Overwrite: T` is sent).
+    pub fn set_move_refuses_overwrite(&self, refuse: bool) {
+        self.state.lock().unwrap().move_refuses_overwrite = refuse;
     }
 
     pub fn set_auth(&self, user: &str, password: &str) {
@@ -458,18 +468,24 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<DavState>>) {
                 respond(&mut stream, 400, b"missing destination", &[]);
                 return;
             };
-            let Some(body) = state.files.remove(&path) else {
+            if !state.files.contains_key(&path) {
                 drop(state);
                 respond(&mut stream, 404, b"source not found", &[]);
                 return;
-            };
+            }
             let parent = DavState::parent(&dest);
             if parent != "/" && !state.dirs.contains(&parent) {
-                state.files.insert(path.clone(), body);
                 drop(state);
                 respond(&mut stream, 409, b"missing destination collection", &[]);
                 return;
             }
+            if state.move_refuses_overwrite && state.files.contains_key(&dest) {
+                // Keep the source: the caller has to retry another way.
+                drop(state);
+                respond(&mut stream, 409, b"destination exists", &[]);
+                return;
+            }
+            let body = state.files.remove(&path).expect("checked above");
             state.ensure_parent_dirs(&dest);
             state.files.insert(dest, body);
             drop(state);
@@ -814,11 +830,6 @@ timeout_secs = 5
             .unwrap()
     }
 
-    /// SHA-256 of the fixed fixture ROM (equals `unit().rom_sha256`).
-    pub fn fixture_rom_digest(&self) -> String {
-        hash::sha256_hex(FIXTURE_ROM)
-    }
-
     pub fn unit_dir(&self, unit: &Unit) -> PathBuf {
         unit.local_dir(&self.root)
     }
@@ -892,11 +903,6 @@ timeout_secs = 5
     /// Local `Saves/GBA/<game>.sav` path.
     pub fn sav_path(&self, unit: &Unit) -> PathBuf {
         unit.local_sav_path(&self.root)
-    }
-
-    /// Local `Saves/GBA/<game>.srm` path.
-    pub fn srm_path(&self, unit: &Unit) -> PathBuf {
-        unit.local_srm_path(&self.root)
     }
 
     /// Write the local battery save (`ext` = `sav` / `srm`), creating `Saves/`.
@@ -1315,10 +1321,6 @@ timeout_secs = 5
             String::from_utf8_lossy(&stdout).to_string(),
             String::from_utf8_lossy(&stderr).to_string(),
         )
-    }
-
-    pub fn config_dir(&self) -> PathBuf {
-        self.root.join("linkSlot/Config")
     }
 }
 

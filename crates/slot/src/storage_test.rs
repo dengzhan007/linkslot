@@ -199,12 +199,12 @@ fn parse_result(success: bool, stdout: &str, stderr: &str) -> StorageTestResult 
     if success {
         StorageTestResult {
             ok: true,
-            message: detail.unwrap_or_else(|| "WebDAV 连接成功".to_string()),
+            message: detail.unwrap_or_else(|| "同步服务器连接成功".to_string()),
         }
     } else {
         StorageTestResult {
             ok: false,
-            message: detail.unwrap_or_else(|| "连接测试失败，请检查 WebDAV 设置。".to_string()),
+            message: detail.unwrap_or_else(|| "连接测试失败，请检查同步服务器设置。".to_string()),
         }
     }
 }
@@ -217,7 +217,7 @@ mod tests {
     fn a_successful_test_reads_the_cli_detail() {
         let result = parse_result(
             true,
-            "LINKSLOT_RESULT=ok\nLINKSLOT_DETAIL=WebDAV 连接成功（HTTP 207）\n",
+            "LINKSLOT_RESULT=ok\nLINKSLOT_DETAIL=同步服务器连接成功（HTTP 207）\n",
             "",
         );
         assert!(result.ok);

@@ -548,7 +548,51 @@
     resumeGame();
   }
 
+  function restartFromSidebar() {
+    if (!emulatorRunning()) return;
+    if (!window.confirm(t('play.restartConfirm'))) return;
+    writeBack(false)
+      .then(function () {
+        restartGame();
+        focusGame();
+      })
+      .catch(function (error) {
+        setPill(t('play.saveWriteFailed', { message: error.message }), 'bad', true);
+      });
+  }
+
+  // EmulatorJS maps the top number row for P2, but not the numeric keypad and
+  // not every browser sends the same keyCode path.  Feed P2 numbers straight
+  // to the emulator while two-player mode is on, for both rows.
+  var P2_NUMBER_CONTROLS = {
+    49: 0, 50: 1, 51: 8, 52: 9, 53: 2, 54: 3,
+    97: 0, 98: 1, 99: 8, 100: 9, 101: 2, 102: 3
+  };
+
+  function p2Number(event, pressed) {
+    if (!state.twoPlayer || !state.emu || !state.emu.gameManager) return false;
+    var index = P2_NUMBER_CONTROLS[event.keyCode];
+    if (index === undefined) return false;
+    var tag = (event.target && event.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+    if (state.emu.isPopupOpen && state.emu.isPopupOpen()) return false;
+    try {
+      state.emu.gameManager.simulateInput(1, index, pressed ? 1 : 0);
+    } catch (error) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
   function bindKeys() {
+    window.addEventListener('keydown', function (event) {
+      if (!event.repeat) p2Number(event, true);
+    }, true);
+    window.addEventListener('keyup', function (event) {
+      p2Number(event, false);
+    }, true);
     window.addEventListener('keydown', forwardKeyToGame);
     window.addEventListener('keyup', forwardKeyToGame);
     window.addEventListener('blur', releaseAllInputs);
@@ -589,8 +633,22 @@
         else if (act === 'restart') restartGame();
         else if (act === 'exit') {
           event.preventDefault();
-          writeBack(true).then(function () { window.location.href = '/'; });
+          writeBack(true).then(function () { window.location.href = '/#roms'; });
         }
+      });
+    }
+
+    var restartButton = $('restart-game');
+    if (restartButton) {
+      restartButton.addEventListener('click', restartFromSidebar);
+    }
+
+    var sideToggle = $('side-toggle');
+    var sidePanel = $('side-panel');
+    if (sideToggle && sidePanel) {
+      sideToggle.addEventListener('click', function () {
+        var open = sidePanel.classList.toggle('open');
+        sideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       });
     }
 
@@ -633,8 +691,13 @@
           canvas.style.width = '';
           canvas.style.height = '';
         } else {
-          canvas.style.width = 240 * Number(value) + 'px';
-          canvas.style.height = 160 * Number(value) + 'px';
+          // Keep the core's own aspect ratio: a GBA frame is 240x160, GB/GBC
+          // 160x144 and FC 256x240. Forcing 240x160 distorted GB/FC and let the
+          // 3x step overflow the stage.
+          var baseWidth = Number(canvas.width) || 240;
+          var baseHeight = Number(canvas.height) || 160;
+          canvas.style.width = baseWidth * Number(value) + 'px';
+          canvas.style.height = baseHeight * Number(value) + 'px';
         }
       });
     }

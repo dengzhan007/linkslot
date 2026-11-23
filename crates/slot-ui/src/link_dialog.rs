@@ -1,8 +1,6 @@
-//! Two small modal dialogs used by the link feature: one asks before ending a
-//! live session, the other tells the remaining player that the peer is gone.
-//!
-//! Both are drawn over a dimmed game picture, so the alpha channel is part of
-//! the texture rather than a solid full-screen face.
+//! Small modal dialogs: link-session confirmations and destructive-action
+//! confirmations.  They are drawn over a dimmed picture, so the alpha channel
+//! is part of the texture rather than a solid full-screen face.
 
 use slot_i18n::Language;
 
@@ -117,6 +115,16 @@ pub fn end_link(lang: Language) -> UndoFace {
     )
 }
 
+/// The second confirmation before a cartridge is deleted.
+pub fn cart_delete(lang: Language) -> UndoFace {
+    face(
+        slot_i18n::t(lang, "device.app.confirm.delete_again_title"),
+        slot_i18n::t(lang, "device.app.confirm.delete_again_heading"),
+        slot_i18n::t(lang, "device.app.confirm.delete_again_body"),
+        slot_i18n::t(lang, "device.app.confirm.delete_again_hint"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +141,18 @@ mod tests {
             "the end-link dialog has no card pixels"
         );
         // Disconnects no longer own a dialog; they are a notice.
+    }
+
+    #[test]
+    fn the_cart_delete_dialog_is_full_size_and_has_a_card() {
+        let confirm = cart_delete(Language::ZhCn);
+        assert_eq!((confirm.w, confirm.h), (OUT_W, OUT_H));
+        assert!(
+            confirm
+                .rgba
+                .chunks(4)
+                .any(|pixel| pixel[0] > 48 && pixel[1] > 48 && pixel[2] > 48),
+            "the delete dialog has no card pixels"
+        );
     }
 }

@@ -303,10 +303,6 @@ pub fn model_from_str(value: &str) -> Option<&'static str> {
     }
 }
 
-pub fn model_is_compatible(face_model: &str, platform: Platform) -> bool {
-    platform == Platform::Fc || face_model == "any"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

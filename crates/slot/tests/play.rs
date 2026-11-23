@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use common::{boot, tmp_root_with_carts, tmp_root_with_gb_carts};
 use slot::app::Phase;
 use slot::persist;
-use slot::session::Session;
 use slot_input::{Action, Btn, RawEvent};
 use slot_store::{read_slot_state, write_slot_state, Core, Platform, ResumeKind, StateRing};
 
@@ -75,7 +74,7 @@ fn the_release_after_a_hold_is_not_another_press() {
 
 fn counter_after(root: &Path, hold: bool) -> u64 {
     common::clocked(root);
-    let mut s = Session::boot(root.to_path_buf());
+    let mut s = common::boot_session(root.to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     if !hold {
         s.feed([RawEvent::Up(Btn::A)], 32);

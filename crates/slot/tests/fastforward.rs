@@ -21,7 +21,7 @@ fn the_badge_follows_the_latch_rather_than_the_button() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -64,7 +64,7 @@ fn the_fast_forward_settings_reach_the_emulator() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -44,6 +44,226 @@ pub fn title(text: &str) -> UndoFace {
     face
 }
 
+/// The folder name's teal, kept fixed so a theme change does not turn the
+/// browse identity into something that reads as a warning or an accent.
+const FOLDER_INK: [u8; 3] = [0x66, 0xe2, 0xba];
+/// The right-hand status is deliberately brighter than the folder name but
+/// cooler, so it leans back while staying readable.
+const FOLDER_STATUS_INK: [u8; 3] = [0xc2, 0xcd, 0xde];
+
+/// A folder-mode header: a compact single-line status card on top (folder icon,
+/// folder name, then the platform / mode / position right-aligned), with the
+/// selected game's name on a smaller chip underneath.
+///
+/// The face is 664×76, the same rectangle the normal navigation title uses, so
+/// the frontend can cross-fade the two without moving the shelf.
+pub fn folder_header(
+    folder: &str,
+    game: Option<&str>,
+    platform: &str,
+    index: usize,
+    total: usize,
+    lang: Language,
+) -> UndoFace {
+    const W: f32 = 664.0;
+    const H: f32 = 76.0;
+    const CARD_H: f32 = 44.0;
+    const PAD: f32 = 22.0;
+    const ICON_W: f32 = 28.0;
+    const GAP: f32 = 24.0;
+    const MIN_CARD_W: f32 = 350.0;
+    /// Leave the status bar's clock and battery corners alone even when a deep
+    /// folder path has to be trimmed.
+    const MAX_CARD_W: f32 = 520.0;
+    let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
+
+    let status = format!(
+        "{} · {} {}/{}",
+        platform,
+        slot_i18n::t(lang, "device.app.folder.mode"),
+        index,
+        total
+    );
+    let status_px = 12.0;
+    let status_w = kb::ink_width(&status, status_px);
+    // Fit the folder name into the widest card first; the card itself then
+    // shrinks towards its minimum so the short Chinese names stay compact and
+    // keep the status-bar clock and battery clear.
+    let max_name_w = (MAX_CARD_W - 2.0 * PAD - ICON_W - GAP - status_w).max(40.0);
+    let (folder_line, folder_px) = kb::fit_line(folder, max_name_w, 20.0, 13.0);
+    let folder_w = kb::ink_width(&folder_line, folder_px);
+    let card_w = (PAD + ICON_W + folder_w + GAP + status_w + PAD)
+        .clamp(MIN_CARD_W, MAX_CARD_W);
+    let card_x = ((W - card_w) / 2.0).round();
+
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(
+        &mut face,
+        card_x,
+        0.0,
+        card_w,
+        CARD_H,
+        13.0,
+        [border[0], border[1], border[2], 0xcc],
+    );
+    sw::fill_round(
+        &mut face,
+        card_x + 1.0,
+        1.0,
+        card_w - 2.0,
+        CARD_H - 2.0,
+        12.0,
+        [surface[0], surface[1], surface[2], 0xe8],
+    );
+
+    // A folder outline, drawn from thin bars so it reads at any theme.
+    let icon_x = card_x + PAD;
+    let icon_y = 15.0;
+    let ink = [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff];
+    kb::fill(&mut face, icon_x, icon_y, 8.0, 2.0, ink);
+    kb::fill(&mut face, icon_x + 6.0, icon_y + 1.0, 2.0, 3.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 18.0, 2.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x + 16.0, icon_y + 3.0, 2.0, 10.0, ink);
+    kb::fill(&mut face, icon_x, icon_y + 11.0, 18.0, 2.0, ink);
+
+    let status_x = card_x + card_w - PAD - status_w;
+    let status_top = (CARD_H - kb::line_height(status_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        &status,
+        status_px,
+        status_x,
+        status_top.max(0.0),
+        FOLDER_STATUS_INK,
+    );
+
+    let name_x = icon_x + ICON_W;
+    let folder_top = (CARD_H - kb::line_height(folder_px)) / 2.0;
+    kb::draw_text(
+        &mut face,
+        &folder_line,
+        folder_px,
+        name_x,
+        folder_top.max(0.0),
+        FOLDER_INK,
+    );
+
+    if let Some(game) = game {
+        let (game_line, game_px) = kb::fit_line(game, 540.0, 17.0, 12.0);
+        let text_w = kb::ink_width(&game_line, game_px);
+        let chip_w = (text_w + 90.0).clamp(150.0, 600.0);
+        let chip_x = ((W - chip_w) / 2.0).round();
+        sw::fill_round(
+            &mut face,
+            chip_x,
+            47.0,
+            chip_w,
+            27.0,
+            9.0,
+            [border[0], border[1], border[2], 0xb8],
+        );
+        sw::fill_round(
+            &mut face,
+            chip_x + 1.0,
+            48.0,
+            chip_w - 2.0,
+            25.0,
+            8.0,
+            [surface[0], surface[1], surface[2], 0xd0],
+        );
+        let top = 47.0 + (27.0 - kb::line_height(game_px)) / 2.0;
+        kb::draw_text(
+            &mut face,
+            &game_line,
+            game_px,
+            chip_x + (chip_w - text_w) / 2.0,
+            top.max(47.0),
+            sw::ink(),
+        );
+    }
+    face
+}
+
+/// The small "hold SELECT" prompt.  Only the card and its track are baked in;
+/// the frontend draws the fill from [`folder_hold_bar`] every frame, so the bar
+/// moves without re-uploading a texture.
+pub fn folder_hold_prompt(lang: Language) -> UndoFace {
+    let mut face = kb::blank(FOLDER_HOLD_W, FOLDER_HOLD_H, [0, 0, 0, 0]);
+    let surface = sw::surface();
+    let border = sw::surface_border();
+    sw::fill_round(
+        &mut face,
+        0.0,
+        0.0,
+        FOLDER_HOLD_W as f32,
+        FOLDER_HOLD_H as f32,
+        14.0,
+        [border[0], border[1], border[2], 0xcc],
+    );
+    sw::fill_round(
+        &mut face,
+        1.0,
+        1.0,
+        FOLDER_HOLD_W as f32 - 2.0,
+        FOLDER_HOLD_H as f32 - 2.0,
+        13.0,
+        [surface[0], surface[1], surface[2], 0xf0],
+    );
+    kb::fill(
+        &mut face,
+        5.0,
+        13.0,
+        3.0,
+        FOLDER_HOLD_H as f32 - 26.0,
+        [FOLDER_INK[0], FOLDER_INK[1], FOLDER_INK[2], 0xff],
+    );
+    kb::draw_left(
+        &mut face,
+        slot_i18n::t(lang, "device.app.folder.hold"),
+        15.0,
+        11.0,
+        FOLDER_HOLD_W as f32 - 32.0,
+        18.0,
+        6.0,
+        22.0,
+        FOLDER_INK,
+    );
+    let [bx, by, bw, bh] = folder_hold_bar();
+    sw::fill_round(
+        &mut face,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2.0,
+        [0x0e, 0x10, 0x15, 0xff],
+    );
+    face
+}
+
+pub const FOLDER_HOLD_W: u32 = 288;
+pub const FOLDER_HOLD_H: u32 = 58;
+/// Where the hold prompt sits on the output screen: `[x, y]`.
+pub const FOLDER_HOLD_ORIGIN: [f32; 2] = [216.0, 92.0];
+
+/// The fill area of the hold prompt's bar, relative to the prompt face.
+pub fn folder_hold_bar() -> [f32; 4] {
+    [18.0, 40.0, 252.0, 8.0]
+}
+
+/// The progress bar's fill colour.
+pub fn folder_hold_fill() -> [f32; 4] {
+    [
+        FOLDER_INK[0] as f32 / 255.0,
+        FOLDER_INK[1] as f32 / 255.0,
+        FOLDER_INK[2] as f32 / 255.0,
+        1.0,
+    ]
+}
+
+
 /// The letter picker: a 7×4 grid of rounded cells.  Available letters are light
 /// on charcoal, unavailable ones are dimmer and the selection is a white cell
 /// with a red rim and dark type.
@@ -174,6 +394,191 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
 /// white card for the selected row and the page / key hints at the bottom.
 /// Six rows per page by default; the in-game menu asks for seven so it fits on
 /// one screen.
+/// Hotspot band picker: two large cards, with 5 GHz greyed out when the radio
+/// cannot use it.  Kept beside the transfer menu because both are small
+/// purpose-built overlays rather than generic lists.
+pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoFace {
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
+    let ink = sw::ink();
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.link_band.hint"),
+        13.0,
+        48.0,
+        72.0,
+        [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
+    );
+
+    let cards = [
+        (
+            slot_i18n::t(lang, "device.app.link_band.five"),
+            slot_i18n::t(lang, "device.app.link_band.five_hint"),
+            five_supported,
+        ),
+        (
+            slot_i18n::t(lang, "device.app.link_band.two"),
+            slot_i18n::t(lang, "device.app.link_band.two_hint"),
+            true,
+        ),
+    ];
+    for (i, (title, hint, enabled)) in cards.iter().enumerate() {
+        let y = 112.0 + i as f32 * 116.0;
+        let chosen = i == selected.min(1) && *enabled;
+        if chosen {
+            card_at(&mut face, 48.0, y, 624.0, 100.0, true);
+        } else if *enabled {
+            card_at(&mut face, 48.0, y, 624.0, 100.0, false);
+        } else {
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 10.0, [0x1c, 0x1d, 0x26, 0xff]);
+        }
+        let mark = if *enabled { if chosen { "●" } else { "○" } } else { "×" };
+        let mark_ink = if !*enabled {
+            sw::ink_dim()
+        } else if chosen {
+            sw::ink_selected()
+        } else {
+            ink
+        };
+        kb::draw_text(
+            &mut face,
+            mark,
+            22.0,
+            70.0,
+            y + 30.0,
+            [mark_ink[0], mark_ink[1], mark_ink[2]],
+        );
+        let title_ink = if !*enabled {
+            sw::ink_dim()
+        } else if chosen {
+            sw::ink_selected()
+        } else {
+            ink
+        };
+        kb::draw_text(
+            &mut face,
+            title,
+            20.0,
+            108.0,
+            y + 24.0,
+            [title_ink[0], title_ink[1], title_ink[2]],
+        );
+        let hint = if !*enabled {
+            slot_i18n::t(lang, "device.app.link_band.unsupported")
+        } else {
+            hint
+        };
+        let hint_ink = if chosen { sw::ink_selected() } else { sw::ink_dim() };
+        kb::draw_text(
+            &mut face,
+            hint,
+            11.0,
+            108.0,
+            y + 58.0,
+            [hint_ink[0], hint_ink[1], hint_ink[2]],
+        );
+    }
+
+    let hint = [
+        ("device.app.transfer.hint_nav", 48.0),
+        ("device.app.transfer.hint_confirm", 180.0),
+        ("device.app.transfer.hint_back", 330.0),
+    ];
+    for (key, x) in hint {
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, key),
+            12.0,
+            x,
+            HINT_Y + 8.0,
+            [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
+        );
+    }
+    face
+}
+
+/// Cartridge-transfer matching menu: artwork on the left, the three choices on
+/// the right. The frontend pastes the selected Host/Join artwork into the left
+/// card, so this face deliberately leaves that area blank.
+pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    kb::fill(&mut face, 0.0, 0.0, OUT_W as f32, HEADER_H, sw::bg_top());
+    kb::fill(&mut face, SIDE, 16.0, 5.0, 30.0, accent());
+    let ink = sw::ink();
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.transfer.title"),
+        28.0,
+        64.0,
+        12.0,
+        [ink[0], ink[1], ink[2]],
+    );
+
+    // Mode chip at the top-right, separate from the heading.
+    sw::fill_round(&mut face, 526.0, 16.0, 156.0, 32.0, 10.0, accent());
+    sw::fill_round(&mut face, 528.0, 18.0, 152.0, 28.0, 8.0, sw::surface());
+    let mode_ink = sw::accent();
+    kb::draw_text(
+        &mut face,
+        mode,
+        16.0,
+        538.0,
+        20.0,
+        [mode_ink[0], mode_ink[1], mode_ink[2]],
+    );
+
+    // Left artwork card; the frontend fills it with the current role/mode art.
+    card_at(&mut face, 40.0, 92.0, 280.0, 200.0, false);
+
+    let rows = [
+        ("device.app.transfer.create", "device.app.transfer.create_hint"),
+        ("device.app.transfer.join", "device.app.transfer.join_hint"),
+        ("device.app.common.back", "device.app.transfer.back_hint"),
+    ];
+    for (index, (title_key, hint_key)) in rows.iter().enumerate() {
+        let y = 96.0 + index as f32 * 66.0;
+        let selected = index == selected.min(2);
+        card_at(&mut face, 340.0, y, 354.0, 58.0, selected);
+        let ink = if selected { sw::ink_selected() } else { sw::ink() };
+        let dim = if selected { sw::ink_selected() } else { sw::ink_dim() };
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, title_key),
+            18.0,
+            356.0,
+            y + 9.0,
+            [ink[0], ink[1], ink[2]],
+        );
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, hint_key),
+            11.0,
+            356.0,
+            y + 34.0,
+            [dim[0], dim[1], dim[2]],
+        );
+    }
+
+    let hints = [
+        ("device.app.transfer.hint_nav", 48.0),
+        ("device.app.transfer.hint_confirm", 172.0),
+        ("device.app.transfer.select_mode", 286.0),
+        ("device.app.transfer.hint_back", 470.0),
+    ];
+    for (key, x) in hints {
+        let dim = sw::ink_dim();
+        kb::draw_text(
+            &mut face,
+            slot_i18n::t(lang, key),
+            11.0,
+            x,
+            HINT_Y + 8.0,
+            [dim[0], dim[1], dim[2]],
+        );
+    }
+    face
+}
+
 pub fn panel(title: &str, rows: &[String], selected: usize, lang: Language) -> UndoFace {
     panel_with_limit(title, rows, selected, LIST_ROWS, lang)
 }
@@ -298,6 +703,247 @@ pub fn panel_with_limit(
         sw::ink_dim(),
     );
     face
+}
+
+/// One achievement row for the icon list. `badge` is a 40×40 RGBA image
+/// already scaled by the caller; `None` falls back to a neutral tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadgeRow {
+    pub title: String,
+    pub subtitle: String,
+    pub points: String,
+    pub unlocked: bool,
+    pub badge: Option<Vec<u8>>,
+    /// Measured progress (value, target) when the definition has one.
+    pub progress: Option<(u32, u32)>,
+}
+
+/// Achievement list: five larger rows with a badge, title, one-line
+/// description and points. The page keeps the existing heading/footer style.
+pub fn panel_badged(
+    title: &str,
+    game: &str,
+    summary: &str,
+    rows: &[BadgeRow],
+    selected: usize,
+    lang: Language,
+) -> UndoFace {
+    const ICON_TOP: f32 = 96.0;
+    const ICON_H: f32 = 44.0;
+    const ICON_GAP: f32 = 4.0;
+    const ICON_ROWS: usize = 5;
+    let mut face = kb::blank(OUT_W, 480, sw::bg());
+    heading(&mut face, title);
+    kb::draw_left(
+        &mut face,
+        game,
+        13.0,
+        10.0,
+        CARD_W - 190.0,
+        SIDE,
+        57.0,
+        17.0,
+        sw::ink_dim(),
+    );
+    kb::draw_left(
+        &mut face,
+        summary,
+        12.0,
+        10.0,
+        180.0,
+        SIDE + CARD_W - 180.0,
+        58.0,
+        17.0,
+        sw::ink_dim(),
+    );
+    let done = rows.iter().filter(|row| row.unlocked).count();
+    let fraction = if rows.is_empty() { 0.0 } else {
+        done as f32 / rows.len() as f32
+    };
+    let progress = [34u8, 160, 135, 255];
+    let check_ink = [32u8, 150, 120];
+    sw::fill_round(&mut face, SIDE, 80.0, CARD_W, 6.0, 3.0, sw::surface());
+    if fraction > 0.0 {
+        sw::fill_round(
+            &mut face,
+            SIDE,
+            80.0,
+            (CARD_W * fraction).max(6.0),
+            6.0,
+            3.0,
+            progress,
+        );
+    }
+    sw::fill_round(&mut face, SIDE, ICON_TOP - 4.0, CARD_W, 278.0, 14.0, sw::surface());
+    if rows.is_empty() {
+        kb::draw_box(
+            &mut face,
+            slot_i18n::t(lang, "device.quick.nav.empty_states"),
+            24.0,
+            14.0,
+            SIDE,
+            ICON_TOP,
+            CARD_W,
+            EMPTY_CARD_H,
+            sw::ink_dim(),
+        );
+    } else {
+        let selected = selected.min(rows.len().saturating_sub(1));
+        let start = selected / ICON_ROWS * ICON_ROWS;
+        for (i, row) in rows.iter().enumerate().skip(start).take(ICON_ROWS) {
+            let at = i - start;
+            let y = ICON_TOP + at as f32 * (ICON_H + ICON_GAP);
+            let lit = i == selected;
+            if lit {
+                card_at(&mut face, SIDE + 12.0, y, CARD_W - 24.0, ICON_H - 2.0, true);
+            }
+            let ink = if lit {
+                sw::ink_selected()
+            } else if row.unlocked {
+                sw::ink()
+            } else {
+                sw::ink_dim()
+            };
+            let sub_ink = if lit { sw::ink_selected() } else { sw::ink_dim() };
+            let icon_x = SIDE + 24.0;
+            let icon_y = y + 2.0;
+            if let Some(rgba) = row.badge.as_deref().filter(|rgba| rgba.len() == 40 * 40 * 4) {
+                blit_rgba(&mut face, rgba, 40, 40, icon_x, icon_y, if row.unlocked { 1.0 } else { 0.38 });
+            } else {
+                sw::fill_round(
+                    &mut face,
+                    icon_x,
+                    icon_y,
+                    40.0,
+                    40.0,
+                    4.0,
+                    if lit { sw::selected_border() } else { sw::surface_border() },
+                );
+            }
+            let state = if row.unlocked { "√" } else { "○" };
+            kb::draw_box(
+                &mut face,
+                state,
+                15.0,
+                10.0,
+                icon_x + 44.0,
+                y + 5.0,
+                20.0,
+                20.0,
+                if lit && row.unlocked {
+                    sw::ink_selected()
+                } else if row.unlocked {
+                    check_ink
+                } else {
+                    sw::ink_dim()
+                },
+            );
+            kb::draw_left(
+                &mut face,
+                &row.title,
+                16.0,
+                11.0,
+                CARD_W - 230.0,
+                icon_x + 70.0,
+                y + 3.0,
+                20.0,
+                ink,
+            );
+            kb::draw_left(
+                &mut face,
+                &row.subtitle,
+                11.0,
+                9.0,
+                CARD_W - 230.0,
+                icon_x + 70.0,
+                y + 25.0,
+                15.0,
+                sub_ink,
+            );
+            kb::draw_box(
+                &mut face,
+                &row.points,
+                13.0,
+                10.0,
+                SIDE + CARD_W - 70.0,
+                y + 8.0,
+                54.0,
+                22.0,
+                if row.unlocked { check_ink } else { sub_ink },
+            );
+            if let Some((measured, target)) = row.progress {
+                if target > 0 {
+                    let text = format!("{measured}/{target}");
+                    kb::draw_left(
+                        &mut face,
+                        &text,
+                        10.0,
+                        8.0,
+                        110.0,
+                        SIDE + CARD_W - 140.0,
+                        y + 27.0,
+                        14.0,
+                        sub_ink,
+                    );
+                }
+            }
+        }
+    }
+    let pages = rows.len().max(1).div_ceil(ICON_ROWS);
+    let page_label = if pages <= 1 {
+        slot_i18n::t_args(
+            lang,
+            "device.quick.nav.panel_count",
+            &[("count", &rows.len().to_string())],
+        )
+    } else {
+        slot_i18n::t_args(
+            lang,
+            "device.quick.nav.panel_page",
+            &[
+                ("page", &(selected / ICON_ROWS + 1).to_string()),
+                ("pages", &pages.to_string()),
+            ],
+        )
+    };
+    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, CARD_W, 24.0, sw::ink_dim());
+    kb::draw_box(
+        &mut face,
+        slot_i18n::t(lang, "device.quick.nav.achievement_hint"),
+        16.0,
+        11.0,
+        SIDE,
+        HINT_Y,
+        CARD_W,
+        HINT_H,
+        sw::ink_dim(),
+    );
+    face
+}
+
+fn blit_rgba(face: &mut UndoFace, src: &[u8], w: u32, h: u32, x: f32, y: f32, alpha: f32) {
+    let x = x.round() as i32;
+    let y = y.round() as i32;
+    for sy in 0..h as i32 {
+        for sx in 0..w as i32 {
+            let dx = x + sx;
+            let dy = y + sy;
+            if dx < 0 || dy < 0 || dx >= face.w as i32 || dy >= face.h as i32 {
+                continue;
+            }
+            let si = ((sy as u32 * w + sx as u32) * 4) as usize;
+            let di = ((dy as u32 * face.w + dx as u32) * 4) as usize;
+            let a = (src[si + 3] as f32 / 255.0) * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                face.rgba[di + c] =
+                    (face.rgba[di + c] as f32 * (1.0 - a) + src[si + c] as f32 * a).round() as u8;
+            }
+            face.rgba[di + 3] = 255;
+        }
+    }
 }
 
 /// Where the hold-to-leave prompt sits, in output pixels: `[x, y, w, h]`.
@@ -477,6 +1123,109 @@ mod tests {
         assert!(
             face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
             "the title type disappeared"
+        );
+    }
+
+    #[test]
+    fn the_folder_header_has_a_status_band_and_a_game_chip() {
+        let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
+        assert_eq!((face.w, face.h), (664, 76));
+        assert!(alpha(&face, 332, 20) > 0, "the status card is missing");
+        assert_eq!(
+            alpha(&face, 80, 20),
+            0,
+            "the status card covers the clock corner again"
+        );
+        assert!(alpha(&face, 332, 60) > 0, "the game chip is missing");
+        // The game chip only appears when the game title is allowed.
+        let bare = folder_header("动作游戏", None, "GBA", 2, 6, Language::ZhCn);
+        assert_eq!(alpha(&bare, 332, 60), 0, "an empty game chip was drawn");
+    }
+
+    #[test]
+    fn the_folder_header_status_changes_with_the_position() {
+        let first = folder_header("动作", Some("A"), "GBA", 1, 4, Language::EnUs);
+        let last = folder_header("动作", Some("A"), "GBA", 4, 4, Language::EnUs);
+        assert_ne!(first.rgba, last.rgba, "the right-hand status did not change");
+        assert!(
+            first.rgba.iter().skip(3).step_by(4).any(|alpha| *alpha > 0),
+            "the English header drew nothing"
+        );
+    }
+
+    #[test]
+    fn a_long_folder_name_is_trimmed_inside_the_header() {
+        let face = folder_header(
+            "Documents/Projects/Handheld/LinkSlot/Extremely Long Folder Name",
+            Some("A"),
+            "GBA",
+            1,
+            12,
+            Language::EnUs,
+        );
+        // The card may grow but never spans the whole 664 px face, so the
+        // status-bar clock and battery keep their corners.
+        let row: Vec<u32> = (0..face.w).filter(|x| alpha(&face, *x, 30) > 0).collect();
+        let (left, right) = (*row.first().unwrap(), *row.last().unwrap());
+        assert!(
+            right - left + 1 <= 520,
+            "the folder card grew over the status bar: {left}..{right}"
+        );
+        assert!(right < 664, "the card reached the face edge");
+    }
+
+    #[test]
+    fn the_folder_header_right_aligns_its_status_and_centres_the_game_name() {
+        let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
+        let pixels = |y0: u32, y1: u32, colour: [u8; 3]| {
+            (y0..y1)
+                .flat_map(|y| (0..face.w).map(move |x| (x, y)))
+                .filter(|(x, y)| rgb(&face, *x, *y) == colour)
+                .collect::<Vec<(u32, u32)>>()
+        };
+        let card: Vec<u32> = (0..face.w).filter(|x| alpha(&face, *x, 30) > 0).collect();
+        let (left, right) = (*card.first().unwrap(), *card.last().unwrap());
+        assert!(
+            right - left + 1 < 600,
+            "the compact folder card is still full width: {left}..{right}"
+        );
+        assert!(
+            ((left as f32 + right as f32) / 2.0 - 332.0).abs() < 2.0,
+            "the folder card is not centred: {left}..{right}"
+        );
+        let status = pixels(0, 44, FOLDER_STATUS_INK);
+        let status_right = status.iter().map(|(x, _)| *x).max().unwrap_or(0);
+        assert!(
+            status_right + 14 <= right && status_right + 40 >= right,
+            "the status is not right-aligned to the card ({status_right} vs {right})"
+        );
+        let folder = pixels(0, 44, FOLDER_INK);
+        assert!(
+            folder.iter().any(|(x, _)| *x > left + 30 && *x < left + 260),
+            "the folder name did not use the left part of the band"
+        );
+        let game = pixels(47, 76, sw::ink());
+        let centre = game.iter().map(|(x, _)| *x as f32).sum::<f32>() / game.len() as f32;
+        assert!(
+            (centre - 332.0).abs() < 30.0,
+            "the game name is centred at {centre}"
+        );
+    }
+
+    #[test]
+    fn the_hold_prompt_has_a_track_for_the_live_fill() {
+        let face = folder_hold_prompt(Language::ZhCn);
+        assert_eq!((face.w, face.h), (FOLDER_HOLD_W, FOLDER_HOLD_H));
+        let [x, y, w, h] = folder_hold_bar();
+        assert_eq!(
+            alpha(&face, (x + w / 2.0) as u32, (y + h / 2.0) as u32),
+            255,
+            "the track is open"
+        );
+        assert!(w > 0.0 && h > 0.0);
+        assert!(
+            face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
+            "the prompt drew nothing"
         );
     }
 

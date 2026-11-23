@@ -20,7 +20,7 @@ struct Pass {
 impl Pass {
     fn boot(root: &Path) -> Self {
         Pass {
-            session: Session::boot(root.to_path_buf()),
+            session: common::boot_session(root.to_path_buf()),
             root: root.to_path_buf(),
             now: 0,
         }
@@ -91,9 +91,6 @@ fn the_whole_pass_from_boot_to_resume() {
     let d = common::tmp_root_with_real_carts(&["Advance Wars", "Emerald"]);
     let root = d.path();
     let mut p = Pass::boot(root);
-
-    assert!(matches!(p.session.app().phase(), Phase::SetClock { .. }));
-    p.tap(Btn::A);
 
     assert!(matches!(p.session.app().phase(), Phase::Shelf));
     assert!(!p.session.has_core());

@@ -65,10 +65,14 @@ pub enum Toast {
     NoGuide,
     /// A theme was saved; the palette is rebuilt on the next boot.
     ThemeSaved,
+    /// Folder browsing was asked for on a platform with no subdirectories.
+    FolderNone,
+    /// The saved folder no longer exists; the shelf fell back to 全部.
+    FolderMissing,
 }
 
 impl Toast {
-    const FIXED: [Toast; 44] = [
+    const FIXED: [Toast; 46] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -113,6 +117,8 @@ impl Toast {
         Toast::NetworkTimeSynced,
         Toast::NoGuide,
         Toast::ThemeSaved,
+        Toast::FolderNone,
+        Toast::FolderMissing,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -199,6 +205,8 @@ impl Toast {
             Toast::NetworkTimeSynced => slot_i18n::t(lang, "device.toast.network_time_synced"),
             Toast::NoGuide => slot_i18n::t(lang, "device.toast.no_guide"),
             Toast::ThemeSaved => slot_i18n::t(lang, "device.toast.theme_saved"),
+            Toast::FolderNone => slot_i18n::t(lang, "device.toast.folder_none"),
+            Toast::FolderMissing => slot_i18n::t(lang, "device.toast.folder_missing"),
         }
     }
 }

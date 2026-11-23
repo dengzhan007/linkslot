@@ -27,6 +27,9 @@ pub struct Session {
     root: PathBuf,
     app: App,
     emu: Option<EmuHandle>,
+    /// Definitions for the running game (phase 2); unlocks are recorded by
+    /// `collect_cheevos` when the emu thread reports a triggered id.
+    cheevos: Option<crate::cheevos::GameSet>,
     /// The open Famicom link between games: the socket belongs to the session
     /// and a running game borrows it. `None` while a game holds it.
     link_wire: Option<Box<dyn LinkChannel>>,
@@ -38,6 +41,8 @@ pub struct Session {
     link_handshake: Option<Instant>,
     /// The game the other side announced, and the one we announced last.
     peer_game: Option<crate::cable::GameStart>,
+    /// The last same-cart/different-core pair already warned about.
+    core_noted: Option<(Digest, u8, u8)>,
     announced: Option<Digest>,
     /// Keepalive: when anything was last heard, and when we last pinged.
     last_heard: Instant,
@@ -114,11 +119,13 @@ impl Session {
             app,
             root,
             emu: None,
+            cheevos: None,
             link_wire: None,
             link_attached: false,
             link_handshake: None,
             run_marker: None,
             peer_game: None,
+            core_noted: None,
             announced: None,
             last_heard: Instant::now(),
             pinged: Instant::now(),
@@ -322,6 +329,14 @@ impl Session {
                             &self.pressed,
                         )
                     }) {
+                        if self.menu_down {
+                            // MENU opens the game menu on the press. A
+                            // MENU+key custom shortcut owns that press: drop
+                            // the still-queued QuickMenu and dismiss a menu
+                            // that was already opened a frame earlier.
+                            actions.retain(|queued| !matches!(queued, Action::QuickMenu));
+                            self.app.dismiss_in_game_menu();
+                        }
                         self.custom_held.push((btn, action));
                         actions.push(action);
                         continue;
@@ -368,6 +383,50 @@ impl Session {
             if let Some(emu) = &self.emu {
                 emu.end_link();
             }
+        }
+    }
+
+    /// Persist the ids the emu thread just triggered and show one notice per
+    /// newly unlocked achievement. The record file is the source of truth; a
+    /// failed write still leaves the runtime's in-memory dedupe intact.
+    fn collect_cheevos(&mut self) {
+        let Some(emu) = &self.emu else {
+            return;
+        };
+        let numeric = emu.take_cheevos();
+        if numeric.is_empty() {
+            return;
+        }
+        let Some(set) = self.cheevos.clone() else {
+            return;
+        };
+        let mut ids = Vec::new();
+        for id in numeric {
+            if let Some(rule) = set.rule(id) {
+                ids.push(rule.id.clone());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        match crate::cheevos::record(&self.root, &set.game, &ids, now) {
+            Ok(newly) => {
+                for id in newly {
+                    if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
+                        let badge = crate::cheevos::badge_rgba(&self.root, &set.game, rule, 44);
+                        self.app.queue_achievement_notice(
+                            "成就解锁",
+                            format!("{} · +{}", rule.title, rule.points),
+                            badge,
+                        );
+                    }
+                }
+            }
+            Err(error) => eprintln!("slot: achievements: {error}"),
         }
     }
 
@@ -418,6 +477,19 @@ impl Session {
         if let Some(emu) = &self.emu {
             emu.set_volume(self.app.output_volume());
         }
+        self.collect_cheevos();
+        let progress = self
+            .emu
+            .as_ref()
+            .map(|emu| emu.achievement_progress())
+            .unwrap_or_default();
+        self.app.set_achievement_progress(progress);
+        let progress = self
+            .emu
+            .as_ref()
+            .map(|emu| emu.achievement_progress())
+            .unwrap_or_default();
+        self.app.set_achievement_progress(progress);
         if let Some((client_id, transport)) = self.app.take_link_transport() {
             // Every link is a session now: the socket is kept between games, so
             // it starts life here rather than inside a worker; `sync_link`
@@ -724,12 +796,23 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             if self.link_attached {
                 self.detach_link(true);
             }
+            // The replacement core starts without the codes of the old one;
+            // carry the still-enabled rows into its first CHEAT_PENDING frame.
+            let codes: Vec<String> = self
+                .app
+                .cheat_rows
+                .iter()
+                .filter(|cheat| cheat.enabled)
+                .map(|cheat| cheat.code.clone())
+                .collect();
+            self.app.cheat_pending = Some(codes);
             self.emu = None;
             self.restart_in_place = true;
         }
         let stem = match self.app.phase() {
             Phase::Shelf => {
                 self.emu = None;
+                self.cheevos = None;
                 self.restart_in_place = false;
                 return;
             }
@@ -783,6 +866,21 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         };
         let core = slot_store::core_for_platform(&self.root, stem, platform);
+        let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
+        let cheevos =
+            match crate::cheevos::load_for_game(&self.root, platform.dir_name(), &sha256, stem) {
+                Ok(set) => set,
+                Err(error) => {
+                    eprintln!("slot: achievements: {error}");
+                    None
+                }
+            };
+        if let Some(set) = &cheevos {
+            if let Err(error) = crate::cheevos::ensure_record(&self.root, &set.game) {
+                eprintln!("slot: achievements: {error}");
+            }
+        }
+        let rules = cheevos.as_ref().map(|set| set.rules.clone());
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);
         self.app.set_platform(platform);
@@ -816,14 +914,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch("save read");
         let ring = self.sink.ring();
         let emu = match player.filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba) {
-            Some(p) => EmuHandle::spawn_linked(opened.core, rom, ring, sav, resume, p),
-            None => EmuHandle::spawn(opened.core, rom, ring, sav, resume),
+            Some(p) => EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules),
+            None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),
         };
         emu.set_volume(self.app.output_volume());
         emu.set_direct_xy(platform == Platform::Md);
         emu.set_driven(self.driven);
         self.app.set_snapshot(Box::new(emu.snapshot()));
         self.emu = Some(emu);
+        self.cheevos = cheevos;
     }
 
     /// How the cable for the cart in the slot is shaped.
@@ -921,6 +1020,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.link_handshake = None;
             self.peer_game = None;
             self.announced = None;
+            self.core_noted = None;
             self.link_wire = None;
             return;
         }
@@ -1085,6 +1185,36 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
     /// The peer started a game this side is not in: offer to switch, or say
     /// why we cannot.
+    /// Same platform and ROM but a different core: the pair cannot attach
+    /// because the host's state blob is core-specific. Tell the player which
+    /// core the peer uses and which one this side is on, once per pair.
+    fn note_core_mismatch(&mut self, peer: &crate::cable::GameStart) -> bool {
+        let Some(own) = self.current_game() else {
+            return false;
+        };
+        if own.platform != peer.platform || own.rom != peer.rom || own.core == peer.core {
+            return false;
+        }
+        let key = (peer.rom, own.core, peer.core);
+        if self.core_noted == Some(key) {
+            return true;
+        }
+        self.core_noted = Some(key);
+        let Some(own_core) = core_from_index(own.core) else {
+            return true;
+        };
+        let Some(peer_core) = core_from_index(peer.core) else {
+            return true;
+        };
+        crate::link_log::warn(format!(
+            "link: same cart, different core (own={} peer={})",
+            own_core.id(),
+            peer_core.id()
+        ));
+        self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
+        true
+    }
+
     fn consider_follow(&mut self) {
         let Some(peer) = self.peer_game.clone() else {
             return;
@@ -1098,6 +1228,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         }
         if self.current_game().is_some_and(|own| own.agrees(&peer)) {
+            return;
+        }
+        if self.note_core_mismatch(&peer) {
             return;
         }
         if self.refused_rom == Some(peer.rom) {
@@ -1337,6 +1470,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             if let Some(game) = self.current_game() {
                 self.announce(&game);
             }
+            if self.note_core_mismatch(&start) {
+                return;
+            }
             crate::link_log::debug(format!(
                 "link: peer plays {:?} platform={} core={} rom={} agrees={agrees}",
                 start.name, start.platform, start.core, crate::rom_id::digest_hex(&start.rom)
@@ -1478,8 +1614,8 @@ fn device_btn(device: slot_store::Device) -> Btn {
     }
 }
 
-/// Only Select-chords are translated here. Menu and plain-button shortcuts
-/// remain on the legacy gesture path until the settings UI lands.
+/// Match a custom shortcut binding for a freshly pressed physical button.  The
+/// caller suppresses MENU's quick menu when the binding owns that press.
 fn custom_shortcut(
     keys: &ShortcutKeys,
     physical: Btn,
@@ -1671,4 +1807,11 @@ mod run_marker_tests {
             Some("cart=Emerald\nlinked=1\n")
         );
     }
+}
+
+/// Map a `GameStart`/`Hello` core byte back to the enum.
+fn core_from_index(index: u8) -> Option<slot_store::Core> {
+    slot_store::Core::EVERY
+        .into_iter()
+        .find(|core| core.index() == usize::from(index))
 }

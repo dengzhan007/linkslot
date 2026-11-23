@@ -543,6 +543,32 @@ fn an_enabled_manual_mod_takes_over_the_long_press() {
 }
 
 #[test]
+fn a_legacy_manual_mod_without_ui_keeps_its_network_card() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    install_manual_mod(d.path(), true, true);
+    let action = d
+        .path()
+        .join("linkSlot/mods/gbastation-battery-sync/actions/sync/action.json");
+    std::fs::write(
+        &action,
+        r#"{"schema":1,"name":"同步","timing":"manual","enabled":true,"order":100,"capabilities":["fs:saves"]}"#,
+    )
+    .unwrap();
+    let (mut a, fake) = rig(d.path());
+    pick_network_card(&mut a, 1);
+    assert!(
+        a.network_label().contains("GBAStation"),
+        "the legacy no-ui action did not get a network card"
+    );
+    start_sync(&mut a);
+    assert_eq!(fake.last().mode, SyncRequestMode::Mods);
+    assert!(
+        fake.last().ui.is_none(),
+        "an absent ui block must not invent an animation"
+    );
+}
+
+#[test]
 fn a_manual_mod_can_bring_its_cloud_animation_declaration() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     install_manual_mod(d.path(), true, true);
@@ -1075,12 +1101,36 @@ fn y_in_the_game_intro_deletes_after_confirmation() {
     a.update(1.3);
     assert!(a.game_intro().is_some(), "intro did not open");
 
-    a.apply(Action::GbaDown(Btn::Y));
+    a.apply(Action::GbaDown(Btn::X));
     let (title, rows, selected) = a.utility_text().expect("no delete confirmation");
     assert!(title.contains("Emerald"), "{title}");
     assert_eq!(rows, vec!["删除卡带".to_string(), "取消".to_string()]);
-    assert_eq!(selected, 0);
+    assert_eq!(selected, 1, "the confirmation did not open on Cancel");
 
+    // The safe default must cancel, not delete.
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(a.game_intro().is_some(), "cancel closed the intro");
+    assert!(a.utility_text().is_none(), "confirmation stayed after cancel");
+
+    // Only an explicit move to the delete row may remove the file, and that
+    // still requires the second modal confirmation.
+    a.apply(Action::GbaDown(Btn::X));
+    a.apply(Action::GbaDown(Btn::Up));
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(
+        d.path().join("Games/GBA/Emerald.gba").exists(),
+        "the second confirmation was skipped"
+    );
+
+    // B on the second confirmation returns to the intro, still without deleting.
+    a.apply(Action::GbaDown(Btn::B));
+    assert!(d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(a.game_intro().is_some(), "cancel closed the intro");
+
+    a.apply(Action::GbaDown(Btn::X));
+    a.apply(Action::GbaDown(Btn::Up));
+    a.apply(Action::GbaDown(Btn::A));
     a.apply(Action::GbaDown(Btn::A));
     assert!(!d.path().join("Games/GBA/Emerald.gba").exists());
     assert!(d.path().join("Games/GBA/Fusion.gba").exists());

@@ -12,6 +12,23 @@ pub const HOST_ADDR: &str = "127.0.0.1";
 
 pub const DEFAULT_LINK_PORT: u16 = 7211;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkTransport {
+    /// The dedicated `slotlink` AP used by GBA and the existing FC path.
+    Hotspot,
+    /// Both handhelds stay on the user's router and meet over its LAN.
+    Wifi,
+}
+
+impl LinkTransport {
+    pub fn other(self) -> LinkTransport {
+        match self {
+            LinkTransport::Hotspot => LinkTransport::Wifi,
+            LinkTransport::Wifi => LinkTransport::Hotspot,
+        }
+    }
+}
+
 const PORT_ENV: &str = "SLOT_LINK_PORT";
 
 pub fn link_port() -> u16 {
@@ -49,6 +66,11 @@ pub enum LinkFail {
     /// link can say this: its save state has no BIOS header to disagree
     /// about, so the exchange is gated on the two ends' own identities.
     DifferentGame,
+    /// Same cart, but one side is running fceumm and the other Nestopia (or
+    /// snes9x/supafaust). The state blob cannot cross cores, so the pair is
+    /// refused with an explicit switch-core instruction instead of a generic
+    /// different-game message.
+    CoreMismatch,
     /// The host started a game this device has no cart for.
     MissingRom,
     /// The other end said it has no cart for the game this one started.
@@ -83,11 +105,12 @@ impl LinkStep {
 }
 
 impl LinkFail {
-    pub const SHOWN: [LinkFail; 7] = [
+    pub const SHOWN: [LinkFail; 8] = [
         LinkFail::Radio,
         LinkFail::NobodyCame,
         LinkFail::PeerVanished,
         LinkFail::DifferentGame,
+        LinkFail::CoreMismatch,
         LinkFail::MissingRom,
         LinkFail::PeerMissingRom,
         LinkFail::PeerDeclined,
@@ -104,6 +127,7 @@ impl LinkFail {
             LinkFail::PeerVanished => "对方已断开连接",
             LinkFail::Cancelled => "已取消",
             LinkFail::DifferentGame => "对方的游戏不一致",
+            LinkFail::CoreMismatch => "双方核心不一致，请切换相同核心",
             LinkFail::MissingRom => "本机没有主机那张卡",
             LinkFail::PeerMissingRom => "对方没有这张卡",
             LinkFail::PeerDeclined => "对方没有切换",
@@ -148,6 +172,86 @@ impl LinkStarter {
                 LinkRole::Join => TcpLink::join_until(HOST_ADDR, port, HOST_BOUND, cancel),
             }),
         )
+    }
+
+    /// Hotspot mode keeps the existing AP/TCP path; Wi-Fi mode skips the AP
+    /// script and discovers the host on the home LAN instead.
+    pub fn spawn_transport(role: LinkRole, port: u16, transport: LinkTransport) -> LinkStarter {
+        match transport {
+            LinkTransport::Hotspot => LinkStarter::spawn(role, port),
+            LinkTransport::Wifi => LinkStarter::spawn_wifi(role, port),
+        }
+    }
+
+    fn spawn_wifi(role: LinkRole, port: u16) -> LinkStarter {
+        let (tx, rx) = channel();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            crate::link_log::debug(format!(
+                "link wifi role={role:?} port={port} discovery_port={}",
+                port.saturating_add(1)
+            ));
+            let _ = tx.send(LinkProgress::At(LinkStep::Radio));
+            let host = if role == LinkRole::Host {
+                crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+                None
+            } else {
+                let Some(ip) = crate::link_wifi::discover(port.saturating_add(1), &flag) else {
+                    let fail = if flag.is_cancelled() {
+                        LinkFail::Cancelled
+                    } else {
+                        LinkFail::NobodyCame
+                    };
+                    crate::link_log::warn(format!(
+                        "link wifi role={role:?}: no host after {} ms",
+                        started.elapsed().as_millis()
+                    ));
+                    let _ = tx.send(LinkProgress::Failed(fail));
+                    return;
+                };
+                crate::link_log::debug(format!(
+                    "link wifi role={role:?}: host={ip} after {} ms",
+                    started.elapsed().as_millis()
+                ));
+                Some(ip)
+            };
+            let _ = tx.send(LinkProgress::At(LinkStep::Waiting));
+            let result = match (role, host) {
+                (LinkRole::Host, _) => {
+                    TcpLink::host_until("0.0.0.0", port, HOST_BOUND, &flag)
+                }
+                (LinkRole::Join, Some(ip)) => {
+                    TcpLink::join_until(&ip.to_string(), port, HOST_BOUND, &flag)
+                }
+                (LinkRole::Join, None) => unreachable!("join must have a discovered host"),
+            };
+            match result {
+                Ok(link) => {
+                    if tx.send(LinkProgress::Ready(link)).is_err() {
+                        crate::link_log::warn("link wifi: nobody left to hand the link to");
+                    }
+                }
+                Err(error) => {
+                    let fail = if flag.is_cancelled() {
+                        LinkFail::Cancelled
+                    } else {
+                        classify(&error)
+                    };
+                    crate::link_log::warn(format!(
+                        "link wifi role={role:?} socket failed after {} ms: {error} => {fail:?}",
+                        started.elapsed().as_millis()
+                    ));
+                    let _ = tx.send(LinkProgress::Failed(fail));
+                }
+            }
+        });
+        LinkStarter {
+            rx,
+            cancel,
+            done: false,
+        }
     }
 
     pub fn spawn_with(

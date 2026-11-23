@@ -132,7 +132,7 @@ fn the_game_does_not_appear_the_instant_the_cart_seats() {
 fn the_game_does_not_draw_during_the_insert() {
     let d = common::tmp_root_with_real_carts(&["Emerald", "Fusion"]);
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A), RawEvent::Up(Btn::A)], 16);
     for i in 0..120 {
         s.update(1.0 / 60.0);
@@ -352,6 +352,31 @@ fn platform_collection_names_use_their_identity_ink() {
     assert_eq!(
         a.shelf_collection_ink(),
         slot_ui::collection_style::GBC.on_dark
+    );
+}
+
+#[test]
+fn l2_jumps_from_a_platform_shelf_to_favorites() {
+    let mut a = app_with_platforms(&[(Platform::Gba, "Emerald"), (Platform::Gb, "Tetris")]);
+    assert_eq!(a.selected_stem(), Some("Emerald"));
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::GBA.on_dark
+    );
+
+    a.apply(Action::FfStart);
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::GBA.on_dark,
+        "starring a cart must not leave the current shelf"
+    );
+
+    a.apply(Action::RewindStart);
+    assert_eq!(a.selected_stem(), Some("Emerald"));
+    assert_eq!(
+        a.shelf_collection_ink(),
+        slot_ui::collection_style::favorites().on_dark,
+        "L2 did not land on the Favorites rack"
     );
 }
 
@@ -649,7 +674,7 @@ fn holding_b_lifts_the_cart_and_shows_the_progress_bar() {
         "the progress track is missing: {bars:?}"
     );
     assert!(
-        bars.iter().any(|w| (w - 37.5).abs() < 1.0),
+        bars.iter().any(|w| (w - 56.25).abs() < 1.0),
         "the progress fill did not reach the 300 ms mark: {bars:?}"
     );
     a.update(1.00);
@@ -2057,7 +2082,7 @@ fn arrows_pressed_while_the_cart_waits_move_nothing() {
 
 fn session_playing(root: &Path) -> Session {
     common::clocked(root);
-    let mut s = Session::boot(root.to_path_buf());
+    let mut s = common::boot_session(root.to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.feed([RawEvent::Up(Btn::A)], 32);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2179,7 +2204,7 @@ fn l_and_r_change_the_mode_on_a_game_boy_cart_and_not_on_a_gba_one() {
 fn a_shoulder_held_across_the_insert_does_not_stick_on_the_pad() {
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::L1)], 16);
     s.feed([RawEvent::Down(Btn::A)], 32);
     s.feed([RawEvent::Up(Btn::A)], 48);
@@ -2212,7 +2237,7 @@ fn a_shoulder_still_held_when_the_cart_seats_never_reaches_a_game_boy_core() {
         ),
     ] {
         common::clocked(root.path());
-        let mut s = Session::boot(root.path().to_path_buf());
+        let mut s = common::boot_session(root.path().to_path_buf());
         s.feed([RawEvent::Down(Btn::L1)], 16);
         s.feed([RawEvent::Down(Btn::A)], 32);
         s.feed([RawEvent::Up(Btn::A)], 48);
@@ -2591,6 +2616,55 @@ fn the_front_deck_shows_the_default_shell_even_without_custom_fronts() {
     assert_eq!(app.front_deck_status(), Some((1, 0)));
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(app.front_deck_status(), None);
+}
+
+#[test]
+fn switching_the_front_keeps_the_current_pcb_visible() {
+    let dir = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    let root = dir.path();
+    let mut manifest = slot_store::fronts::FrontManifest::default();
+    let faces = slot_store::fronts::face_dir(root, Platform::Gba, "Emerald");
+    std::fs::create_dir_all(&faces).unwrap();
+    std::fs::write(faces.join("custom.png"), b"not decoded here").unwrap();
+    manifest.faces.push(slot_store::fronts::FrontFace {
+        id: "custom".into(),
+        name: "Custom".into(),
+        file: "custom.png".into(),
+        model: "any".into(),
+        order: 0,
+        created: 0,
+        source: slot_store::fronts::FrontSource::Upload,
+        project: None,
+    });
+    slot_store::fronts::save(
+        root,
+        Platform::Gba,
+        "Emerald",
+        &root.join("Games/GBA/Emerald.gba"),
+        &manifest,
+    )
+    .unwrap();
+    write_slot_state(
+        root,
+        &SlotState {
+            clock_set: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut app = App::boot(root);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.set_core_board_faces(TexId::from_raw(1), TexId::from_raw(2));
+    assert!(app.core_faces_ready());
+
+    app.apply(Action::GbaDown(Btn::X));
+    app.apply(Action::GbaDown(Btn::Right));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.front_deck_status(), None);
+    assert!(
+        app.core_faces_ready(),
+        "the PCB vanished while the new front was being rebuilt"
+    );
 }
 
 #[test]

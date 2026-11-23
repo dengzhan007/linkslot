@@ -16,6 +16,7 @@
   --text:       #e8e8f0;
   --muted:      #8888a8;
   --text-muted: #5a5a78;
+  --hint:       #9494b6;
 
   --accent:      #00d4aa;
   --accent-2:    #00b4d8;
@@ -73,6 +74,8 @@ a:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .hidden { display: none !important; }
+/* Author display rules (buttons, cards) otherwise beat the UA `hidden` rule. */
+[hidden] { display: none !important; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
 .danger { color: var(--danger); }
@@ -213,6 +216,22 @@ a:hover { text-decoration: underline; }
   box-shadow: 0 0 8px var(--accent-glow);
 }
 
+/* 页内视图切换：游戏库（游戏 / 成就）与设置子页签 */
+.page-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.page-switch .chip {
+  min-height: 34px;
+  padding: 5px 18px;
+  font-size: 13px;
+}
+[data-settings-panel] > * + * { margin-top: 14px; }
+.settings-wide { grid-column: 1 / -1; }
+
 /* ================================================================ 内容区 */
 
 .container {
@@ -247,7 +266,9 @@ a:hover { text-decoration: underline; }
 h2 {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 8px;
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -329,10 +350,53 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   font-size: 11px;
   color: var(--muted);
 }
+.front-quick-fit span {
+  white-space: nowrap;
+}
 .front-quick-fit select {
   min-height: 32px;
   padding: 4px 8px;
   font-size: 12px;
+}
+.front-model-row {
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.front-add-dialog {
+  width: min(460px, 94vw);
+}
+.front-add-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.front-add-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.front-add-row:hover,
+.front-add-row:focus-visible {
+  border-color: var(--accent);
+}
+.front-add-row strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+.front-add-row span {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 .front-list {
   display: flex;
@@ -414,7 +478,7 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   border-left-color: var(--danger);
 }
 
-.hint { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.hint { margin: 6px 0 0; font-size: 12px; color: var(--hint); }
 
 /* Upload bar: a plain track with an accent fill, then a shimmer while the
    device unpacks and verifies the package (the bytes are already in). */
@@ -529,6 +593,55 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
   margin-bottom: 14px;
 }
 
+/* Search + sort cluster at the right edge of a toolbar. */
+.toolbar-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.toolbar-filter .rom-search {
+  width: min(240px, 100%);
+  margin-left: 0;
+}
+.sort-select {
+  width: auto;
+  min-width: 128px;
+}
+
+.file-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.file-tools .rom-search {
+  width: min(260px, 100%);
+  margin-left: 0;
+}
+
+.file-move-dialog { width: min(680px, 94vw); }
+.file-move-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+.file-action-dialog { width: min(420px, 92vw); }
+.file-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.file-action-list .btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+.file-more { min-width: 34px; }
+
 /* ================================================================== 按钮 */
 
 .btn {
@@ -554,6 +667,11 @@ h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px;
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn:disabled { opacity: 0.52; cursor: default; filter: saturate(0.65); }
+.btn.primary:disabled {
+  background: var(--btn-bg);
+  color: var(--muted);
+  box-shadow: none;
+}
 .btn.primary {
   border-color: transparent;
   color: var(--on-accent);
@@ -832,7 +950,7 @@ pre.log {
   overflow-wrap: anywhere;
 }
 pre.log.tall { max-height: 380px; }
-pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
+pre.log:empty::before { content: "—"; color: var(--text-muted); }
 
 /* ================================================================ 网络页 */
 
@@ -853,6 +971,14 @@ pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
 .net-item .grow { flex: 1; min-width: 120px; }
 .net-item b { font-size: 13px; overflow-wrap: anywhere; }
 .net-item .net-sub { color: var(--muted); font-size: 12px; }
+.net-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.net-item .backdrop-thumb {
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
 
 .signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
 .signal i { width: 3px; border-radius: 1px; background: var(--border); }
@@ -984,6 +1110,88 @@ pre.log:empty::before { content: "暂无日志"; color: var(--text-muted); }
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
 }
 
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text);
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--input-focus);
+}
+.search-field .search-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.search-field:focus-within .search-icon {
+  stroke: var(--accent);
+}
+.search-field input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+}
+.search-field input[type="search"]:focus {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.search-field input[type="search"]::-webkit-search-cancel-button,
+.search-field input[type="search"]::-webkit-search-decoration {
+  appearance: none;
+  -webkit-appearance: none;
+}
+/* Empty fields hide the clear affordance without JS toggling; this also works
+   when the value is reset programmatically (for example, an achievements
+   refresh resetting its filter). */
+.search-field input[type="search"]:placeholder-shown + .search-clear {
+  display: none;
+}
+.search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.search-clear:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
 .rom-search {
   width: min(260px, 100%);
   margin-left: auto;
@@ -1139,6 +1347,65 @@ dialog.modal::backdrop {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.rom-achievements {
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.rom-ach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 12px;
+}
+.rom-ach-title {
+  font-weight: 700;
+}
+.rom-ach-count {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.rom-ach-icons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rom-ach-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+.rom-ach-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rom-ach-more {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rom-ach-empty {
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .rom-dialog-cover-wrap {
@@ -1345,8 +1612,12 @@ dialog.modal::backdrop {
 .front-editor-head-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
 }
+/* The inspector becomes a drawer below 900px; the toggle only exists there. */
+.only-narrow { display: none; }
 .front-editor-body {
   min-height: 0;
   flex: 1 1 auto;
@@ -1567,12 +1838,29 @@ dialog.modal::backdrop {
 .front-name-row { margin-top: 0; flex: 1 1 auto; max-width: 420px; }
 .front-name-row input { flex: 1 1 auto; }
 .front-editor-dialog > .hint { flex: 0 0 auto; margin: 4px 0 0; font-size: 11px; }
+.front-editor-body { position: relative; }
 @media (max-width: 900px) {
-  .front-editor-body { grid-template-columns: 130px minmax(0, 1fr); }
+  .front-editor-body { grid-template-columns: 120px minmax(0, 1fr); }
   .front-quick { align-items: flex-start; flex-direction: column; }
   .front-quick-preview { width: 100%; flex-basis: auto; }
   .front-inspector { display: none; }
   .front-editor-dialog { height: 94vh; }
+  .only-narrow { display: inline-flex; }
+  .front-editor-dialog.inspector-open .front-inspector {
+    display: block;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 88vw);
+    padding: 14px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-right: 0;
+    border-radius: 14px 0 0 14px;
+    background: var(--panel);
+    box-shadow: -18px 0 44px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .cover-dialog {
@@ -1956,6 +2244,18 @@ dialog.mod-ui-dialog {
   .file-actions .btn { padding: 3px 6px; }
 }
 
+@media (max-width: 560px) {
+  /* Keep the name and actions visible; size/mtime would force the row to
+     scroll sideways on a phone. */
+  .file-table-main th:nth-child(2),
+  .file-table-main td:nth-child(2),
+  .file-table-main th:nth-child(3),
+  .file-table-main td:nth-child(3) {
+    display: none;
+  }
+  .file-open { max-width: 130px; }
+}
+
 /* ============================================================== 响应式 */
 
 @media (max-width: 900px) {
@@ -1980,7 +2280,9 @@ dialog.mod-ui-dialog {
   .version { display: none; }
   .status-chip { padding: 5px 10px; font-size: 11px; }
   .tabs { min-height: 46px; }
-  .tab { min-height: 46px; padding: 0 12px; }
+  .tab { min-height: 46px; padding: 0 9px; }
+  .tabs { padding: 0 8px; gap: 2px; }
+  .page-switch .chip { padding: 5px 12px; }
   .card { padding: 14px; border-radius: 12px; }
   .unit-head, .unit-body { padding-left: 14px; padding-right: 14px; }
   .unit-head .row-actions { width: 100%; margin: 6px 0 0 !important; }
@@ -1991,8 +2293,50 @@ dialog.mod-ui-dialog {
   .state-actions .btn { flex: 1 1 0; min-width: 0; padding: 8px 10px; }
   .battery-item .btn { flex: 1 1 0; }
   .kv { gap: 10px; }
+  /* The desktop storage rows float the active control and reserve 96px for
+     it; on a phone that squeezes the URL into one character per line. */
+  .storage-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .storage-item .storage-meta {
+    flex: 1 1 100%;
+    padding-right: 0;
+  }
+  .storage-item .storage-active {
+    float: none;
+    margin: 0 0 0 auto;
+  }
+  .storage-item .btn {
+    float: none;
+    margin-left: 0;
+  }
+  /* Keep the cache's unit + action columns; version/time/remote stay on
+     larger screens instead of forcing a horizontal scroll here. */
+  .sync-cache-table th:nth-child(2),
+  .sync-cache-table td:nth-child(2),
+  .sync-cache-table th:nth-child(3),
+  .sync-cache-table td:nth-child(3),
+  .sync-cache-table th:nth-child(4),
+  .sync-cache-table td:nth-child(4) {
+    display: none;
+  }
   .toast { left: 12px; right: 12px; max-width: none; }
   .rom-toolbar .rom-search { width: 100%; margin-left: 0; }
+  .toolbar-filter {
+    width: 100%;
+    margin-left: 0;
+  }
+  .toolbar-filter .rom-search {
+    flex: 1 1 160px;
+    width: auto;
+  }
+  .file-tools .rom-search {
+    flex: 1 1 160px;
+    width: auto;
+  }
   .rom-filters { margin-left: 0; }
   .rom-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   dialog.modal { padding: 14px; border-radius: 14px; }
@@ -2003,3 +2347,280 @@ dialog.mod-ui-dialog {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* -------------------------------------------------------------- 扩展包 */
+.pack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.pack-row:first-child { border-top: 0; }
+.pack-text { min-width: 0; }
+.pack-text b { overflow-wrap: anywhere; }
+.pack-text span { overflow-wrap: anywhere; }
+.pack-files { margin-top: 4px; }
+.pack-files summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pack-files ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* 成就页 */
+.ach-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin: 14px 0 16px;
+}
+.ach-bar > div {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.3s var(--ease);
+}
+.ach-list { display: flex; flex-direction: column; gap: 8px; }
+.ach-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.ach-row.locked { opacity: 0.55; }
+.ach-mark { width: 18px; color: var(--accent); font-size: 16px; line-height: 1.2; }
+.ach-row.locked .ach-mark { color: var(--muted); }
+.ach-body { flex: 1; min-width: 0; }
+.ach-name { font-weight: 600; }
+.ach-desc { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.ach-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ach-meta .ok { color: var(--ok); font-weight: 600; }
+
+.ach-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 4px;
+}
+.ach-head select { max-width: 100%; }
+.ach-badge {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  image-rendering: pixelated;
+  object-fit: cover;
+  background: var(--panel-3);
+}
+.ach-tabs {
+  display: flex;
+  gap: 22px;
+  margin: 12px 0 6px;
+  border-bottom: 1px solid var(--border);
+}
+.ach-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 8px 0 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ach-tab:hover { color: var(--text); }
+.ach-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.public-ach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.public-ach-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 12px 14px;
+}
+.public-ach-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.public-ach-badge {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  image-rendering: auto;
+}
+.public-ach-body { flex: 1; min-width: 0; }
+.public-ach-name { font-weight: 650; }
+.public-ach-desc { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.public-ach-meta { color: var(--text-muted); font-size: 11px; margin-top: 4px; }
+.public-ach-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  align-self: flex-start;
+  border: 1px solid rgba(0, 212, 170, 0.35);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.public-ach-games {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-left: 56px;
+}
+.public-game {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.public-game.extra { display: none; }
+.public-ach-card.show-all .public-game.extra { display: inline-flex; }
+.public-game-platform {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.public-game-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.public-ach-more {
+  appearance: none;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+.public-ach-more:hover { color: var(--accent); border-color: var(--accent); }
+
+@media (max-width: 720px) {
+  .public-ach-card { padding: 10px; }
+  .public-ach-games { padding-left: 0; }
+  .public-game { max-width: 100%; }
+}
+.pack-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 4px;
+}
+.pack-group {
+  margin: 16px 0 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.pack-kind {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+
+/* mods / packs subtabs */
+.mod-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0;
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.mod-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 10px 18px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  cursor: pointer;
+}
+.mod-tab:hover { color: var(--text); background: var(--tab-hover); }
+.mod-tab.active {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* game-detail tabs */
+.rom-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.rom-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  cursor: pointer;
+}
+.rom-tab:hover { color: var(--text); background: var(--tab-hover); }
+.rom-tab.active {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.rom-panel[hidden] { display: none; }

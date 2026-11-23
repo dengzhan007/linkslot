@@ -308,7 +308,7 @@ fn the_veil_lifts_on_the_way_out_instead_of_falling_again() {
 fn the_core_stops_before_the_cart_moves() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     common::clocked(d.path());
-    let mut s = slot::session::Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.app_mut().apply(Action::Insert);
     for _ in 0..90 {
         s.update(1.0 / 60.0);

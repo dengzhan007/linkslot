@@ -6,10 +6,6 @@ use slot_ui::{
     ROM_H, ROM_W, SHADOW_H, SHADOW_W, SLIDE_SHARE, SLIDE_UP, SOCKET_H, SOCKET_W, TURN_PAD,
 };
 
-/// The board's own units, the space the socket and the cavity are written in.
-const UNITS_W: f32 = 240.0;
-const UNITS_H: f32 = 135.0;
-
 fn cart(stem: &str, code: &str) -> Cart {
     Cart {
         platform: Platform::Gba,
@@ -575,10 +571,18 @@ fn sfc_has_two_core_sockets_and_other_machines_have_none() {
         "SFC 的第二个插槽间距不对"
     );
     assert!(slot_ui::multi_core_slot(Platform::Sfc, 2).is_none());
-    assert!(
-        slot_ui::multi_core_slot(Platform::Fc, 0).is_none(),
-        "FC 仍是单插槽"
+
+    let fc0 = slot_ui::multi_core_slot(Platform::Fc, 0).unwrap();
+    let fc1 = slot_ui::multi_core_slot(Platform::Fc, 1).unwrap();
+    assert_eq!(
+        fc0, first,
+        "FC 的核心插槽应与 SFC 共用同一块 Famicom 主板"
     );
+    assert!(
+        (fc1.0 - fc0.0 - slot_ui::SFC_SLOT_PITCH).abs() < 1e-3,
+        "FC 的第二个插槽间距不对"
+    );
+    assert!(slot_ui::multi_core_slot(Platform::Fc, 2).is_none());
 
     let gba0 = slot_ui::multi_core_slot(Platform::Gba, 0).unwrap();
     let gba1 = slot_ui::multi_core_slot(Platform::Gba, 1).unwrap();
@@ -588,4 +592,15 @@ fn sfc_has_two_core_sockets_and_other_machines_have_none() {
     let (u0, _) = slot_ui::chip_along(Platform::Sfc, 0.0).unwrap();
     let (u1, _) = slot_ui::chip_along(Platform::Sfc, 1.0).unwrap();
     assert!((u1 - u0 - slot_ui::SFC_SLOT_PITCH).abs() < 1e-3);
+}
+
+#[test]
+fn a_single_core_gba_uses_the_first_physical_socket() {
+    let gba_first = slot_ui::multi_core_slot(Platform::Gba, 0).unwrap();
+    assert_eq!(
+        single_core_spot(Platform::Gba),
+        gba_first,
+        "a one-core desktop GBA fell back to the empty board origin"
+    );
+    assert_ne!(single_core_spot(Platform::Gba), (0.0, 0.0, 0.0, 0.0));
 }

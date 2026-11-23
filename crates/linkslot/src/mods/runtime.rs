@@ -151,6 +151,7 @@ pub fn run_one(
         &loaded.action_id,
         &loaded.action_name,
     )?;
+    install_crypto(&lua, ctx.root, &loaded.mod_id)?;
     if ctx.timing == Timing::Manual {
         if let Some(unit) = ctx.unit {
             let library = lua
@@ -1257,6 +1258,38 @@ fn sanitize_detail(text: String) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+fn install_crypto(lua: &Lua, root: &Path, mod_id: &str) -> Result<(), String> {
+    let crypto = lua
+        .create_table()
+        .map_err(|error| format!("无法创建 crypto：{error}"))?;
+    let root = root.to_path_buf();
+    let scope = format!("mod:{mod_id}");
+    let encrypt_root = root.clone();
+    let encrypt_scope = scope.clone();
+    let encrypt = lua
+        .create_function(move |_lua, (text, key): (String, Option<String>)| {
+            slot_mods::crypto::encrypt(&encrypt_root, &text, &encrypt_scope, key.as_deref())
+                .map_err(mlua::Error::RuntimeError)
+        })
+        .map_err(|error| format!("无法创建 crypto.encrypt：{error}"))?;
+    crypto
+        .set("encrypt", encrypt)
+        .map_err(|error| format!("无法设置 crypto.encrypt：{error}"))?;
+    let decrypt = lua
+        .create_function(move |_lua, (token, key): (String, Option<String>)| {
+            slot_mods::crypto::decrypt(&root, &token, &scope, key.as_deref())
+                .map_err(mlua::Error::RuntimeError)
+        })
+        .map_err(|error| format!("无法创建 crypto.decrypt：{error}"))?;
+    crypto
+        .set("decrypt", decrypt)
+        .map_err(|error| format!("无法设置 crypto.decrypt：{error}"))?;
+    lua.globals()
+        .set("crypto", crypto)
+        .map_err(|error| format!("无法设置 crypto：{error}"))?;
+    Ok(())
 }
 
 fn install_json(lua: &Lua, json: &Table) -> Result<(), String> {

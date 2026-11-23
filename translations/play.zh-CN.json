@@ -4,7 +4,7 @@
   "strings": {
     "play.title": "在浏览器里游玩",
     "play.documentTitle": "在浏览器游玩 · linkSlot",
-    "play.backTitle": "返回管理页",
+    "play.backTitle": "返回游戏库",
     "play.loading": "载入中…",
     "play.saveReadingPill": "读取存档…",
     "play.stageHint": "电池存档自动读取与保存 · 模拟器在浏览器里运行",
@@ -34,7 +34,11 @@
     "play.pause.title": "已暂停",
     "play.pause.resume": "继续游戏",
     "play.pause.restart": "重启游戏",
-    "play.pause.exit": "退出到游戏列表",
+    "play.restartTitle": "重新开始",
+    "play.restart": "重新开始当前游戏",
+    "play.restartConfirm": "重新开始当前游戏？未写回的进度会丢失。",
+    "play.pause.exit": "退出到游戏库",
+    "play.exitTitle": "退出",
     "play.starting": "正在启动模拟器…",
     "play.romMissing": "缺少 rom 参数，请从游戏详情页打开",
     "play.resourcesFailed": "模拟器资源加载失败，请刷新重试",
@@ -45,6 +49,7 @@
     "play.savedAt": "已保存 {time}",
     "play.saveWriteFailed": "未写回：{message}",
     "play.saveChanged": "设备上的存档已经变了",
-    "play.titleFallback": "游戏"
+    "play.titleFallback": "游戏",
+    "play.menu": "菜单"
   }
 }

@@ -12,9 +12,9 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::LinkChannel;
 use slot_store::{
     format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
-    Cart, Controls, Core, Device, GbPalette, GameButton, Modifier, Platform, Recent, ResumeKind, Shader,
-    Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme, ThemePreset, BLUE_LIGHT_MAX,
-    BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
+    Cart, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, Recent,
+    ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
+    ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 use slot_ui::{
     board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend, draw_slot_name,
@@ -36,7 +36,7 @@ use crate::core_picker::{Chip, CorePicker, Outcome, Press, CLOSE_MS, OPEN_MS};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
-use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep};
+use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport};
 use crate::linkcfg;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -52,8 +52,29 @@ use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
+/// Anything before 2020 is a dead RTC, not a real user clock.  Fall back to the
+/// firmware's build timestamp until Wi-Fi SNTP supplies the real time.
+const CLOCK_FLOOR: i64 = 1_577_836_800;
 /// Re-sync a healthy clock this often.
 const CLOCK_SYNC_REFRESH_MS: Millis = 6 * 60 * 60 * 1000;
+/// Used when the player never picked a timezone and IP geolocation is
+/// unavailable.  The target device is a China-market handheld.
+const DEFAULT_UTC_OFFSET_MIN: i16 = 480;
+
+/// Pick the offset a successful network sync should apply.  An explicit
+/// timezone is preserved unless the player turned on the Web force switch.
+fn network_clock_offset(
+    timezone_explicit: bool,
+    force_network_time: bool,
+    detected: Option<i16>,
+    current: i16,
+) -> i16 {
+    if force_network_time || !timezone_explicit {
+        detected.unwrap_or(DEFAULT_UTC_OFFSET_MIN)
+    } else {
+        current
+    }
+}
 
 /// How often the shelf stats `linkSlot/Config/language.txt` looking for a change made
 /// from the Web page.  One `metadata` call a second is invisible; a read per
@@ -132,43 +153,53 @@ pub const UNDO_GRACE_MS: Millis = 30_000;
 pub const LINK_LOST_MS: Millis = 2000;
 
 const PLAY_HOLD_MS: Millis = 500;
+/// Long-pressing SELECT on the shelf enters or leaves folder browsing.
+const FOLDER_HOLD_MS: Millis = 1_000;
+/// The progress bar stays hidden for this long so a tap cannot flash it.
+const FOLDER_HINT_DELAY_MS: Millis = 120;
+/// Releasing before the hold completes fades the bar instead of snapping it off.
+const FOLDER_HOLD_FADE_MS: Millis = 80;
+const FOLDER_ANIM_IN_MS: Millis = 180;
+const FOLDER_ANIM_OUT_MS: Millis = 160;
+const FOLDER_GROUP_ANIM_MS: Millis = 120;
+/// Faces belonging to the filtered shelf use a shelf index outside the real
+/// rack table, so the full library's textures stay keyed as before.
+const FOLDER_VIEW_SHELF: usize = usize::MAX;
 /// Hold B this long to commit to the intro; the bar and the animation both
 /// start on the press and finish together at this mark.
-const INTRO_HOLD_MS: Millis = 1200;
+const INTRO_HOLD_MS: Millis = 800;
 /// A short still beat so the press registers before the cartridge moves.
-const INTRO_ANTICIPATION_MS: Millis = 120;
-/// Front-to-back squeeze of the cartridge: it starts on the press itself.
-const INTRO_FLIP_MS: Millis = 600;
-/// A beat with the back label facing the player before the card grows.
-const INTRO_BACK_MS: Millis = 60;
-/// The paper tongue slides out from under the back label.
-const INTRO_PULL_MS: Millis = 200;
-/// The sheet stays fully out for a beat, so the player sees the paper.
-const INTRO_TONGUE_HOLD_MS: Millis = 60;
-/// Unfolding the pulled-out page up into the full description card.
-const INTRO_ZOOM_MS: Millis = 160;
-/// Flip, pause and zoom, in that order; closing mirrors it.
+const INTRO_ANTICIPATION_MS: Millis = 100;
+/// Pull the cartridge out toward the viewer (no flip to the back).
+const INTRO_CART_PULL_MS: Millis = 160;
+/// Pull the page out of the slot as a narrow edge, then let it grow.
+const INTRO_PAGE_EMERGE_MS: Millis = 500;
 const INTRO_OPEN_MS: Millis = INTRO_HOLD_MS;
-const _: () = assert!(
-    INTRO_ANTICIPATION_MS
-        + INTRO_FLIP_MS
-        + INTRO_BACK_MS
-        + INTRO_PULL_MS
-        + INTRO_TONGUE_HOLD_MS
-        + INTRO_ZOOM_MS
-        == INTRO_OPEN_MS
-);
+const _: () = assert!(INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS
+    + INTRO_PAGE_EMERGE_MS
+    <= INTRO_OPEN_MS);
+/// Releasing B before this point plays the beat backwards; after it the
+/// opening finishes on its own ("a third of the page is already out").
+const INTRO_COMMIT_MS: Millis =
+    INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS + INTRO_PAGE_EMERGE_MS / 3;
 /// Releasing B early plays the whole beat backwards over this span.
-const INTRO_CANCEL_MS: Millis = 260;
+const INTRO_CANCEL_MS: Millis = 220;
 const INTRO_CLOSE_MS: Millis = 420;
-/// The description plate the card zooms out to.
+/// The final page plate the slot-emerge animation grows into.
 const INTRO_PLATE_W: f32 = 640.0;
 const INTRO_PLATE_H: f32 = 420.0;
 /// One paper colour for the back label, the paper tab and the card itself.
 pub const INTRO_PAPER: [u8; 4] = [234, 229, 215, 255];
 pub const INTRO_PAPER_BORDER: [u8; 4] = [201, 195, 180, 255];
-/// Ink on that paper.
+/// Ink on that paper; kept for the small cartridge-label art.
 pub const INTRO_INK: [u8; 3] = [58, 60, 66];
+/// Dark dossier surface for the detail card.
+pub const INTRO_PANEL: [u8; 4] = [25, 26, 37, 255];
+pub const INTRO_PANEL_EDGE: [u8; 4] = [52, 54, 74, 255];
+pub const INTRO_TEXT: [u8; 3] = [233, 235, 242];
+pub const INTRO_MUTED: [u8; 3] = [158, 164, 184];
+pub const INTRO_DIM: [u8; 3] = [110, 116, 136];
+pub const INTRO_TRACK: [u8; 3] = [48, 50, 66];
 
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
@@ -186,7 +217,7 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
 
 /// The in-game menu, top to bottom.
 ///
-/// One flat list, six rows — exactly what `navigation::panel` shows on a page
+/// One flat list, eight rows — exactly what `navigation::panel` shows on a page
 /// before it starts asking the player to flip with left/right, so the whole
 /// menu is one screen. The order is the safety rule: the three that only read
 /// (save album, cheats, shortcut list) come first, then linking, then the two
@@ -255,6 +286,9 @@ enum LinkAdminRow {
 const FOLLOW_ASK_MS: Millis = 10_000;
 
 
+/// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
+const DELETE_CONFIRM_CANCEL: usize = 1;
+
 /// How long A must be held on the About page before debug logging is enabled.
 const ABOUT_DEBUG_HOLD_MS: Millis = 1_000;
 
@@ -279,6 +313,8 @@ const GAME_HELP: u8 = 11;
 
 /// A small modal shown when the game has no readable guide.
 const GUIDE_MISSING: u8 = 12;
+/// Phase 1 achievements list page (opened from the game menu).
+const ACHIEVEMENTS_PAGE: u8 = 13;
 
 /// How long the slot_i18n::t(lang, "device.app.common.cancelled") banner stays up after a cancelled sync.
 const SYNC_CANCEL_MS: Millis = 1_000;
@@ -310,8 +346,6 @@ const FACES_WAIT_MS: Millis = 1500;
 
 const ALERT_HOLD: f32 = 0.45;
 const ALERT_GONE: f32 = 0.9;
-
-const CLOCK_FLOOR: i64 = 1_577_836_800;
 
 pub enum PendingUndo {
     Save {
@@ -922,251 +956,87 @@ struct SyncModChoice {
     ui: Option<slot_mods::ActionUi>,
 }
 
-/// Rotation progress for the flip beat: front half, a short edge-on hold,
-/// then the back half.  The hold is what makes the turn legible at speed.
-fn flip_turn(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let front = 0.43;
-    let back = 0.57;
-    if t < front {
-        0.5 * (t / front)
-    } else if t <= back {
-        0.5
-    } else {
-        0.5 + 0.5 * ((t - back) / (1.0 - back))
-    }
-}
-
-/// Where the pulled-out paper tongue sits, in screen pixels: a strip hanging
-/// out of the cartridge just under its back label.
-fn intro_tongue_rect(
-    platform: Platform,
-    cart: (f32, f32, f32, f32),
-) -> (f32, f32, f32, f32) {
-    let cart_px = slot_ui::cart_art_box(platform);
-    let (lx, ly, lw, lh) = intro_back_label_box(platform);
-    let sx = cart.2 / cart_px.0 as f32;
-    let sy = cart.3 / cart_px.1 as f32;
-    let width = lw * 0.62 * sx;
-    // The sheet is tucked behind the label: it grows upwards from the label's
-    // top edge.  Its length follows the label, not the empty space above it —
-    // GB/GBC/FC labels sit low, so a fraction of `ly` pulled far too long a
-    // sheet out of them.
-    let bottom = cart.1 + ly * sy;
-    let height = (lh * 1.05).max(40.0) * sy;
-    (
-        cart.0 + (lx + lw * 0.5) * sx - width / 2.0,
-        bottom - height,
-        width,
-        height,
-    )
-}
-
-/// Draw the sheet at `progress` (0 = tucked behind the label, 1 = fully out).
-/// It grows upwards from the label's top edge, so the paper looks like it is
-/// being pulled out from behind the back label.
-fn draw_intro_tongue(rect: (f32, f32, f32, f32), progress: f32, out: &mut Vec<Draw>) {
-    let (x, y, w, full_h) = rect;
-    let h = full_h * progress.clamp(0.0, 1.0);
-    if h <= 0.5 || w <= 0.5 {
-        return;
-    }
-    let top = y + full_h - h;
-    let bottom = y + full_h;
-    let paper = [
-        INTRO_PAPER[0] as f32 / 255.0,
-        INTRO_PAPER[1] as f32 / 255.0,
-        INTRO_PAPER[2] as f32 / 255.0,
-        1.0,
-    ];
-    let border = [
-        INTRO_PAPER_BORDER[0] as f32 / 255.0,
-        INTRO_PAPER_BORDER[1] as f32 / 255.0,
-        INTRO_PAPER_BORDER[2] as f32 / 255.0,
-        1.0,
-    ];
-    let edge = [
-        (INTRO_PAPER[0] as f32 + 18.0).min(255.0) / 255.0,
-        (INTRO_PAPER[1] as f32 + 18.0).min(255.0) / 255.0,
-        (INTRO_PAPER[2] as f32 + 18.0).min(255.0) / 255.0,
-        1.0,
-    ];
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
-    let radius = 5.0f32.min(h / 2.0);
-    // Body from under the rounded top down to the pocket.
-    out.push(Draw::Rect {
-        x,
-        y: top + radius,
-        w,
-        h: h - radius,
-        colour: paper,
-    });
-    // Rounded leading edge.
-    let rows = radius.ceil() as u32;
-    for row in 0..rows {
-        let t = (row as f32 + 1.0) / rows as f32;
-        let inset = radius - (radius * radius - (radius * (1.0 - t)).powi(2)).max(0.0).sqrt();
-        out.push(Draw::Rect {
-            x: x + inset,
-            y: top + row as f32,
-            w: (w - inset * 2.0).max(1.0),
-            h: 1.0,
-            colour: paper,
-        });
-    }
-    // Fold crease near the pocket and the printed rules.
-    out.push(Draw::Rect {
-        x: x + 3.0,
-        y: bottom - 11.0,
-        w: (w - 6.0).max(1.0),
-        h: 1.0,
-        colour: border,
-    });
-    for i in 0..3 {
-        let line_y = top + 12.0 + i as f32 * 13.0;
-        if line_y + 1.5 < bottom - 14.0 {
-            out.push(Draw::Rect {
-                x: x + 10.0,
-                y: line_y,
-                w: (w - 20.0).max(2.0),
-                h: 1.5,
-                colour: [ink[0], ink[1], ink[2], 0.18],
-            });
-        }
-    }
-    // Light edge on the sides and a shadow line where it leaves the label.
-    out.push(Draw::Rect {
-        x: x - 1.0,
-        y: top + radius,
-        w: 1.0,
-        h: (h - radius).max(1.0),
-        colour: edge,
-    });
-    out.push(Draw::Rect {
-        x: x + w,
-        y: top + radius,
-        w: 1.0,
-        h: (h - radius).max(1.0),
-        colour: edge,
-    });
-    out.push(Draw::Rect {
-        x,
-        y: bottom - 1.0,
-        w,
-        h: 1.0,
-        colour: border,
-    });
-}
-
-/// The sheet casts a soft shadow on the cartridge just above its leading edge.
-fn draw_paper_shadow_on_cart(
-    tongue: (f32, f32, f32, f32),
-    progress: f32,
-    out: &mut Vec<Draw>,
-) {
-    let (x, y, w, full_h) = tongue;
-    let h = full_h * progress.clamp(0.0, 1.0);
-    if h <= 1.0 {
-        return;
-    }
-    let top = y + full_h - h;
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
-    for i in 0..3 {
-        out.push(Draw::Rect {
-            x: x - 1.0,
-            y: top - 3.0 + i as f32,
-            w: w + 2.0,
-            h: 1.0,
-            colour: [ink[0], ink[1], ink[2], 0.10 + i as f32 * 0.05],
-        });
-    }
-}
-
 /// A soft shadow plus a dark hairline around the cover/video, so bright box
 /// art (often white titles) does not melt into the paper.
 fn push_media_frame(out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32) {
-    let ink = [
-        INTRO_INK[0] as f32 / 255.0,
-        INTRO_INK[1] as f32 / 255.0,
-        INTRO_INK[2] as f32 / 255.0,
-    ];
     out.push(Draw::Rect {
         x: x - 4.0,
         y: y - 4.0,
         w: w + 8.0,
         h: h + 8.0,
-        colour: [ink[0], ink[1], ink[2], 0.10],
+        colour: [0.0, 0.0, 0.0, 0.28],
     });
-    let edge = [ink[0], ink[1], ink[2], 0.34];
+    let edge = [
+        INTRO_PANEL_EDGE[0] as f32 / 255.0,
+        INTRO_PANEL_EDGE[1] as f32 / 255.0,
+        INTRO_PANEL_EDGE[2] as f32 / 255.0,
+        0.90,
+    ];
     out.push(Draw::Rect { x: x - 1.0, y: y - 1.0, w: w + 2.0, h: 1.0, colour: edge });
     out.push(Draw::Rect { x: x - 1.0, y: y + h, w: w + 2.0, h: 1.0, colour: edge });
     out.push(Draw::Rect { x: x - 1.0, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
     out.push(Draw::Rect { x: x + w, y: y - 1.0, w: 1.0, h: h + 2.0, colour: edge });
 }
 
-/// Unfold the finished card from the pulled-out tongue: the bottom edge moves
-/// down to the plate, the top edge rises faster, so the sheet grows upwards
-/// like a page being opened instead of a bitmap being scaled.
-fn unfold_intro_draws(
+/// The page rectangle during the slot-emerge beat: a narrow edge at the slot
+/// mouth at `t = 0`, the full 640x420 plate at `t = 1`.
+fn intro_emerge_rect(
+    cart: (f32, f32, f32, f32),
+    plate_x: f32,
+    plate_y: f32,
+    t: f32,
+) -> (f32, f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let slot_w = 120.0;
+    let slot_h = 8.0;
+    let slot_x = cart.0 + cart.2 / 2.0 - slot_w / 2.0;
+    let slot_y = cart.1 + cart.3 - slot_h;
+    (
+        slot_x + (plate_x - slot_x) * t,
+        slot_y + (plate_y - slot_y) * t,
+        slot_w + (INTRO_PLATE_W - slot_w) * t,
+        slot_h + (INTRO_PLATE_H - slot_h) * t,
+    )
+}
+
+/// Map the finished card into a target rectangle and multiply its alpha.
+fn transform_intro_draws(
     draws: Vec<Draw>,
-    tongue: (f32, f32, f32, f32),
-    k: f32,
+    target: (f32, f32, f32, f32),
+    alpha: f32,
 ) -> Vec<Draw> {
-    let plate = (
-        (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
-        (OUT_H as f32 - INTRO_PLATE_H) / 2.0,
-        INTRO_PLATE_W,
-        INTRO_PLATE_H,
-    );
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let k_top = (k * 1.5).min(1.0);
-    let top = mix(tongue.1, plate.1, k_top);
-    let bottom = mix(tongue.1 + tongue.3, plate.1 + plate.3, k);
-    let width = mix(tongue.2, plate.2, k);
-    let centre = mix(tongue.0 + tongue.2 / 2.0, plate.0 + plate.2 / 2.0, k);
-    let rect = (centre - width / 2.0, top, width, (bottom - top).max(1.0));
-    let sx = rect.2 / plate.2;
-    let sy = rect.3 / plate.3;
-    let fade = k.clamp(0.0, 1.0);
+    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
+    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+    let (tx, ty, tw, th) = target;
+    let sx = tw / INTRO_PLATE_W;
+    let sy = th / INTRO_PLATE_H;
     draws
         .into_iter()
-        .map(|draw| match draw {
-            Draw::Rect { x, y, w, h, mut colour } => {
-                colour[3] *= fade;
-                Draw::Rect {
-                    x: rect.0 + (x - plate.0) * sx,
-                    y: rect.1 + (y - plate.1) * sy,
-                    w: w * sx,
-                    h: h * sy,
-                    colour,
+        .map(|draw| {
+            let map = |x: f32, y: f32, w: f32, h: f32| {
+                (
+                    tx + (x - plate_x) * sx,
+                    ty + (y - plate_y) * sy,
+                    w * sx,
+                    h * sy,
+                )
+            };
+            match draw {
+                Draw::Rect { x, y, w, h, mut colour } => {
+                    colour[3] *= alpha;
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Rect { x, y, w, h, colour }
                 }
+                Draw::Tex { x, y, w, h, tex, alpha: a } => {
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Tex { x, y, w, h, tex, alpha: a * alpha }
+                }
+                Draw::Turned { x, y, w, h, tex, alpha: a, turn } => {
+                    let (x, y, w, h) = map(x, y, w, h);
+                    Draw::Turned { x, y, w, h, tex, alpha: a * alpha, turn }
+                }
+                other => other,
             }
-            Draw::Tex { x, y, w, h, tex, alpha } => Draw::Tex {
-                x: rect.0 + (x - plate.0) * sx,
-                y: rect.1 + (y - plate.1) * sy,
-                w: w * sx,
-                h: h * sy,
-                tex,
-                alpha: alpha * fade,
-            },
-            Draw::Turned { x, y, w, h, tex, alpha, turn } => Draw::Turned {
-                x: rect.0 + (x - plate.0) * sx,
-                y: rect.1 + (y - plate.1) * sy,
-                w: w * sx,
-                h: h * sy,
-                tex,
-                alpha: alpha * fade,
-                turn,
-            },
-            other => other,
         })
         .collect()
 }
@@ -1190,6 +1060,13 @@ pub struct GameIntro {
     pub shell: [u8; 3],
     pub title: String,
     pub description: String,
+    /// 已玩次数 / 最近启动时间（`device.app.intro.stats*` 已格式化）。
+    pub stats: String,
+    /// 成就摘要（`device.app.achievement.summary` 已格式化）。
+    pub achievements: String,
+    /// 已解锁数 / 总数，用于卡片底部进度条。
+    pub ach_done: u32,
+    pub ach_total: u32,
     pub cover: Option<PathBuf>,
     pub demo: Option<PathBuf>,
     pub started: Millis,
@@ -1224,6 +1101,12 @@ pub struct GameIntroFaces {
     /// Separate cap face for Y so it matches the B cap instead of being plain
     /// text inside the B label.
     pub hint_delete: (TexId, u32, u32),
+    /// X on the card opens the per-game achievement list.
+    pub hint_achievements: (TexId, u32, u32),
+    /// "已玩 N 次 · 最近 YYYY-MM-DD HH:MM:SS" under the description.
+    pub stats: Option<(TexId, u32, u32)>,
+    /// "成就 3/15 · 累计 25 分" progress line under the stats.
+    pub achievements: Option<(TexId, u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1646,6 +1529,13 @@ fn signed_deck_offset(index: usize, scroll: f32, count: usize) -> f32 {
     offset
 }
 
+/// 通知的类型：普通提示按键即走；成就通知只允许 SELECT 提前关闭。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Achievement,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -1681,16 +1571,41 @@ pub struct App {
     pub search_results: Option<SearchResults>,
     pub web_popup: Option<WebPopup>,
     pub link_popup: Option<LinkPopup>,
-    /// The non-blocking notice under the status bar: text plus when it started.
-    notice: Option<(String, String, Millis)>,
+    /// The non-blocking notice under the status bar: text, when it started, and its kind.
+    notice: Option<(String, String, Millis, NoticeKind, Option<Vec<u8>>)>,
     web: Option<WebServer>,
     web_starting: Option<Receiver<Result<WebServer, String>>>,
     web_cancel: bool,
     wifi_pending: Option<(String, String)>,
     playtime_dir: Option<PathBuf>,
     playtime_ms: u64,
+    /// Phase 1 global achievements: unlock set, aggregate cache and the
+    /// per-session baseline used to add playtime deltas.
+    achievements: crate::achievements::Unlocks,
+    ach_totals: crate::achievements::Totals,
+    ach_ready: bool,
+    ach_baseline: Option<(PathBuf, u64, u64)>,
+    ach_notices: std::collections::VecDeque<(String, String, Option<Vec<u8>>)>,
+    /// Ordinary notices that arrived while an achievement notice was on
+    /// screen; shown after it ends so the unlock card is never replaced.
+    deferred_notices: std::collections::VecDeque<(String, String)>,
+    /// Rows for the shelf's per-game achievement page (loaded on open).
+    game_ach_rows: Option<Vec<String>>,
+    game_ach_view: Option<Vec<slot_ui::navigation::BadgeRow>>,
+    game_ach_rules: Option<Vec<crate::cheevos::Rule>>,
+    /// Measured progress by runtime numeric id while a game runs.
+    ach_progress: std::collections::HashMap<u32, (u32, u32)>,
+    /// Last time the cloud-merged notice file was polled.
+    cloud_merged_checked: Millis,
     shelves: Vec<(Rack, Shelf)>,
     shelf_at: usize,
+    /// Browse sets for every platform with at least one ROM subdirectory.
+    folder_catalog: FolderCatalog,
+    folder_mode: bool,
+    folder_view: Option<FolderView>,
+    folder_hold_since: Option<Millis>,
+    folder_hold_fade: Option<(Millis, f32)>,
+    folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
     carousel: CarouselKeys,
@@ -1743,14 +1658,23 @@ pub struct App {
     game_menu: Option<GameMenu>,
     link_sprites: Option<LinkSprites>,
     link_hardware: LinkKind,
+    /// Network used by FC/SFC/MD link and cartridge transfer; GBA stays on Hotspot.
+    link_network: LinkTransport,
+    link_band: linkcfg::LinkBand,
+    five_ghz_supported: bool,
+    link_band_faces: Vec<(TexId, u32, u32)>,
+    /// Prompt stack position while asking the player to join a Wi-Fi.
     last_role: LinkRow,
     link_choices: HashMap<String, LinkKind>,
     link_loaded: Option<&'static str>,
     link_reload: Option<(String, &'static str)>,
     reload: Option<Reload>,
     link_menu_faces: Vec<(TexId, u32, u32)>,
+    link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
+    cart_delete_face: Option<(TexId, u32, u32)>,
+    cart_delete_confirm: bool,
     link_step_faces: Vec<(TexId, u32, u32)>,
     link_fail_faces: Vec<(TexId, u32, u32)>,
     link_legend_faces: Vec<(TexId, u32)>,
@@ -1845,6 +1769,8 @@ pub struct App {
     previous_run_note: Option<String>,
     shelf_backdrop: Option<TexId>,
     collection_overlays: [Option<TexId>; COLLECTION_KINDS],
+    /// Per-machine background images uploaded from the Web settings page.
+    collection_backdrops: [Option<TexId>; COLLECTION_KINDS],
     /// Per-rack nameplate drawn inside the cartridge slot (built-in plate or
     /// the card's `System/linkSlot/assets/carts/slot_back_*.png`).
     collection_slot_back: [Option<(TexId, u32, u32)>; COLLECTION_KINDS],
@@ -1875,7 +1801,9 @@ pub struct App {
     battery_at: Millis,
     charge_at: Millis,
     wifi_connected: bool,
-    clock_sync_job: Option<Receiver<Result<i64, String>>>,
+    clock_sync_job: Option<Receiver<Result<crate::network_time::ClockSync, String>>>,
+    timezone_explicit: bool,
+    force_network_time: bool,
     clock_sync_retry_at: Millis,
     wifi_at: Millis,
     wifi_face: Option<(TexId, u32, u32)>,
@@ -1887,6 +1815,8 @@ pub struct App {
     wifi_off_job: Option<WifiJob>,
     wifi_off_retry_at: Millis,
     shelf_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// Gold star pinned to the selected cartridge when it is favorited.
+    favorite_star: Option<(TexId, u32, u32)>,
     headphones: bool,
     headphones_at: Millis,
     battery: Option<Battery>,
@@ -1929,6 +1859,86 @@ pub struct App {
 
 const FACE_AHEAD: i32 = 8;
 const FACE_KEEP: i32 = 12;
+
+/// One browse set currently drawn on the shelf.  The full `shelves` table is
+/// never replaced, so favourites, recents, search and save keys keep seeing the
+/// whole library.
+struct FolderView {
+    rack_at: usize,
+    group_index: usize,
+    shelf: Shelf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderHeader {
+    /// The relative directory path shown in the status bar.
+    pub folder: String,
+    pub platform: String,
+    /// 1-based position inside this platform's groups.
+    pub index: usize,
+    pub total: usize,
+    /// `None` when `show_rom_title` is off.
+    pub game: Option<String>,
+    /// Part of the frontend's cache key: the status line itself is translated.
+    pub language: Language,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FolderAnimKind {
+    Enter,
+    Leave,
+    Group,
+}
+
+impl FolderAnimKind {
+    fn duration(self) -> Millis {
+        match self {
+            FolderAnimKind::Enter => FOLDER_ANIM_IN_MS,
+            FolderAnimKind::Leave => FOLDER_ANIM_OUT_MS,
+            FolderAnimKind::Group => FOLDER_GROUP_ANIM_MS,
+        }
+    }
+}
+
+/// What the frontend needs to animate the header without moving the shelf.
+#[derive(Clone, Debug)]
+pub struct FolderAnimation {
+    pub kind: FolderAnimKind,
+    pub progress: f32,
+    pub direction: i32,
+    /// The header that was on screen before a group switch or an exit.
+    pub previous: Option<FolderHeader>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FolderHold {
+    pub progress: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Debug)]
+struct FolderAnim {
+    started: Millis,
+    kind: FolderAnimKind,
+    direction: i32,
+    previous: Option<FolderHeader>,
+}
+
+type FaceKey = (Platform, PathBuf);
+
+/// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
+/// a new filtered shelf can keep the covers it still needs and return the rest
+/// to the texture pool instead of leaking them.
+fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+    let mut faces = Vec::new();
+    for index in 0..shelf.carts.len() {
+        let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
+        if let Some(tex) = shelf.take_face(index) {
+            faces.push((key, tex));
+        }
+    }
+    faces
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FaceWant {
@@ -2062,6 +2072,7 @@ fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
 
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
+        let folder_catalog = FolderCatalog::build_from_paths(&carts);
         let shelves = shelves_of(carts, &SlotState::default());
         let mut carousel = CarouselKeys::default();
         carousel.set(CarouselAction::Favorite, Binding::plain(Device::R2));
@@ -2117,8 +2128,25 @@ impl App {
             wifi_pending: None,
             playtime_dir: None,
             playtime_ms: 0,
+            achievements: crate::achievements::Unlocks::default(),
+            ach_totals: crate::achievements::Totals::default(),
+            ach_ready: false,
+            ach_baseline: None,
+            ach_notices: std::collections::VecDeque::new(),
+            deferred_notices: std::collections::VecDeque::new(),
+            game_ach_rows: None,
+            game_ach_view: None,
+            game_ach_rules: None,
+            ach_progress: std::collections::HashMap::new(),
+            cloud_merged_checked: 0,
             shelves,
             shelf_at,
+            folder_catalog,
+            folder_mode: false,
+            folder_view: None,
+            folder_hold_since: None,
+            folder_hold_fade: None,
+            folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
             carousel,
@@ -2166,14 +2194,28 @@ impl App {
             game_menu: None,
             link_sprites: None,
             link_hardware: LinkKind::Cable,
+            link_network: if cfg!(feature = "device") {
+                LinkTransport::Hotspot
+            } else {
+                // The desktop host already sits on the PC's LAN.  It has no
+                // slot-wifi.sh, so Hotspot's 127.0.0.1 loopback is only useful
+                // for two local instances; default to LAN discovery instead.
+                LinkTransport::Wifi
+            },
+            link_band: linkcfg::LinkBand::default(),
+            five_ghz_supported: true,
+            link_band_faces: Vec::new(),
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
             link_loaded: None,
             link_reload: None,
             reload: None,
             link_menu_faces: Vec::new(),
+            link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
+            cart_delete_face: None,
+            cart_delete_confirm: false,
             link_step_faces: Vec::new(),
             link_fail_faces: Vec::new(),
             link_legend_faces: Vec::new(),
@@ -2240,6 +2282,7 @@ impl App {
             previous_run_note: None,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
+            collection_backdrops: [None; COLLECTION_KINDS],
             collection_slot_back: [None; COLLECTION_KINDS],
             battery_percent: slot_ui::Printed::default(),
             bolt: None,
@@ -2269,6 +2312,8 @@ impl App {
             charge_at: CHARGE_POLL_MS,
             wifi_connected: false,
             clock_sync_job: None,
+            timezone_explicit: false,
+            force_network_time: false,
             clock_sync_retry_at: 0,
             wifi_at: 0,
             wifi_face: None,
@@ -2280,6 +2325,7 @@ impl App {
             wifi_off_job: None,
             wifi_off_retry_at: 0,
             shelf_legend: (Vec::new(), Vec::new()),
+            favorite_star: None,
             headphones: false,
             headphones_at: 0,
             battery: None,
@@ -2383,6 +2429,18 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        let library: Vec<Cart> = app.carts().cloned().collect();
+        app.folder_catalog = FolderCatalog::build(root, &library);
+        let clock_settings = linkcfg::read_clock_settings(root);
+        app.timezone_explicit = clock_settings.timezone_explicit;
+        app.force_network_time = clock_settings.force_network_time;
+        app.link_band = linkcfg::read_link_band(root);
+        app.five_ghz_supported = linkcfg::five_ghz_supported();
+        if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
+            app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
+            let _ = linkcfg::write_link_band(root, app.link_band);
+        }
+        crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
         // (crash, rail cut): say so once, in the same log the link uses.
@@ -2416,11 +2474,9 @@ impl App {
         app.wifi_auto_off_minutes = config.wifi.auto_off_minutes;
         app.sync_mode = config.sync.mode;
         app.wifi_radio_poll_at = 0;
-        if app.state.clock_set {
-            app.start();
-        } else {
-            app.phase = clock_screen(system_secs(), 0, false);
-        }
+        // A fresh card does not stop at a clock picker: the first Wi-Fi
+        // connection runs SNTP, and the clock remains editable from settings.
+        app.start();
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
@@ -2428,6 +2484,10 @@ impl App {
     }
 
     fn start(&mut self) {
+        // `insert`/`remember_shelf` persist while the game is being resumed.
+        // Keep the state file's folder request across that write; the restore
+        // below is what decides whether it can still be honoured.
+        let wanted_folder_mode = self.state.folder_mode;
         let seated = if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
@@ -2456,6 +2516,8 @@ impl App {
                 self.name_pending = true;
             }
         }
+        self.state.folder_mode = wanted_folder_mode;
+        self.restore_folder_mode();
     }
 
     fn last_shelf(&self) -> Option<(usize, usize)> {
@@ -2480,24 +2542,607 @@ impl App {
             stem: cart.stem.clone(),
         });
         self.state.shelf = Some(self.shelves[self.shelf_at].0.key());
+        self.state.folder_mode = self.folder_mode;
+        if self.folder_mode {
+            self.state.folder_path = self.current_group_path();
+        }
         self.persist();
     }
 
     fn shelf(&self) -> &Shelf {
-        &self.shelves[self.shelf_at].1
+        match &self.folder_view {
+            Some(view) if view.rack_at == self.shelf_at => &view.shelf,
+            _ => &self.shelves[self.shelf_at].1,
+        }
     }
 
     fn shelf_mut(&mut self) -> &mut Shelf {
-        &mut self.shelves[self.shelf_at].1
+        match &mut self.folder_view {
+            Some(view) if view.rack_at == self.shelf_at => &mut view.shelf,
+            _ => &mut self.shelves[self.shelf_at].1,
+        }
+    }
+
+    fn rack_at(&self, platform: Platform) -> Option<usize> {
+        self.shelves
+            .iter()
+            .position(|(rack, _)| rack.platform() == Some(platform))
+    }
+
+    fn current_group(&self) -> Option<&slot_store::FolderGroup> {
+        let view = self.folder_view.as_ref()?;
+        self.folder_catalog.groups.get(view.group_index)
+    }
+
+    fn current_group_path(&self) -> Option<String> {
+        let group = self.current_group()?;
+        Some(group.path.clone())
+    }
+
+    fn folder_display_label(&self) -> Option<String> {
+        let group = self.current_group()?;
+        Some(group.path.clone())
+    }
+
+    /// The header the frontend draws, or `None` outside folder mode.
+    pub fn folder_mode(&self) -> bool {
+        self.folder_mode
+    }
+
+    pub fn folder_header(&self) -> Option<FolderHeader> {
+        let view = self.folder_view.as_ref()?;
+        let group = self.folder_catalog.groups.get(view.group_index)?;
+        let range = self.folder_catalog.range_for(group.platform)?;
+        let folder = group.path.clone();
+        let game = if self.state.show_rom_title {
+            self.selected_stem().map(str::to_string)
+        } else {
+            None
+        };
+        Some(FolderHeader {
+            folder,
+            platform: self.shelves[view.rack_at]
+                .0
+                .name(self.language)
+                .to_string(),
+            index: view.group_index - range.start + 1,
+            total: range.len(),
+            game,
+            language: self.language,
+        })
+    }
+
+    pub fn folder_animation(&self) -> Option<FolderAnimation> {
+        let anim = self.folder_anim.as_ref()?;
+        let progress =
+            (self.now().saturating_sub(anim.started) as f32 / anim.kind.duration() as f32)
+                .clamp(0.0, 1.0);
+        Some(FolderAnimation {
+            kind: anim.kind,
+            progress,
+            direction: anim.direction,
+            previous: anim.previous.clone(),
+        })
+    }
+
+    /// The hold bar's fill and its fade-out alpha, or `None` when it is hidden.
+    pub fn folder_hold_prompt(&self) -> Option<FolderHold> {
+        let now = self.now();
+        if let Some(since) = self.folder_hold_since {
+            let elapsed = now.saturating_sub(since);
+            if elapsed < FOLDER_HINT_DELAY_MS {
+                return None;
+            }
+            let span = FOLDER_HOLD_MS - FOLDER_HINT_DELAY_MS;
+            let progress = ((elapsed - FOLDER_HINT_DELAY_MS) as f32 / span as f32).clamp(0.0, 1.0);
+            return Some(FolderHold {
+                progress,
+                alpha: 1.0,
+            });
+        }
+        let (at, progress) = self.folder_hold_fade?;
+        let gone = now.saturating_sub(at) as f32 / FOLDER_HOLD_FADE_MS as f32;
+        (gone < 1.0).then_some(FolderHold {
+            progress,
+            alpha: 1.0 - gone,
+        })
+    }
+
+    fn folder_hold_allowed(&self) -> bool {
+        self.navigation_visible()
+            && self.search_results.is_none()
+            && self.search_index.is_none()
+            && self.keyboard.is_none()
+            && self.utility.is_none()
+            && self.web_popup.is_none()
+            && self.link_popup.is_none()
+            && self.wifi_ui.is_none()
+            && self.sync_ui.is_none()
+            && self.mods_ui.is_none()
+            && self.guide.is_none()
+            && self.transfer.is_none()
+            && self.sync_insert.is_none()
+            && matches!(self.shelf_sync, ShelfSync::Idle)
+            && !self.powering_off
+    }
+
+    fn cancel_folder_hold(&mut self) {
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+    }
+
+    /// The SELECT key came back up: keep the bar fading instead of blinking out.
+    fn release_folder_hold(&mut self) {
+        let now = self.now();
+        if let Some(since) = self.folder_hold_since.take() {
+            let elapsed = now.saturating_sub(since);
+            if elapsed >= FOLDER_HINT_DELAY_MS && elapsed < FOLDER_HOLD_MS {
+                let span = FOLDER_HOLD_MS - FOLDER_HINT_DELAY_MS;
+                let progress = (elapsed - FOLDER_HINT_DELAY_MS) as f32 / span as f32;
+                self.folder_hold_fade = Some((now, progress.clamp(0.0, 1.0)));
+            }
+        }
+    }
+
+    fn tick_folder_hold(&mut self, now: Millis) {
+        if let Some((at, _)) = self.folder_hold_fade {
+            if now.saturating_sub(at) >= FOLDER_HOLD_FADE_MS {
+                self.folder_hold_fade = None;
+            }
+        }
+        let Some(since) = self.folder_hold_since else {
+            return;
+        };
+        if !self.folder_hold_allowed() {
+            self.cancel_folder_hold();
+            return;
+        }
+        if now.saturating_sub(since) < FOLDER_HOLD_MS {
+            return;
+        }
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+        self.toggle_folder_mode();
+    }
+
+    fn tick_folder_anim(&mut self, now: Millis) {
+        if self
+            .folder_anim
+            .as_ref()
+            .is_some_and(|anim| now.saturating_sub(anim.started) >= anim.kind.duration())
+        {
+            self.folder_anim = None;
+        }
+    }
+
+    fn toggle_folder_mode(&mut self) {
+        if self.folder_mode {
+            self.leave_folder_mode();
+        } else {
+            self.enter_folder_mode();
+        }
+    }
+
+    fn enter_folder_mode(&mut self) -> bool {
+        if self.folder_mode {
+            return true;
+        }
+        let Some(platform) = self.shelves[self.shelf_at].0.platform() else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        if !self.folder_catalog.is_browsable(platform) {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        }
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        let Some(group_index) = self
+            .folder_catalog
+            .group_or_first(&cart, self.root.as_deref())
+        else {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        };
+        let rack_at = self.shelf_at;
+        let previous = None;
+        if !self.install_folder_view(rack_at, group_index, Some(&cart)) {
+            self.hud.toast(Toast::FolderNone, self.now());
+            return false;
+        }
+        self.folder_mode = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = Some(Recent {
+            platform: cart.platform,
+            stem: cart.stem.clone(),
+        });
+        self.bump_face_generation();
+        self.folder_anim = Some(FolderAnim {
+            started: self.now(),
+            kind: FolderAnimKind::Enter,
+            direction: 1,
+            previous,
+        });
+        self.folder_hold_fade = None;
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        self.persist();
+        true
+    }
+
+    fn leave_folder_mode(&mut self) {
+        if !self.folder_mode {
+            return;
+        }
+        let now = self.now();
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let previous = self.folder_header();
+        let rack_at = self
+            .folder_view
+            .as_ref()
+            .map(|view| view.rack_at)
+            .unwrap_or(self.shelf_at);
+        let faces = self.take_view_faces();
+        self.folder_mode = false;
+        self.folder_view = None;
+        self.state.folder_mode = false;
+        self.bump_face_generation();
+        self.apply_view_faces(rack_at, faces);
+        self.shelf_at = rack_at;
+        let shelf = &mut self.shelves[rack_at].1;
+        let index = selected
+            .as_ref()
+            .and_then(|cart| shelf.carts.iter().position(|c| c.rom == cart.rom))
+            .unwrap_or(0);
+        if !shelf.carts.is_empty() {
+            shelf.select(index.min(shelf.carts.len() - 1));
+            self.state.shelf_cart = shelf.carts.get(shelf.index).map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+        }
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.folder_anim = Some(FolderAnim {
+            started: now,
+            kind: FolderAnimKind::Leave,
+            direction: 1,
+            previous,
+        });
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        self.persist();
+    }
+
+    /// Leaving folder mode because another rack took over (favourites, recents,
+    /// a followed game) is immediate: there is no title to cross-fade.
+    fn abandon_folder_mode(&mut self) {
+        if !self.folder_mode {
+            return;
+        }
+        let faces = self.take_view_faces();
+        self.folder_mode = false;
+        self.folder_view = None;
+        self.folder_anim = None;
+        self.folder_hold_since = None;
+        self.folder_hold_fade = None;
+        self.state.folder_mode = false;
+        self.bump_face_generation();
+        self.invalidated_faces.extend(faces.into_iter().map(|(_, tex)| tex));
+        self.persist();
+    }
+
+    fn take_view_faces(&mut self) -> Vec<((Platform, PathBuf), TexId)> {
+        let Some(mut view) = self.folder_view.take() else {
+            return Vec::new();
+        };
+        let mut faces = Vec::new();
+        for index in 0..view.shelf.carts.len() {
+            let key = (
+                view.shelf.carts[index].platform,
+                view.shelf.carts[index].rom.clone(),
+            );
+            if let Some(tex) = view.shelf.take_face(index) {
+                faces.push((key, tex));
+            }
+        }
+        faces
+    }
+
+    fn apply_view_faces(&mut self, rack_at: usize, faces: Vec<((Platform, PathBuf), TexId)>) {
+        if faces.is_empty() {
+            return;
+        }
+        let Some(shelf) = self.shelves.get_mut(rack_at).map(|(_, shelf)| shelf) else {
+            self.invalidated_faces
+                .extend(faces.into_iter().map(|(_, tex)| tex));
+            return;
+        };
+        for (key, tex) in faces {
+            match shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == key.0 && cart.rom == key.1)
+            {
+                Some(index) => {
+                    if let Some(old) = shelf.set_face(index, tex) {
+                        self.invalidated_faces.push(old);
+                    }
+                }
+                None => self.invalidated_faces.push(tex),
+            }
+        }
+    }
+
+    fn install_folder_view(
+        &mut self,
+        rack_at: usize,
+        group_index: usize,
+        selected: Option<&Cart>,
+    ) -> bool {
+        let Some(group) = self.folder_catalog.groups.get(group_index).cloned() else {
+            return false;
+        };
+        if self.rack_at(group.platform) != Some(rack_at) {
+            return false;
+        }
+        let mut shelf = Shelf::new(group.carts.clone());
+        let source = self
+            .folder_view
+            .as_ref()
+            .map(|view| &view.shelf)
+            .unwrap_or(&self.shelves[rack_at].1);
+        if let Some(shadow) = source.shadow() {
+            shelf.set_shadow(shadow);
+        }
+        let (notched, rounded) = source.gb_shadows();
+        if let Some(notched) = notched {
+            shelf.set_gb_shadow(GbShell::Notched, notched);
+        }
+        if let Some(rounded) = rounded {
+            shelf.set_gb_shadow(GbShell::Rounded, rounded);
+        }
+        let faces = match self.folder_view.take() {
+            Some(mut view) => {
+                let mut faces = Vec::new();
+                for index in 0..view.shelf.carts.len() {
+                    let key = (
+                        view.shelf.carts[index].platform,
+                        view.shelf.carts[index].rom.clone(),
+                    );
+                    if let Some(tex) = view.shelf.take_face(index) {
+                        faces.push((key, tex));
+                    }
+                }
+                faces
+            }
+            None => drain_faces(&mut self.shelves[rack_at].1),
+        };
+        let mut free = Vec::new();
+        for (key, tex) in faces {
+            match shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == key.0 && cart.rom == key.1)
+            {
+                Some(index) => {
+                    if let Some(old) = shelf.set_face(index, tex) {
+                        free.push(old);
+                    }
+                }
+                None => free.push(tex),
+            }
+        }
+        if let Some(cart) = selected {
+            if let Some(index) = shelf.carts.iter().position(|c| c.rom == cart.rom) {
+                shelf.select(index);
+            } else if let Some(index) = shelf.carts.iter().position(|c| c.stem == cart.stem) {
+                shelf.select(index);
+            }
+        }
+        self.invalidated_faces.extend(free);
+        self.folder_view = Some(FolderView {
+            rack_at,
+            group_index,
+            shelf,
+        });
+        true
+    }
+
+    fn switch_folder_group(&mut self, direction: i32) {
+        if self
+            .folder_anim
+            .as_ref()
+            .is_some_and(|anim| matches!(anim.kind, FolderAnimKind::Enter | FolderAnimKind::Leave))
+        {
+            return;
+        }
+        let Some(view) = self.folder_view.as_ref() else {
+            return;
+        };
+        let Some(target) = self.folder_catalog.step(view.group_index, direction) else {
+            return;
+        };
+        if target == view.group_index {
+            return;
+        }
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let previous = self.folder_header();
+        let platform = self.folder_catalog.groups[target].platform;
+        let Some(rack_at) = self.rack_at(platform) else {
+            return;
+        };
+        let old_platform = self.shelves[self.shelf_at].0.platform();
+        if !self.install_folder_view(rack_at, target, selected.as_ref()) {
+            return;
+        }
+        self.shelf_at = rack_at;
+        self.bump_face_generation();
+        self.folder_anim = Some(FolderAnim {
+            started: self.now(),
+            kind: FolderAnimKind::Group,
+            direction: direction.signum(),
+            previous,
+        });
+        if old_platform != Some(platform) {
+            self.shelf_platform = slot_ui::Printed::default();
+            self.slot_letter = None;
+            self.shelf_named = None;
+        }
+        self.name_pending = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = self
+            .shelf()
+            .carts
+            .get(self.shelf().index)
+            .map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+        self.invalidate_shelf_playtime();
+        self.persist();
+    }
+
+    fn bump_face_generation(&mut self) {
+        self.face_generation = self.face_generation.wrapping_add(1);
+        self.core_faces_stem = None;
+    }
+
+    fn restore_folder_mode(&mut self) {
+        if let Some(mut view) = self.folder_view.take() {
+            self.invalidated_faces.extend(view.shelf.take_faces());
+        }
+        self.folder_mode = false;
+        self.folder_anim = None;
+        if !self.state.folder_mode {
+            return;
+        }
+        let Some(key) = self.state.shelf.as_deref() else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(rack_at) = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == key)
+        else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(platform) = self.shelves[rack_at].0.platform() else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let Some(first) = self.folder_catalog.first_index(platform) else {
+            self.folder_mode = false;
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let running = self
+            .state
+            .cart
+            .as_ref()
+            .and_then(|stem| self.seat_of(stem, self.state.cart_platform))
+            .and_then(|(at, index)| self.shelves[at].1.carts.get(index).cloned());
+        let mut missing = false;
+        let mut target = running.as_ref().and_then(|cart| {
+            (cart.platform == platform)
+                .then(|| {
+                    self.folder_catalog
+                        .group_of_cart(cart, self.root.as_deref())
+                })
+                .flatten()
+        });
+        if target.is_none() {
+            // Missing and legacy states (`全部` / `根目录`) both land on the
+            // platform's first real folder; only a vanished real folder gets
+            // the "folder is gone" notice.
+            target = match self
+                .state
+                .folder_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+            {
+                None => Some(first),
+                Some(path) => match self.folder_catalog.find(platform, path) {
+                    Some(index) => Some(index),
+                    None => {
+                        missing = true;
+                        Some(first)
+                    }
+                },
+            };
+        }
+        let Some(group_index) = target else {
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        };
+        let selected = running.or_else(|| {
+            let want = self.state.shelf_cart.as_ref()?;
+            self.folder_catalog.groups[group_index]
+                .carts
+                .iter()
+                .find(|cart| cart.platform == want.platform && cart.stem == want.stem)
+                .cloned()
+        });
+        self.shelf_at = rack_at;
+        if !self.install_folder_view(rack_at, group_index, selected.as_ref()) {
+            self.folder_mode = false;
+            self.state.folder_mode = false;
+            self.state.folder_path = None;
+            return;
+        }
+        self.folder_mode = true;
+        self.state.folder_mode = true;
+        self.state.folder_path = self.current_group_path();
+        self.state.shelf = Some(self.shelves[rack_at].0.key());
+        self.state.shelf_cart = selected.as_ref().map(|cart| Recent {
+            platform: cart.platform,
+            stem: cart.stem.clone(),
+        });
+        self.invalidate_shelf_playtime();
+        self.name_pending = true;
+        if missing {
+            self.hud.toast(Toast::FolderMissing, self.now());
+        }
+        self.persist();
     }
 
     fn switch_shelf(&mut self, by: i32) {
         let Some(to) = self.next_shelf(by) else {
             return;
         };
+        self.show_shelf(to);
+    }
+
+    /// L2 on the shelf jumps straight to the Favorites rack.  It is a
+    /// deliberate shortcut for filling the collection from a large library.
+    fn jump_to_favorites(&mut self) {
+        if self.shelf_at == FAVORITES_AT || self.shelves[FAVORITES_AT].1.carts.is_empty() {
+            return;
+        }
+        self.shelves[FAVORITES_AT].1.select(0);
+        self.show_shelf(FAVORITES_AT);
+    }
+
+    fn show_shelf(&mut self, to: usize) {
+        self.cancel_folder_hold();
+        self.abandon_folder_mode();
+        self.folder_anim = None;
         self.shelf_mut().release_hold();
         self.play_held = None;
         self.shelf_at = to;
+        self.shelves[to].1.release_hold();
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
         self.shelf_named = None;
@@ -2931,6 +3576,16 @@ impl App {
         }
         self.state.utc_offset_min = offset as i16;
         self.state.clock_set = true;
+        // The first-boot screen is just a clock sanity check; only the
+        // settings-page picker proves the player chose a timezone.
+        if from_menu {
+            self.timezone_explicit = true;
+            if let Some(root) = self.root.as_deref() {
+                let mut settings = linkcfg::read_clock_settings(root);
+                settings.timezone_explicit = true;
+                let _ = linkcfg::write_clock_settings(root, &settings);
+            }
+        }
         self.persist();
         if from_menu {
             self.phase = Phase::QuickMenu {
@@ -3069,6 +3724,7 @@ impl App {
             QuickRow::Rewind => Some(QuickValue::flag(self.state.rewind)),
             QuickRow::SyncContent => Some(sync_mode_value(self.sync_mode)),
             QuickRow::CartTransfer => None,
+            QuickRow::HotspotBand => None,
             QuickRow::FcMask => Some(QuickValue::flag(self.fc_mask_index > 0)),
             QuickRow::GbMask => Some(QuickValue::flag(self.gb_mask_index > 0)),
             QuickRow::GbcMask => Some(QuickValue::flag(self.gbc_mask_index > 0)),
@@ -3215,13 +3871,6 @@ impl App {
         files.get(index.checked_sub(1)?).map(String::as_str)
     }
 
-    /// The FC mask file, for the existing FC tests and callers.
-    pub fn current_fc_mask(&self) -> Option<&str> {
-        self.fc_masks
-            .get(self.fc_mask_index.checked_sub(1)?)
-            .map(String::as_str)
-    }
-
     /// What the menu row for one machine prints: 无 or the chosen file name.
     pub fn mask_label_for(&self, platform: Platform) -> String {
         let lang = self.language;
@@ -3353,6 +4002,10 @@ impl App {
         self.shelf_backdrop = Some(face);
     }
 
+    pub fn set_collection_backdrop(&mut self, kind: slot_ui::CollectionKind, face: Option<TexId>) {
+        self.collection_backdrops[kind.index()] = face;
+    }
+
     pub fn set_collection_overlay(&mut self, kind: slot_ui::CollectionKind, face: TexId) {
         self.collection_overlays[kind.index()] = Some(face);
     }
@@ -3373,6 +4026,10 @@ impl App {
         self.collection_slot_back[kind.index()]
     }
 
+    fn collection_backdrop(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
+        self.collection_backdrops[kind.index()].or(self.wallpaper)
+    }
+
     fn collection_overlay(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
         self.collection_overlays[kind.index()]
     }
@@ -3387,6 +4044,10 @@ impl App {
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.shelf_legend = (left, right);
+    }
+
+    pub fn set_favorite_star(&mut self, face: TexId, w: u32, h: u32) {
+        self.favorite_star = Some((face, w, h));
     }
 
     pub fn set_shelf_platform_face(&mut self, face: TexId, w: u32) {
@@ -3462,7 +4123,11 @@ impl App {
             Phase::Doze { cart: Some(cart) } => cart,
             _ => return None,
         };
-        self.shelf().carts.iter().find(|c| c.stem == *stem)
+        self.shelf()
+            .carts
+            .iter()
+            .find(|c| c.stem == *stem)
+            .or_else(|| self.carts().find(|c| c.stem == *stem))
     }
 
     pub fn single_cart(&self) -> bool {
@@ -3475,12 +4140,28 @@ impl App {
             let n = shelf.carts.len();
             shelf.set_faces(faces.by_ref().take(n).collect());
         }
+        if let Some(view) = &mut self.folder_view {
+            let n = view.shelf.carts.len();
+            view.shelf.set_faces(faces.take(n).collect());
+        }
+    }
+
+    fn face_tex(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face(index);
+        }
+        self.shelves.get(shelf)?.1.face(index)
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
-        let mut wants: Vec<(usize, usize)> = screen.iter().map(|i| (self.shelf_at, *i)).collect();
+        let shelf_key = if self.folder_mode {
+            FOLDER_VIEW_SHELF
+        } else {
+            self.shelf_at
+        };
+        let mut wants: Vec<(usize, usize)> = screen.iter().map(|i| (shelf_key, *i)).collect();
         for at in self.neighbour_shelves() {
             wants.extend(self.shelves[at].1.on_screen().into_iter().map(|i| (at, i)));
         }
@@ -3488,15 +4169,15 @@ impl App {
             here.around(FACE_AHEAD)
                 .into_iter()
                 .filter(|i| !screen.contains(i))
-                .map(|i| (self.shelf_at, i)),
+                .map(|i| (shelf_key, i)),
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.shelves[*at].1.face(*i).is_none())
+            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
-                on_screen: shelf == self.shelf_at && screen.contains(&index),
+                on_screen: shelf == shelf_key && screen.contains(&index),
             })
             .collect()
     }
@@ -3515,45 +4196,22 @@ impl App {
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
         }
-        self.invalidated_faces = faces;
-        self.core_faces_stem = None;
+        if let Some(view) = &mut self.folder_view {
+            faces.extend(view.shelf.take_faces());
+        }
+        self.invalidated_faces.extend(faces);
+        // Keep the current PCB/lid face alive while the frontend rebuilds the
+        // changed cartridge skin.  The core picker's own cache key includes
+        // the front path, so the old board stays on screen until the new one
+        // arrives instead of disappearing for several frames.
     }
 
-    /// Re-read cart labels after the Web page or a manual mod edits a cover,
-    /// intro or guide.  ROM bytes share the same path, so only the label and
-    /// resource metadata can change here.
+    /// Re-read the library after the Web page or a manual mod edited ROMs,
+    /// folders, covers or sidecars.  This has to rebuild the shelf table and
+    /// the folder catalog: a file moved into or out of a directory changes the
+    /// browse sets, not only the cart labels.
     fn refresh_library_after_web(&mut self) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let carts = match slot_store::scan_quiet(&root) {
-            Ok(carts) => carts,
-            Err(error) => {
-                eprintln!("slot: web library refresh: {error}");
-                return;
-            }
-        };
-        let _ = slot_store::cart_meta::ensure_all(&root, &carts);
-        let labels: HashMap<PathBuf, (Option<PathBuf>, Option<slot_store::ShellChoice>, slot_store::CartModel, Option<PathBuf>)> = carts
-            .into_iter()
-            .map(|cart| {
-                (
-                    cart.rom.clone(),
-                    (cart.label, cart.shell, cart.model, cart.front),
-                )
-            })
-            .collect();
-        for (_, shelf) in &mut self.shelves {
-            for cart in &mut shelf.carts {
-                if let Some((label, shell, model, front)) = labels.get(&cart.rom) {
-                    cart.label = label.clone();
-                    cart.shell = *shell;
-                    cart.model = *model;
-                    cart.front = front.clone();
-                }
-            }
-        }
-        self.invalidate_cart_faces();
+        self.reload_shelves();
     }
 
     pub(crate) fn fallback_cover_enabled(&self) -> bool {
@@ -3561,10 +4219,16 @@ impl App {
     }
 
     pub fn face_cart(&self, shelf: usize, index: usize) -> Option<&Cart> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.carts.get(index);
+        }
         self.shelves.get(shelf)?.1.carts.get(index)
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        }
         self.shelves.get_mut(shelf)?.1.set_face(index, tex)
     }
 
@@ -3572,7 +4236,10 @@ impl App {
         let neighbours = self.neighbour_shelves();
         let mut shed = Vec::new();
         for (at, (_, shelf)) in self.shelves.iter_mut().enumerate() {
-            let keep = if at == self.shelf_at {
+            let keep = if at == self.shelf_at && self.folder_mode {
+                // The filtered view owns this rack's covers now.
+                Vec::new()
+            } else if at == self.shelf_at {
                 shelf.around(FACE_KEEP)
             } else if neighbours.contains(&at) {
                 shelf.on_screen()
@@ -3582,6 +4249,14 @@ impl App {
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
                     shed.extend(shelf.take_face(i));
+                }
+            }
+        }
+        if let Some(view) = &mut self.folder_view {
+            let keep = view.shelf.around(FACE_KEEP);
+            for i in 0..view.shelf.carts.len() {
+                if !keep.contains(&i) {
+                    shed.extend(view.shelf.take_face(i));
                 }
             }
         }
@@ -3775,12 +4450,6 @@ impl App {
         if let Some(session) = &mut self.link {
             session.peer_game = game;
         }
-    }
-
-    /// The peer's game as text, for the link page.
-    pub fn peer_game_name(&self) -> Option<&str> {
-        let game = self.link.as_ref()?.peer_game.as_ref()?;
-        (!game.name.is_empty()).then_some(game.name.as_str())
     }
 
     pub fn peer_game(&self) -> Option<&crate::cable::GameStart> {
@@ -4056,6 +4725,9 @@ impl App {
         if !matches!(self.phase, Phase::Shelf) {
             return false;
         }
+        // A followed cart can live outside the browsed folder; the full shelf
+        // has to be visible again before its seat can be selected.
+        self.abandon_folder_mode();
         let Some((at, index)) = self.seat_of(stem, Some(platform)) else {
             return false;
         };
@@ -4301,6 +4973,11 @@ impl App {
             .link_client_id()
             .map_or(self.last_role, LinkRow::from_client_id);
         self.end_link();
+        // A peer ending the link is more urgent than an achievement toast
+        // that may have been queued during the same launch.
+        if self.notice_kind() == Some(NoticeKind::Achievement) {
+            self.notice = None;
+        }
         self.say_notice(slot_i18n::t(lang, "device.app.link.dropped_title"), slot_i18n::t(lang, "device.app.link.ended_detail"));
         self.unplug(role);
     }
@@ -4330,6 +5007,47 @@ impl App {
         self.game_menu = Some(GameMenu::Failed {
             role,
             fail: crate::link_start::LinkFail::DifferentGame,
+            worked: now,
+            since: now,
+        });
+    }
+
+    /// Same cart, different core: show the exact pair and the way out.
+    ///
+    /// The cable carries a core-specific state blob, so the pair must use the
+    /// same core. This is still a hard failure, but the message says *why*
+    /// instead of looking like a different game.
+    pub fn core_mismatch(&mut self, own: Core, peer: Core) {
+        let lang = self.language;
+        if !self.link_active() {
+            return;
+        }
+        crate::link_log::warn(format!(
+            "peer runs another core: own={} peer={}",
+            own.id(),
+            peer.id()
+        ));
+        let role = self
+            .link_client_id()
+            .map_or(self.last_role, LinkRow::from_client_id);
+        if self.link_active() {
+            self.link_game_ended();
+            self.set_peer_game(None);
+        } else {
+            self.end_link();
+        }
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.core_mismatch_title"),
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.core_mismatch_detail",
+                &[("own", own.text()), ("peer", peer.text())],
+            ),
+        );
+        let now = self.now();
+        self.game_menu = Some(GameMenu::Failed {
+            role,
+            fail: crate::link_start::LinkFail::CoreMismatch,
             worked: now,
             since: now,
         });
@@ -4365,8 +5083,14 @@ impl App {
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
         let secs = power.now();
-        if matches!(self.phase, Phase::SetClock { .. }) || secs < CLOCK_FLOOR {
-            self.phase = clock_screen(secs, 0, false);
+        if secs < CLOCK_FLOOR {
+            let build_epoch = crate::build_info::build_epoch();
+            if build_epoch > 0 {
+                power.set_clock(build_epoch);
+            }
+        }
+        if matches!(self.phase, Phase::SetClock { .. }) {
+            self.phase = clock_screen(power.now(), self.state.utc_offset_min, true);
         }
         self.power = Some(power);
         self.battery_at = self.now();
@@ -4493,6 +5217,14 @@ impl App {
 
     pub fn game_menu_open(&self) -> bool {
         self.game_menu.is_some()
+    }
+
+    /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
+    /// Used when a MENU+key custom shortcut takes over the MENU press.
+    pub fn dismiss_in_game_menu(&mut self) {
+        if matches!(self.utility, Some((0, 0))) {
+            self.utility = None;
+        }
     }
 
     pub fn game_menu(&self) -> Option<GameMenu> {
@@ -4627,7 +5359,15 @@ impl App {
     }
 
     fn open_cheats(&mut self) {
-        if self.link_active() { self.cheat_rows.clear(); self.cheat_key.clear(); self.utility=Some((1,0)); return; }
+        if self.link_active() {
+            self.cheat_rows.clear();
+            self.cheat_key.clear();
+            // The UI clears its rows here; push an empty code list so a core
+            // that still has the old codes applied is cleared as well.
+            self.cheat_pending = Some(Vec::new());
+            self.utility = Some((1, 0));
+            return;
+        }
         let Some(stem)=self.seated().map(str::to_string) else {return};
         let key=format!("{}/{}/{}",self.platform.dir_name(),self.core.as_str(),stem);
         if self.cheat_key!=key {
@@ -4652,13 +5392,13 @@ impl App {
         GameMenuRow::ALL.to_vec()
     }
 
-    /// The game menu lists all seven rows on one page; every other utility
+    /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
-        if matches!(self.utility, Some((0, _))) {
-            7
-        } else {
-            6
+        match self.utility {
+            Some((0, _)) => 7,
+            Some((ACHIEVEMENTS_PAGE, _)) => 5,
+            _ => 6,
         }
     }
 
@@ -4891,15 +5631,17 @@ impl App {
                 }
                 _ => {}
             }
-            self.utility =
-                if kind == 1
-                    || ((kind == 2 || kind == GAME_HELP || kind == GUIDE_MISSING)
-                        && matches!(self.phase, Phase::Playing { .. }))
-                {
-                    Some((0, 0))
-                } else {
-                    None
-                };
+            self.utility = if kind == 1
+                || ((kind == 2
+                    || kind == GAME_HELP
+                    || kind == GUIDE_MISSING
+                    || kind == ACHIEVEMENTS_PAGE)
+                    && matches!(self.phase, Phase::Playing { .. }))
+            {
+                Some((0, 0))
+            } else {
+                None
+            };
             return;
         }
         if self.utility_is_notice() {
@@ -4921,14 +5663,29 @@ impl App {
         }
         let count = match kind {
             0 => self.game_menu_rows().len(),
+            ACHIEVEMENTS_PAGE => self
+                .game_ach_rows
+                .as_ref()
+                .map_or(crate::achievements::ACHIEVEMENTS.len(), Vec::len)
+                .max(1),
             1 => self.cheat_rows.len().max(1),
             2 => slot_ui::navigation::help(self.language).len(),
             3 => self.link_admin().0.len().max(1),
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
+            14 => 2,
             _ => return,
         };
+        if kind == 14
+            && matches!(
+                action,
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
+            )
+        {
+            self.utility = None;
+            return;
+        }
         let page = self.utility_rows_per_page();
         let next = match action {
             Action::GbaDown(Btn::Up) => (index + count - 1) % count,
@@ -4996,6 +5753,23 @@ impl App {
                 }
             }
             3 => self.link_admin_press(index),
+            14 => {
+                let band = if index == 0 {
+                    linkcfg::LinkBand::FiveGhz
+                } else {
+                    linkcfg::LinkBand::TwoPointFourGhz
+                };
+                self.set_link_band(band);
+            }
+            ACHIEVEMENTS_PAGE => {
+                if let Some(rule) = self
+                    .game_ach_rules
+                    .as_ref()
+                    .and_then(|rules| rules.get(index))
+                {
+                    self.say_notice(rule.title.clone(), rule.description.clone());
+                }
+            }
             GUIDE_MISSING => self.utility = Some((0, 0)),
             4 => {
                 if index == 0 {
@@ -5147,6 +5921,14 @@ impl App {
         let (kind, index) = self.utility?;
         let lang = self.language;
         Some(match kind {
+            14 => (
+                slot_i18n::t(lang, "device.app.link_band.title").into(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link_band.five").into(),
+                    slot_i18n::t(lang, "device.app.link_band.two").into(),
+                ],
+                index.min(1),
+            ),
             5 => {
                 let (title, rows, _) = self.transfer_rows();
                 let selected = index.min(rows.len().saturating_sub(1));
@@ -5269,6 +6051,18 @@ impl App {
                 let selected = index.min(rows.len().saturating_sub(1));
                 (slot_i18n::t(lang, "device.app.menu.keys_title").into(), rows, selected)
             }
+            ACHIEVEMENTS_PAGE => {
+                let rows = self
+                    .game_ach_rows
+                    .clone()
+                    .unwrap_or_else(|| crate::achievements::rows(lang, &self.achievements, &self.ach_totals));
+                let selected = index.min(rows.len().saturating_sub(1));
+                (
+                    slot_i18n::t(lang, "device.app.achievement.title").into(),
+                    rows,
+                    selected,
+                )
+            }
             GUIDE_MISSING => (
                 slot_i18n::t(lang, "device.app.guide.none_title").into(),
                 vec![
@@ -5332,10 +6126,28 @@ impl App {
 
     pub fn apply(&mut self, action: Action) {
         self.last_input_at = self.now();
+        // The browser can edit `Games/` while the Web service is still up on
+        // the device.  Pick that up before the first shelf key, so folder mode
+        // never has to wait for a reboot (or for the service to be stopped).
+        if self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed())
+        {
+            self.refresh_library_after_web();
+        }
         // A notice is not a dialog: the press that dismisses it still does its
-        // usual job, so play never stalls behind the card.
+        // usual job, so play never stalls behind the card.  Achievement notices
+        // stay for their full five seconds; only SELECT closes them early.
         if matches!(action, Action::GbaDown(_) | Action::Insert) {
-            self.clear_notice();
+            match self.notice_kind() {
+                Some(NoticeKind::Achievement) => {
+                    if action == Action::GbaDown(Btn::Select) {
+                        self.clear_notice();
+                    }
+                }
+                _ => self.clear_notice(),
+            }
         }
         self.track_hold_exit(action);
         if self.power_menu.is_some() {
@@ -5349,6 +6161,39 @@ impl App {
             return self.upgrade_input(action);
         }
         if self.game_intro.is_some() {
+            // The intro overlay otherwise swallows the system keys because its
+            // input branch returns for every unmatched action.  Keep lid and
+            // power handling active here, as it is on the shelf.
+            match action {
+                Action::LidClose => {
+                    self.game_intro = None;
+                    self.cart_delete_confirm = false;
+                    return self.doze();
+                }
+                Action::LidOpen => return self.wake(),
+                Action::PowerPress => {
+                    if self.link_active() {
+                        self.link_popup = None;
+                        self.end_link();
+                        return;
+                    }
+                    self.woke_on_press = matches!(self.phase, Phase::Doze { .. });
+                    if self.woke_on_press {
+                        self.wake();
+                    }
+                    return self.flush_resume();
+                }
+                Action::PowerTap => return self.power_press(),
+                Action::PowerHold => return self.open_power_menu(),
+                Action::PowerOff => return,
+                _ => {}
+            }
+            if self.cart_delete_confirm {
+                return self.cart_delete_confirm_input(action);
+            }
+            if matches!(self.utility, Some((ACHIEVEMENTS_PAGE, _))) {
+                return self.utility_input(action);
+            }
             if matches!(self.utility, Some((10, _))) {
                 return self.intro_delete_input(action);
             }
@@ -5377,7 +6222,15 @@ impl App {
                     intro.scroll = intro.scroll.saturating_sub(1);
                 }
                 Action::GbaDown(Btn::Y) if !closing => {
-                    self.utility = Some((10, 0));
+                    // Y is the easier key to reach; achievements are the
+                    // frequent read-only action.
+                    self.open_game_achievements();
+                }
+                Action::GbaDown(Btn::X) if !closing => {
+                    // X keeps the destructive action off the main button, and
+                    // the confirmation opens on Cancel so a double-press cannot
+                    // delete the cart.
+                    self.utility = Some((10, DELETE_CONFIRM_CANCEL));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.close_game_intro();
@@ -5388,6 +6241,24 @@ impl App {
         }
         if self.sync_insert.is_some() {
             return;
+        }
+        if action == Action::GbaDown(Btn::Select) {
+            let blocked = self
+                .folder_anim
+                .as_ref()
+                .is_some_and(|anim| matches!(anim.kind, FolderAnimKind::Enter | FolderAnimKind::Leave));
+            if self.folder_hold_allowed() && !blocked {
+                self.folder_hold_since = Some(self.now());
+                self.folder_hold_fade = None;
+            }
+        }
+        if action == Action::GbaUp(Btn::Select) {
+            self.release_folder_hold();
+        }
+        // SELECT+START is a core repair / picker chord: it must never be
+        // mistaken for the folder hold that happens to be in progress.
+        if action == Action::GbaDown(Btn::Start) && self.folder_hold_since.is_some() {
+            self.cancel_folder_hold();
         }
         if action == Action::GbaDown(Btn::Select) {
             self.select_held = true;
@@ -5416,8 +6287,20 @@ impl App {
             if let Some(button) = physical {
                 if let Some(carousel) = self.carousel_action_for(button) {
                     match carousel {
-                        CarouselAction::PreviousShelf => self.switch_shelf(-1),
-                        CarouselAction::NextShelf => self.switch_shelf(1),
+                        CarouselAction::PreviousShelf => {
+                            if self.folder_mode {
+                                self.switch_folder_group(-1);
+                            } else {
+                                self.switch_shelf(-1);
+                            }
+                        }
+                        CarouselAction::NextShelf => {
+                            if self.folder_mode {
+                                self.switch_folder_group(1);
+                            } else {
+                                self.switch_shelf(1);
+                            }
+                        }
                         CarouselAction::Favorite => self.toggle_favorite(),
                     }
                     return;
@@ -5542,9 +6425,22 @@ impl App {
                 }
                 Action::Insert => self.insert(false),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
+                Action::RewindStart => self.jump_to_favorites(),
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
-                Action::GbaDown(Btn::L1) => self.switch_shelf(-1),
-                Action::GbaDown(Btn::R1) => self.switch_shelf(1),
+                Action::GbaDown(Btn::L1) => {
+                    if self.folder_mode {
+                        self.switch_folder_group(-1);
+                    } else {
+                        self.switch_shelf(-1);
+                    }
+                }
+                Action::GbaDown(Btn::R1) => {
+                    if self.folder_mode {
+                        self.switch_folder_group(1);
+                    } else {
+                        self.switch_shelf(1);
+                    }
+                }
                 _ => {}
             },
             Phase::Inserting { .. } if action == Action::Eject => self.eject(),
@@ -5869,9 +6765,12 @@ impl App {
     }
 
     fn start_transfer_match(&mut self, host: bool) {
+        if !self.ensure_wifi_for_match() {
+            return;
+        }
         self.wifi_activity_started();
         self.phase = Phase::Shelf;
-        self.transfer = Some(Transfer::start(host, link_port()));
+        self.transfer = Some(Transfer::start(host, link_port(), self.link_network));
         self.utility = Some((5, 0));
         self.hud.toast(Toast::CartTransferWaiting, self.now());
     }
@@ -6052,6 +6951,7 @@ impl App {
                             self.close_cart_transfer();
                         }
                     }
+                    Action::GbaDown(Btn::Select) => self.switch_link_network(),
                     Action::GbaDown(Btn::B) => self.close_cart_transfer(),
                     Action::QuickMenu => {
                         if self.transfer.is_some() {
@@ -6342,6 +7242,7 @@ impl App {
     }
 
     fn reveal_received_cart(&mut self, platform: Platform, stem: &str) {
+        self.abandon_folder_mode();
         let Some(at) = self
             .shelves
             .iter()
@@ -6366,10 +7267,99 @@ impl App {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let carts = slot_store::scan_quiet(&root).unwrap_or_default();
-        self.shelves = shelves_of(carts, &self.state);
-        self.shelf_at = self.shelf_at.min(self.shelves.len().saturating_sub(1));
+        let carts = match slot_store::scan_quiet(&root) {
+            Ok(carts) => carts,
+            Err(error) => {
+                eprintln!("slot: library refresh: {error}");
+                return;
+            }
+        };
+        // Cards added or moved by the Web page may not have metadata rows yet.
+        let _ = slot_store::cart_meta::ensure_all(&root, &carts);
+        let folder_catalog = FolderCatalog::build(&root, &carts);
+
+        let current = self.shelves[self.shelf_at].0.key();
+        let selected = self.shelf().carts.get(self.shelf().index).cloned();
+        let folder_mode = self.folder_mode;
+        let folder_path = if folder_mode {
+            self.current_group_path()
+        } else {
+            None
+        };
+        // Keep every rack's cursor where it was; a Web-side move should not
+        // send the player back to the first cartridge of every platform.
+        let mut cursors: Vec<(String, Option<(Platform, String)>)> = self
+            .shelves
+            .iter()
+            .map(|(rack, shelf)| {
+                let cursor = shelf
+                    .carts
+                    .get(shelf.index)
+                    .map(|cart| (cart.platform, cart.stem.clone()));
+                (rack.key(), cursor)
+            })
+            .collect();
+        if folder_mode {
+            if let Some(cart) = &selected {
+                if let Some(entry) = cursors.iter_mut().find(|(key, _)| *key == current) {
+                    entry.1 = Some((cart.platform, cart.stem.clone()));
+                }
+            }
+        }
+
+        // Drops the full shelves' and the folder view's covers together; the
+        // rebuilt shelves request fresh ones through the normal face path.
         self.invalidate_cart_faces();
+        self.folder_view = None;
+        self.folder_mode = false;
+        self.folder_anim = None;
+        self.shelves = shelves_of(carts, &self.state);
+        self.folder_catalog = folder_catalog;
+        self.shelf_at = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == current)
+            .unwrap_or(self.shelf_at.min(self.shelves.len().saturating_sub(1)));
+        for (rack, shelf) in &mut self.shelves {
+            let Some((_, Some((platform, stem)))) =
+                cursors.iter().find(|(key, _)| *key == rack.key())
+            else {
+                continue;
+            };
+            if let Some(index) = shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == *platform && cart.stem == *stem)
+            {
+                shelf.select(index);
+            }
+        }
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        self.invalidate_shelf_playtime();
+
+        if folder_mode {
+            self.state.folder_mode = true;
+            self.state.folder_path = folder_path;
+            self.state.shelf = Some(current);
+            self.state.shelf_cart = selected.as_ref().map(|cart| Recent {
+                platform: cart.platform,
+                stem: cart.stem.clone(),
+            });
+            self.restore_folder_mode();
+            if !self.folder_mode && !self.state.folder_mode {
+                // The move removed the last browsable folder; make sure the
+                // next boot does not try to restore it again.
+                self.persist();
+            }
+        }
+        if !self.folder_mode && self.shelves[self.shelf_at].1.carts.is_empty() {
+            if let Some(next) = self.shelves.iter().position(|(_, shelf)| !shelf.carts.is_empty()) {
+                self.shelf_at = next;
+            }
+        }
     }
 
     pub fn transfer_preview_cart(&self) -> Option<Cart> {
@@ -6591,6 +7581,158 @@ impl App {
         }
     }
 
+    /// Build the achievement list for the cart currently under the cursor and
+    /// open it as the shelf's secondary-menu page.
+    fn open_game_achievements(&mut self) {
+        let (rows, rules, view) = self.game_achievements();
+        self.game_ach_rows = Some(rows);
+        self.game_ach_rules = rules;
+        self.game_ach_view = view;
+        self.utility = Some((ACHIEVEMENTS_PAGE, 0));
+    }
+
+    fn game_achievements(
+        &self,
+    ) -> (
+        Vec<String>,
+        Option<Vec<crate::cheevos::Rule>>,
+        Option<Vec<slot_ui::navigation::BadgeRow>>,
+    ) {
+        let lang = self.language;
+        let none = vec![slot_i18n::t(lang, "device.app.achievement.none").to_string()];
+        let Some(root) = &self.root else {
+            return (none, None, None);
+        };
+        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+            return (none, None, None);
+        };
+        let platform = cart.platform.dir_name().to_string();
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let mut rules = crate::common_achievements::rules(lang);
+        let mut game_platform = platform.clone();
+        let mut game_sha = sha256.clone();
+        match crate::cheevos::load_for_game(root, &platform, &sha256, &cart.stem) {
+            Ok(Some(set)) => {
+                game_platform = set.game.platform.clone();
+                game_sha = set.game.sha256.clone();
+                rules.extend(set.rules);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+        let unlocks = crate::cheevos::load_unlocks(root, &game_platform, &game_sha);
+        let badge_dir = root
+            .join("linkSlot/Achievements/badges")
+            .join(&game_platform)
+            .join(&game_sha);
+        let mut rows = Vec::with_capacity(rules.len());
+        let mut view = Vec::with_capacity(rules.len());
+        for rule in &rules {
+            let unlocked = unlocks.unlocks.contains_key(&rule.id);
+            rows.push(format!(
+                "{} {}  +{}",
+                if unlocked { "√" } else { "·" },
+                rule.title,
+                rule.points
+            ));
+            let badge = if rule.id.starts_with("builtin:") {
+                crate::common_achievements::badge_rgba(&rule.id, 40)
+            } else {
+                rule.id
+                    .rsplit(':')
+                    .next()
+                    .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                    .and_then(|id| slot_ui::contain(&badge_dir.join(format!("{id}.png")), 40, 40))
+            };
+            view.push(slot_ui::navigation::BadgeRow {
+                title: rule.title.clone(),
+                subtitle: rule.description.clone(),
+                points: format!("+{}", rule.points),
+                unlocked,
+                badge,
+                progress: if rule.numeric >= crate::common_achievements::NUMERIC_BASE {
+                    None
+                } else {
+                    self.ach_progress.get(&rule.numeric).copied()
+                },
+            });
+        }
+        (rows, Some(rules), Some(view))
+    }
+
+    /// Data for the custom icon list. Returns `None` when this is not the
+    /// achievement page; the generic text panel remains the fallback.
+    pub fn achievement_panel(
+        &self,
+    ) -> Option<(
+        String,
+        String,
+        String,
+        Vec<slot_ui::navigation::BadgeRow>,
+        usize,
+    )> {
+        let (kind, index) = self.utility?;
+        if kind != ACHIEVEMENTS_PAGE {
+            return None;
+        }
+        let rows = self.game_ach_view.clone()?;
+        let cart = self.shelf().carts.get(self.shelf().index)?;
+        let lang = self.language;
+        let summary = self.game_achievement_summary(cart, lang).0;
+        Some((
+            slot_i18n::t(lang, "device.app.achievement.title").to_string(),
+            slot_ui::label_text(cart),
+            summary,
+            rows,
+            index,
+        ))
+    }
+
+    fn game_achievement_summary(&self, cart: &Cart, lang: slot_i18n::Language) -> (String, u32, u32) {
+        let Some(root) = &self.root else {
+            return (
+                slot_i18n::t(lang, "device.app.achievement.none").to_string(),
+                0,
+                0,
+            );
+        };
+        let platform = cart.platform.dir_name().to_string();
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let mut rules = crate::common_achievements::rules(lang);
+        let mut game_platform = platform.clone();
+        let mut game_sha = sha256.clone();
+        match crate::cheevos::load_for_game(root, &platform, &sha256, &cart.stem) {
+            Ok(Some(set)) => {
+                game_platform = set.game.platform.clone();
+                game_sha = set.game.sha256.clone();
+                rules.extend(set.rules);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+        let unlocks = crate::cheevos::load_unlocks(root, &game_platform, &game_sha);
+        let total = rules.len() as u32;
+        let done = rules
+            .iter()
+            .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+            .count() as u32;
+        let points: u32 = rules
+            .iter()
+            .filter(|rule| unlocks.unlocks.contains_key(&rule.id))
+            .map(|rule| rule.points)
+            .sum();
+        let summary = slot_i18n::t_args(
+            lang,
+            "device.app.achievement.game_summary",
+            &[
+                ("unlocked", done.to_string().as_str()),
+                ("total", total.to_string().as_str()),
+                ("points", points.to_string().as_str()),
+            ],
+        );
+        (summary, done, total)
+    }
+
     fn open_quick_row(&mut self, row: QuickRow) {
         // Opening 画面 itself only shows the display panel; the mask
         // directories are needed when the user actually enters 遮罩. Scanning
@@ -6624,6 +7766,7 @@ impl App {
             // 「云同步内容」只有左右三档，A 没有子页面（proposal §8.2）。
             QuickRow::SyncContent => {}
             QuickRow::CartTransfer => self.open_cart_transfer(),
+            QuickRow::HotspotBand => self.open_link_band_menu(),
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::FcMask
@@ -7451,25 +8594,49 @@ impl App {
 
     fn open_game_search(&mut self) {
         let lang = self.language;
-        let index = crate::game_search::GameSearchIndex::build(
-            self.shelves
-                .iter()
-                .enumerate()
-                .filter(|(_, (rack, _))| rack.platform().is_some())
-                .flat_map(|(shelf, (rack, shelf_carts))| {
-                    let platform = rack.platform().unwrap_or_default();
-                    shelf_carts
-                        .carts
-                        .iter()
-                        .enumerate()
-                        .map(move |(number, cart)| (shelf, number, platform, cart))
-                }),
-        );
+        let folder = self
+            .folder_mode
+            .then(|| self.folder_display_label())
+            .flatten();
+        let index = if folder.is_some() {
+            let shelf = self.shelf();
+            crate::game_search::GameSearchIndex::build(
+                shelf
+                    .carts
+                    .iter()
+                    .enumerate()
+                    .map(|(number, cart)| (FOLDER_VIEW_SHELF, number, cart.platform, cart)),
+            )
+        } else {
+            crate::game_search::GameSearchIndex::build(
+                self.shelves
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (rack, _))| rack.platform().is_some())
+                    .flat_map(|(shelf, (rack, shelf_carts))| {
+                        let platform = rack.platform().unwrap_or_default();
+                        shelf_carts
+                            .carts
+                            .iter()
+                            .enumerate()
+                            .map(move |(number, cart)| (shelf, number, platform, cart))
+                    }),
+            )
+        };
+        let title = match folder {
+            Some(folder) => slot_i18n::t_args(
+                lang,
+                "device.app.folder.search",
+                &[("folder", folder.as_str())],
+            )
+            .to_string(),
+            None => slot_i18n::t(lang, "device.app.search.title").to_string(),
+        };
         self.search_index = Some(index);
         self.search_results = None;
         self.keyboard = Some(KeyboardState {
             purpose: KeyboardPurpose::GameSearch,
-            title: slot_i18n::t(lang, "device.app.search.title").into(),
+            title,
             masked: false,
             text: String::new(),
             cursor: slot_ui::keyboard::Cursor::default(),
@@ -7755,7 +8922,23 @@ impl App {
         self.shelf_platform = slot_ui::Printed::default();
     }
 
-    fn select_search_hit(&mut self, hit: crate::game_search::SearchHit) {        if hit.shelf >= self.shelves.len() {
+    fn select_search_hit(&mut self, hit: crate::game_search::SearchHit) {
+        if hit.shelf == FOLDER_VIEW_SHELF {
+            if !self.folder_mode {
+                return;
+            }
+            self.shelf_mut().release_hold();
+            self.play_held = None;
+            self.shelf_platform = slot_ui::Printed::default();
+            self.slot_letter = None;
+            self.shelf_named = None;
+            self.name_pending = true;
+            if hit.index < self.shelf().carts.len() {
+                self.shelf_mut().select(hit.index);
+            }
+            return;
+        }
+        if hit.shelf >= self.shelves.len() {
             return;
         }
         self.shelf_mut().release_hold();
@@ -7920,6 +9103,34 @@ impl App {
         }
     }
 
+    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// page does not race the app's own `slot.state` writer.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
+        if !(1_577_836_800..=4_102_444_800).contains(&utc) {
+            return;
+        }
+        if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
+            return;
+        }
+        if let Some(power) = &mut self.power {
+            power.set_clock(utc);
+        }
+        self.state.utc_offset_min = offset;
+        self.state.clock_set = true;
+        self.timezone_explicit = true;
+        if let Some(root) = self.root.as_deref() {
+            let mut settings = linkcfg::read_clock_settings(root);
+            settings.timezone_explicit = true;
+            let _ = linkcfg::write_clock_settings(root, &settings);
+        }
+        self.persist();
+        self.hud.toast(Toast::ClockSynced, self.now());
+    }
+
     fn web_popup_input(&mut self, action: Action) {
         if matches!(&self.web_popup, Some(WebPopup::Starting)) {
             if matches!(
@@ -7940,6 +9151,8 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
+        // Do not lose a clock request queued in the last frame before closing.
+        self.poll_web_clock();
         let library_changed = self
             .web
             .as_ref()
@@ -8052,7 +9265,9 @@ impl App {
                 match message {
                     WifiMsg::Radio(Ok(on)) => {
                         self.wifi_radio_on = Some(on);
-                        self.wifi_idle.reset();
+                        // A status poll is not user activity.  Resetting the
+                        // idle timer here would keep the default 10-minute
+                        // auto-off from ever firing (the poll runs every 60 s).
                         self.wifi_radio_poll_at = now.saturating_add(RADIO_POLL_MS);
                     }
                     WifiMsg::Radio(Err(message)) => {
@@ -8115,7 +9330,7 @@ impl App {
         }
         // Avoid spawning a second lookup while this one is in flight.
         self.clock_sync_retry_at = now.saturating_add(CLOCK_SYNC_RETRY_MS);
-        self.clock_sync_job = Some(crate::network_time::spawn());
+        self.clock_sync_job = Some(crate::network_time::spawn_clock());
     }
 
     fn poll_clock_sync(&mut self) {
@@ -8133,10 +9348,24 @@ impl App {
         };
         self.clock_sync_job = None;
         match result {
-            Ok(utc) => {
-                if let Some(power) = &mut self.power {
-                    power.set_clock(utc);
+            Ok(clock) => {
+                if let Some(root) = self.root.as_deref() {
+                    let settings = linkcfg::read_clock_settings(root);
+                    self.timezone_explicit = settings.timezone_explicit;
+                    self.force_network_time = settings.force_network_time;
                 }
+                if let Some(power) = &mut self.power {
+                    power.set_clock(clock.utc);
+                }
+                // SNTP carries no timezone.  The IP lookup supplies one when
+                // available; only apply it when the player never chose a zone,
+                // or when the Web setting explicitly forces a full sync.
+                self.state.utc_offset_min = network_clock_offset(
+                    self.timezone_explicit,
+                    self.force_network_time,
+                    clock.offset_min,
+                    self.state.utc_offset_min,
+                );
                 self.state.clock_set = true;
                 self.clock_sync_retry_at = self.now().saturating_add(CLOCK_SYNC_REFRESH_MS);
                 self.persist();
@@ -8505,6 +9734,7 @@ impl App {
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink
             | QuickRow::Shelf
             | QuickRow::ShelfLook
@@ -8733,7 +9963,11 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.achievement_tick();
+        self.notice_tick();
         self.clock += dt as f64 * 1000.0;
+        self.tick_folder_hold(self.now());
+        self.tick_folder_anim(self.now());
         if self.front_deck.is_some() && self.core_picker.is_none() {
             self.close_front_deck();
         }
@@ -8826,12 +10060,18 @@ impl App {
             self.shelf_mut().release_hold();
         }
         let mut touched = false;
+        let mut fresh_launch = false;
         let at = self.shelf_at;
         let next = match &mut self.phase {
             Phase::Shelf => {
-                let shelf = &mut self.shelves[at].1;
-                shelf.tick(now);
-                shelf.update(dt);
+                if let Some(view) = &mut self.folder_view {
+                    view.shelf.tick(now);
+                    view.shelf.update(dt);
+                } else {
+                    let shelf = &mut self.shelves[at].1;
+                    shelf.tick(now);
+                    shelf.update(dt);
+                }
                 None
             }
             Phase::Inserting {
@@ -8845,7 +10085,11 @@ impl App {
                 *t += dt;
                 let at = SEATED_AT - Sfx::Insert.lead();
                 touched = !*resumed && was < at && *t >= at;
-                (*t >= INSERT_S && *core_ready).then(|| Phase::Playing {
+                let started = *t >= INSERT_S && *core_ready;
+                if started {
+                    fresh_launch = !*resumed;
+                }
+                started.then(|| Phase::Playing {
                     cart: std::mem::take(cart),
                 })
             }
@@ -8884,6 +10128,9 @@ impl App {
                 self.link_loaded = None;
             }
             self.record_cart(seated);
+            if fresh_launch {
+                self.record_play_start();
+            }
             // Following the host: the cart that has to go in is the peer's,
             // not the one that just came out.
             if returned_to_shelf {
@@ -9071,6 +10318,9 @@ impl App {
         }
         self.poll_upgrade();
         self.poll_web_start();
+        if self.web.is_some() {
+            self.poll_web_clock();
+        }
         self.poll_wifi_power();
         self.poll_boot_mods();
         if let Some(result) = self.power.as_mut().and_then(|power| power.take_repair_result()) {
@@ -9208,6 +10458,238 @@ impl App {
             && !self.shutting_down()
     }
 
+    /// 记录一次全新启动（休眠/断点续插不算）。时间取 RTC 的 UTC 秒。
+    fn record_play_start(&mut self) {
+        let Some(dir) = self.playtime_target() else {
+            return;
+        };
+        let before = crate::playtime::read(&dir);
+        let now = self.utc_secs().max(0) as u64;
+        if let Err(error) = crate::playtime::record_start(&dir, now) {
+            eprintln!("slot: playtime: {error}");
+        }
+        let after = crate::playtime::read(&dir);
+        self.unlock_common_achievements(&after);
+        self.achievement_init();
+        if self.ach_ready {
+            crate::achievements::add_launch(&mut self.ach_totals, before.total_seconds, before.plays);
+            if let Some(root) = self.root.clone() {
+                let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+            }
+            self.ach_baseline = Some((dir, before.total_seconds, before.plays));
+            self.achievement_evaluate();
+        }
+    }
+
+    /// Evaluate achievements once the shelves are loaded. Runs at most once per
+    /// boot; a missing root or empty shelf defers it to the next frame.
+    fn achievement_init(&mut self) {
+        if self.ach_ready {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.shelves.is_empty() {
+            return;
+        }
+        let (carts, platforms) = self.shelf_achievement_counts();
+        self.achievements = crate::achievements::load_unlocks(&root);
+        self.ach_totals = crate::achievements::refresh_totals(&root, carts, platforms);
+        self.ach_ready = true;
+        self.achievement_evaluate();
+    }
+
+    fn achievement_tick(&mut self) {
+        if !self.ach_ready {
+            self.achievement_init();
+        }
+        self.poll_cloud_merged();
+        if self.ach_notices.front().is_some() && self.notice_view().is_none() {
+            if let Some((title, detail, badge)) = self.ach_notices.pop_front() {
+                self.say_achievement_notice(title, detail, badge);
+            }
+        }
+    }
+
+    /// Announce unlocks that another device merged into the cloud copy.
+    /// `linkslot sync` leaves a small marker file; it is consumed once.
+    fn poll_cloud_merged(&mut self) {
+        let now = self.now();
+        if now.saturating_sub(self.cloud_merged_checked) < 1000 {
+            return;
+        }
+        self.cloud_merged_checked = now;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let path = root.join("linkSlot/Achievements/cloud-merged.json");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        let Some(entries) = doc.get("entries").and_then(|value| value.as_array()) else {
+            return;
+        };
+        for entry in entries {
+            let platform = entry.get("platform").and_then(|value| value.as_str()).unwrap_or_default();
+            let sha = entry.get("sha256").and_then(|value| value.as_str()).unwrap_or_default();
+            let Some(ids) = entry.get("ids").and_then(|value| value.as_array()) else {
+                continue;
+            };
+            let Ok(Some(set)) = crate::cheevos::load_for_sha(&root, platform, sha) else {
+                continue;
+            };
+            for id in ids.iter().filter_map(|value| value.as_str()) {
+                if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
+                    let badge = crate::cheevos::badge_rgba(&root, &set.game, rule, 44);
+                    self.queue_achievement_notice(
+                        "云端成就",
+                        format!("{} · +{}", rule.title, rule.points),
+                        badge,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Unlock every newly reached achievement, write the file, queue the
+    /// notices. A failed write means no notice and a retry next evaluation.
+    fn achievement_evaluate(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let reached = crate::achievements::evaluate(&self.achievements, &self.ach_totals);
+        if reached.is_empty() {
+            return;
+        }
+        let now = self.utc_secs().max(0) as u64;
+        match crate::achievements::unlock(&root, &mut self.achievements, &reached, now) {
+            Ok(newly) => {
+                let title = slot_i18n::t(self.language, "device.app.achievement.unlocked").to_string();
+                for achievement in newly {
+                    let name = slot_i18n::t(self.language, achievement.name_key);
+                    self.ach_notices.push_back((
+                        title.clone(),
+                        format!("{name} · +{}", achievement.points),
+                        None,
+                    ));
+                }
+            }
+            Err(error) => eprintln!("slot: achievements: {error}"),
+        }
+    }
+
+    /// Add the just-flushed playtime delta for the current game and re-evaluate.
+    fn achievement_on_playtime(&mut self, dir: &Path) {
+        let current = crate::playtime::read(dir);
+        self.unlock_common_achievements(&current);
+        if !self.ach_ready {
+            return;
+        }
+        let Some((baseline_dir, seconds_before, _plays_before)) = self.ach_baseline.clone() else {
+            return;
+        };
+        if baseline_dir != dir {
+            return;
+        }
+        let now_playtime = current;
+        crate::achievements::add_playtime(
+            &mut self.ach_totals,
+            seconds_before,
+            now_playtime.total_seconds,
+        );
+        self.ach_baseline = Some((
+            baseline_dir,
+            now_playtime.total_seconds,
+            now_playtime.plays,
+        ));
+        if let Some(root) = self.root.clone() {
+            let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+        }
+        self.achievement_evaluate();
+    }
+
+    /// Evaluate the built-in per-ROM achievements from this game's playtime.
+    /// These use the same per-game unlock file as RA achievements, so cloud
+    /// union sync and rename/SHA identity keep working unchanged.
+    fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(cart) = self.playing_cart().cloned() else {
+            return;
+        };
+        let platform = cart.platform.dir_name().to_string();
+        let sha256 = crate::rom_id::digest_hex(&self.cart_hash(&cart.stem, &cart.rom));
+        let mut unlocks = crate::cheevos::load_unlocks(&root, &platform, &sha256);
+        let now = self.utc_secs().max(0) as u64;
+        let mut newly = Vec::new();
+        for definition in crate::common_achievements::DEFINITIONS {
+            if crate::common_achievements::reached(definition, playtime)
+                && !unlocks.unlocks.contains_key(definition.id)
+            {
+                unlocks.unlocks.insert(definition.id.to_string(), now);
+                newly.push(definition);
+            }
+        }
+        if newly.is_empty() {
+            return;
+        }
+        unlocks.schema = crate::cheevos::SCHEMA;
+        unlocks.platform = platform;
+        unlocks.sha256 = sha256;
+        unlocks.updated_at = now;
+        if let Err(error) = crate::cheevos::save_unlocks(&root, &unlocks) {
+            eprintln!("slot: common achievements: {error}");
+            return;
+        }
+        for definition in newly {
+            let rule = crate::common_achievements::rules(self.language)
+                .into_iter()
+                .find(|rule| rule.id == definition.id);
+            let Some(rule) = rule else {
+                continue;
+            };
+            self.queue_achievement_notice(
+                rule.title,
+                format!("{} · +{}", rule.description, rule.points),
+                crate::common_achievements::badge_rgba(definition.id, 44),
+            );
+        }
+    }
+
+    /// Saves are written on eject; rescan the count and re-evaluate then.
+    fn achievement_refresh_saves(&mut self) {
+        if !self.ach_ready {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.ach_totals.saves = crate::achievements::count_saves(&root);
+        let _ = crate::achievements::save_totals(&root, &self.ach_totals);
+        self.achievement_evaluate();
+    }
+
+    fn shelf_achievement_counts(&self) -> (u64, u8) {
+        let mut carts = 0u64;
+        let mut platforms = 0u8;
+        for (rack, shelf) in &self.shelves {
+            if rack.platform().is_some() {
+                let count = shelf.carts.len() as u64;
+                if count > 0 {
+                    platforms = platforms.saturating_add(1);
+                }
+                carts = carts.saturating_add(count);
+            }
+        }
+        (carts, platforms)
+    }
+
     fn playtime_target(&self) -> Option<PathBuf> {
         let root = self.root.as_ref()?;
         let stem = self.state.cart.as_deref()?;
@@ -9293,12 +10775,18 @@ impl App {
     /// sub-second remainder (used when play stops); periodic flushes keep it.
     fn flush_playtime(&mut self, all: bool) {
         let secs = self.playtime_ms / 1000;
+        let mut written_dir = None;
         if secs > 0 {
             if let Some(dir) = self.playtime_dir.clone() {
                 if let Err(error) = crate::playtime::add(&dir, secs) {
                     eprintln!("slot: playtime: {error}");
+                } else {
+                    written_dir = Some(dir);
                 }
             }
+        }
+        if let Some(dir) = written_dir {
+            self.achievement_on_playtime(&dir);
         }
         if all {
             self.playtime_ms = 0;
@@ -9311,6 +10799,7 @@ impl App {
     pub(crate) fn flush_playtime_now(&mut self) {
         self.flush_playtime(true);
         self.invalidate_shelf_playtime();
+        self.achievement_refresh_saves();
     }
 
     fn persist(&self) {
@@ -9420,6 +10909,14 @@ impl App {
         }
         if self.game_intro.is_some() {
             self.draw_intro_scene(out);
+            // Keep transient feedback (for example a failed delete) visible on
+            // the intro, where the general HUD pass below is not reached.
+            if self.hud.toast_visible(self.now()) {
+                self.hud.draw(self.now(), out);
+            }
+            // The confirmation lives above the intro, and the intro branch
+            // returns before the general overlay section below.
+            self.draw_cart_delete_confirm(out);
             return;
         }
         if self.shutting_down() {
@@ -9481,7 +10978,7 @@ impl App {
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 let plate = self.collection_slot_back(kind);
                 draw_backdrop(
-                    self.wallpaper,
+                    self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
@@ -9556,6 +11053,9 @@ impl App {
                         };
                         self.shelf()
                             .draw_row(hidden, self.shelf_shake(), 0.0, 1.0, out);
+                        if hidden.is_none() {
+                            self.draw_favorite_star(out);
+                        }
                         if self.sync_insert.is_some() {
                             // Same sandwich as the normal launch: plastic back,
                             // nameplate, the incoming network cartridge, then
@@ -9613,7 +11113,7 @@ impl App {
                     let accent = self.shelves[self.shelf_at].0.accent();
                     let kind = self.shelves[self.shelf_at].0.collection_kind();
                     draw_backdrop(
-                        self.wallpaper,
+                        self.collection_backdrop(kind),
                         self.shelf_backdrop,
                         accent,
                         kind,
@@ -9629,7 +11129,7 @@ impl App {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 draw_backdrop(
-                    self.wallpaper,
+                    self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
@@ -9687,6 +11187,25 @@ impl App {
                     alpha: 1.0,
                 });
             }
+        }
+        if self.cart_delete_confirm {
+            self.draw_cart_delete_confirm(out);
+        }
+    }
+
+    fn draw_cart_delete_confirm(&self, out: &mut Vec<Draw>) {
+        if !self.cart_delete_confirm {
+            return;
+        }
+        if let Some((tex, _, _)) = self.cart_delete_face {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: OUT_W as f32,
+                h: OUT_H as f32,
+                tex,
+                alpha: 1.0,
+            });
         }
     }
 
@@ -9804,15 +11323,6 @@ impl App {
 
     pub fn set_network_face_off(&mut self, face: TexId) {
         self.network_face_off = Some(face);
-    }
-
-    pub fn set_sync_picker_face(&mut self, face: TexId) {
-        self.sync_picker_face = Some(face);
-        self.sync_picker_prev = None;
-    }
-
-    pub fn set_sync_picker_face_lit(&mut self, face: TexId) {
-        self.sync_picker_face_lit = Some(face);
     }
 
     /// Drop any in-flight swap so reopening the picker starts from a still
@@ -9937,12 +11447,24 @@ impl App {
         self.link_menu_faces = faces;
     }
 
+    pub fn set_link_mode_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_mode_faces = faces;
+    }
+
+    pub fn set_link_band_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_band_faces = faces;
+    }
+
     pub fn set_link_linked_face(&mut self, face: (TexId, u32, u32)) {
         self.link_linked_face = Some(face);
     }
 
     pub fn set_link_dialog_faces(&mut self, confirm: (TexId, u32, u32)) {
         self.link_confirm_face = Some(confirm);
+    }
+
+    pub fn set_cart_delete_face(&mut self, face: (TexId, u32, u32)) {
+        self.cart_delete_face = Some(face);
     }
 
     pub fn link_popup_open(&self) -> bool {
@@ -9952,20 +11474,96 @@ impl App {
     /// Show the non-blocking notice.  A second one replaces the first: two
     /// stacked cards under the bar would be harder to read than either alone.
     pub fn say_notice(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.notice = Some((title.into(), detail.into(), self.now()));
+        let title = title.into();
+        let detail = detail.into();
+        if self.notice_kind() == Some(NoticeKind::Achievement) && self.notice_view().is_some() {
+            if self.deferred_notices.len() >= 8 {
+                self.deferred_notices.pop_front();
+            }
+            self.deferred_notices.push_back((title, detail));
+            return;
+        }
+        self.notice = Some((title, detail, self.now(), NoticeKind::Info, None));
+    }
+
+    /// Queue an achievement notice; the current one is never replaced.
+    pub(crate) fn queue_achievement_notice(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        badge: Option<Vec<u8>>,
+    ) {
+        self.ach_notices.push_back((title.into(), detail.into(), badge));
+    }
+
+    fn notice_tick(&mut self) {
+        if self.notice_view().is_some() || !self.ach_notices.is_empty() {
+            return;
+        }
+        let Some((title, detail)) = self.deferred_notices.pop_front() else {
+            return;
+        };
+        self.notice = Some((title, detail, self.now(), NoticeKind::Info, None));
+    }
+
+    /// 成就解锁通知：完整显示 5 秒，只允许 SELECT 提前关闭。
+    pub(crate) fn say_achievement_notice(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        badge: Option<Vec<u8>>,
+    ) {
+        self.notice = Some((
+            title.into(),
+            detail.into(),
+            self.now(),
+            NoticeKind::Achievement,
+            badge,
+        ));
+    }
+
+    fn notice_kind(&self) -> Option<NoticeKind> {
+        self.notice.as_ref().map(|(_, _, _, kind, _)| *kind)
     }
 
     /// `(title, detail, shown_at)` while the notice is still on screen.
     pub fn notice_view(&self) -> Option<(&str, &str, Millis)> {
-        let (title, detail, shown) = self.notice.as_ref()?;
+        let (title, detail, shown, _kind, _badge) = self.notice.as_ref()?;
         if self.now().saturating_sub(*shown) >= slot_ui::notice::NOTICE_MS {
             return None;
         }
         Some((title.as_str(), detail.as_str(), *shown))
     }
 
+    /// 当前通知的徽章 RGBA（成就通知才有）。
+    pub fn notice_badge(&self) -> Option<&[u8]> {
+        self.notice
+            .as_ref()
+            .and_then(|(_, _, _, _, badge)| badge.as_deref())
+    }
+
     pub fn clear_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Update the measured progress shown on the achievement page.
+    pub fn set_achievement_progress(&mut self, progress: Vec<(u32, u32, u32)>) {
+        let mut map = std::collections::HashMap::with_capacity(progress.len());
+        for (numeric, value, target) in progress {
+            if target > 0 {
+                map.insert(numeric, (value.min(target), target));
+            }
+        }
+        if let (Some(rules), Some(view)) = (&self.game_ach_rules, &mut self.game_ach_view) {
+            for (rule, row) in rules.iter().zip(view.iter_mut()) {
+                // Built-in per-ROM rules are not in the rcheevos runtime map.
+                if rule.numeric >= crate::common_achievements::NUMERIC_BASE {
+                    continue;
+                }
+                row.progress = map.get(&rule.numeric).copied();
+            }
+        }
+        self.ach_progress = map;
     }
 
     pub fn set_link_step_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
@@ -9988,15 +11586,14 @@ impl App {
         self.link_sprites.is_some()
     }
 
-    /// The shelf behind the intro: the flip starts in place, so the rack must
-    /// still be on screen (the selected cart is hidden and drawn separately by
-    /// the animation).
+    /// The shelf behind the intro: the selected cart is hidden and drawn by
+    /// the animation itself, so the rack must stay on screen underneath it.
     fn draw_intro_scene(&self, out: &mut Vec<Draw>) {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
         draw_backdrop(
-            self.wallpaper,
+            self.collection_backdrop(kind),
             self.shelf_backdrop,
             accent,
             kind,
@@ -10014,30 +11611,21 @@ impl App {
                 * (1.0
                     - ease((now.saturating_sub(cancel) as f32 / INTRO_CANCEL_MS as f32).min(1.0)))
         } else if let Some(since) = intro.closing {
-            // Close from wherever the opening got to, not from a full card:
-            // pressing B mid-flip must not snap the card open first.
             let at_close = progress(since.saturating_sub(intro.started));
             at_close
                 * (1.0 - ease((now.saturating_sub(since) as f32 / INTRO_CLOSE_MS as f32).min(1.0)))
         } else {
             progress(now.saturating_sub(intro.started))
         };
-        // One timeline from the press: lift (150 ms) → flip (420) → pause on
-        // the back label (110) → pull the page out (320).  The hold bar fills
-        // across the same 1000 ms, so the card and the bar finish together.
+
         let ant_end = INTRO_ANTICIPATION_MS as f32 / INTRO_OPEN_MS as f32;
-        let flip_end = (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS) as f32 / INTRO_OPEN_MS as f32;
-        let pause_end =
-            (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS + INTRO_BACK_MS) as f32 / INTRO_OPEN_MS as f32;
-        let pull_end = (INTRO_ANTICIPATION_MS + INTRO_FLIP_MS + INTRO_BACK_MS + INTRO_PULL_MS)
-            as f32
+        let cart_end =
+            (INTRO_ANTICIPATION_MS + INTRO_CART_PULL_MS) as f32 / INTRO_OPEN_MS as f32;
+        let page_end = (INTRO_ANTICIPATION_MS
+            + INTRO_CART_PULL_MS
+            + INTRO_PAGE_EMERGE_MS) as f32
             / INTRO_OPEN_MS as f32;
-        let tongue_end = (INTRO_ANTICIPATION_MS
-            + INTRO_FLIP_MS
-            + INTRO_BACK_MS
-            + INTRO_PULL_MS
-            + INTRO_TONGUE_HOLD_MS) as f32
-            / INTRO_OPEN_MS as f32;
+
         let hidden = self.selected_stem();
         self.shelf()
             .draw_row(hidden.as_deref(), 0.0, 0.0, 1.0, out);
@@ -10051,6 +11639,8 @@ impl App {
                 1.0,
                 1.0,
             ));
+        let slot_x = cart.0 + cart.2 / 2.0;
+        let slot_y = cart.1 + cart.3;
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -10058,10 +11648,7 @@ impl App {
             h: OUT_H as f32,
             colour: [0.0, 0.0, 0.0, 0.72 * ease((p / 0.62).min(1.0))],
         });
-        // The bar runs while the preview is still on its way; once the beat is
-        // committed it goes away and the card owns the screen.
         if !intro.armed && intro.cancel.is_none() && intro.closing.is_none() {
-            let accent = self.shelves[self.shelf_at].0.accent();
             let bar_w = 150.0;
             let bar_h = 6.0;
             let bx = cart.0 + (cart.2 - bar_w) / 2.0;
@@ -10087,102 +11674,156 @@ impl App {
                 ],
             });
         }
+
+        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
+        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+
+        if let Some(since) = intro.closing {
+            let close = ease(((now.saturating_sub(since) as f32) / INTRO_CLOSE_MS as f32).min(1.0));
+            // Page returns into the slot first, then the cartridge seats.
+            let page_back = (1.0 - (close / 0.72).min(1.0)).clamp(0.0, 1.0);
+            if page_back > 0.0 && intro.faces.is_some() {
+                let mut card = Vec::new();
+                self.push_intro_card(intro, &mut card);
+                let rect = intro_emerge_rect(cart, plate_x, plate_y, page_back);
+                out.extend(transform_intro_draws(card, rect, page_back));
+            }
+            let seat = ease(((close - 0.55) / 0.45).clamp(0.0, 1.0));
+            if close >= 0.55 {
+                let left = cart.0 + 26.0 * (1.0 - seat);
+                let down = cart.1 + 20.0 * (1.0 - seat);
+                out.push(Draw::Rect {
+                    x: left + 6.0,
+                    y: down + 10.0,
+                    w: cart.2,
+                    h: cart.3,
+                    colour: [0.0, 0.0, 0.0, 0.35 * seat],
+                });
+                if let Some(tex) = self.shelf().face(self.shelf().index) {
+                    out.push(Draw::Tex {
+                        x: left,
+                        y: down,
+                        w: cart.2,
+                        h: cart.3,
+                        tex,
+                        alpha: seat,
+                    });
+                }
+            }
+            // A short accent pulse at the moment the cartridge is back home.
+            if close > 0.86 {
+                let glow = ((close - 0.86) / 0.14).min(1.0);
+                out.push(Draw::Rect {
+                    x: slot_x - 56.0,
+                    y: slot_y - 2.0,
+                    w: 112.0,
+                    h: 2.0,
+                    colour: [
+                        accent[0] as f32 / 255.0,
+                        accent[1] as f32 / 255.0,
+                        accent[2] as f32 / 255.0,
+                        glow,
+                    ],
+                });
+            }
+            return;
+        }
+
         if p < ant_end {
-            // Still frame: the press is acknowledged by the bar and the dim,
-            // then the cartridge turns.  No lift or tilt, so a quick tap does
-            // not look like the card wobbling.
-            self.draw_intro_flip(intro, 0.0, cart, out);
+            self.draw_intro_cart(cart, 1.0, 0.0, 0.0, 1.0, out);
             return;
         }
-        if p < flip_end {
-            let t = (p - ant_end) / (flip_end - ant_end);
-            self.draw_intro_flip(intro, t, cart, out);
+        if p < cart_end {
+            let t = ease(((p - ant_end) / (cart_end - ant_end)).min(1.0));
+            self.draw_intro_cart(cart, 1.0 + 0.16 * t, 0.0, -18.0 * t, 1.0, out);
             return;
         }
-        if p < pause_end {
-            // The back label is fully turned but has not grown yet.
-            self.draw_intro_flip(intro, 1.0, cart, out);
-            return;
-        }
-        // The manual slides out from behind the cartridge as a narrow tongue,
-        // then unfolds upward from its own top edge.  Paper first, cartridge
-        // second: the shell hides the part that is still inside.
-        let tongue = intro_tongue_rect(intro.platform, cart);
-        if p < pull_end {
-            let t = ((p - pause_end) / (pull_end - pause_end)).min(1.0);
-            let pull = 1.0 - (1.0 - t) * (1.0 - t);
-            self.draw_intro_flip(intro, 1.0, cart, out);
-            draw_paper_shadow_on_cart(tongue, pull, out);
-            draw_intro_tongue(tongue, pull, out);
-            return;
-        }
-        self.draw_intro_flip(intro, 1.0, cart, out);
-        draw_paper_shadow_on_cart(tongue, 1.0, out);
-        draw_intro_tongue(tongue, 1.0, out);
-        if p < tongue_end {
-            return;
-        }
-        let k = ease(((p - tongue_end) / (1.0 - tongue_end)).min(1.0));
+
+        // Pull a narrow edge out of the slot, then let the same page grow to
+        // the full card.  The bottom edge starts at the slot mouth; the card
+        // is not slid in from the bottom of the screen.
+        let t = ease(((p - cart_end) / (page_end - cart_end).max(0.001)).min(1.0));
+        let page_alpha = (0.20 + 0.80 * (t / 0.55).min(1.0)).min(1.0);
+        let cart_alpha = (1.0 - 0.90 * t).max(0.0);
+        // Slot lip: visible while the page is still being pulled out.
+        self.draw_intro_slot_lip(slot_x, slot_y, accent, (1.0 - t).max(0.0), out);
+        self.draw_intro_cart(cart, 1.16, 26.0 * t, -18.0 + 22.0 * t, cart_alpha, out);
         if intro.faces.is_some() {
             let mut card = Vec::new();
             self.push_intro_card(intro, &mut card);
-            out.extend(unfold_intro_draws(card, tongue, k));
+            let rect = intro_emerge_rect(cart, plate_x, plate_y, t);
+            out.extend(transform_intro_draws(card, rect, page_alpha));
         }
     }
 
-    /// Squeeze the cartridge around its vertical axis: front for the first half
-    /// of the beat, the paper back label for the second.
-    fn draw_intro_flip(
+    fn draw_intro_slot_lip(
         &self,
-        intro: &GameIntro,
-        t: f32,
-        cart: (f32, f32, f32, f32),
+        slot_x: f32,
+        slot_y: f32,
+        accent: [u8; 3],
+        alpha: f32,
         out: &mut Vec<Draw>,
     ) {
-        let (x, y, w, h) = cart;
-        // Constant angular speed reads as a real turn; the middle of the beat
-        // holds briefly edge-on so the player sees which way it is going.
-        let angle = std::f32::consts::PI * flip_turn(t);
-        let scale_x = angle.cos().abs().max(0.02);
-        let width = (w * scale_x).max(1.0);
-        let at = x + (w - width) / 2.0;
-        if t < 0.5 {
-            if let Some(tex) = self.shelf().face(self.shelf().index) {
-                out.push(Draw::Tex {
-                    x: at,
-                    y,
-                    w: width,
-                    h,
-                    tex,
-                    alpha: 1.0,
-                });
-            }
-        } else if let Some((tex, _, _)) = intro.back {
-            out.push(Draw::Tex {
-                x: at,
-                y,
-                w: width,
-                h,
-                tex,
-                alpha: 1.0,
-            });
-        } else {
-            out.push(Draw::Rect {
-                x: at,
-                y,
-                w: width,
-                h,
-                colour: [
-                    INTRO_PAPER[0] as f32 / 255.0,
-                    INTRO_PAPER[1] as f32 / 255.0,
-                    INTRO_PAPER[2] as f32 / 255.0,
-                    1.0,
-                ],
-            });
+        if alpha <= 0.0 {
+            return;
         }
+        out.push(Draw::Rect {
+            x: slot_x - 58.0,
+            y: slot_y - 3.0,
+            w: 116.0,
+            h: 2.0,
+            colour: [
+                accent[0] as f32 / 255.0,
+                accent[1] as f32 / 255.0,
+                accent[2] as f32 / 255.0,
+                alpha,
+            ],
+        });
+        out.push(Draw::Rect {
+            x: slot_x - 68.0,
+            y: slot_y + 1.0,
+            w: 136.0,
+            h: 10.0,
+            colour: [0.0, 0.0, 0.0, 0.22 * alpha],
+        });
     }
 
-    /// The card contents, without the dim veil, so the zoom can transform them.
+    /// The selected cartridge, still showing its front face. It is scaled and
+    /// slid as one rigid object; it never flips or changes texture.
+    fn draw_intro_cart(
+        &self,
+        cart: (f32, f32, f32, f32),
+        scale: f32,
+        dx: f32,
+        dy: f32,
+        alpha: f32,
+        out: &mut Vec<Draw>,
+    ) {
+        let Some(tex) = self.shelf().face(self.shelf().index) else {
+            return;
+        };
+        let (x, y, w, h) = cart;
+        let width = w * scale;
+        let height = h * scale;
+        let left = x + (w - width) / 2.0 + dx;
+        let top = y + (h - height) / 2.0 + dy;
+        out.push(Draw::Rect {
+            x: left + 6.0,
+            y: top + 10.0,
+            w: width,
+            h: height,
+            colour: [0.0, 0.0, 0.0, 0.35 * alpha],
+        });
+        out.push(Draw::Tex {
+            x: left,
+            y: top,
+            w: width,
+            h: height,
+            tex,
+            alpha,
+        });
+    }
+    /// The card contents, without the dim veil, so the emergence can transform them.
     fn push_intro_card(&self, intro: &GameIntro, out: &mut Vec<Draw>) {
         let Some(faces) = &intro.faces else {
             return;
@@ -10190,6 +11831,13 @@ impl App {
         let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
         let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
         let (plate, pw, ph) = faces.plate;
+        out.push(Draw::Rect {
+            x: plate_x + 7.0,
+            y: plate_y + 12.0,
+            w: pw as f32,
+            h: ph as f32,
+            colour: [0.0, 0.0, 0.0, 0.35],
+        });
         out.push(Draw::Tex {
             x: plate_x,
             y: plate_y,
@@ -10198,7 +11846,7 @@ impl App {
             tex: plate,
             alpha: 1.0,
         });
-        // Title bar: the game name printed in ink, then a hairline rule.
+        // Title bar: the game name printed on the dark panel, then a hairline.
         let (title_tex, title_w, title_h) = faces.title;
         out.push(Draw::Tex {
             x: plate_x + 32.0,
@@ -10214,10 +11862,10 @@ impl App {
             w: INTRO_PLATE_W - 64.0,
             h: 2.0,
             colour: [
-                INTRO_INK[0] as f32 / 255.0,
-                INTRO_INK[1] as f32 / 255.0,
-                INTRO_INK[2] as f32 / 255.0,
-                0.22,
+                INTRO_PANEL_EDGE[0] as f32 / 255.0,
+                INTRO_PANEL_EDGE[1] as f32 / 255.0,
+                INTRO_PANEL_EDGE[2] as f32 / 255.0,
+                0.90,
             ],
         });
         let top = plate_y + 72.0;
@@ -10281,6 +11929,56 @@ impl App {
                 alpha: 1.0,
             });
         }
+        if let Some((tex, w, h)) = faces.stats {
+            out.push(Draw::Tex {
+                x: plate_x + 32.0,
+                y: plate_y + 326.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if let Some((tex, w, h)) = faces.achievements {
+            out.push(Draw::Tex {
+                x: plate_x + 32.0,
+                y: plate_y + 346.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if intro.ach_total > 0 {
+            let bar_w = 240.0;
+            let bar_x = plate_x + 32.0;
+            let bar_y = plate_y + 366.0;
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: bar_w,
+                h: 8.0,
+                colour: [
+                    INTRO_TRACK[0] as f32 / 255.0,
+                    INTRO_TRACK[1] as f32 / 255.0,
+                    INTRO_TRACK[2] as f32 / 255.0,
+                    1.0,
+                ],
+            });
+            let done = intro.ach_done.min(intro.ach_total) as f32 / intro.ach_total as f32;
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: bar_w * done,
+                h: 8.0,
+                colour: [
+                    slot_ui::switch_style::accent()[0] as f32 / 255.0,
+                    slot_ui::switch_style::accent()[1] as f32 / 255.0,
+                    slot_ui::switch_style::accent()[2] as f32 / 255.0,
+                    1.0,
+                ],
+            });
+        }
         if intro.armed && intro.max_scroll > 0 {
             let track_x = plate_x + INTRO_PLATE_W - 16.0;
             let track_y = top;
@@ -10290,12 +11988,7 @@ impl App {
                 y: track_y,
                 w: 3.0,
                 h: track_h,
-                colour: [
-                    INTRO_INK[0] as f32 / 255.0,
-                    INTRO_INK[1] as f32 / 255.0,
-                    INTRO_INK[2] as f32 / 255.0,
-                    0.28,
-                ],
+                colour: [1.0, 1.0, 1.0, 0.10],
             });
             let thumb_h = (track_h / (intro.max_scroll as f32 + 1.0)).max(24.0);
             let progress = intro.scroll as f32 / intro.max_scroll as f32;
@@ -10305,18 +11998,13 @@ impl App {
                 y: thumb_y,
                 w: 5.0,
                 h: thumb_h,
-                colour: [
-                    INTRO_INK[0] as f32 / 255.0,
-                    INTRO_INK[1] as f32 / 255.0,
-                    INTRO_INK[2] as f32 / 255.0,
-                    0.80,
-                ],
+                colour: [1.0, 1.0, 1.0, 0.55],
             });
         }
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_delete];
+        let hints = [faces.hint, faces.hint_delete, faces.hint_achievements];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
@@ -10325,7 +12013,7 @@ impl App {
             }
             out.push(Draw::Tex {
                 x: hint_x,
-                y: plate_y + INTRO_PLATE_H - 42.0,
+                y: plate_y + INTRO_PLATE_H - 28.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -11084,8 +12772,64 @@ impl App {
                 255,
             ]),
         });
+        // A short mode chip at the top-left, just right of the accent bar.
+        let single_machine = self.single_machine_link();
+        let mode_index = if self.platform == Platform::Gba {
+            match self.link_hardware {
+                LinkKind::Cable => Some(2),
+                LinkKind::Wireless => Some(3),
+            }
+        } else {
+            match self.link_network {
+                LinkTransport::Hotspot => Some(0),
+                LinkTransport::Wifi => Some(1),
+            }
+        };
+        if let Some((tex, w, h)) = mode_index
+            .and_then(|index| self.link_mode_faces.get(index))
+            .copied()
+        {
+            // No chip frame: a short label whose bottom sits on the accent
+            // rule's bottom edge (y=52) and whose height matches the rule.
+            if h > 0 {
+                let label_h = 30.0;
+                let label_w = w as f32 * label_h / h as f32;
+                out.push(Draw::Tex {
+                    x: 64.0,
+                    y: 52.0 - label_h,
+                    w: label_w,
+                    h: label_h,
+                    tex,
+                    alpha: 1.0,
+                });
+                if self.single_machine_link() && self.link_network == LinkTransport::Hotspot {
+                    let band_index = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
+                    if let Some((band_tex, band_w, band_h)) = self.link_band_faces.get(band_index).copied() {
+                        if band_h > 0 {
+                            let bw = band_w as f32 * label_h / band_h as f32;
+                            let x = 64.0 + label_w + 14.0;
+                            let colour = if band_index == 0 {
+                                [79.0 / 255.0, 195.0 / 255.0, 247.0 / 255.0, 1.0]
+                            } else {
+                                [242.0 / 255.0, 184.0 / 255.0, 75.0 / 255.0, 1.0]
+                            };
+                            out.push(Draw::Rect { x, y: 22.0, w: bw + 16.0, h: 30.0, colour });
+                            out.push(Draw::Tex { x: x + 8.0, y: 22.0, w: bw, h: 30.0, tex: band_tex, alpha: 1.0 });
+                        }
+                    }
+                }
+            }
+        }
         if let Some(sprites) = &self.link_sprites {
-            crate::link_screen::draw_link_art(menu, self.link_hardware, self.now(), sprites, out);
+            crate::link_screen::draw_link_art_transport(
+                menu,
+                self.link_hardware,
+                self.link_network,
+                self.single_machine_link(),
+                self.now(),
+                sprites,
+                out,
+            );
         }
         let line = match menu {
             GameMenu::Pick(role) => self.link_menu_faces.get(role.index()).copied(),
@@ -11102,14 +12846,15 @@ impl App {
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
                 x: ((OUT_W as f32 - w as f32) / 2.0).round(),
-                y: LINK_TEXT_Y,
+                y: if single_machine { 40.0 } else { LINK_TEXT_Y },
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: 1.0,
             });
         }
-        let switchable = self.seated().is_some_and(|stem| self.link_switchable(stem));
+        let switchable = self.single_machine_link()
+            || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
             GameMenu::Pick(_) if switchable => &[
                 LinkLegend::Cancel,
@@ -11146,7 +12891,12 @@ impl App {
     }
 
     fn auto_link(&self, stem: &str) -> Option<(&Cart, LinkKind)> {
-        let cart = self.shelf().carts.iter().find(|c| c.stem == stem)?;
+        let cart = self
+            .shelf()
+            .carts
+            .iter()
+            .find(|c| c.stem == stem)
+            .or_else(|| self.carts().find(|c| c.stem == stem))?;
         let auto = link_kind(&cart.code, &cart.title, slot_store::header_clean(&cart.rom));
         Some((cart, auto))
     }
@@ -11307,15 +13057,6 @@ impl App {
     fn resume_wanted(&self, state: Option<Vec<u8>>) -> Option<Vec<u8>> {
         state.filter(|_| self.state.resume(self.platform, ResumeKind::Save))
     }
-    /// A resume thumbnail is only useful when this ROM has no real cover.
-    /// The resume state itself is still written when a cover exists.
-    fn resume_thumb_wanted(&self, stem: &str) -> bool {
-        self.shelf()
-            .carts
-            .iter()
-            .find(|cart| cart.stem == stem)
-            .is_some_and(|cart| cart.label.is_none())
-    }
 
     fn flush_eject(&mut self, stem: &str) {
         self.settle_saves();
@@ -11328,7 +13069,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "eject");
         let state = self.resume_wanted(state);
-        let thumb = self.resume_thumb_wanted(stem).then(|| snapshot.thumb()).flatten();
+        let thumb = snapshot.thumb();
         match persist::eject_with_thumb(
             root,
             self.platform,
@@ -11353,6 +13094,8 @@ impl App {
     fn doze(&mut self) {
         self.flush_playtime_now();
         self.utility = None;
+        self.game_intro = None;
+        self.cart_delete_confirm = false;
         self.stop_web();
         self.cancel_shelf_sync();
         if self.link_active() {
@@ -11467,14 +13210,38 @@ impl App {
                 let Ok(detail) = slot_mods::read_mod(&root, &row.id) else {
                     continue;
                 };
-                let action = detail.actions.iter().find(|action| {
-                    action.enabled
-                        && action.timing == Some(slot_mods::Timing::Manual)
-                        && action
-                            .ui
-                            .as_ref()
-                            .is_some_and(|ui| ui.animation == "cloud_sync")
-                });
+                // New mod actions opt into the cloud animation with
+                // `ui.animation = "cloud_sync"`.  Older manual actions have no
+                // `ui` at all: they were selectable before that field existed
+                // and must stay selectable, using the generic mods screen.
+                let action = detail
+                    .actions
+                    .iter()
+                    .find(|action| {
+                        action.enabled
+                            && action.timing == Some(slot_mods::Timing::Manual)
+                            && action
+                                .ui
+                                .as_ref()
+                                .is_some_and(|ui| ui.animation == "cloud_sync")
+                    })
+                    .or_else(|| {
+                        detail.actions.iter().find(|action| {
+                            action.enabled
+                                && action.timing == Some(slot_mods::Timing::Manual)
+                                && action.ui.is_none()
+                                && action.capabilities.iter().any(|capability| {
+                                    matches!(
+                                        capability.as_str(),
+                                        "fs:saves"
+                                            | "fs:states"
+                                            | "webdav:read"
+                                            | "webdav:write"
+                                            | "net:base_url"
+                                    )
+                                })
+                        })
+                    });
                 if let Some(action) = action {
                     choices.push(SyncModChoice {
                         cloud: false,
@@ -11769,6 +13536,7 @@ impl App {
     /// own page: ending it is a deliberate second step there (断开联机 asks
     /// first), never the first thing a stray A does.
     fn open_link_from_menu(&mut self) {
+        self.disable_cheats_for_link();
         self.utility = None;
         if self.link_active() {
             self.open_link_admin();
@@ -11842,7 +13610,10 @@ impl App {
     }
 
     fn game_menu_shortcut(&mut self) {
-        if self.cheat_rows.iter().any(|c|c.enabled) {for c in &mut self.cheat_rows {c.enabled=false;}self.cheat_pending=Some(Vec::new());}
+        // SELECT+M is the link shortcut, not the seven-row in-game menu (M).
+        // Cheats cannot stay on while linked, so clear them once here and tell
+        // the player instead of changing the state silently.
+        self.disable_cheats_for_link();
         if self.link_active() {
             // Same door as the in-game 「联机」 row: the session page for a
             // Famicom link, the end-of-link question for the Advance's cable.
@@ -11858,6 +13629,22 @@ impl App {
             since: now,
             opened: true,
         });
+    }
+
+    /// SELECT+M is the link shortcut; cheats cannot stay on while linked.
+    fn disable_cheats_for_link(&mut self) {
+        if !self.cheat_rows.iter().any(|cheat| cheat.enabled) {
+            return;
+        }
+        for cheat in &mut self.cheat_rows {
+            cheat.enabled = false;
+        }
+        self.cheat_pending = Some(Vec::new());
+        let lang = self.language;
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.cheats.cleared_title"),
+            slot_i18n::t(lang, "device.app.cheats.cleared_detail"),
+        );
     }
 
     fn end_link_from_menu(&mut self) {
@@ -12557,7 +14344,39 @@ impl App {
         }
     }
 
-        pub fn transfer_view(&self) -> Option<TransferView> {
+        /// The role/mode artwork for the cartridge-transfer menu. The generic
+    /// utility panel is text-only, so the frontend overlays this small
+    /// thumbnail at the top-right; moving Host/Join changes the picture.
+    pub fn transfer_mode_art(&self) -> Option<(TexId, u32, u32)> {
+        if self.transfer.is_some() {
+            return None;
+        }
+        let (host, transport) = match self.utility {
+            Some((5, index)) if index < 2 => (index == 0, self.link_network),
+            _ => return None,
+        };
+        let sprites = self.link_sprites.as_ref()?;
+        let sprite = match (transport, host) {
+            (LinkTransport::Hotspot, true) => sprites.hotspot_host,
+            (LinkTransport::Hotspot, false) => sprites.hotspot_join,
+            (LinkTransport::Wifi, true) => sprites.wifi_host,
+            (LinkTransport::Wifi, false) => sprites.wifi_join,
+        };
+        Some((sprite.tex, sprite.w, sprite.h))
+    }
+
+    pub fn transfer_menu_open(&self) -> bool {
+        self.transfer.is_none() && matches!(self.utility, Some((5, index)) if index < 3)
+    }
+
+    pub fn transfer_network_label(&self, lang: slot_i18n::Language) -> &'static str {
+        match self.link_network {
+            LinkTransport::Hotspot => slot_i18n::t(lang, "device.app.transfer.mode_hotspot"),
+            LinkTransport::Wifi => slot_i18n::t(lang, "device.app.transfer.mode_wifi"),
+        }
+    }
+
+    pub fn transfer_view(&self) -> Option<TransferView> {
         let transfer = self.transfer.as_ref()?;
         match transfer.stage {
             TransferStage::OfferSent
@@ -12596,18 +14415,24 @@ impl App {
         }
     }
 
-    /// B was released before the beat finished: play the preview backwards.
+    /// B was released: either play the preview backwards, or, once the manual
+    /// is at least half out, commit and let the opening finish on its own.
     fn cancel_game_intro(&mut self) {
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
-            if intro.cancel.is_none() && intro.closing.is_none() {
-                intro.cancel = Some(now);
+            if intro.cancel.is_none() && intro.closing.is_none() && !intro.armed {
+                if now.saturating_sub(intro.started) >= INTRO_COMMIT_MS {
+                    intro.armed = true;
+                } else {
+                    intro.cancel = Some(now);
+                }
             }
         }
     }
 
     /// Start the reverse animation instead of dropping the card at once.
     fn close_game_intro(&mut self) {
+        self.cart_delete_confirm = false;
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
             if intro.closing.is_none() {
@@ -12648,26 +14473,22 @@ impl App {
         }
     }
 
-    /// Streamed decode path: the first frame starts playback immediately and
-    /// later frames are appended without resetting the clock.
-    pub fn append_game_intro_video_frame(&mut self, frame: (TexId, u32)) {
-        if let Some(video) = self
-            .game_intro
-            .as_mut()
-            .and_then(|intro| intro.faces.as_mut())
-            .and_then(|faces| faces.video.as_mut())
-        {
-            video.frames.push(frame);
-        }
-    }
-
     fn intro_delete_input(&mut self, action: Action) {
-        let index = self.utility.map(|(_, index)| index).unwrap_or(0).min(1);
+        let index = self
+            .utility
+            .map(|(_, index)| index)
+            .unwrap_or(DELETE_CONFIRM_CANCEL)
+            .min(1);
         match action {
             Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
                 self.utility = Some((10, 1 - index));
             }
-            Action::GbaDown(Btn::A) if index == 0 => self.delete_current_cart(),
+            Action::GbaDown(Btn::A) if index == 0 => {
+                // The row page is the first confirmation; the modal below is
+                // the second, so a single A on Delete cannot remove the card.
+                self.utility = None;
+                self.cart_delete_confirm = true;
+            }
             Action::GbaDown(Btn::A) | Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.utility = None;
             }
@@ -12675,7 +14496,21 @@ impl App {
         }
     }
 
+    fn cart_delete_confirm_input(&mut self, action: Action) {
+        match action {
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                self.cart_delete_confirm = false;
+                self.delete_current_cart();
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.cart_delete_confirm = false;
+            }
+            _ => {}
+        }
+    }
+
     fn delete_current_cart(&mut self) {
+        self.cart_delete_confirm = false;
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -12721,21 +14556,25 @@ impl App {
     }
 
     fn open_game_intro(&mut self) {
+        self.cart_delete_confirm = false;
         let lang = self.language;
         if !matches!(self.phase, Phase::Shelf) {
             return;
         }
-        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
         let now = self.now();
-        let shell = slot_ui::shell_for(cart).colour;
-        let title = slot_ui::label_text(cart);
+        let shell = slot_ui::shell_for(&cart).colour;
+        let title = slot_ui::label_text(&cart);
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
+        self.achievement_init();
+        let (achievements, ach_done, ach_total) = self.game_achievement_summary(&cart, lang);
+        let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
-            if let Some(text_path) = slot_store::cart_meta::intro_path(&root, cart) {
+            if let Some(text_path) = slot_store::cart_meta::intro_path(&root, &cart) {
                 if let Ok(text) = std::fs::read_to_string(text_path) {
                     let text = text.trim();
                     if !text.is_empty() {
@@ -12743,13 +14582,37 @@ impl App {
                     }
                 }
             }
-            demo = slot_store::cart_meta::video_path(&root, cart);
+            demo = slot_store::cart_meta::video_path(&root, &cart);
+            let states = root.join("States").join(cart.platform.dir_name());
+            let (plays, last_played_at) = crate::playtime::game_stats(&states, &cart.stem);
+            if plays > 0 || last_played_at > 0 {
+                let plays_text = plays.to_string();
+                stats = match crate::playtime::format_datetime(
+                    last_played_at,
+                    i32::from(self.state.utc_offset_min),
+                ) {
+                    Some(when) => slot_i18n::t_args(
+                        lang,
+                        "device.app.intro.stats",
+                        &[("plays", plays_text.as_str()), ("when", when.as_str())],
+                    ),
+                    None => slot_i18n::t_args(
+                        lang,
+                        "device.app.intro.stats_no_time",
+                        &[("plays", plays_text.as_str())],
+                    ),
+                };
+            }
         }
         self.game_intro = Some(GameIntro {
             platform: cart.platform,
             shell,
             title,
             description,
+            stats,
+            achievements,
+            ach_done,
+            ach_total,
             cover,
             demo,
             started: now,
@@ -13332,6 +15195,35 @@ impl App {
         let (w, h) = (cw as f32 * scale, ch as f32 * scale);
         let y = slot_ui::rest_y(ch as f32) + ch as f32 - h;
         Some((self.shelf().index, cart.platform, (x, y, w, h)))
+    }
+
+    fn draw_favorite_star(&self, out: &mut Vec<Draw>) {
+        let Some((_, platform, (x, y, w, _))) = self.selected_cart_rect() else {
+            return;
+        };
+        let Some(stem) = self.selected_stem() else {
+            return;
+        };
+        if !self.state.is_favorite(platform, stem) {
+            return;
+        }
+        let Some((tex, face_w, face_h)) = self.favorite_star else {
+            return;
+        };
+        if face_w == 0 || face_h == 0 {
+            return;
+        }
+        let size = 34.0;
+        out.push(Draw::Tex {
+            // Sit inside the selected shell's top-right corner.  Keeping the
+            // badge inset also works for the narrower GB/GBC boxes.
+            x: x + w - size - 12.0 + self.shelf_shake(),
+            y: y + 8.0,
+            w: size,
+            h: size,
+            tex,
+            alpha: 1.0,
+        });
     }
 
     fn draw_shelf_playtime(&self, out: &mut Vec<Draw>) {
@@ -14354,7 +16246,13 @@ impl App {
                     self.last_role = role.other();
                     self.game_menu = Some(GameMenu::Pick(role.other()));
                 }
-                Action::GbaDown(Btn::Select) => self.switch_hardware(),
+                Action::GbaDown(Btn::Select) => {
+                    if self.single_machine_link() {
+                        self.switch_link_network();
+                    } else {
+                        self.switch_hardware();
+                    }
+                }
                 Action::GbaDown(Btn::A) => self.pick_link(role),
                 Action::GbaDown(Btn::B) | Action::GameMenu => self.close_game_menu(),
                 _ => {}
@@ -14429,9 +16327,83 @@ impl App {
         }
         crate::link_log::debug("host: re-arming the listener");
         self.starting = Some(LinkStarting {
-            starter: LinkStarter::spawn(LinkRole::Host, link_port()),
+            starter: LinkStarter::spawn_transport(
+                LinkRole::Host,
+                link_port(),
+                if self.single_machine_link() {
+                    self.link_network
+                } else {
+                    LinkTransport::Hotspot
+                },
+            ),
             client_id: 0,
         });
+    }
+
+    pub fn link_band_menu_open(&self) -> bool {
+        matches!(self.utility, Some((14, _)))
+    }
+
+    pub fn link_band_state(&self) -> (usize, bool) {
+        let selected = match self.utility {
+            Some((14, index)) => index.min(1),
+            _ => usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz),
+        };
+        (selected, self.five_ghz_supported)
+    }
+
+    fn open_link_band_menu(&mut self) {
+        if self.link_active() || self.transfer.is_some() {
+            return self.refuse();
+        }
+        self.five_ghz_supported = linkcfg::five_ghz_supported();
+        if !self.five_ghz_supported && self.link_band == linkcfg::LinkBand::FiveGhz {
+            self.link_band = linkcfg::LinkBand::TwoPointFourGhz;
+            crate::link_radio::set_hotspot_freq(self.link_band.frequency());
+            if let Some(root) = self.root.as_deref() {
+                let _ = linkcfg::write_link_band(root, self.link_band);
+            }
+        }
+        let selected = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
+        self.utility = Some((14, selected));
+    }
+
+    fn set_link_band(&mut self, band: linkcfg::LinkBand) {
+        if band == linkcfg::LinkBand::FiveGhz && !self.five_ghz_supported {
+            return self.refuse();
+        }
+        self.link_band = band;
+        crate::link_radio::set_hotspot_freq(band.frequency());
+        if let Some(root) = self.root.as_deref() {
+            let _ = linkcfg::write_link_band(root, band);
+        }
+        self.utility = None;
+    }
+
+    fn switch_link_network(&mut self) {
+        if self.link_active() || self.transfer.is_some() {
+            return self.refuse();
+        }
+        self.link_network = self.link_network.other();
+        crate::link_log::debug(format!("switch link network to {:?}", self.link_network));
+    }
+
+    /// Wi-Fi mode can be selected offline; only starting a match needs a
+    /// connection. Explain it with the normal notice card: no forced jump to
+    /// Wi-Fi settings and no link animation.
+    fn ensure_wifi_for_match(&mut self) -> bool {
+        if self.link_network == LinkTransport::Wifi
+            && !self.wifi_connected
+            && cfg!(feature = "device")
+        {
+            let lang = self.language;
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.wifi.need_title"),
+                slot_i18n::t(lang, "device.app.wifi.need_detail"),
+            );
+            return false;
+        }
+        true
     }
 
     fn switch_hardware(&mut self) {
@@ -14464,6 +16436,9 @@ impl App {
     }
 
     fn pick_link(&mut self, role: LinkRow) {
+        if !self.ensure_wifi_for_match() {
+            return;
+        }
         self.wifi_activity_started();
         // The single-machine path (FC/SFC/MD) first: its link is a session.
         // There is no core option to seed and no serial line to name, so the
@@ -14479,7 +16454,7 @@ impl App {
                 self.wifi_connected
             ));
             return self.start_link(
-                LinkStarter::spawn(role.role(), link_port()),
+                LinkStarter::spawn_transport(role.role(), link_port(), self.link_network),
                 role.client_id(),
             );
         }
@@ -14651,6 +16626,10 @@ impl App {
             }
             Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
                 crate::link_log::debug("progress cancelled");
+                // Cancelling the search must close the room too; leaving the
+                // link session alive makes ensure_host_waiting rebuild the
+                // hotspot and start another listener on the next frame.
+                self.end_link();
                 self.game_menu = None;
             }
             Some(LinkProgress::Failed(fail)) => {
@@ -14757,10 +16736,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "autosave");
         let state = self.resume_wanted(state);
-        let thumb = self
-            .resume_thumb_wanted(cart)
-            .then(|| snapshot.thumb())
-            .flatten();
+        let thumb = snapshot.thumb();
         let (root, platform, core, cart) =
             (root.clone(), self.platform, self.core, cart.to_owned());
         let failing = self.card_failing.clone();
@@ -14801,10 +16777,7 @@ impl App {
         };
         let (state, sav) = trusted_write(snapshot.as_ref(), state, "flush");
         let state = self.resume_wanted(state);
-        let thumb = self
-            .resume_thumb_wanted(cart)
-            .then(|| snapshot.thumb())
-            .flatten();
+        let thumb = snapshot.thumb();
         let written = persist::flush_with_thumb(
             root,
             self.platform,
@@ -15239,40 +17212,6 @@ fn unit_error_text(error: &str, lang: Language) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn outline(out: &mut Vec<Draw>, rect: SyncRect, t: f32, colour: [f32; 4], alpha: f32) {
-    let (x, y, w, h) = rect;
-    let colour = with_alpha(colour, alpha);
-    out.push(Draw::Rect {
-        x,
-        y,
-        w,
-        h: t,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x,
-        y: y + h - t,
-        w,
-        h: t,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x,
-        y,
-        w: t,
-        h,
-        colour,
-    });
-    out.push(Draw::Rect {
-        x: x + w - t,
-        y,
-        w: t,
-        h,
-        colour,
-    });
-}
-
 fn keyboard_push(kb: &mut KeyboardState, c: char, lang: Language) {
     if c.is_control() {
         return;
@@ -15574,8 +17513,12 @@ fn ff_next(from: u8, right: bool) -> u8 {
 }
 
 fn clock_screen(utc: i64, offset_min: i16, from_menu: bool) -> Phase {
+    let mut picker = ClockPicker::local(utc, offset_min);
+    if !from_menu {
+        picker = picker.without_offset();
+    }
     Phase::SetClock {
-        picker: ClockPicker::local(utc, offset_min),
+        picker,
         seed: utc - utc.rem_euclid(60),
         from_menu,
     }
@@ -15838,6 +17781,43 @@ mod sync_open_tests {
     }
 }
 
+#[cfg(test)]
+mod clock_sync_tests {
+    use super::*;
+
+    #[test]
+    fn a_detected_zone_fills_an_unset_timezone() {
+        assert_eq!(
+            network_clock_offset(false, false, Some(-300), 480),
+            -300
+        );
+    }
+
+    #[test]
+    fn an_explicit_timezone_is_not_overwritten_by_default() {
+        assert_eq!(
+            network_clock_offset(true, false, Some(-300), 480),
+            480
+        );
+    }
+
+    #[test]
+    fn the_force_switch_overrides_an_explicit_timezone() {
+        assert_eq!(
+            network_clock_offset(true, true, Some(60), 480),
+            60
+        );
+    }
+
+    #[test]
+    fn a_failed_zone_lookup_keeps_the_beijing_default_for_unset() {
+        assert_eq!(
+            network_clock_offset(false, false, None, 0),
+            DEFAULT_UTC_OFFSET_MIN
+        );
+    }
+}
+
 /// The 系统 → 语言 row and the file behind it.
 #[cfg(test)]
 mod language_tests {
@@ -15994,5 +17974,473 @@ mod language_tests {
             Language::EnUs,
             "a card that lost the file must not flip the menu mid-session"
         );
+    }
+}
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    fn app() -> App {
+        App::new(Vec::new())
+    }
+
+    #[test]
+    fn an_ordinary_notice_dismisses_on_any_button() {
+        let mut app = app();
+        app.say_notice("saved", "ok");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.notice_view().is_none());
+    }
+
+    #[test]
+    fn an_achievement_notice_carries_its_badge() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", Some(vec![1, 2, 3, 4]));
+        assert_eq!(app.notice_badge(), Some(&[1, 2, 3, 4][..]));
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert_eq!(app.notice_badge(), Some(&[1, 2, 3, 4][..]));
+    }
+
+    #[test]
+    fn an_ordinary_notice_waits_for_the_achievement_notice() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", None);
+        app.say_notice("同步完成", "已拉取版本 7");
+        let (title, _, _) = app.notice_view().expect("the achievement notice is still there");
+        assert_eq!(title, "初入丛林");
+
+        app.apply(Action::GbaDown(Btn::Select));
+        app.notice_tick();
+        let (title, _, _) = app.notice_view().expect("the deferred notice appeared");
+        assert_eq!(title, "同步完成");
+    }
+
+    #[test]
+    fn a_second_achievement_notice_waits_for_the_first() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", None);
+        app.queue_achievement_notice("第二个成就", "+3", None);
+
+        app.apply(Action::GbaDown(Btn::Select));
+        app.achievement_tick();
+        let (title, _, _) = app.notice_view().expect("the queued achievement appeared");
+        assert_eq!(title, "第二个成就");
+    }
+
+    #[test]
+    fn an_achievement_notice_ignores_buttons_except_select() {
+        let mut app = app();
+        app.say_achievement_notice("初入丛林", "+5", None);
+        assert_eq!(app.notice_kind(), Some(NoticeKind::Achievement));
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(
+            app.notice_view().is_some(),
+            "a normal button dismissed the achievement notice"
+        );
+        app.apply(Action::Insert);
+        assert!(
+            app.notice_view().is_some(),
+            "insert dismissed the achievement notice"
+        );
+        app.apply(Action::GbaDown(Btn::Select));
+        assert!(
+            app.notice_view().is_none(),
+            "select did not dismiss the achievement notice"
+        );
+    }
+
+    #[test]
+    fn clearing_cheats_for_link_announces_it() {
+        let mut app = app();
+        app.cheat_rows = vec![slot_store::cheats::Cheat {
+            description: "无限命".into(),
+            code: "00".into(),
+            enabled: true,
+        }];
+        app.cheat_pending = Some(vec!["00".into()]);
+
+        app.disable_cheats_for_link();
+
+        assert!(!app.cheat_rows[0].enabled);
+        assert_eq!(app.cheat_pending, Some(Vec::new()));
+        assert_eq!(app.notice_kind(), Some(NoticeKind::Info));
+        let (title, detail, _) = app.notice_view().expect("no notice after clearing cheats");
+        assert!(!title.is_empty());
+        assert!(!detail.is_empty());
+    }
+
+    #[test]
+    fn clearing_nothing_does_not_show_a_cheat_notice() {
+        let mut app = app();
+        app.disable_cheats_for_link();
+        assert!(app.notice_view().is_none());
+    }
+
+    #[test]
+    fn a_menu_shortcut_dismisses_only_the_in_game_menu() {
+        let mut app = app();
+        app.utility = Some((0, 0));
+        app.dismiss_in_game_menu();
+        assert!(app.utility.is_none());
+
+        app.utility = Some((1, 0));
+        app.dismiss_in_game_menu();
+        assert_eq!(app.utility, Some((1, 0)), "an unrelated overlay was closed");
+    }
+
+    #[test]
+    fn the_desktop_host_starts_on_lan_link_without_device_wifi() {
+        let mut app = app();
+        if cfg!(feature = "device") {
+            assert_eq!(app.link_network, LinkTransport::Hotspot);
+        } else {
+            assert_eq!(app.link_network, LinkTransport::Wifi);
+            assert!(!app.wifi_connected);
+            assert!(
+                app.ensure_wifi_for_match(),
+                "the desktop host was blocked by the device Wi-Fi gate"
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod achievement_progress_tests {
+    use super::*;
+
+    fn rule(numeric: u32) -> crate::cheevos::Rule {
+        crate::cheevos::Rule {
+            numeric,
+            id: format!("ra:{numeric}"),
+            title: "测试成就".into(),
+            description: "desc".into(),
+            points: 5,
+            condition: "0xH00bc=1".into(),
+        }
+    }
+
+    fn row() -> slot_ui::navigation::BadgeRow {
+        slot_ui::navigation::BadgeRow {
+            title: "测试成就".into(),
+            subtitle: "desc".into(),
+            points: "+5".into(),
+            unlocked: false,
+            badge: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn measured_progress_reaches_the_page_rows() {
+        let mut app = App::new(Vec::new());
+        app.game_ach_rules = Some(vec![rule(1)]);
+        app.game_ach_view = Some(vec![row()]);
+
+        app.set_achievement_progress(vec![(1, 37, 100), (2, 5, 0)]);
+        assert_eq!(
+            app.game_ach_view.as_ref().unwrap()[0].progress,
+            Some((37, 100))
+        );
+
+        app.set_achievement_progress(vec![(1, 5, 0)]);
+        assert_eq!(app.game_ach_view.as_ref().unwrap()[0].progress, None);
+    }
+}
+#[cfg(test)]
+mod cloud_notice_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_merged_marker_queues_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sha = "a".repeat(64);
+        let defs = root.join("linkSlot/Achievements/defs/FC");
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::write(
+            defs.join("Test.json"),
+            serde_json::json!({
+                "schema": 1,
+                "game": {"platform": "FC", "sha256": sha, "title": "Contra"},
+                "achievements": [{
+                    "id": "ra:1",
+                    "title": "初入丛林",
+                    "description": "通过第 1 关",
+                    "points": 5,
+                    "engine": "rcheevos",
+                    "condition": "0xH00bc=1"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("linkSlot/Achievements/cloud-merged.json"),
+            serde_json::json!({
+                "schema": 1,
+                "entries": [{"platform": "FC", "sha256": sha, "ids": ["ra:1"]}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.to_path_buf());
+        app.clock = 2_000.0;
+        app.poll_cloud_merged();
+
+        assert_eq!(app.ach_notices.len(), 1);
+        assert!(!root.join("linkSlot/Achievements/cloud-merged.json").exists());
+    }
+}
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    fn cart(stem: &str, folder: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(if folder.is_empty() {
+                format!("Games/GBA/{stem}.gba")
+            } else {
+                format!("Games/GBA/{folder}/{stem}.gba")
+            }),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn library() -> Vec<Cart> {
+        vec![
+            cart("阿拉丁", "动作"),
+            cart("龙珠", ""),
+            cart("合金弹头", "动作/横版"),
+            cart("黄金太阳", "角色扮演"),
+            cart("耀西岛", "动作"),
+        ]
+    }
+
+    fn enter(app: &mut App) {
+        app.apply_at(Action::GbaDown(Btn::Select), 0);
+        app.update(1.01);
+        assert!(app.folder_mode());
+    }
+
+    #[test]
+    fn entering_moves_the_visible_covers_into_the_folder_view() {
+        let mut app = App::new(library());
+        let faces: Vec<TexId> = (0..4).map(|i| TexId::from_raw(600 + i)).collect();
+        app.set_faces(faces.clone());
+        let gba = app.rack_at(Platform::Gba).unwrap();
+        assert_eq!(app.shelves[gba].1.face(0), Some(faces[0]));
+
+        enter(&mut app);
+        let view = app.folder_view.as_ref().expect("no folder view");
+        assert_eq!(view.shelf.face(0), Some(faces[0]), "the selected cover moved");
+        assert_eq!(app.shelves[gba].1.face(0), None, "the full shelf kept a copy");
+        let free = app.take_invalidated_faces();
+        assert!(free.contains(&faces[1]), "龙珠's cover was not freed");
+        assert!(free.contains(&faces[2]), "合金弹头's cover was not freed");
+        assert!(free.contains(&faces[3]), "黄金太阳's cover was not freed");
+
+        app.leave_folder_mode();
+        assert_eq!(
+            app.shelves[gba].1.face(0),
+            Some(faces[0]),
+            "the cover did not come back to the full shelf"
+        );
+    }
+
+    #[test]
+    fn a_group_switch_frees_the_covers_of_the_group_it_leaves() {
+        let mut app = App::new(library());
+        let faces: Vec<TexId> = (0..4).map(|i| TexId::from_raw(700 + i)).collect();
+        app.set_faces(faces.clone());
+        enter(&mut app);
+        app.take_invalidated_faces();
+        app.update(0.25);
+
+        app.switch_folder_group(1); // 动作 -> 动作/横版
+        let view = app.folder_view.as_ref().unwrap();
+        assert_eq!(view.shelf.carts[0].stem, "合金弹头");
+        assert!(view.shelf.face(0).is_none(), "the new group reused a cover");
+        assert!(
+            app.take_invalidated_faces().contains(&faces[0]),
+            "the old group's cover leaked"
+        );
+    }
+
+    #[test]
+    fn search_indexes_only_the_current_folder() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        app.open_game_search();
+        let index = app.search_index.as_ref().expect("no search index");
+        assert_eq!(index.hits("阿拉丁").len(), 1);
+        assert!(index.hits("龙珠").is_empty(), "the root cart leaked in");
+        assert!(index.hits("合金弹头").is_empty(), "a nested cart leaked in");
+        assert_eq!(
+            app.keyboard.as_ref().unwrap().title,
+            slot_i18n::t_args(
+                Language::ZhCn,
+                "device.app.folder.search",
+                &[("folder", "动作")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_search_hit_selects_inside_the_folder_view() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+        assert_eq!(app.selected_stem(), Some("阿拉丁"));
+
+        app.select_search_hit(crate::game_search::SearchHit {
+            shelf: FOLDER_VIEW_SHELF,
+            index: 1,
+            platform: Platform::Gba,
+            label: "耀西岛".into(),
+        });
+        assert_eq!(app.selected_stem(), Some("耀西岛"));
+        assert!(app.folder_mode(), "a search hit closed folder mode");
+    }
+
+    #[test]
+    fn a_web_move_into_a_new_folder_rebuilds_the_catalog_without_reboot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let games = root.join("Games/GBA");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::write(games.join("Game.gba"), b"rom").unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let mut app = App::new(carts);
+        app.root = Some(root.to_path_buf());
+        assert!(!app.folder_mode());
+
+        // The Web file manager moves the only ROM into a new folder.
+        let folder = games.join("动作");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::rename(games.join("Game.gba"), folder.join("Game.gba")).unwrap();
+        app.refresh_library_after_web();
+
+        app.apply_at(Action::GbaDown(Btn::Select), 0);
+        app.update(1.01);
+        assert!(
+            app.folder_mode(),
+            "the Web move left folder mode unavailable until a reboot"
+        );
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+        assert_eq!(app.selected_stem(), Some("Game"));
+    }
+
+    #[test]
+    fn a_web_move_that_empties_the_browsed_folder_leaves_folder_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let games = root.join("Games/GBA");
+        let folder = games.join("动作");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Game.gba"), b"rom").unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let mut app = App::new(carts);
+        app.root = Some(root.to_path_buf());
+        enter(&mut app);
+        assert_eq!(app.folder_header().unwrap().folder, "动作");
+
+        std::fs::rename(folder.join("Game.gba"), games.join("Game.gba")).unwrap();
+        app.refresh_library_after_web();
+        assert!(
+            !app.folder_mode(),
+            "folder mode survived a library with no folders left"
+        );
+        assert!(!app.state.folder_mode);
+    }
+
+    #[test]
+    fn the_folder_animations_use_their_own_durations() {
+        let mut app = App::new(library());
+        enter(&mut app);
+        let anim = app.folder_animation().expect("no enter animation");
+        assert_eq!(anim.kind, FolderAnimKind::Enter);
+        app.update(0.2);
+        assert!(app.folder_animation().is_none(), "the enter animation stuck");
+
+        app.switch_folder_group(1);
+        let anim = app.folder_animation().expect("no group animation");
+        assert_eq!(anim.kind, FolderAnimKind::Group);
+        assert_eq!(anim.direction, 1);
+        app.update(0.13);
+        assert!(app.folder_animation().is_none(), "the group animation stuck");
+
+        app.leave_folder_mode();
+        let anim = app.folder_animation().expect("no leave animation");
+        assert_eq!(anim.kind, FolderAnimKind::Leave);
+        app.update(0.17);
+        assert!(app.folder_animation().is_none(), "the leave animation stuck");
+    }
+}
+
+#[cfg(test)]
+mod intro_tests {
+    use super::*;
+
+    #[test]
+    fn the_delete_confirmation_defaults_to_cancel() {
+        assert_eq!(DELETE_CONFIRM_CANCEL, 1);
+        let mut app = App::new(Vec::new());
+        app.utility = Some((10, DELETE_CONFIRM_CANCEL));
+        app.intro_delete_input(Action::GbaDown(Btn::A));
+        assert!(app.utility.is_none(), "A on the default row must cancel");
+    }
+
+    #[test]
+    fn the_delete_confirmation_is_drawn_over_the_intro() {
+        let cart = Cart {
+            platform: Platform::Gba,
+            stem: "Test".into(),
+            rom: PathBuf::from("Games/GBA/Test.gba"),
+            label: None,
+            title: "TEST".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut app = App::new(vec![cart]);
+        app.open_game_intro();
+        assert!(app.game_intro.is_some(), "intro did not open");
+
+        let face = TexId::from_raw(4242);
+        app.cart_delete_face = Some((face, 720, 480));
+        app.cart_delete_confirm = true;
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        assert!(
+            out.iter().any(
+                |draw| matches!(draw, Draw::Tex { tex, .. } if *tex == face)
+            ),
+            "the second delete confirmation was not drawn"
+        );
+    }
+
+    #[test]
+    fn the_emerging_page_starts_as_a_sliver_at_the_slot() {
+        let cart = (200.0, 250.0, 180.0, 120.0);
+        let (_x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 0.0);
+        assert!((w - 120.0).abs() < 0.01, "w {w}");
+        assert!((h - 8.0).abs() < 0.01, "h {h}");
+        assert!((y - 362.0).abs() < 0.01, "y {y}");
+        let (x, y, w, h) = intro_emerge_rect(cart, 40.0, 30.0, 1.0);
+        assert!((x - 40.0).abs() < 0.01, "x {x}");
+        assert!((y - 30.0).abs() < 0.01, "y {y}");
+        assert!((w - INTRO_PLATE_W).abs() < 0.01, "w {w}");
+        assert!((h - INTRO_PLATE_H).abs() < 0.01, "h {h}");
     }
 }

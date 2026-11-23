@@ -407,11 +407,21 @@ fn rig_with_led(
     )
 }
 
+/// Boot a session on the in-memory sink. Tests must not open the host audio
+/// device: it drains the ring the sfx tests assert on, and cpal's cached WASAPI
+/// enumerator cannot be reused from a later thread (see `audio/host.rs`).
+pub fn boot_session(root: PathBuf) -> Session {
+    use slot::audio::AudioSink;
+    let mut sink = slot::audio::StubSink::new();
+    let _ = sink.open(slot::audio::OUTPUT_HZ);
+    Session::boot_with(root, Box::new(sink))
+}
+
 pub fn session_with_platform(root: &Path) -> (Session, Motor) {
     clocked(root);
     let platform = SimPlatform::at(root.to_path_buf());
     let motor = platform.motor();
-    let mut session = Session::boot(root.to_path_buf());
+    let mut session = boot_session(root.to_path_buf());
     session
         .app_mut()
         .set_power(Power::new(Box::new(platform), Duration::from_secs(300)));

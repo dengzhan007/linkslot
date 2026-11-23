@@ -486,7 +486,7 @@ pub(crate) fn ink_width(text: &str, px: f32) -> f32 {
     }
 }
 
-fn line_height(px: f32) -> f32 {
+pub(crate) fn line_height(px: f32) -> f32 {
     text::label_font()
         .and_then(|font| font.horizontal_line_metrics(px))
         .map(|metrics| metrics.new_line_size)

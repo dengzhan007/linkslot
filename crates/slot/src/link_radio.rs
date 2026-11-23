@@ -1,9 +1,11 @@
 #[cfg(feature = "device")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 #[cfg(feature = "device")]
 use std::sync::mpsc::{channel, Sender};
 #[cfg(feature = "device")]
 use std::sync::OnceLock;
+
 #[cfg(any(feature = "device", test))]
 use std::{path::Path, process::Command};
 
@@ -89,12 +91,21 @@ fn queue() -> &'static Sender<RadioJob> {
     })
 }
 
+static HOTSPOT_FREQ: AtomicU32 = AtomicU32::new(5745);
+
+/// Select the AP/scan frequency used by the hotspot script.  Wi-Fi mode does
+/// not use it, but the value is kept for the next hotspot session.
+pub fn set_hotspot_freq(freq: u32) {
+    HOTSPOT_FREQ.store(freq, Ordering::Relaxed);
+}
+
 #[cfg(any(feature = "device", test))]
 fn link_command(root: &Path, verb: &str) -> Command {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(root.join("System/linkSlot/shell/linkslot-link.sh"))
         .arg("link")
-        .arg(verb);
+        .arg(verb)
+        .env("AGS_LINK_FREQ", HOTSPOT_FREQ.load(Ordering::Relaxed).to_string());
     if let Some(trace) = crate::link_log::trace_file(root) {
         cmd.env("AGS_LINK_TRACE", trace);
     }

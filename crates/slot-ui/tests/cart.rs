@@ -12,16 +12,6 @@ use slot_ui::{
 };
 use tempfile::TempDir;
 
-fn gx(v: u32) -> u32 {
-    let w = seated_box(Platform::Gb).0;
-    (v * GB_CART_W + w / 2) / w
-}
-
-fn gy(v: u32) -> u32 {
-    let h = seated_box(Platform::Gb).1;
-    (v * GB_CART_H + h / 2) / h
-}
-
 fn tmp_root() -> TempDir {
     let d = tempfile::tempdir().expect("tempdir");
     for sub in [
@@ -73,10 +63,6 @@ fn write_label(d: &TempDir, name: &str, w: u32, h: u32, px: impl Fn(u32, u32) ->
 fn pixel(face: &slot_ui::CartFace, x: u32, y: u32) -> [u8; 3] {
     let i = ((y * face.w + x) * 4) as usize;
     [face.rgba[i], face.rgba[i + 1], face.rgba[i + 2]]
-}
-
-fn pixel_alpha(face: &slot_ui::CartFace, x: u32, y: u32) -> u8 {
-    face.rgba[((y * face.w + x) * 4 + 3) as usize]
 }
 
 fn label_pixel(face: &slot_ui::CartFace, x: u32, y: u32) -> [u8; 3] {

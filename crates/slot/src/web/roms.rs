@@ -30,6 +30,7 @@ const COVER_CACHE_CONTROL: &str = "private, no-cache";
 /// anyway so a stray file cannot fill memory.
 const INTRO_MAX_BYTES: u64 = 1024 * 1024;
 const COVER_MAX_BYTES: usize = 8 * 1024 * 1024;
+const CHEAT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_ROM_PATH_BYTES: usize = 1024;
 
 static COVER_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -48,6 +49,7 @@ struct Entry {
     cheat: Option<String>,
     guide: Option<String>,
     has_guide: bool,
+    sha256: Option<String>,
 }
 
 /// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"}`.
@@ -1238,6 +1240,39 @@ pub(super) fn color_put(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/rom/sha256?rom=Games/GBA/Game.gba` — the content hash.  Most rows
+/// already have it in the cart metadata; a newly added or renamed ROM is hashed
+/// on first request and cached for the next `/api/roms` response.
+pub(super) fn sha256_get(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let entry = find(shared, request)?;
+        if let Some(digest) = entry.sha256 {
+            return Ok(Response::json(200, json!({"sha256": digest})));
+        }
+        let path = shared.root.join(&entry.rom);
+        let digest = crate::rom_id::sha256_file(&path)
+            .map_err(|error| Response::error(500, format!("计算 SHA256 失败：{error}")))?;
+        if let Some(meta) = slot_store::cart_meta::read(
+            &shared.root,
+            entry.cart.platform,
+            &path,
+            &entry.cart.stem,
+        ) {
+            if let (Some(size), Some(mtime)) = (meta.size, meta.mtime) {
+                let _ = slot_store::cart_meta::set_sha256(
+                    &shared.root,
+                    &path,
+                    &digest,
+                    size,
+                    mtime,
+                );
+            }
+        }
+        Ok(Response::json(200, json!({"sha256": digest})))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `PUT /api/rom/cheat?rom=Games/GBA/Game.gba` — JSON
 /// `{"cheat":"Cheats/GBA/mgba/Game.cht"}`.  An empty string clears the override
 /// and restores the conventional `Cheats/<platform>/<core>/<stem>.cht` lookup.
@@ -1258,6 +1293,7 @@ pub(super) fn cheat_put(shared: &Shared, request: &Request) -> Response {
                 meta.cheat = None;
             })
             .map_err(|e| Response::error(500, format!("写入卡带元数据失败：{e}")))?;
+            shared.touch_library_changed();
             return Ok(Response::json(200, json!({"ok": true, "cheat": null})));
         }
         if raw.len() > MAX_ROM_PATH_BYTES || raw.contains('\\') || raw.contains('\0') {
@@ -1287,13 +1323,83 @@ pub(super) fn cheat_put(shared: &Shared, request: &Request) -> Response {
             meta.cheat = Some(stored.clone());
         })
         .map_err(|e| Response::error(500, format!("写入卡带元数据失败：{e}")))?;
+        shared.touch_library_changed();
         Ok(Response::json(200, json!({"ok": true, "cheat": stored})))
     })();
     handled.unwrap_or_else(|response| response)
 }
 
-fn labels_file(root: &Path, cart: &Cart, extension: &str) -> PathBuf {
-    root.join(slot_store::cart_meta::asset_dir(extension))
+/// `PUT /api/rom/cheat/upload?rom=Games/GBA/Game.gba[&path=...]` — raw UTF-8
+/// `.cht` bytes.  Without `path` it writes the conventional
+/// `Cheats/<platform>/<core>/<stem>.cht`; either way the per-game metadata
+/// points at the file that was just written.
+pub(super) fn cheat_upload(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        if request.body.is_empty() {
+            return Err(Response::error(400, "金手指文件为空"));
+        }
+        if request.body.len() > CHEAT_MAX_BYTES {
+            return Err(Response::error(
+                413,
+                format!("金手指超过 {}MB 上限", CHEAT_MAX_BYTES / (1024 * 1024)),
+            ));
+        }
+        if std::str::from_utf8(&request.body).is_err() {
+            return Err(Response::error(400, "金手指必须是 UTF-8 文本文件"));
+        }
+        let entry = find(shared, request)?;
+        let custom = http::query_param(request, "path")
+            .map_err(|error| Response::error(error.status, error.message))?
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        let target = if custom.is_empty() {
+            let core = slot_store::Core::options_for(entry.cart.platform)
+                .first()
+                .map(|core| core.as_str())
+                .unwrap_or("mgba");
+            let path = shared
+                .root
+                .join("Cheats")
+                .join(entry.cart.platform.dir_name())
+                .join(core)
+                .join(format!("{}.cht", entry.cart.stem));
+            checked_target(&shared.root, &path)?
+        } else {
+            if custom.len() > MAX_ROM_PATH_BYTES
+                || custom.contains('\\')
+                || custom.contains('\0')
+                || !custom.to_ascii_lowercase().ends_with(".cht")
+            {
+                return Err(Response::error(400, "金手指路径不合法"));
+            }
+            let relative = Path::new(&custom);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|component| !matches!(component, Component::Normal(_)))
+            {
+                return Err(Response::error(400, "金手指路径不合法"));
+            }
+            checked_target(&shared.root, &shared.root.join(relative))?
+        };
+        slot_store::atomic_write(&target, &request.body)
+            .map_err(|error| Response::error(500, format!("写入金手指失败：{error}")))?;
+        let stored = slot_store::cart_meta::relative(&shared.root, &target);
+        slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
+            meta.cheat = Some(stored.clone());
+        })
+        .map_err(|error| Response::error(500, format!("写入卡带元数据失败：{error}")))?;
+        shared.touch_library_changed();
+        Ok(Response::json(
+            200,
+            json!({"ok": true, "cheat": stored, "size": request.body.len()}),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+fn labels_file(root: &Path, cart: &Cart, extension: &str) -> PathBuf {    root.join(slot_store::cart_meta::asset_dir(extension))
         .join(cart.platform.dir_name())
         .join(format!("{}.{extension}", cart.stem))
 }
@@ -2008,6 +2114,7 @@ fn entry_value(entry: &Entry) -> Value {
         "cover_width": entry.cover_width,
         "cover_height": entry.cover_height,
         "color": entry.color,
+        "sha256": entry.sha256,
     })
 }
 
@@ -2062,6 +2169,7 @@ fn collect(root: &Path) -> Result<Vec<Entry>, Response> {
             cheat,
             guide,
             has_guide,
+            sha256: meta.and_then(|meta| meta.sha256.clone()),
         });
     }
     Ok(entries)

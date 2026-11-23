@@ -111,6 +111,138 @@ pub fn clear_last_run(root: &Path) {
     let _ = std::fs::remove_file(root.join(LAST_RUN_REL));
 }
 
+/// The hotspot band chosen in Network → Hotspot band.  A small sidecar file
+/// rather than `config.toml`: the device UI owns it, and an interrupted write
+/// must not affect WebDAV settings.
+pub const LINK_BAND_REL: &str = "linkSlot/Config/link_band.txt";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkBand {
+    #[default]
+    FiveGhz,
+    TwoPointFourGhz,
+}
+
+impl LinkBand {
+    pub fn frequency(self) -> u32 {
+        match self {
+            LinkBand::FiveGhz => 5745,
+            LinkBand::TwoPointFourGhz => 2412,
+        }
+    }
+
+    pub fn file_value(self) -> &'static str {
+        match self {
+            LinkBand::FiveGhz => "5g",
+            LinkBand::TwoPointFourGhz => "2.4g",
+        }
+    }
+}
+
+pub fn read_link_band(root: &Path) -> LinkBand {
+    std::fs::read_to_string(root.join(LINK_BAND_REL))
+        .ok()
+        .map(|text| match text.trim().to_ascii_lowercase().as_str() {
+            "2.4g" | "2g" | "24" | "2.4" => LinkBand::TwoPointFourGhz,
+            _ => LinkBand::FiveGhz,
+        })
+        .unwrap_or_default()
+}
+
+pub fn write_link_band(root: &Path, band: LinkBand) -> Result<(), String> {
+    let path = root.join(LINK_BAND_REL);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", dir.display()))?;
+    }
+    atomic_write(&path, format!("{}\n", band.file_value()).as_bytes())
+        .map_err(|error| format!("无法写入热点频段 {}：{error}", path.display()))
+}
+
+/// Clock/timezone ownership flags.  `timezone_explicit` means the player
+/// changed the timezone themselves, so an IP-based lookup must not overwrite
+/// it unless `force_network_time` is enabled.
+pub const CLOCK_CFG_REL: &str = "linkSlot/Config/clock.toml";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClockSettings {
+    pub timezone_explicit: bool,
+    pub force_network_time: bool,
+}
+
+pub fn read_clock_settings(root: &Path) -> ClockSettings {
+    let Ok(text) = std::fs::read_to_string(root.join(CLOCK_CFG_REL)) else {
+        return ClockSettings::default();
+    };
+    let mut settings = ClockSettings::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let on = matches!(value.trim(), "1" | "true" | "yes");
+        match key.trim() {
+            "timezone_explicit" => settings.timezone_explicit = on,
+            "force_network_time" => settings.force_network_time = on,
+            _ => {}
+        }
+    }
+    settings
+}
+
+pub fn write_clock_settings(root: &Path, settings: &ClockSettings) -> Result<(), String> {
+    let path = root.join(CLOCK_CFG_REL);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
+    }
+    let body = format!(
+        "# linkSlot clock settings\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync\ntimezone_explicit = {}\nforce_network_time = {}\n",
+        settings.timezone_explicit as u8, settings.force_network_time as u8
+    );
+    atomic_write(&path, body.as_bytes())
+        .map_err(|error| format!("无法写入时钟设置：{error}"))
+}
+
+/// Whether this machine's radio advertises any 5 GHz channel.
+///
+/// `iw phy` is the cheapest source of truth and is already used by the
+/// diagnostics helpers.  If the command is unavailable we keep the old,
+/// optimistic answer: both bands remain selectable rather than locking a
+/// capable device out of 5 GHz.
+pub fn five_ghz_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(detect_five_ghz)
+}
+
+#[cfg(feature = "device")]
+fn detect_five_ghz() -> bool {
+    for args in [["phy"], ["list"]] {
+        let Ok(output) = Command::new("iw").args(args).output() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        for token in text.split_whitespace() {
+            let Some(freq) = token.strip_suffix("MHz") else {
+                continue;
+            };
+            if let Ok(freq) = freq.parse::<u32>() {
+                if (4900..5925).contains(&freq) {
+                    return true;
+                }
+            }
+        }
+        if output.status.success() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(feature = "device"))]
+fn detect_five_ghz() -> bool {
+    true
+}
+
 /// The name this device shows to a link peer.
 ///
 /// Its own small file rather than a `config.toml` field: the name is set from
@@ -1024,6 +1156,51 @@ pub fn activate_saved_wifi(root: &Path, ssid: &str) -> Result<(), String> {
     write_wifi(root, ssid, &psk)
 }
 
+/// Remove one saved network from the sidecar (and the legacy single-network
+/// profile when it points at the same SSID).  The live connection is left
+/// alone: the Web API refuses to forget the network the device is using.
+///
+/// Returns `false` when the SSID was not saved.
+pub fn forget_saved_wifi(root: &Path, ssid: &str) -> Result<bool, String> {
+    validate_ssid(ssid)?;
+    let mut file = read_wifi_saved_file(root)?.unwrap_or_default();
+    let before = file.saved.len();
+    file.saved.retain(|entry| entry.ssid != ssid);
+    let removed_sidecar = file.saved.len() != before;
+    if file.active == ssid {
+        file.active = file
+            .saved
+            .first()
+            .map(|entry| entry.ssid.clone())
+            .unwrap_or_default();
+    }
+    let removed_raw = existing_raw(root).ssid == ssid;
+    if !removed_sidecar && !removed_raw {
+        return Ok(false);
+    }
+    save_wifi_saved_file(root, &file)?;
+    if removed_raw {
+        // `read_saved_wifi` falls back to the legacy `[wifi]` profile, so clear
+        // it as well or the forgotten SSID would reappear in the list.
+        let text = ensure_config(root)?;
+        let edits = [
+            Edit {
+                section: Section::Wifi,
+                key: "ssid",
+                value: EditValue::Str(""),
+            },
+            Edit {
+                section: Section::Wifi,
+                key: "psk",
+                value: EditValue::Str(""),
+            },
+        ];
+        let updated = apply_edits(&text, &edits);
+        write_config(root, &updated)?;
+    }
+    Ok(true)
+}
+
 fn wifi_saved_path(root: &Path) -> PathBuf {
     root.join(WIFI_SAVED_REL)
 }
@@ -1776,6 +1953,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clock_settings_round_trip_and_default_to_automatic() {
+        let dir = temp_root();
+        let defaults = read_clock_settings(dir.path());
+        assert!(!defaults.timezone_explicit);
+        assert!(!defaults.force_network_time);
+        write_clock_settings(
+            dir.path(),
+            &ClockSettings {
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        let saved = read_clock_settings(dir.path());
+        assert!(saved.timezone_explicit);
+        assert!(saved.force_network_time);
+    }
+
+    #[test]
+    fn hotspot_band_round_trips_through_its_own_file() {
+        let dir = temp_root();
+        assert_eq!(read_link_band(dir.path()), LinkBand::FiveGhz);
+        write_link_band(dir.path(), LinkBand::TwoPointFourGhz).unwrap();
+        assert_eq!(read_link_band(dir.path()), LinkBand::TwoPointFourGhz);
+        assert_eq!(read_link_band(dir.path()).frequency(), 2412);
+    }
+
+    #[test]
+    fn a_blank_hotspot_band_file_keeps_the_fast_default() {
+        let dir = temp_root();
+        let path = dir.path().join(LINK_BAND_REL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "  \n").unwrap();
+        assert_eq!(read_link_band(dir.path()), LinkBand::FiveGhz);
+    }
+
+    #[test]
     fn a_device_name_round_trips_through_its_own_file() {
         let dir = temp_root();
         let saved = write_device_name(dir.path(), " 客厅机 ").expect("write name");
@@ -2135,6 +2349,19 @@ this line is not toml
         assert_eq!(config.wifi.ssid, "home");
         assert!(config.wifi.psk_set);
         assert_eq!(read_saved_wifi(root.path())[0].ssid, "home");
+    }
+
+    #[test]
+    fn forgetting_a_saved_wifi_removes_its_sidecar_and_legacy_profile() {
+        let root = temp_root();
+        write_wifi(root.path(), "home", "secret123").expect("home");
+        write_wifi(root.path(), "office", "office123").expect("office");
+        assert!(forget_saved_wifi(root.path(), "office").expect("forget office"));
+        let saved = read_saved_wifi(root.path());
+        assert_eq!(saved.len(), 1, "office should be gone: {saved:?}");
+        assert_eq!(saved[0].ssid, "home");
+        assert_eq!(read(root.path()).wifi.ssid, "");
+        assert!(!forget_saved_wifi(root.path(), "missing").expect("missing"));
     }
 
     #[test]

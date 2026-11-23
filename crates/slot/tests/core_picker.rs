@@ -245,3 +245,24 @@ fn a_sfc_board_with_only_snes9x_is_an_single_information_board() {
     let chip = p.chip(0);
     assert_eq!((chip.seated, chip.across), (Some(Core::Snes9x), 0.5));
 }
+
+#[test]
+fn an_fc_board_can_hold_fceumm_and_the_optional_nestopia() {
+    let mut p = CorePicker::open(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    p.start(0);
+    assert_eq!(p.chip(0).across, 0.0, "fceumm starts in the first socket");
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.seat(), Core::Nestopia);
+    let landed = p.chip(100 + HOP_MS);
+    assert_eq!(landed.seated, Some(Core::Nestopia));
+    assert_eq!(landed.across, 1.0, "nestopia sits in the second socket");
+    assert_eq!(p.press(Press::Keep, 400), Outcome::Write(Core::Nestopia));
+}
+
+#[test]
+fn an_fc_board_with_only_fceumm_is_a_single_information_board() {
+    let p = CorePicker::open(Core::Nes, vec![Core::Nes], 0);
+    assert!(p.is_single());
+    let chip = p.chip(0);
+    assert_eq!((chip.seated, chip.across), (Some(Core::Nes), 0.5));
+}

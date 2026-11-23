@@ -120,6 +120,8 @@ pub enum QuickRow {
     /// the one row outside `QuickRow::ALL`, and `index()` is the enum's
     /// discriminant: keeping `SplitLink` last keeps `Language` inside the value
     /// table.
+    HotspotBand,
+    /// The system language row.  It stays last in QuickRow::ALL.
     Language,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
@@ -127,7 +129,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 86] = [
+    pub const ALL: [QuickRow; 87] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -213,6 +215,7 @@ impl QuickRow {
         QuickRow::ThemeDefault,
         QuickRow::ThemeWeb,
         QuickRow::ThemeWarm,
+        QuickRow::HotspotBand,
         QuickRow::Language,
     ];
 
@@ -285,12 +288,13 @@ impl QuickRow {
         QuickRow::About,
     ];
 
-    pub const NETWORK: [QuickRow; 5] = [
+    pub const NETWORK: [QuickRow; 6] = [
         QuickRow::Wifi,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::CartTransfer,
+        QuickRow::HotspotBand,
     ];
 
     pub const SHELF_KEYS: [QuickRow; 3] = [
@@ -414,7 +418,8 @@ impl QuickRow {
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
             | QuickRow::Rumble
-            | QuickRow::SaveSettings => &QuickRow::GAME,
+            | QuickRow::SaveSettings
+            => &QuickRow::GAME,
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::LoadGba
@@ -428,6 +433,7 @@ impl QuickRow {
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink => &QuickRow::NETWORK,
             // 按键: shortcuts, the mapping page and the pad remap live together.
             QuickRow::Shortcuts
@@ -541,7 +547,7 @@ impl QuickRow {
             QuickRow::BlueLight => "蓝",
             QuickRow::Game => "游",
             QuickRow::SaveSettings => "存",
-            QuickRow::DefaultLoad => "读",
+                QuickRow::DefaultLoad => "读",
             QuickRow::LoadGba => "读",
             QuickRow::LoadGb => "读",
             QuickRow::LoadGbc => "读",
@@ -565,10 +571,11 @@ impl QuickRow {
             QuickRow::Shortcuts => "捷",
             QuickRow::Network => "网",
             QuickRow::Wifi => "W",
-            QuickRow::Web => "Web",
+            QuickRow::Web => "服",
             QuickRow::SyncStorage => "同",
             QuickRow::SyncContent => "云",
             QuickRow::CartTransfer => "传",
+            QuickRow::HotspotBand => "段",
             QuickRow::SplitLink => "联",
             QuickRow::Theme => "主",
             QuickRow::ThemeDefault => "色",
@@ -633,7 +640,7 @@ impl QuickRow {
             QuickRow::BlueLight => "B",
             QuickRow::Game => "G",
             QuickRow::SaveSettings => "S",
-            QuickRow::DefaultLoad => "L",
+                QuickRow::DefaultLoad => "L",
             QuickRow::LoadGba => "L",
             QuickRow::LoadGb => "L",
             QuickRow::LoadGbc => "L",
@@ -657,10 +664,11 @@ impl QuickRow {
             QuickRow::Shortcuts => "K",
             QuickRow::Network => "N",
             QuickRow::Wifi => "W",
-            QuickRow::Web => "Web",
+            QuickRow::Web => "S",
             QuickRow::SyncStorage => "M",
             QuickRow::SyncContent => "C",
             QuickRow::CartTransfer => "T",
+            QuickRow::HotspotBand => "B",
             QuickRow::SplitLink => "L",
             QuickRow::Theme => "T",
             QuickRow::ThemeDefault => "P",
@@ -722,7 +730,7 @@ impl QuickRow {
             QuickRow::Brightness => '\u{f185}',
             QuickRow::BlueLight => '\u{f0eb}',
             QuickRow::Game => '\u{f11b}',
-            QuickRow::SaveSettings
+                QuickRow::SaveSettings
             | QuickRow::SaveGba
             | QuickRow::SaveGb
             | QuickRow::SaveGbc => '\u{f0c7}',
@@ -746,6 +754,7 @@ impl QuickRow {
             QuickRow::SyncStorage => '\u{f0c2}',
             QuickRow::SyncContent => '\u{f0c2}',
             QuickRow::CartTransfer => '\u{f0c7}',
+            QuickRow::HotspotBand => '\u{f1eb}',
             QuickRow::SplitLink => '\u{f0c1}',
             QuickRow::Theme
             | QuickRow::ThemeDefault
@@ -815,7 +824,8 @@ impl QuickRow {
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
             | QuickRow::Rumble
-            | QuickRow::SaveSettings => Some(QuickRow::Game),
+            | QuickRow::SaveSettings
+            => Some(QuickRow::Game),
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
             | QuickRow::LoadGba
@@ -860,6 +870,7 @@ impl QuickRow {
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::CartTransfer
+            | QuickRow::HotspotBand
             | QuickRow::SplitLink => Some(QuickRow::Network),
             QuickRow::DateTime
             | QuickRow::Language
@@ -918,7 +929,7 @@ impl QuickRow {
             QuickRow::BlueLight => "device.quick.label.blue_light",
             QuickRow::Game => "device.quick.label.game",
             QuickRow::SaveSettings => "device.quick.label.save_settings",
-            QuickRow::LoadGba => "device.quick.label.load_gba",
+                QuickRow::LoadGba => "device.quick.label.load_gba",
             QuickRow::SaveGba => "device.quick.label.save_gba",
             QuickRow::LoadGb => "device.quick.label.load_gb",
             QuickRow::SaveGb => "device.quick.label.save_gb",
@@ -972,6 +983,7 @@ impl QuickRow {
             QuickRow::ControlPreset => "device.quick.label.control_preset",
             QuickRow::SyncContent => "device.quick.label.sync_content",
             QuickRow::CartTransfer => "device.quick.label.cart_transfer",
+            QuickRow::HotspotBand => "device.quick.label.hotspot_band",
             QuickRow::ShortcutReset => "device.quick.label.shortcut_reset",
             QuickRow::DisplayPanel => "device.quick.label.display_panel",
             QuickRow::DisplayEffects => "device.quick.label.display_effects",

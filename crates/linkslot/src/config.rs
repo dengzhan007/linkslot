@@ -413,11 +413,6 @@ impl Config {
         }
         Ok(())
     }
-
-    /// True when WebDAV URLs in this config are HTTP (no TLS needed).
-    pub fn is_plain_http(&self) -> bool {
-        !self.endpoint.tls
-    }
 }
 
 /// Apply the optional named-profile sidecar.  The sidecar is authoritative for

@@ -10,13 +10,25 @@
   var WRITE_HEADERS = { 'X-Slot-Web': '1' };
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
-  var POLL_MS = 5000;
-  var TABS = ['overview', 'roms', 'saves', 'files', 'sync', 'mods', 'network', 'settings', 'about'];
+  var STATUS_POLL_MS = 30000;
+  var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
+  // Old bookmarks keep working after the menu merge: #achievements opens the
+  // library's achievements view, #network and #about open a settings sub-tab.
+  var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
+  var SETTINGS_TABS = ['general', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
 
   var state = {
     modGroupsClosed: {},
+    romsView: 'library',
+    settingsTab: 'general',
+    savesQuery: '',
+    savesSort: 'recent',
+    filesQuery: '',
+    filesSort: 'name',
+    fileMove: null,
+    fileAction: null,
     status: null,
     saves: null,
     files: null,
@@ -33,6 +45,9 @@
     savesView: null,
     selectedRom: null,
     frontEditor: null,
+    frontCardTarget: null,
+    romAchToken: 0,
+    romShaToken: 0,
     coverGame: null,
     coverImage: null,
     coverZoom: 1,
@@ -55,6 +70,10 @@
     modsBusy: false,
     upgrade: null,
     upgradeBusy: false,
+    packs: [],
+    packsBusy: false,
+    packFilter: 'all',
+    packBatchFiles: [],
     upgradeXhr: null,
     uploadBusy: false,
     uploadInline: false,
@@ -62,7 +81,9 @@
     gameExportPending: null,
     uploadXhr: null,
     toastTimer: null,
-    offlineNotified: false
+    offlineNotified: false,
+    achGame: null,
+    achTab: 'public'
   };
 
   // ------------------------------------------------------------------ i18n
@@ -128,12 +149,6 @@
     }
     var langSelect = $('webLanguage');
     if (langSelect) langSelect.value = i18n.lang;
-    var zhDocs = $('modsApiCard');
-    var enDocs = $('modsApiCardEn');
-    var internalDocs = $('modsInternalApiCard');
-    if (zhDocs) zhDocs.hidden = i18n.lang === 'en-US';
-    if (enDocs) enDocs.hidden = i18n.lang !== 'en-US';
-    if (internalDocs) internalDocs.hidden = i18n.lang === 'en-US';
     var brand = document.querySelector('.brand-sub');
     if (brand) brand.textContent = t('web.page.brandSub');
     var title = document.querySelector('title');
@@ -192,6 +207,21 @@
 
   function cacheBust(url) {
     return url + (String(url).indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+  }
+
+  /// The cover URL used by both the library tile and the detail dialog.  Reuse
+  /// the file's mtime instead of Date.now() so opening a game hits the image
+  /// the browser already cached for its tile instead of issuing (and possibly
+  /// losing) a second request on the handheld.
+  function romCoverUrl(game) {
+    if (!game || !game.cover) return '';
+    var url = String(game.cover);
+    return (
+      url +
+      (url.indexOf('?') >= 0 ? '&' : '?') +
+      't=' +
+      encodeURIComponent(String(game.mtime || 0))
+    );
   }
 
   function pad2(number) {
@@ -495,14 +525,143 @@
 
   // ------------------------------------------------------------------- Tab
 
+  function hashName() {
+    return (window.location.hash || '').replace(/^#/, '');
+  }
+
   function currentTab() {
-    var hash = (window.location.hash || '').replace(/^#/, '');
+    var hash = hashName();
+    if (Object.prototype.hasOwnProperty.call(TAB_ALIASES, hash)) {
+      return TAB_ALIASES[hash];
+    }
     return TABS.indexOf(hash) >= 0 ? hash : 'overview';
+  }
+
+  function currentRomsView() {
+    var hash = hashName();
+    if (hash === 'achievements') return 'achievements';
+    if (hash === 'roms') return 'library';
+    return state.romsView === 'achievements' ? 'achievements' : 'library';
+  }
+
+  function currentSettingsTab() {
+    var hash = hashName();
+    if (hash === 'network') return 'network';
+    if (hash === 'about') return 'about';
+    return SETTINGS_TABS.indexOf(state.settingsTab) >= 0 ? state.settingsTab : 'general';
+  }
+
+  function showModPanel(name) {
+    state.modTab = name === 'mods' ? 'mods' : 'packs';
+    var panels = document.querySelectorAll('[data-modpanel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-modpanel') !== state.modTab;
+    }
+    var tabs = document.querySelectorAll('[data-modtab]');
+    for (var j = 0; j < tabs.length; j += 1) {
+      var active = tabs[j].getAttribute('data-modtab') === state.modTab;
+      tabs[j].classList.toggle('active', active);
+      tabs[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (state.modTab === 'mods') loadMods();
+    else loadPacks();
+  }
+
+  function bindModTabs() {
+    var tabs = document.querySelectorAll('[data-modtab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener('click', function () {
+        showModPanel(this.getAttribute('data-modtab'));
+      });
+    }
+  }
+
+  /// The library hosts two views: the game grid and the achievements page.
+  /// Both are loaded lazily so opening the library never fetches achievements.
+  function showRomsView(view) {
+    var wanted = view === 'achievements' ? 'achievements' : 'library';
+    state.romsView = wanted;
+    var panels = document.querySelectorAll('[data-roms-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-roms-panel') !== wanted;
+    }
+    var buttons = document.querySelectorAll('[data-roms-view]');
+    for (var j = 0; j < buttons.length; j += 1) {
+      var active = buttons[j].getAttribute('data-roms-view') === wanted;
+      buttons[j].classList.toggle('active', active);
+      buttons[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (wanted === 'library') loadRoms();
+    else showAchTab(state.achTab || 'public');
+  }
+
+  /// Settings sub-tabs pull their own data every time they become visible, so a
+  /// value changed on the device (or elsewhere) is not shown stale.
+  function showSettingsTab(name) {
+    var wanted = SETTINGS_TABS.indexOf(name) >= 0 ? name : 'general';
+    state.settingsTab = wanted;
+    var panels = document.querySelectorAll('[data-settings-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-settings-panel') !== wanted;
+    }
+    var buttons = document.querySelectorAll('[data-settings-tab]');
+    for (var j = 0; j < buttons.length; j += 1) {
+      var active = buttons[j].getAttribute('data-settings-tab') === wanted;
+      buttons[j].classList.toggle('active', active);
+      buttons[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (wanted === 'general') {
+      loadWebSettings();
+      loadBackdrops();
+      loadClock();
+    } else if (wanted === 'network') {
+      loadNetworkStatus();
+    } else if (wanted === 'maintenance') {
+      loadUpgradeStatus();
+      loadWebSettings();
+      loadCryptoKeyStatus();
+      loadSync();
+    } else {
+      renderAbout();
+      loadUpgradeStatus();
+    }
+    if (!state.status) refreshStatus().catch(function () {});
+  }
+
+  function bindPageSwitches() {
+    var romsButtons = document.querySelectorAll('[data-roms-view]');
+    for (var i = 0; i < romsButtons.length; i += 1) {
+      romsButtons[i].addEventListener('click', function () {
+        var view = this.getAttribute('data-roms-view');
+        var hash = view === 'achievements' ? '#achievements' : '#roms';
+        if (window.location.hash !== hash) window.location.hash = hash;
+        else showRomsView(view);
+      });
+    }
+    var settingsButtons = document.querySelectorAll('[data-settings-tab]');
+    for (var j = 0; j < settingsButtons.length; j += 1) {
+      settingsButtons[j].addEventListener('click', function () {
+        var tab = this.getAttribute('data-settings-tab');
+        state.settingsTab = tab;
+        // The menu has one #settings entry; the sub-tab lives in memory so the
+        // back button does not walk through every settings section.
+        try {
+          window.history.replaceState(null, '', '#settings');
+        } catch (error) {
+          /* file:// or a locked history still keeps the in-memory state */
+        }
+        showSettingsTab(tab);
+      });
+    }
   }
 
   function showTab(tab) {
     if (tab !== 'mods') { closeModDetail(); closeModUi(); }
-    if (tab !== 'files') closeFilePreview();
+    if (tab !== 'files') {
+      closeFilePreview();
+      closeMoveDialog();
+      closeFileAction();
+    }
     var tabs = document.querySelectorAll('.tab');
     for (var index = 0; index < tabs.length; index += 1) {
       tabs[index].classList.toggle('active', tabs[index].getAttribute('data-tab') === tab);
@@ -515,20 +674,17 @@
       refreshStatus().catch(function () {});
       loadRecentLog();
     } else if (tab === 'roms') {
-      loadRoms();
+      showRomsView(currentRomsView());
     } else if (tab === 'saves') {
       loadSaves();
-    } else if (tab === 'files') {
-      loadFiles();
     } else if (tab === 'sync') {
       loadSync();
     } else if (tab === 'mods') {
-      loadMods();
-    } else if (tab === 'network') {
-      loadNetworkStatus();
-    } else if (tab === 'about') {
-      renderAbout();
-      loadUpgradeStatus();
+      showModPanel(state.modTab || 'packs');
+    } else if (tab === 'files') {
+      loadFiles();
+    } else if (tab === 'settings') {
+      showSettingsTab(currentSettingsTab());
     }
   }
 
@@ -588,17 +744,12 @@
     $('ovWifi').textContent = network.connected ? network.ssid || t('web.overview.connected') : t('web.overview.disconnected');
     $('ovIp').textContent = network.ip || t('web.overview.no_ipv4');
     $('ovUrl').textContent = web.url || '—';
-    $('ovUrl2').textContent = web.url || '—';
     $('ovGames').textContent = String(storage.games || 0);
     $('ovCounts').textContent = t('web.overview.states_saves', { states: storage.states || 0, battery: storage.battery || 0 });
     $('ovWritable').textContent = status.writable ? t('web.overview.writable') : t('web.overview.readonly_game');
     $('ovWritable').className = 'v ' + (status.writable ? 'ok' : 'warn');
     $('ovUptime').textContent = t('web.overview.running', { duration: fmtUptime(status.uptime_secs) });
     $('ovPlaytime').textContent = fmtDuration(storage.playtime_seconds);
-    $('ovVersion').textContent = status.slot || '—';
-    $('ovLinkVersion').textContent = status.linkslot || 'unknown';
-    $('ovStates').textContent = String(storage.states || 0);
-    $('ovBattery').textContent = String(storage.battery || 0);
 
     renderAbout();
   }
@@ -612,6 +763,306 @@
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
     renderUpgradeStatus();
+  }
+
+  // -------------------------------------------------------------- 成就页
+
+  var achGames = [];
+
+  var ACH_ACCENTS = {
+    'builtin:first-launch': '#00d4aa',
+    'builtin:play-1h': '#4fc3f7',
+    'builtin:play-5h': '#f2b84b',
+    'builtin:launch-10': '#a78bfa',
+    'builtin:launch-30': '#ff6b6b'
+  };
+
+  function showAchTab(tab) {
+    var wanted = tab === 'pack' ? 'pack' : 'public';
+    state.achTab = wanted;
+    var tabs = document.querySelectorAll('[data-ach-tab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      var active = tabs[i].getAttribute('data-ach-tab') === wanted;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    var panels = document.querySelectorAll('[data-ach-panel]');
+    for (var j = 0; j < panels.length; j += 1) {
+      panels[j].hidden = panels[j].getAttribute('data-ach-panel') !== wanted;
+    }
+    if (wanted === 'public') {
+      loadPublicAchievements();
+    } else {
+      loadAchievements();
+    }
+  }
+
+  function loadPublicAchievements() {
+    var list = $('publicAchList');
+    if (!list) return;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    var summary = $('publicAchSummary');
+    if (summary) summary.textContent = '';
+    api('/api/achievements/public')
+      .then(renderPublicAchievements)
+      .catch(function (error) {
+        list.textContent = t('web.achievements.publicLoadFailed');
+        showError(error, t('web.achievements.publicLoadFailed'));
+      });
+  }
+
+  function renderPublicAchievements(data) {
+    var list = $('publicAchList');
+    if (!list) return;
+    var info = (data && data.summary) || {};
+    var summary = $('publicAchSummary');
+    if (summary) {
+      summary.textContent = t('web.achievements.publicSummary', {
+        games: info.games || 0,
+        points: info.points || 0,
+        total_points: info.total_points || 0
+      });
+    }
+    var achievements = (data && data.achievements) || [];
+    list.innerHTML = '';
+    achievements.forEach(function (achievement) {
+      var games = achievement.games || [];
+      var card = document.createElement('div');
+      card.className = 'public-ach-card';
+      card.setAttribute('data-ach-id', achievement.id || '');
+      card.style.borderLeftColor = ACH_ACCENTS[achievement.id] || 'var(--accent)';
+
+      var head = document.createElement('div');
+      head.className = 'public-ach-head';
+
+      if (achievement.badge) {
+        var badge = document.createElement('img');
+        badge.className = 'public-ach-badge';
+        badge.src = achievement.badge;
+        badge.alt = '';
+        badge.loading = 'lazy';
+        badge.onerror = function () { badge.remove(); };
+        head.appendChild(badge);
+      }
+
+      var body = document.createElement('div');
+      body.className = 'public-ach-body';
+      var name = document.createElement('div');
+      name.className = 'public-ach-name';
+      name.textContent = achievement.title || achievement.id || '';
+      var desc = document.createElement('div');
+      desc.className = 'public-ach-desc';
+      desc.textContent = achievement.description || '';
+      var meta = document.createElement('div');
+      meta.className = 'public-ach-meta';
+      meta.textContent = t('web.achievements.pointsValue', {
+        points: achievement.points || 0
+      });
+      body.appendChild(name);
+      body.appendChild(desc);
+      body.appendChild(meta);
+      head.appendChild(body);
+
+      var count = document.createElement('span');
+      count.className = 'public-ach-count';
+      count.textContent = t('web.achievements.publicGames', { count: games.length });
+      head.appendChild(count);
+      card.appendChild(head);
+
+      var gameList = document.createElement('div');
+      gameList.className = 'public-ach-games';
+      if (!games.length) {
+        var empty = document.createElement('span');
+        empty.className = 'muted small';
+        empty.textContent = t('web.achievements.publicEmpty');
+        gameList.appendChild(empty);
+      } else {
+        games.forEach(function (game, index) {
+          var chip = document.createElement('span');
+          chip.className = 'public-game' + (index >= 4 ? ' extra' : '');
+          var platform = document.createElement('span');
+          platform.className = 'public-game-platform';
+          platform.textContent = game.platform || '';
+          var title = document.createElement('span');
+          title.className = 'public-game-title';
+          title.textContent = game.title || game.stem || '';
+          chip.appendChild(platform);
+          chip.appendChild(title);
+          gameList.appendChild(chip);
+        });
+        if (games.length > 4) {
+          var more = document.createElement('button');
+          more.type = 'button';
+          more.className = 'public-ach-more';
+          more.textContent = t('web.achievements.publicMore', { count: games.length });
+          more.addEventListener('click', function () {
+            var open = card.classList.toggle('show-all');
+            more.textContent = open
+              ? t('web.achievements.publicHide')
+              : t('web.achievements.publicMore', { count: games.length });
+          });
+          gameList.appendChild(more);
+        }
+      }
+      card.appendChild(gameList);
+      list.appendChild(card);
+    });
+  }
+
+  function loadAchievements() {
+    var list = $('achList');
+    var select = $('achGameSelect');
+    if (!list || !select) return;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    $('achSummary').textContent = '';
+    $('achGameHint').textContent = '';
+    $('achBar').style.width = '0%';
+    api('/api/achievements')
+      .then(function (data) {
+        achGames = (data && data.games) || [];
+        if ($('achGameFilter')) $('achGameFilter').value = '';
+        fillAchSelect('');
+      })
+      .catch(function (error) {
+        list.textContent = t('web.achievements.loadFailed');
+        showError(error, t('web.achievements.loadFailed'));
+      });
+  }
+
+  function fillAchSelect(query) {
+    var select = $('achGameSelect');
+    var list = $('achList');
+    var needle = (query || '').trim().toLowerCase();
+    var games = achGames.filter(function (game) {
+      if (!needle) return true;
+      var title = (game.title || '').toLowerCase();
+      var platform = (game.platform || '').toLowerCase();
+      return title.indexOf(needle) >= 0 || platform.indexOf(needle) >= 0;
+    });
+    select.innerHTML = '';
+    if (!games.length) {
+      select.disabled = true;
+      list.textContent = achGames.length
+        ? t('web.achievements.noMatch')
+        : t('web.achievements.noDefs');
+      $('achSummary').textContent = '';
+      $('achBar').style.width = '0%';
+      return;
+    }
+    select.disabled = false;
+    games.forEach(function (game) {
+      var option = document.createElement('option');
+      var identity = game.sha256 || game.stem;
+      option.value = game.platform + '\u0000' + identity;
+      option.textContent =
+        game.title + ' (' + game.platform + ') ' +
+        (game.unlocked || 0) + '/' + (game.total || 0);
+      select.appendChild(option);
+    });
+    var same = function (game) {
+      return game.platform + '\u0000' + (game.sha256 || game.stem) === state.achGame;
+    };
+    var chosen = games.some(same)
+      ? state.achGame
+      : games[0].platform + '\u0000' + (games[0].sha256 || games[0].stem);
+    select.value = chosen;
+    select.onchange = function () {
+      loadAchievementGame(select.value);
+    };
+    loadAchievementGame(chosen);
+  }
+
+  function loadAchievementGame(value) {
+    var list = $('achList');
+    var parts = (value || '').split('\u0000');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return;
+    state.achGame = value;
+    list.innerHTML = '<div class="muted small">' + t('web.common.reading') + '</div>';
+    var identity = parts[1];
+    var is_sha = /^[0-9a-fA-F]{64}$/.test(identity);
+    api(
+      '/api/achievements/game?platform=' +
+        encodeURIComponent(parts[0]) +
+        (is_sha ? '&sha256=' : '&stem=') +
+        encodeURIComponent(identity)
+    )
+      .then(renderAchievementGame)
+      .catch(function (error) {
+        list.textContent = t('web.achievements.gameFailed');
+        showError(error, t('web.achievements.gameFailed'));
+      });
+  }
+
+  function renderAchievementGame(data) {
+    var game = (data && data.game) || {};
+    var summary = (data && data.summary) || {};
+    var unlocked = summary.unlocked || 0;
+    var total = summary.total || 0;
+    var points = summary.points || 0;
+
+    $('achSummary').textContent = t('web.achievements.summary', {
+      unlocked: unlocked,
+      total: total,
+      points: points
+    });
+    $('achGameHint').textContent =
+      (game.title || '') + (game.platform ? ' · ' + game.platform : '');
+    $('achBar').style.width = (total ? Math.round((unlocked * 100) / total) : 0) + '%';
+
+    var list = $('achList');
+    list.innerHTML = '';
+    var rows = (data && data.achievements) || [];
+    if (!rows.length) {
+      list.textContent = t('web.achievements.empty');
+      return;
+    }
+    rows.forEach(function (achievement) {
+      var row = document.createElement('div');
+      row.className = 'ach-row' + (achievement.unlocked ? '' : ' locked');
+
+      var mark = document.createElement('span');
+      mark.className = 'ach-mark';
+      mark.textContent = achievement.unlocked ? '✓' : '○';
+
+      var body = document.createElement('div');
+      body.className = 'ach-body';
+      var name = document.createElement('div');
+      name.className = 'ach-name';
+      name.textContent = achievement.title || achievement.id || '';
+      var desc = document.createElement('div');
+      desc.className = 'ach-desc';
+      desc.textContent = achievement.description || '';
+      body.appendChild(name);
+      body.appendChild(desc);
+
+      var meta = document.createElement('div');
+      meta.className = 'ach-meta';
+      var pts = document.createElement('span');
+      pts.textContent = t('web.achievements.pointsValue', { points: achievement.points });
+      if (achievement.unlocked) pts.className = 'ok';
+      meta.appendChild(pts);
+      if (achievement.unlocked && achievement.at) {
+        var when = document.createElement('span');
+        when.textContent = new Date(achievement.at * 1000).toLocaleString();
+        meta.appendChild(when);
+      }
+
+      row.appendChild(mark);
+      if (achievement.badge) {
+        var badge = document.createElement('img');
+        badge.className = 'ach-badge';
+        badge.src = achievement.badge;
+        badge.alt = '';
+        badge.loading = 'lazy';
+        badge.onerror = function () {
+          badge.remove();
+        };
+        row.appendChild(badge);
+      }
+      row.appendChild(body);
+      row.appendChild(meta);
+      list.appendChild(row);
+    });
   }
 
   function renderUpgradeStatus() {
@@ -767,6 +1218,8 @@
     if (testButton) testButton.disabled = !writable;
     var connectButton = $('connectBtn');
     if (connectButton) connectButton.disabled = !writable;
+    var syncClock = $('syncWebClock');
+    if (syncClock) syncClock.disabled = !writable;
     var romCover = $('romReplaceCover');
     if (romCover) romCover.disabled = !writable;
     var introPick = $('romIntroPick');
@@ -786,10 +1239,14 @@
       var control = $(id);
       if (control) control.disabled = !writable;
     });
-    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel'].forEach(function (id) {
+    ['romColor', 'romColorHex', 'romColorRandom', 'romColorSave', 'romCheatPath', 'romCheatSave', 'romCheatUpload', 'romModel', 'romModelSave', 'frontAdd', 'frontNew', 'frontImport', 'frontModel', 'frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
       var control = $(id);
       if (control) control.disabled = !writable;
     });
+    var frontCardDelete = $('frontCardDelete');
+    if (frontCardDelete) frontCardDelete.disabled = !writable;
+    var frontCardCopy = $('frontCardCopy');
+    if (frontCardCopy) frontCardCopy.disabled = !writable;
     var addGame = $('addGame');
     if (addGame) addGame.disabled = !writable || collectionBusy;
     var collectionImport = $('collectionImport');
@@ -804,10 +1261,31 @@
     for (var index = 0; index < dynamic.length; index += 1) {
       dynamic[index].disabled = !writable;
     }
+    var forgetButtons = document.querySelectorAll('[data-action="forget-wifi"]');
+    for (var forgetIndex = 0; forgetIndex < forgetButtons.length; forgetIndex += 1) {
+      // The connected network stays disabled even when the card is writable.
+      forgetButtons[forgetIndex].disabled =
+        !writable || forgetButtons[forgetIndex].getAttribute('data-network-current') === '1';
+    }
     var fileWrites = document.querySelectorAll('[data-file-write]');
     for (var fileIndex = 0; fileIndex < fileWrites.length; fileIndex += 1) {
       fileWrites[fileIndex].disabled = !writable || state.filesBusy;
     }
+    // Pack installs write to the card too; grey them out with the rest of the
+    // page instead of only rejecting the click with a toast.
+    ['packInstall', 'packFolderPick', 'packFile', 'packFolder'].forEach(function (id) {
+      var control = $(id);
+      if (control) control.disabled = !writable || state.packsBusy;
+    });
+    var packWrites = document.querySelectorAll('[data-pack-write]');
+    for (var packIndex = 0; packIndex < packWrites.length; packIndex += 1) {
+      packWrites[packIndex].disabled = !writable || state.packsBusy;
+    }
+    var moveConfirm = $('fileMoveConfirm');
+    if (moveConfirm) moveConfirm.disabled = !writable || moveIsInvalid();
+    var moveNewFolder = $('fileMoveNewFolder');
+    if (moveNewFolder) moveNewFolder.disabled = !writable;
+    frontQuickBusy(state.frontQuickBusy || false);
     if ($('fileUpload')) $('fileUpload').disabled = !writable || state.filesBusy;
     if ($('upgradeUpload')) {
       $('upgradeUpload').disabled = !writable || state.upgradeBusy;
@@ -940,9 +1418,7 @@
       ? '<img loading="lazy" decoding="async" alt="' +
         esc(t('web.roms.cover_alt', { name: game.stem })) +
         '" src="' +
-        esc(game.cover) +
-        '&amp;t=' +
-        encodeURIComponent(String(game.mtime || 0)) +
+        esc(romCoverUrl(game)) +
         '">'
       : '<span class="rom-cover-empty">' + esc(game.platform) + '</span>';
     return (
@@ -1071,15 +1547,177 @@
     var image = $('romDialogCover');
     var empty = $('romDialogNoCover');
     if (!image || !empty) return;
+    // A broken/missing cover must show the same placeholder as the tile
+    // instead of leaving an empty dark box.
+    image.onload = function () {
+      image.hidden = false;
+      empty.hidden = true;
+    };
+    image.onerror = function () {
+      image.hidden = true;
+      empty.hidden = false;
+    };
     if (game && game.has_cover) {
       image.hidden = false;
       empty.hidden = true;
-      image.src = cacheBust(game.cover);
+      image.src = romCoverUrl(game);
     } else {
       image.hidden = true;
       empty.hidden = false;
       image.removeAttribute('src');
     }
+  }
+
+  function clearRomAchievements() {
+    state.romAchToken += 1;
+    var box = $('romAchievements');
+    if (box) box.hidden = true;
+    var icons = $('romAchIcons');
+    if (icons) icons.textContent = '';
+    var count = $('romAchCount');
+    if (count) count.textContent = '';
+  }
+
+  function loadRomAchievements(game) {
+    clearRomAchievements();
+    var box = $('romAchievements');
+    var icons = $('romAchIcons');
+    var count = $('romAchCount');
+    if (!box || !icons || !count || !game || !game.platform || !game.stem) return;
+    var token = state.romAchToken;
+    var identity = game.sha256
+      ? '&sha256=' + encodeURIComponent(game.sha256)
+      : '&stem=' + encodeURIComponent(game.stem);
+    fetch(
+      '/api/achievements/game?platform=' +
+        encodeURIComponent(game.platform) +
+        identity,
+      { cache: 'no-store' }
+    )
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        if (token !== state.romAchToken || !data) return;
+        renderRomAchievements(data);
+      })
+      .catch(function () {});
+  }
+
+  function renderRomAchievements(data) {
+    var box = $('romAchievements');
+    var icons = $('romAchIcons');
+    var count = $('romAchCount');
+    if (!box || !icons || !count) return;
+    var summary = (data && data.summary) || {};
+    var total = summary.total || 0;
+    var unlocked = summary.unlocked || 0;
+    if (!total) {
+      box.hidden = true;
+      return;
+    }
+    count.textContent = unlocked + ' / ' + total;
+    var list = ((data && data.achievements) || []).filter(function (achievement) {
+      return achievement.unlocked;
+    });
+    list.sort(function (left, right) {
+      return (right.at || 0) - (left.at || 0);
+    });
+    icons.textContent = '';
+    if (!list.length) {
+      var empty = document.createElement('span');
+      empty.className = 'rom-ach-empty';
+      empty.textContent = t('web.rom.achNoneUnlocked');
+      icons.appendChild(empty);
+      box.hidden = false;
+      return;
+    }
+    var shown = list.slice(0, 12);
+    shown.forEach(function (achievement) {
+      var icon = document.createElement('span');
+      icon.className = 'rom-ach-icon';
+      var label = achievement.title || achievement.id || '';
+      var points = achievement.points;
+      icon.title = points
+        ? label + ' · ' + t('web.achievements.pointsValue', { points: points })
+        : label;
+      icon.setAttribute('aria-label', icon.title);
+      if (achievement.badge) {
+        var image = document.createElement('img');
+        image.src = achievement.badge;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.onerror = function () {
+          image.remove();
+          icon.textContent = '✓';
+        };
+        icon.appendChild(image);
+      } else {
+        icon.textContent = '✓';
+      }
+      icons.appendChild(icon);
+    });
+    if (list.length > shown.length) {
+      var more = document.createElement('span');
+      more.className = 'rom-ach-more';
+      more.textContent = '+' + (list.length - shown.length);
+      more.title = t('web.rom.achMoreTitle', { count: list.length - shown.length });
+      icons.appendChild(more);
+    }
+    box.hidden = false;
+  }
+
+  function clearRomSha256() {
+    state.romShaToken += 1;
+    var input = $('romDialogSha256');
+    if (input) {
+      input.value = '';
+      input.placeholder = '—';
+    }
+    var button = $('romCopySha256');
+    if (button) button.disabled = true;
+  }
+
+  function renderRomSha256(game) {
+    var input = $('romDialogSha256');
+    var button = $('romCopySha256');
+    if (!input) return;
+    state.romShaToken += 1;
+    var token = state.romShaToken;
+    input.value = (game && game.sha256) || '';
+    input.placeholder = t('web.rom.sha256Loading');
+    if (button) button.disabled = !input.value;
+    if (!game || game.sha256 || !game.rom) return;
+    fetch('/api/rom/sha256?rom=' + encodePath(game.rom), { cache: 'no-store' })
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        if (token !== state.romShaToken) return;
+        var digest = (data && data.sha256) || '';
+        if (!digest) {
+          input.placeholder = t('web.rom.sha256Failed');
+          return;
+        }
+        game.sha256 = digest;
+        input.value = digest;
+        if (button) button.disabled = false;
+      })
+      .catch(function () {
+        if (token === state.romShaToken) input.placeholder = t('web.rom.sha256Failed');
+      });
+  }
+
+  function copyRomSha256() {
+    var input = $('romDialogSha256');
+    if (!input || !input.value) return;
+    copyPlainText(input.value)
+      .then(function () {
+        toast(t('web.rom.sha256Copied'));
+      })
+      .catch(function () {
+        toast(t('web.files.copyFailed'), 'warn');
+      });
   }
 
   function renderRomAssets(game) {
@@ -1246,22 +1884,6 @@
             openFrontEditor(game, face);
           });
           actions.appendChild(edit);
-          var copy = document.createElement('button');
-          copy.type = 'button';
-          copy.className = 'btn ghost small';
-          copy.textContent = t('web.rom.frontCopy');
-          copy.addEventListener('click', function () {
-            copyFront(game, face);
-          });
-          actions.appendChild(copy);
-          var exportButton = document.createElement('button');
-          exportButton.type = 'button';
-          exportButton.className = 'btn ghost small';
-          exportButton.textContent = t('web.rom.frontExport');
-          exportButton.addEventListener('click', function () {
-            exportFront(game, face);
-          });
-          actions.appendChild(exportButton);
           if (face.id !== data.selected) {
             var use = document.createElement('button');
             use.type = 'button';
@@ -1272,15 +1894,16 @@
             });
             actions.appendChild(use);
           }
-          var remove = document.createElement('button');
-          remove.type = 'button';
-          remove.className = 'btn ghost small';
-          remove.textContent = t('web.rom.frontDelete');
-          remove.addEventListener('click', function () {
-            if (!window.confirm(t('web.rom.frontDelete') + '?')) return;
-            deleteFront(game, face.id);
+          var more = document.createElement('button');
+          more.type = 'button';
+          more.className = 'btn ghost small file-more';
+          more.textContent = '⋯';
+          more.title = t('web.files.more');
+          more.setAttribute('aria-label', t('web.files.more'));
+          more.addEventListener('click', function () {
+            openFrontCardDialog(game, face);
           });
-          actions.appendChild(remove);
+          actions.appendChild(more);
           card.appendChild(actions);
           box.appendChild(card);
         });
@@ -1597,9 +2220,9 @@
     state.frontQuickBusy = !!busy;
     var game = state.selectedRom;
     var remaining = game ? frontQuickRemaining(game) : 5;
-    ['frontQuickCover', 'frontQuickBatch'].forEach(function (id) {
+    ['frontQuickCover', 'frontQuickUpload', 'frontQuickBatch', 'frontAddMore'].forEach(function (id) {
       var button = $(id);
-      if (button) button.disabled = !!busy || remaining <= 0;
+      if (button) button.disabled = !!busy || remaining <= 0 || !isWritable();
     });
   }
 
@@ -1786,6 +2409,44 @@
   }
 
   // ---------------------------------------------------------- front editor
+  function openFrontAddDialog() {
+    var dialog = $('frontAddDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFrontAddDialog() {
+    var dialog = $('frontAddDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openFrontCardDialog(game, face) {
+    state.frontCardTarget = { game: game, face: face };
+    $('frontCardTitle').textContent = face.name || t('web.rom.fronts');
+    $('frontCardSource').textContent =
+      (game.stem || game.file || '') +
+      (face.model && face.model !== 'any' ? ' · ' + face.model : '');
+    var dialog = $('frontCardDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFrontCardDialog() {
+    var dialog = $('frontCardDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.frontCardTarget = null;
+  }
+
+  function runFrontCardAction(action) {
+    var target = state.frontCardTarget;
+    if (!target) return;
+    closeFrontCardDialog();
+    if (action === 'copy') copyFront(target.game, target.face);
+    else if (action === 'export') exportFront(target.game, target.face);
+    else if (action === 'delete') {
+      if (!window.confirm(t('web.rom.frontDelete') + '?')) return;
+      deleteFront(target.game, target.face.id);
+    }
+  }
+
   function frontNewProject(game) {
     var size = frontCanvasSize(game);
     var model = (game.platform || '') === 'FC'
@@ -1797,7 +2458,7 @@
       canvas: { width: size[0], height: size[1] },
       platform: game.platform,
       model: model,
-      name: (game.stem || '') + ' 前盖',
+      name: t('web.rom.frontDefaultName', { name: game.stem || '' }),
       background: '#202028',
       layers: []
     };
@@ -2954,6 +3615,9 @@
     if (!force && editor.dirty && !window.confirm(t('web.frontEditor.discard'))) return;
     var dialog = $('frontEditorDialog');
     if (dialog && dialog.open) dialog.close();
+    if (dialog) dialog.classList.remove('inspector-open');
+    var inspectorToggle = $('frontInspectorToggle');
+    if (inspectorToggle) inspectorToggle.setAttribute('aria-pressed', 'false');
     state.frontEditor = null;
   }
 
@@ -3061,6 +3725,9 @@
     var dialog = $('frontEditorDialog');
     if (dialog) {
       dialog.classList.remove('is-maximized');
+      dialog.classList.remove('inspector-open');
+      var inspectorToggle = $('frontInspectorToggle');
+      if (inspectorToggle) inspectorToggle.setAttribute('aria-pressed', 'false');
       var focus = $('frontEditorFocus');
       if (focus) {
         focus.textContent = t('web.frontEditor.focus');
@@ -3071,7 +3738,7 @@
     renderFrontEditor(editor);
     setFrontZoom(frontFitZoom());
     if (!face) {
-      editor.project.name = (game.stem || '') + ' 前盖';
+      editor.project.name = t('web.rom.frontDefaultName', { name: game.stem || '' });
       $('frontNameInput').value = editor.project.name;
       return;
     }
@@ -3144,6 +3811,16 @@
     if (undo) undo.addEventListener('click', frontUndo);
     var redo = $('frontRedo');
     if (redo) redo.addEventListener('click', frontRedo);
+    // Below 900px the inspector is a drawer; the button is hidden on desktop.
+    var inspectorToggle = $('frontInspectorToggle');
+    if (inspectorToggle) {
+      inspectorToggle.addEventListener('click', function () {
+        var dialog = $('frontEditorDialog');
+        if (!dialog) return;
+        var open = dialog.classList.toggle('inspector-open');
+        inspectorToggle.setAttribute('aria-pressed', open ? 'true' : 'false');
+      });
+    }
     var frontFilePickerOpenUntil = 0;
     var addImage = $('frontAddImage');
     if (addImage) addImage.addEventListener('click', function () {
@@ -3419,6 +4096,50 @@
       })
       .catch(function (error) {
         toast((error && error.message) || t('web.rom.guide_upload_failed'), 'warn');
+      })
+      .then(endUpload);
+  }
+
+  function uploadRomCheat() {
+    var game = state.selectedRom;
+    var input = $('romCheatFile');
+    if (!game || !input || !input.files || !input.files.length) return;
+    if (!isWritable()) {
+      toast(t('web.rom.readonly_cheat'), 'warn');
+      return;
+    }
+    var file = input.files[0];
+    input.value = '';
+    if (!/\.cht$/i.test(file.name || '')) {
+      toast(t('web.rom.cheat_must_cht'), 'warn');
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      toast(t('web.rom.cheat_too_large'), 'warn');
+      return;
+    }
+    var pathInput = $('romCheatPath');
+    var customPath = pathInput ? pathInput.value.trim() : '';
+    var query =
+      '?rom=' +
+      encodePath(game.rom) +
+      (customPath ? '&path=' + encodeURIComponent(customPath) : '');
+    if (!beginUpload(t('web.rom.uploading_cheat'), file.name)) return;
+    uploadWithProgress(
+      'PUT',
+      '/api/rom/cheat/upload' + query,
+      file,
+      'text/plain; charset=utf-8',
+      setUploadProgress
+    )
+      .then(function (data) {
+        game.cheat = (data && data.cheat) || null;
+        game.has_cheat = !!game.cheat;
+        if (pathInput) pathInput.value = game.cheat || '';
+        toast(t('web.rom.cheat_uploaded'));
+      })
+      .catch(function (error) {
+        toast((error && error.message) || t('web.rom.cheat_upload_failed'), 'warn');
       })
       .then(endUpload);
   }
@@ -3705,7 +4426,9 @@
     $('collectionCount').textContent = '0%';
     $('collectionError').textContent = '';
     $('collectionDownload').hidden = true;
-    var chunkSize = 8 * 1024 * 1024;
+    // The server rejects a chunk above the configured upload limit.  A user
+    // may lower that limit below 8 MiB, so the slice must follow it.
+    var chunkSize = Math.min(8 * 1024 * 1024, MAX_UPLOAD_BYTES);
     var offset = 0;
     function chunk() {
       if (collectionUploadCancelled) return Promise.reject(new Error(t('web.collection.cancelled')));
@@ -3821,6 +4544,32 @@
       });
   }
 
+  function showRomPanel(name) {
+    if (name !== 'appearance') {
+      closeFrontAddDialog();
+      closeFrontCardDialog();
+    }
+    var panels = document.querySelectorAll('[data-rom-panel]');
+    for (var i = 0; i < panels.length; i += 1) {
+      panels[i].hidden = panels[i].getAttribute('data-rom-panel') !== name;
+    }
+    var tabs = document.querySelectorAll('[data-rom-tab]');
+    for (var j = 0; j < tabs.length; j += 1) {
+      var active = tabs[j].getAttribute('data-rom-tab') === name;
+      tabs[j].classList.toggle('active', active);
+      tabs[j].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  function bindRomTabs() {
+    var tabs = document.querySelectorAll('[data-rom-tab]');
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener('click', function () {
+        showRomPanel(this.getAttribute('data-rom-tab'));
+      });
+    }
+  }
+
   function openRomDialog(game) {
     if (!game) return;
     state.selectedRom = game;
@@ -3830,6 +4579,7 @@
     $('romDialogFile').value = game.file || '';
     $('romDialogPath').value = game.rom || '';
     $('romDialogSize').value = fmtBytes(game.size);
+    renderRomSha256(game);
     var isFc = String(game.platform || '').toUpperCase() === 'FC';
     var modelField = $('romModelField');
     if (modelField) modelField.hidden = !isFc;
@@ -3839,6 +4589,8 @@
       frontModel.hidden = !isFc;
       frontModel.value = isFc && game.model === 'nes' ? 'nes' : 'any';
     }
+    var frontModelRow = $('frontModelRow');
+    if (frontModelRow) frontModelRow.hidden = !isFc;
     loadFronts(game);
     setRomColor(game.color || '#8fd6c4');
     var cheatInput = $('romCheatPath');
@@ -3847,12 +4599,18 @@
     if (guideInput) guideInput.value = game.guide || '';
     renderRomDialogCover(game);
     renderRomAssets(game);
+    loadRomAchievements(game);
     applyWritable();
     applyPlayWebGate(isWritable());
+    showRomPanel('overview');
     $('romDialog').showModal();
   }
 
   function closeRomDialog() {
+    closeFrontAddDialog();
+    closeFrontCardDialog();
+    clearRomAchievements();
+    clearRomSha256();
     var dialog = $('romDialog');
     if (dialog && dialog.open) dialog.close();
     state.selectedRom = null;
@@ -3882,7 +4640,7 @@
     $('coverZoomText').textContent = '100%';
     $('coverEmpty').hidden = !game.has_cover;
     if (game.has_cover) {
-      loadCoverImage(cacheBust(game.cover));
+      loadCoverImage(romCoverUrl(game));
     } else {
       state.coverImage = null;
       $('coverEmpty').hidden = false;
@@ -4196,7 +4954,10 @@
     )
       .then(function (result) {
         game.size = (result && result.size) || file.size;
+        game.sha256 = (result && result.sha256) || null;
         $('romDialogSize').value = fmtBytes(game.size);
+        renderRomSha256(game);
+        loadRomAchievements(game);
         renderRoms();
         toast(t('web.rom.replaced'), 'ok');
       })
@@ -4288,6 +5049,10 @@
     });
     $('closeRomDialog').addEventListener('click', closeRomDialog);
     $('romDialog').addEventListener('close', function () {
+      closeFrontAddDialog();
+      closeFrontCardDialog();
+      clearRomAchievements();
+      clearRomSha256();
       state.selectedRom = null;
     });
     var romColor = $('romColor');
@@ -4333,6 +5098,24 @@
         if (state.selectedRom) frontQuickAddCover(state.selectedRom);
       });
     }
+    var frontQuickUpload = $('frontQuickUpload');
+    if (frontQuickUpload) {
+      frontQuickUpload.addEventListener('click', function () {
+        var input = $('frontQuickImage');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var frontQuickImageInput = $('frontQuickImage');
+    if (frontQuickImageInput) {
+      frontQuickImageInput.addEventListener('change', function () {
+        var files = frontQuickImageInput.files ? Array.prototype.slice.call(frontQuickImageInput.files) : [];
+        frontQuickImageInput.value = '';
+        if (state.selectedRom && files.length) frontQuickAddFiles(state.selectedRom, [files[0]]);
+      });
+    }
     var frontQuickBatch = $('frontQuickBatch');
     if (frontQuickBatch) {
       frontQuickBatch.addEventListener('click', function () {
@@ -4343,6 +5126,37 @@
         }
       });
     }
+    var frontAddMore = $('frontAddMore');
+    if (frontAddMore) frontAddMore.addEventListener('click', openFrontAddDialog);
+    var frontAddClose = $('frontAddClose');
+    if (frontAddClose) frontAddClose.addEventListener('click', closeFrontAddDialog);
+    var frontAddDialog = $('frontAddDialog');
+    if (frontAddDialog) {
+      frontAddDialog.addEventListener('click', function (event) {
+        if (event.target === frontAddDialog) closeFrontAddDialog();
+      });
+      frontAddDialog.querySelectorAll('.front-add-row').forEach(function (row) {
+        row.addEventListener('click', function () {
+          window.setTimeout(closeFrontAddDialog, 0);
+        });
+      });
+    }
+    var frontCardClose = $('frontCardClose');
+    if (frontCardClose) frontCardClose.addEventListener('click', closeFrontCardDialog);
+    var frontCardDialog = $('frontCardDialog');
+    if (frontCardDialog) {
+      frontCardDialog.addEventListener('click', function (event) {
+        if (event.target === frontCardDialog) closeFrontCardDialog();
+      });
+    }
+    ['frontCardCopy', 'frontCardExport', 'frontCardDelete'].forEach(function (id) {
+      var button = $(id);
+      if (button) {
+        button.addEventListener('click', function () {
+          runFrontCardAction(id === 'frontCardCopy' ? 'copy' : id === 'frontCardExport' ? 'export' : 'delete');
+        });
+      }
+    });
     var frontQuickFit = $('frontQuickFit');
     if (frontQuickFit) {
       frontQuickFit.addEventListener('change', function () {
@@ -4384,6 +5198,20 @@
     }
     var romCheatSave = $('romCheatSave');
     if (romCheatSave) romCheatSave.addEventListener('click', saveRomCheat);
+    var romCheatUpload = $('romCheatUpload');
+    if (romCheatUpload) {
+      romCheatUpload.addEventListener('click', function () {
+        var input = $('romCheatFile');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var romCheatFile = $('romCheatFile');
+    if (romCheatFile) romCheatFile.addEventListener('change', uploadRomCheat);
+    var romCopySha256 = $('romCopySha256');
+    if (romCopySha256) romCopySha256.addEventListener('click', copyRomSha256);
     var romGuideSave = $('romGuideSave');
     if (romGuideSave) romGuideSave.addEventListener('click', saveRomGuide);
     var romGuidePick = $('romGuidePick');
@@ -4559,24 +5387,59 @@
     $('fileBreadcrumb').innerHTML = html;
   }
 
+  function fileEntryMatches(entry) {
+    var needle = (state.filesQuery || '').trim().toLowerCase();
+    if (!needle) return true;
+    return String(entry.name || '').toLowerCase().indexOf(needle) >= 0;
+  }
+
+  function sortedFileEntries(entries) {
+    var sort = state.filesSort;
+    entries.sort(function (left, right) {
+      if (left.is_dir !== right.is_dir) return left.is_dir ? -1 : 1;
+      if (sort === 'size') return (Number(right.size) || 0) - (Number(left.size) || 0);
+      if (sort === 'modified') {
+        return (Number(right.modified) || 0) - (Number(left.modified) || 0);
+      }
+      return String(left.name || '').localeCompare(String(right.name || ''), undefined, {
+        numeric: true,
+        sensitivity: 'base'
+      });
+    });
+    return entries;
+  }
+
   function renderFiles() {
     var data = state.files;
     if (!data) return;
     renderFileBreadcrumb();
-    var entries = data.entries || [];
+    var all = data.entries || [];
+    var entries = sortedFileEntries(all.filter(fileEntryMatches));
+    var filtered = entries.length !== all.length;
     $('fileUp').disabled = data.parent === null || data.parent === undefined;
-    $('fileSummary').textContent = t('web.files.summary', {
-      count: entries.length,
-      path: data.path || t('web.files.root')
-    });
+    if (filtered) {
+      $('fileSummary').textContent = t('web.files.summary_filtered', {
+        shown: entries.length,
+        total: all.length,
+        path: data.path || t('web.files.root')
+      });
+    } else {
+      $('fileSummary').textContent = t('web.files.summary', {
+        count: all.length,
+        path: data.path || t('web.files.root')
+      });
+    }
     $('fileNotice').hidden = !data.truncated;
     $('fileNotice').textContent = data.truncated
-      ? t('web.files.too_many', { count: data.max_entries || entries.length })
+      ? t('web.files.too_many', { count: data.max_entries || all.length })
       : '';
     var root = $('fileList');
     if (!entries.length) {
+      var emptyText = all.length
+        ? t('web.files.none_match')
+        : t('web.files.empty');
       root.innerHTML =
-        '<tr><td colspan="4" class="empty">' + esc(t('web.files.empty')) + '</td></tr>';
+        '<tr><td colspan="4" class="empty">' + esc(emptyText) + '</td></tr>';
       applyWritable();
       return;
     }
@@ -4584,28 +5447,31 @@
     for (var index = 0; index < entries.length; index += 1) {
       var entry = entries[index];
       var size = entry.is_dir ? esc(t('web.files.folder')) : fmtBytes(entry.size);
-      var actions =
-        '<button class="btn ghost small" type="button" data-file-open="' +
-        esc(entry.path) +
-        '">' +
-        esc(entry.is_dir ? t('web.files.open') : t('web.files.preview_download')) +
-        '</button>';
-      if (!entry.is_dir) {
+      var previewable = entry.is_dir || fileIsImage(entry) || fileIsText(entry);
+      var actions = '';
+      // One visible primary action plus the "more" sheet: the rename / move /
+      // delete buttons no longer crowd every row.
+      if (entry.is_dir) {
+        actions +=
+          '<button class="btn ghost small" type="button" data-file-open="' +
+          esc(entry.path) +
+          '">' + esc(t('web.files.open')) + '</button>';
+      } else if (previewable) {
+        actions +=
+          '<button class="btn ghost small" type="button" data-file-open="' +
+          esc(entry.path) +
+          '">' + esc(t('web.files.preview_download')) + '</button>';
+      } else {
         actions +=
           '<button class="btn ghost small" type="button" data-file-download="' +
           esc(entry.path) +
           '">' + esc(t('web.files.download')) + '</button>';
       }
       actions +=
-        '<button class="btn ghost small" type="button" data-file-write data-file-rename="' +
+        '<button class="btn ghost small file-more" type="button" data-file-menu="' +
         esc(entry.path) +
-        '">' + esc(t('web.files.rename')) + '</button>' +
-        '<button class="btn ghost small" type="button" data-file-write data-file-move="' +
-        esc(entry.path) +
-        '">' + esc(t('web.files.move')) + '</button>' +
-        '<button class="btn ghost small danger" type="button" data-file-write data-file-delete="' +
-        esc(entry.path) +
-        '">' + esc(t('web.files.delete')) + '</button>';
+        '" title="' + esc(t('web.files.more')) + '" aria-label="' + esc(t('web.files.more')) +
+        '">⋯</button>';
       html +=
         '<tr class="' +
         (entry.is_dir ? 'is-dir' : '') +
@@ -4639,6 +5505,32 @@
     document.body.appendChild(link);
     link.click();
     link.remove();
+  }
+
+  /// Copy the entry path for pasting into a mod config or a terminal.  The
+  /// page runs on plain HTTP, so `navigator.clipboard` is often unavailable and
+  /// the textarea fallback is the normal path on the handheld LAN.
+  function copyPlainText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', 'readonly');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      try {
+        if (document.execCommand('copy')) resolve();
+        else reject(new Error('copy failed'));
+      } catch (error) {
+        reject(error);
+      } finally {
+        document.body.removeChild(area);
+      }
+    });
   }
 
   function closeFilePreview() {
@@ -4716,20 +5608,214 @@
       });
   }
 
-  function moveBrowserFile(path) {
+  function moveSourceParent(path) {
+    var parts = String(path || '').split('/');
+    parts.pop();
+    return parts.join('/');
+  }
+
+  /// A move to the current folder is a no-op, and a folder cannot move into
+  /// itself; both would be rejected by the API, so disable the button first.
+  function moveIsInvalid() {
+    var move = state.fileMove;
+    if (!move) return true;
+    if (move.dir === moveSourceParent(move.path)) return true;
+    if (move.isDir && (move.dir === move.path || move.dir.indexOf(move.path + '/') === 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  function renderMoveBreadcrumb(path) {
+    var html =
+      '<button class="file-crumb" type="button" data-move-path="">' +
+      esc(t('web.files.card')) +
+      '</button>';
+    var parts = path ? path.split('/') : [];
+    var accumulated = '';
+    for (var index = 0; index < parts.length; index += 1) {
+      accumulated = accumulated ? accumulated + '/' + parts[index] : parts[index];
+      html += '<span class="file-crumb-sep">/</span>';
+      html +=
+        '<button class="file-crumb" type="button" data-move-path="' +
+        esc(accumulated) +
+        '">' +
+        esc(parts[index]) +
+        '</button>';
+    }
+    $('fileMoveBreadcrumb').innerHTML = html;
+  }
+
+  function renderMoveList(data) {
+    var move = state.fileMove;
+    if (!move) return;
+    var dirs = (data.entries || []).filter(function (entry) {
+      return entry.is_dir;
+    });
+    var list = $('fileMoveList');
+    if (!dirs.length) {
+      list.innerHTML =
+        '<tr><td colspan="2" class="empty">' + esc(t('web.files.moveEmpty')) + '</td></tr>';
+    } else {
+      list.innerHTML = dirs
+        .map(function (entry) {
+          return (
+            '<tr><td><button class="file-open" type="button" data-move-enter="' +
+            esc(entry.path) +
+            '"><span class="file-icon">📁</span>' +
+            esc(entry.name) +
+            '</button></td>' +
+            '<td><div class="file-actions"><button class="btn ghost small" type="button" data-move-enter="' +
+            esc(entry.path) +
+            '">' +
+            esc(t('web.files.open')) +
+            '</button></div></td></tr>'
+          );
+        })
+        .join('');
+    }
+    $('fileMoveUp').disabled = data.parent === null || data.parent === undefined;
+    $('fileMoveNewFolder').disabled = !isWritable();
+    $('fileMoveSummary').textContent = t('web.files.moveTarget', {
+      path: data.path || t('web.files.root')
+    });
+    var invalid = moveIsInvalid();
+    $('fileMoveConfirm').disabled = invalid || !isWritable();
+    $('fileMoveHint').textContent = invalid ? t('web.files.moveInvalid') : '';
+  }
+
+  function loadMoveDir(path) {
+    var move = state.fileMove;
+    if (!move) return;
+    move.dir = path || '';
+    $('fileMoveList').innerHTML =
+      '<tr><td colspan="2" class="empty">' + esc(t('web.common.reading')) + '</td></tr>';
+    api('/api/files?path=' + encodePath(move.dir))
+      .then(function (data) {
+        if (state.fileMove !== move) return;
+        move.dir = (data && data.path) || '';
+        move.parent = data ? data.parent : null;
+        renderMoveBreadcrumb(move.dir);
+        renderMoveList(data || {});
+      })
+      .catch(function (error) {
+        if (state.fileMove !== move) return;
+        $('fileMoveList').innerHTML =
+          '<tr><td colspan="2" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
+        showError(error, t('web.error.files_read'));
+      });
+  }
+
+  function openMoveDialog(path) {
     var entry = findFileEntry(path);
     if (!entry) return;
-    var dest = window.prompt(t('web.files.move_prompt'), state.files.path || '');
-    if (dest === null || dest === undefined) return;
-    dest = String(dest).replace(/^\/+|\/+$/g, '');
-    apiWrite('/api/files/move', { path: entry.path, dest: dest })
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    state.fileMove = {
+      path: entry.path,
+      name: entry.name,
+      isDir: !!entry.is_dir,
+      dir: '',
+      parent: null
+    };
+    $('fileMoveSource').textContent = t('web.files.moveSource', { name: entry.name });
+    $('fileMoveHint').textContent = '';
+    $('fileMoveConfirm').disabled = true;
+    var dialog = $('fileMoveDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    loadMoveDir((state.files && state.files.path) || '');
+  }
+
+  function closeMoveDialog() {
+    var dialog = $('fileMoveDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.fileMove = null;
+  }
+
+  function confirmMove() {
+    var move = state.fileMove;
+    if (!move || moveIsInvalid()) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    var button = $('fileMoveConfirm');
+    if (button) button.disabled = true;
+    apiWrite('/api/files/move', { path: move.path, dest: move.dir })
       .then(function () {
         toast(t('web.files.moved'), 'ok');
+        closeMoveDialog();
         loadFiles();
       })
       .catch(function (error) {
         showError(error, t('web.error.move_failed'));
+        if (button) button.disabled = moveIsInvalid() || !isWritable();
       });
+  }
+
+  function openFileAction(path) {
+    var entry = findFileEntry(path);
+    if (!entry) return;
+    state.fileAction = entry;
+    var isDir = !!entry.is_dir;
+    var previewable = !isDir && (fileIsImage(entry) || fileIsText(entry));
+    $('fileActionSource').textContent = entry.path;
+    $('fileActionOpen').hidden = !isDir;
+    $('fileActionPreview').hidden = !previewable;
+    $('fileActionDownload').hidden = isDir;
+    var dialog = $('fileActionDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  function closeFileAction() {
+    var dialog = $('fileActionDialog');
+    if (dialog && dialog.open) dialog.close();
+    state.fileAction = null;
+  }
+
+  function runFileAction(action) {
+    var entry = state.fileAction;
+    if (!entry || !action) return;
+    var path = entry.path;
+    closeFileAction();
+    if (action === 'open') openBrowserFile(path);
+    else if (action === 'preview') openFilePreview(entry);
+    else if (action === 'download') downloadBrowserFile(path);
+    else if (action === 'copy') {
+      copyPlainText(path)
+        .then(function () {
+          toast(t('web.files.copiedPath', { path: path }), 'ok');
+        })
+        .catch(function () {
+          toast(t('web.files.copyFailed'), 'warn');
+        });
+    } else if (action === 'rename') renameBrowserFile(path);
+    else if (action === 'move') moveBrowserFile(path);
+    else if (action === 'delete') deleteBrowserFile(path);
+  }
+
+  function createMoveFolder() {
+    var move = state.fileMove;
+    if (!move) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_mkdir'), 'warn');
+      return;
+    }
+    var name = window.prompt(t('web.files.mkdir_prompt'));
+    if (!name) return;
+    apiWrite('/api/files/mkdir', { path: move.dir || '', name: name })
+      .then(function () {
+        return loadMoveDir(move.dir);
+      })
+      .catch(function (error) {
+        showError(error, t('web.error.mkdir_failed'));
+      });
+  }
+
+  function moveBrowserFile(path) {
+    openMoveDialog(path);
   }
 
   function deleteBrowserFile(path) {
@@ -4861,24 +5947,18 @@
 
   function bindFileBrowser() {
     $('fileList').addEventListener('click', function (event) {
-      var target = event.target;
-      while (target && target !== this && !target.getAttribute) target = target.parentNode;
-      if (!target || target === this) return;
+      var target = event.target.closest('[data-file-open],[data-file-download],[data-file-menu]');
+      if (!target) return;
       var open = target.getAttribute('data-file-open');
       var download = target.getAttribute('data-file-download');
-      var rename = target.getAttribute('data-file-rename');
-      var move = target.getAttribute('data-file-move');
-      var remove = target.getAttribute('data-file-delete');
+      var menu = target.getAttribute('data-file-menu');
       if (open) openBrowserFile(open);
       else if (download) downloadBrowserFile(download);
-      else if (rename) renameBrowserFile(rename);
-      else if (move) moveBrowserFile(move);
-      else if (remove) deleteBrowserFile(remove);
+      else if (menu) openFileAction(menu);
     });
     $('fileBreadcrumb').addEventListener('click', function (event) {
-      var target = event.target;
-      while (target && target !== this && !target.getAttribute) target = target.parentNode;
-      if (!target || target === this) return;
+      var target = event.target.closest('[data-file-path]');
+      if (!target) return;
       var path = target.getAttribute('data-file-path');
       if (path !== null) loadFiles(path);
     });
@@ -4886,8 +5966,17 @@
       if (state.files && state.files.parent !== null && state.files.parent !== undefined) {
         loadFiles(state.files.parent);
       }
-    });    $('fileRefresh').addEventListener('click', function () {
+    });
+    $('fileRefresh').addEventListener('click', function () {
       loadFiles();
+    });
+    $('fileSearch').addEventListener('input', function () {
+      state.filesQuery = this.value;
+      renderFiles();
+    });
+    $('fileSort').addEventListener('change', function () {
+      state.filesSort = this.value;
+      renderFiles();
     });
     $('fileNewFolder').addEventListener('click', createBrowserFolder);
     $('fileUpload').addEventListener('click', function () {
@@ -4904,6 +5993,46 @@
     $('filePreviewDialog').addEventListener('click', function (event) {
       if (event.target === this) closeFilePreview();
     });
+    $('fileMoveClose').addEventListener('click', closeMoveDialog);
+    $('fileMoveCancel').addEventListener('click', closeMoveDialog);
+    $('fileMoveConfirm').addEventListener('click', confirmMove);
+    $('fileMoveDialog').addEventListener('click', function (event) {
+      if (event.target === this) closeMoveDialog();
+    });
+    $('fileMoveDialog').addEventListener('close', function () {
+      state.fileMove = null;
+    });
+    $('fileMoveUp').addEventListener('click', function () {
+      if (state.fileMove && state.fileMove.parent !== null && state.fileMove.parent !== undefined) {
+        loadMoveDir(state.fileMove.parent);
+      }
+    });
+    $('fileMoveNewFolder').addEventListener('click', createMoveFolder);
+    $('fileMoveBreadcrumb').addEventListener('click', function (event) {
+      var target = event.target.closest('[data-move-path]');
+      if (!target) return;
+      var path = target.getAttribute('data-move-path');
+      if (path !== null) loadMoveDir(path);
+    });
+    $('fileMoveList').addEventListener('click', function (event) {
+      var target = event.target.closest('[data-move-enter]');
+      if (!target) return;
+      var path = target.getAttribute('data-move-enter');
+      if (path !== null) loadMoveDir(path);
+    });
+    $('fileActionClose').addEventListener('click', closeFileAction);
+    $('fileActionDialog').addEventListener('click', function (event) {
+      if (event.target === this) closeFileAction();
+    });
+    $('fileActionDialog').addEventListener('close', function () {
+      state.fileAction = null;
+    });
+    var actionButtons = document.querySelectorAll('[data-file-action]');
+    for (var actionIndex = 0; actionIndex < actionButtons.length; actionIndex += 1) {
+      actionButtons[actionIndex].addEventListener('click', function () {
+        runFileAction(this.getAttribute('data-file-action'));
+      });
+    }
   }
 
   function stateUrl(unit, name, extension) {
@@ -4942,7 +6071,63 @@
       });
   }
 
+  /// Newest state/battery timestamp of one unit, used by "recent activity".
+  function saveActivity(unit) {
+    var latest = 0;
+    var groups = [unit.states || [], unit.battery || []];
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      for (var index = 0; index < groups[groupIndex].length; index += 1) {
+        var stamp = Number(groups[groupIndex][index].mtime) || 0;
+        if (stamp > latest) latest = stamp;
+      }
+    }
+    return latest;
+  }
+
+  function savedSortValue(unit) {
+    return {
+      name: String(unit.game || ''),
+      platform: String(unit.platform || '') + '\u0000' + String(unit.game || ''),
+      playtime: Number(unit.playtime_total_seconds) || 0,
+      activity: saveActivity(unit)
+    };
+  }
+
+  /// Client-side filter + sort over the scan result; the API returns every
+  /// unit at once, so this stays instant and never re-reads the card.
+  function filteredSaves(units) {
+    var needle = (state.savesQuery || '').trim().toLowerCase();
+    var list = units.filter(function (unit) {
+      if (!needle) return true;
+      return [unit.game, unit.platform, unit.emulator]
+        .join(' ')
+        .toLowerCase()
+        .indexOf(needle) >= 0;
+    });
+    var sort = state.savesSort;
+    list.sort(function (left, right) {
+      var a = savedSortValue(left);
+      var b = savedSortValue(right);
+      if (sort === 'name') return a.name.localeCompare(b.name, undefined, { numeric: true });
+      if (sort === 'platform') {
+        return a.platform.localeCompare(b.platform, undefined, { numeric: true });
+      }
+      if (sort === 'playtime') return b.playtime - a.playtime;
+      return b.activity - a.activity;
+    });
+    return list;
+  }
+
   function savesSummary(view) {
+    if (view.total !== view.allTotal) {
+      $('savesSummary').textContent = t('web.saves.summary_filtered', {
+        shown: view.total,
+        all: view.allTotal,
+        states: view.states,
+        battery: view.battery
+      });
+      return;
+    }
     var text = t('web.saves.summary_rendered', {
       rendered: view.rendered,
       total: view.total,
@@ -4987,13 +6172,25 @@
 
   function renderSaves() {
     var container = $('savesList');
-    var units = (state.saves && state.saves.units) || [];
+    var all = (state.saves && state.saves.units) || [];
     detachListMore(state.savesView);
     state.savesView = null;
-    if (!units.length) {
+    if (!all.length) {
       container.innerHTML =
         '<div class="empty">' + esc(t('web.saves.none')) + '</div>';
       $('savesSummary').textContent = t('web.saves.summary_zero');
+      return;
+    }
+    var units = filteredSaves(all);
+    if (!units.length) {
+      container.innerHTML =
+        '<div class="empty">' + esc(t('web.saves.none_match')) + '</div>';
+      $('savesSummary').textContent = t('web.saves.summary_filtered', {
+        shown: 0,
+        all: all.length,
+        states: 0,
+        battery: 0
+      });
       return;
     }
     var states = 0;
@@ -5005,6 +6202,7 @@
     var view = {
       units: units,
       total: units.length,
+      allTotal: all.length,
       rendered: 0,
       states: states,
       battery: battery,
@@ -5042,6 +6240,18 @@
       '</span>' +
       '</div>' +
       '<div class="row-actions" style="margin:0 0 0 auto">' +
+      '<button class="btn small" type="button" data-action="upload-save" ' +
+      'data-platform="' +
+      esc(unit.platform) +
+      '" data-emulator="' +
+      esc(unit.emulator) +
+      '" data-game="' +
+      esc(unit.game) +
+      '"' +
+      disabled +
+      '>' +
+      esc(t('web.saves.upload_new')) +
+      '</button>' +
       '<button class="btn primary small" type="button" data-action="sync" ' +
       'data-platform="' +
       esc(unit.platform) +
@@ -5131,9 +6341,9 @@
     } else {
       thumb = '<div class="thumb-placeholder">' + esc(t('web.saves.no_thumb')) + '</div>';
     }
-    var name = item.resume ? 'resume' : item.name;
+    var name = item.resume ? t('web.saves.resume') : item.name;
     var tag = item.resume
-      ? '<span class="pill resume">' + esc(t('web.saves.resume')) + '</span>'
+      ? ''
       : '<span class="pill dim">' + esc(t('web.saves.history')) + '</span>';
     var statePath = stateUrl(unit, item.name, 'state');
     return (
@@ -5429,7 +6639,7 @@
       );
     }
     container.innerHTML =
-      '<table><thead><tr><th>' + esc(t('web.sync.table_unit')) +
+      '<table class="sync-cache-table"><thead><tr><th>' + esc(t('web.sync.table_unit')) +
       '</th><th>' + esc(t('web.sync.table_version')) +
       '</th><th>' + esc(t('web.sync.table_synced')) +
       '</th><th>' + esc(t('web.sync.table_remote')) +
@@ -5581,7 +6791,6 @@
         state.mods = data || {};
         renderMods();
         renderModsRuntime();
-        renderModsLog();
         if (state.selectedMod && state.selectedMod.id) {
           openModDetail(state.selectedMod.id, true).catch(function () {});
         }
@@ -5746,13 +6955,6 @@
     }
   }
 
-  function renderModsLog() {
-    var log = $('modsLog');
-    if (!log) return;
-    var lines = (state.mods && state.mods.log_tail) || [];
-    log.textContent = lines.length ? lines.join('\n') : t('web.common.noLog');
-  }
-
   function openModDetail(id, quiet) {
     return api('/api/mods/item?id=' + encodeURIComponent(id))
       .then(function (detail) {
@@ -5785,7 +6987,190 @@
     }
     $('modDetailStatus').textContent = status;
     $('modReadme').textContent = t('web.mod.readingReadme');
+    if ($('modPermissionStatus')) $('modPermissionStatus').textContent = '';
+    renderModPermissions(detail);
     renderModsControls();
+  }
+
+  function capabilityLabel(capability) {
+    return t('web.mod.cap.' + capability, {}) || capability;
+  }
+
+  function renderModPermissions(detail) {
+    var list = $('modPermissionList');
+    if (!list) return;
+    list.textContent = '';
+    var declared = Array.isArray(detail && detail.declared_capabilities)
+      ? detail.declared_capabilities
+      : [];
+    var granted = Array.isArray(detail && detail.granted_capabilities)
+      ? detail.granted_capabilities
+      : [];
+    var grantAll = $('grantDeclaredPermissions');
+    if (grantAll) grantAll.disabled = !declared.length;
+    if (!declared.length) {
+      var empty = document.createElement('p');
+      empty.className = 'hint';
+      empty.textContent = t('web.mod.noPermissions');
+      list.appendChild(empty);
+      return;
+    }
+    declared.forEach(function (capability) {
+      var label = document.createElement('label');
+      label.className = 'check';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('data-mod-capability', capability);
+      input.checked = granted.indexOf(capability) >= 0;
+      var text = document.createElement('span');
+      text.textContent = capabilityLabel(capability) + ' (' + capability + ')';
+      label.appendChild(input);
+      label.appendChild(text);
+      list.appendChild(label);
+    });
+  }
+
+  function grantDeclaredPermissions() {
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    var inputs = document.querySelectorAll('[data-mod-capability]');
+    if (!inputs.length) return;
+    for (var i = 0; i < inputs.length; i += 1) inputs[i].checked = true;
+    var status = $('modPermissionStatus');
+    if (status) status.textContent = t('web.mod.grantedPending');
+  }
+
+  function saveModPermissions() {
+    if (!state.selectedMod) return;
+    var status = $('modPermissionStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    var granted = [];
+    var inputs = document.querySelectorAll('[data-mod-capability]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      if (inputs[i].checked) granted.push(inputs[i].getAttribute('data-mod-capability'));
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    apiWrite('/api/mods/permissions', {
+      id: state.selectedMod.id,
+      granted: granted
+    })
+      .then(function (data) {
+        state.selectedMod.granted_capabilities = (data && data.granted) || granted;
+        if (status) status.textContent = t('web.mod.permissionsSaved');
+        toast(t('web.mod.permissionsSaved'), 'ok');
+        return loadMods();
+      })
+      .catch(function (error) {
+        if (status) status.textContent = error && error.message ? error.message : t('web.settings.save_failed');
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  function modCapabilityFor(method, path) {
+    var clean = String(path || '').split('?')[0];
+    method = String(method || 'GET').toUpperCase();
+    if (clean === '/api/status' || clean === '/api/roms' || clean === '/api/saves' ||
+        clean === '/api/i18n' || clean.indexOf('/api/achievements') === 0) {
+      return method === 'GET' ? 'context:read' : null;
+    }
+    if (clean === '/api/network' || clean === '/api/network/scan') {
+      return method === 'GET' ? 'network:read' : null;
+    }
+    if (clean === '/api/network/connect') {
+      return method === 'POST' ? 'network:connect' : null;
+    }
+    if (clean === '/api/crypto/encrypt' || clean === '/api/crypto/decrypt') {
+      return method === 'POST' ? 'crypto:use' : null;
+    }
+    if (clean === '/api/sync') {
+      return method === 'GET' ? 'sync:read' : null;
+    }
+    if (clean === '/api/sync/run') {
+      return method === 'POST' ? 'sync:run' : null;
+    }
+    if (clean.indexOf('/api/files') === 0 || clean === '/api/file') {
+      return 'files:any';
+    }
+    if (clean === '/api/packs/install') {
+      return method === 'POST' ? 'packs:install' : null;
+    }
+    if (clean === '/api/rom/add' || clean === '/api/rom/rename' ||
+        clean === '/api/rom/zip/list' || clean === '/api/rom/zip/extract' ||
+        (clean === '/api/rom' && method === 'PUT')) {
+      return (clean === '/api/rom/zip/list' ? method === 'GET' : method === 'POST' || method === 'PUT')
+        ? 'rom:manage'
+        : null;
+    }
+    if (clean === '/api/rom/cover' || clean === '/api/rom/intro' ||
+        clean === '/api/rom/video' || clean === '/api/rom/color' ||
+        clean === '/api/rom/model' || clean === '/api/rom/cheat' ||
+        clean === '/api/rom/guide' || clean === '/api/play/save') {
+      return method === 'GET' ? 'context:read' : 'game:write';
+    }
+    if (clean === '/api/rom/front' || clean === '/api/rom/front/template') {
+      return method === 'GET' ? 'context:read' : null;
+    }
+    if (clean.indexOf('/api/rom/fronts') === 0) {
+      return method === 'GET' ? 'context:read' : 'game:write';
+    }
+    return null;
+  }
+
+  function modHasCapability(mod, capability) {
+    return !!(mod && Array.isArray(mod.granted_capabilities) &&
+      mod.granted_capabilities.indexOf(capability) >= 0);
+  }
+
+  function requireModCapability(mod, capability) {
+    if (!modHasCapability(mod, capability)) {
+      throw new Error(t('web.mod.permissionDenied', { capability: capability }));
+    }
+  }
+
+  function modApiRequest(mod, params) {
+    var method = String((params && params.method) || 'GET').toUpperCase();
+    var path = String((params && params.path) || '');
+    if (!/^\/api\//.test(path)) return Promise.reject(new Error('invalid API path'));
+    var capability = modCapabilityFor(method, path);
+    if (!capability) return Promise.reject(new Error(t('web.mod.api_unknown', { method: method + ' ' + path })));
+    try {
+      requireModCapability(mod, capability);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    var headers = { 'X-Slot-Web': '1' };
+    if (/^\/api\/crypto\//.test(path)) headers['X-Slot-Mod'] = mod.id;
+    var body = params && params.body;
+    if (params && typeof params.body_base64 === 'string') {
+      var binary = atob(params.body_base64);
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      body = bytes;
+      headers['Content-Type'] = params.content_type || 'application/octet-stream';
+    } else if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+      if (typeof body === 'string') {
+        headers['Content-Type'] = (params && params.content_type) || 'text/plain;charset=utf-8';
+      } else {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(body);
+      }
+    } else {
+      body = undefined;
+    }
+    return fetch(path, { method: method, headers: headers, body: body }).then(function (response) {
+      var type = response.headers.get('Content-Type') || '';
+      return (type.indexOf('application/json') >= 0 ? response.json() : response.text()).then(function (data) {
+        if (!response.ok) {
+          throw new Error((data && data.error) || ('HTTP ' + response.status));
+        }
+        return data;
+      });
+    });
   }
 
   function loadModDetailViews(detail) {
@@ -5971,6 +7356,9 @@
 
   function dispatchModUiRequest(mod, method, params) {
     var id = mod.id;
+    if (method === 'api') {
+      return modApiRequest(mod, params || {});
+    }
     if (method === 'files.list') {
       return api('/api/mods/files?id=' + encodeURIComponent(id));
     }
@@ -6013,6 +7401,8 @@
         order: params.order,
         boot_delay_minutes: params.boot_delay_minutes || 0,
         content: params.content || '',
+        ui: params.ui || undefined,
+        capabilities: params.capabilities,
         revision: params.revision || undefined
       });
     }
@@ -6066,7 +7456,7 @@
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       var body = new Blob([bytes], { type: 'image/png' });
       var query = '?rom=' + encodePath(params.rom || '') +
-        '&name=' + encodeURIComponent(String(params.name || '封面').slice(0, 80)) +
+        '&name=' + encodeURIComponent(String(params.name || t('web.rom.frontCoverName')).slice(0, 80)) +
         '&model=any';
       return fetch('/api/rom/fronts' + query, {
         method: 'POST',
@@ -6261,10 +7651,14 @@
                   data: JSON.stringify(
                     {
                       schema: 1,
+                      id: detail.id,
                       name: detail.name,
                       timing: detail.timing,
                       enabled: !!detail.enabled,
-                      order: detail.order
+                      order: detail.order,
+                      boot_delay_minutes: detail.boot_delay_minutes || 0,
+                      ui: detail.ui || undefined,
+                      capabilities: detail.capabilities
                     },
                     null,
                     2
@@ -6777,6 +8171,7 @@
                         order: action.order,
                         boot_delay_minutes: action.boot_delay_minutes || 0,
                         content: action.content,
+                        ui: action.ui || undefined,
                         capabilities: action.capabilities
                       }).then(function () {
                         actionOk += 1;
@@ -7215,9 +8610,6 @@
     $('refreshMods').addEventListener('click', function () {
       loadMods();
     });
-    $('refreshModsLog').addEventListener('click', function () {
-      loadMods();
-    });
 
     $('modList').addEventListener('click', function (event) {
       // Group headers fold their section instead of opening a mod.
@@ -7314,21 +8706,27 @@
     var html = [];
     for (var index = 0; index < saved.length; index += 1) {
       var network = saved[index];
-      var current =
-        network.ssid && network.ssid === currentSsid
-          ? ' · ' + esc(t('web.network.connected_tag'))
-          : '';
+      var isCurrent = !!(network.ssid && network.ssid === currentSsid);
+      var current = isCurrent ? ' · ' + esc(t('web.network.connected_tag')) : '';
+      var ssid = esc(network.ssid || '');
       html.push(
         '<div class="net-item' +
-          (current ? ' connected' : '') +
+          (isCurrent ? ' connected' : '') +
           '"><div class="grow"><b>' +
-          esc(network.ssid || '') +
+          ssid +
           '</b><div class="net-sub">' + esc(t('web.network.saved_label')) + ' · ' +
           esc(network.password_set ? t('web.network.secure') : t('web.network.open')) +
           current +
-          '</div></div><button class="btn small" type="button" data-action="pick-saved-wifi" data-ssid="' +
-          esc(network.ssid || '') +
-          '">' + esc(t('web.network.connect')) + '</button></div>'
+          '</div></div><span class="net-actions">' +
+          '<button class="btn small" type="button" data-action="pick-saved-wifi" data-ssid="' +
+          ssid +
+          '">' + esc(t('web.network.connect')) + '</button>' +
+          '<button class="btn ghost small danger" type="button" data-action="forget-wifi" data-ssid="' +
+          ssid + '"' +
+          (isCurrent ? ' data-network-current="1" disabled' : '') +
+          ' title="' + esc(isCurrent ? t('web.network.forgetCurrent') : t('web.network.forget')) +
+          '">' + esc(t('web.network.forget')) + '</button>' +
+          '</span></div>'
       );
     }
     container.innerHTML = html.join('');
@@ -7399,12 +8797,153 @@
 
   // ---------------------------------------------------------------- 事件
 
+  function renderBackdrops(data) {
+    var container = $('backdropList');
+    if (!container) return;
+    var rows = (data && data.platforms) || [];
+    container.textContent = '';
+    rows.forEach(function (row) {
+      var item = document.createElement('div');
+      item.className = 'net-item';
+      var preview = document.createElement('div');
+      preview.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = row.platform;
+      var state = document.createElement('div');
+      state.className = 'net-sub';
+      state.textContent = row.configured
+        ? t('web.settings.backdropsSet')
+        : t('web.settings.backdropsDefault');
+      preview.appendChild(title);
+      preview.appendChild(state);
+      item.appendChild(preview);
+      if (row.configured) {
+        var image = document.createElement('img');
+        image.alt = row.platform;
+        image.className = 'backdrop-thumb';
+        image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
+        item.appendChild(image);
+      }
+      var upload = document.createElement('button');
+      upload.className = 'btn small';
+      upload.type = 'button';
+      upload.textContent = t('web.settings.backdropsUpload');
+      upload.setAttribute('data-backdrop-upload', row.platform);
+      item.appendChild(upload);
+      if (row.configured) {
+        var remove = document.createElement('button');
+        remove.className = 'btn danger small';
+        remove.type = 'button';
+        remove.textContent = t('web.settings.backdropsDelete');
+        remove.setAttribute('data-backdrop-delete', row.platform);
+        item.appendChild(remove);
+      }
+      container.appendChild(item);
+    });
+  }
+
+  function loadBackdrops() {
+    var container = $('backdropList');
+    if (!container) return Promise.resolve();
+    return api('/api/backdrops')
+      .then(renderBackdrops)
+      .catch(function (error) {
+        container.textContent = t('web.settings.backdropsFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function uploadBackdrop(file) {
+    var platform = state.backdropPlatform;
+    if (!platform || !file) return;
+    var status = t('web.settings.backdropsUploaded', { platform: platform });
+    putBinary('/api/backdrops?platform=' + encodeURIComponent(platform), file, file.type || 'image/png')
+      .then(function () {
+        toast(status, 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsFailed', { message: '' }));
+      });
+  }
+
+  function deleteBackdrop(platform) {
+    if (!platform) return;
+    if (!window.confirm(t('web.settings.backdropsDeleteConfirm', { platform: platform }))) {
+      return;
+    }
+    apiWrite('/api/backdrops/delete', { platform: platform })
+      .then(function () {
+        toast(t('web.settings.backdropsDeleted', { platform: platform }), 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsFailed', { message: '' }));
+      });
+  }
+
+  function loadCryptoKeyStatus() {
+    var status = $('webCryptoStatus');
+    if (!status) return Promise.resolve();
+    return api('/api/crypto/user-key')
+      .then(function (data) {
+        state.cryptoConfigured = !!(data && data.configured);
+        status.textContent = state.cryptoConfigured
+          ? t('web.settings.cryptoConfigured')
+          : t('web.settings.cryptoDefault');
+      })
+      .catch(function (error) {
+        status.textContent = error && error.message ? error.message : t('web.settings.cryptoFailed', { message: '' });
+      });
+  }
+
+  function saveCryptoKey(clear) {
+    var status = $('webCryptoStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var input = $('webCryptoKey');
+    var key = clear ? '' : (input ? input.value : '').trim();
+    if (!clear && !key) {
+      toast(t('web.settings.cryptoKeyRequired'), 'warn');
+      return Promise.resolve();
+    }
+    if (state.cryptoConfigured && !window.confirm(t('web.settings.cryptoChangeConfirm'))) {
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/crypto/user-key', { key: key })
+      .then(function (data) {
+        state.cryptoConfigured = !!(data && data.configured);
+        if (input) input.value = '';
+        if (status) {
+          status.textContent = state.cryptoConfigured
+            ? t('web.settings.cryptoConfigured')
+            : t('web.settings.cryptoDefault');
+        }
+        toast(state.cryptoConfigured
+          ? t('web.settings.cryptoSaved')
+          : t('web.settings.cryptoCleared'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.cryptoFailed', {
+            message: (error && error.message) || ''
+          });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function loadWebSettings() {
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
         useUploadLimit(Number(data.max_upload_mb));
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
+        if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
             max: data.max_upload_mb,
@@ -7454,12 +8993,160 @@
       });
   }
 
+  /// Format the device's wall clock from UTC + its chosen offset.  Using the
+  /// UTC getters after shifting avoids the browser's own time zone.
+  function fmtClockTime(utc, offsetMin) {
+    var date = new Date((Number(utc) + Number(offsetMin) * 60) * 1000);
+    if (isNaN(date.getTime())) return '—';
+    return (
+      date.getUTCFullYear() +
+      '-' +
+      pad2(date.getUTCMonth() + 1) +
+      '-' +
+      pad2(date.getUTCDate()) +
+      ' ' +
+      pad2(date.getUTCHours()) +
+      ':' +
+      pad2(date.getUTCMinutes())
+    );
+  }
+
+  function fmtClockZone(offsetMin) {
+    var offset = Number(offsetMin) || 0;
+    var sign = offset < 0 ? '-' : '+';
+    var abs = Math.abs(offset);
+    return 'UTC' + sign + pad2(Math.floor(abs / 60)) + ':' + pad2(abs % 60);
+  }
+
+  function renderClock(info) {
+    info = info || {};
+    if ($('webClockNow')) $('webClockNow').textContent = fmtClockTime(info.utc, info.offset_min);
+    if ($('webClockZone')) $('webClockZone').textContent = fmtClockZone(info.offset_min);
+  }
+
+  function loadClock() {
+    return api('/api/clock')
+      .then(renderClock)
+      .catch(function () {
+        if ($('webClockNow')) $('webClockNow').textContent = t('web.settings.clockReadFailed');
+        if ($('webClockZone')) $('webClockZone').textContent = '—';
+      });
+  }
+
+  /// Send the browser's clock and offset; the app applies them on its next
+  /// frame with the live Power/state (direct slot.state writes would race).
+  function syncWebClock() {
+    if (!isWritable()) {
+      toast(t('web.settings.clockReadonly'), 'warn');
+      return;
+    }
+    var button = $('syncWebClock');
+    if (button) button.disabled = true;
+    var utc = Math.floor(Date.now() / 1000);
+    var offsetMin = -new Date().getTimezoneOffset();
+    apiWrite('/api/clock', { utc: utc, offset_min: offsetMin })
+      .then(function (data) {
+        renderClock(data || { utc: utc, offset_min: offsetMin });
+        toast(t('web.settings.clockSynced'), 'ok');
+        window.setTimeout(function () {
+          loadClock();
+        }, 600);
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.clockSyncFailed'));
+      })
+      .then(function () {
+        if (button) button.disabled = !isWritable();
+      });
+  }
+
+  function saveWebClock() {
+    var status = $('webClockStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', {
+      force_network_time: !!($('webForceTime') && $('webForceTime').checked)
+    })
+      .then(function () {
+        if (status) status.textContent = t('web.settings.forceTimeSaved');
+        toast(t('web.settings.forceTimeSaved'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.forceTimeFailed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function bindSettings() {
+    var clockForm = $('webClockForm');
+    if (clockForm) {
+      clockForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebClock();
+      });
+    }
+    var syncClock = $('syncWebClock');
+    if (syncClock) syncClock.addEventListener('click', syncWebClock);
+    var cryptoForm = $('webCryptoForm');
+    if (cryptoForm) {
+      cryptoForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveCryptoKey(false);
+      });
+    }
+    var clearCrypto = $('clearWebCrypto');
+    if (clearCrypto) {
+      clearCrypto.addEventListener('click', function () {
+        saveCryptoKey(true);
+      });
+    }
+    var backdropInput = $('backdropInput');
+    if (backdropInput) {
+      backdropInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        uploadBackdrop(file);
+      });
+    }
+    var backdropList = $('backdropList');
+    if (backdropList) {
+      backdropList.addEventListener('click', function (event) {
+        var upload = event.target.closest('[data-backdrop-upload]');
+        if (upload) {
+          state.backdropPlatform = upload.getAttribute('data-backdrop-upload');
+          $('backdropInput').click();
+          return;
+        }
+        var remove = event.target.closest('[data-backdrop-delete]');
+        if (remove) {
+          deleteBackdrop(remove.getAttribute('data-backdrop-delete'));
+        }
+      });
+    }
     var form = $('webSettingsForm');
     if (form) {
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebSettings(parseInt(value('webUploadMb'), 10));
+      });
+    }
+    var savePermissions = $('saveModPermissions');
+    if (savePermissions) {
+      savePermissions.addEventListener('click', saveModPermissions);
+    }
+    var grantAll = $('grantDeclaredPermissions');
+    if (grantAll) {
+      grantAll.addEventListener('click', grantDeclaredPermissions);
+    }
+    var exportDocs = document.querySelectorAll('[data-export-mod-docs]');
+    for (var i = 0; i < exportDocs.length; i += 1) {
+      exportDocs[i].addEventListener('click', function () {
+        window.location.href = '/api/mods/docs.zip';
       });
     }
     var reset = $('resetWebSettings');
@@ -7475,6 +9162,26 @@
         setLanguage(this.value);
       });
     }
+  }
+
+  function bindSearchFields() {
+    var fields = document.querySelectorAll('.search-field');
+    Array.prototype.forEach.call(fields, function (field) {
+      var input = field.querySelector('input');
+      var clear = field.querySelector('.search-clear');
+      if (!input || !clear) return;
+      clear.addEventListener('click', function () {
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      });
+      input.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && input.value) {
+          input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+    });
   }
 
   function bindTabs() {
@@ -7498,6 +9205,22 @@
         toast(t('web.files.readonly_upload'), 'warn');
         return;
       }
+      if (target.save) {
+        var unit = target.save;
+        var name = String(file.name || '').replace(/[\\/]/g, '');
+        if (target.kind === 'state') {
+          if (!/\.state$/i.test(name)) name += '.state';
+          target.path = 'States/' + unit.platform + '/' + unit.emulator + '/' +
+            unit.game + '/' + name;
+          target.label = unit.game + ' / ' + name;
+        } else {
+          var extension = (name.split('.').pop() || '').toLowerCase();
+          if (extension !== 'sav' && extension !== 'srm') extension = 'sav';
+          target.path = 'Saves/' + unit.platform + '/' + unit.game + '.' + extension;
+          target.label = unit.game + ' / ' + extension;
+        }
+        target.save = null;
+      }
       if (file.size > MAX_UPLOAD_BYTES) {
         toast(
           t('web.saves.upload_too_large', { limit: uploadLimitText() }),
@@ -7506,10 +9229,10 @@
         );
         return;
       }
-      if (!window.confirm(t('web.saves.overwrite_confirm', {
-        file: file.name,
-        target: target.label
-      }))) {
+      var confirmText = target.kind
+        ? t('web.saves.new_confirm', { file: file.name, target: target.label })
+        : t('web.saves.overwrite_confirm', { file: file.name, target: target.label });
+      if (!window.confirm(confirmText)) {
         return;
       }
       if (!beginUpload(t('web.saves.uploading'), file.name)) return;
@@ -7521,7 +9244,9 @@
         setUploadProgress
       )
         .then(function () {
-          toast(t('web.saves.overwritten', { file: file.name }), 'ok');
+          toast(target.kind
+            ? t('web.saves.uploaded_new', { file: file.name })
+            : t('web.saves.overwritten', { file: file.name }), 'ok');
           loadSaves();
           if (currentTab() === 'sync') loadSync();
         })
@@ -7551,6 +9276,26 @@
           label: target.getAttribute('data-label') || target.getAttribute('data-path') || ''
         };
         $('uploadInput').click();
+      } else if (action === 'upload-save') {
+        if (!isWritable()) {
+          toast(t('web.files.readonly_upload'), 'warn');
+          return;
+        }
+        state.saveUpload = {
+          platform: target.getAttribute('data-platform') || '',
+          emulator: target.getAttribute('data-emulator') || '',
+          game: target.getAttribute('data-game') || ''
+        };
+        var stateUpload = $('saveUploadState');
+        if (stateUpload) {
+          var hasStateFolder = !!state.saveUpload.emulator;
+          stateUpload.hidden = !hasStateFolder;
+          stateUpload.disabled = !hasStateFolder;
+        }
+        $('saveUploadGame').textContent =
+          state.saveUpload.game + ' · ' + state.saveUpload.platform;
+        var saveDialog = $('saveUploadDialog');
+        if (saveDialog && !saveDialog.open) saveDialog.showModal();
       } else if (action === 'sync') {
         runSync(
           {
@@ -7566,10 +9311,21 @@
           target.getAttribute('data-label') || target.getAttribute('data-path') || ''
         );
       } else if (action === 'pick-wifi') {
-        $('ssidInput').value = target.getAttribute('data-ssid') || '';
+        var ssid = target.getAttribute('data-ssid') || '';
+        $('ssidInput').value = ssid;
+        // The old password belongs to the previous network; do not carry it
+        // over to a different SSID.
+        $('pskInput').value = '';
+        var form = $('wifiForm');
+        if (form && form.scrollIntoView) {
+          form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         $('pskInput').focus();
+        toast(t('web.network.picked', { ssid: ssid }), 'ok', 3000);
       } else if (action === 'pick-saved-wifi') {
         connectSavedWifi(target.getAttribute('data-ssid') || '', target);
+      } else if (action === 'forget-wifi') {
+        forgetSavedWifi(target.getAttribute('data-ssid') || '', target);
       }
     });
   }
@@ -7714,6 +9470,27 @@
     });
   }
 
+  /// Remove saved credentials. The device refuses to forget the SSID it is
+  /// currently connected to; everything else only touches the saved list.
+  function forgetSavedWifi(ssid, button) {
+    if (!ssid) return;
+    if (!isWritable()) {
+      toast(t('web.network.readonly_forget'), 'warn');
+      return;
+    }
+    if (!window.confirm(t('web.network.forgetConfirm', { ssid: ssid }))) return;
+    if (button) button.disabled = true;
+    apiWrite('/api/network/forget', { ssid: ssid })
+      .then(function () {
+        toast(t('web.network.forgotten', { ssid: ssid }), 'ok');
+        return loadNetworkStatus();
+      })
+      .catch(function (error) {
+        showError(error, t('web.network.forgetFailed'));
+        if (button) button.disabled = false;
+      });
+  }
+
   function connectSavedWifi(ssid, button) {
     if (!ssid) return;
     if (!isWritable()) {
@@ -7764,37 +9541,26 @@
         toast(t('web.network.ssid_required'), 'warn');
         return;
       }
-      var current = state.status && state.status.network ? state.status.network : null;
-      if (current && current.connected && current.ssid === ssid) {
-        if (!window.confirm(t('web.network.reconnect_confirm', { ssid: ssid }))) return;
-      } else if (current && current.connected) {
-        if (!window.confirm(t('web.network.switch_confirm'))) {
-          return;
-        }
-      }
       var button = $('connectBtn');
       if (button) {
         button.disabled = true;
-        button.textContent = t('web.network.connecting');
+        button.textContent = t('web.network.saving');
       }
-      apiWrite('/api/network/connect', { ssid: ssid, psk: value('pskInput') })
+      apiWrite('/api/network/save', { ssid: ssid, psk: value('pskInput') })
         .then(function (result) {
           $('pskInput').value = '';
-          toast(t('web.network.connected_to', {
-          ssid: (result && result.ssid) || ssid
-        }), 'ok', 4000);
-          setTimeout(function () {
-            refreshStatus().catch(function () {});
-            loadNetworkStatus().catch(function () {});
-          }, 2500);
+          toast(t('web.network.saved_to', {
+            ssid: (result && result.ssid) || ssid
+          }), 'ok', 3500);
+          return loadNetworkStatus();
         })
         .catch(function (error) {
-          showError(error, t('web.network.connect_failed'));
+          showError(error, t('web.network.save_failed'));
         })
         .then(function () {
           if (button) {
             button.disabled = !isWritable();
-            button.textContent = t('web.network.connect');
+            button.textContent = t('web.network.save');
           }
         });
     });
@@ -7825,87 +9591,466 @@
     });
   }
 
+  function bindSaveUpload() {
+    var dialog = $('saveUploadDialog');
+    if (!dialog) return;
+    document.querySelectorAll('[data-save-upload]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var unit = state.saveUpload;
+        if (!unit) return;
+        var kind = button.getAttribute('data-save-upload');
+        dialog.close();
+        state.upload = {
+          kind: kind,
+          save: unit,
+          path: '',
+          label: unit.game + ' / ' + kind
+        };
+        $('uploadInput').accept = kind === 'state' ? '.state' : '.sav,.srm';
+        $('uploadInput').click();
+      });
+    });
+    $('closeSaveUpload').addEventListener('click', function () {
+      state.saveUpload = null;
+      dialog.close();
+    });
+    $('cancelSaveUpload').addEventListener('click', function () {
+      state.saveUpload = null;
+      dialog.close();
+    });
+    dialog.addEventListener('close', function () {
+      state.saveUpload = null;
+    });
+  }
+
   function bindRefreshButtons() {
     $('refreshSaves').addEventListener('click', function () {
       $('savesSummary').textContent = t('web.common.reading');
       loadSaves();
     });
+    $('savesSearch').addEventListener('input', function () {
+      state.savesQuery = this.value;
+      renderSaves();
+    });
+    $('savesSort').addEventListener('change', function () {
+      state.savesSort = this.value;
+      renderSaves();
+    });
     $('ovRefreshLog').addEventListener('click', function () {
       loadRecentLog();
     });
     $('refreshSync').addEventListener('click', function () {
-      state.formFilled = false;
+      // Refreshing the cache/log only: do not reset formFilled, or unsaved
+      // WebDAV edits would be silently replaced by the server copy.
       loadSync();
     });
+    if ($('refreshAchievements')) {
+      $('refreshAchievements').addEventListener('click', function () {
+        if (state.achTab === 'pack') loadAchievements();
+        else loadPublicAchievements();
+      });
+    }
+    document.querySelectorAll('[data-ach-tab]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        showAchTab(button.getAttribute('data-ach-tab'));
+      });
+    });
+    if ($('achGameFilter')) {
+      $('achGameFilter').addEventListener('input', function () {
+        fillAchSelect(this.value);
+      });
+    }
+  }
+
+  function refreshNetworkIfVisible() {
+    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'network') {
+      loadNetworkStatus().catch(function () {});
+    }
+  }
+
+  /// Keep the "device time" line roughly current while the settings page is
+  /// open; the clock only needs minute precision, so the 30 s status poll is
+  /// enough and does not add another timer.
+  function refreshClockIfVisible() {
+    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'general') {
+      loadClock().catch(function () {});
+    }
   }
 
   function startPolling() {
+    // The status chip needs a modest heartbeat; the network page is refreshed
+    // only when it becomes visible, after an action, or when the tab regains
+    // focus.  There is no background network-script polling.
     setInterval(function () {
-      if (document.hidden) return;
-      refreshStatus().catch(function () {});
-      if (currentTab() === 'network') loadNetworkStatus().catch(function () {});
-    }, POLL_MS);
+      if (!document.hidden) {
+        refreshStatus().catch(function () {});
+        refreshClockIfVisible();
+      }
+    }, STATUS_POLL_MS);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) refreshStatus().catch(function () {});
-    });
-  }
-
-  // ---------------------------------------------------------------- mod 文档
-
-  function copyText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      return navigator.clipboard.writeText(text);
-    }
-    return new Promise(function (resolve, reject) {
-      var area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', 'readonly');
-      area.style.position = 'fixed';
-      area.style.left = '-9999px';
-      document.body.appendChild(area);
-      area.select();
-      try {
-        if (document.execCommand('copy')) resolve();
-        else reject(new Error('copy failed'));
-      } catch (error) {
-        reject(error);
-      } finally {
-        document.body.removeChild(area);
+      if (!document.hidden) {
+        refreshStatus().catch(function () {});
+        refreshNetworkIfVisible();
+        refreshClockIfVisible();
       }
     });
-  }
-
-  function bindModDocs() {
-    var buttons = document.querySelectorAll('[data-copy]');
-    for (var i = 0; i < buttons.length; i += 1) {
-      buttons[i].addEventListener('click', function () {
-        var target = document.getElementById(this.getAttribute('data-copy'));
-        if (!target) return;
-        copyText(target.textContent)
-          .then(function () {
-            toast(t('web.mods.copied'), 'ok');
-          })
-          .catch(function () {
-            toast(t('web.mods.copy_failed'), 'warn');
-          });
-      });
-    }
-    var links = document.querySelectorAll('.docs-toc a');
-    for (var j = 0; j < links.length; j += 1) {
-      links[j].addEventListener('click', function (event) {
-        var target = document.getElementById(this.getAttribute('href').slice(1));
-        if (!target) return;
-        event.preventDefault();
-        if (target.tagName === 'DETAILS') target.open = true;
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-    }
+    window.addEventListener('focus', function () {
+      refreshStatus().catch(function () {});
+      refreshNetworkIfVisible();
+      refreshClockIfVisible();
+    });
   }
 
   // ---------------------------------------------------------------- 启动
 
   function bindUpgrade() {
     if ($('upgradeUpload')) $('upgradeUpload').addEventListener('click', uploadUpgrade);
+  }
+
+  // ------------------------------------------------------------- 扩展包
+
+  function loadPacks() {
+    return api('/api/packs')
+      .then(function (result) {
+        state.packs = (result && result.packs) || [];
+        renderPackFilters();
+        renderPacks();
+      })
+      .catch(function (error) {
+        var status = $('packStatus');
+        if (status) {
+          status.className = 'hint error';
+          status.textContent = t('web.about.packsLoadFailed', { message: error.message });
+        }
+      });
+  }
+
+  function packKind(pack) {
+    var kind = String((pack && pack.kind) || 'other');
+    return kind === 'core' || kind === 'achievements' ? kind : 'other';
+  }
+
+  function packKindLabel(kind) {
+    if (kind === 'core') return t('web.about.packsKindCore');
+    if (kind === 'achievements') return t('web.about.packsKindAchievements');
+    return t('web.about.packsKindOther');
+  }
+
+  function packFilterLabel(kind) {
+    if (kind === 'core') return t('web.about.packsFilterCore');
+    if (kind === 'achievements') return t('web.about.packsFilterAchievements');
+    return t('web.about.packsFilterAll');
+  }
+
+  function renderPackFilters() {
+    var box = $('packFilters');
+    if (!box) return;
+    box.textContent = '';
+    var packs = state.packs || [];
+    var counts = { all: packs.length, core: 0, achievements: 0 };
+    packs.forEach(function (pack) {
+      var kind = packKind(pack);
+      if (kind === 'core') counts.core += 1;
+      else if (kind === 'achievements') counts.achievements += 1;
+    });
+    ['all', 'core', 'achievements'].forEach(function (kind) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip' + (state.packFilter === kind ? ' active' : '');
+      button.textContent = packFilterLabel(kind) + ' ' + counts[kind];
+      button.addEventListener('click', function () {
+        state.packFilter = kind;
+        renderPackFilters();
+        renderPacks();
+      });
+      box.appendChild(button);
+    });
+  }
+
+  function renderPacks() {
+    var list = $('packList');
+    var status = $('packStatus');
+    if (!list) return;
+    list.textContent = '';
+    var packs = (state.packs || []).slice().sort(function (left, right) {
+      var a = (left.name || left.id || '').toLowerCase();
+      var b = (right.name || right.id || '').toLowerCase();
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    var filter = state.packFilter || 'all';
+    var visible = packs.filter(function (pack) {
+      return filter === 'all' || packKind(pack) === filter;
+    });
+    if (status) {
+      status.className = 'hint';
+      status.textContent = visible.length
+        ? t('web.about.packsCount', { count: visible.length })
+        : filter === 'all'
+          ? t('web.about.packsEmpty')
+          : t('web.about.packsNoneInFilter');
+    }
+    if (!visible.length) return;
+    var lastKind = '';
+    visible.forEach(function (pack) {
+      var kind = packKind(pack);
+      if (kind !== lastKind) {
+        lastKind = kind;
+        var heading = document.createElement('div');
+        heading.className = 'pack-group';
+        heading.textContent = packKindLabel(kind);
+        list.appendChild(heading);
+      }
+      var row = document.createElement('div');
+      row.className = 'pack-row';
+      var text = document.createElement('div');
+      text.className = 'pack-text';
+      var name = document.createElement('b');
+      name.textContent = pack.name || pack.id;
+      var badge = document.createElement('span');
+      badge.className = 'pack-kind';
+      badge.textContent = packKindLabel(kind);
+      var detail = document.createElement('span');
+      detail.className = 'muted small';
+      detail.textContent = t('web.about.packsVersion', {
+        id: pack.id,
+        version: pack.version
+      });
+      text.appendChild(name);
+      text.appendChild(document.createTextNode(' '));
+      text.appendChild(badge);
+      text.appendChild(document.createElement('br'));
+      text.appendChild(detail);
+      // Provenance is recorded in installed.json from pack.json; show it when
+      // present so "only install trusted packs" has something to check.
+      var provenance = [];
+      if (pack.license) provenance.push(t('web.about.packsLicense', { license: pack.license }));
+      if (pack.source) provenance.push(t('web.about.packsSource', { source: pack.source }));
+      if (pack.min_app) {
+        provenance.push(t('web.about.packsMinApp', { version: pack.min_app }));
+      }
+      if (provenance.length) {
+        var provenanceLine = document.createElement('span');
+        provenanceLine.className = 'muted small';
+        provenanceLine.textContent = provenance.join(' · ');
+        text.appendChild(document.createElement('br'));
+        text.appendChild(provenanceLine);
+      }
+      if (pack.files && pack.files.length) {
+        var filesBox = document.createElement('details');
+        filesBox.className = 'pack-files';
+        var filesSummary = document.createElement('summary');
+        filesSummary.textContent = t('web.about.packsFiles', { count: pack.files.length });
+        filesBox.appendChild(filesSummary);
+        var filesList = document.createElement('ul');
+        pack.files.forEach(function (filePath) {
+          var item = document.createElement('li');
+          item.textContent = filePath;
+          filesList.appendChild(item);
+        });
+        filesBox.appendChild(filesList);
+        text.appendChild(filesBox);
+      }
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn danger small';
+      remove.setAttribute('data-pack-write', '1');
+      remove.disabled = !isWritable();
+      remove.textContent = t('web.about.packsRemove');
+      remove.addEventListener('click', function () {
+        removePack(pack.id);
+      });
+      row.appendChild(text);
+      row.appendChild(remove);
+      list.appendChild(row);
+    });
+  }
+
+  function setPackBusy(busy) {
+    state.packsBusy = !!busy;
+    ['packInstall', 'packBatch', 'packFolderPick', 'packFile', 'packFolder'].forEach(function (id) {
+      var element = $(id);
+      if (!element) return;
+      element.disabled = busy || !isWritable() || (id === 'packBatch' && !(state.packBatchFiles || []).length);
+    });
+    var install = $('packInstall');
+    if (install) install.textContent = busy ? t('web.about.packsInstalling') : t('web.about.packsInstall');
+    var writes = document.querySelectorAll('[data-pack-write]');
+    for (var i = 0; i < writes.length; i += 1) {
+      writes[i].disabled = !!busy || !isWritable();
+    }
+  }
+
+  function validPackFile(file) {
+    if (!file || !/\.lsp$/i.test(file.name || '')) {
+      toast(t('web.about.packsNotLsp'), 'error');
+      return false;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(t('web.about.packsTooLarge', { limit: uploadLimitText() }), 'error');
+      return false;
+    }
+    return true;
+  }
+
+  function installPackFile(file) {
+    return uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null);
+  }
+
+  function installPack() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var input = $('packFile');
+    var file = input && input.files && input.files[0] ? input.files[0] : null;
+    if (!file) {
+      toast(t('web.about.packsChoose'), 'warn');
+      return;
+    }
+    if (!validPackFile(file)) return;
+    var status = $('packStatus');
+    if (status) {
+      status.className = 'hint';
+      status.textContent = t('web.about.packsInstalling');
+    }
+    setPackBusy(true);
+    installPackFile(file)
+      .then(function (result) {
+        var pack = (result && result.pack) || {};
+        toast(
+          t('web.about.packsInstalled', {
+            id: pack.id || '?',
+            version: pack.version || '?'
+          }),
+          'ok',
+          7000
+        );
+        return loadPacks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.about.packsFailed'));
+        loadPacks();
+      })
+      .then(function () {
+        setPackBusy(false);
+        if (input) input.value = '';
+      });
+  }
+
+  function packFolderFiles() {
+    var input = $('packFolder');
+    return Array.prototype.slice.call((input && input.files) || [])
+      .filter(function (file) {
+        return /\.lsp$/i.test(file.name || '');
+      })
+      .sort(function (left, right) {
+        return (left.webkitRelativePath || left.name).localeCompare(
+          right.webkitRelativePath || right.name
+        );
+      });
+  }
+
+  function pickPackFolder() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var input = $('packFolder');
+    if (input) input.click();
+  }
+
+  function packFolderChanged() {
+    state.packBatchFiles = packFolderFiles();
+    var status = $('packBatchStatus');
+    if (status) {
+      status.className = 'hint';
+      status.textContent = state.packBatchFiles.length
+        ? t('web.about.packsBatchFound', { count: state.packBatchFiles.length })
+        : t('web.about.packsBatchChoose');
+    }
+    setPackBusy(false);
+  }
+
+  function installPackBatch() {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    var files = state.packBatchFiles || [];
+    if (!files.length) {
+      toast(t('web.about.packsBatchChoose'), 'warn');
+      return;
+    }
+    var status = $('packBatchStatus');
+    var ok = 0;
+    var failed = [];
+    var total = files.length;
+    setPackBusy(true);
+    var next = function (index) {
+      if (index >= total) {
+        if (status) {
+          status.className = failed.length ? 'hint warn' : 'hint';
+          status.textContent =
+            t('web.about.packsBatchDone', { ok: ok, failed: failed.length }) +
+            (failed.length
+              ? ' ' + t('web.about.packsBatchFailures', { names: failed.join(', ') })
+              : '');
+        }
+        state.packBatchFiles = [];
+        var input = $('packFolder');
+        if (input) input.value = '';
+        return loadPacks().then(function () {
+          setPackBusy(false);
+        });
+      }
+      var file = files[index];
+      if (status) {
+        status.className = 'hint';
+        status.textContent = t('web.about.packsBatchRunning', {
+          index: index + 1,
+          total: total,
+          name: file.name
+        });
+      }
+      if (!validPackFile(file)) {
+        failed.push(file.name);
+        return next(index + 1);
+      }
+      return installPackFile(file)
+        .then(function () {
+          ok += 1;
+          next(index + 1);
+        })
+        .catch(function (error) {
+          failed.push(file.name);
+          showError(error, t('web.about.packsFailed') + ' ' + file.name);
+          next(index + 1);
+        });
+    };
+    next(0);
+  }
+
+  function removePack(id) {
+    if (!isWritable()) {
+      toast(t('web.about.packsReadonly'), 'warn');
+      return;
+    }
+    if (!window.confirm(t('web.about.packsRemoveConfirm', { id: id }))) return;
+    apiWrite('/api/packs/remove', { id: id })
+      .then(function () {
+        toast(t('web.about.packsRemoved', { id: id }), 'ok');
+        return loadPacks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.about.packsRemoveFailed'));
+      });
+  }
+
+  function bindPacks() {
+    if ($('packInstall')) $('packInstall').addEventListener('click', installPack);
+    if ($('packFolderPick')) $('packFolderPick').addEventListener('click', pickPackFolder);
+    if ($('packBatch')) $('packBatch').addEventListener('click', installPackBatch);
+    if ($('packFolder')) $('packFolder').addEventListener('change', packFolderChanged);
   }
 
   // One zip with Logs/ (including crash/) and version.json, named after the
@@ -7965,26 +10110,33 @@
       return;
     }
     bindTabs();
+    bindPageSwitches();
+    bindRomTabs();
+    bindSearchFields();
     bindRoms();
     bindFrontEditor();
     bindUpload();
+    bindSaveUpload();
     bindFileBrowser();
     bindDelegatedActions();
     bindWebdavForm();
+    bindModTabs();
     bindMods();
-    bindModDocs();
     bindWifiForm();
     bindLogLevel();
     bindRefreshButtons();
     bindScan();
     bindUpgrade();
     bindLogExport();
+    bindPacks();
     bindSettings();
     loadI18n().then(function () {
       applyI18n();
       showTab(currentTab());
       refreshStatus().catch(function () {});
       loadWebSettings();
+      loadCryptoKeyStatus();
+      loadBackdrops();
       loadUpgradeStatus();
       startPolling();
     });

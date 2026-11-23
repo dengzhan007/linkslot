@@ -119,6 +119,25 @@ fn cart_transfer_opens_the_matching_choices() {
 }
 
 #[test]
+fn the_hotspot_band_page_writes_the_compatible_choice() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::Network);
+    press(&mut a, Btn::A);
+    for _ in 0..5 {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
+    press(&mut a, Btn::A);
+    let (title, _, _) = a.utility_text().expect("band panel did not open");
+    assert_eq!(title, "热点频段");
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::A);
+    assert!(a.utility_text().is_none(), "band panel stayed open");
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/link_band.txt")).unwrap();
+    assert_eq!(text.trim(), "2.4g");
+}
+
+#[test]
 fn menu_opens_the_quick_menu_with_its_top_row_selected_every_time() {
     let (_d, mut a, _) = on_carousel();
     a.apply(Action::QuickMenu);
@@ -743,14 +762,13 @@ fn b_on_the_clock_from_the_menu_comes_back_without_changing_anything() {
 }
 
 #[test]
-fn the_first_boot_clock_still_has_no_way_back() {
+fn a_fresh_card_opens_the_quick_menu_without_a_clock_screen() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut a, _) = app_booting_with_clock(d.path());
-    press(&mut a, Btn::B);
     a.apply(Action::QuickMenu);
     assert!(
-        matches!(a.phase(), Phase::SetClock { .. }),
-        "left the first boot clock: {:?}",
+        matches!(a.phase(), Phase::QuickMenu { .. }),
+        "a fresh card did not open the quick menu: {:?}",
         a.phase()
     );
 }
@@ -1085,17 +1103,6 @@ fn only_the_clock_from_the_menu_offers_b_back() {
         drawn(&out, 400),
         "the clock from the menu does not offer B BACK"
     );
-
-    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
-    let (mut first, _) = app_booting_with_clock(d.path());
-    fake_faces(&mut first);
-    first.set_clock_faces(TexId::from_raw(600), TexId::from_raw(601));
-    let out = frame(&first);
-    assert!(drawn(&out, 601), "the first boot clock lost its key");
-    assert!(
-        !drawn(&out, 400),
-        "the first boot clock offers a way back it does not have"
-    );
 }
 
 #[test]
@@ -1149,6 +1156,7 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::CartTransfer,
+        QuickRow::HotspotBand,
     ] {
         press(&mut a, Btn::Down);
         assert_eq!(a.quick_menu(), Some(expected));
@@ -1157,7 +1165,7 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the five network rows should wrap"
+        "the six network rows should wrap"
     );
     // The main menu now has six rows; the three button pages live under
     // 按键设置 and 日期/关于 live under 系统设置.
@@ -1475,7 +1483,7 @@ fn a_shortcut_can_be_switched_off_and_the_page_can_reset_them_all() {
     assert!(a.take_shortcut_reload());
 
     // A reboot keeps it off instead of falling back to the factory chord.
-    let (mut b, _) = app_booting_at(d.path(), CLOCK_IS_SET);
+    let (b, _) = app_booting_at(d.path(), CLOCK_IS_SET);
     assert_eq!(
         b.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Unbound)

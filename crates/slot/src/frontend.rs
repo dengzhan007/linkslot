@@ -131,14 +131,20 @@ impl FacesLang {
 pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
-    notice_shown: Option<(String, String)>,
-    utility_shown: Option<(String, Vec<String>, usize, bool)>,
+    notice_shown: Option<(String, String, Option<u64>)>,
+    utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>, Option<(usize, bool)>)>,
     guide_tex: Option<TexId>,
     guide_shown: Option<(String, usize)>,
     /// The hold-to-leave card, built once: only the bar over it moves.
     hold_tex: Option<TexId>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
+    folder_tex: Option<TexId>,
+    folder_shown: Option<crate::app::FolderHeader>,
+    folder_prev_tex: Option<TexId>,
+    folder_prev_shown: Option<crate::app::FolderHeader>,
+    folder_hold_tex: Option<TexId>,
+    folder_hold_lang: Option<slot_i18n::Language>,
     session: Session,
     start: Instant,
     last: Instant,
@@ -338,6 +344,9 @@ impl Frontend {
             guide_tex: None, guide_shown: None,
             hold_tex: None,
             nav_title: None, nav_title_shown: String::new(),
+            folder_tex: None, folder_shown: None,
+            folder_prev_tex: None, folder_prev_shown: None,
+            folder_hold_tex: None, folder_hold_lang: None,
             session,
             start: now,
             last: now,
@@ -439,6 +448,33 @@ impl Frontend {
             return;
         }
         compositor.set_paper(info.width, &buf[..info.buffer_size()]);
+    }
+
+    /// The transfer menu's generic panel is text-only; overlay the role art
+    /// selected by the current Host/Join row and hotspot/Wi-Fi mode.
+    fn draw_transfer_mode_art(&mut self) {
+        let Some((tex, ..)) = self.session.app().transfer_mode_art() else {
+            return;
+        };
+        let width = 250.0;
+        let height = 148.0;
+        let x = 55.0;
+        let y = 112.0;
+        self.draws.push(Draw::Rect {
+            x,
+            y,
+            w: width,
+            h: height,
+            colour: [0.04, 0.05, 0.08, 0.92],
+        });
+        self.draws.push(Draw::Tex {
+            x,
+            y,
+            w: width,
+            h: height,
+            tex,
+            alpha: 1.0,
+        });
     }
 
     fn draw_guide(&mut self, compositor: &mut Compositor) {
@@ -669,6 +705,11 @@ impl Frontend {
         let bolt = icon_face(Icon::Charging, BOLT_PX, HUD_INK);
         let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
         self.session.app_mut().set_bolt_face(bolt_id);
+        let star = slot_ui::favorite_star_face();
+        let star_id = compositor.create_texture(star.w, star.h, &star.rgba);
+        self.session
+            .app_mut()
+            .set_favorite_star(star_id, star.w, star.h);
         // Shelf header: Wi-Fi state icon and the bottom key legend. These are
         // static faces uploaded once at boot.
         let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, HUD_INK);
@@ -762,6 +803,7 @@ impl Frontend {
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);
         crate::boot_time::mark("wallpaper");
+        self.upload_collection_backdrops(compositor);
     }
 
     fn poll_ui_faces(&mut self, compositor: &mut Compositor) {
@@ -900,8 +942,11 @@ impl Frontend {
             })
             .collect();
         let roles = faces.link_roles.into_iter().map(&mut up).collect();
+        let modes = faces.link_modes.into_iter().map(&mut up).collect();
+        let bands = faces.link_bands.into_iter().map(&mut up).collect();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
+        let cart_delete = up(faces.cart_delete);
         let link_legend = faces
             .link_legend
             .into_iter()
@@ -928,8 +973,11 @@ impl Frontend {
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
+        app.set_link_mode_faces(modes);
+        app.set_link_band_faces(bands);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
+        app.set_cart_delete_face(cart_delete);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
@@ -953,6 +1001,29 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+    }
+
+    fn upload_collection_backdrops(&mut self, compositor: &mut Compositor) {
+        let Some(root) = self.session.app().root().map(Path::to_path_buf) else {
+            return;
+        };
+        let dir = root.join("linkSlot/Backdrops");
+        for (kind, file) in [
+            (slot_ui::CollectionKind::Gba, "gba.png"),
+            (slot_ui::CollectionKind::Gb, "gb.png"),
+            (slot_ui::CollectionKind::Gbc, "gbc.png"),
+            (slot_ui::CollectionKind::Fc, "fc.png"),
+            (slot_ui::CollectionKind::Sfc, "sfc.png"),
+            (slot_ui::CollectionKind::Md, "md.png"),
+        ] {
+            let face = slot_ui::wallpaper_face(&dir.join(file));
+            let Some(rgba) = face else {
+                self.session.app_mut().set_collection_backdrop(kind, None);
+                continue;
+            };
+            let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+            self.session.app_mut().set_collection_backdrop(kind, Some(id));
+        }
     }
 
     fn upload_wallpaper(&mut self, compositor: &mut Compositor) {
@@ -1081,9 +1152,9 @@ impl Frontend {
                 let (body_face, max_scroll) = intro_scrolling_face(
                     &description,
                     width,
-                    270,
+                    252,
                     scroll,
-                    crate::app::INTRO_INK,
+                    crate::app::INTRO_TEXT,
                 );
                 let body_tex =
                     compositor.create_texture(body_face.w, body_face.h, &body_face.rgba);
@@ -1099,59 +1170,95 @@ impl Frontend {
             return;
         }
         let description = intro.description.clone();
+        let stats = intro.stats.clone();
+        let achievements = intro.achievements.clone();
         let demo = intro.demo.clone();
         let platform = intro.platform;
         let shell = intro.shell;
         let title = intro.title.clone();
-        let plate = slot_ui::switch_style::rounded_face(
+        let mut plate = slot_ui::switch_style::rounded_face(
             640,
             420,
             18.0,
-            crate::app::INTRO_PAPER,
-            Some(crate::app::INTRO_PAPER_BORDER),
+            crate::app::INTRO_PANEL,
+            Some(crate::app::INTRO_PANEL_EDGE),
         );
+        // A thin accent rule along the top edge, matching the Web panels.
+        let accent = slot_ui::switch_style::accent();
+        for y in 1..4u32 {
+            for x in 18..622u32 {
+                let at = ((y * plate.w + x) * 4) as usize;
+                plate.rgba[at] = accent[0];
+                plate.rgba[at + 1] = accent[1];
+                plate.rgba[at + 2] = accent[2];
+                plate.rgba[at + 3] = 255;
+            }
+        }
         // The card no longer repeats the cartridge label: its white title art
         // was the "shelf title" showing through on the paper. Only a demo video
         // keeps a side column.
         let (body_w, body_h) = if demo.is_some() {
-            (300, 270)
+            (300, 252)
         } else {
-            (576, 270)
+            (576, 252)
         };
         let (body_face, max_scroll) =
-            intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_INK);
-        let paper_rgb = [
-            crate::app::INTRO_PAPER[0],
-            crate::app::INTRO_PAPER[1],
-            crate::app::INTRO_PAPER[2],
+            intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_TEXT);
+        let accent = slot_ui::switch_style::accent();
+        let hint_cap = [
+            crate::app::INTRO_PANEL_EDGE[0],
+            crate::app::INTRO_PANEL_EDGE[1],
+            crate::app::INTRO_PANEL_EDGE[2],
         ];
         let hint = if max_scroll > 0 {
             slot_ui::hint_face_ink(
                 "B",
                 slot_i18n::t(lang, "device.app.intro.back_scroll"),
-                crate::app::INTRO_INK,
-                paper_rgb,
-                crate::app::INTRO_INK,
+                hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
             )
         } else {
             slot_ui::hint_face_ink(
                 "B",
                 slot_i18n::t(lang, "device.app.common.back"),
-                crate::app::INTRO_INK,
-                paper_rgb,
-                crate::app::INTRO_INK,
+                hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
             )
         };
         let hint_delete = slot_ui::hint_face_ink(
-            "Y",
+            "X",
             slot_i18n::t(lang, "device.app.intro.delete_cart"),
-            crate::app::INTRO_INK,
-            paper_rgb,
-            crate::app::INTRO_INK,
+            hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
+        );
+        let hint_achievements = slot_ui::hint_face_ink(
+            "Y",
+            slot_i18n::t(lang, "device.app.intro.achievements"),
+            hint_cap,
+                accent,
+                crate::app::INTRO_MUTED,
         );
         // A previous intro should already have released these; drain anything
-        // left so reopening cannot silently accumulate GL textures.
+        // left so reopening cannot silently accumulate GL textures. This must
+        // happen before the new stats faces are uploaded: otherwise the new
+        // textures are in `intro_texs` and get released again, leaving black
+        // rectangles where the two lines should be.
         self.release_intro(compositor);
+        let stats_face = intro_stats_face(&stats, crate::app::INTRO_MUTED);
+        let stats_tex = stats_face.as_ref().map(|face| {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.intro_texs.push(tex);
+            (tex, face.w, face.h)
+        });
+        let achievements_face = intro_stats_face(&achievements, crate::app::INTRO_TEXT);
+        let achievements_tex = achievements_face.as_ref().map(|face| {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.intro_texs.push(tex);
+            (tex, face.w, face.h)
+        });
         let title_face = intro_title_face(&title);
         let title_tex = compositor.create_texture(title_face.w, title_face.h, &title_face.rgba);
         self.intro_texs.push(title_tex);
@@ -1166,8 +1273,19 @@ impl Frontend {
         let hint_tex = compositor.create_texture(hint.w, hint.h, &hint.rgba);
         let hint_delete_tex =
             compositor.create_texture(hint_delete.w, hint_delete.h, &hint_delete.rgba);
-        self.intro_texs
-            .extend([plate_tex, title_tex, body_tex, hint_tex, hint_delete_tex]);
+        let hint_achievements_tex = compositor.create_texture(
+            hint_achievements.w,
+            hint_achievements.h,
+            &hint_achievements.rgba,
+        );
+        self.intro_texs.extend([
+            plate_tex,
+            title_tex,
+            body_tex,
+            hint_tex,
+            hint_delete_tex,
+            hint_achievements_tex,
+        ]);
         self.session
             .app_mut()
             .set_game_intro_faces(GameIntroFaces {
@@ -1179,6 +1297,9 @@ impl Frontend {
                 video: None,
                 hint: (hint_tex, hint.w, hint.h),
                 hint_delete: (hint_delete_tex, hint_delete.w, hint_delete.h),
+                hint_achievements: (hint_achievements_tex, hint_achievements.w, hint_achievements.h),
+                stats: stats_tex,
+                achievements: achievements_tex,
             });
         self.session.app_mut().set_game_intro_scroll(max_scroll);
         self.start_intro_video(demo);
@@ -1452,6 +1573,33 @@ impl Frontend {
                     plug_host: up(&art.plug_host),
                     plug_join: up(&art.plug_join),
                     adapter: up(&art.adapter),
+                    router: up(&art.router),
+                    hotspot_host: up(&art.hotspot_host),
+                    hotspot_join: up(&art.hotspot_join),
+                    wifi_host: up(&art.wifi_host),
+                    wifi_join: up(&art.wifi_join),
+                    wifi_line_host: up(&art.wifi_line_host),
+                    wifi_line_join: up(&art.wifi_line_join),
+                    hotspot_arcs_cyan: [
+                        up(&art.hotspot_arcs_cyan[0]),
+                        up(&art.hotspot_arcs_cyan[1]),
+                        up(&art.hotspot_arcs_cyan[2]),
+                    ],
+                    hotspot_arcs_amber: [
+                        up(&art.hotspot_arcs_amber[0]),
+                        up(&art.hotspot_arcs_amber[1]),
+                        up(&art.hotspot_arcs_amber[2]),
+                    ],
+                    hotspot_arcs_amber_solid: [
+                        up(&art.hotspot_arcs_amber_solid[0]),
+                        up(&art.hotspot_arcs_amber_solid[1]),
+                        up(&art.hotspot_arcs_amber_solid[2]),
+                    ],
+                    ring_cyan: up(&art.ring_cyan),
+                    ring_amber: up(&art.ring_amber),
+                    dot_cyan: up(&art.dot_cyan),
+                    dot_amber: up(&art.dot_amber),
+                    check: up(&art.check),
                     arcs_right: [
                         up(&art.arcs_right[0]),
                         up(&art.arcs_right[1]),
@@ -1487,22 +1635,190 @@ impl Frontend {
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
         if self.session.app().navigation_visible() {
-            if let Some(text) = self.session.app().rom_title() {
+            let anim = self.session.app().folder_animation();
+            let kind = anim.as_ref().map(|anim| anim.kind);
+            let progress = anim.as_ref().map(|anim| anim.progress).unwrap_or(1.0);
+            let eased = slot_ui::ease(progress);
+            let folder_mode = self.session.app().folder_mode();
+            let header = self.session.app().folder_header();
+            let title_text = self.session.app().rom_title().map(str::to_string);
+            let title_alpha = match kind {
+                Some(crate::app::FolderAnimKind::Enter) => 1.0 - eased,
+                Some(crate::app::FolderAnimKind::Leave) => eased,
+                Some(crate::app::FolderAnimKind::Group) => 0.0,
+                None if folder_mode => 0.0,
+                None => 1.0,
+            };
+            if let Some(text) = title_text {
                 if self.nav_title_shown != text || self.nav_title.is_none() {
-                    let face = slot_ui::navigation::title(text);
+                    let face = slot_ui::navigation::title(&text);
                     upload(compositor, &mut self.nav_title, face);
-                    self.nav_title_shown = text.to_string();
+                    self.nav_title_shown = text;
                 }
                 if let Some(tex) = self.nav_title {
-                    self.draws.push(Draw::Tex { x: 28.0, y: 14.0, w: 664.0, h: 76.0, tex, alpha: 1.0 });
+                    if title_alpha > 0.001 {
+                        self.draws.push(Draw::Tex {
+                            x: 28.0,
+                            y: 14.0,
+                            w: 664.0,
+                            h: 76.0,
+                            tex,
+                            alpha: title_alpha,
+                        });
+                    }
+                }
+            }
+            match kind {
+                Some(crate::app::FolderAnimKind::Leave) => {
+                    if let Some(previous) = anim.as_ref().and_then(|anim| anim.previous.as_ref()) {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_prev_tex,
+                            &mut self.folder_prev_shown,
+                            previous,
+                            1.0 - eased,
+                            0.0,
+                            -eased * 6.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                Some(crate::app::FolderAnimKind::Group) => {
+                    let direction = anim.as_ref().map(|anim| anim.direction).unwrap_or(1) as f32;
+                    if let Some(previous) = anim.as_ref().and_then(|anim| anim.previous.as_ref()) {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_prev_tex,
+                            &mut self.folder_prev_shown,
+                            previous,
+                            1.0 - eased,
+                            -direction * 22.0 * eased,
+                            0.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                    if let Some(header) = header.as_ref() {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_tex,
+                            &mut self.folder_shown,
+                            header,
+                            eased,
+                            direction * 22.0 * (1.0 - eased),
+                            0.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                Some(crate::app::FolderAnimKind::Enter) => {
+                    if let Some(header) = header.as_ref() {
+                        if let Some(draw) = folder_draw(
+                            compositor,
+                            &mut self.folder_tex,
+                            &mut self.folder_shown,
+                            header,
+                            eased,
+                            0.0,
+                            (1.0 - eased) * 6.0,
+                        ) {
+                            self.draws.push(draw);
+                        }
+                    }
+                }
+                None => {
+                    if folder_mode {
+                        if let Some(header) = header.as_ref() {
+                            if let Some(draw) = folder_draw(
+                                compositor,
+                                &mut self.folder_tex,
+                                &mut self.folder_shown,
+                                header,
+                                1.0,
+                                0.0,
+                                0.0,
+                            ) {
+                                self.draws.push(draw);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.session.app().navigation_visible() {
+            if let Some(hold) = self.session.app().folder_hold_prompt() {
+                let lang = self.session.app().language();
+                if self.folder_hold_lang != Some(lang) || self.folder_hold_tex.is_none() {
+                    let face = slot_ui::navigation::folder_hold_prompt(lang);
+                    upload(compositor, &mut self.folder_hold_tex, face);
+                    self.folder_hold_lang = Some(lang);
+                }
+                if let Some(tex) = self.folder_hold_tex {
+                    let [ox, oy] = slot_ui::navigation::FOLDER_HOLD_ORIGIN;
+                    self.draws.push(Draw::Tex {
+                        x: ox,
+                        y: oy,
+                        w: slot_ui::navigation::FOLDER_HOLD_W as f32,
+                        h: slot_ui::navigation::FOLDER_HOLD_H as f32,
+                        tex,
+                        alpha: hold.alpha,
+                    });
+                    let [bx, by, bw, bh] = slot_ui::navigation::folder_hold_bar();
+                    let mut colour = slot_ui::navigation::folder_hold_fill();
+                    colour[3] *= hold.alpha;
+                    self.draws.push(Draw::Rect {
+                        x: ox + bx,
+                        y: oy + by,
+                        w: bw * hold.progress,
+                        h: bh,
+                        colour,
+                    });
                 }
             }
         }
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
-            let key = (content.0.clone(), content.1.clone(), content.2, notice);
+            let custom = self.session.app().achievement_panel();
+            let menu_mode = self
+                .session
+                .app()
+                .transfer_menu_open()
+                .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let band_state = self
+                .session
+                .app()
+                .link_band_menu_open()
+                .then(|| self.session.app().link_band_state());
+            let key = (
+                content.0.clone(),
+                content.1.clone(),
+                content.2,
+                notice,
+                menu_mode,
+                band_state,
+            );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if notice {
+                let face = if self.session.app().link_band_menu_open() {
+                    let (selected, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if self.session.app().transfer_menu_open() {
+                    slot_ui::navigation::transfer_menu(
+                        self.session.app().transfer_network_label(lang),
+                        content.2,
+                        lang,
+                    )
+                } else if let Some(panel) = custom.as_ref() {
+                    slot_ui::navigation::panel_badged(
+                        &panel.0,
+                        &panel.1,
+                        &panel.2,
+                        &panel.3,
+                        panel.4,
+                        lang,
+                    )
+                } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
                     slot_ui::navigation::panel_with_limit(
@@ -1526,6 +1842,7 @@ impl Frontend {
                     alpha: 1.0,
                 });
             }
+            self.draw_transfer_mode_art();
         }
         self.draw_guide(compositor);
         // The exit prompt sits over the menu it was opened from. Only the bar
@@ -1577,18 +1894,30 @@ impl Frontend {
     /// The non-blocking link / transfer notice: one card under the status bar
     /// that fades out on its own.  It never takes input and never covers the
     /// game, so a dropped peer no longer freezes play.
-    fn draw_notice(&mut self, compositor: &mut Compositor) {
+    fn badge_hash(badge: Option<&[u8]>) -> Option<u64> {
+    badge.map(|bytes| {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    })
+}
+
+fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some((title, detail, shown)) = self.session.app().notice_view() else {
             self.notice_shown = None;
             return;
         };
-        let key = (title.to_string(), detail.to_string());
+        let badge = self.session.app().notice_badge();
+        let key = (title.to_string(), detail.to_string(), Self::badge_hash(badge));
         if self.notice_shown.as_ref() != Some(&key) {
-            let face = slot_ui::notice::notice_face(&key.0, &key.1);
+            let face = slot_ui::notice::notice_face(&key.0, &key.1, badge);
             upload(compositor, &mut self.notice_tex, face);
             self.notice_shown = Some(key);
         }
-        let alpha = slot_ui::notice::notice_alpha(shown, self.now());
+        // `shown` comes from the app clock; the frontend clock starts at a
+        // different point, so using it here made five-second notices expire
+        // after about one second.
+        let alpha = slot_ui::notice::notice_alpha(shown, self.session.app().now());
         if alpha <= 0.0 {
             return;
         }
@@ -2107,10 +2436,6 @@ impl Frontend {
         self.session.step_emulator(present, timeout)
     }
 
-    pub fn rebuilding_labels(&self) -> bool {
-        self.rebuild.is_some()
-    }
-
     fn check_labels(
         root: &std::path::Path,
         carts: Vec<slot_store::Cart>,
@@ -2195,9 +2520,45 @@ impl Frontend {
         self.draw_guide(compositor);
         if let Some(content) = self.session.app().utility_text() {
             let notice = self.session.app().utility_is_notice();
-            let key = (content.0.clone(), content.1.clone(), content.2, notice);
+            let custom = self.session.app().achievement_panel();
+            let menu_mode = self
+                .session
+                .app()
+                .transfer_menu_open()
+                .then(|| self.session.app().transfer_network_label(lang).to_string());
+            let band_state = self
+                .session
+                .app()
+                .link_band_menu_open()
+                .then(|| self.session.app().link_band_state());
+            let key = (
+                content.0.clone(),
+                content.1.clone(),
+                content.2,
+                notice,
+                menu_mode,
+                band_state,
+            );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if notice {
+                let face = if self.session.app().link_band_menu_open() {
+                    let (selected, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if self.session.app().transfer_menu_open() {
+                    slot_ui::navigation::transfer_menu(
+                        self.session.app().transfer_network_label(lang),
+                        content.2,
+                        lang,
+                    )
+                } else if let Some(panel) = custom.as_ref() {
+                    slot_ui::navigation::panel_badged(
+                        &panel.0,
+                        &panel.1,
+                        &panel.2,
+                        &panel.3,
+                        panel.4,
+                        lang,
+                    )
+                } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
                     slot_ui::navigation::panel_with_limit(
@@ -2221,6 +2582,7 @@ impl Frontend {
                     alpha: 1.0,
                 });
             }
+            self.draw_transfer_mode_art();
         }
         compositor.draw_list(&self.draws);
         true
@@ -2347,13 +2709,28 @@ fn intro_label_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Und
     UndoFace { rgba, w, h }
 }
 
+/// The launch-stats line: "已玩 12 次 · 最近 2026-11-16 21:30:05".
+/// One line at 14 px, shrunk when the text is long.
+fn intro_stats_face(text: &str, ink: [u8; 3]) -> Option<UndoFace> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let (w, h) = (560u32, 18u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    if let Some(font) = slot_ui::text::label_font() {
+        let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, 14.0, 9.0);
+        slot_ui::text::draw_left(&mut rgba, w, h, &layout, ink, 1.0);
+    }
+    Some(UndoFace { rgba, w, h })
+}
+
 /// The card's title, printed in ink on the paper. One line, shrunk to fit.
 fn intro_title_face(title: &str) -> UndoFace {
     let (w, h) = (560u32, 34u32);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     if let Some(font) = slot_ui::text::label_font() {
         let layout = slot_ui::text::fit(font, title, w as f32 - 4.0, 1, 22.0, 13.0);
-        slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_INK, 1.0);
+        slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_TEXT, 1.0);
     }
     UndoFace { rgba, w, h }
 }
@@ -2642,8 +3019,11 @@ struct UiFaces {
     chip_shadow: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
+    link_modes: Vec<UndoFace>,
+    link_bands: Vec<UndoFace>,
     linked: UndoFace,
     link_confirm: UndoFace,
+    cart_delete: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
     link_fails: Vec<UndoFace>,
@@ -2735,8 +3115,19 @@ impl UiFaces {
                 hint_face(slot_i18n::t(lang, "device.app.core.up_down_keys"), slot_i18n::t(lang, "device.app.core.up_down_switch")),
             ],
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text(lang))).collect(),
+            link_modes: [
+                "device.app.link.mode_hotspot",
+                "device.app.link.mode_wifi",
+                "device.app.link.mode_cable",
+                "device.app.link.mode_wireless",
+            ]
+            .iter()
+            .map(|key| menu_face(slot_i18n::t(lang, key)))
+            .collect(),
+            link_bands: vec![menu_face("5G"), menu_face("2.4G")],
             linked: menu_face(slot_i18n::t(lang, "device.app.link.connected")),
             link_confirm: slot_ui::link_dialog::end_link(lang),
+            cart_delete: slot_ui::link_dialog::cart_delete(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),
@@ -3254,6 +3645,41 @@ fn upload_line(
     let (w, h) = (face.w, face.h);
     let tex = upload(compositor, slot, face);
     Some(SyncFace { tex, w, h })
+}
+
+fn folder_draw(
+    compositor: &mut Compositor,
+    slot: &mut Option<TexId>,
+    shown: &mut Option<crate::app::FolderHeader>,
+    header: &crate::app::FolderHeader,
+    alpha: f32,
+    dx: f32,
+    dy: f32,
+) -> Option<Draw> {
+    if alpha <= 0.001 {
+        return None;
+    }
+    if shown.as_ref() != Some(header) {
+        let face = slot_ui::navigation::folder_header(
+            &header.folder,
+            header.game.as_deref(),
+            &header.platform,
+            header.index,
+            header.total,
+            header.language,
+        );
+        upload(compositor, slot, face);
+        *shown = Some(header.clone());
+    }
+    let tex = (*slot)?;
+    Some(Draw::Tex {
+        x: 28.0 + dx,
+        y: 14.0 + dy,
+        w: 664.0,
+        h: 76.0,
+        tex,
+        alpha,
+    })
 }
 
 fn upload(compositor: &mut Compositor, slot: &mut Option<TexId>, face: slot_ui::UndoFace) -> TexId {

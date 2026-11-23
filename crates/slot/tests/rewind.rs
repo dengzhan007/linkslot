@@ -129,7 +129,7 @@ fn the_rewind_bar_is_up_while_l2_is_held_and_gone_once_it_is_let_go() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -170,7 +170,7 @@ fn a_live_link_session_refuses_to_actually_rewind() {
         },
     )
     .expect("write slot.state");
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     let mut now: Millis = 0;
 
     let deadline = Instant::now() + Duration::from_secs(10);

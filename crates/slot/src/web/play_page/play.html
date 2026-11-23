@@ -9,12 +9,13 @@
 </head>
 <body class="play">
   <header class="play-bar">
-    <a class="back" href="/" title="返回管理页" data-i18n-title="play.backTitle">←</a>
+    <a class="back" href="/#roms" title="返回游戏库" data-i18n-title="play.backTitle">←</a>
     <h1 id="title" data-i18n="play.loading">载入中…</h1>
     <span class="badge" id="platform">GBA</span>
     <span class="pill" id="save-pill" data-i18n="play.saveReadingPill">读取存档…</span>
     <span class="spacer"></span>
     <span class="muted" id="host"></span>
+    <button class="side-toggle" type="button" id="side-toggle" aria-expanded="false" aria-controls="side-panel" data-i18n-aria="play.menu" data-i18n="play.menu">菜单</button>
   </header>
 
   <main class="play-main">
@@ -23,7 +24,7 @@
       <div class="stage-hint" id="stage-hint" data-i18n="play.stageHint">电池存档自动读取与保存 · 模拟器在浏览器里运行</div>
     </section>
 
-    <aside class="side">
+    <aside class="side" id="side-panel">
       <section class="card">
         <h2 data-i18n="play.speed">速度</h2>
         <div class="row" id="speed-row">
@@ -36,6 +37,14 @@
           <button class="chip on" data-scale="0" type="button" data-i18n="play.scaleFit">自适应</button>
           <button class="chip" data-scale="2" type="button">2×</button>
           <button class="chip" data-scale="3" type="button">3×</button>
+        </div>
+        <h2 data-i18n="play.restartTitle">重新开始</h2>
+        <div class="row">
+          <button class="btn" id="restart-game" type="button" data-i18n="play.restart">重新开始当前游戏</button>
+        </div>
+        <h2 data-i18n="play.exitTitle">退出</h2>
+        <div class="row">
+          <a class="btn danger" href="/#roms" data-i18n="play.pause.exit">退出到游戏库</a>
         </div>
       </section>
 
@@ -81,7 +90,7 @@
       <h2 data-i18n="play.pause.title">已暂停</h2>
       <button class="btn accent" data-act="resume" type="button" data-i18n="play.pause.resume">继续游戏</button>
       <button class="btn" data-act="restart" type="button" data-i18n="play.pause.restart">重启游戏</button>
-      <a class="btn danger" href="/" data-act="exit" data-i18n="play.pause.exit">退出到游戏列表</a>
+      <a class="btn danger" href="/#roms" data-act="exit" data-i18n="play.pause.exit">退出到游戏库</a>
     </div>
   </div>
 

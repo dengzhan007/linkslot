@@ -8,7 +8,6 @@ use slot::app::Phase;
 use slot::audio::{AudioSink, StubSink};
 use slot::core::open_core_for;
 use slot::emu::{CoreState, EmuHandle};
-use slot::session::Session;
 use slot_input::{Btn, RawEvent};
 use slot_retro::{ButtonMask, RetroCore};
 use slot_store::Core;
@@ -98,7 +97,7 @@ fn a_cart_the_real_core_refuses_comes_back_out_of_the_slot() {
     std::env::set_var("SLOT_CORE", dylib);
     let d = common::tmp_root_with_carts(&["Broken"]);
     common::clocked(d.path());
-    let mut s = Session::boot(d.path().to_path_buf());
+    let mut s = common::boot_session(d.path().to_path_buf());
     s.feed([RawEvent::Down(Btn::A)], 16);
     s.update(1.0 / 60.0);
     assert!(matches!(s.app().phase(), Phase::Inserting { .. }));

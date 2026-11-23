@@ -43,12 +43,19 @@ pub(crate) fn export(shared: &Shared, request: &Request) -> Response {
                     .ok_or_else(|| Response::error(400, "请选择要导出的平台"))?,
             )
         };
+        if rom.is_none() && platform.is_none() {
+            return Err(Response::error(400, "请选择要导出的平台"));
+        }
+        if !shared.try_begin_busy() {
+            return Err(Response::error(409, "设备正在同步或导入，请稍后再试"));
+        }
         reset_status(shared, "export", platform.map_or("", |platform| platform.dir_name()));
         let status = shared.collection_status.clone();
         shared.collection_cancel.store(false, Ordering::Release);
-        shared.busy.store(true, Ordering::Release);
         let cancel = shared.collection_cancel.clone();
         let busy = shared.busy.clone();
+        let changed = shared.library_changed.clone();
+        let generation = shared.library_generation.clone();
         let root = shared.root.clone();
         let panic_status = status.clone();
         match (rom, platform) {
@@ -63,8 +70,13 @@ pub(crate) fn export(shared: &Shared, request: &Request) -> Response {
                             }));
                         finish_worker(&panic_status, result, "导出完成");
                         busy.store(false, Ordering::Release);
+                        changed.store(true, Ordering::Release);
+                        generation.fetch_add(1, Ordering::AcqRel);
                     })
-                    .map_err(|_| Response::error(500, "无法启动导出任务"))?;
+                    .map_err(|_| {
+                        shared.busy.store(false, Ordering::Release);
+                        Response::error(500, "无法启动导出任务")
+                    })?;
             }
             (None, Some(platform)) => {
                 std::thread::Builder::new()
@@ -77,8 +89,13 @@ pub(crate) fn export(shared: &Shared, request: &Request) -> Response {
                             }));
                         finish_worker(&panic_status, result, "导出完成");
                         busy.store(false, Ordering::Release);
+                        changed.store(true, Ordering::Release);
+                        generation.fetch_add(1, Ordering::AcqRel);
                     })
-                    .map_err(|_| Response::error(500, "无法启动导出任务"))?;
+                    .map_err(|_| {
+                        shared.busy.store(false, Ordering::Release);
+                        Response::error(500, "无法启动导出任务")
+                    })?;
             }
             (None, None) => return Err(Response::error(400, "请选择要导出的平台")),
         }
@@ -200,13 +217,16 @@ pub(crate) fn upload_finish(shared: &Shared, request: &Request) -> Response {
                 return Err(Response::error(400, "上传的不是有效 ZIP 合集"));
             }
         }
+        if !shared.try_begin_busy() {
+            return Err(Response::error(409, "设备正在同步或导入，请稍后再试"));
+        }
         reset_status(shared, "import", "");
         let status = shared.collection_status.clone();
         shared.collection_cancel.store(false, Ordering::Release);
-        shared.busy.store(true, Ordering::Release);
         let cancel = shared.collection_cancel.clone();
         let busy = shared.busy.clone();
         let changed = shared.library_changed.clone();
+        let generation = shared.library_generation.clone();
         let root = shared.root.clone();
         let path = upload.path.clone();
         let panic_status = status.clone();
@@ -220,8 +240,12 @@ pub(crate) fn upload_finish(shared: &Shared, request: &Request) -> Response {
                 finish_worker(&panic_status, result, "导入完成");
                 busy.store(false, Ordering::Release);
                 changed.store(true, Ordering::Release);
+                generation.fetch_add(1, Ordering::AcqRel);
             })
-            .map_err(|_| Response::error(500, "无法启动导入任务"))?;
+            .map_err(|_| {
+                shared.busy.store(false, Ordering::Release);
+                Response::error(500, "无法启动导入任务")
+            })?;
         Ok(status_json(shared))
     })();
     handled.unwrap_or_else(|response| response)

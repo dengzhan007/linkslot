@@ -917,6 +917,37 @@ fn savedeck_example_pulls_a_remote_battery_save() {
 }
 
 #[test]
+fn a_manual_action_can_encrypt_and_decrypt_with_the_device_key() {
+    let mut harness = Harness::new("mods-crypto");
+    let _unit = harness.unit_named("Test Game");
+    write_mod(
+        &harness.root,
+        "crypto-demo",
+        "manual",
+        true,
+        r#"
+local token = crypto.encrypt("secret")
+local text = crypto.decrypt(token)
+mods.report({ status = "ok", detail = text })
+"#,
+    );
+    let args = vec![
+        "mods",
+        "run",
+        "--platform",
+        "GBA",
+        "--emulator",
+        "mgba",
+        "--game",
+        "Test Game",
+    ];
+    let (code, stdout, stderr) = harness.cli(&args);
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains("LINKSLOT_RESULT=ok"), "{stdout}");
+    assert!(stdout.contains("LINKSLOT_DETAIL=secret"), "{stdout}");
+}
+
+#[test]
 fn savedeck_manual_action_does_not_run_during_cloud_sync() {
     let mut harness = Harness::new("mods-savedeck-manual-not-auto");
     let unit = harness.unit_named("Test Game");

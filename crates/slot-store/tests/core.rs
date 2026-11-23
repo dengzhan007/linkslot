@@ -226,7 +226,7 @@ fn the_picker_board_has_exactly_two_sockets() {
 
 #[test]
 fn every_core_we_ship_is_in_the_every_list() {
-    assert_eq!(Core::EVERY.len(), 6);
+    assert_eq!(Core::EVERY.len(), 7);
     assert_eq!(
         Core::EVERY,
         [
@@ -235,7 +235,8 @@ fn every_core_we_ship_is_in_the_every_list() {
             Core::Nes,
             Core::Snes,
             Core::Gpgx,
-            Core::Snes9x
+            Core::Snes9x,
+            Core::Nestopia
         ]
     );
     for core in Core::EVERY {
@@ -347,4 +348,27 @@ fn sfc_defaults_to_snes9x_and_keeps_supafaust_as_an_option() {
     assert_eq!(Core::default_for(Platform::Sfc), Core::Snes9x);
     assert!(Core::options_for(Platform::Sfc).contains(&Core::Snes9x));
     assert!(Core::options_for(Platform::Sfc).contains(&Core::Snes));
+}
+
+#[test]
+fn fc_defaults_to_fceumm_and_keeps_nestopia_as_an_option() {
+    assert_eq!(Core::default_for(Platform::Fc), Core::Nes);
+    assert!(Core::options_for(Platform::Fc).contains(&Core::Nes));
+    assert!(Core::options_for(Platform::Fc).contains(&Core::Nestopia));
+}
+
+#[test]
+fn the_fc_picker_lists_nestopia_only_when_the_file_exists() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(
+        available_options(d.path(), Platform::Fc),
+        vec![Core::Nes],
+        "没有扩展包时 FC 只剩 fceumm"
+    );
+    install_core(d.path(), Core::Nes);
+    install_core(d.path(), Core::Nestopia);
+    assert_eq!(
+        available_options(d.path(), Platform::Fc),
+        vec![Core::Nes, Core::Nestopia]
+    );
 }

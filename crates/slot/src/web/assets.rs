@@ -24,6 +24,12 @@ pub const PLAY_MGBA_DATA: &[u8] = include_bytes!("play_data/cores/mgba-legacy-wa
 pub const PLAY_GAMBATTE_DATA: &[u8] = include_bytes!("play_data/cores/gambatte-legacy-wasm.data");
 pub const PLAY_FCEUMM_DATA: &[u8] = include_bytes!("play_data/cores/fceumm-legacy-wasm.data");
 
+/// The mod developer reference, kept off the manager page so the mods tab stays
+/// a management screen instead of a 600-line documentation wall.
+pub const MOD_DOCS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/mod-docs.html"));
+pub const MOD_DOCS_CSS: &str = include_str!("doc_page/mod-docs.css");
+pub const MOD_DOCS_JS: &str = include_str!("doc_page/mod-docs.js");
+
 const CACHE_CONTROL: &str = "no-store";
 /// The core blob is big and versioned with the firmware; let the browser keep
 /// it for a day so a second visit does not re-download a megabyte.
@@ -38,6 +44,11 @@ pub fn route(path: &str) -> Response {
         "/play" | "/play/" | "/play/index.html" => text("text/html; charset=utf-8", PLAY_HTML),
         "/play/app.css" => text("text/css; charset=utf-8", PLAY_CSS),
         "/play/app.js" => text("application/javascript; charset=utf-8", PLAY_JS),
+        "/mod-docs" | "/mod-docs/" | "/mod-docs/index.html" => {
+            text("text/html; charset=utf-8", MOD_DOCS_HTML)
+        }
+        "/mod-docs/app.css" => text("text/css; charset=utf-8", MOD_DOCS_CSS),
+        "/mod-docs/app.js" => text("application/javascript; charset=utf-8", MOD_DOCS_JS),
         "/play/data/loader.js" => text("application/javascript; charset=utf-8", PLAY_LOADER_JS),
         "/play/data/emulator.min.js" => {
             text("application/javascript; charset=utf-8", PLAY_EMULATOR_JS)
@@ -101,10 +112,11 @@ mod tests {
         }
         // Translations are text, never markup.
         assert!(!APP_JS.contains("innerHTML = t("), "a translation is injected as HTML");
-        // The long developer reference has a hand-written English sibling; the
-        // Chinese card is hidden in English instead of leaving a half-Chinese page.
-        assert!(INDEX_HTML.contains("id=\"modsApiCardEn\""));
-        assert!(APP_JS.contains("modsApiCardEn"));
+        // The long developer reference lives on its own page with a hand-written
+        // English sibling; the manager page only links to it.
+        assert!(MOD_DOCS_HTML.contains("id=\"docsEn\""));
+        assert!(MOD_DOCS_JS.contains("docsEn"));
+        assert!(INDEX_HTML.contains("href=\"/mod-docs\""));
         // The Chinese page must survive a failed load.
         assert!(INDEX_HTML.contains(">概览<"), "the Chinese fallback markup is gone");
         // The cover editor must not paint a black matte over the uncovered
@@ -348,6 +360,31 @@ mod tests {
     }
 
     #[test]
+    fn backdrops_use_the_file_browser_view_endpoint() {
+        assert!(
+            APP_JS.contains("image.src = '/api/files/view?path=' + encodePath(row.path)"),
+            "the backdrop preview bypassed /api/file, which only serves States/Saves"
+        );
+    }
+
+    #[test]
+    fn a_battery_only_save_hides_the_state_upload_choice() {
+        assert!(INDEX_HTML.contains("id=\"saveUploadState\""));
+        assert!(
+            APP_JS.contains("stateUpload.hidden = !hasStateFolder"),
+            "the state upload choice is still offered for an empty emulator"
+        );
+    }
+
+    #[test]
+    fn collection_chunks_follow_the_configured_upload_limit() {
+        assert!(
+            APP_JS.contains("Math.min(8 * 1024 * 1024, MAX_UPLOAD_BYTES)"),
+            "a collection chunk can exceed a lowered upload limit"
+        );
+    }
+
+    #[test]
     fn the_game_dialog_offers_browser_play() {
         assert!(INDEX_HTML.contains("id=\"romPlayWeb\""));
         assert!(APP_JS.contains("function playInBrowser"));
@@ -390,6 +427,12 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"exportLogs\""));
         assert!(INDEX_HTML.contains("id=\"exportLogsStatus\""));
         assert!(APP_JS.contains("/api/logs/export"));
+        // Users look for the one-click export before the long service-log view.
+        assert!(
+            INDEX_HTML.find("id=\"exportLogs\"").unwrap()
+                < INDEX_HTML.find("id=\"syncLog\"").unwrap(),
+            "log export should precede the service log"
+        );
         assert!(INDEX_HTML.contains("id=\"upgradeProgressText\""));
         for id in [
             "uploadProgressOverlay",
@@ -432,6 +475,63 @@ mod tests {
         }
         assert!(APP_JS.contains("/api/files"));
         assert!(APP_JS.contains("function bindFileBrowser"));
+        // Directory search/sort and the folder picker that replaced the old
+        // "type the destination path" prompt.
+        for id in [
+            "fileSearch",
+            "fileSort",
+            "fileMoveDialog",
+            "fileMoveTitle",
+            "fileMoveSource",
+            "fileMoveBreadcrumb",
+            "fileMoveUp",
+            "fileMoveNewFolder",
+            "fileMoveSummary",
+            "fileMoveList",
+            "fileMoveConfirm",
+            "fileMoveCancel",
+            "fileMoveHint",
+        ] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function loadMoveDir"));
+        assert!(APP_JS.contains("function confirmMove"));
+        assert!(APP_JS.contains("function createMoveFolder"));
+        assert!(APP_JS.contains("function copyPlainText"));
+        assert!(APP_JS.contains("moveIsInvalid"));
+        for id in [
+            "fileActionDialog",
+            "fileActionTitle",
+            "fileActionSource",
+            "fileActionClose",
+            "fileActionOpen",
+            "fileActionPreview",
+            "fileActionDownload",
+            "fileActionCopy",
+            "fileActionRename",
+            "fileActionMove",
+            "fileActionDelete",
+        ] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function openFileAction"));
+        assert!(APP_JS.contains("function runFileAction"));
+        assert!(APP_JS.contains("data-file-menu"));
+        assert!(APP_JS.contains("pack-files"));
+        for id in ["refreshSaves", "savesSearch", "savesSort", "savesSummary"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        assert!(APP_JS.contains("function filteredSaves"));
+        assert!(APP_JS.contains("function saveActivity"));
         for id in [
             "romList",
             "romsSummary",
@@ -456,6 +556,9 @@ mod tests {
             "saveWebSettings",
             "resetWebSettings",
             "webSettingsStatus",
+            "webClockNow",
+            "webClockZone",
+            "syncWebClock",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
@@ -463,6 +566,10 @@ mod tests {
             );
         }
         assert!(APP_JS.contains("/api/settings"));
+        assert!(APP_JS.contains("/api/clock"));
+        assert!(APP_JS.contains("function loadClock"));
+        assert!(APP_JS.contains("function syncWebClock"));
+        assert!(APP_JS.contains("function refreshClockIfVisible"));
         assert!(APP_JS.contains("loadWebSettings"));
         assert!(APP_JS.contains("bindSettings"));
         assert!(APP_JS.contains("useUploadLimit"));
@@ -472,11 +579,10 @@ mod tests {
         assert!(APP_JS.contains("active_storage"));
         assert!(APP_JS.contains("storageList"));
         assert!(APP_JS.contains("/api/sync/config"));
-        // Lua script page (mods v1): list, detail editor, compatibility card
-        // and read-only API cheat sheet.  The page is the only doc the user has
-        // on the handheld, so every control id is asserted here.
+        // Mod management page: list, detail dialog and the compact docs card
+        // that links to the standalone reference page.
         assert!(INDEX_HTML.contains("data-tab=\"mods\""));
-        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">mods</a>"));
+        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">扩展</a>"));
         assert!(INDEX_HTML.contains("data-page=\"mods\""));
         for id in [
             "modsRuntimeBanner",
@@ -502,33 +608,52 @@ mod tests {
             "modUiFrame",
             "modUiStatus",
             "closeModUi",
-            "refreshModsLog",
-            "modsLog",
-            "modsApiCard",
+            "modsDocsCard",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
                 "index.html is missing {id}"
             );
         }
-        assert!(INDEX_HTML.contains("API 速查"));
-        assert!(INDEX_HTML.contains("mod 开发文档"));
-        assert!(INDEX_HTML.contains("LinkSlotMod"));
-        assert!(INDEX_HTML.contains("复制 AI 提示词"));
+        assert!(MOD_DOCS_HTML.contains("API 速查"));
+        assert!(MOD_DOCS_HTML.contains("mod 开发文档"));
+        assert!(MOD_DOCS_HTML.contains("LinkSlotMod"));
+        assert!(MOD_DOCS_HTML.contains("复制 AI 提示词"));
         for id in ["doc-ai", "mod-ai-prompt", "mod-api-quick", "doc-web", "doc-limits"] {
             assert!(
-                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                MOD_DOCS_HTML.contains(&format!("id=\"{id}\"")),
                 "mod docs is missing {id}"
             );
         }
-        assert!(APP_JS.contains("bindModDocs"));
-        assert!(APP_JS.contains("navigator.clipboard"));
+        assert!(MOD_DOCS_JS.contains("function bindCopy"));
+        assert!(MOD_DOCS_JS.contains("function bindToc"));
+        assert!(MOD_DOCS_JS.contains("navigator.clipboard"));
+        assert!(MOD_DOCS_JS.contains("/api/status"));
         assert!(APP_JS.contains("boot_delay_minutes"));
         assert!(APP_JS.contains("action_id: action.id"));
-        assert!(INDEX_HTML.contains("after_boot"));
-        assert!(INDEX_HTML.contains("boot_delay_minutes"));
+        assert!(MOD_DOCS_HTML.contains("after_boot"));
+        assert!(MOD_DOCS_HTML.contains("boot_delay_minutes"));
         assert!(INDEX_HTML.contains("sandbox=\"allow-scripts allow-forms\""));
-        assert!(INDEX_HTML.contains("X-Slot-Web"));
+        assert!(MOD_DOCS_HTML.contains("X-Slot-Web") || APP_JS.contains("X-Slot-Web"));
+    }
+
+    #[test]
+    fn the_mod_docs_page_is_served_from_the_binary() {
+        assert!(MOD_DOCS_HTML.contains("/mod-docs/app.js"));
+        assert!(MOD_DOCS_HTML.contains("/mod-docs/app.css"));
+        assert!(MOD_DOCS_HTML.contains("href=\"/#mods\""));
+        assert!(MOD_DOCS_HTML.contains("id=\"docsZh\""));
+        assert!(MOD_DOCS_HTML.contains("{{version}}"));
+        assert!(MOD_DOCS_JS.contains("data-doc-version"));
+        let page = route("/mod-docs");
+        assert_eq!(page.status, 200);
+        assert_eq!(page.content_type, "text/html; charset=utf-8");
+        let script = route("/mod-docs/app.js");
+        assert_eq!(script.status, 200);
+        assert_eq!(script.content_type, "application/javascript; charset=utf-8");
+        let style = route("/mod-docs/app.css");
+        assert_eq!(style.status, 200);
+        assert_eq!(style.content_type, "text/css; charset=utf-8");
     }
 
     #[test]
@@ -545,6 +670,12 @@ mod tests {
         assert!(APP_JS.contains("/api/rom?rom="));
         assert!(APP_JS.contains("function loadRoms"));
         assert!(APP_JS.contains("function saveCover"));
+        // The tile and the detail dialog must request the same cover URL, so a
+        // cached tile image is reused and a failed second request cannot leave
+        // the dialog with an empty cover box.
+        assert!(APP_JS.contains("function romCoverUrl"));
+        assert!(APP_JS.contains("image.src = romCoverUrl(game)"));
+        assert!(!APP_JS.contains("cacheBust(game.cover)"));
         assert!(APP_JS.contains("function saveRomColor"));
         // Play time (task-7): formatter + both API fields consumed.
         assert!(APP_JS.contains("function fmtDuration"));
@@ -610,6 +741,129 @@ mod tests {
     }
 
     #[test]
+    fn front_creation_entries_are_grouped() {
+        for id in [
+            "frontAddMore",
+            "frontAddDialog",
+            "frontAddClose",
+            "frontQuickUpload",
+            "frontAdd",
+            "frontNew",
+            "frontImport",
+            "frontQuickBatch",
+            "frontCardDialog",
+            "frontCardClose",
+            "frontCardCopy",
+            "frontCardExport",
+            "frontCardDelete",
+            "frontModelRow",
+        ] {
+            assert_eq!(
+                INDEX_HTML.matches(&format!("id=\"{id}\"")).count(),
+                1,
+                "{id} should appear exactly once in index.html"
+            );
+        }
+        // Uploading a custom sticker is the primary path; the other entries
+        // (including "use the current cover") live behind More ways.
+        assert!(
+            INDEX_HTML.find("id=\"frontQuickUpload\"").unwrap()
+                < INDEX_HTML.find("id=\"frontAddMore\"").unwrap(),
+            "uploading a sticker should be the primary quick action"
+        );
+        assert!(INDEX_HTML.contains("class=\"front-add-row\""));
+        for function in [
+            "function openFrontAddDialog",
+            "function closeFrontAddDialog",
+            "function openFrontCardDialog",
+            "function closeFrontCardDialog",
+            "function runFrontCardAction",
+        ] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+    }
+
+    #[test]
+    fn mod_permissions_offer_a_grant_all_shortcut() {
+        assert!(INDEX_HTML.contains("id=\"grantDeclaredPermissions\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.mod.grantAll\""));
+        assert!(APP_JS.contains("function grantDeclaredPermissions"));
+        assert!(APP_JS.contains("querySelectorAll('[data-mod-capability]')"));
+        assert!(
+            INDEX_HTML.find("id=\"grantDeclaredPermissions\"").unwrap()
+                < INDEX_HTML.find("id=\"saveModPermissions\"").unwrap(),
+            "grant-all should sit next to the save button"
+        );
+    }
+
+    #[test]
+    fn the_cheat_panel_can_upload_a_file() {
+        assert!(INDEX_HTML.contains("id=\"romCheatUpload\""));
+        assert!(INDEX_HTML.contains("id=\"romCheatFile\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.rom.uploadCheat\""));
+        assert!(APP_JS.contains("function uploadRomCheat"));
+        assert!(APP_JS.contains("/api/rom/cheat/upload"));
+        assert!(APP_JS.contains("web.rom.uploading_cheat"));
+    }
+
+    #[test]
+    fn the_game_detail_shows_unlocked_achievement_icons() {
+        for id in ["romAchievements", "romAchCount", "romAchIcons"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        for function in [
+            "function loadRomAchievements",
+            "function renderRomAchievements",
+            "function clearRomAchievements",
+        ] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+        assert!(APP_JS.contains("/api/achievements/game"));
+        assert!(APP_JS.contains("rom-ach-icon"));
+        assert!(APP_CSS.contains(".rom-ach-icons"));
+    }
+
+    #[test]
+    fn the_game_detail_shows_the_content_hash() {
+        for id in ["romDialogSha256", "romCopySha256"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+        }
+        for function in ["function renderRomSha256", "function copyRomSha256"] {
+            assert!(APP_JS.contains(function), "app.js is missing {function}");
+        }
+        assert!(APP_JS.contains("/api/rom/sha256"));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.rom.sha256\""));
+    }
+
+    #[test]
+    fn search_fields_share_one_styled_component() {
+        assert_eq!(
+            INDEX_HTML
+                .matches("class=\"search-field rom-search\"")
+                .count(),
+            4,
+            "all four search boxes should use the shared field wrapper"
+        );
+        assert_eq!(INDEX_HTML.matches("class=\"search-clear\"").count(), 4);
+        for id in ["romSearch", "achGameFilter", "savesSearch", "fileSearch"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "search input {id} is missing"
+            );
+        }
+        assert!(APP_JS.contains("function bindSearchFields"));
+        assert!(APP_JS.contains("querySelectorAll('.search-field')"));
+        assert!(APP_CSS.contains(".search-field:focus-within"));
+        assert!(APP_CSS.contains(":placeholder-shown + .search-clear"));
+    }
+
+    #[test]
     fn routes_have_content_types() {
         assert_eq!(route("/").content_type, "text/html; charset=utf-8");
         assert_eq!(route("/app.css").content_type, "text/css; charset=utf-8");
@@ -620,5 +874,21 @@ mod tests {
         assert_eq!(route("/icon.svg").content_type, "image/svg+xml");
         assert_eq!(route("/nope").status, 404);
         assert_eq!(route("/").status, 200);
+    }
+
+    #[test]
+    fn mod_zip_import_and_export_keep_the_action_ui() {
+        assert!(
+            APP_JS.contains("ui: action.ui || undefined"),
+            "the mod importer drops the action's cloud-chip declaration"
+        );
+        assert!(
+            APP_JS.contains("ui: detail.ui || undefined"),
+            "the mod exporter drops the action's cloud-chip declaration"
+        );
+        assert!(
+            APP_JS.contains("capabilities: action.capabilities"),
+            "the mod importer drops the action's capability declarations"
+        );
     }
 }

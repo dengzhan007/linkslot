@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::error::ModError;
-use crate::path::{mod_dir, mods_dir, trash_dir};
+use crate::path::{mod_dir, trash_dir};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -173,11 +173,6 @@ pub fn revision_of(meta_bytes: &[u8], script_bytes: &[u8]) -> String {
     hasher.update(b"\0");
     hasher.update(script_bytes);
     format!("{:x}", hasher.finalize())
-}
-
-/// True when `mods/` exists (used to keep the empty case cheap).
-pub fn mods_dir_exists(root: &Path) -> bool {
-    mods_dir(root).is_dir()
 }
 
 #[cfg(test)]

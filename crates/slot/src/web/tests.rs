@@ -1501,6 +1501,121 @@ fn web_upload_limit_defaults_to_32_and_is_saved_per_game_card() {
 }
 
 #[test]
+fn mod_permission_grants_are_subset_checked_and_saved() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let root = dir.path().join("linkSlot/mods/demo");
+    std::fs::create_dir_all(root.join("actions/sync")).unwrap();
+    std::fs::write(
+        root.join("mod.json"),
+        r#"{"schema":2,"name":"Demo","enabled":true,"permissions":["context:read","sync:run"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("actions/sync/action.json"),
+        r#"{"schema":1,"name":"Sync","timing":"manual","enabled":true}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("actions/sync/main.lua"), "return true").unwrap();
+
+    let info = body_json(&get(&shared, "/api/mods/permissions", "id=demo"));
+    assert_eq!(info["declared"][0], "context:read", "{info}");
+    let saved = post(
+        &shared,
+        "/api/mods/permissions",
+        serde_json::json!({"id": "demo", "granted": ["context:read"]}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(
+        body_json(&get(&shared, "/api/mods/permissions", "id=demo"))["granted"][0],
+        "context:read"
+    );
+    let bad = post(
+        &shared,
+        "/api/mods/permissions",
+        serde_json::json!({"id": "demo", "granted": ["files:any"]}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
+fn the_forced_network_time_switch_is_saved_and_read_back() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["force_network_time"], false);
+    assert_eq!(value["timezone_explicit"], false);
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"force_network_time": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/clock.toml").is_file());
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["force_network_time"],
+        true
+    );
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"force_network_time": "yes"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
+fn the_clock_endpoint_queues_a_validated_request() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/clock", ""));
+    assert!(value["utc"].as_i64().unwrap() > 0);
+    assert!(value["offset_min"].is_i64());
+
+    // Missing header, read-only device, bad offset and valid request.
+    let no_header = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        false,
+    );
+    assert_eq!(no_header.status, 403);
+    shared.writable.store(false, Ordering::Relaxed);
+    let readonly = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        true,
+    );
+    assert_eq!(readonly.status, 409);
+    shared.writable.store(true, Ordering::Relaxed);
+    let bad_offset = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 4800}),
+        true,
+    );
+    assert_eq!(bad_offset.status, 400);
+    let queued = post(
+        &shared,
+        "/api/clock",
+        serde_json::json!({"utc": 1_700_000_000, "offset_min": 480}),
+        true,
+    );
+    assert_eq!(queued.status, 200, "{}", body_text(&queued));
+    assert_eq!(
+        shared.clock_request.lock().unwrap().take(),
+        Some((1_700_000_000, 480))
+    );
+}
+
+#[test]
 fn the_i18n_endpoint_follows_the_language_file() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());
@@ -1796,6 +1911,167 @@ fn sync_run_reports_conflict_exit_code() {
 // ------------------------------------------------------------------ 网络
 
 #[test]
+fn crypto_endpoints_round_trip_and_reject_wrong_keys() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let encrypted = post(
+        &shared,
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "secret"}),
+        true,
+    );
+    assert_eq!(encrypted.status, 200, "{}", body_text(&encrypted));
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let decrypted = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        true,
+    );
+    assert_eq!(decrypted.status, 200, "{}", body_text(&decrypted));
+    assert_eq!(body_json(&decrypted)["text"], "secret");
+
+    let wrong = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token, "key": "wrong-passphrase"}),
+        true,
+    );
+    assert_eq!(wrong.status, 400);
+}
+
+#[test]
+fn backdrop_upload_is_scoped_and_can_be_deleted() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGMUkdP4z4AHMOGTHD4KAGhbAWkfkDthAAAAAElFTkSuQmCC")
+        .unwrap();
+    let saved = put(&shared, "/api/backdrops", "platform=GBA", &png, true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Backdrops/gba.png").is_file());
+    let list = body_json(&get(&shared, "/api/backdrops", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    assert_eq!(gba["configured"], true);
+
+    let removed = post(
+        &shared,
+        "/api/backdrops/delete",
+        serde_json::json!({"platform": "GBA"}),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
+}
+
+#[test]
+fn a_user_crypto_key_is_persisted_and_used_by_default() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        false
+    );
+    let saved = post(
+        &shared,
+        "/api/crypto/user-key",
+        serde_json::json!({"key": "travel-passphrase"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        true
+    );
+    let encrypted = post(
+        &shared,
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "secret"}),
+        true,
+    );
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let decrypted = post(
+        &shared,
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        true,
+    );
+    assert_eq!(body_json(&decrypted)["text"], "secret");
+
+    let cleared = post(
+        &shared,
+        "/api/crypto/user-key",
+        serde_json::json!({"key": ""}),
+        true,
+    );
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert_eq!(
+        body_json(&get(&shared, "/api/crypto/user-key", ""))["configured"],
+        false
+    );
+}
+
+#[test]
+fn crypto_scope_is_bound_to_the_mod_header() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let request = |path: &str, body: Value, mod_id: Option<&str>| {
+        let mut req = json_request(Method::Post, path, body);
+        req = with_slot_header(req);
+        if let Some(id) = mod_id {
+            req.headers.insert("x-slot-mod".to_string(), id.to_string());
+        }
+        route(&shared, &req)
+    };
+
+    let encrypted = request(
+        "/api/crypto/encrypt",
+        serde_json::json!({"text": "mod secret"}),
+        Some("demo"),
+    );
+    assert_eq!(encrypted.status, 200, "{}", body_text(&encrypted));
+    let token = body_json(&encrypted)["token"].as_str().unwrap().to_string();
+    let same_scope = request(
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        Some("demo"),
+    );
+    assert_eq!(same_scope.status, 200, "{}", body_text(&same_scope));
+    let other_scope = request(
+        "/api/crypto/decrypt",
+        serde_json::json!({"token": token}),
+        Some("other"),
+    );
+    assert_eq!(other_scope.status, 400);
+}
+
+#[test]
+fn saving_a_wifi_does_not_connect_it() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = post(
+        &shared,
+        "/api/network/save",
+        serde_json::json!({"ssid": "TravelNet", "psk": "secret123"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let saved = body_json(&saved);
+    assert_eq!(saved["ssid"], "TravelNet");
+    assert_eq!(saved["saved"], true);
+    assert!(dir.path().join("linkSlot/Config/wifi_saved.toml").is_file());
+    assert!(
+        !dir.path().join("linkSlot/Config/wifi-up").exists(),
+        "save-only must not run the connect script"
+    );
+}
+
+#[test]
 fn network_writes_are_guarded() {
     let dir = save_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
@@ -1806,7 +2082,21 @@ fn network_writes_are_guarded() {
         false,
     );
     assert_eq!(response.status, 403);
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "home" }),
+        false,
+    );
+    assert_eq!(response.status, 403);
     shared.writable.store(false, Ordering::Relaxed);
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "home" }),
+        true,
+    );
+    assert_eq!(response.status, 409);
     let response = post(
         &shared,
         "/api/network/connect",
@@ -1963,6 +2253,7 @@ fn sync_config_saves_named_storages_and_one_active() {
     assert!(body_text(&response).contains("生效"));
 }
 
+#[cfg(feature = "device")]
 #[test]
 fn start_without_wifi_reports_chinese_hint() {
     let dir = temp_root();
@@ -1970,7 +2261,21 @@ fn start_without_wifi_reports_chinese_hint() {
         Ok(_) => panic!("start must fail without a connected Wi-Fi"),
         Err(error) => error,
     };
-    assert_eq!(error, "请先在 网络设置 → WiFi 连接 中连接 WiFi");
+    assert_eq!(error, "请先在 网络 → WiFi 连接 中连接 WiFi");
+}
+
+#[cfg(not(feature = "device"))]
+#[test]
+fn start_without_wifi_uses_the_pc_network() {
+    let dir = temp_root();
+    let server = WebServer::start(dir.path().to_path_buf())
+        .expect("the desktop web server must not depend on slot-wifi.sh");
+    assert!(
+        server.url().starts_with("http://"),
+        "the desktop server has no URL: {}",
+        server.url()
+    );
+    drop(server);
 }
 
 #[cfg(unix)]
@@ -2041,6 +2346,40 @@ fn network_status_scan_and_connect_use_the_real_script() {
     assert_eq!(config.wifi.ssid, "home");
     assert!(config.wifi.psk_set);
     assert!(config.wifi.manage);
+}
+
+#[test]
+fn network_forget_drops_saved_credentials_but_keeps_the_others() {
+    let dir = save_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    crate::linkcfg::write_wifi(root, "home", "secretpass").unwrap();
+    crate::linkcfg::write_wifi(root, "nas", "secret2pass").unwrap();
+
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "nas" }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let saved = crate::linkcfg::read_saved_wifi(root);
+    assert!(
+        saved.iter().all(|entry| entry.ssid != "nas"),
+        "nas was not forgotten: {saved:?}"
+    );
+    assert!(
+        saved.iter().any(|entry| entry.ssid == "home"),
+        "forgetting one network must keep the others: {saved:?}"
+    );
+
+    let response = post(
+        &shared,
+        "/api/network/forget",
+        serde_json::json!({ "ssid": "missing" }),
+        true,
+    );
+    assert_eq!(response.status, 404, "{}", body_text(&response));
 }
 
 #[cfg(unix)]
@@ -2254,6 +2593,109 @@ fn setting_a_cheat_path_writes_the_per_game_metadata() {
     );
     assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
     assert!(response_json(&cleared)["cheat"].is_null());
+}
+
+#[test]
+fn uploading_a_cheat_writes_the_file_and_metadata() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+
+    let default = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &query,
+        b"cheat0_code=AA",
+        true,
+    );
+    assert_eq!(default.status, 200, "{}", body_text(&default));
+    let default_body = response_json(&default);
+    assert_eq!(default_body["cheat"], "Cheats/GBA/mgba/宝可梦.cht");
+    assert_eq!(default_body["size"], 14);
+    assert_eq!(
+        std::fs::read_to_string(root.join("Cheats/GBA/mgba/宝可梦.cht")).unwrap(),
+        "cheat0_code=AA"
+    );
+
+    let custom = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &format!("{query}&path=Cheats%2FGBA%2Fcustom.cht"),
+        b"cheat1_code=BB",
+        true,
+    );
+    assert_eq!(custom.status, 200, "{}", body_text(&custom));
+    assert_eq!(
+        response_json(&custom)["cheat"],
+        "Cheats/GBA/custom.cht"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("Cheats/GBA/custom.cht")).unwrap(),
+        "cheat1_code=BB"
+    );
+    let saved = slot_store::cart_meta::read(
+        root,
+        slot_store::Platform::Gba,
+        &root.join("Games/GBA/宝可梦.gba"),
+        "宝可梦",
+    )
+    .unwrap();
+    assert_eq!(saved.cheat.as_deref(), Some("Cheats/GBA/custom.cht"));
+
+    let value = body_json(&get(&shared, "/api/roms", ""));
+    let game = value["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(game["has_cheat"], true);
+    assert_eq!(game["cheat"], "Cheats/GBA/custom.cht");
+
+    let wrong_extension = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &format!("{query}&path=Cheats%2FGBA%2Fbad.txt"),
+        b"cheat0_code=AA",
+        true,
+    );
+    assert_eq!(wrong_extension.status, 400);
+    let binary = put(&shared, "/api/rom/cheat/upload", &query, &[0xff, 0xfe], true);
+    assert_eq!(binary.status, 400);
+    let empty = put(&shared, "/api/rom/cheat/upload", &query, b"", true);
+    assert_eq!(empty.status, 400);
+    let readonly = put(&shared, "/api/rom/cheat/upload", &query, b"cheat0_code=AA", false);
+    assert_eq!(readonly.status, 403);
+}
+
+#[test]
+fn the_content_hash_is_available_for_the_game_detail() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+    let expected = crate::rom_id::sha256_file(&root.join("Games/GBA/宝可梦.gba")).unwrap();
+
+    let response = get(&shared, "/api/rom/sha256", &query);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["sha256"], expected);
+
+    // Most rows come back with the cached hash in the list; either way the
+    // detail can fall back to the endpoint above.
+    let value = body_json(&get(&shared, "/api/roms", ""));
+    let game = value["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    if let Some(cached) = game["sha256"].as_str() {
+        assert_eq!(cached, expected);
+    }
+
+    let again = get(&shared, "/api/rom/sha256", &query);
+    assert_eq!(response_json(&again)["sha256"], expected);
 }
 
 #[test]
@@ -3620,4 +4062,141 @@ fn gbastation_endpoints_validate_the_origin_and_guard_writes() {
         true,
     );
     assert_eq!(bad_origin.status, 400, "{}", body_text(&bad_origin));
+}
+
+
+#[test]
+fn achievements_api_lists_installed_games_and_one_game() {
+    let dir = temp_root();
+    let root = dir.path();
+    let sha = "d".repeat(64);
+    write_file(
+        root,
+        "linkSlot/Achievements/defs/FC/Contra.json",
+        r#"{"schema":1,"game":{"platform":"FC","sha256":"SHA256","title":"魂斗罗"},"achievements":[{"id":"ra:4266","title":"初入丛林","description":"通过第 1 关：丛林。","points":5,"engine":"rcheevos","condition":"0xH00bc=1"}]}"#.replace("SHA256", &sha).as_bytes(),
+    );
+    write_file(
+        root,
+        &format!("linkSlot/Achievements/games/FC/{sha}.json"),
+        r#"{"schema":1,"platform":"FC","sha256":"SHA256","unlocks":{"ra:4266":100},"updated_at":100}"#.replace("SHA256", &sha).as_bytes(),
+    );
+    write_file(
+        root,
+        &format!("linkSlot/Achievements/badges/FC/{sha}/4266.png"),
+        b"test-badge-png",
+    );
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    let list = response_json(&get(&shared, "/api/achievements", ""));
+    let games = list["games"].as_array().expect("installed games");
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0]["platform"], "FC");
+    assert_eq!(games[0]["stem"], "Contra");
+    assert_eq!(games[0]["total"], 1);
+    assert_eq!(games[0]["unlocked"], 1);
+
+    let value = response_json(&get(
+        &shared,
+        "/api/achievements/game",
+        &format!("platform=FC&sha256={sha}"),
+    ));
+    assert_eq!(value["game"]["title"], "魂斗罗");
+    assert_eq!(value["game"]["sha256"], sha);
+    assert_eq!(value["summary"]["unlocked"], 1);
+    assert_eq!(value["summary"]["total"], 1);
+    assert_eq!(value["achievements"][0]["id"], "ra:4266");
+    assert_eq!(value["achievements"][0]["unlocked"], true);
+    let expected = format!("/api/achievements/badge?platform=FC&sha256={sha}&id=4266");
+    assert_eq!(value["achievements"][0]["badge"], expected);
+
+    let badge = get(
+        &shared,
+        "/api/achievements/badge",
+        &format!("platform=FC&sha256={sha}&id=4266"),
+    );
+    assert_eq!(badge.status, 200);
+    assert_eq!(badge.content_type, "image/png");
+    assert_eq!(badge.body, b"test-badge-png");
+}
+
+#[test]
+fn only_one_long_task_can_claim_busy() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = test_support::test_shared(root.path().to_path_buf());
+    assert!(shared.try_begin_busy());
+    assert!(
+        !shared.try_begin_busy(),
+        "a second long task overwrote the owner's busy flag"
+    );
+    shared.busy.store(false, Ordering::Release);
+    assert!(shared.try_begin_busy(), "the slot stayed stuck after release");
+    shared.busy.store(false, Ordering::Release);
+}
+
+#[test]
+fn a_script_only_save_keeps_the_action_ui_and_capabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = test_support::test_shared(root.path().to_path_buf());
+    let created = create_mod(&shared, "芯片测试", true);
+    assert_eq!(created.status, 200, "{}", body_text(&created));
+    let mod_id = body_json(&created)["id"]
+        .as_str()
+        .expect("mod id")
+        .to_string();
+
+    let created = post(
+        &shared,
+        "/api/mods/action",
+        serde_json::json!({
+            "id": mod_id,
+            "name": "同步",
+            "timing": "manual",
+            "enabled": true,
+            "order": 100,
+            "content": "return",
+            "ui": {
+                "animation": "cloud_sync",
+                "title": "同步测试",
+                "units": ["sav"],
+                "show_cloud": true
+            },
+            "capabilities": ["fs:saves"]
+        }),
+        true,
+    );
+    assert_eq!(created.status, 200, "{}", body_text(&created));
+    let created = body_json(&created);
+    let action_id = created["id"].as_str().expect("action id").to_string();
+    assert_eq!(created["ui"]["animation"], "cloud_sync");
+    assert_eq!(created["capabilities"][0], "fs:saves");
+
+    // The action editor and the Web bridge update scripts without echoing the
+    // optional declarations.  They must survive, or the chip disappears.
+    let updated = post(
+        &shared,
+        "/api/mods/action",
+        serde_json::json!({
+            "id": mod_id,
+            "action_id": action_id,
+            "name": "同步 v2",
+            "timing": "manual",
+            "enabled": true,
+            "order": 100,
+            "content": "return 1",
+            "revision": created["revision"]
+        }),
+        true,
+    );
+    assert_eq!(updated.status, 200, "{}", body_text(&updated));
+    let updated = body_json(&updated);
+    assert_eq!(updated["ui"]["animation"], "cloud_sync");
+    assert_eq!(updated["ui"]["title"], "同步测试");
+    assert_eq!(updated["capabilities"][0], "fs:saves");
+
+    let detail = body_json(&get(
+        &shared,
+        "/api/mods/action",
+        &format!("id={mod_id}&action={action_id}"),
+    ));
+    assert_eq!(detail["ui"]["animation"], "cloud_sync");
 }

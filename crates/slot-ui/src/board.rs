@@ -326,7 +326,7 @@ pub fn multi_core_slot(platform: Platform, index: usize) -> Option<(f32, f32, f3
             *CHIP_U.get(index)?,
             CHIP_V,
         )),
-        Platform::Sfc => {
+        Platform::Sfc | Platform::Fc => {
             if index >= 2 {
                 return None;
             }
@@ -348,6 +348,12 @@ pub fn chip_along(platform: Platform, across: f32) -> Option<(f32, f32)> {
     ))
 }
 pub fn single_core_spot(platform: Platform) -> (f32, f32, f32, f32) {
+    // GBA is normally a two-socket board, but the desktop host may expose only
+    // one available core.  Use its first physical socket rather than falling
+    // through to the empty-cavity (0, 0) default and drawing the chip off-board.
+    if platform == Platform::Gba {
+        return (SOCKET_U[0], SOCKET_V, CHIP_U[0], CHIP_V);
+    }
     let (l, t, r, b) = CAVITIES
         .iter()
         .find(|(p, _)| *p == platform)

@@ -83,6 +83,12 @@ pub struct SlotState {
     pub favorites: Vec<Recent>,
     pub shelf: Option<String>,
     pub shelf_cart: Option<Recent>,
+    /// Whether the shelf was in folder browsing mode.
+    pub folder_mode: bool,
+    /// The browsed folder.  Folder mode writes a real subdirectory such as
+    /// `Some("动作")`; `None` and `Some("")` are legacy "全部" / 根目录 states
+    /// and restore to the platform's first real folder.
+    pub folder_path: Option<String>,
 }
 
 impl SlotState {
@@ -288,6 +294,8 @@ impl Default for SlotState {
             favorites: Vec::new(),
             shelf: None,
             shelf_cart: None,
+            folder_mode: false,
+            folder_path: None,
         }
     }
 }
@@ -399,6 +407,16 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
             r.stem
         ))
     ));
+    // The format keeps the old "no line means 全部 / `.` means 根目录"
+    // encoding so existing cards still parse; the shelf itself now only writes
+    // real subdirectory names while folder mode is active.
+    text.push_str(&format!("folder_mode={}\n", s.folder_mode as u8));
+    if let Some(path) = &s.folder_path {
+        text.push_str(&format!(
+            "folder_path={}\n",
+            if path.is_empty() { "." } else { path }
+        ));
+    }
     atomic_write(&state_path(root), text.as_bytes())?;
     write_list(root, RECENTS_FILE, &s.recents)?;
     write_list(root, FAVORITES_FILE, &s.favorites)
@@ -433,6 +451,8 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut show_recents = None;
     let mut shelf = None;
     let mut shelf_cart = None;
+    let mut folder_mode = false;
+    let mut folder_path = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -500,6 +520,8 @@ fn parse(text: &str) -> Option<SlotState> {
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
+            "folder_mode" => folder_mode = flag(value).unwrap_or(false),
+            "folder_path" => folder_path = folder_path_value(value).flatten(),
             "button_layout" => button_layout = ButtonLayout::parse(value),
             "rewind" => rewind = flag(value),
             "gb_palettes" => gb_palettes = flag(value),
@@ -573,6 +595,8 @@ fn parse(text: &str) -> Option<SlotState> {
         favorites: Vec::new(),
         shelf,
         shelf_cart,
+        folder_mode,
+        folder_path,
     })
 }
 
@@ -632,8 +656,30 @@ fn parse_resume(value: &str) -> BTreeMap<MachineId, bool> {
     table
 }
 
-fn recent_value(value: &str) -> Option<Recent> {
-    let (platform, stem) = value.split_once('/')?;
+/// Parse the browsed folder.  The outer `None` means "全部" (either the line is
+/// absent or it is not a safe relative path); `Some("")` is 根目录.
+fn folder_path_value(value: &str) -> Option<Option<String>> {
+    let value = value.trim().replace('\\', "/");
+    if value.is_empty() || value == "." {
+        return Some(Some(String::new()));
+    }
+    let mut parts = Vec::new();
+    for part in value.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Some(None);
+        }
+        if part.contains(':') || part.starts_with('/') {
+            return Some(None);
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Some(None);
+    }
+    Some(Some(parts.join("/")))
+}
+
+fn recent_value(value: &str) -> Option<Recent> {    let (platform, stem) = value.split_once('/')?;
     Some(Recent {
         platform: platform_value(platform)?,
         stem: stem.to_string(),
@@ -664,4 +710,89 @@ fn level(value: &str, max: u8) -> Option<u8> {
 
 fn flag(value: &str) -> Option<bool> {
     level(value, 1).map(|n| n == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(state: SlotState) -> SlotState {
+        let dir = tempfile::tempdir().unwrap();
+        write_slot_state(dir.path(), &state).unwrap();
+        read_slot_state(dir.path())
+    }
+
+    #[test]
+    fn folder_mode_and_a_subdirectory_survive_a_roundtrip() {
+        let state = SlotState {
+            folder_mode: true,
+            folder_path: Some("动作/横版".into()),
+            ..SlotState::default()
+        };
+        let read = roundtrip(state);
+        assert!(read.folder_mode);
+        assert_eq!(read.folder_path.as_deref(), Some("动作/横版"));
+    }
+
+    #[test]
+    fn the_root_folder_is_written_as_a_dot_and_read_back_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = SlotState {
+            folder_mode: true,
+            folder_path: Some(String::new()),
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &state).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("linkSlot/Config/slot.state")).unwrap();
+        assert!(text.contains("\nfolder_path=.\n"), "{text}");
+        let read = read_slot_state(dir.path());
+        assert_eq!(read.folder_path.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn all_folders_writes_no_path_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = SlotState {
+            folder_mode: true,
+            folder_path: None,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &state).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("linkSlot/Config/slot.state")).unwrap();
+        assert!(!text.contains("folder_path="), "{text}");
+        let read = read_slot_state(dir.path());
+        assert!(read.folder_mode);
+        assert_eq!(read.folder_path, None);
+    }
+
+    #[test]
+    fn a_legacy_state_file_defaults_to_normal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("linkSlot/Config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("slot.state"),
+            "cart=\ncart_platform=\nbrightness=5\nblue_light=0\nvolume=60\nvolume_hp=60\nmuted=0\nmuted_hp=0\nclock_set=1\nutc_offset_min=480\nutc_offset_initialized=1\nrumble=1\nff_speed=6\nff_sound=0\ncolour_correction=0\nshader_gba=grid\nshader_gb=simpletex\nturbo_enabled=0\nrewind=1\ngb_palettes=0\ngb_palette=default\nfc_mask=none\ngb_mask=none\ngbc_mask=none\nsfc_mask=none\nbutton_layout=off\nshow_rom_title=1\nfallback_cover=0\nlid_minutes=3\nresume_load_default=1\nresume_save_default=1\n",
+        )
+        .unwrap();
+        let read = read_slot_state(dir.path());
+        assert!(!read.folder_mode);
+        assert_eq!(read.folder_path, None);
+    }
+
+    #[test]
+    fn an_unsafe_folder_path_falls_back_to_all() {
+        for raw in ["../秘密", "/绝对", "C:/Windows", "动作//横版", "动作/../横版"] {
+            assert_eq!(
+                folder_path_value(raw),
+                Some(None),
+                "{raw} should not be accepted"
+            );
+        }
+        assert_eq!(
+            folder_path_value("动作/横版"),
+            Some(Some("动作/横版".into()))
+        );
+        assert_eq!(folder_path_value("."), Some(Some(String::new())));
+    }
 }

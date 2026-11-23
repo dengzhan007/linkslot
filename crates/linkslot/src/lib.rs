@@ -11,9 +11,9 @@
 //!   toolchain on Windows.
 //! - `tls-rustls`: HTTPS support (rustls + webpki-roots, optional `ca_cert`).
 
+pub mod achievements;
 pub mod cache;
-pub mod cli;
-pub mod config;
+pub mod cli;pub mod config;
 pub mod error;
 pub mod hash;
 pub mod meta;

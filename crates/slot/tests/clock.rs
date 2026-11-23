@@ -1,6 +1,6 @@
 mod common;
 
-use common::{app_booting_at, app_booting_with_clock, tmp_root_with_carts, Clock};
+use common::{app_booting_at, tmp_root_with_carts, Clock};
 use slot::app::{App, Phase};
 use slot_input::{Action, Btn};
 use slot_store::{read_slot_state, write_slot_state, SlotState};
@@ -8,26 +8,54 @@ use slot_ui::{ClockPicker, Field, QuickRow};
 use tempfile::TempDir;
 
 #[test]
-fn the_clock_is_asked_for_once_and_only_once() {
+fn a_fresh_card_opens_the_shelf_without_a_clock_screen() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let a = App::boot(d.path());
     assert!(
-        matches!(a.phase(), Phase::SetClock { .. }),
-        "not asked on first launch"
+        !matches!(a.phase(), Phase::SetClock { .. }),
+        "a fresh card stopped at {:?}",
+        a.phase()
     );
 
-    let mut a = App::boot(d.path());
-    a.confirm_clock();
-    assert!(read_slot_state(d.path()).clock_set);
     let again = App::boot(d.path());
     assert!(
         !matches!(again.phase(), Phase::SetClock { .. }),
-        "asked twice"
+        "the second boot stopped at {:?}",
+        again.phase()
     );
 }
 
 #[test]
-fn the_clock_comes_before_a_seated_cart() {
+fn confirming_the_settings_clock_marks_the_timezone_choice() {
+    let (d, mut a, _clock) = clock_screen();
+    a.confirm_clock();
+    assert!(
+        slot::linkcfg::read_clock_settings(d.path()).timezone_explicit,
+        "the settings picker should count as an explicit timezone choice"
+    );
+}
+
+#[test]
+fn a_new_device_falls_back_to_the_build_time() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (_a, clock) = app_booting_at(d.path(), 0);
+    assert_eq!(
+        clock.get(),
+        slot::build_info::build_epoch(),
+        "a dead RTC did not fall back to the firmware build time"
+    );
+}
+
+#[test]
+fn a_valid_platform_clock_is_not_replaced_by_the_build_time() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let valid = 1_786_568_000;
+    let (_a, clock) = app_booting_at(d.path(), valid);
+    assert_eq!(clock.get(), valid, "a valid RTC was overwritten");
+}
+
+#[test]
+fn a_seated_cart_is_restored_without_a_clock_screen() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     write_slot_state(
         d.path(),
@@ -38,28 +66,18 @@ fn the_clock_comes_before_a_seated_cart() {
     )
     .unwrap();
     let a = App::boot(d.path());
-    assert!(matches!(a.phase(), Phase::SetClock { .. }));
+    assert!(
+        !matches!(a.phase(), Phase::SetClock { .. }),
+        "a seated cart was hidden behind the clock screen"
+    );
 }
 
 #[test]
 fn confirming_writes_the_picked_time_to_the_platform() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, clock) = app_booting_with_clock(d.path());
+    let (_d, mut a, clock) = clock_screen();
     a.apply(Action::GbaDown(Btn::Up));
     a.confirm_clock();
     assert_ne!(clock.get(), 0, "the platform clock was never set");
-}
-
-#[test]
-fn the_picker_starts_from_the_clock_the_platform_already_has() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, clock) = app_booting_at(d.path(), 1_700_000_000);
-    a.confirm_clock();
-    assert_eq!(
-        clock.get(),
-        1_700_000_000,
-        "confirming the clock as it stands moved it"
-    );
 }
 
 #[test]
@@ -152,8 +170,7 @@ fn the_offset_is_part_of_the_line_of_type() {
 
 #[test]
 fn confirming_persists_the_offset_and_sets_the_platform_to_utc() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, clock) = app_booting_at(d.path(), 1_700_000_000);
+    let (d, mut a, clock) = clock_screen();
     for _ in 0..8 {
         a.apply(Action::GbaDown(Btn::Right));
     }
@@ -161,10 +178,10 @@ fn confirming_persists_the_offset_and_sets_the_platform_to_utc() {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.confirm_clock();
-    assert_eq!(read_slot_state(d.path()).utc_offset_min, -120);
+    assert_eq!(read_slot_state(d.path()).utc_offset_min, -420);
     assert_eq!(
         clock.get(),
-        1_700_000_000 + 120 * 60,
+        AT + 120 * 60,
         "the platform was set to local rather than to utc"
     );
 }
@@ -186,7 +203,7 @@ fn the_wall_clock_is_local_rather_than_the_utc_the_card_keeps() {
 }
 
 #[test]
-fn a_clock_that_never_got_set_is_asked_for_again() {
+fn a_clock_that_never_got_set_still_boots_to_the_shelf() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     write_slot_state(
         d.path(),
@@ -198,8 +215,8 @@ fn a_clock_that_never_got_set_is_asked_for_again() {
     .unwrap();
     let (a, _clock) = app_booting_at(d.path(), 0);
     assert!(
-        matches!(a.phase(), Phase::SetClock { .. }),
-        "a 1970 clock was taken at face value: {:?}",
+        !matches!(a.phase(), Phase::SetClock { .. }),
+        "an unset clock blocked the shelf: {:?}",
         a.phase()
     );
 }
@@ -225,41 +242,31 @@ fn a_clock_that_looks_like_a_real_date_is_not_asked_for_again() {
 const AT: i64 = 1_786_568_022;
 const OPEN_FOR: i64 = 100;
 
-#[derive(Copy, Clone, Debug)]
-enum Way {
-    FirstBoot,
-    QuickMenu,
-}
-
-fn clock_screen(way: Way) -> (TempDir, App, Clock) {
+fn clock_screen() -> (TempDir, App, Clock) {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
-    if let Way::QuickMenu = way {
-        write_slot_state(
-            d.path(),
-            &SlotState {
-                clock_set: true,
-                utc_offset_min: -300,
-                ..SlotState::default()
-            },
-        )
-        .unwrap();
-    }
+    write_slot_state(
+        d.path(),
+        &SlotState {
+            clock_set: true,
+            utc_offset_min: -300,
+            ..SlotState::default()
+        },
+    )
+    .unwrap();
     let (mut a, clock) = app_booting_at(d.path(), AT);
-    if let Way::QuickMenu = way {
-        a.apply(Action::QuickMenu);
-        // 日期与时间 lives in 系统设置, so the row is two moves away.
-        for _ in 0..QuickRow::SystemSettings.position() {
-            a.apply(Action::GbaDown(Btn::Down));
-        }
-        a.apply(Action::GbaDown(Btn::A));
-        for _ in 0..QuickRow::DateTime.position() {
-            a.apply(Action::GbaDown(Btn::Down));
-        }
-        a.apply(Action::GbaDown(Btn::A));
+    a.apply(Action::QuickMenu);
+    // 日期与时间 lives in 系统设置, so the row is two moves away.
+    for _ in 0..QuickRow::SystemSettings.position() {
+        a.apply(Action::GbaDown(Btn::Down));
     }
+    a.apply(Action::GbaDown(Btn::A));
+    for _ in 0..QuickRow::DateTime.position() {
+        a.apply(Action::GbaDown(Btn::Down));
+    }
+    a.apply(Action::GbaDown(Btn::A));
     assert!(
         matches!(a.phase(), Phase::SetClock { .. }),
-        "{way:?} never reached the clock: {:?}",
+        "the settings clock was never reached: {:?}",
         a.phase()
     );
     (d, a, clock)
@@ -267,60 +274,54 @@ fn clock_screen(way: Way) -> (TempDir, App, Clock) {
 
 #[test]
 fn confirming_the_clock_untouched_leaves_it_where_it_is() {
-    for way in [Way::FirstBoot, Way::QuickMenu] {
-        let (_d, mut a, clock) = clock_screen(way);
-        clock.advance(OPEN_FOR);
-        a.apply(Action::GbaDown(Btn::A));
-        assert_eq!(
-            clock.get(),
-            AT + OPEN_FOR,
-            "{way:?}: an untouched confirm moved the clock by {} s",
-            clock.get() - (AT + OPEN_FOR)
-        );
-    }
+    let (_d, mut a, clock) = clock_screen();
+    clock.advance(OPEN_FOR);
+    a.apply(Action::GbaDown(Btn::A));
+    assert_eq!(
+        clock.get(),
+        AT + OPEN_FOR,
+        "an untouched confirm moved the clock by {} s",
+        clock.get() - (AT + OPEN_FOR)
+    );
 }
 
 #[test]
 fn changing_the_minute_moves_the_clock_by_exactly_that_minute() {
-    for way in [Way::FirstBoot, Way::QuickMenu] {
-        let (_d, mut a, clock) = clock_screen(way);
-        for _ in 0..4 {
-            a.apply(Action::GbaDown(Btn::Right));
-        }
-        assert_eq!(a.picker().expect("on the clock").cursor(), Field::Minute);
-        a.apply(Action::GbaDown(Btn::Up));
-        clock.advance(OPEN_FOR);
-        a.apply(Action::GbaDown(Btn::A));
-        assert_eq!(
-            clock.get(),
-            AT + OPEN_FOR + 60,
-            "{way:?}: a minute on moved the clock by {} s",
-            clock.get() - (AT + OPEN_FOR)
-        );
+    let (_d, mut a, clock) = clock_screen();
+    for _ in 0..4 {
+        a.apply(Action::GbaDown(Btn::Right));
     }
+    assert_eq!(a.picker().expect("on the clock").cursor(), Field::Minute);
+    a.apply(Action::GbaDown(Btn::Up));
+    clock.advance(OPEN_FOR);
+    a.apply(Action::GbaDown(Btn::A));
+    assert_eq!(
+        clock.get(),
+        AT + OPEN_FOR + 60,
+        "a minute on moved the clock by {} s",
+        clock.get() - (AT + OPEN_FOR)
+    );
 }
 
 #[test]
 fn changing_only_the_offset_moves_utc_by_exactly_that_change() {
-    for way in [Way::FirstBoot, Way::QuickMenu] {
-        let (d, mut a, clock) = clock_screen(way);
-        let before = a.picker().expect("on the clock").offset_min();
-        for _ in 0..5 {
-            a.apply(Action::GbaDown(Btn::Right));
-        }
-        a.apply(Action::GbaDown(Btn::Down));
-        clock.advance(OPEN_FOR);
-        a.apply(Action::GbaDown(Btn::A));
-        assert_eq!(
-            clock.get(),
-            AT + OPEN_FOR + 30 * 60,
-            "{way:?}: half an hour west moved the clock by {} s",
-            clock.get() - (AT + OPEN_FOR)
-        );
-        assert_eq!(
-            i64::from(read_slot_state(d.path()).utc_offset_min),
-            before - 30,
-            "{way:?}: the offset was not saved"
-        );
+    let (d, mut a, clock) = clock_screen();
+    let before = a.picker().expect("on the clock").offset_min();
+    for _ in 0..5 {
+        a.apply(Action::GbaDown(Btn::Right));
     }
+    a.apply(Action::GbaDown(Btn::Down));
+    clock.advance(OPEN_FOR);
+    a.apply(Action::GbaDown(Btn::A));
+    assert_eq!(
+        clock.get(),
+        AT + OPEN_FOR + 30 * 60,
+        "half an hour west moved the clock by {} s",
+        clock.get() - (AT + OPEN_FOR)
+    );
+    assert_eq!(
+        i64::from(read_slot_state(d.path()).utc_offset_min),
+        before - 30,
+        "the offset was not saved"
+    );
 }

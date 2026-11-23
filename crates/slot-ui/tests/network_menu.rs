@@ -73,10 +73,10 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
         [
             "画面",
-            "卡带架",
+            "主界面",
             "游戏",
-            "按键",
-            "网络设置",
+            "按键与快捷键",
+            "网络",
             "系统",
         ]
     );
@@ -88,16 +88,18 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             QuickRow::SyncStorage,
             QuickRow::SyncContent,
             QuickRow::CartTransfer,
+            QuickRow::HotspotBand,
         ]
     );
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
-            "启动 Web 服务",
+            "启动网络服务器",
             "同步方式",
             "云同步内容",
             "卡带传输模式",
+            "热点频段",
         ]
     );
     for &row in &QuickRow::MAIN {
@@ -107,7 +109,10 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         assert_eq!(row.page(), &QuickRow::NETWORK[..], "{row:?}");
         assert_eq!(row.parent(), Some(QuickRow::Network), "{row:?}");
         assert_eq!(row.child(), None, "{row:?}");
-        assert_eq!(row == QuickRow::SyncContent, !row.opens(), "{row:?}");
+        assert!(
+            row.opens() || matches!(row, QuickRow::SyncContent | QuickRow::HotspotBand),
+            "{row:?}"
+        );
     }
     assert_eq!(QuickRow::Network.page(), &QuickRow::MAIN[..]);
     assert_eq!(QuickRow::Network.parent(), None);
@@ -184,8 +189,10 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::Web.down(), QuickRow::SyncStorage);
     assert_eq!(QuickRow::SyncStorage.down(), QuickRow::SyncContent);
     assert_eq!(QuickRow::SyncContent.down(), QuickRow::CartTransfer);
-    assert_eq!(QuickRow::CartTransfer.down(), QuickRow::Wifi);
-    assert_eq!(QuickRow::Wifi.up(), QuickRow::CartTransfer);
+    assert_eq!(QuickRow::CartTransfer.down(), QuickRow::HotspotBand);
+    assert_eq!(QuickRow::HotspotBand.down(), QuickRow::Wifi);
+    assert_eq!(QuickRow::Wifi.up(), QuickRow::HotspotBand);
+    assert_eq!(QuickRow::HotspotBand.up(), QuickRow::CartTransfer);
     assert_eq!(QuickRow::Web.up(), QuickRow::Wifi);
     assert_eq!(QuickRow::SyncStorage.up(), QuickRow::Web);
     assert_eq!(QuickRow::SyncContent.up(), QuickRow::SyncStorage);

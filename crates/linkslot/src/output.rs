@@ -402,10 +402,6 @@ impl Outcome {
         &self.detail
     }
 
-    pub fn choice_request(&self) -> Option<&slot_mods::ChoiceRequest> {
-        self.choice.as_ref()
-    }
-
     pub fn exit_code(&self) -> i32 {
         match self.result {
             ResultKind::Ok | ResultKind::Noop | ResultKind::Choice => 0,

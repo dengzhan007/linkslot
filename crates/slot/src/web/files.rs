@@ -1,7 +1,8 @@
 //! `/api/files/**`: the card file browser shown on the Web management page.
 //!
 //! Paths are always relative to the card root.  Absolute paths, `.`/`..`,
-//! backslashes and symlinks that escape the card are rejected.  `Config/` is
+//! backslashes and symlinks that escape the card are rejected.  `linkSlot/` is
+//! browsable so achievements/logs can be inspected, but `linkSlot/Config/` is
 //! hidden and read-protected because it contains WebDAV credentials; `System/`
 //! is readable but write-protected so a file-manager mistake cannot remove the
 //! launch scripts.
@@ -22,7 +23,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// are allowed to be bigger than an ordinary file download.
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
-const PROTECTED_READ: &[&str] = &["linkSlot", "Config"];
+const PROTECTED_READ: [&[&str]; 2] = [&["linkSlot", "Config"], &["Config"]];
 const PROTECTED_WRITE: [&[&str]; 2] = [&["linkSlot", "Config"], &["System"]];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,11 +84,29 @@ impl BrowserPath {
     }
 
     fn read_protected(&self) -> bool {
-        self.starts_with(PROTECTED_READ)
+        PROTECTED_READ
+            .iter()
+            .any(|prefix| self.starts_with(prefix))
     }
 
     fn write_protected(&self) -> bool {
-        PROTECTED_WRITE.iter().any(|prefix| self.starts_with(prefix))
+        PROTECTED_WRITE
+            .iter()
+            .any(|prefix| self.starts_with(prefix))
+    }
+
+    /// True for a directory that contains a write-protected path, such as
+    /// `linkSlot` (which contains `linkSlot/Config`).  Renaming, moving or
+    /// deleting the parent would otherwise carry the protected files out of
+    /// the literal prefix (or destroy them), so those operations reject it.
+    fn write_ancestor_protected(&self) -> bool {
+        PROTECTED_WRITE.iter().any(|prefix| {
+            self.segments.len() < prefix.len()
+                && prefix
+                    .iter()
+                    .zip(&self.segments)
+                    .all(|(want, segment)| want.eq_ignore_ascii_case(segment))
+        })
     }
 
     fn parent_rel(&self) -> Option<String> {
@@ -285,9 +304,6 @@ pub(crate) fn list(shared: &Shared, request: &Request) -> Response {
         let reader = std::fs::read_dir(&dir).map_err(|_| Response::error(500, "无法读取目录"))?;
         for entry in reader.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if browser.is_root() && name.eq_ignore_ascii_case(slot_model::layout::APP_ID) {
-                continue;
-            }
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
@@ -505,7 +521,7 @@ pub(crate) fn rename(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() {
+        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
             return Err(Response::error(403, "该路径禁止修改"));
         }
         let name = safe_name(&json_field(&value, "name")?)?;
@@ -532,7 +548,11 @@ pub(crate) fn move_entry(shared: &Shared, request: &Request) -> Response {
             .map_err(|error| Response::error(error.status, error.message))?;
         let source = BrowserPath::parse(&json_field(&value, "path")?)?;
         let destination = BrowserPath::parse(&json_field(&value, "dest")?)?;
-        if source.is_root() || source.write_protected() || destination.write_protected() {
+        if source.is_root()
+            || source.write_protected()
+            || source.write_ancestor_protected()
+            || destination.write_protected()
+        {
             return Err(Response::error(403, "该路径禁止移动"));
         }
         let source_path = resolve_existing(shared, &source)?;
@@ -563,7 +583,7 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() {
+        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
             return Err(Response::error(403, "该路径禁止删除"));
         }
         let target = resolve_existing(shared, &browser)?;
@@ -631,6 +651,7 @@ mod tests {
             .filter_map(|entry| entry["name"].as_str())
             .collect();
         assert!(names.contains(&"Games"));
+        assert!(names.contains(&"linkSlot"));
         assert!(names.contains(&"README.txt"));
         assert!(!names.contains(&"Config"));
     }
@@ -746,6 +767,45 @@ mod tests {
             200
         );
         assert!(!dir.path().join("Games/renamed.bin").exists());
+    }
+
+    #[test]
+    fn a_protected_directory_cannot_be_renamed_moved_or_deleted() {
+        let (dir, shared) = fixture();
+        let config = dir.path().join("linkSlot/Config/config.toml");
+
+        let rename = json_request(
+            Method::Post,
+            "/api/files/rename",
+            json!({ "path": "linkSlot", "name": "moved-slot" }),
+        );
+        assert_eq!(
+            super::rename(&shared, &with_slot_header(rename)).status,
+            403
+        );
+        assert!(config.is_file(), "rename moved the protected config");
+
+        let moved = json_request(
+            Method::Post,
+            "/api/files/move",
+            json!({ "path": "linkSlot", "dest": "Games" }),
+        );
+        assert_eq!(
+            super::move_entry(&shared, &with_slot_header(moved)).status,
+            403
+        );
+        assert!(config.is_file(), "move moved the protected config");
+
+        let delete = json_request(
+            Method::Post,
+            "/api/files/delete",
+            json!({ "path": "linkSlot", "recursive": true }),
+        );
+        assert_eq!(
+            super::delete(&shared, &with_slot_header(delete)).status,
+            403
+        );
+        assert!(config.is_file(), "recursive delete removed the config");
     }
 
     #[test]

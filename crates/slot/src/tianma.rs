@@ -4,7 +4,8 @@
 //! `media/<game>/` sidecar with box art and an MP4.  This importer never
 //! copies a ROM: it hashes the `.gba` inside each ZIP, matches that against the
 //! unzipped ROMs under `Games/GBA`, and writes only the matched game's
-//! description, video and (when missing) cover into `Labels/GBA`.
+//! description and video into `Info/GBA` (cover, when missing, into
+//! `Labels/GBA`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

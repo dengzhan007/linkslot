@@ -114,6 +114,16 @@ impl Shelf {
         }
     }
 
+    /// The cartridge backing plate, for a shelf rebuilt around a folder view.
+    pub fn shadow(&self) -> Option<TexId> {
+        self.shadow
+    }
+
+    /// The two Game Boy backing plates, for a shelf rebuilt around a folder view.
+    pub fn gb_shadows(&self) -> (Option<TexId>, Option<TexId>) {
+        (self.gb_shadow, self.gbc_shadow)
+    }
+
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
         let mut faces = faces.into_iter();
         for face in &mut self.faces {
@@ -315,6 +325,17 @@ impl Shelf {
             return (off == 0).then_some(self.index);
         }
         Some((self.index as i32 + off).rem_euclid(n) as usize)
+    }
+
+    /// Current selected cartridge's on-screen box, including the shelf's
+    /// in-flight scroll.  Overlays use this to pin badges to the cartridge.
+    pub fn selected_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let cart = self.carts.get(self.index)?;
+        let (cw, ch) = cart_box(cart.platform);
+        let (x, scale) = self.selected_at();
+        let w = cw as f32 * scale;
+        let h = ch as f32 * scale;
+        Some((x, foot_y(ch as f32) - h, w, h))
     }
 
     pub fn selected_at(&self) -> (f32, f32) {

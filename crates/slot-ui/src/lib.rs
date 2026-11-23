@@ -46,7 +46,7 @@ mod toast;
 
 pub use backdrop::{
     bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop,
-    favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, SLOT_PLATE_H,
+    favorite_star_face, favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, SLOT_PLATE_H,
     SLOT_PLATE_W,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
@@ -83,7 +83,7 @@ pub use hud::{
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
 pub use link_art::{
-    link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,
+    link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
     ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CLICKS_H, CLICKS_W, CLICKS_X, CLICKS_Y, PLUG_H,
     PLUG_TIP_X, PLUG_W, PORT_H, PORT_W, PORT_Y,
 };

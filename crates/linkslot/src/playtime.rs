@@ -31,7 +31,7 @@ use crate::sync::Ctx;
 use crate::unit::Unit;
 use crate::webdav::DavClient;
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 pub const PLAYTIME: &str = "playtime.json";
 
 /// Content of one `playtime.json`. Every field is defaulted so partial files
@@ -48,6 +48,18 @@ pub struct Playtime {
     /// Per-device counters keyed by `config::device_id`.
     #[serde(default)]
     pub devices: BTreeMap<String, u64>,
+    /// This device's launch count for this unit.
+    #[serde(default)]
+    pub plays: u64,
+    /// Per-device launch counts, merged like `devices`.
+    #[serde(default)]
+    pub plays_devices: BTreeMap<String, u64>,
+    /// Sum of `plays_devices`.
+    #[serde(default)]
+    pub total_plays: u64,
+    /// UTC seconds of the newest launch across devices; 0 = never recorded.
+    #[serde(default)]
+    pub last_played_at: u64,
 }
 
 impl Playtime {
@@ -66,20 +78,26 @@ impl Playtime {
     }
 }
 
-/// The cloud copy only records the merged device table and its sum.
+/// The cloud copy only records the merged device tables and their sums.
 #[derive(Serialize)]
 struct CloudPlaytime<'a> {
     schema: u32,
     devices: &'a BTreeMap<String, u64>,
     total_seconds: u64,
+    plays_devices: &'a BTreeMap<String, u64>,
+    total_plays: u64,
+    last_played_at: u64,
 }
 
-/// Serialize the cloud shape: exactly `schema`/`devices`/`total_seconds`.
+/// Serialize the cloud shape: merged tables plus their sums, no local counters.
 pub fn cloud_bytes(playtime: &Playtime) -> Result<Vec<u8>> {
     let cloud = CloudPlaytime {
         schema: SCHEMA,
         devices: &playtime.devices,
         total_seconds: playtime.total_seconds,
+        plays_devices: &playtime.plays_devices,
+        total_plays: playtime.total_plays,
+        last_played_at: playtime.last_played_at,
     };
     let mut bytes = serde_json::to_vec_pretty(&cloud)
         .map_err(|err| LinkError::fs(format!("playtime.json 生成失败：{err}")))?;
@@ -116,23 +134,56 @@ pub fn merge(local: &Playtime, cloud: &Playtime, device_id: &str) -> Merged {
     let total_seconds = devices
         .values()
         .fold(0u64, |total, seconds| total.saturating_add(*seconds));
+
+    let mut plays_devices = cloud.plays_devices.clone();
+    let cloud_plays = cloud
+        .plays_devices
+        .get(device_id)
+        .copied()
+        .unwrap_or(0);
+    let plays = local.plays.max(cloud_plays);
+    // Do not add a zero entry for a device that never played this unit: it
+    // would make every plain save sync rewrite the cloud file.
+    if plays > 0 || cloud.plays_devices.contains_key(device_id) {
+        plays_devices.insert(device_id.to_string(), plays);
+    }
+    let total_plays = plays_devices
+        .values()
+        .fold(0u64, |total, plays| total.saturating_add(*plays));
+    let last_played_at = local.last_played_at.max(cloud.last_played_at);
+
     let local_out = Playtime {
         schema: SCHEMA,
         seconds,
         total_seconds,
         devices: devices.clone(),
+        plays,
+        plays_devices: plays_devices.clone(),
+        total_plays,
+        last_played_at,
     };
     let cloud_out = Playtime {
         schema: SCHEMA,
         seconds: 0,
         total_seconds,
         devices,
+        plays: 0,
+        plays_devices,
+        total_plays,
+        last_played_at,
     };
     let local_changed = local_out.seconds != local.seconds
         || local_out.total_seconds != local.total_seconds
-        || local_out.devices != local.devices;
-    let cloud_changed =
-        cloud_out.total_seconds != cloud.total_seconds || cloud_out.devices != cloud.devices;
+        || local_out.devices != local.devices
+        || local_out.plays != local.plays
+        || local_out.plays_devices != local.plays_devices
+        || local_out.total_plays != local.total_plays
+        || local_out.last_played_at != local.last_played_at;
+    let cloud_changed = cloud_out.total_seconds != cloud.total_seconds
+        || cloud_out.devices != cloud.devices
+        || cloud_out.plays_devices != cloud.plays_devices
+        || cloud_out.total_plays != cloud.total_plays
+        || cloud_out.last_played_at != cloud.last_played_at;
     Merged {
         local: local_out,
         cloud: cloud_out,
@@ -148,8 +199,15 @@ fn has_any_playtime(local: &Playtime, cloud: &Playtime) -> bool {
     local.seconds > 0
         || local.total_seconds > 0
         || !local.devices.is_empty()
+        || local.plays > 0
+        || local.total_plays > 0
+        || !local.plays_devices.is_empty()
+        || local.last_played_at > 0
         || cloud.total_seconds > 0
         || !cloud.devices.is_empty()
+        || cloud.total_plays > 0
+        || !cloud.plays_devices.is_empty()
+        || cloud.last_played_at > 0
 }
 
 /// `<root>/States/<platform>/<emulator>/<game>/playtime.json`.
@@ -227,9 +285,9 @@ fn try_sync(ctx: &Ctx, config: &Config, unit: &Unit, rep: &mut Reporter) -> Resu
     let cloud = match client.get(rep, &rel)? {
         None => Playtime::default(),
         Some(bytes) => match Playtime::parse(&bytes) {
-            Some(playtime) if playtime.schema == SCHEMA => playtime,
-            // Never overwrite a cloud table we cannot understand: it may hold
-            // other devices' counters written by a newer linkSlot.
+            // v1 is accepted (its counter fields read as zero) and rewritten
+            // as v2; a newer schema is never overwritten.
+            Some(playtime) if playtime.schema == 1 || playtime.schema == SCHEMA => playtime,
             Some(_) => {
                 rep.warn("云端 playtime.json 版本不支持，跳过游戏时长同步（不覆盖云端数据）");
                 return Ok(());
@@ -276,6 +334,7 @@ mod tests {
             seconds,
             total_seconds,
             devices,
+            ..Playtime::default()
         }
     }
 
@@ -365,24 +424,82 @@ mod tests {
     }
 
     #[test]
+    fn merge_keeps_the_largest_play_count_and_the_newest_launch() {
+        let mut cloud = playtime(0, devices(&[("dev-a", 10)]));
+        cloud.plays_devices = devices(&[("dev-a", 4), ("dev-b", 2)]);
+        cloud.total_plays = 6;
+        cloud.last_played_at = 1_700_000_100;
+
+        let mut local = playtime(10, devices(&[("dev-a", 10)]));
+        local.plays = 7;
+        local.last_played_at = 1_700_000_500;
+
+        let merged = merge(&local, &cloud, "dev-a");
+        assert_eq!(merged.cloud.plays_devices.get("dev-a"), Some(&7));
+        assert_eq!(merged.cloud.plays_devices.get("dev-b"), Some(&2));
+        assert_eq!(merged.cloud.total_plays, 9);
+        assert_eq!(merged.cloud.last_played_at, 1_700_000_500);
+        assert_eq!(merged.local.plays, 7);
+        assert_eq!(merged.local.total_plays, 9);
+        assert!(merged.cloud_changed);
+        assert!(merged.local_changed);
+
+        // A stale local count must not lower the cloud value.
+        let stale = merge(&Playtime::default(), &merged.cloud, "dev-a");
+        assert_eq!(stale.cloud.plays_devices.get("dev-a"), Some(&7));
+        assert_eq!(stale.cloud.total_plays, 9);
+        assert!(!stale.cloud_changed);
+    }
+
+    #[test]
+    fn a_schema_one_cloud_file_reads_with_zero_counters() {
+        let old = Playtime::parse(
+            br#"{"schema":1,"devices":{"dev-a":120},"total_seconds":120}"#,
+        )
+        .unwrap();
+        assert_eq!(old.plays, 0);
+        assert_eq!(old.total_plays, 0);
+        assert_eq!(old.last_played_at, 0);
+        assert!(old.plays_devices.is_empty());
+        // The acceptance rule used by try_sync: v1 and the current schema only.
+        assert!(old.schema == 1 || old.schema == SCHEMA);
+    }
+
+    #[test]
     fn cloud_bytes_contain_only_the_cloud_fields() {
-        let cloud = playtime(0, devices(&[("dev-a", 42)]));
+        let mut cloud = playtime(0, devices(&[("dev-a", 42)]));
+        cloud.plays_devices = devices(&[("dev-a", 3)]);
+        cloud.total_plays = 3;
+        cloud.last_played_at = 1_700_000_000;
         let bytes = cloud_bytes(&cloud).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let object = value.as_object().unwrap();
-        assert_eq!(object.len(), 3, "cloud copy: {value}");
-        assert_eq!(object.get("schema").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(object.len(), 6, "cloud copy: {value}");
+        assert_eq!(object.get("schema").and_then(|v| v.as_u64()), Some(2));
         assert_eq!(
             object.get("total_seconds").and_then(|v| v.as_u64()),
             Some(42)
+        );
+        assert_eq!(object.get("total_plays").and_then(|v| v.as_u64()), Some(3));
+        assert_eq!(
+            object.get("last_played_at").and_then(|v| v.as_u64()),
+            Some(1_700_000_000)
         );
         assert!(object
             .get("devices")
             .and_then(|v| v.as_object())
             .is_some_and(|devices| devices.contains_key("dev-a")));
+        assert!(object
+            .get("plays_devices")
+            .and_then(|v| v.as_object())
+            .is_some_and(|plays| plays.contains_key("dev-a")));
         assert!(
             !object.contains_key("seconds"),
             "the local seconds counter must not be uploaded: {value}"
+        );
+        assert!(
+            !object.contains_key("plays"),
+            "the local play counter must not be uploaded: {value}"
         );
     }
 

@@ -131,10 +131,6 @@ impl TempDir {
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
         write_file_sync(&self.path.join(name), bytes)
     }
-
-    pub fn discard(self) {
-        drop(self);
-    }
 }
 
 impl Drop for TempDir {
