@@ -2264,7 +2264,7 @@ fn pad(s: &Session) -> u16 {
 }
 
 #[test]
-fn md_shoulders_reach_the_game_unless_select_is_held() {
+fn md_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
     let mut s = session_playing(d.path());
     assert!(!s.app().picture_fit(), "MD opened in fill mode");
@@ -2280,24 +2280,9 @@ fn md_shoulders_reach_the_game_unless_select_is_held() {
         "plain L1 did not reach the MD six-button X"
     );
     s.feed([RawEvent::Up(Btn::L1)], 120);
-
-    s.feed([RawEvent::Down(Btn::Select)], 200);
-    s.feed([RawEvent::Down(Btn::L1)], 220);
+    s.feed([RawEvent::Down(Btn::R1)], 140);
     assert!(
-        s.app().picture_fit(),
-        "SELECT+L1 did not switch MD to fill mode"
-    );
-    assert_eq!(
-        pad(&s) & ButtonMask::L,
-        0,
-        "SELECT+L1 both stretched and reached MD X"
-    );
-    s.feed([RawEvent::Up(Btn::L1)], 240);
-    s.feed([RawEvent::Up(Btn::Select)], 260);
-
-    s.feed([RawEvent::Down(Btn::R1)], 300);
-    assert!(
-        s.app().picture_fit(),
+        !s.app().picture_fit(),
         "plain R1 changed the MD picture instead of reaching MD Z"
     );
     assert_ne!(
@@ -2305,25 +2290,70 @@ fn md_shoulders_reach_the_game_unless_select_is_held() {
         0,
         "plain R1 did not reach the MD six-button Z"
     );
-    s.feed([RawEvent::Up(Btn::R1)], 320);
+    s.feed([RawEvent::Up(Btn::R1)], 160);
 
-    s.feed([RawEvent::Down(Btn::Select)], 400);
-    s.feed([RawEvent::Down(Btn::R1)], 420);
+    // SELECT+R1 is still Save-State.
+    s.feed([RawEvent::Down(Btn::Select)], 200);
+    s.feed([RawEvent::Down(Btn::R1)], 220);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateSaved),
+        "SELECT+R1 no longer saves a state"
+    );
     assert!(
         !s.app().picture_fit(),
-        "SELECT+R1 did not return MD to actual size"
+        "SELECT+R1 changed the picture instead of saving"
     );
     assert_eq!(
         pad(&s) & ButtonMask::R,
         0,
-        "SELECT+R1 both changed the picture and reached MD Z"
+        "SELECT+R1 changed the picture and reached MD Z"
     );
-    s.feed([RawEvent::Up(Btn::R1)], 440);
-    s.feed([RawEvent::Up(Btn::Select)], 460);
+    s.feed([RawEvent::Up(Btn::R1)], 240);
+
+    // SELECT+L2/R2 is the picture chord, six pixels not shared with the state
+    // shortcuts.
+    s.feed([RawEvent::Down(Btn::L2)], 260);
+    assert!(
+        s.app().picture_fit(),
+        "SELECT+L2 did not switch MD to fill mode"
+    );
+    assert_eq!(
+        pad(&s) & (ButtonMask::L | ButtonMask::R),
+        0,
+        "SELECT+L2 reached the game as a shoulder"
+    );
+    s.feed([RawEvent::Up(Btn::L2)], 280);
+
+    s.feed([RawEvent::Down(Btn::R2)], 300);
+    assert!(
+        !s.app().picture_fit(),
+        "SELECT+R2 did not return MD to actual size"
+    );
+    s.feed([RawEvent::Up(Btn::R2)], 320);
+
+    // SELECT+L1 is still Load-State.
+    s.feed([RawEvent::Down(Btn::L1)], 400);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateLoaded),
+        "SELECT+L1 no longer loads a state"
+    );
+    assert!(
+        !s.app().picture_fit(),
+        "SELECT+L1 changed the picture instead of loading"
+    );
+    assert_eq!(
+        pad(&s) & ButtonMask::L,
+        0,
+        "SELECT+L1 changed the picture and reached MD X"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 420);
+    s.feed([RawEvent::Up(Btn::Select)], 440);
 }
 
 #[test]
-fn sfc_shoulders_reach_the_game_unless_select_is_held() {
+fn sfc_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     let d = common::tmp_root_with_sfc_carts(&["Mario", "Zzz"]);
     let mut s = session_playing(d.path());
     assert!(!s.app().picture_fit(), "SFC opened in fill mode");
@@ -2339,24 +2369,9 @@ fn sfc_shoulders_reach_the_game_unless_select_is_held() {
         "plain L1 did not reach the SFC L"
     );
     s.feed([RawEvent::Up(Btn::L1)], 120);
-
-    s.feed([RawEvent::Down(Btn::Select)], 200);
-    s.feed([RawEvent::Down(Btn::L1)], 220);
+    s.feed([RawEvent::Down(Btn::R1)], 140);
     assert!(
-        s.app().picture_fit(),
-        "SELECT+L1 did not switch SFC to fill mode"
-    );
-    assert_eq!(
-        pad(&s) & ButtonMask::L,
-        0,
-        "SELECT+L1 both stretched and reached the SFC L"
-    );
-    s.feed([RawEvent::Up(Btn::L1)], 240);
-    s.feed([RawEvent::Up(Btn::Select)], 260);
-
-    s.feed([RawEvent::Down(Btn::R1)], 300);
-    assert!(
-        s.app().picture_fit(),
+        !s.app().picture_fit(),
         "plain R1 changed the SFC picture instead of reaching the game"
     );
     assert_ne!(
@@ -2364,21 +2379,65 @@ fn sfc_shoulders_reach_the_game_unless_select_is_held() {
         0,
         "plain R1 did not reach the SFC R"
     );
-    s.feed([RawEvent::Up(Btn::R1)], 320);
+    s.feed([RawEvent::Up(Btn::R1)], 160);
 
-    s.feed([RawEvent::Down(Btn::Select)], 400);
-    s.feed([RawEvent::Down(Btn::R1)], 420);
+    // SELECT+R1 is still Save-State.
+    s.feed([RawEvent::Down(Btn::Select)], 200);
+    s.feed([RawEvent::Down(Btn::R1)], 220);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateSaved),
+        "SELECT+R1 no longer saves a state"
+    );
     assert!(
         !s.app().picture_fit(),
-        "SELECT+R1 did not return SFC to actual size"
+        "SELECT+R1 changed the picture instead of saving"
     );
     assert_eq!(
         pad(&s) & ButtonMask::R,
         0,
-        "SELECT+R1 both changed the picture and reached the SFC R"
+        "SELECT+R1 changed the picture and reached the SFC R"
     );
-    s.feed([RawEvent::Up(Btn::R1)], 440);
-    s.feed([RawEvent::Up(Btn::Select)], 460);
+    s.feed([RawEvent::Up(Btn::R1)], 240);
+
+    // SELECT+L2/R2 is the picture chord.
+    s.feed([RawEvent::Down(Btn::L2)], 260);
+    assert!(
+        s.app().picture_fit(),
+        "SELECT+L2 did not switch SFC to fill mode"
+    );
+    assert_eq!(
+        pad(&s) & (ButtonMask::L | ButtonMask::R),
+        0,
+        "SELECT+L2 reached the game as a shoulder"
+    );
+    s.feed([RawEvent::Up(Btn::L2)], 280);
+
+    s.feed([RawEvent::Down(Btn::R2)], 300);
+    assert!(
+        !s.app().picture_fit(),
+        "SELECT+R2 did not return SFC to actual size"
+    );
+    s.feed([RawEvent::Up(Btn::R2)], 320);
+
+    // SELECT+L1 is still Load-State.
+    s.feed([RawEvent::Down(Btn::L1)], 400);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateLoaded),
+        "SELECT+L1 no longer loads a state"
+    );
+    assert!(
+        !s.app().picture_fit(),
+        "SELECT+L1 changed the picture instead of loading"
+    );
+    assert_eq!(
+        pad(&s) & ButtonMask::L,
+        0,
+        "SELECT+L1 changed the picture and reached the SFC L"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 420);
+    s.feed([RawEvent::Up(Btn::Select)], 440);
 }
 
 #[test]

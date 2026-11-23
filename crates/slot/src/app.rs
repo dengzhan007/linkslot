@@ -4550,38 +4550,31 @@ impl App {
     ///
     /// The Advance's L/R belong to the game. The Famicom, Game Boy and Game
     /// Boy Color have no shoulder of their own, so L1/R1 stay the frontend's.
-    /// The Super Famicom has L/R, so those go to the game and the frontend only
-    /// takes them during the SELECT+L1/R1 display chord; the Mega Drive's L/R
-    /// are its six-button X/Z and use the same chord.
+    /// The Super Famicom and Mega Drive have real L/R: those go to the game,
+    /// and their picture moves to the SELECT+L2/R2 chord so SELECT+L1/R1 can
+    /// stay the load/save-state shortcut.
     fn slot_owns_the_shoulders(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. })
             && matches!(self.platform, Platform::Fc | Platform::Gb | Platform::Gbc)
     }
 
-    fn md_display_chord(&self) -> bool {
+    /// SELECT+L2/R2 is the picture chord on the machines with real shoulders.
+    fn display_chord(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. })
-            && self.platform == Platform::Md
+            && matches!(self.platform, Platform::Md | Platform::Sfc)
             && self.select_held
     }
 
-    fn sfc_display_chord(&self) -> bool {
-        matches!(self.phase, Phase::Playing { .. })
-            && self.platform == Platform::Sfc
-            && self.select_held
-    }
-
-    /// Whether L1/R1 select the picture mode rather than going to the game.
+    /// Whether plain L1/R1 select the picture mode rather than going to the game.
     fn shoulders_change_picture(&self) -> bool {
-        match self.platform {
-            Platform::Md => self.md_display_chord(),
-            Platform::Sfc => self.sfc_display_chord(),
-            _ => self.slot_owns_the_shoulders(),
-        }
+        self.slot_owns_the_shoulders()
     }
 
     pub fn taken_buttons(&self) -> &'static [Btn] {
-        if self.slot_owns_the_shoulders() || self.md_display_chord() || self.sfc_display_chord() {
+        if self.slot_owns_the_shoulders() {
             &[Btn::L1, Btn::R1]
+        } else if self.display_chord() {
+            &[Btn::L2, Btn::R2]
         } else {
             &[]
         }
@@ -5720,9 +5713,7 @@ impl App {
         rows.push(slot_i18n::t(lang, "device.app.help.turbo").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
-        rows.push(slot_i18n::t(lang, "device.app.help.sfc_state").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
-        rows.push(slot_i18n::t(lang, "device.app.help.md_state").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.chord").to_string());
         rows
@@ -6742,6 +6733,12 @@ impl App {
                     self.set_picture(VideoMode::Stretch)
                 }
                 Action::GbaDown(Btn::R1) if self.shoulders_change_picture() => {
+                    self.set_picture(VideoMode::Actual)
+                }
+                Action::GbaDown(Btn::L2) if self.display_chord() => {
+                    self.set_picture(VideoMode::Stretch)
+                }
+                Action::GbaDown(Btn::R2) if self.display_chord() => {
                     self.set_picture(VideoMode::Actual)
                 }
                 Action::Eject => self.eject(),

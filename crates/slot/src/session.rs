@@ -269,21 +269,21 @@ impl Session {
                 self.app.set_select_held(false);
             }
             // The MD six-button X/Z and the SFC's own L/R reach the game as
-            // plain shoulders; SELECT+L/R is the display chord on both. Handle
-            // it before the shortcut table: SELECT+L1/R1 are Load/Save-State by
-            // default.
+            // plain shoulders; SELECT+L2/R2 is the picture chord on both. Claim
+            // it before the shortcut table: SELECT+L2/R2 are the GB palette
+            // shortcuts, and SELECT+L1/R1 must stay the load/save-state pair.
             let display_chord = matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. })
                 && self.select_down;
             if display_chord {
                 match ev {
-                    RawEvent::Down(btn @ (Btn::L1 | Btn::R1)) => {
+                    RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
                         self.app.set_select_held(true);
                         self.app.apply(Action::GbaDown(btn));
                         self.pad.apply(Action::GbaUp(btn));
                         continue;
                     }
-                    RawEvent::Up(btn @ (Btn::L1 | Btn::R1)) => {
+                    RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
                         self.app.apply(Action::GbaUp(btn));
                         self.pad.apply(Action::GbaUp(btn));
                         continue;
