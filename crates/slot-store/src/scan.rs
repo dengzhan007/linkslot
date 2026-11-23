@@ -39,6 +39,9 @@ impl Cart {
             // Game Boy reader would only invent mojibake. The shelf falls
             // back to the file name.
             Platform::Fc | Platform::Sfc | Platform::Md => {}
+            // 街机 / NeoGeo 的"ROM"是 ZIP 压缩包，不是卡带：里面没有可打印的
+            // 标题头，解压去猜游戏名只会写出乱码。名字一律取文件名。
+            Platform::Arcade | Platform::Neogeo => {}
         }
     }
 }
@@ -73,15 +76,19 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
         carts.len(),
         root.join("Games").display()
     );
-    // The report promises what the scan looks for. Deriving both lines from
-    // `Platform::ALL` keeps that promise true when a machine is added, where a
-    // hand-written list silently goes stale.
-    let expected: Vec<String> = Platform::ALL
+    // The report promises what the scan looks for. Deriving both lines from the
+    // same platform list the collector walks keeps that promise true when a
+    // machine is added, where a hand-written list silently goes stale.
+    //
+    // 街机 / NeoGeo 只有装了平台包才在这里出现：日志必须如实反映"没扫描"，
+    // 否则用户会以为游戏丢在 Games/Arcade 里而扫描器视而不见。
+    let scanned = crate::platform_packs::available_platforms(root);
+    let expected: Vec<String> = scanned
         .iter()
         .map(|platform| format!("Games/{}", platform.dir_name()))
         .collect();
     let mut extensions: Vec<&str> = Vec::new();
-    for platform in Platform::ALL {
+    for platform in &scanned {
         for extension in platform.extensions() {
             if !extensions.contains(extension) {
                 extensions.push(extension);
@@ -141,7 +148,9 @@ fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
     let cached = crate::cart_meta::read_all(root);
     let mut carts = Vec::new();
     let mut nested_listings: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
-    for platform in Platform::ALL {
+    // 平台包的激活门就在这里：`available_platforms` 只在内置六台之外多出
+    // 已激活的 Arcade/Neogeo，所以"没装包"连目录都不会被 `read_dir`。
+    for platform in crate::platform_packs::available_platforms(root) {
         let dir = root.join("Games").join(platform.dir_name());
         let entries = rom_entries(&dir);
         let labels_dir = root.join("Labels").join(platform.dir_name());

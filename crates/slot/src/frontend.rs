@@ -2909,6 +2909,10 @@ fn intro_back_face(
         Platform::Fc => "HVC",
         Platform::Sfc => "SHVC",
         Platform::Md => "MD",
+        // TODO(phase 4): 街机 / NeoGeo 的背面丝印（JAMMA 厂牌 / MVS 序列号）
+        // 还没有版式，先用机种短名占位。
+        Platform::Arcade => "ARCADE",
+        Platform::Neogeo => "NEOGEO",
     };
     let scale = |factor: f32| {
         [

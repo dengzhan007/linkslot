@@ -268,6 +268,10 @@ impl GameButton {
             // GAME_BOY is exactly the ten buttons a Famicom pad has.
             Platform::Gb | Platform::Gbc | Platform::Fc => &GameButton::GAME_BOY,
             Platform::Sfc | Platform::Md => &GameButton::SFC,
+            // TODO(phase 5): FBNeo 的街机面板是 4 键 / 6 键，具体排布要看柜子
+            // 与核心的 retropad 映射。先沿用 MD 的六键布局，至少能让手柄映射
+            // 页面画出完整的按键表。
+            Platform::Arcade | Platform::Neogeo => &GameButton::SFC,
         }
     }
 

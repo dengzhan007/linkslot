@@ -217,6 +217,8 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
         Platform::Fc => (105.0, 172.0, 150.0, 76.0),
         Platform::Sfc => (100.0, 120.0, 160.0, 72.0),
         Platform::Md => (100.0, 120.0, 160.0, 72.0),
+        // 街机 / NeoGeo 的卡面借 MD 的几何，背面标签框跟着走。
+        Platform::Arcade | Platform::Neogeo => (100.0, 120.0, 160.0, 72.0),
     }
 }
 
@@ -2174,17 +2176,18 @@ impl Rack {
         match self {
             Rack::Recents => slot_i18n::t(lang, "device.app.shelf.recents"),
             Rack::Favorites => slot_i18n::t(lang, "device.app.shelf.favorites"),
-            Rack::Of(platform) => {
-                let key = match platform {
-                    Platform::Gba => "device.app.platform.gba",
-                    Platform::Gb => "device.app.platform.gb",
-                    Platform::Gbc => "device.app.platform.gbc",
-                    Platform::Fc => "device.app.platform.fc",
-                    Platform::Sfc => "device.app.platform.sfc",
-                    Platform::Md => "device.app.platform.md",
-                };
-                slot_i18n::t(lang, key)
-            }
+            Rack::Of(platform) => match platform {
+                Platform::Gba => slot_i18n::t(lang, "device.app.platform.gba"),
+                Platform::Gb => slot_i18n::t(lang, "device.app.platform.gb"),
+                Platform::Gbc => slot_i18n::t(lang, "device.app.platform.gbc"),
+                Platform::Fc => slot_i18n::t(lang, "device.app.platform.fc"),
+                Platform::Sfc => slot_i18n::t(lang, "device.app.platform.sfc"),
+                Platform::Md => slot_i18n::t(lang, "device.app.platform.md"),
+                // TODO(phase 4): 街机 / NeoGeo 的翻译条目留到柜子入口一起补；
+                // 现在中英同牌，与 `CollectionKind::plate_name` 一致。
+                Platform::Arcade => "ARCADE",
+                Platform::Neogeo => "NEOGEO",
+            },
         }
     }
 
@@ -2206,6 +2209,10 @@ impl Rack {
             Rack::Of(Platform::Fc) => slot_ui::CollectionKind::Fc,
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
+            // TODO(phase 4): 街机 / NeoGeo 的入口是货架尽头的两台柜子，不是
+            // 卡带架；本阶段先把映射补齐，让这两台机种有合法的画布身份。
+            Rack::Of(Platform::Arcade) => slot_ui::CollectionKind::Arcade,
+            Rack::Of(Platform::Neogeo) => slot_ui::CollectionKind::Neogeo,
         }
     }
 
@@ -2242,7 +2249,10 @@ fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
         (Rack::Recents, Vec::new()),
         (Rack::Favorites, Vec::new()),
     ];
-    rows.extend(Platform::ALL.iter().map(|p| (Rack::Of(*p), Vec::new())));
+    // TODO(phase 4): 货架尽头的两台柜子。街机 / NeoGeo 不是卡带架，本阶段
+    // 只做宿主与激活门，所以这里仍然只有内置六台——`BUILTIN` 而不是 `ALL`
+    // 正是为了不让两级出现空架子。
+    rows.extend(Platform::BUILTIN.iter().map(|p| (Rack::Of(*p), Vec::new())));
     let original: Vec<Cart> = carts.clone();
     for cart in carts {
         if let Some((_, row)) = rows
@@ -4152,6 +4162,9 @@ impl App {
             Platform::Sfc => Some("SFC"),
             Platform::Md => None,
             Platform::Gba => None,
+            // TODO(phase 5): 街机 / NeoGeo 的"叠加层"是柜子的 CRT 玻璃框，
+            // 与这里的 Overlay 遮罩不是一回事；先声明为 none。
+            Platform::Arcade | Platform::Neogeo => None,
         }
     }
 
@@ -4167,6 +4180,7 @@ impl App {
             Platform::Sfc => Some((&self.sfc_masks, self.sfc_mask_index)),
             Platform::Md => None,
             Platform::Gba => None,
+            Platform::Arcade | Platform::Neogeo => None,
         }
     }
 
@@ -4221,7 +4235,7 @@ impl App {
                 self.sfc_mask_index = next;
                 self.state.sfc_mask = name;
             }
-            Platform::Md | Platform::Gba => {}
+            Platform::Md | Platform::Gba | Platform::Arcade | Platform::Neogeo => {}
         }
     }
 
@@ -5362,6 +5376,9 @@ impl App {
             Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
                 self.state.shader_gb
             }
+            // TODO(phase 5): 街机的扫描线要按柜子的 CRT 单独一套预设；本阶段
+            // 让它跟其它 2x 非 Advance 画面共用 Game Boy 那一桶。
+            Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
         }
     }
 
@@ -10083,6 +10100,10 @@ impl App {
             Platform::Gba => (&mut self.state.shader_gba, &Shader::GBA[..]),
             // FC rides the Game Boy bucket — see `screen_shader` for why.
             Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
+                (&mut self.state.shader_gb, &Shader::GB[..])
+            }
+            // 同上：街机 / NeoGeo 暂时共用 Game Boy 的预设桶。
+            Platform::Arcade | Platform::Neogeo => {
                 (&mut self.state.shader_gb, &Shader::GB[..])
             }
         };

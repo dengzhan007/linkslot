@@ -200,9 +200,13 @@ mod tests {
     /// Adding a game is a platform choice in the library page. Every machine
     /// the shelf scans must be selectable there, and the filter must offer it
     /// too, or a freshly uploaded SFC game would be invisible.
+    ///
+    /// 遍历 `BUILTIN` 而不是 `ALL`：街机 / NeoGeo 要靠平台包才会被扫描（见
+    /// `slot_store::platform_packs`），而 Web 库本阶段既不上传也不筛选它们。
+    /// TODO(phase 4): 柜子入口做好后，这里要跟着 `available_platforms` 走。
     #[test]
     fn the_library_page_offers_every_platform() {
-        for platform in slot_store::Platform::ALL {
+        for platform in slot_store::Platform::BUILTIN {
             let name = platform.dir_name();
             assert!(
                 INDEX_HTML.contains(&format!("data-platform=\"{name}\"")),
