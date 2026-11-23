@@ -2323,6 +2323,65 @@ fn md_shoulders_reach_the_game_unless_select_is_held() {
 }
 
 #[test]
+fn sfc_shoulders_reach_the_game_unless_select_is_held() {
+    let d = common::tmp_root_with_sfc_carts(&["Mario", "Zzz"]);
+    let mut s = session_playing(d.path());
+    assert!(!s.app().picture_fit(), "SFC opened in fill mode");
+
+    s.feed([RawEvent::Down(Btn::L1)], 100);
+    assert!(
+        !s.app().picture_fit(),
+        "plain L1 changed the SFC picture instead of reaching the game"
+    );
+    assert_ne!(
+        pad(&s) & ButtonMask::L,
+        0,
+        "plain L1 did not reach the SFC L"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 120);
+
+    s.feed([RawEvent::Down(Btn::Select)], 200);
+    s.feed([RawEvent::Down(Btn::L1)], 220);
+    assert!(
+        s.app().picture_fit(),
+        "SELECT+L1 did not switch SFC to fill mode"
+    );
+    assert_eq!(
+        pad(&s) & ButtonMask::L,
+        0,
+        "SELECT+L1 both stretched and reached the SFC L"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 240);
+    s.feed([RawEvent::Up(Btn::Select)], 260);
+
+    s.feed([RawEvent::Down(Btn::R1)], 300);
+    assert!(
+        s.app().picture_fit(),
+        "plain R1 changed the SFC picture instead of reaching the game"
+    );
+    assert_ne!(
+        pad(&s) & ButtonMask::R,
+        0,
+        "plain R1 did not reach the SFC R"
+    );
+    s.feed([RawEvent::Up(Btn::R1)], 320);
+
+    s.feed([RawEvent::Down(Btn::Select)], 400);
+    s.feed([RawEvent::Down(Btn::R1)], 420);
+    assert!(
+        !s.app().picture_fit(),
+        "SELECT+R1 did not return SFC to actual size"
+    );
+    assert_eq!(
+        pad(&s) & ButtonMask::R,
+        0,
+        "SELECT+R1 both changed the picture and reached the SFC R"
+    );
+    s.feed([RawEvent::Up(Btn::R1)], 440);
+    s.feed([RawEvent::Up(Btn::Select)], 460);
+}
+
+#[test]
 fn l_and_r_change_the_mode_on_a_game_boy_cart_and_not_on_a_gba_one() {
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     let mut s = session_playing(d.path());

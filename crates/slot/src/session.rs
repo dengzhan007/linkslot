@@ -268,13 +268,14 @@ impl Session {
             if let RawEvent::Up(Btn::Select) = ev {
                 self.app.set_select_held(false);
             }
-            // MD's six-button X/Z are plain L/R, so SELECT+L/R is the display
-            // chord. Handle it before the shortcut table: SELECT+L1/R1 are
-            // Load/Save-State by default on every other machine.
-            let md_display_chord = self.app.platform() == Platform::Md
+            // The MD six-button X/Z and the SFC's own L/R reach the game as
+            // plain shoulders; SELECT+L/R is the display chord on both. Handle
+            // it before the shortcut table: SELECT+L1/R1 are Load/Save-State by
+            // default.
+            let display_chord = matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. })
                 && self.select_down;
-            if md_display_chord {
+            if display_chord {
                 match ev {
                     RawEvent::Down(btn @ (Btn::L1 | Btn::R1)) => {
                         self.app.set_select_held(true);

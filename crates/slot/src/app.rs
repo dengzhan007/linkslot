@@ -4548,13 +4548,14 @@ impl App {
 
     /// Whether the frontend owns L1/R1 outright.
     ///
-    /// The Advance's L/R belong to the game. Every other machine has no
-    /// shoulder of its own, so L1/R1 stay the frontend's — except the Mega
-    /// Drive, whose L/R are its six-button X/Z. On MD the frontend only takes
-    /// them during the SELECT+L1/R1 display chord.
+    /// The Advance's L/R belong to the game. The Famicom, Game Boy and Game
+    /// Boy Color have no shoulder of their own, so L1/R1 stay the frontend's.
+    /// The Super Famicom has L/R, so those go to the game and the frontend only
+    /// takes them during the SELECT+L1/R1 display chord; the Mega Drive's L/R
+    /// are its six-button X/Z and use the same chord.
     fn slot_owns_the_shoulders(&self) -> bool {
-        matches!(self.phase, Phase::Playing { .. }) && self.platform != Platform::Gba
-            && self.platform != Platform::Md
+        matches!(self.phase, Phase::Playing { .. })
+            && matches!(self.platform, Platform::Fc | Platform::Gb | Platform::Gbc)
     }
 
     fn md_display_chord(&self) -> bool {
@@ -4563,17 +4564,23 @@ impl App {
             && self.select_held
     }
 
+    fn sfc_display_chord(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && self.platform == Platform::Sfc
+            && self.select_held
+    }
+
     /// Whether L1/R1 select the picture mode rather than going to the game.
     fn shoulders_change_picture(&self) -> bool {
-        if self.platform == Platform::Md {
-            self.md_display_chord()
-        } else {
-            self.slot_owns_the_shoulders()
+        match self.platform {
+            Platform::Md => self.md_display_chord(),
+            Platform::Sfc => self.sfc_display_chord(),
+            _ => self.slot_owns_the_shoulders(),
         }
     }
 
     pub fn taken_buttons(&self) -> &'static [Btn] {
-        if self.slot_owns_the_shoulders() || self.md_display_chord() {
+        if self.slot_owns_the_shoulders() || self.md_display_chord() || self.sfc_display_chord() {
             &[Btn::L1, Btn::R1]
         } else {
             &[]
@@ -5713,6 +5720,7 @@ impl App {
         rows.push(slot_i18n::t(lang, "device.app.help.turbo").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
+        rows.push(slot_i18n::t(lang, "device.app.help.sfc_state").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_state").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
