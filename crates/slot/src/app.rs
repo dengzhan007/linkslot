@@ -16042,25 +16042,35 @@ impl App {
 
     /// The visible gold star's top-left and diameter for the selected cart.
     /// The badge anchors to the printable label's top-right corner, six pixels
-    /// in at the cart's native size, and shrinks with the shelf's spring.
+    /// in at the cart's displayed size, and shrinks with the shelf's spring.
     fn favorite_star_spot(
         platform: Platform,
         model: CartModel,
         (x, y, w, h): (f32, f32, f32, f32),
     ) -> Option<(f32, f32, f32)> {
-        let (face_w, face_h) = slot_ui::cart_box(platform);
-        if face_w == 0 || face_h == 0 {
+        // `label_rect` is in the face art's own pixels.  The shelf draws the
+        // whole face into `cart_box`, and the Famicom box is only 85% of its
+        // art (`FC_DISPLAY`), so the label needs the face scale — scaling it by
+        // the display box put the star past the label, on the Famicom shell.
+        let (face_w, face_h) = slot_ui::front_size(platform, model);
+        let (box_w, box_h) = slot_ui::cart_box(platform);
+        if face_w == 0 || face_h == 0 || box_w == 0 || box_h == 0 {
             return None;
         }
+        let face_x = w / face_w as f32;
+        let face_y = h / face_h as f32;
+        // The badge's own size stays in displayed cart pixels: 30 px at 1:1
+        // (26 on the SFC's shorter label), six px in from the label's edge.
+        let display = w / box_w as f32;
         let (label_x, label_y, label_w, _) = slot_ui::label_rect(platform, model);
-        let scale_x = w / face_w as f32;
-        let scale_y = h / face_h as f32;
-        let label_right = x + (label_x + label_w) as f32 * scale_x;
-        let label_top = y + label_y as f32 * scale_y;
-        // 30 px at 1:1; the SFC label is only 106 px tall, so its badge is
-        // one step smaller.  Everything scales with the cartridge.
-        let visible = if platform == Platform::Sfc { 26.0 } else { 30.0 } * scale_x;
-        let inset = 6.0 * scale_x;
+        let label_right = x + (label_x + label_w) as f32 * face_x;
+        let label_top = y + label_y as f32 * face_y;
+        let visible = if platform == Platform::Sfc {
+            26.0
+        } else {
+            30.0
+        } * display;
+        let inset = 6.0 * display;
         Some((label_right - inset - visible, label_top + inset, visible))
     }
 
@@ -19539,30 +19549,41 @@ mod favorite_star_tests {
         ];
         for (platform, model, want) in cases {
             let (fw, fh) = slot_ui::cart_box(platform);
+            let (face_w, face_h) = slot_ui::front_size(platform, model);
             let (x, y) = (100.0, 50.0);
             let (star_x, star_y, size) =
                 App::favorite_star_spot(platform, model, (x, y, fw as f32, fh as f32))
                     .unwrap_or_else(|| panic!("no star spot for {platform:?}"));
             let (lx, ly, lw, lh) = slot_ui::label_rect(platform, model);
-            let right = x + (lx + lw) as f32;
-            let top = y + ly as f32;
+            // The face art fills the cart box; the Famicom box is 85% of its
+            // art, so the label's art pixels shrink with it.
+            let label_right = x + (lx + lw) as f32 * fw as f32 / face_w as f32;
+            let label_top = y + ly as f32 * fh as f32 / face_h as f32;
+            let label_bottom = label_top + lh as f32 * fh as f32 / face_h as f32;
             assert!(
-                (right - (star_x + size) - 6.0).abs() < 0.01,
+                (label_right - (star_x + size) - 6.0).abs() < 0.01,
                 "{platform:?}: the star is not 6 px from the label's right edge"
             );
             assert!(
-                (star_y - top - 6.0).abs() < 0.01,
+                (star_y - label_top - 6.0).abs() < 0.01,
                 "{platform:?}: the star is not 6 px below the label's top edge"
             );
             assert!(
                 (size - want).abs() < 0.01,
                 "{platform:?}: the star is {size} px, expected {want}"
             );
-            assert!(star_x >= x + lx as f32, "{platform:?}: the star left the label");
-            assert!(star_x + size <= right, "{platform:?}: the star left the label");
-            assert!(star_y >= top, "{platform:?}: the star left the label");
+            let label_left = x + lx as f32 * fw as f32 / face_w as f32;
             assert!(
-                star_y + size <= top + lh as f32,
+                star_x >= label_left,
+                "{platform:?}: the star left the label"
+            );
+            assert!(
+                star_x + size <= label_right,
+                "{platform:?}: the star left the label"
+            );
+            assert!(star_y >= label_top, "{platform:?}: the star left the label");
+            assert!(
+                star_y + size <= label_bottom,
                 "{platform:?}: the star left the label"
             );
         }
