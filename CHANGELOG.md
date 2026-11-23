@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.0（开发中）
+- **Arcade / NeoGeo 平台包（B-lite）**：一个 `arcade-neogeo` 平台包激活
+  Arcade 和 NeoGeo 两个平台，共用一个 FBNeo 核心；不装包时两个平台不存在、
+  `Games/Arcade` / `Games/NeoGeo` 不扫描。设计/交付文档见
+  `doc/arcade-v1.1.0-workbuddy.md`。尚未构建，未打包。
+
 ## v1.0.42（2026-11-23 构建）
 
 - **SFC / MD 的 L/R 归还游戏**：SFC 与 MD 的裸 L1/R1（MD 为六键 X/Z）现在都作为手柄按键传给核心（SFC 单机双人联机时也会过电缆）；两机种的画面切换改用 **SELECT+L2/R2**（L2 铺满高度、R2 原始比例），**SELECT+L1/R1 继续保留为即时读/存档**。FC/GB/GBC 仍用裸 L1/R1 切画面，GBA 行为不变。
