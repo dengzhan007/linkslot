@@ -1081,43 +1081,89 @@ pub fn chip_shadow_face() -> CartFace {
     CartFace { rgba, w, h }
 }
 
-/// The teal outline drawn around the highlighted chip on a 3-core picker.
+/// The selected chip on a 3-core picker: dark outer rim, ice inner rim, and a
+/// soft teal glow.  Deliberately larger than the 41px chip body so the dark
+/// ring separates it from the green PCB.
 pub fn chip_highlight_face() -> CartFace {
-    const W: u32 = 67;
-    const H: u32 = 49;
-    const OUTER: (f32, f32, f32, f32, f32) = (2.0, 2.0, 63.0, 45.0, 8.0);
-    const INK: [u8; 4] = [47, 212, 176, 255];
+    const W: u32 = 75;
+    const H: u32 = 57;
+    const DARK: [u8; 4] = [6, 9, 13, 232];
+    const ICE: [u8; 4] = [219, 252, 243, 255];
+    const GLOW: [u8; 4] = [47, 212, 176, 0];
     let mut rgba = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
         for x in 0..W {
-            let d = rounded_distance(
-                x as f32 + 0.5,
-                y as f32 + 0.5,
-                OUTER.0,
-                OUTER.1,
-                OUTER.2,
-                OUTER.3,
-                OUTER.4,
-            );
-            let alpha = if d.abs() <= 1.4 {
-                235.0
-            } else if d > 0.0 && d <= 4.0 {
-                90.0 * (1.0 - d / 4.0)
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let outer = rounded_distance(px, py, 2.0, 2.0, 71.0, 53.0, 10.0);
+            let inner = rounded_distance(px, py, 7.0, 7.0, 61.0, 43.0, 7.0);
+            let (colour, alpha) = if inner.abs() <= 1.2 {
+                (ICE, 255.0)
+            } else if outer.abs() <= 2.2 {
+                (DARK, 232.0)
+            } else if outer > 0.0 && outer <= 5.0 {
+                (GLOW, 85.0 * (1.0 - outer / 5.0))
             } else {
-                0.0
-            };
-            if alpha <= 0.0 {
                 continue;
-            }
+            };
             let at = ((y * W + x) * 4) as usize;
-            rgba[at..at + 4].copy_from_slice(&[INK[0], INK[1], INK[2], alpha as u8]);
+            rgba[at..at + 4].copy_from_slice(&[colour[0], colour[1], colour[2], alpha as u8]);
         }
     }
     CartFace { rgba, w: W, h: H }
 }
 
-/// A small "running" capsule, tinted green, for the active chip.
-pub fn running_pill_face(text: &str) -> CartFace {
+/// The soft pool of light under the selected socket.
+pub fn selection_glow_face() -> CartFace {
+    const W: u32 = 100;
+    const H: u32 = 76;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let dx = (x as f32 + 0.5 - W as f32 / 2.0) / (W as f32 / 2.0);
+            let dy = (y as f32 + 0.5 - H as f32 / 2.0) / (H as f32 / 2.0);
+            let fall = (1.0 - (dx * dx + dy * dy)).max(0.0);
+            let alpha = (fall * fall * 95.0) as u8;
+            if alpha == 0 {
+                continue;
+            }
+            let at = ((y * W + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[47, 212, 176, alpha]);
+        }
+    }
+    CartFace { rgba, w: W, h: H }
+}
+
+/// A little downward caret above the selected chip.  Shape is the selection
+/// cue that survives poor contrast, not just colour.
+pub fn selection_caret_face() -> CartFace {
+    const W: u32 = 16;
+    const H: u32 = 10;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            // White outer triangle, teal inner triangle.
+            let outer = px >= 1.0 + py * 0.2 && px <= 15.0 - py * 0.2 && py <= 9.0;
+            if !outer {
+                continue;
+            }
+            let inner = px >= 3.0 + py * 0.25 && px <= 13.0 - py * 0.25 && py >= 1.5 && py <= 7.0;
+            let at = ((y * W + x) * 4) as usize;
+            if inner {
+                rgba[at..at + 4].copy_from_slice(&[47, 212, 176, 255]);
+            } else {
+                rgba[at..at + 4].copy_from_slice(&[219, 252, 243, 255]);
+            }
+        }
+    }
+    CartFace { rgba, w: W, h: H }
+}
+
+/// A small running lamp + 8px "运行" label.  Deliberately quieter than the
+/// selection ring: selection is the interaction focus, running is status.
+pub fn running_badge_face(text: &str) -> CartFace {
     let Some(font) = text::label_font() else {
         return CartFace {
             rgba: Vec::new(),
@@ -1125,35 +1171,30 @@ pub fn running_pill_face(text: &str) -> CartFace {
             h: 0,
         };
     };
-    let px = 10.0;
+    let px = 8.0;
     let ink_w = text::line_width(font, text, px, text::tracking(px));
-    let w = (ink_w + 14.0).ceil().max(30.0) as u32;
-    let h = 18u32;
+    let w = (13.0 + ink_w + 4.0).ceil().max(24.0) as u32;
+    let h = 12u32;
     let mut rgba = vec![0u8; (w * h * 4) as usize];
+    // Lamp at the top-right corner of the chip: dark bezel + green centre.
     for y in 0..h {
-        for x in 0..w {
-            let d = rounded_distance(
-                x as f32 + 0.5,
-                y as f32 + 0.5,
-                0.5,
-                0.5,
-                w as f32 - 1.0,
-                h as f32 - 1.0,
-                6.0,
-            );
-            if d > 0.0 {
-                continue;
-            }
+        for x in 0..10 {
+            let dx = x as f32 + 0.5 - 5.0;
+            let dy = y as f32 + 0.5 - 6.0;
+            let d = (dx * dx + dy * dy).sqrt();
             let at = ((y * w + x) * 4) as usize;
-            if d > -1.2 {
-                rgba[at..at + 4].copy_from_slice(&[91, 231, 155, 200]);
-            } else {
-                rgba[at..at + 4].copy_from_slice(&[12, 19, 15, 235]);
+            if d <= 4.8 {
+                rgba[at..at + 4].copy_from_slice(&[14, 22, 18, 235]);
+            }
+            if d <= 3.2 {
+                rgba[at..at + 4].copy_from_slice(&[91, 231, 155, 255]);
             }
         }
     }
-    let layout = text::fit(font, text, (w - 8) as f32, 1, px, 8.0);
-    text::draw_centred(&mut rgba, w, h, &layout, [145, 236, 181]);
+    let layout = text::fit(font, text, (w - 13) as f32, 1, px, 7.0);
+    // A dark 1px shadow keeps the tiny word readable on the green board.
+    text::draw_left(&mut rgba, w, h, &layout, [4, 10, 6], 13.0);
+    text::draw_left(&mut rgba, w, h, &layout, [231, 247, 239], 12.0);
     CartFace { rgba, w, h }
 }
 

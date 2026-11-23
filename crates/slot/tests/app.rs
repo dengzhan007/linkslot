@@ -1224,6 +1224,56 @@ fn the_three_core_picker_draws_through_the_swap() {
 }
 
 #[test]
+fn the_selected_chip_is_lifted_dimmed_and_marked() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    let f = fake_picker_faces(&mut app);
+    let highlight = TexId::from_raw(940);
+    let glow = TexId::from_raw(941);
+    let caret = TexId::from_raw(942);
+    let running = TexId::from_raw(943);
+    app.set_core_highlight_face(highlight);
+    app.set_core_selection_glow(glow);
+    app.set_core_selection_caret(caret);
+    app.set_core_running_face((running, 34, 12));
+    app.apply(Action::GbaDown(Btn::Start));
+
+    let out = frame(&app);
+    let chip = |tex: TexId| {
+        out.iter().find_map(|draw| match *draw {
+            Draw::Turned { y, alpha, tex: t, .. } if t == tex => Some((y, alpha)),
+            _ => None,
+        })
+    };
+    let selected = chip(f.chips[0]).expect("the selected mGBA chip is not drawn");
+    let unselected = chip(f.chips[1]).expect("the unselected gpSP chip is not drawn");
+    assert!(
+        selected.0 < unselected.0,
+        "the selected chip is not lifted: {} vs {}",
+        selected.0,
+        unselected.0
+    );
+    assert!((selected.1 - 1.0).abs() < 1e-4);
+    assert!((unselected.1 - 0.45).abs() < 1e-4);
+
+    for (name, tex) in [
+        ("highlight", highlight),
+        ("glow", glow),
+        ("caret", caret),
+        ("running badge", running),
+    ] {
+        assert!(
+            out.iter().any(|draw| matches!(
+                *draw,
+                Draw::Tex { tex: t, .. } if t == tex
+            )),
+            "the {name} texture is missing"
+        );
+    }
+}
+
+#[test]
 fn removing_the_extension_pack_closes_the_core_picker() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     install_armgba(d.path());

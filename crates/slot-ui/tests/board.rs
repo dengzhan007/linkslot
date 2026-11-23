@@ -650,3 +650,23 @@ fn the_third_gba_core_gets_the_tray_under_slot_two() {
         assert!(near(new.unwrap(), old.unwrap()), "2-core chip moved at {across}");
     }
 }
+
+#[test]
+fn the_selection_faces_are_big_enough_to_read() {
+    let highlight = slot_ui::chip_highlight_face();
+    assert_eq!((highlight.w, highlight.h), (75, 57));
+    assert!(highlight.rgba.chunks_exact(4).any(|px| px[3] > 0));
+
+    let glow = slot_ui::selection_glow_face();
+    assert_eq!((glow.w, glow.h), (100, 76));
+    assert!(glow.rgba.chunks_exact(4).any(|px| px[3] > 0));
+
+    let caret = slot_ui::selection_caret_face();
+    assert_eq!((caret.w, caret.h), (16, 10));
+    assert!(caret.rgba.chunks_exact(4).any(|px| px[3] > 0));
+
+    let badge = slot_ui::running_badge_face("运行");
+    assert_eq!(badge.h, 12);
+    assert!(badge.w >= 24, "the running badge is too small: {}", badge.w);
+    assert!(badge.rgba.chunks_exact(4).any(|px| px[3] > 0));
+}

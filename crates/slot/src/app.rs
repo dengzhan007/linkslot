@@ -1817,6 +1817,8 @@ pub struct App {
     core_tray_face: Option<TexId>,
     core_tray_label: Option<(TexId, u32, u32)>,
     core_highlight_face: Option<TexId>,
+    core_selection_glow: Option<TexId>,
+    core_selection_caret: Option<TexId>,
     core_running_face: Option<(TexId, u32, u32)>,
     core_faces_stem: Option<String>,
     core_socket_faces: Vec<TexId>,
@@ -2378,6 +2380,8 @@ impl App {
             core_tray_face: None,
             core_tray_label: None,
             core_highlight_face: None,
+            core_selection_glow: None,
+            core_selection_caret: None,
             core_running_face: None,
             core_faces_stem: None,
             core_socket_faces: Vec::new(),
@@ -11665,6 +11669,14 @@ impl App {
         self.core_highlight_face = Some(face);
     }
 
+    pub fn set_core_selection_glow(&mut self, face: TexId) {
+        self.core_selection_glow = Some(face);
+    }
+
+    pub fn set_core_selection_caret(&mut self, face: TexId) {
+        self.core_selection_caret = Some(face);
+    }
+
     pub fn set_core_running_face(&mut self, face: (TexId, u32, u32)) {
         self.core_running_face = Some(face);
     }
@@ -12827,10 +12839,65 @@ impl App {
         let zoom = board_zoom(board);
         let (x, y) = on_board_for(platform, board, u, v);
         out.push(Draw::Tex {
-            x: (x - 4.0 * zoom).round(),
-            y: (y - 4.0 * zoom).round(),
-            w: 67.0 * zoom,
-            h: 49.0 * zoom,
+            x: (x - 8.0 * zoom).round(),
+            y: (y - 8.0 * zoom).round(),
+            w: 75.0 * zoom,
+            h: 57.0 * zoom,
+            tex,
+            alpha,
+        });
+    }
+
+    fn draw_picker_glow(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        board: Placed,
+        u: f32,
+        v: f32,
+        alpha: f32,
+    ) {
+        let Some(tex) = self.core_selection_glow else {
+            return;
+        };
+        let zoom = board_zoom(board);
+        let core_zoom = zoom * slot_ui::core_chip_scale(platform);
+        let (x, y) = on_board_for(platform, board, u, v);
+        let cx = x + CHIP_W as f32 * core_zoom / 2.0;
+        let cy = y + CHIP_H as f32 * core_zoom / 2.0;
+        let (w, h) = (100.0 * zoom, 76.0 * zoom);
+        out.push(Draw::Tex {
+            x: (cx - w / 2.0).round(),
+            y: (cy - h / 2.0).round(),
+            w,
+            h,
+            tex,
+            alpha,
+        });
+    }
+
+    fn draw_picker_caret(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        board: Placed,
+        u: f32,
+        v: f32,
+        alpha: f32,
+    ) {
+        let Some(tex) = self.core_selection_caret else {
+            return;
+        };
+        let zoom = board_zoom(board);
+        let core_zoom = zoom * slot_ui::core_chip_scale(platform);
+        let (x, y) = on_board_for(platform, board, u, v);
+        let w = 16.0 * zoom;
+        let h = 10.0 * zoom;
+        out.push(Draw::Tex {
+            x: (x + CHIP_W as f32 * core_zoom / 2.0 - w / 2.0).round(),
+            y: (y - 14.0 * zoom).round(),
+            w,
+            h,
             tex,
             alpha,
         });
@@ -12849,7 +12916,7 @@ impl App {
             return;
         };
         let zoom = board_zoom(board);
-        let (x, y) = on_board_for(platform, board, u + 61.0 / 1.55, v + 9.0 / 1.548);
+        let (x, y) = on_board_for(platform, board, u + 52.0 / 1.55, v + 2.0 / 1.548);
         out.push(Draw::Tex {
             x: x.round(),
             y: y.round(),
@@ -13009,10 +13076,22 @@ impl App {
 
                 let selected = picker.selected_pos();
                 let shake = picker.chip(now).shake;
+                // The selected chip is physically picked up 5px; the other two
+                // are dimmed so the rim/caret/glow are not competing with three
+                // full-brightness chips.
+                let select_lift = 5.0 / 1.55;
+                let select_lift_norm = select_lift / slot_ui::HOP_LIFT;
+                let breath = 0.78
+                    + 0.22
+                        * (0.5
+                            + 0.5
+                                * (((now % 1400) as f32 / 1400.0
+                                    * std::f32::consts::TAU)
+                                    .sin()));
                 if let Some(q) = picker.swap_progress(now) {
                     let (u0, v0) = slot_ui::core_chip(platform, 0).unwrap();
                     self.draw_picker_chip(
-                        out, platform, board, layout.slot1, u0, v0, 0.0, 1.0, 0.0, 0.0,
+                        out, platform, board, layout.slot1, u0, v0, 0.0, 0.45, 0.0, 0.0,
                     );
                     let (from_u, from_v) = slot_ui::core_chip(platform, 2).unwrap();
                     let (to_u, to_v) = slot_ui::core_chip(platform, 1).unwrap();
@@ -13047,27 +13126,50 @@ impl App {
                         0.0,
                     );
                 } else {
+                    // Underglow behind the selected chip/socket first.
+                    if let Some((u, v)) = slot_ui::core_chip(platform, selected) {
+                        self.draw_picker_glow(out, platform, board, u, v, lift * breath);
+                    }
                     for (position, core) in seats.iter().enumerate() {
                         let Some((u, v)) = slot_ui::core_chip(platform, position) else {
                             continue;
                         };
-                        let alpha = if position == 2 && selected != 2 {
-                            0.55
-                        } else {
-                            1.0
-                        };
-                        let chip_shake = if position == selected { shake } else { 0.0 };
+                        let is_selected = position == selected;
+                        let alpha = if is_selected { 1.0 } else { 0.45 };
+                        let chip_lift = if is_selected { select_lift_norm } else { 0.0 };
+                        let chip_shake = if is_selected { shake } else { 0.0 };
                         self.draw_picker_chip(
-                            out, platform, board, *core, u, v, 0.0, alpha, 0.0, chip_shake,
+                            out, platform, board, *core, u, v, 0.0, alpha, chip_lift, chip_shake,
                         );
                     }
                     if let Some((u, v)) = slot_ui::core_chip(platform, selected) {
-                        self.draw_picker_highlight(out, platform, board, u, v, lift);
+                        let lifted_v = v - select_lift;
+                        self.draw_picker_highlight(
+                            out,
+                            platform,
+                            board,
+                            u,
+                            lifted_v,
+                            lift * breath,
+                        );
+                        self.draw_picker_caret(
+                            out,
+                            platform,
+                            board,
+                            u,
+                            lifted_v,
+                            lift * breath,
+                        );
                     }
                     let active = picker.active();
                     if let Some(position) = seats.iter().position(|core| *core == active) {
                         if let Some((u, v)) = slot_ui::core_chip(platform, position) {
-                            self.draw_picker_running(out, platform, board, u, v, lift);
+                            let run_v = if position == selected {
+                                v - select_lift
+                            } else {
+                                v
+                            };
+                            self.draw_picker_running(out, platform, board, u, run_v, lift);
                         }
                     }
                 }

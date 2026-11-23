@@ -912,6 +912,8 @@ impl Frontend {
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
         let shadow = cart(faces.chip_shadow);
         let highlight = cart(faces.core_highlight);
+        let selection_glow = cart(faces.core_selection_glow);
+        let selection_caret = cart(faces.core_selection_caret);
         let running_face = faces.core_running;
         let (running_w, running_h) = (running_face.w, running_face.h);
         let running = cart(running_face);
@@ -1010,6 +1012,8 @@ impl Frontend {
         app.set_core_tray_face(tray);
         app.set_core_tray_label(tray_label);
         app.set_core_highlight_face(highlight);
+        app.set_core_selection_glow(selection_glow);
+        app.set_core_selection_caret(selection_caret);
         app.set_core_running_face((running, running_w, running_h));
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
@@ -3098,6 +3102,8 @@ struct UiFaces {
     tray: UndoFace,
     tray_label: UndoFace,
     core_highlight: CartFace,
+    core_selection_glow: CartFace,
+    core_selection_caret: CartFace,
     core_running: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
@@ -3199,7 +3205,9 @@ impl UiFaces {
                 [0x7a, 0x80, 0x8f],
             ),
             core_highlight: slot_ui::chip_highlight_face(),
-            core_running: slot_ui::running_pill_face(slot_i18n::t(
+            core_selection_glow: slot_ui::selection_glow_face(),
+            core_selection_caret: slot_ui::selection_caret_face(),
+            core_running: slot_ui::running_badge_face(slot_i18n::t(
                 lang,
                 "device.app.core.running",
             )),
