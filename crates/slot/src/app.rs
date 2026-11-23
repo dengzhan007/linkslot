@@ -32,7 +32,7 @@ use crate::audio::Sfx;
 static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Vec<Cart>>)>>> =
     OnceLock::new();
 use crate::boot_mods::{BootJob, BootSchedule};
-use crate::cart_transfer::{Stage as TransferStage, Transfer};
+use crate::cart_transfer::{Stage as TransferStage, Transfer, TransferMode};
 use crate::core_picker::{Chip, CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS, OPEN_MS};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
@@ -310,6 +310,9 @@ const HOLD_PROMPT_MS: Millis = 300;
 /// Utility panel kinds for the shortcut mapping popups: capturing a key, and
 /// the "this will set the shortcut to 无" question.
 const SHORTCUT_CAPTURE: u8 = 8;
+/// The cartridge-transfer content chooser ("传输内容").  Kinds 8 and 9 are
+/// the shortcut keys and 11..14 the help pages, so this one takes 15.
+const TRANSFER_CONTENT: u8 = 15;
 const SHORTCUT_CLEAR: u8 = 9;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
@@ -2090,6 +2093,9 @@ pub struct TransferHeader {
     /// `None` when `show_rom_title` is off.
     pub game: Option<String>,
     pub language: Language,
+    /// What the room sends when the player presses A, shown as a chip so the
+    /// choice stays visible after the content panel closes.
+    pub content: TransferMode,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2952,22 +2958,39 @@ impl App {
         // (Recents, Favorites) have no platform of their own, so use the
         // selected cart's platform and jump to its rack: SELECT still opens
         // the game's folder from any shelf.
-        let platform = self.shelves[self.shelf_at]
+        let wanted = self.shelves[self.shelf_at]
             .0
             .platform()
             .unwrap_or(cart.platform);
-        if !self.folder_catalog.is_browsable(platform) {
-            self.hud.toast(Toast::FolderNone, self.now());
-            return false;
-        }
+        // Entry is not a property of the machine on screen: a rack whose ROMs
+        // all sit in `Games/<platform>/` has nothing to browse, so the hold
+        // opens the first machine that does have folders instead of refusing.
+        // Only a card with no folders at all has nothing to show.
+        let platform = if self.folder_catalog.is_browsable(wanted) {
+            wanted
+        } else {
+            match self.folder_catalog.groups.first() {
+                Some(group) => group.platform,
+                None => {
+                    self.hud.toast(Toast::FolderNone, self.now());
+                    return false;
+                }
+            }
+        };
         let Some(rack_at) = self.rack_at(platform) else {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         };
-        let Some(group_index) = self
-            .folder_catalog
-            .group_or_first(&cart, self.root.as_deref())
-        else {
+        // A folder of the machine on screen opens the selected cart's own
+        // folder when it has one; a fallback machine opens its first folder
+        // (the selected cart lives elsewhere, so it has no folder here).
+        let group_index = if platform == wanted {
+            self.folder_catalog
+                .group_or_first(&cart, self.root.as_deref())
+        } else {
+            self.folder_catalog.first_index(platform)
+        };
+        let Some(group_index) = group_index else {
             self.hud.toast(Toast::FolderNone, self.now());
             return false;
         };
@@ -6228,6 +6251,11 @@ impl App {
                 let selected = index.min(rows.len().saturating_sub(1));
                 (title, rows, selected)
             }
+            TRANSFER_CONTENT => (
+                slot_i18n::t(lang, "device.app.transfer.content").into(),
+                Vec::new(),
+                index.min(2),
+            ),
             10 => {
                 let title = self
                     .shelf()
@@ -6647,7 +6675,7 @@ impl App {
             return self.link_popup_input(action);
         }
         if self.transfer.is_some()
-            || matches!(self.utility, Some((5 | 6 | 7, _)))
+            || matches!(self.utility, Some((5 | 6 | 7 | TRANSFER_CONTENT, _)))
         {
             return self.transfer_input(action);
         }
@@ -7016,34 +7044,58 @@ impl App {
                 0,
             ),
             TransferStage::Incoming => {
-                let name = transfer
-                    .incoming
-                    .as_ref()
-                    .map(|offer| offer.name.clone())
-                    .unwrap_or_default();
+                let offer = transfer.incoming.as_ref();
+                let name = offer.map(|offer| offer.name.clone()).unwrap_or_default();
+                let mode = offer.map(|offer| offer.mode).unwrap_or_default();
+                let (title, first) = match mode {
+                    TransferMode::SaveOnly => (
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.transfer.confirm_save",
+                            &[("name", name.as_str())],
+                        ),
+                        slot_i18n::t(lang, "device.app.transfer.confirm_save_detail").into(),
+                    ),
+                    TransferMode::All => (
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.transfer.confirm_all",
+                            &[("name", name.as_str())],
+                        ),
+                        slot_i18n::t(lang, "device.app.transfer.confirm_all_detail").into(),
+                    ),
+                    TransferMode::CartOnly => (
+                        slot_i18n::t_args(lang, "device.app.confirm.receive", &[("name", name.as_str())]),
+                        slot_i18n::t(lang, "device.app.confirm.receive_yes").into(),
+                    ),
+                };
                 (
-                    slot_i18n::t_args(lang, "device.app.confirm.receive", &[("name", name.as_str())]),
-                    vec![slot_i18n::t(lang, "device.app.confirm.receive_yes").into(), slot_i18n::t(lang, "device.app.common.cancel").into()],
+                    title,
+                    vec![first, slot_i18n::t(lang, "device.app.common.cancel").into()],
                     0,
                 )
             }
-            TransferStage::IncomingMeta => {
+            TransferStage::IncomingPartial => {
                 let name = transfer
                     .incoming
                     .as_ref()
                     .map(|offer| offer.name.clone())
                     .unwrap_or_default();
                 let labels: Vec<&str> = transfer
-                    .metadata_missing
+                    .parts
                     .iter()
                     .copied()
                     .map(crate::cart_transfer::asset_label)
                     .collect();
                 let fields = labels.join("、");
                 (
-                    slot_i18n::t_args(lang, "device.app.confirm.metadata", &[("name", name.as_str())]),
+                    slot_i18n::t_args(lang, "device.app.transfer.confirm_parts", &[("name", name.as_str())]),
                     vec![
-                        slot_i18n::t_args(lang, "device.app.confirm.metadata_detail", &[("fields", fields.as_str())]),
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.transfer.confirm_parts_detail",
+                            &[("fields", fields.as_str())],
+                        ),
                         slot_i18n::t(lang, "device.app.common.cancel").into(),
                     ],
                     0,
@@ -7064,9 +7116,58 @@ impl App {
         }
         self.wifi_activity_started();
         self.phase = Phase::Shelf;
-        self.transfer = Some(Transfer::start(host, link_port(), self.link_network));
+        let mode = self.transfer_content();
+        self.transfer = Some(Transfer::start(host, link_port(), self.link_network, mode));
         self.utility = Some((5, 0));
         self.hud.toast(Toast::CartTransferWaiting, self.now());
+    }
+
+    /// What the transfer room sends.  Persisted so the choice survives a
+    /// restart; an unset line reads as 仅卡带, which is what older builds did.
+    pub fn transfer_content(&self) -> TransferMode {
+        TransferMode::from_code(self.state.transfer_content)
+    }
+
+    fn set_transfer_content(&mut self, mode: TransferMode) {
+        self.state.transfer_content = mode.code();
+        if let Some(transfer) = &mut self.transfer {
+            transfer.set_mode(mode);
+        }
+        self.persist();
+    }
+
+    /// The content panel is open, with the row the cursor is on.
+    pub fn transfer_content_menu(&self) -> Option<usize> {
+        match self.utility {
+            Some((TRANSFER_CONTENT, index)) => Some(index),
+            _ => None,
+        }
+    }
+
+    fn transfer_content_index(&self) -> usize {
+        match self.transfer_content() {
+            TransferMode::CartOnly => 0,
+            TransferMode::SaveOnly => 1,
+            TransferMode::All => 2,
+        }
+    }
+
+    fn content_at(index: usize) -> TransferMode {
+        match index {
+            1 => TransferMode::SaveOnly,
+            2 => TransferMode::All,
+            _ => TransferMode::CartOnly,
+        }
+    }
+
+    /// Close the content panel: back to the transfer room when one is open,
+    /// otherwise back to the create/join menu it was opened from.
+    fn return_from_content(&self) -> Option<(u8, usize)> {
+        if self.transfer.is_some() {
+            None
+        } else {
+            Some((5, 0))
+        }
     }
 
     fn begin_transfer_insert(&mut self, stem: String) {
@@ -7184,6 +7285,11 @@ impl App {
                 Action::QuickMenu | Action::GameMenu => {
                     self.utility = Some((6, 0));
                 }
+                // Y picks what this transfer carries.  Only the room allows
+                // it: once an offer is out, the choice is already on the wire.
+                Action::GbaDown(Btn::Y) if stage == TransferStage::Shelf => {
+                    self.utility = Some((TRANSFER_CONTENT, self.transfer_content_index()));
+                }
                 Action::GbaUp(Btn::Left) => self.shelf_mut().release_left(),
                 Action::GbaUp(Btn::Right) => self.shelf_mut().release_right(),
                 Action::ShelfLeft | Action::GbaDown(Btn::Left)
@@ -7271,6 +7377,9 @@ impl App {
                         }
                     }
                     Action::GbaDown(Btn::Select) => self.switch_link_network(),
+                    Action::GbaDown(Btn::Y) if self.transfer.is_none() => {
+                        self.utility = Some((TRANSFER_CONTENT, self.transfer_content_index()));
+                    }
                     Action::GbaDown(Btn::B) => self.close_cart_transfer(),
                     Action::QuickMenu => {
                         if self.transfer.is_some() {
@@ -7291,7 +7400,7 @@ impl App {
                         self.close_cart_transfer();
                     } else {
                         self.utility = match self.transfer.as_ref().map(|t| t.stage.clone()) {
-                            Some(TransferStage::Incoming | TransferStage::IncomingMeta) => Some((7, 0)),
+                            Some(TransferStage::Incoming | TransferStage::IncomingPartial) => Some((7, 0)),
                             Some(TransferStage::OfferSent) | Some(TransferStage::Connecting) => {
                                 Some((5, 0))
                             }
@@ -7301,7 +7410,7 @@ impl App {
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     self.utility = match self.transfer.as_ref().map(|t| t.stage.clone()) {
-                        Some(TransferStage::Incoming | TransferStage::IncomingMeta) => Some((7, 0)),
+                        Some(TransferStage::Incoming | TransferStage::IncomingPartial) => Some((7, 0)),
                         Some(TransferStage::OfferSent) | Some(TransferStage::Connecting) => {
                             Some((5, 0))
                         }
@@ -7322,8 +7431,8 @@ impl App {
                         let Some(transfer) = &mut self.transfer else {
                             return;
                         };
-                        let accepted = if transfer.stage == TransferStage::IncomingMeta {
-                            transfer.accept_metadata(&root)
+                        let accepted = if transfer.stage == TransferStage::IncomingPartial {
+                            transfer.accept_parts(&root)
                         } else {
                             transfer.accept(&root)
                         };
@@ -7358,6 +7467,22 @@ impl App {
                     self.utility = None;
                 }
                 Action::QuickMenu => self.utility = Some((6, 0)),
+                _ => {}
+            },
+            TRANSFER_CONTENT => match action {
+                Action::GbaDown(Btn::Up) => {
+                    self.utility = Some((TRANSFER_CONTENT, (index + 2) % 3));
+                }
+                Action::GbaDown(Btn::Down) => {
+                    self.utility = Some((TRANSFER_CONTENT, (index + 1) % 3));
+                }
+                Action::GbaDown(Btn::A) => {
+                    self.set_transfer_content(Self::content_at(index.min(2)));
+                    self.utility = self.return_from_content();
+                }
+                Action::GbaDown(Btn::B) | Action::GbaDown(Btn::Y) | Action::QuickMenu => {
+                    self.utility = self.return_from_content();
+                }
                 _ => {}
             },
             _ => {}
@@ -7423,6 +7548,16 @@ impl App {
         }
         self.transfer_done_pending = false;
         self.transfer_progress_started = None;
+        if received {
+            if let Some(path) = self.transfer.as_ref().and_then(|t| t.backups.first()) {
+                // A replaced save is one keystroke away from being recovered;
+                // say where it went without blocking the room behind a modal.
+                crate::link_log::warn(format!(
+                    "transfer: 旧存档已备份到 {}",
+                    path.display()
+                ));
+            }
+        }
         self.hud.toast(Toast::CartTransferDone, now);
         self.utility = None;
         self.begin_transfer_eject();
@@ -7453,29 +7588,40 @@ impl App {
         };
         if after == TransferStage::Incoming {
             if let Some(offer) = offer {
-                let metadata = if offer.hash != [0u8; 32] {
+                // What this device still needs: side material it lacks, plus
+                // every save kind the player asked to send.  A save-only offer
+                // is useless without a local cartridge to seat it on.
+                let local = if offer.hash != [0u8; 32] {
                     self.cached_rom_cart(offer.platform, offer.hash)
-                        .map(|cart| (cart.stem.clone(), offer.metadata_missing(&root, cart)))
+                        .map(|cart| (cart.stem.clone(), offer.parts_missing(&root, cart)))
                 } else {
                     None
                 };
-                match metadata {
-                    Some((_stem, missing)) if !missing.is_empty() => {
+                match (offer.mode, local) {
+                    (TransferMode::SaveOnly, None) => {
                         if let Some(transfer) = &mut self.transfer {
-                            transfer.offer_metadata(_stem, missing);
+                            transfer.fail_with(
+                                slot_i18n::t(lang, "device.app.transfer.peer_no_cart"),
+                            );
                         }
-                        after = TransferStage::IncomingMeta;
+                        after = TransferStage::Failed;
                     }
-                    Some(_) => {
-                        // Same ROM and every offered side asset is already
-                        // present: keep the old duplicate refusal.
+                    (_, Some((stem, parts))) if !parts.is_empty() => {
+                        if let Some(transfer) = &mut self.transfer {
+                            transfer.offer_parts(stem, parts);
+                        }
+                        after = TransferStage::IncomingPartial;
+                    }
+                    (_, Some(_)) => {
+                        // Same ROM and every offered part is already present:
+                        // keep the old duplicate refusal.
                         if let Some(transfer) = &mut self.transfer {
                             transfer.mark_duplicate(true);
                         }
                         after = TransferStage::Duplicate;
                         duplicate_receiver = true;
                     }
-                    None => {}
+                    _ => {}
                 }
             }
         }
@@ -7503,7 +7649,7 @@ impl App {
                 self.begin_transfer_eject();
                 self.hud.toast(Toast::CartTransferReady, now);
             }
-            TransferStage::Incoming | TransferStage::IncomingMeta => {
+            TransferStage::Incoming | TransferStage::IncomingPartial => {
                 self.utility = Some((7, 0));
             }
             TransferStage::Sending | TransferStage::Receiving => {
@@ -15162,6 +15308,7 @@ impl App {
             host: transfer.host,
             game: self.rom_title().map(str::to_string),
             language: self.language,
+            content: transfer.mode,
         })
     }
 

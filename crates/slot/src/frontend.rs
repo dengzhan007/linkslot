@@ -132,7 +132,15 @@ pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>)>,
-    utility_shown: Option<(String, Vec<String>, usize, bool, Option<String>, Option<(usize, bool)>)>,
+    utility_shown: Option<(
+        String,
+        Vec<String>,
+        usize,
+        bool,
+        Option<String>,
+        Option<(usize, bool)>,
+        Option<(usize, usize)>,
+    )>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
@@ -753,7 +761,10 @@ impl Frontend {
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
-            &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
+            &[
+                ("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
+                ("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
+            ],
         );
         let transfer_right = sized_legend_faces(
             compositor,
@@ -1047,7 +1058,10 @@ impl Frontend {
             .set_shelf_legend_faces(shelf_left, shelf_right);
         let transfer_left = sized_legend_faces(
             compositor,
-            &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
+            &[
+                ("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
+                ("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
+            ],
         );
         let transfer_right = sized_legend_faces(
             compositor,
@@ -1699,6 +1713,7 @@ impl Frontend {
                     let face = slot_ui::navigation::transfer_header(
                         header.host,
                         header.game.as_deref(),
+                        header.content.code() as usize,
                         header.language,
                     );
                     upload(compositor, &mut self.transfer_header_tex, face);
@@ -1873,6 +1888,11 @@ impl Frontend {
                 .app()
                 .link_band_menu_open()
                 .then(|| self.session.app().link_band_state());
+            let content_menu = self
+                .session
+                .app()
+                .transfer_content_menu()
+                .map(|index| (index, self.session.app().transfer_content().code() as usize));
             let key = (
                 content.0.clone(),
                 content.1.clone(),
@@ -1880,11 +1900,18 @@ impl Frontend {
                 notice,
                 menu_mode,
                 band_state,
+                content_menu,
             );
             if self.utility_shown.as_ref() != Some(&key) {
                 let face = if self.session.app().link_band_menu_open() {
                     let (selected, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if let Some(index) = self.session.app().transfer_content_menu() {
+                    slot_ui::navigation::transfer_content_menu(
+                        index,
+                        self.session.app().transfer_content().code() as usize,
+                        lang,
+                    )
                 } else if self.session.app().transfer_menu_open() {
                     slot_ui::navigation::transfer_menu(
                         self.session.app().transfer_network_label(lang),
@@ -2613,6 +2640,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 .app()
                 .link_band_menu_open()
                 .then(|| self.session.app().link_band_state());
+            let content_menu = self
+                .session
+                .app()
+                .transfer_content_menu()
+                .map(|index| (index, self.session.app().transfer_content().code() as usize));
             let key = (
                 content.0.clone(),
                 content.1.clone(),
@@ -2620,11 +2652,18 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 notice,
                 menu_mode,
                 band_state,
+                content_menu,
             );
             if self.utility_shown.as_ref() != Some(&key) {
                 let face = if self.session.app().link_band_menu_open() {
                     let (selected, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(selected, supported, lang)
+                } else if let Some(index) = self.session.app().transfer_content_menu() {
+                    slot_ui::navigation::transfer_content_menu(
+                        index,
+                        self.session.app().transfer_content().code() as usize,
+                        lang,
+                    )
                 } else if self.session.app().transfer_menu_open() {
                     slot_ui::navigation::transfer_menu(
                         self.session.app().transfer_network_label(lang),
