@@ -824,6 +824,7 @@ Web 的「游戏库」→ 点开游戏卡片 →「游戏详情」里新增：
 - 肩键布局仍写入原来的 `button_layout` 状态。
 - Session 下一帧通过 `take_controls_reload` 热重载，不需要重启。
 - 13 行页面使用 8 行滚动窗口；主菜单仍保持 8 行。
+- SFC / MD 的 X / Y 不在这 13 行里：它们是这两台机器的正式按键，需要换位时直接改 `linkSlot/Config/controls.txt` 的 `x=` / `y=` 两行（例如 `x=y`、`y=x`）。该文件所有机种共用，改过后对所有机种生效。
 
 ## R37：Shortcuts 修饰键 UI
 

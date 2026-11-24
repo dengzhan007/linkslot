@@ -254,6 +254,12 @@ impl Session {
         self.emu.as_ref().map_or(0, EmuHandle::frames_taken)
     }
 
+    /// Whether the hold-to-rewind key is down.  The emu thread is told this
+    /// every frame; exposed for tests and diagnostics.
+    pub fn rewinding(&self) -> bool {
+        self.rewinding
+    }
+
     pub fn game_visible(&self) -> bool {
         self.app.game_visible()
     }
@@ -284,9 +290,16 @@ impl Session {
                         continue;
                     }
                     RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
+                        // Do not swallow the release.  A shoulder that was
+                        // already held (rewind / fast-forward) before SELECT
+                        // armed the chord never came through this branch on
+                        // its press, so the gesture layer still needs the
+                        // release to stop it.  When this branch did swallow
+                        // the press, the remap below has no held key to pair
+                        // the release with and drops it, so it cannot start
+                        // anything.
                         self.app.apply(Action::GbaUp(btn));
                         self.pad.apply(Action::GbaUp(btn));
-                        continue;
                     }
                     _ => {}
                 }
@@ -937,7 +950,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),
         };
         emu.set_volume(self.app.output_volume());
-        emu.set_direct_xy(platform == Platform::Md);
+        // The Super Famicom has real X/Y buttons, so they go to the core like
+        // the Mega Drive's six-button X/Z instead of becoming turbo A/B.  Only
+        // the Famicom (and the Game Boys) still use X/Y as the turbo keys.
+        let direct_xy = matches!(platform, Platform::Md | Platform::Sfc);
+        emu.set_direct_xy(direct_xy);
+        if direct_xy {
+            eprintln!("slot: input: X/Y reach the core as real buttons");
+        }
         emu.set_driven(self.driven);
         self.app.set_snapshot(Box::new(emu.snapshot()));
         self.emu = Some(emu);

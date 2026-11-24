@@ -70,7 +70,7 @@
     "device.app.help.shader_next": "Next shader: {keys}",
     "device.app.help.state_load": "Load newest: {keys}",
     "device.app.help.state_save": "Save state: {keys}",
-    "device.app.help.turbo": "Turbo: X / Y (enable turbo first)",
+    "device.app.help.turbo": "Turbo: X / Y on FC / GBA (on SFC, X / Y are real buttons)",
     "device.app.help.volume": "Volume: volume up / down; press both to mute",
     "device.app.language.not_written": "Not saved to the card — this session only",
     "device.app.language.switched": "Switched to {name}",
