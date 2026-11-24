@@ -112,8 +112,9 @@ fn shelf_actions_are_ignored_while_inserting() {
     screen.cycle_filter(&systems);
     assert_eq!(screen.filter, filter_before, "插入期不该换筛选");
 
-    // Attract 下键不再走 `key()`（由 app 直接分派 coin/start/back），所以 `key()`
-    // 必须整体 no-op —— 这是契约里"key() 只在 Main 生效"的那一条。
+    // Attract 下：`key()` 整体 no-op（键由 app 直接分派 coin/start/back），而且
+    // 货架操作也一律 no-op —— 门从 `is_busy()` 收紧到"仅 Main"，机台已在跑还翻板
+    // 没有意义。这两条一起钉住"Attract 不是可导航状态"。
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
     let before = screen.index;
@@ -123,6 +124,15 @@ fn shelf_actions_are_ignored_while_inserting() {
         "Attract 下 key() 应当 no-op"
     );
     assert_eq!(screen.index, before, "Attract 下 key() 不该改选中项");
+    screen.select_next(3);
+    assert_eq!(screen.index, before, "Attract 下 select_next 不该改选中项");
+    screen.select_prev(3);
+    assert_eq!(screen.index, before, "Attract 下 select_prev 不该改选中项");
+    screen.cycle_filter(&systems);
+    assert_eq!(
+        screen.filter, filter_before,
+        "Attract 下 cycle_filter 不该换筛选"
+    );
 }
 
 // ---------------------------------------------------------------- ② 投币：上限与限流
