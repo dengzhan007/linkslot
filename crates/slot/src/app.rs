@@ -2418,6 +2418,8 @@ pub struct ArcadeView {
     pub meta: Option<String>,
     pub set: Option<String>,
     pub bios_missing: bool,
+    /// 屏幕几何（只有 NeoGeo 有固定值：`304×224 · 2x`）。
+    pub geometry: Option<String>,
     pub index: usize,
     pub count: usize,
 }
@@ -2432,6 +2434,12 @@ pub struct ArcadeFaces {
     pub meta: Option<(TexId, u32, u32)>,
     pub set: Option<(TexId, u32, u32)>,
     pub bios: Option<(TexId, u32, u32)>,
+    /// 屏幕几何（`304×224 · 2x`），画在 CRT 下方。
+    pub geometry: Option<(TexId, u32, u32)>,
+    /// `A 插板` 按钮上的字。
+    pub insert: Option<(TexId, u32, u32)>,
+    /// 右侧 `JAMMA PCB 架` 标题。
+    pub rack: Option<(TexId, u32, u32)>,
 }
 
 impl App {
@@ -3887,6 +3895,11 @@ impl App {
                 .map(|root| crate::arcade::bios_state(root, platform)),
             Some(crate::arcade::BiosState::Missing)
         );
+        // NeoGeo 的屏幕是固定的 304×224（MVS 硬件），Arcade 的各板不同就不写死。
+        let geometry = match platform {
+            Platform::Neogeo => Some("304×224 · 2x".to_string()),
+            _ => None,
+        };
         Some(ArcadeView {
             header,
             filters,
@@ -3897,6 +3910,7 @@ impl App {
             meta,
             set,
             bios_missing,
+            geometry,
             index: screen.index,
             count,
         })
@@ -16666,64 +16680,48 @@ impl App {
         });
     }
 
-    /// 书架里"停在柜子上"时画的东西。4a 只是占位：一块带 accent 边的深色面板
-    /// + 柜名；4b 换成 `slot_ui::cabinet::draw_mini_cabinet`。
+    /// 书架里"停在柜子上"时画的小柜子（`slot_ui::cabinet::draw_mini_cabinet`）。
+    ///
+    /// 槽位尺度：宽 180、贴到书架基线；呼吸灯用一个 1.6 s 的三角波，和机种牌
+    /// 的节拍一致。书架里没有主界面那几张文字纹理，所以 marquee / CRT 只画背光。
     fn draw_cabinet_placeholder(&self, accent: [u8; 3], platform: Platform, out: &mut Vec<Draw>) {
-        let (x, y, w, h) = (160.0f32, 96.0f32, 400.0f32, 288.0f32);
-        let body = [0.07f32, 0.08, 0.10, 1.0];
-        let edge = [
-            accent[0] as f32 / 255.0 * 0.55,
-            accent[1] as f32 / 255.0 * 0.55,
-            accent[2] as f32 / 255.0 * 0.55,
-            1.0,
-        ];
-        out.push(Draw::Rect { x, y, w, h, colour: body });
-        out.push(Draw::Rect { x, y, w: 6.0, h, colour: edge });
-        out.push(Draw::Rect { x: x + w - 6.0, y, w: 6.0, h, colour: edge });
-        // marquee 背光条。
-        out.push(Draw::Rect {
-            x: x + 24.0,
-            y: y + 28.0,
-            w: w - 48.0,
-            h: 34.0,
-            colour: [
-                accent[0] as f32 / 255.0 * 0.9,
-                accent[1] as f32 / 255.0 * 0.9,
-                accent[2] as f32 / 255.0 * 0.9,
+        let rect = slot_ui::cabinet::Rect::new(270.0, 150.0, 180.0, 250.0);
+        let phase = (self.now() % 1600) as f32 / 1600.0;
+        let glow = 1.0 - (phase * 2.0 - 1.0).abs();
+        let skin = slot_ui::cabinet::Skin {
+            accent: [
+                accent[0] as f32 / 255.0,
+                accent[1] as f32 / 255.0,
+                accent[2] as f32 / 255.0,
                 1.0,
             ],
-        });
-        // CRT 暗玻璃。
-        out.push(Draw::Rect {
-            x: x + 40.0,
-            y: y + 84.0,
-            w: w - 80.0,
-            h: 132.0,
-            colour: [0.03, 0.035, 0.045, 1.0],
-        });
-        // 控制面板。
-        out.push(Draw::Rect {
-            x: x + 24.0,
-            y: y + h - 56.0,
-            w: w - 48.0,
-            h: 32.0,
-            colour: [0.10, 0.11, 0.13, 1.0],
-        });
+            marquee: None,
+            crt: None,
+            glow,
+        };
         let _ = platform;
+        slot_ui::cabinet::draw_mini_cabinet(out, rect, &skin);
     }
 
-    /// 街机 / NeoGeo 主界面（4a 骨架：顶栏 + 筛选条 + 文字信息卡 + 底栏）。
+    /// 街机 / NeoGeo 主界面：顶栏 + 左柜预览 + 右侧 JAMMA PCB 架 + 信息卡 + 底栏。
+    ///
+    /// 布局（720×480）：顶栏 `0..44`，左柜 `20..330 × 56..432`，右栏
+    /// `348..712`（标题 `56..80`、PCB `84..286`、信息卡 `296..428`），底栏
+    /// `440..480`。所有坐标都是常量，不随内容变化——滚动只换 PCB 的内容，不换槽位。
     fn draw_arcade(&self, out: &mut Vec<Draw>) {
         let Phase::Arcade { screen } = &self.phase else {
             return;
         };
-        let accent = slot_ui::collection_style::platform(screen.platform).base;
-        let wash = [
+        let style = slot_ui::collection_style::platform(screen.platform);
+        let accent = style.base;
+        let accent_f = [
             accent[0] as f32 / 255.0,
             accent[1] as f32 / 255.0,
             accent[2] as f32 / 255.0,
+            1.0,
         ];
-        // 底色：近乎全黑，顶部一条 accent 光带。
+
+        // 底色：近黑 + 顶部一条 accent 光带。
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -16736,9 +16734,10 @@ impl App {
             y: 0.0,
             w: OUT_W as f32,
             h: 2.0,
-            colour: [wash[0], wash[1], wash[2], 1.0],
+            colour: accent_f,
         });
-        // 顶栏文字。
+
+        // 顶栏：标题 + 右侧筛选 chip。
         if let Some((tex, w, h)) = self.arcade_faces.header {
             out.push(Draw::Tex {
                 x: 20.0,
@@ -16749,19 +16748,21 @@ impl App {
                 alpha: 1.0,
             });
         }
-        // 筛选 chip：一行排列，当前项用 accent 底。
+        let active_chip = self
+            .arcade_view()
+            .map(|view| view.filter_index)
+            .unwrap_or(0);
         let mut chip_x = OUT_W as f32 - 20.0;
         for (index, tex, w, h) in self.arcade_faces.filters.iter().rev() {
             let width = *w as f32 + 16.0;
             chip_x -= width;
-            let selected = *index == self.arcade_view().map(|view| view.filter_index).unwrap_or(0);
             out.push(Draw::Rect {
                 x: chip_x,
                 y: 8.0,
                 w: width,
                 h: *h as f32 + 8.0,
-                colour: if selected {
-                    [wash[0], wash[1], wash[2], 0.85]
+                colour: if *index == active_chip {
+                    [accent_f[0] * 0.55, accent_f[1] * 0.55, accent_f[2] * 0.55, 1.0]
                 } else {
                     [0.10, 0.11, 0.13, 0.85]
                 },
@@ -16772,50 +16773,73 @@ impl App {
                 w: *w as f32,
                 h: *h as f32,
                 tex: *tex,
-                alpha: 1.0,
+                alpha: if *index == active_chip { 1.0 } else { 0.75 },
             });
             chip_x -= 6.0;
         }
-        // 左侧：柜内预览的占位（4b 换成 draw_cabinet_preview）。
-        out.push(Draw::Rect {
-            x: 20.0,
-            y: 56.0,
-            w: 310.0,
-            h: 376.0,
-            colour: [0.06, 0.07, 0.09, 1.0],
-        });
-        out.push(Draw::Rect {
-            x: 44.0,
-            y: 96.0,
-            w: 262.0,
-            h: 196.0,
-            colour: [0.03, 0.035, 0.045, 1.0],
-        });
-        // 右侧：3 块 PCB 的骨架占位（4b 换成 draw_pcb）。
-        let visible = crate::arcade::visible_window(screen.index, self.arcade_boards.len());
-        let mut slot = 0;
-        for index in visible {
-            let x = 348.0 + slot as f32 * 122.0;
-            let selected = index == screen.index;
-            out.push(Draw::Rect {
-                x,
-                y: 84.0,
-                w: 110.0,
-                h: 202.0,
-                colour: if selected {
-                    [wash[0] * 0.35, wash[1] * 0.35, wash[2] * 0.35, 1.0]
-                } else {
-                    [0.08, 0.09, 0.11, 1.0]
-                },
+
+        // 左侧：柜内预览（marquee = 选中板标题，CRT = attract 占位）。
+        let buttons = if screen.platform == Platform::Neogeo { 4 } else { 6 };
+        let phase = (self.now() % 1600) as f32 / 1600.0;
+        let glow = 1.0 - (phase * 2.0 - 1.0).abs();
+        let skin = slot_ui::cabinet::Skin {
+            accent: accent_f,
+            marquee: self.arcade_faces.title.map(|(tex, _, _)| tex),
+            crt: None,
+            glow,
+        };
+        slot_ui::cabinet::draw_cabinet_preview(
+            out,
+            slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0),
+            &skin,
+            buttons,
+            self.arcade_faces.title.map(|(tex, _, _)| tex),
+            self.arcade_faces.geometry.map(|(tex, _, _)| tex),
+        );
+
+        // 右侧：JAMMA PCB 架。
+        if let Some((tex, w, h)) = self.arcade_faces.rack {
+            out.push(Draw::Tex {
+                x: 348.0,
+                y: 56.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.9,
             });
-            slot += 1;
         }
-        // 信息卡文字。
-        let mut y = 300.0;
-        for face in [self.arcade_faces.title, self.arcade_faces.meta, self.arcade_faces.set] {
+        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 202.0);
+        let len = self.arcade_boards.len();
+        let window = crate::arcade::visible_window(screen.index, len);
+        // 只有选中那一格贴标题（`titles` 按槽位给，不是按板下标）。
+        let selected_slot = screen.index.saturating_sub(window.start);
+        let title = self.arcade_faces.title.map(|(tex, _, _)| tex);
+        let titles: Vec<Option<TexId>> = (0..window.len())
+            .map(|slot| if slot == selected_slot { title } else { None })
+            .collect();
+        slot_ui::cabinet::draw_boards(out, area, window, screen.index, len, accent_f, &titles);
+
+        // 信息卡：大标题 / 机板·年份·人数·方向 / SET 行 / `A 插板` 按钮 / BIOS 红字。
+        let card = slot_ui::cabinet::Rect::new(348.0, 296.0, 364.0, 132.0);
+        out.push(Draw::Rect {
+            x: card.x,
+            y: card.y,
+            w: card.w,
+            h: card.h,
+            colour: [0.06, 0.065, 0.08, 0.9],
+        });
+        out.push(Draw::Rect {
+            x: card.x,
+            y: card.y,
+            w: 2.0,
+            h: card.h,
+            colour: accent_f,
+        });
+        let mut y = card.y + 10.0;
+        for face in [self.arcade_faces.title, self.arcade_faces.meta] {
             if let Some((tex, w, h)) = face {
                 out.push(Draw::Tex {
-                    x: 360.0,
+                    x: card.x + 12.0,
                     y,
                     w: w as f32,
                     h: h as f32,
@@ -16825,9 +16849,31 @@ impl App {
                 y += h as f32 + 6.0;
             }
         }
+        if let Some((tex, w, h)) = self.arcade_faces.geometry {
+            out.push(Draw::Tex {
+                x: card.x + 12.0,
+                y,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.85,
+            });
+            y += h as f32 + 4.0;
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.set {
+            out.push(Draw::Tex {
+                x: card.x + 12.0,
+                y,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.85,
+            });
+            y += h as f32 + 6.0;
+        }
         if let Some((tex, w, h)) = self.arcade_faces.bios {
             out.push(Draw::Tex {
-                x: 360.0,
+                x: card.x + 12.0,
                 y,
                 w: w as f32,
                 h: h as f32,
@@ -16835,6 +16881,38 @@ impl App {
                 alpha: 1.0,
             });
         }
+        // `A 插板` 按钮：双层矩形做圆角感（外圈 accent、内芯深色）。
+        if let Some((tex, w, h)) = self.arcade_faces.insert {
+            let button = slot_ui::cabinet::Rect::new(
+                card.right() - (w as f32) - 26.0,
+                card.bottom() - (h as f32) - 14.0,
+                w as f32 + 16.0,
+                h as f32 + 12.0,
+            );
+            out.push(Draw::Rect {
+                x: button.x,
+                y: button.y,
+                w: button.w,
+                h: button.h,
+                colour: accent_f,
+            });
+            out.push(Draw::Rect {
+                x: button.x + 2.0,
+                y: button.y + 2.0,
+                w: button.w - 4.0,
+                h: button.h - 4.0,
+                colour: [0.05, 0.055, 0.07, 1.0],
+            });
+            out.push(Draw::Tex {
+                x: button.x + 8.0,
+                y: button.y + 6.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+
         StatusBar {
             clock: self.shelf_clock,
             battery: self.battery,

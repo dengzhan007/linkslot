@@ -1,6 +1,8 @@
 mod art;
 pub use art::{contain, cover, decode, decode_bytes};
 mod backdrop;
+pub mod cabinet;
+#[cfg(test)] mod cabinet_qa;
 mod barcode;
 mod battery;
 mod board;

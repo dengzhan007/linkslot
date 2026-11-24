@@ -1233,6 +1233,29 @@ impl Frontend {
                 faces.set = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
+        if let Some(geometry) = &view.geometry {
+            if let Some(face) = arcade_text_face(geometry, 200, 12, 11.0, dim) {
+                faces.geometry = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.insert"),
+            90,
+            14,
+            12.0,
+            ink,
+        ) {
+            faces.insert = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.rack"),
+            200,
+            14,
+            12.0,
+            dim,
+        ) {
+            faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
         if view.bios_missing {
             let text = slot_i18n::t(lang, "device.app.arcade.bios_missing");
             if let Some(face) = arcade_text_face(text, 340, 16, 13.0, [255, 96, 96]) {
