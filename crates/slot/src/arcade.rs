@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use slot_store::arcade_dat::Catalog;
+use slot_input::Btn;
 use slot_store::{Cart, Platform};
 
 /// 筛选条最多显示几个机板（`全部` 之外）；再多就挤不下顶栏了。
@@ -137,6 +138,71 @@ pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> 
         // NeoGeo 320×224）；真实尺寸由 `av_info` 在 load 之后覆盖。
         canvas: platform.frame(),
     }
+}
+
+/// 街机存档的两条路径。
+///
+/// **不自己拼路径**：`sram` 来自 `persist::sav_path`、`state_dir` 来自
+/// `slot_store::state_dir`——两者都是生产在用的同一段逻辑，避免"测试断言的路径"
+/// 与"生产写的路径"漂移。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavePaths {
+    /// `<root>/Saves/<平台目录>/<stem>.sav`
+    pub sram: PathBuf,
+    /// `<root>/States/<平台目录>/<核心>/<stem>/`（ring 目录）
+    pub state_dir: PathBuf,
+}
+
+/// **不接受外部核心名**：核心由 `slot_store::state_dir` 按机台表推导。
+pub fn save_paths(root: &Path, platform: Platform, stem: &str) -> SavePaths {
+    SavePaths {
+        sram: crate::persist::sav_path(root, platform, stem),
+        state_dir: slot_store::state_dir(root, platform, stem),
+    }
+}
+
+/// 六键表（B1..B6）。与 [`ARCADE_BUTTONS`] 同一个来源，给验收与 Phase 6 用。
+pub fn arcade_buttons() -> [Btn; 6] {
+    ARCADE_BUTTONS
+}
+
+/// MAME 习惯的六键顺序：B1..B6。
+///
+/// 这是**唯一来源**：`arcade_pad` 与绘制/文档都读它。顺序错了会把"拳"和"跳"
+/// 对调，而且只看代码几乎发现不了——所以它是一条可以被断言的常量。
+pub const ARCADE_BUTTONS: [Btn; 6] = [
+    Btn::B,  // B1 轻拳
+    Btn::Y,  // B2 重拳
+    Btn::A,  // B3 轻脚
+    Btn::X,  // B4 重脚
+    Btn::L1, // B5
+    Btn::R1, // B6
+];
+
+/// 街机按键表：六键 + START + SELECT（SELECT 就是投币）。
+///
+/// `None` = 这个物理键在街机布局里没有作用（L2/R2 等）。
+pub fn arcade_pad(btn: Btn) -> Option<u16> {
+    use slot_retro::ButtonMask;
+    // 位置由表决定：`B1..B6` 分别落到 libretro 的 B/Y/A/X/L/R。
+    // 这里**没有第二份 `[Btn::B, Btn::Y, …]` 字面量**——顺序只存在于
+    // `ARCADE_BUTTONS`，测试断言它也等于 `PadLayout::Arcade.buttons()`。
+    const BITS: [u16; 6] = [
+        ButtonMask::B,
+        ButtonMask::Y,
+        ButtonMask::A,
+        ButtonMask::X,
+        ButtonMask::L,
+        ButtonMask::R,
+    ];
+    if let Some(slot) = ARCADE_BUTTONS.iter().position(|candidate| *candidate == btn) {
+        return Some(BITS[slot]);
+    }
+    Some(match btn {
+        Btn::Start => ButtonMask::START,
+        Btn::Select => ButtonMask::SELECT,
+        _ => return None,
+    })
 }
 
 /// 主界面的按键。与平台按键的映射放在 `app.rs`，这里只关心语义。
@@ -831,6 +897,128 @@ mod tests {
         screen.note_core_missing();
         assert!(screen.back(), "回 Main");
         assert!(!screen.core_missing, "back() 也要清");
+    }
+
+    // ---------------------------------------------------------------- 存档 / 按键（5b-2）
+
+    #[test]
+    fn arcade_saves_live_under_their_own_platform() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        let arcade = save_paths(root, Platform::Arcade, "sf2");
+        let neogeo = save_paths(root, Platform::Neogeo, "sf2");
+        let gba = save_paths(root, Platform::Gba, "sf2");
+
+        // 目录名来自 `platform.dir_name()`，与 `Games/` 一致。
+        assert_eq!(arcade.sram, root.join("Saves/Arcade/sf2.sav"));
+        assert_eq!(neogeo.sram, root.join("Saves/NeoGeo/sf2.sav"));
+        assert_eq!(gba.sram, root.join("Saves/GBA/sf2.sav"));
+        // 同一个 stem、三个平台，互不覆盖。
+        assert_ne!(arcade.sram, neogeo.sram);
+        assert_ne!(arcade.sram, gba.sram, "街机存档不能落进卡带目录");
+        // 即时存档是 ring 目录：`States/<平台>/<核心>/<stem>/`。
+        assert_eq!(arcade.state_dir, root.join("States/Arcade/fbneo/sf2"));
+        assert_eq!(gba.state_dir, root.join("States/GBA/mgba/sf2"));
+        assert_ne!(arcade.state_dir, gba.state_dir);
+    }
+
+    #[test]
+    fn the_arcade_pad_maps_six_buttons_and_the_coin_key() {
+        // 顺序就是 B1..B6；顺序错了会把"拳"和"跳"对调。
+        assert_eq!(
+            ARCADE_BUTTONS,
+            [Btn::B, Btn::Y, Btn::A, Btn::X, Btn::L1, Btn::R1]
+        );
+        use slot_retro::ButtonMask;
+        assert_eq!(arcade_pad(Btn::B), Some(ButtonMask::B), "B1");
+        assert_eq!(arcade_pad(Btn::Y), Some(ButtonMask::Y), "B2");
+        assert_eq!(arcade_pad(Btn::A), Some(ButtonMask::A), "B3");
+        assert_eq!(arcade_pad(Btn::X), Some(ButtonMask::X), "B4");
+        assert_eq!(arcade_pad(Btn::L1), Some(ButtonMask::L), "B5");
+        assert_eq!(arcade_pad(Btn::R1), Some(ButtonMask::R), "B6");
+        assert_eq!(arcade_pad(Btn::Start), Some(ButtonMask::START));
+        assert_eq!(arcade_pad(Btn::Select), Some(ButtonMask::SELECT), "投币");
+        // 方向键不在六键表里，但仍是方向。
+        assert_eq!(arcade_pad(Btn::Up), None, "方向走另一条分支");
+        assert_eq!(arcade_pad(Btn::Menu), None, "MENU 不该被当成游戏键");
+    }
+
+    /// 六键顺序只有一份：常量表 == 布局的 `buttons()`。
+    #[test]
+    fn the_button_table_and_the_layout_share_one_source() {
+        use crate::input::PadLayout;
+        assert_eq!(arcade_buttons(), ARCADE_BUTTONS);
+        assert_eq!(PadLayout::Arcade.buttons(), &ARCADE_BUTTONS[..]);
+        assert!(PadLayout::Default.buttons().is_empty(), "卡带没有六键概念");
+        // 恰好 6 项、无重复。
+        assert_eq!(ARCADE_BUTTONS.len(), 6);
+        for (index, btn) in ARCADE_BUTTONS.iter().enumerate() {
+            assert!(
+                !ARCADE_BUTTONS[index + 1..].contains(btn),
+                "{btn:?} 在六键表里出现了两次"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cartridge_cart_keeps_the_old_mapping() {
+        use crate::input::PadLayout;
+        // 方向键：两种布局都必须能走（街机表本身不接管方向，`Pad` 会退回卡带表）。
+        let mut default = crate::input::Pad::default();
+        default.apply_for(slot_input::Action::GbaDown(Btn::Up), PadLayout::Default);
+        let mut arcade = crate::input::Pad::default();
+        arcade.apply_for(slot_input::Action::GbaDown(Btn::Up), PadLayout::Arcade);
+        assert_eq!(default.mask(), arcade.mask(), "方向键在街机布局里不能丢");
+        assert_ne!(arcade.mask(), slot_retro::ButtonMask(0));
+
+        // 六键表只声明那 8 个键：方向与 L2/R2 都不归它管。
+        assert_eq!(arcade_pad(Btn::Up), None, "方向走另一条分支");
+        assert_eq!(arcade_pad(Btn::L2), None);
+        assert_eq!(arcade_pad(Btn::R2), None);
+
+        // 卡带布局不受街机表影响：同一颗键在两张表里落到同一位。
+        for btn in [Btn::A, Btn::B, Btn::X, Btn::Y, Btn::L1, Btn::R1, Btn::Start] {
+            let mut default = crate::input::Pad::default();
+            default.apply_for(slot_input::Action::GbaDown(btn), PadLayout::Default);
+            let mut arcade = crate::input::Pad::default();
+            arcade.apply_for(slot_input::Action::GbaDown(btn), PadLayout::Arcade);
+            assert_eq!(
+                default.mask(),
+                arcade.mask(),
+                "{btn:?} 在两种布局里应当落到同一位"
+            );
+            assert_ne!(default.mask(), slot_retro::ButtonMask(0));
+        }
+    }
+
+    #[test]
+    fn loading_state_uses_the_same_path_it_saved() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        // 写一份 SRAM 到"生产会读的那个位置"，再用同一个纯函数算回来。
+        let plan = save_paths(root, Platform::Arcade, "dino");
+        std::fs::create_dir_all(plan.sram.parent().unwrap()).unwrap();
+        std::fs::write(&plan.sram, b"SRAM").unwrap();
+        assert_eq!(
+            crate::persist::read_sav(root, Platform::Arcade, "dino"),
+            Some(b"SRAM".to_vec()),
+            "读档路径必须与 `save_paths` 算出的写档路径一致"
+        );
+        // 即时存档目录也走同一个函数。
+        assert_eq!(
+            save_paths(root, Platform::Arcade, "dino").state_dir,
+            slot_store::state_dir(root, Platform::Arcade, "dino")
+        );
+        // 生产侧（`StateRing`）用的是当前核心；街机的默认核心就是 fbneo，两者一致。
+        assert_eq!(
+            save_paths(root, Platform::Arcade, "dino").state_dir,
+            slot_store::state_dir_in(
+                root,
+                Platform::Arcade,
+                slot_store::Core::Fbneo,
+                "dino"
+            )
+        );
     }
 
     // ---------------------------------------------------------------- 阶段机（5a）

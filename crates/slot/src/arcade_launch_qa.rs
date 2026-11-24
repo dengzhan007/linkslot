@@ -143,20 +143,20 @@ fn launch_plan_uses_the_machine_table_canvas() {
 #[test]
 fn core_missing_is_cleared_only_by_a_successful_transition() {
     let mut screen = new_screen();
-    assert!(!screen.core_missing, "初始不该是缺核心");
+    assert!(!screen.core_missing(), "初始不该是缺核心");
 
     // 被拒绝的 `insert(0)` 不能清标记。
     screen.note_core_missing();
-    assert!(screen.core_missing);
+    assert!(screen.core_missing());
     assert!(!screen.insert(0), "空板时 insert 应被拒绝");
     assert!(
-        screen.core_missing,
+        screen.core_missing(),
         "被拒绝的 insert(0) 不该清掉 core_missing"
     );
 
     // 成功的 insert 才清。
     assert!(screen.insert(BOARDS));
-    assert!(!screen.core_missing, "成功的 insert 应当清掉 core_missing");
+    assert!(!screen.core_missing(), "成功的 insert 应当清掉 core_missing");
 
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
@@ -166,7 +166,7 @@ fn core_missing_is_cleared_only_by_a_successful_transition() {
     screen.note_core_missing();
     assert!(!screen.start(), "0 枚币且非 FREE PLAY 时不能开始");
     assert!(
-        screen.core_missing,
+        screen.core_missing(),
         "被拒绝的 start() 不该清掉 core_missing"
     );
 
@@ -174,14 +174,14 @@ fn core_missing_is_cleared_only_by_a_successful_transition() {
     assert!(screen.coin());
     screen.note_core_missing();
     assert!(screen.start());
-    assert!(!screen.core_missing, "成功的 start 应当清掉 core_missing");
+    assert!(!screen.core_missing(), "成功的 start 应当清掉 core_missing");
 
     // back 也清（回主界面后不该还挂着上一局的缺核心红字）。
     screen.set_free_play(true);
     screen.note_core_missing();
-    assert!(screen.core_missing);
+    assert!(screen.core_missing());
     assert!(screen.back(), "Attract 下 back 应当成立");
-    assert!(!screen.core_missing, "back 回 Main 应当清掉 core_missing");
+    assert!(!screen.core_missing(), "back 回 Main 应当清掉 core_missing");
     assert_eq!(screen.stage(), ArcadeStage::Main);
 }
 
@@ -192,17 +192,17 @@ fn core_missing_survives_ticks_and_stays_until_the_next_transition() {
     let mut screen = new_screen();
     assert!(screen.insert(BOARDS));
     screen.note_core_missing();
-    assert!(screen.core_missing);
+    assert!(screen.core_missing());
 
     // 走完插板动画、进入 Attract：tick 本身不该清标记。
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
     assert!(
-        screen.core_missing,
+        screen.core_missing(),
         "tick 不该清掉 core_missing（缺核心是这一局的事实）"
     );
 
     // 再 tick 一大段也不清。
     tick_for(&mut screen, 5.0);
-    assert!(screen.core_missing);
+    assert!(screen.core_missing());
 }

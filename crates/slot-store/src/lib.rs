@@ -45,7 +45,7 @@ pub use language::{
 pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
 pub use slot_model::{Machine, MachineId, Platform};
-pub use ring::{StateEntry, StateRing, RING_MAX};
+pub use ring::{state_dir, state_dir_in, StateEntry, StateRing, RING_MAX};
 pub use scan::{initial, is_hidden, listing, scan, scan_quiet, sort_key, Cart, StoreError};
 pub use slot_state::{
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,

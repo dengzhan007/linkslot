@@ -4985,6 +4985,27 @@ impl App {
         &self.phase
     }
 
+    /// 这次游戏是不是从街机主界面启动的（退出要回主界面而不是书架）。
+    ///
+    /// 生产侧直接读字段就够；这个访问器是给验收用例与 Phase 6 的服务门用的。
+    #[allow(dead_code)]
+    pub(crate) fn arcade_return(&self) -> Option<Platform> {
+        self.arcade_return
+    }
+
+    /// 书架光标停在哪个架子上。
+    #[allow(dead_code)]
+    pub(crate) fn shelf_at(&self) -> usize {
+        self.shelf_at
+    }
+
+    /// quick menu 现在可不可用。街机开始游戏后 `phase` 就是 `Playing`，走的是
+    /// 同一套菜单（存档 / 读档 / 重启 / 退出）。
+    #[allow(dead_code)]
+    pub(crate) fn quick_menu_available(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+    }
+
     pub fn carts(&self) -> impl Iterator<Item = &Cart> {
         self.shelves
             .iter()

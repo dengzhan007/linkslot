@@ -16,7 +16,7 @@ use crate::rom_id::Digest;
 use crate::core::open_core_with_system_dir;
 use crate::emu::{CoreState, EmuHandle, Speed};
 use crate::frames::FrameRef;
-use crate::input::Pad;
+use crate::input::{Pad, PadLayout};
 use crate::persist;
 use crate::prefetch::Prefetch;
 
@@ -280,12 +280,12 @@ impl Session {
                     RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
                         self.app.set_select_held(true);
                         self.app.apply(Action::GbaDown(btn));
-                        self.pad.apply(Action::GbaUp(btn));
+                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
                         continue;
                     }
                     RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
                         self.app.apply(Action::GbaUp(btn));
-                        self.pad.apply(Action::GbaUp(btn));
+                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
                         continue;
                     }
                     _ => {}
@@ -366,6 +366,15 @@ impl Session {
             self.controls = slot_store::read_controls(&self.root);
         }
         self.sync_pad();
+    }
+
+    /// 当前核心用哪张按键表：只有 FBNeo（街机 / NeoGeo）走六键布局，
+    /// 其余核心仍是卡带的同名映射。
+    fn pad_layout(&self) -> PadLayout {
+        match self.app.core() {
+            slot_store::Core::Fbneo => PadLayout::Arcade,
+            _ => PadLayout::Default,
+        }
     }
 
     fn sync_pad(&mut self) {
@@ -465,10 +474,10 @@ impl Session {
             self.pad.clear();
         } else if self.app.takes_from_the_game(action) {
             if let Action::GbaDown(btn) | Action::GbaUp(btn) = action {
-                self.pad.apply(Action::GbaUp(btn));
+                self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
             }
         } else {
-            self.pad.apply(action);
+            self.pad.apply_for(action, self.pad_layout());
         }
         self.sync_rumble();
     }
