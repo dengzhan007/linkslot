@@ -1269,6 +1269,10 @@ pub enum Phase {
     Arcade {
         screen: crate::arcade::ArcadeScreen,
     },
+    /// 服务门（只读页 + FREE PLAY + 本机记录）。
+    Service {
+        state: crate::service::ServiceState,
+    },
     QuickMenu {
         row: QuickRow,
     },
@@ -2041,6 +2045,10 @@ pub struct App {
     cabinet_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 主界面的文字纹理，由 `frontend` 在视图变化时刷新。
     arcade_faces: ArcadeFaces,
+    /// 服务门的文字纹理（视图变化时重建）。
+    service_faces: ServiceFaces,
+    /// 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
+    service_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// Bottom hints while a transfer room is open: A sends the selected cart,
     /// M leaves the room.  The shelf's Y/X/B legend is meaningless there.
     transfer_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
@@ -2462,6 +2470,30 @@ pub struct ArcadeFaces {
     pub free_play: Option<(TexId, u32, u32)>,
 }
 
+/// 服务门要显示的文字（`app` 只算字符串，`frontend` 光栅化）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ServiceView {
+    /// 页标题。
+    pub title: String,
+    /// 只读说明 / 页脚提示（灰字）。
+    pub note: Option<String>,
+    /// 正文行，每行一张纹理。
+    pub rows: Vec<String>,
+    /// `dirty` 时的确认框："保存并关闭 / 放弃 / 取消"三行，选中项由 `focus` 决定。
+    pub confirm: Option<Vec<String>>,
+    pub focus: usize,
+    pub dirty: bool,
+}
+
+/// 服务门的文字纹理。
+#[derive(Clone, Default)]
+pub struct ServiceFaces {
+    pub title: Option<(TexId, u32, u32)>,
+    pub note: Option<(TexId, u32, u32)>,
+    pub rows: Vec<(TexId, u32, u32)>,
+    pub confirm: Vec<(TexId, u32, u32)>,
+}
+
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
@@ -2739,6 +2771,8 @@ impl App {
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
             arcade_faces: ArcadeFaces::default(),
+            service_faces: ServiceFaces::default(),
+            service_legend: (Vec::new(), Vec::new()),
             transfer_legend: (Vec::new(), Vec::new()),
             favorite_star: None,
             headphones: false,
@@ -3679,10 +3713,20 @@ impl App {
     /// 柜子会从书架消失、板列表变空；若 `phase` 还停在 `Arcade`，用户就滞留在
     /// 一个已经不存在的主机上（不 panic，但状态是错的）。
     fn leave_arcade_if_unhosted(&mut self) {
-        if let Phase::Arcade { screen } = &self.phase {
-            if !self.hosted.contains(&screen.platform) {
-                self.phase = Phase::Shelf;
+        match &self.phase {
+            Phase::Arcade { screen } => {
+                if !self.hosted.contains(&screen.platform) {
+                    self.phase = Phase::Shelf;
+                }
             }
+            // 门开着时包被卸掉：直接关门回书架（记录留在卡上，不丢）。
+            Phase::Service { state } => {
+                if !self.hosted.contains(&state.platform) {
+                    self.phase = Phase::Shelf;
+                    self.hud.toast(Toast::PacksChanged, self.now());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -3737,7 +3781,11 @@ impl App {
 
     /// 进入柜子对应的主界面（A 键）。
     fn enter_arcade(&mut self, platform: Platform) {
-        let screen = crate::arcade::ArcadeScreen::new(platform);
+        let mut screen = crate::arcade::ArcadeScreen::new(platform);
+        // FREE PLAY 存在 `Config/arcade.ini`；读不到就用默认（开）。
+        if let Some(root) = self.root.clone() {
+            screen.free_play = crate::service::read_records(&root).free_play;
+        }
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
@@ -3807,7 +3855,12 @@ impl App {
             Action::GbaUp(Btn::Y) | Action::FfStart => ArcadeKey::Favorite,
             Action::GbaUp(Btn::B) => ArcadeKey::Back,
             Action::GbaUp(Btn::A) | Action::Insert => ArcadeKey::Insert,
-            Action::GbaDown(Btn::Start) => ArcadeKey::Service,
+            // Main 下 START 开门；Attract 的 START 走 `arcade_start()`（已在上面的
+            // 阶段分派里处理），这里只处理 Main。
+            Action::GbaDown(Btn::Start) => {
+                self.open_service();
+                return;
+            }
             // 其余键（MENU、字母跳转、L2/R2…）在本阶段一律吞掉。
             _ => return,
         };
@@ -3859,6 +3912,14 @@ impl App {
         if !screen.start() {
             return;
         }
+        // 记一次开局（`Config/arcade.ini`），失败只打日志。
+        if let Some(root) = self.root.clone() {
+            let mut records = crate::service::read_records(&root);
+            crate::service::bump_launch(&mut records, &stem, &slot_store::stamp_now());
+            if let Err(error) = crate::service::write_records(&root, &records) {
+                eprintln!("slot: arcade records: {error}");
+            }
+        }
         // 真正启动走卡带那条管线：`session::sync_core` 看到 `Inserting` 才开核心、
         // 起 emu，`core_ready` 回调后才进 `Playing`。`app` 自己 `open_core` 只会
         // 得到一个没有线程喂帧的 `Playing`（黑屏）。
@@ -3907,6 +3968,200 @@ impl App {
     fn exit_arcade(&mut self) {
         if matches!(self.phase, Phase::Arcade { .. }) {
             self.phase = Phase::Shelf;
+        }
+    }
+
+    /// 服务门要显示的文字（`frontend` 光栅化）。只算字符串，不碰 `Draw`。
+    pub fn service_view(&self) -> Option<ServiceView> {
+        let Phase::Service { state } = &self.phase else {
+            return None;
+        };
+        let lang = self.language;
+        fn t(lang: slot_i18n::Language, key: &'static str) -> String {
+            slot_i18n::t(lang, key).to_string()
+        }
+        let on_off = |on: bool| {
+            if on {
+                t(lang, "device.app.arcade.service.on")
+            } else {
+                t(lang, "device.app.arcade.service.off")
+            }
+        };
+        let bios = match self.root.as_deref().map(|root| state.bios(root)) {
+            Some(crate::arcade::BiosState::Present) => "Present".to_string(),
+            Some(crate::arcade::BiosState::Missing) => "Missing".to_string(),
+            _ => "—".to_string(),
+        };
+        let record = state.records.set(&state.set);
+        let meta = self
+            .arcade_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.get(&state.set))
+            .map(|entry| {
+                (
+                    entry.title.clone(),
+                    entry.system.clone(),
+                    entry.year.clone(),
+                )
+            });
+        let mut rows = Vec::new();
+        let mut note = None;
+        match state.page {
+            crate::service::ServicePage::Overview => {
+                rows.push(format!("{}: FBNeo", t(lang, "device.app.arcade.service.selected_core")));
+                rows.push(format!("BIOS: {bios}"));
+                rows.push(format!(
+                    "{}: {}",
+                    t(lang, "device.app.arcade.service.free_play"),
+                    on_off(state.free_play())
+                ));
+                rows.push(format!("{}: {}", t(lang, "device.app.arcade.service.jamma"), ""));
+            }
+            crate::service::ServicePage::Board => {
+                let (title, system, year) = meta.unwrap_or_default();
+                rows.push(format!("SET: {}", state.set));
+                rows.push(format!("TITLE: {title}"));
+                rows.push(format!("SYSTEM: {system} · {year}"));
+                rows.push(format!(
+                    "{}: {}",
+                    t(lang, "device.app.arcade.service.launches"),
+                    record.launches
+                ));
+                rows.push(format!(
+                    "{}: {}",
+                    t(lang, "device.app.arcade.service.last_played"),
+                    record
+                        .last_played
+                        .unwrap_or_else(|| t(lang, "device.app.arcade.service.never"))
+                ));
+                rows.push(t(lang, "device.app.arcade.service.leave_board"));
+            }
+            crate::service::ServicePage::Bios => {
+                rows.push(format!("BIOS/fbneo/neogeo.zip: {bios}"));
+                rows.push(format!("BIOS/neogeo.zip: {bios}"));
+                note = Some(t(lang, "device.app.arcade.service.read_only"));
+            }
+            crate::service::ServicePage::Core => {
+                rows.push(format!("{}: FBNeo", t(lang, "device.app.arcade.service.selected_core")));
+                note = Some(t(lang, "device.app.arcade.service.only_core"));
+            }
+            crate::service::ServicePage::Dip => {
+                note = Some(t(lang, "device.app.arcade.service.no_dip"));
+            }
+        }
+        let confirm = state.confirm.map(|_| {
+            vec![
+                t(lang, "device.app.arcade.service.save_close"),
+                t(lang, "device.app.arcade.service.discard"),
+                t(lang, "device.app.arcade.service.cancel"),
+            ]
+        });
+        Some(ServiceView {
+            // 标题就是页名；`dirty` 只在底栏与确认框里体现，不塞进标题。
+            title: t(lang, state.page.title_key()),
+            note,
+            rows,
+            confirm,
+            focus: state.focus,
+            dirty: state.dirty,
+        })
+    }
+
+    pub fn set_service_faces(&mut self, faces: ServiceFaces) {
+        self.service_faces = faces;
+    }
+
+    pub fn set_service_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
+        self.service_legend = (left, right);
+    }
+
+    /// 开门（`Main` + START）。记录从 `Config/arcade.ini` 读；FREE PLAY 也从那里来。
+    fn open_service(&mut self) {
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        if !crate::service::door_opens(screen.stage()) {
+            return;
+        }
+        let platform = screen.platform;
+        let set = self
+            .arcade_boards
+            .get(screen.index)
+            .map(|cart| cart.stem.clone())
+            .unwrap_or_default();
+        let records = match self.root.as_deref() {
+            Some(root) => crate::service::read_records(root),
+            None => crate::service::Records::default(),
+        };
+        let state = crate::service::ServiceState::open(records, platform, set);
+        self.phase = Phase::Service { state };
+    }
+
+    /// 关门（`save` 为真是"保存并关闭"）。
+    fn close_service(&mut self, save: bool) {
+        let Phase::Service { state } = &mut self.phase else {
+            return;
+        };
+        let platform = state.platform;
+        if save {
+            if let Some(root) = self.root.clone() {
+                state.save(&root);
+            }
+        }
+        let free_play = state.free_play();
+        self.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(platform),
+        };
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.free_play = free_play;
+        }
+    }
+
+    /// 门内的按键：全部在这里消化，绝不穿透到书架/主界面。
+    fn service_input(&mut self, action: Action) {
+        let Phase::Service { state } = &mut self.phase else {
+            return;
+        };
+        if state.confirm.is_some() {
+            match action {
+                Action::GbaDown(Btn::Left) | Action::ShelfLeft => state.move_confirm(-1),
+                Action::GbaDown(Btn::Right) | Action::ShelfRight => state.move_confirm(1),
+                Action::GbaUp(Btn::A) | Action::Insert => {
+                    let choice = state.resolve_confirm();
+                    match choice {
+                        Some(save) => self.close_service(save),
+                        None => {}
+                    }
+                }
+                Action::GbaUp(Btn::B) => {
+                    state.confirm = None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        match action {
+            Action::ShelfLeft | Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::L1) => {
+                state.prev_page()
+            }
+            Action::ShelfRight | Action::GbaDown(Btn::Right) | Action::GbaDown(Btn::R1) => {
+                state.next_page()
+            }
+            Action::GbaDown(Btn::Up) => state.move_focus(-1),
+            Action::GbaDown(Btn::Down) => state.move_focus(1),
+            Action::GbaUp(Btn::A) | Action::Insert => {
+                let leave = state.activate();
+                if leave {
+                    self.close_service(true);
+                }
+            }
+            Action::GbaUp(Btn::B) => {
+                if state.request_close() {
+                    self.close_service(false);
+                }
+            }
+            // 其余键（START / MENU / X / Y…）在门里没有动作，吞掉。
+            _ => {}
         }
     }
 
@@ -7415,8 +7670,14 @@ impl App {
             },
             // 主界面：所有键都在这里消化，绝不落到书架的翻架/启动/返回分支。
             Phase::Arcade { .. } => self.arcade_input(action),
+            // 服务门：同样全部吞掉，不穿透。
+            Phase::Service { .. } => self.service_input(action),
             Phase::Inserting { .. } if action == Action::Eject => self.eject(),
             Phase::Playing { .. } => match action {
+                // 设备运行中不能开门：只给一条 toast，按键吞掉。
+                Action::GbaDown(Btn::Start) => {
+                    self.hud.toast(Toast::ServiceBusy, self.now());
+                }
                 Action::GbaDown(Btn::L1) if self.shoulders_change_picture() => {
                     self.set_picture(VideoMode::Stretch)
                 }
@@ -12029,6 +12290,7 @@ impl App {
             }
             .draw(out),
             Phase::Arcade { .. } => self.draw_arcade(out),
+            Phase::Service { state } => self.draw_service(state, out),
             Phase::Shelf => {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
@@ -16909,6 +17171,154 @@ impl App {
     /// 布局（720×480）：顶栏 `0..44`，左柜 `20..330 × 56..432`，右栏
     /// `348..712`（标题 `56..80`、PCB `84..286`、信息卡 `296..428`），底栏
     /// `440..480`。所有坐标都是常量，不随内容变化——滚动只换 PCB 的内容，不换槽位。
+    /// 服务门：左侧竖排页面名（当前页高亮），右侧正文行 + 只读说明 + 确认框。
+    ///
+    /// 文字全部来自 `frontend::sync_service` 上传的纹理；这里只做排版，**不画任何
+    /// 可点控件**（DIP / 核心页的"不支持"就是一行灰字）。
+    fn draw_service(&self, state: &crate::service::ServiceState, out: &mut Vec<Draw>) {
+        let platform = state.platform;
+        let style = slot_ui::collection_style::platform(platform);
+        let accent = [
+            style.base[0] as f32 / 255.0,
+            style.base[1] as f32 / 255.0,
+            style.base[2] as f32 / 255.0,
+            1.0,
+        ];
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: OUT_H as f32,
+            colour: [0.03, 0.035, 0.045, 1.0],
+        });
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: 2.0,
+            colour: accent,
+        });
+        // 顶栏：页标题 + "PCB 仍在 JAMMA" 的说明（设计稿 §8.4 要求文字即可）。
+        if let Some((tex, w, h)) = self.service_faces.title {
+            out.push(Draw::Tex {
+                x: 24.0,
+                y: 16.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        out.push(Draw::Rect {
+            x: 24.0,
+            y: 44.0,
+            w: 672.0,
+            h: 1.0,
+            colour: [0.16, 0.17, 0.20, 1.0],
+        });
+        // 左侧页面指示（五页，当前页 accent 底）。
+        let mut y = 56.0;
+        for page in crate::service::SERVICE_PAGES {
+            let selected = page == state.page;
+            out.push(Draw::Rect {
+                x: 24.0,
+                y,
+                w: 8.0,
+                h: 12.0,
+                colour: if selected {
+                    accent
+                } else {
+                    [0.14, 0.15, 0.18, 1.0]
+                },
+            });
+            y += 20.0;
+        }
+        // 正文：每行一张纹理；有焦点页的第一行用 accent 左侧条标记。
+        let mut row_y = 56.0;
+        for (index, (tex, w, h)) in self.service_faces.rows.iter().enumerate() {
+            let focused = state.rows() > 0 && index == state.focus && state.confirm.is_none();
+            if focused {
+                out.push(Draw::Rect {
+                    x: 44.0,
+                    y: row_y - 2.0,
+                    w: 3.0,
+                    h: *h as f32 + 4.0,
+                    colour: accent,
+                });
+            }
+            out.push(Draw::Tex {
+                x: 54.0,
+                y: row_y,
+                w: *w as f32,
+                h: *h as f32,
+                tex: *tex,
+                alpha: 1.0,
+            });
+            row_y += *h as f32 + 10.0;
+        }
+        // 只读说明（灰字，比正文低一行）。
+        if let Some((tex, w, h)) = self.service_faces.note {
+            out.push(Draw::Tex {
+                x: 54.0,
+                y: (row_y + 8.0).min(OUT_H as f32 - 60.0),
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.7,
+            });
+        }
+        // 确认框：三行，当前选项 accent 底。
+        if state.confirm.is_some() {
+            let box_rect = (232.0f32, 168.0f32, 256.0f32, 132.0f32);
+            out.push(Draw::Rect {
+                x: box_rect.0,
+                y: box_rect.1,
+                w: box_rect.2,
+                h: box_rect.3,
+                colour: [0.06, 0.065, 0.08, 0.98],
+            });
+            out.push(Draw::Rect {
+                x: box_rect.0,
+                y: box_rect.1,
+                w: box_rect.2,
+                h: 2.0,
+                colour: accent,
+            });
+            let mut choice_y = box_rect.1 + 16.0;
+            for (index, (tex, w, h)) in self.service_faces.confirm.iter().enumerate() {
+                let selected = index == state.focus;
+                if selected {
+                    out.push(Draw::Rect {
+                        x: box_rect.0 + 12.0,
+                        y: choice_y - 3.0,
+                        w: box_rect.2 - 24.0,
+                        h: *h as f32 + 6.0,
+                        colour: [accent[0] * 0.45, accent[1] * 0.45, accent[2] * 0.45, 1.0],
+                    });
+                }
+                out.push(Draw::Tex {
+                    x: box_rect.0 + 20.0,
+                    y: choice_y,
+                    w: *w as f32,
+                    h: *h as f32,
+                    tex: *tex,
+                    alpha: 1.0,
+                });
+                choice_y += *h as f32 + 14.0;
+            }
+        }
+        StatusBar {
+            clock: self.shelf_clock,
+            battery: self.battery,
+            percent: self.battery_percent,
+            bolt: self.bolt,
+            wifi: self.wifi_face,
+            wifi_on: self.wifi_connected,
+        }
+        .draw(out);
+        draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
+    }
+
     fn draw_arcade(&self, out: &mut Vec<Draw>) {
         let Phase::Arcade { screen } = &self.phase else {
             return;

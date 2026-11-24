@@ -322,6 +322,7 @@
     "device.toast.upgrade_failed": "Install failed",
     "device.toast.upgrade_no_package": "Upload a package on the web first",
     "device.toast.upgrade_started": "Installing — restarting",
-    "device.quick.label.hotspot_band": "Hotspot band"
+    "device.quick.label.hotspot_band": "Hotspot band",
+    "device.toast.service_busy": "CANNOT OPEN WHILE RUNNING"
   }
 }

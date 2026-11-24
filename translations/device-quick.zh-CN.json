@@ -322,6 +322,7 @@
     "device.toast.upgrade_failed": "安装失败",
     "device.toast.upgrade_no_package": "请先在网页上传版本包",
     "device.toast.upgrade_started": "正在安装，设备将重启",
-    "device.quick.label.hotspot_band": "热点频段"
+    "device.quick.label.hotspot_band": "热点频段",
+    "device.toast.service_busy": "设备运行中不能开门"
   }
 }
