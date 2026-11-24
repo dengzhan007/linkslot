@@ -153,11 +153,21 @@ pub struct SavePaths {
     pub state_dir: PathBuf,
 }
 
-/// **不接受外部核心名**：核心由 `slot_store::state_dir` 按机台表推导。
-pub fn save_paths(root: &Path, platform: Platform, stem: &str) -> SavePaths {
+/// 核心名**显式传入**（街机侧调用点写 `Core::default_for(platform)`）：不藏进函数里，
+/// 是因为同平台多核心时"默认"与"实际"会分叉（见 `slot_store::state_dir` 的注释）。
+///
+/// 生产侧真正读写用的是 `persist::sav_path` / `App::ring()`，这个函数是给验收
+/// 用例与 Phase 6 UI 的只读视图，所以非测试构建里没人调它。
+#[allow(dead_code)]
+pub(crate) fn save_paths(
+    root: &Path,
+    platform: Platform,
+    core: slot_store::Core,
+    stem: &str,
+) -> SavePaths {
     SavePaths {
         sram: crate::persist::sav_path(root, platform, stem),
-        state_dir: slot_store::state_dir(root, platform, stem),
+        state_dir: slot_store::state_dir(root, platform, core, stem),
     }
 }
 
@@ -905,9 +915,9 @@ mod tests {
     fn arcade_saves_live_under_their_own_platform() {
         let card = tempfile::tempdir().unwrap();
         let root = card.path();
-        let arcade = save_paths(root, Platform::Arcade, "sf2");
-        let neogeo = save_paths(root, Platform::Neogeo, "sf2");
-        let gba = save_paths(root, Platform::Gba, "sf2");
+        let arcade = save_paths(root, Platform::Arcade, slot_store::Core::default_for(Platform::Arcade), "sf2");
+        let neogeo = save_paths(root, Platform::Neogeo, slot_store::Core::default_for(Platform::Neogeo), "sf2");
+        let gba = save_paths(root, Platform::Gba, slot_store::Core::default_for(Platform::Gba), "sf2");
 
         // 目录名来自 `platform.dir_name()`，与 `Games/` 一致。
         assert_eq!(arcade.sram, root.join("Saves/Arcade/sf2.sav"));
@@ -996,7 +1006,7 @@ mod tests {
         let card = tempfile::tempdir().unwrap();
         let root = card.path();
         // 写一份 SRAM 到"生产会读的那个位置"，再用同一个纯函数算回来。
-        let plan = save_paths(root, Platform::Arcade, "dino");
+        let plan = save_paths(root, Platform::Arcade, slot_store::Core::default_for(Platform::Arcade), "dino");
         std::fs::create_dir_all(plan.sram.parent().unwrap()).unwrap();
         std::fs::write(&plan.sram, b"SRAM").unwrap();
         assert_eq!(
@@ -1006,18 +1016,9 @@ mod tests {
         );
         // 即时存档目录也走同一个函数。
         assert_eq!(
-            save_paths(root, Platform::Arcade, "dino").state_dir,
-            slot_store::state_dir(root, Platform::Arcade, "dino")
-        );
-        // 生产侧（`StateRing`）用的是当前核心；街机的默认核心就是 fbneo，两者一致。
-        assert_eq!(
-            save_paths(root, Platform::Arcade, "dino").state_dir,
-            slot_store::state_dir_in(
-                root,
-                Platform::Arcade,
-                slot_store::Core::Fbneo,
-                "dino"
-            )
+            save_paths(root, Platform::Arcade, slot_store::Core::default_for(Platform::Arcade), "dino")
+                .state_dir,
+            slot_store::state_dir(root, Platform::Arcade, slot_store::Core::Fbneo, "dino")
         );
     }
 

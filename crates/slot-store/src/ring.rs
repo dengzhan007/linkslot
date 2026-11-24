@@ -24,29 +24,15 @@ pub struct StateRing {
 
 /// 即时存档的目录：`States/<平台目录>/<核心>/<stem>/`（ring，不是单个文件）。
 ///
-/// 核心名**由机台表推出来**（`Core::default_for(platform)`），不接受外部传入的
-/// 核心名：否则"给 Arcade 传 mgba"也能拼出一条看着合法的路径，验的就不是
-/// "平台 → 核心"这件事了。
+/// **只有一个入口，核心名必须由调用方给**：`slot_store::core_for` 允许用户为某张
+/// 卡带换核心（core picker），换完核心后它的即时存档本来就落在
+/// `States/<平台>/<新核心>/<stem>/`。如果这里偷偷用"平台默认核心"，换过核心的
+/// 卡带会**找不到自己以前的即时存档**（读档列表突然变空、旧档变成孤儿文件）。
 ///
-/// 生产侧（`StateRing::new`）用的是**当前实际核心**——用户可以在 core picker 里
-/// 换核心，换核心后存档自然分到另一个目录，这是既有行为。两者只在"用户改过核心"
-/// 时分叉；街机 / NeoGeo 的默认核心就是唯一的 `fbneo`，所以完全一致。
-pub fn state_dir(root: &Path, platform: Platform, stem: &str) -> PathBuf {
-    state_dir_in(root, platform, Core::default_for(platform), stem)
-}
-
-/// 指定核心的即时存档目录（`StateRing::new` 用真实核心走这条）。
-///
-/// **不要和 [`state_dir`] 合并**：`slot_store::core_for` 允许用户为某张卡带换核心
-/// （core picker），换完核心后它的即时存档本来就落在 `States/<平台>/<新核心>/<stem>/`
-/// ——如果 `StateRing` 改用"平台默认核心"，换过核心的卡带会**找不到自己以前的
-/// 即时存档**（读档列表突然变空、旧档变成孤儿文件）。
-///
-/// 两个函数的区别只有"核心名从哪来"：
-/// - [`state_dir`]：平台默认核心，给"验平台 → 目录"这种纯函数与 Phase 6 UI 用；
-/// - `state_dir_in`：调用方给的实际核心，给真正读写的 `StateRing` 用。
-/// 街机 / NeoGeo 的默认核心就是唯一的 `fbneo`，两者指向同一目录。
-pub fn state_dir_in(root: &Path, platform: Platform, core: Core, stem: &str) -> PathBuf {
+/// 也不提供"默认核心"的重载：同平台有多个核心时（SFC 的 snes9x / supafaust、
+/// FC 的 fceumm / nestopia），"默认"与"实际"必然分叉，两个入口早晚有人挑错那个。
+/// 调用方（`StateRing::new`、`arcade::save_paths`）显式把核心传进来。
+pub fn state_dir(root: &Path, platform: Platform, core: Core, stem: &str) -> PathBuf {
     root.join("States")
         .join(platform.dir_name())
         .join(core.as_str())
@@ -56,7 +42,7 @@ pub fn state_dir_in(root: &Path, platform: Platform, core: Core, stem: &str) -> 
 impl StateRing {
     pub fn new(root: &Path, platform: Platform, core: Core, stem: &str) -> Self {
         StateRing {
-            dir: state_dir_in(root, platform, core, stem),
+            dir: state_dir(root, platform, core, stem),
         }
     }
 
