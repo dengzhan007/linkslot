@@ -1312,6 +1312,17 @@ impl Frontend {
                 faces.free_play = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
+        if view.core_missing {
+            if let Some(face) = arcade_text_face(
+                slot_i18n::t(lang, "device.app.arcade.core_missing"),
+                340,
+                16,
+                13.0,
+                [255, 96, 96],
+            ) {
+                faces.core_missing = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
         if view.bios_missing {
             let text = slot_i18n::t(lang, "device.app.arcade.bios_missing");
             if let Some(face) = arcade_text_face(text, 340, 16, 13.0, [255, 96, 96]) {

@@ -2030,6 +2030,9 @@ pub struct App {
     arcade_systems: Vec<String>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
+    /// 从主界面 START 进入游戏时记住来源平台：退出要回主界面而不是书架，
+    /// 且不能污染卡带续玩指针（见 `record_cart`）。
+    arcade_return: Option<Platform>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
@@ -2420,6 +2423,8 @@ pub struct ArcadeView {
     pub meta: Option<String>,
     pub set: Option<String>,
     pub bios_missing: bool,
+    /// 上一次 START 因核心缺失失败（CRT 上的一行红字）。
+    pub core_missing: bool,
     /// 屏幕几何（只有 NeoGeo 有固定值：`304×224 · 2x`）。
     pub geometry: Option<String>,
     /// 当前阶段（**无载荷**的拷贝枚举：`t`/`coin_t`/`blink` 这类每帧量不能进来，
@@ -2451,6 +2456,8 @@ pub struct ArcadeFaces {
     pub insert_coin: Option<(TexId, u32, u32)>,
     /// `CREDIT {n}`（只在 credits 变化时重建）。
     pub credit: Option<(TexId, u32, u32)>,
+    /// `核心缺失`（与 BIOS 红字同一位置）。
+    pub core_missing: Option<(TexId, u32, u32)>,
     /// `FREE PLAY`（自由游玩，右上角）。
     pub free_play: Option<(TexId, u32, u32)>,
 }
@@ -2727,6 +2734,7 @@ impl App {
             arcade_catalog: None,
             arcade_systems: Vec::new(),
             arcade_boards: Vec::new(),
+            arcade_return: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
@@ -3848,9 +3856,23 @@ impl App {
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
         };
-        if screen.start() {
-            eprintln!("slot: arcade: start {stem} (phase 5b)");
+        if !screen.start() {
+            return;
         }
+        // 真正启动走卡带那条管线：`session::sync_core` 看到 `Inserting` 才开核心、
+        // 起 emu，`core_ready` 回调后才进 `Playing`。`app` 自己 `open_core` 只会
+        // 得到一个没有线程喂帧的 `Playing`（黑屏）。
+        let platform = screen.platform;
+        self.arcade_return = Some(platform);
+        self.state.cart = None;
+        self.state.cart_platform = None;
+        self.phase = Phase::Inserting {
+            cart: stem,
+            t: 0.0,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
     }
 
     /// B：attract → 回到 PCB 架。
@@ -3968,6 +3990,10 @@ impl App {
             Some(crate::arcade::BiosState::Missing)
         );
         // NeoGeo 的屏幕是固定的 304×224（MVS 硬件），Arcade 的各板不同就不写死。
+        //
+        // 注意 `304` 是**可视区**（设计稿画的框），帧缓冲是 `320×224`（见
+        // `slot_model::machine::NEOGEO.canvas`）。两者不是同一个数，别当成 bug
+        // 把文案改成 320：玩家看到的是可视区。
         let geometry = match platform {
             Platform::Neogeo => Some("304×224 · 2x".to_string()),
             _ => None,
@@ -3982,6 +4008,7 @@ impl App {
             meta,
             set,
             bios_missing,
+            core_missing: screen.core_missing(),
             geometry,
             stage: screen.stage(),
             credits: match screen.stage {
@@ -4979,6 +5006,9 @@ impl App {
             .iter()
             .find(|c| c.stem == *stem)
             .or_else(|| self.carts().find(|c| c.stem == *stem))
+            // 街机 / NeoGeo 的板不在任何卡带架里，只在 `library`；`session`
+            // 靠 `seated_cart()` 找 ROM，缺了这条就永远开不了核心。
+            .or_else(|| self.library.iter().find(|c| c.stem == *stem))
     }
 
     pub fn single_cart(&self) -> bool {
@@ -11035,6 +11065,7 @@ impl App {
         let mut touched = false;
         let mut fresh_launch = false;
         let at = self.shelf_at;
+        let arcade_return = self.arcade_return;
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(view) = &mut self.folder_view {
@@ -11072,7 +11103,13 @@ impl App {
                     *t += dt;
                     touched = was < 0.0 && *t >= 0.0;
                 }
-                (*t >= EJECT_S).then_some(Phase::Shelf)
+                // 从主界面 START 的游戏退出后回主界面（Main、无币），不是书架。
+                (*t >= EJECT_S).then(|| match arcade_return {
+                    Some(platform) => Phase::Arcade {
+                        screen: crate::arcade::ArcadeScreen::new(platform),
+                    },
+                    None => Phase::Shelf,
+                })
             }
             _ => None,
         };
@@ -11093,6 +11130,9 @@ impl App {
                 self.invalidate_cart_faces();
             }
             self.refused_from = None;
+            if matches!(self.phase, Phase::Arcade { .. } | Phase::Shelf) {
+                self.arcade_return = None;
+            }
             let seated = match &self.phase {
                 Phase::Playing { cart } => Some(cart.clone()),
                 _ => None,
@@ -11413,6 +11453,12 @@ impl App {
 
     fn record_cart(&mut self, cart: Option<String>) {
         let platform = self.seated_cart().map(|c| c.platform);
+        // 街机板只在主界面里"插着"，不是卡带：写进 `state.cart` 会让下次开机的
+        // 续玩路径去书架里找一块根本不存在的卡带。
+        let cart = match platform {
+            Some(Platform::Arcade) | Some(Platform::Neogeo) => None,
+            _ => cart,
+        };
         if self.state.cart == cart && self.state.cart_platform == platform {
             return;
         }
@@ -11840,6 +11886,19 @@ impl App {
     }
 
     pub fn on_core_failed(&mut self) {
+        // 街机：回到 attract 并在 CRT 上留一行"核心缺失"，不弹出书架/eject 动画。
+        if let Some(platform) = self.arcade_return.take() {
+            let mut screen = crate::arcade::ArcadeScreen::new(platform);
+            screen.note_core_missing();
+            screen.stage = crate::arcade::Stage::Attract {
+                credits: 0,
+                coin_t: 0.0,
+                blink: 0.0,
+            };
+            eprintln!("slot: arcade: core missing, back to attract");
+            self.phase = Phase::Arcade { screen };
+            return;
+        }
         let caught = self.seat();
         let Phase::Inserting { cart, .. } = &mut self.phase else {
             return;
@@ -12115,6 +12174,36 @@ impl App {
                 return;
             }
             Phase::Inserting { cart, resumed, .. } => {
+                // 街机不是卡带：不画"卡带滑入 + 机种牌"，只做 180ms 的黑场 +
+                // 顶部一条 accent 闪（等价于 CRT 消磁），然后交给 `chrome` 起亮。
+                if self.arcade_return.is_some() {
+                    let accent = slot_ui::collection_style::platform(
+                        self.arcade_return.unwrap_or(Platform::Arcade),
+                    )
+                    .base;
+                    let open = ease(self.seat());
+                    out.push(Draw::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: OUT_W as f32,
+                        h: OUT_H as f32,
+                        colour: [0.0, 0.0, 0.0, 1.0],
+                    });
+                    out.push(Draw::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: OUT_W as f32,
+                        h: 3.0,
+                        colour: [
+                            accent[0] as f32 / 255.0,
+                            accent[1] as f32 / 255.0,
+                            accent[2] as f32 / 255.0,
+                            open,
+                        ],
+                    });
+                    self.hud.draw(self.now(), out);
+                    return;
+                }
                 if !resumed {
                     let accent = self.shelves[self.shelf_at].0.accent();
                     let kind = self.shelves[self.shelf_at].0.collection_kind();
@@ -17081,6 +17170,17 @@ impl App {
                 tex,
                 alpha: 1.0,
             });
+            y += h as f32 + 4.0;
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.core_missing {
+            out.push(Draw::Tex {
+                x: card.x + 12.0,
+                y,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
         }
         // `A 插板` 按钮：双层矩形做圆角感（外圈 accent、内芯深色）。
         if let Some((tex, w, h)) = self.arcade_faces.insert {
@@ -20868,5 +20968,125 @@ mod shelf_neighbour_tests {
         assert_ne!(to, at);
         app.switch_shelf(1);
         assert_eq!(app.shelf_at, to);
+    }
+}
+
+#[cfg(test)]
+mod arcade_launch_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// 街机 START 走的是卡带那条 `Inserting` 管线，并记住来源平台。
+    #[test]
+    fn starting_from_attract_enters_the_insert_pipeline() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald"), cart(Platform::Arcade, "sf2")]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.stage = crate::arcade::Stage::Attract {
+            credits: 0,
+            coin_t: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+
+        app.arcade_start();
+
+        match &app.phase {
+            Phase::Inserting { cart, core_ready, .. } => {
+                assert_eq!(cart, "sf2");
+                assert!(!core_ready, "核心由 session 打开后再回调");
+            }
+            other => panic!("应当进入 Inserting，实际 {other:?}"),
+        }
+        assert_eq!(app.arcade_return, Some(Platform::Arcade));
+        assert_eq!(app.state.cart, None, "街机不能污染卡带续玩指针");
+    }
+
+    /// 缺核心：留在 attract 并记一行"核心缺失"，不 eject 回书架。
+    #[test]
+    fn a_missing_core_does_not_enter_playing() {
+        let mut app = App::new(vec![cart(Platform::Arcade, "sf2")]);
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.stage = crate::arcade::Stage::Attract {
+            credits: 0,
+            coin_t: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app.arcade_start();
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+
+        // session 开核心失败时回调这个。
+        app.on_core_failed();
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Attract);
+                assert!(screen.core_missing, "CRT 上要挂一行红字");
+                assert_eq!(screen.credits(), 0);
+            }
+            other => panic!("应当回到 attract，实际 {other:?}"),
+        }
+        assert_eq!(app.arcade_return, None);
+        assert!(!matches!(app.phase, Phase::Playing { .. }));
+    }
+
+    /// 退出游戏回主界面 Main（不是书架），credits 清零、书架光标不动。
+    #[test]
+    fn leaving_the_game_returns_to_main_with_no_credits() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald"), cart(Platform::Arcade, "sf2")]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = 8; // 停在 Arcade 柜子上
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.stage = crate::arcade::Stage::Attract {
+            credits: 2,
+            coin_t: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app.arcade_start();
+        let shelf_before = app.shelf_at;
+
+        // 直接把它当成"已经在跑"的游戏，然后走 eject。
+        app.phase = Phase::Playing {
+            cart: "sf2".to_string(),
+        };
+        // 单卡库会被 `eject()` 的"至少留一张卡"守卫拒绝，测试里直接放行。
+        app.eject_inner(true);
+        // 推进到 eject 动画结束。
+        for _ in 0..240 {
+            app.update(1.0 / 60.0);
+            if !matches!(app.phase, Phase::Ejecting { .. }) {
+                break;
+            }
+        }
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Main);
+                assert_eq!(screen.credits(), 0, "回 Main 时币要清零");
+            }
+            other => panic!("应当回到主界面，实际 {other:?}"),
+        }
+        assert_eq!(app.shelf_at, shelf_before, "书架光标不该动");
+        assert_eq!(app.arcade_return, None);
     }
 }

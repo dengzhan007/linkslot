@@ -428,6 +428,7 @@
     "device.app.arcade.insert_coin": "INSERT COIN",
     "device.app.arcade.credit": "CREDIT {n}",
     "device.app.arcade.coin": "SELECT COIN",
-    "device.app.arcade.start": "START START"
+    "device.app.arcade.start": "START START",
+    "device.app.arcade.core_missing": "CORE MISSING: install the platform pack"
   }
 }

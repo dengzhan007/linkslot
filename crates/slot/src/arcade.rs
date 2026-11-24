@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use slot_store::arcade_dat::Catalog;
 use slot_store::{Cart, Platform};
@@ -82,6 +82,60 @@ impl ArcadeFilter {
             ArcadeFilter::All => None,
             ArcadeFilter::System(name) => Some(name.as_str()),
         }
+    }
+}
+
+/// 启动一套街机板所需要的一切（纯数据，`session` 拿它去开核心）。
+///
+/// 抽成纯函数的原因：真实核心在街机机上跑不了（宿主是 Windows，核心是
+/// aarch64 Linux `.so`），"路径 / BIOS 目录 / canvas 选对了"只能用纯函数验，
+/// 真实启动留给 Phase 7 真机。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaunchPlan {
+    /// 交给核心的 cart：`rom` 指向 `Games/<平台>/<stem>.zip`。
+    pub cart: Cart,
+    /// 覆盖给核心的 system/BIOS 目录；`None` = 用默认的 `BIOS/`。
+    pub system_dir: Option<PathBuf>,
+    /// 载入前告知核心的帧尺寸。真实尺寸由 `av_info` 在 load 后给（Phase 7 真机核）。
+    pub canvas: (u32, u32),
+}
+
+/// 街机包把 BIOS 放在 `BIOS/fbneo/`（`neogeo.zip` 等），模拟器默认目录是
+/// `BIOS/`。目录在就用前者，否则退回后者（**总要给一个**，让核心自己报缺）。
+pub const FBNEO_BIOS_DIR: &str = "BIOS/fbneo";
+/// 模拟器的默认 system 目录。
+pub const DEFAULT_BIOS_DIR: &str = "BIOS";
+
+pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> LaunchPlan {
+    // `metadata()` 对**文件**也返回 Ok：卡上若有个叫 `BIOS/fbneo` 的文件
+    // （手滑重命名、包解压出同名文件），`system_dir` 就会指到那个文件上，
+    // 核心找不到 BIOS。契约说的是"`BIOS/fbneo/` **目录**存在"，所以用 `is_dir()`。
+    let folder = if root.join(FBNEO_BIOS_DIR).is_dir() {
+        FBNEO_BIOS_DIR
+    } else {
+        DEFAULT_BIOS_DIR
+    };
+    let title = if title.trim().is_empty() {
+        stem.to_string()
+    } else {
+        title.trim().to_string()
+    };
+    LaunchPlan {
+        cart: Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: root.join("Games").join(platform.dir_name()).join(format!("{stem}.zip")),
+            label: None,
+            title,
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        },
+        system_dir: Some(root.join(folder)),
+        // 街机的 canvas 固定在 `slot_model` 的机台表里（Arcade 384×224、
+        // NeoGeo 320×224）；真实尺寸由 `av_info` 在 load 之后覆盖。
+        canvas: platform.frame(),
     }
 }
 
@@ -164,6 +218,9 @@ pub struct ArcadeScreen {
     pub stage: Stage,
     /// FREE PLAY（默认开）：不投币也能 START；投币仍可听声音。
     pub free_play: bool,
+    /// 上一次 START 因为核心缺失失败；CRT 上会挂一行红字。
+    /// `insert()` / `start()` 成功 / `back()` 都会清掉。
+    pub core_missing: bool,
 }
 
 impl ArcadeScreen {
@@ -174,6 +231,7 @@ impl ArcadeScreen {
             index: 0,
             stage: Stage::Main,
             free_play: true,
+            core_missing: false,
         }
     }
 
@@ -274,6 +332,7 @@ impl ArcadeScreen {
         if self.stage.kind() != ArcadeStage::Main || boards == 0 {
             return false;
         }
+        self.core_missing = false;
         self.stage = Stage::Inserting { t: 0.0 };
         true
     }
@@ -336,10 +395,12 @@ impl ArcadeScreen {
         match &mut self.stage {
             Stage::Attract { credits, .. } => {
                 if free {
+                    self.core_missing = false;
                     return true;
                 }
                 if *credits > 0 {
                     *credits -= 1;
+                    self.core_missing = false;
                     return true;
                 }
                 false
@@ -352,6 +413,7 @@ impl ArcadeScreen {
     pub fn back(&mut self) -> bool {
         match self.stage {
             Stage::Attract { .. } => {
+                self.core_missing = false;
                 self.stage = Stage::Main;
                 true
             }
@@ -378,6 +440,19 @@ impl ArcadeScreen {
     /// 开关 FREE PLAY。关掉之后 `start()` 才会扣币（Phase 6 的服务门也用这里）。
     pub fn set_free_play(&mut self, on: bool) {
         self.free_play = on;
+    }
+
+    /// 上一次启动是不是因为核心缺失失败的。
+    ///
+    /// 字段仍是 `pub`（QA 的用例正在直接读它）；这个方法给 Phase 6 的服务门用，
+    /// 将来字段要改名/改私有，调用方不必跟着动。
+    pub fn core_missing(&self) -> bool {
+        self.core_missing
+    }
+
+    /// 记一次"核心缺失"。`app` 在 `on_core_failed()`（且来源是街机）里调。
+    pub fn note_core_missing(&mut self) {
+        self.core_missing = true;
     }
 
     /// 已投的币数。只有 `Attract` 里有意义，其它阶段恒 0。
@@ -661,6 +736,101 @@ mod tests {
         assert_eq!(screen.key(ArcadeKey::Filter, 3, &systems), ArcadeAction::None);
         assert_eq!(screen.filter, ArcadeFilter::System("CPS-1".into()));
         assert_eq!(screen.index, 0);
+    }
+
+    // ---------------------------------------------------------------- 启动计划（5b-1）
+
+    #[test]
+    fn the_launch_plan_points_at_the_zip_in_the_platform_folder() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        for platform in [Platform::Arcade, Platform::Neogeo] {
+            let plan = launch_plan(root, platform, "mslug", "Metal Slug");
+            assert_eq!(plan.cart.platform, platform);
+            assert_eq!(plan.cart.stem, "mslug");
+            assert_eq!(plan.cart.title, "Metal Slug");
+            assert_eq!(plan.cart.code, "", "ZIP 没有卡带代码");
+            assert_eq!(
+                plan.cart.rom,
+                root.join("Games").join(platform.dir_name()).join("mslug.zip"),
+                "ROM 必须指向该平台目录下的 zip"
+            );
+        }
+        // 没有标题时退回 stem。
+        let plan = launch_plan(root, Platform::Arcade, "sf2", "  ");
+        assert_eq!(plan.cart.title, "sf2");
+    }
+
+    #[test]
+    fn a_fbneo_pack_puts_the_bios_folder_first() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+
+        // 只有 BIOS/neogeo.zip（老布局）→ 退回 BIOS/。
+        std::fs::create_dir_all(root.join("BIOS")).unwrap();
+        std::fs::write(root.join("BIOS/neogeo.zip"), b"PK").unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS"))
+        );
+
+        // 什么都没有 → 仍然给 BIOS/（让核心自己报缺，而不是我们不传）。
+        std::fs::remove_file(root.join("BIOS/neogeo.zip")).unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS"))
+        );
+
+        // `BIOS/fbneo` 是个**文件**（不是目录）→ 仍然退回 BIOS/。
+        std::fs::write(root.join("BIOS/fbneo"), b"not a dir").unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS")),
+            "同名文件不能当 BIOS 目录"
+        );
+        std::fs::remove_file(root.join("BIOS/fbneo")).unwrap();
+
+        // 有 BIOS/fbneo/neogeo.zip → 优先 BIOS/fbneo/。
+        std::fs::create_dir_all(root.join("BIOS/fbneo")).unwrap();
+        std::fs::write(root.join("BIOS/fbneo/neogeo.zip"), b"PK").unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS/fbneo"))
+        );
+        assert_eq!(
+            launch_plan(root, Platform::Arcade, "sf2", "").system_dir,
+            Some(root.join("BIOS/fbneo")),
+            "街机与 NeoGeo 共用 FBNeo 的 BIOS 目录"
+        );
+    }
+
+    #[test]
+    fn arcade_and_neogeo_get_their_own_canvas() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        // 与 `slot_model` 的机台表一致；真实尺寸由 `av_info` 在 load 后给。
+        assert_eq!(
+            launch_plan(root, Platform::Arcade, "sf2", "").canvas,
+            (384, 224)
+        );
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").canvas,
+            (320, 224)
+        );
+    }
+
+    #[test]
+    fn core_missing_is_recorded_and_cleared_by_the_next_action() {
+        let mut screen = attracted();
+        screen.note_core_missing();
+        assert!(screen.core_missing, "失败要留一行红字");
+        // START 成功（FREE PLAY）就清掉。
+        assert!(screen.start());
+        assert!(!screen.core_missing, "重新开一次应当清掉");
+
+        screen.note_core_missing();
+        assert!(screen.back(), "回 Main");
+        assert!(!screen.core_missing, "back() 也要清");
     }
 
     // ---------------------------------------------------------------- 阶段机（5a）

@@ -428,6 +428,7 @@
     "device.app.arcade.insert_coin": "INSERT COIN",
     "device.app.arcade.credit": "CREDIT {n}",
     "device.app.arcade.coin": "SELECT 投币",
-    "device.app.arcade.start": "START 开始"
+    "device.app.arcade.start": "START 开始",
+    "device.app.arcade.core_missing": "核心缺失：装好平台包再试"
   }
 }

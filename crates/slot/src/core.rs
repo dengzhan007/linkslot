@@ -49,8 +49,37 @@ pub fn open_core(
     palette: Option<GbPalette>,
     link: Option<u8>,
 ) -> Opened {
+    open_core_with_system_dir(root, core, platform, serial, colour, palette, link, None)
+}
+
+/// 与 [`open_core`] 相同，但可以**覆盖 system/BIOS 目录**。
+///
+/// 街机与 NeoGeo 的 BIOS 按设计放在 `BIOS/fbneo/`（`neogeo.zip` 等），而模拟器
+/// 的默认 system 目录是 `BIOS/`。调用方（`session::spawn_core`）用
+/// `arcade::launch_plan().system_dir` 把 `BIOS/fbneo` 优先交给核心，其余机种
+/// 仍传 `None`，走的还是原来的 `BIOS/`。
+pub fn open_core_with_system_dir(
+    root: &Path,
+    core: Core,
+    platform: Platform,
+    serial: &str,
+    colour: bool,
+    palette: Option<GbPalette>,
+    link: Option<u8>,
+    system_dir: Option<&Path>,
+) -> Opened {
     let paths = candidates(root, core);
-    match open_named(root, core, platform, serial, colour, palette, link, &paths) {
+    match open_named(
+        root,
+        core,
+        platform,
+        serial,
+        colour,
+        palette,
+        link,
+        &paths,
+        system_dir,
+    ) {
         Some(core) => Opened { core, named: true },
         None => {
             report_missing(core, &paths);
@@ -82,7 +111,7 @@ pub fn open_core_for_palette(
     palette: Option<GbPalette>,
     paths: &[PathBuf],
 ) -> Box<dyn RetroCore> {
-    open_named(root, core, platform, serial, colour, palette, None, paths).unwrap_or_else(|| {
+    open_named(root, core, platform, serial, colour, palette, None, paths, None).unwrap_or_else(|| {
         report_missing(core, paths);
         Box::new(MockCore::new())
     })
@@ -97,8 +126,11 @@ fn open_named(
     palette: Option<GbPalette>,
     link: Option<u8>,
     paths: &[PathBuf],
+    system_dir: Option<&Path>,
 ) -> Option<Box<dyn RetroCore>> {
-    let bios = root::bios_dir(root);
+    let bios = system_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root::bios_dir(root));
     let saves = root::saves_dir(root);
     for path in paths {
         if !path.exists() {

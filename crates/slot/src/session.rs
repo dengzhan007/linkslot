@@ -13,7 +13,7 @@ use crate::app::{App, FollowAnswer, Phase};
 use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
 use crate::rom_id::Digest;
-use crate::core::open_core;
+use crate::core::open_core_with_system_dir;
 use crate::emu::{CoreState, EmuHandle, Speed};
 use crate::frames::FrameRef;
 use crate::input::Pad;
@@ -918,7 +918,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         ));
         let palette = crate::core::palette_for(self.app.gb_palette(), platform, &rom, player);
         self.app.set_palette_live(palette.is_some());
-        let opened = open_core(
+        // 街机的 BIOS 在 `BIOS/fbneo/`：用 `launch_plan` 算出的 system 目录覆盖
+        // 默认的 `BIOS/`；其余机种拿到 `None`，行为与以前一致。
+        let system_dir = crate::arcade::launch_plan(&self.root, platform, stem, "").system_dir;
+        let opened = open_core_with_system_dir(
             &self.root,
             core,
             platform,
@@ -926,6 +929,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.app.colour_correction(),
             palette,
             player,
+            system_dir.as_deref(),
         );
         self.app.set_named_core(opened.named);
         launch("core opened");
