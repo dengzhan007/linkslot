@@ -140,10 +140,15 @@ fn one_record_activates_both_platforms() {
     assert_eq!(carts[1].platform, Platform::Neogeo);
     assert_eq!(carts[1].stem, "b");
 
-    // ZIP 不是卡带：扫描不该去解读 ROM 头，标题必须停留在空串（货架会用
-    // 文件名兜底），而不是被 ZIP 字节里的乱码改写。
+    // ZIP 不是卡带：扫描不该去解读 ROM 头。Phase 3 起街机的标题**来自 DAT**
+    // （这里是"没有 DAT"的情形），所以标题等于文件名 stem，而不是 ZIP 字节里
+    // 那段乱码——文件名兜底与"没读 ROM 头"这两件事同时成立。
     for cart in &carts {
-        assert_eq!(cart.title, "", "{} 读了 ZIP 的「头」", cart.stem);
+        assert_eq!(
+            cart.title, cart.stem,
+            "{} 的标题不是文件名兜底，可能是读了 ZIP 的「头」",
+            cart.stem
+        );
         assert_eq!(cart.code, "");
     }
 }

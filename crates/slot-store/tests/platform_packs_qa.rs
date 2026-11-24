@@ -587,7 +587,19 @@ fn qa09_an_arcade_zip_never_gets_a_rom_header_title() {
         .expect("街机 ZIP 没被扫出来");
     assert_eq!(arcade.platform, Platform::Arcade);
     assert_eq!(arcade.stem, "Header Soup", "名字只由文件名决定");
-    assert_eq!(arcade.title, "", "扫描阶段就写进了 ROM 头标题");
+    // Phase 3 起，街机的 `title` 是 DAT 的标题，缺 DAT 时退化成文件名 stem
+    // （任务书 D-4）。没装 DAT 的卡上因此应当**恰好**等于文件名——这比旧契约
+    // 的 `""` 更硬：夹具在 GBA 与 GB 两个偏移都写了可读标题，只要扫描器真的去
+    // 解 ZIP 的"头"，这里就会是 `POKEMON EMER` 或 `TETRIS`。
+    assert_eq!(
+        arcade.title, "Header Soup",
+        "没装 DAT 时标题应当等于文件名，而不是 ZIP 字节里的可读头"
+    );
+    assert!(
+        arcade.title != "POKEMON EMER" && arcade.title != "TETRIS",
+        "ZIP 字节里的 ROM 头漏进了标题：{:?}",
+        arcade.title
+    );
     assert_eq!(arcade.code, "");
 
     // 把标题预置成"文件名 stem"，再走一遍货架会调用的 `read_header`：
@@ -785,4 +797,66 @@ fn qa10_builtin_scanning_is_unchanged_when_a_pack_is_active() {
     assert_eq!(&names[..6], &dormant[..], "内置机种的扫描结果被改变了");
     assert_eq!(names[6], "Arcade/a");
     assert_eq!(names[7], "NeoGeo/b");
+}
+
+// ---------------------------------------------------------------------------
+// 验收点 11（Phase 3 契约）：DAT 决定标题，缺 DAT 退化成文件名。
+// ---------------------------------------------------------------------------
+
+/// `qa09` 的另一半：它只证明"没 DAT 时标题不会被 ZIP 字节改写"，如果 DAT 整条
+/// 链路坏掉（永远返回空表），`qa09` 依然会绿而"标题来自 DAT"这个功能已经死了。
+/// 所以这里从反方向钉住：**有 DAT 时标题必须换成 DAT 的标题**，且 BIOS 集合
+/// 不占书架 —— 两条都只用扫描结果判断，不碰内部类型。
+#[test]
+fn qa11_a_dat_title_replaces_the_file_name_and_bios_sets_do_not() {
+    let dir = card();
+    let root = dir.path();
+    install_pack(root, &["arcade"]);
+    // BIOS 与一个真游戏同目录：真实卡上 neogeo.zip 就是这么放的。
+    write_file(&root.join("Games/Arcade/neogeo.zip"), b"PK\x03\x04 bios");
+    // DAT 的位置由平台包记录推导：extensions/platforms/<记录 id>/metadata/<平台小写>.dat.json。
+    let dat = root
+        .join("System/linkSlot/extensions/platforms/platform-arcade/metadata/arcade.dat.json");
+    write_file(
+        &dat,
+        json!({
+            "schema": 1,
+            "platform": "arcade",
+            "sets": [
+                {"set": "a", "title": "Alpha Attack", "system": "CPS-1", "year": "1991"},
+                {"set": "neogeo", "title": "NeoGeo BIOS", "system": "NEOGEO", "is_bios": true},
+            ],
+        })
+        .to_string()
+        .as_bytes(),
+    );
+
+    let listed = |root: &Path| -> Vec<(String, String)> {
+        scan_quiet(root)
+            .unwrap()
+            .into_iter()
+            .filter(|cart| cart.platform == Platform::Arcade)
+            .map(|cart| (cart.stem, cart.title))
+            .collect()
+    };
+
+    // 有 DAT：标题来自 DAT；BIOS 不出现。
+    assert_eq!(
+        listed(root),
+        vec![("a".to_string(), "Alpha Attack".to_string())],
+        "DAT 标题没生效，或 BIOS 集合占了书架"
+    );
+
+    // 删掉 DAT：DAT 只做增强不做门 —— 游戏还在，标题退回文件名。
+    std::fs::remove_file(&dat).unwrap();
+    let after = listed(root);
+    let alpha = after
+        .iter()
+        .find(|(stem, _)| stem == "a")
+        .unwrap_or_else(|| panic!("缺 DAT 时游戏被吞了：{after:?}"));
+    assert_eq!(
+        alpha.1, "a",
+        "缺 DAT 时标题没退回文件名，而是 {:?}",
+        alpha.1
+    );
 }

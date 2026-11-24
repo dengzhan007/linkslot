@@ -191,6 +191,73 @@ linkslot-pack-arcade-neogeo-v1.0.0.lsp
 
 `bin/`、`Config/`、别的包 id、别的核心目录一律拒绝。
 
+### DAT（set → 标题 / 机板）
+
+`metadata/<平台>.dat.json` 由 `build/fbneo_dat.py` 从 FBNeo 的 ClrMamePro XML DAT
+转换而来（Arcade 一份 8039 条、NeoGeo 一份 708 条）：
+
+```json
+{
+  "schema": 1,
+  "platform": "arcade",
+  "generated_from": {
+    "dat": "FinalBurn Neo (ClrMame Pro XML, Arcade only).dat",
+    "version": "1.0.0.03"
+  },
+  "sets": [
+    {
+      "set": "sf2",
+      "title": "Street Fighter II: The World Warrior (World 910522)",
+      "system": "CPS-1",
+      "year": "1991",
+      "parent": "",
+      "is_bios": false
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `schema` | 固定 `1` |
+| `platform` | `arcade` / `neogeo`；与文件所在平台一致 |
+| `generated_from.dat` / `.version` | 来源文件名与 DAT 版本，仅用于溯源 |
+| `sets[].set` | **必填**，等于 `Games/<平台>/<set>.zip` 的文件名（不含扩展名） |
+| `sets[].title` | 展示名；空则回退到 `set` |
+| `sets[].system` | 机板名（`CPS-1` / `CPS-2` / `NEOGEO` / `Konami` …）；来自 DAT 的 `sourcefile` |
+| `sets[].year` | 年份原样字符串（`1991` / `199?`），可为空 |
+| `sets[].players` | 人数，缺省 1 |
+| `sets[].orientation` | `horizontal`（缺省）/ `vertical` |
+| `sets[].parent` | 该 set 的母版；空表示它自己就是母版（来自 DAT 的 `cloneof`） |
+| `sets[].is_bios` | BIOS 集合：不进书架，但运行时可能被别的 set 依赖 |
+
+**扫描怎么用它**：`is_bios` 跳过；`parent` 的 zip 也在卡上时跳过 clone（收进
+"版本"子菜单，由母版代表）；`parent` 不在卡上时**保留**该 clone 并记一行警告
+（只装了一个改版的用户仍然能玩到）。
+
+生成方式：
+
+```bash
+python3 build/fbneo_dat.py \
+  --dat "vendor/fbneo/dats/FinalBurn Neo (ClrMame Pro XML, Arcade only).dat" \
+  --platform arcade --out dist/platforms/arcade.dat.json
+python3 build/fbneo_dat.py \
+  --dat "vendor/fbneo/dats/FinalBurn Neo (ClrMame Pro XML, Arcade only).dat" \
+  --platform neogeo --out dist/platforms/neogeo.dat.json
+```
+
+同一份 DAT 出两个平台：`arcade` 排除 `sourcefile` 以 `neogeo/` 开头的条目，
+`neogeo` 只保留它们。
+
+**缺 DAT / 坏 DAT 的兜底**：DAT 只做增强，不做门。
+
+- 没有 DAT、JSON 解析失败、字段类型不对、`sets` 超过 200 000 条 → 当成"没有
+  DAT"，记一行日志，不出错、不清库；
+- DAT 缺失或损坏不会阻止扫描：标题回退为文件名，BIOS/clone 过滤降级（BIOS
+  集合可能作为普通游戏出现）。包作者应始终随包提供两份 DAT；
+- 某个 set 不在 DAT 里 → 照常出现在书架，标题用文件名；
+- 因此 DAT 可以后补：装好平台包先玩，DAT 到了再刷新一次库就有标题和机板。
+
 ### 限制与规则
 
 - 单文件 ≤ 96 MiB、解压总量 ≤ 128 MiB（FBNeo 的 aarch64 `.so` 是 79.6 MiB）；

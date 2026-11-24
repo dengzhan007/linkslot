@@ -1,3 +1,4 @@
+pub mod arcade_dat;
 mod atomic;
 pub mod bindings;
 pub mod cart_color;
@@ -41,6 +42,7 @@ pub use gba::{header_clean, header_code, header_title, header_title_code};
 pub use language::{
     language_mtime, language_path, read_language, read_language_code, write_language, LANGUAGE_FILE,
 };
+pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
 pub use slot_model::{Machine, MachineId, Platform};
 pub use ring::{StateEntry, StateRing, RING_MAX};
