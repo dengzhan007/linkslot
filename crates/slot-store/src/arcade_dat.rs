@@ -85,6 +85,21 @@ impl Catalog {
         }
     }
 
+    /// 用一组条目直接建表。
+    ///
+    /// 给测试与将来的导入器用（`load` 只认卡上的 DAT 文件）；同名 set 后者覆盖
+    /// 前者，与 `HashMap::insert` 的语义一致。
+    pub fn from_entries(platform: Platform, entries: Vec<Entry>) -> Catalog {
+        let mut map = HashMap::with_capacity(entries.len());
+        for entry in entries {
+            map.insert(entry.set.clone(), entry);
+        }
+        Catalog {
+            entries: map,
+            platform,
+        }
+    }
+
     /// 读某平台的 DAT；任何问题都退化成空表（不 panic）。
     ///
     /// **降级时会打一条带结论的警告**（每次加载一条）：DAT 只做增强，所以缺了

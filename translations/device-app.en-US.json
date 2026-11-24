@@ -10,6 +10,7 @@
     "device.app.cheats.undo_save": "Undo save",
     "device.app.clock.thread_gone": "The clock thread exited",
     "device.app.common.back": "Back",
+    "device.app.common.favorite": "Favorite",
     "device.app.common.cancel": "Cancel",
     "device.app.common.cancelled": "Cancelled",
     "device.app.common.delete": "Delete",
@@ -406,6 +407,23 @@
     "device.app.confirm.delete_again_title": "Delete cartridge",
     "device.app.confirm.delete_again_heading": "Delete this cartridge?",
     "device.app.confirm.delete_again_body": "The game, cover and intro are removed; saves are kept. This cannot be undone.",
-    "device.app.confirm.delete_again_hint": "A Delete · B Cancel"
+    "device.app.confirm.delete_again_hint": "A Delete · B Cancel",
+    "device.app.arcade.title": "Arcade",
+    "device.app.arcade.neogeo": "NeoGeo",
+    "device.app.arcade.boards": "{n} boards",
+    "device.app.arcade.rack": "JAMMA PCB RACK",
+    "device.app.arcade.select_boards": "←→ SELECT",
+    "device.app.arcade.insert": "A INSERT",
+    "device.app.arcade.enter": "A ENTER",
+    "device.app.arcade.service": "START SERVICE",
+    "device.app.arcade.free_play": "FREE PLAY",
+    "device.app.arcade.filter_all": "ALL",
+    "device.app.arcade.bios_missing": "BIOS MISSING: neogeo.zip",
+    "device.app.arcade.orientation_h": "4:3 LANDSCAPE",
+    "device.app.arcade.orientation_v": "3:4 PORTRAIT",
+    "device.app.arcade.set": "SET: {set} · {core}",
+    "device.app.arcade.no_boards": "NO BOARDS",
+    "device.app.arcade.cabinet_switch": "CABINET",
+    "device.app.arcade.filter": "FILTER"
   }
 }

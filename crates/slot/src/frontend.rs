@@ -246,6 +246,9 @@ pub struct Frontend {
     transfer_shown: Option<u32>,
     transfer_blank_tex: Option<TexId>,
     transfer_blank_key: Option<String>,
+    /// 主界面的文字纹理：与 `ArcadeView` 配套，视图不变就不重建。
+    arcade_shown: Option<crate::app::ArcadeView>,
+    arcade_texs: Vec<TexId>,
 }
 
 struct IntroVideoJob {
@@ -436,6 +439,8 @@ impl Frontend {
             transfer_shown: None,
             transfer_blank_tex: None,
             transfer_blank_key: None,
+            arcade_shown: None,
+            arcade_texs: Vec::new(),
         }
     }
 
@@ -750,6 +755,37 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+        // 柜子上（书架里停住时）：A 进入，←→ 选柜。
+        let cabinet_left = sized_legend_faces(
+            compositor,
+            &[("←→", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
+        );
+        let cabinet_right = sized_legend_faces(
+            compositor,
+            &[("A", slot_i18n::t(lang, "device.app.arcade.enter"))],
+        );
+        self.session
+            .app_mut()
+            .set_cabinet_legend_faces(cabinet_left, cabinet_right);
+        // 主界面底栏。
+        let arcade_left = sized_legend_faces(
+            compositor,
+            &[
+                ("B", slot_i18n::t(lang, "device.app.common.back")),
+                ("←→", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
+                ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
+                ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
+                ("START", slot_i18n::t(lang, "device.app.arcade.service")),
+            ],
+        );
+        let arcade_right = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
+        );
+        self.session
+            .app_mut()
+            .set_arcade_legend_faces(arcade_left, arcade_right);
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
@@ -1045,6 +1081,37 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
+        // 柜子上（书架里停住时）：A 进入，←→ 选柜。
+        let cabinet_left = sized_legend_faces(
+            compositor,
+            &[("←→", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
+        );
+        let cabinet_right = sized_legend_faces(
+            compositor,
+            &[("A", slot_i18n::t(lang, "device.app.arcade.enter"))],
+        );
+        self.session
+            .app_mut()
+            .set_cabinet_legend_faces(cabinet_left, cabinet_right);
+        // 主界面底栏。
+        let arcade_left = sized_legend_faces(
+            compositor,
+            &[
+                ("B", slot_i18n::t(lang, "device.app.common.back")),
+                ("←→", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
+                ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
+                ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
+                ("START", slot_i18n::t(lang, "device.app.arcade.service")),
+            ],
+        );
+        let arcade_right = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
+        );
+        self.session
+            .app_mut()
+            .set_arcade_legend_faces(arcade_left, arcade_right);
         let transfer_left = sized_legend_faces(
             compositor,
             &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
@@ -1116,6 +1183,75 @@ impl Frontend {
             compositor.set_bezel(panel.0, panel.1, &rgba);
             eprintln!("slot: bezel {}", path.display());
         }
+    }
+
+    /// 主界面的文字纹理：视图（`ArcadeView`）不变就复用，变了才重建。
+    ///
+    /// 和 intro 卡一样，纹理按帧上传但不按帧创建：只有"选中块 / 筛选 / 计数"
+    /// 三者之一变了才动 GL。
+    fn sync_arcade(&mut self, compositor: &mut Compositor) {
+        let view = self.session.app().arcade_view();
+        if view.is_none() {
+            self.release_arcade(compositor);
+            return;
+        }
+        if self.arcade_shown == view {
+            return;
+        }
+        self.release_arcade(compositor);
+        let Some(view) = view else {
+            return;
+        };
+        let lang = self.session.app().language();
+        let accent = match view.header.starts_with("NeoGeo") {
+            true => slot_ui::collection_style::platform(slot_store::Platform::Neogeo),
+            false => slot_ui::collection_style::platform(slot_store::Platform::Arcade),
+        };
+        let ink = accent.on_dark;
+        let dim = [ink[0] / 2 + 40, ink[1] / 2 + 40, ink[2] / 2 + 40];
+
+        let mut faces = crate::app::ArcadeFaces::default();
+        if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
+            faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        for (index, label) in view.filters.iter().enumerate() {
+            if let Some(face) = arcade_text_face(label, 150, 16, 13.0, dim) {
+                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
+                faces.filters.push((index, tex, w, h));
+            }
+        }
+        if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
+            faces.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        if let Some(meta) = &view.meta {
+            if let Some(face) = arcade_text_face(meta, 340, 16, 13.0, dim) {
+                faces.meta = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
+        if let Some(set) = &view.set {
+            if let Some(face) = arcade_text_face(set, 340, 16, 12.0, dim) {
+                faces.set = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
+        if view.bios_missing {
+            let text = slot_i18n::t(lang, "device.app.arcade.bios_missing");
+            if let Some(face) = arcade_text_face(text, 340, 16, 13.0, [255, 96, 96]) {
+                faces.bios = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
+        self.session.app_mut().set_arcade_faces(faces);
+        self.arcade_shown = Some(view);
+    }
+
+    fn release_arcade(&mut self, compositor: &mut Compositor) {
+        if self.arcade_shown.is_none() && self.arcade_texs.is_empty() {
+            return;
+        }
+        for texture in self.arcade_texs.drain(..) {
+            compositor.delete_texture(texture);
+        }
+        self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
+        self.arcade_shown = None;
     }
 
     fn sync_transfer(&mut self, compositor: &mut Compositor) {
@@ -1686,6 +1822,7 @@ impl Frontend {
         sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
         self.sync_masks(compositor);
         self.sync_game_intro(compositor);
+        self.sync_arcade(compositor);
         self.sync_transfer(compositor);
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
@@ -2774,6 +2911,30 @@ fn intro_scrolling_face(
 }
 
 /// Text-only face in a chosen ink colour, used for the printed label.
+/// 主界面的一行文字 → 贴图。`fit` 会按宽度自动缩字号，长标题不会溢出。
+fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let font = slot_ui::text::label_font()?;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
+    Some(UndoFace { rgba, w, h })
+}
+
+/// 上传一张文字贴图并把它登记进 `texes`，退出主界面时一起释放。
+fn upload_sized(
+    compositor: &mut Compositor,
+    texes: &mut Vec<TexId>,
+    face: UndoFace,
+) -> (TexId, u32, u32) {
+    let (w, h) = (face.w, face.h);
+    let tex = compositor.create_texture(w, h, &face.rgba);
+    texes.push(tex);
+    (tex, w, h)
+}
+
 fn intro_label_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> UndoFace {
     let line_h = slot_ui::text::line_height(px).max(1.0);
     let visible = ((h as f32 / line_h).floor() as usize).max(1);

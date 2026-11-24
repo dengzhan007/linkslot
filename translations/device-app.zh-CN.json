@@ -10,6 +10,7 @@
     "device.app.cheats.undo_save": "撤销存档",
     "device.app.clock.thread_gone": "校时线程已退出",
     "device.app.common.back": "返回",
+    "device.app.common.favorite": "收藏",
     "device.app.common.cancel": "取消",
     "device.app.common.cancelled": "已取消",
     "device.app.common.delete": "删除",
@@ -406,6 +407,23 @@
     "device.app.confirm.delete_again_title": "删除卡带",
     "device.app.confirm.delete_again_heading": "确定要删除这张卡带吗？",
     "device.app.confirm.delete_again_body": "游戏文件、封面和介绍会一起移除；存档会保留。此操作无法撤销。",
-    "device.app.confirm.delete_again_hint": "A 确认删除 · B 取消"
+    "device.app.confirm.delete_again_hint": "A 确认删除 · B 取消",
+    "device.app.arcade.title": "街机",
+    "device.app.arcade.neogeo": "NeoGeo",
+    "device.app.arcade.boards": "{n} 块基板",
+    "device.app.arcade.rack": "JAMMA PCB 架",
+    "device.app.arcade.select_boards": "←→ 选板",
+    "device.app.arcade.insert": "A 插板",
+    "device.app.arcade.enter": "A 进入",
+    "device.app.arcade.service": "START 服务",
+    "device.app.arcade.free_play": "FREE PLAY",
+    "device.app.arcade.filter_all": "全部",
+    "device.app.arcade.bios_missing": "BIOS 缺失：需要 neogeo.zip",
+    "device.app.arcade.orientation_h": "横屏 4:3",
+    "device.app.arcade.orientation_v": "竖屏 3:4",
+    "device.app.arcade.set": "SET: {set} · {core}",
+    "device.app.arcade.no_boards": "暂无基板",
+    "device.app.arcade.cabinet_switch": "选柜",
+    "device.app.arcade.filter": "筛选"
   }
 }

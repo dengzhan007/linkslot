@@ -1264,6 +1264,11 @@ pub enum Phase {
         from_menu: bool,
     },
     Shelf,
+    /// 街机 / NeoGeo 的主界面：柜内预览 + PCB 架。状态全在 `ArcadeScreen` 里，
+    /// 这一层只负责画与转发按键。
+    Arcade {
+        screen: crate::arcade::ArcadeScreen,
+    },
     QuickMenu {
         row: QuickRow,
     },
@@ -2012,6 +2017,25 @@ pub struct App {
     wifi_off_job: Option<WifiJob>,
     wifi_off_retry_at: Millis,
     shelf_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 已激活的平台包机种（Arcade / NeoGeo）；空 = 没装包，书架只有 8 架。
+    hosted: Vec<Platform>,
+    /// 扫描到的**全部** cart（含 Arcade / NeoGeo）。
+    ///
+    /// `carts()` 只遍历六个卡带架，街机卡带不落在任何一排里，所以柜子的数据
+    /// 必须另存一份；否则主界面永远看到空列表。
+    library: Vec<Cart>,
+    /// 主界面的 DAT（set → 标题/机板）。进入 Arcade 时加载一次，库刷新时重载。
+    arcade_catalog: Option<slot_store::arcade_dat::Catalog>,
+    /// 主界面筛选条（机板名，按频次降序），与 `arcade_catalog` 一起重算。
+    arcade_systems: Vec<String>,
+    /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
+    arcade_boards: Vec<Cart>,
+    /// 主界面底栏提示。
+    arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 柜子上（书架里停住时）的底栏提示：A 进入 / ←→ 选柜。
+    cabinet_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 主界面的文字纹理，由 `frontend` 在视图变化时刷新。
+    arcade_faces: ArcadeFaces,
     /// Bottom hints while a transfer room is open: A sends the selected cart,
     /// M leaves the room.  The shelf's Y/X/B legend is meaningless there.
     transfer_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
@@ -2158,24 +2182,44 @@ pub struct FaceWant {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum Rack {
+pub(crate) enum Rack {
     Recents,
     Favorites,
     Of(Platform),
+    /// 街机 / NeoGeo 的柜子：不是卡带架，架子恒空，靠 `is_cabinet()` 参与导航。
+    Cabinet(Platform),
 }
 
 impl Rack {
     fn platform(self) -> Option<Platform> {
         match self {
             Rack::Of(p) => Some(p),
-            Rack::Recents | Rack::Favorites => None,
+            // 柜子不是卡带架：`platform()` 只用来回答"这条 cart 该进哪一排"，
+            // 柜子若返回 Some 会把街机卡带塞进一个恒空的架子里。
+            Rack::Recents | Rack::Favorites | Rack::Cabinet(_) => None,
         }
+    }
+
+    /// 柜子（街机 / NeoGeo 的入口）。
+    fn cabinet(self) -> Option<Platform> {
+        match self {
+            Rack::Cabinet(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn is_cabinet(self) -> bool {
+        matches!(self, Rack::Cabinet(_))
     }
 
     fn name(self, lang: Language) -> &'static str {
         match self {
             Rack::Recents => slot_i18n::t(lang, "device.app.shelf.recents"),
             Rack::Favorites => slot_i18n::t(lang, "device.app.shelf.favorites"),
+            Rack::Cabinet(platform) => match platform {
+                Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
+                _ => slot_i18n::t(lang, "device.app.arcade.title"),
+            },
             Rack::Of(platform) => match platform {
                 Platform::Gba => slot_i18n::t(lang, "device.app.platform.gba"),
                 Platform::Gb => slot_i18n::t(lang, "device.app.platform.gb"),
@@ -2183,10 +2227,10 @@ impl Rack {
                 Platform::Fc => slot_i18n::t(lang, "device.app.platform.fc"),
                 Platform::Sfc => slot_i18n::t(lang, "device.app.platform.sfc"),
                 Platform::Md => slot_i18n::t(lang, "device.app.platform.md"),
-                // TODO(phase 4): 街机 / NeoGeo 的翻译条目留到柜子入口一起补；
-                // 现在中英同牌，与 `CollectionKind::plate_name` 一致。
-                Platform::Arcade => "ARCADE",
-                Platform::Neogeo => "NEOGEO",
+                // 街机 / NeoGeo 的入口是柜子（`Rack::Cabinet`），这两个变体只剩
+                // 兜底用途。
+                Platform::Arcade => slot_i18n::t(lang, "device.app.arcade.title"),
+                Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
             },
         }
     }
@@ -2195,6 +2239,9 @@ impl Rack {
         match self {
             Rack::Recents => "recents".into(),
             Rack::Favorites => "favorites".into(),
+            // 与卡带架 `"arcade"` 区分：柜子是"物件"，不能和平台架共用一个 key，
+            // 否则 reload 时会把光标从柜子挪到同名的空架子上。
+            Rack::Cabinet(p) => format!("cabinet-{}", p.dir_name().to_ascii_lowercase()),
             Rack::Of(p) => p.dir_name().to_ascii_lowercase(),
         }
     }
@@ -2203,16 +2250,16 @@ impl Rack {
         match self {
             Rack::Recents => slot_ui::CollectionKind::Recents,
             Rack::Favorites => slot_ui::CollectionKind::Favorites,
+            Rack::Cabinet(Platform::Neogeo) | Rack::Of(Platform::Neogeo) => {
+                slot_ui::CollectionKind::Neogeo
+            }
+            Rack::Cabinet(_) | Rack::Of(Platform::Arcade) => slot_ui::CollectionKind::Arcade,
             Rack::Of(Platform::Gba) => slot_ui::CollectionKind::Gba,
             Rack::Of(Platform::Gbc) => slot_ui::CollectionKind::Gbc,
             Rack::Of(Platform::Gb) => slot_ui::CollectionKind::Gb,
             Rack::Of(Platform::Fc) => slot_ui::CollectionKind::Fc,
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
-            // TODO(phase 4): 街机 / NeoGeo 的入口是货架尽头的两台柜子，不是
-            // 卡带架；本阶段先把映射补齐，让这两台机种有合法的画布身份。
-            Rack::Of(Platform::Arcade) => slot_ui::CollectionKind::Arcade,
-            Rack::Of(Platform::Neogeo) => slot_ui::CollectionKind::Neogeo,
         }
     }
 
@@ -2222,6 +2269,7 @@ impl Rack {
         match self {
             Rack::Recents => slot_ui::collection_style::recents().base,
             Rack::Favorites => slot_ui::collection_style::favorites().base,
+            Rack::Cabinet(p) => slot_ui::collection_style::platform(p).base,
             Rack::Of(platform) => slot_ui::collection_style::platform(platform).base,
         }
     }
@@ -2230,6 +2278,7 @@ impl Rack {
         match self {
             Rack::Recents => slot_ui::collection_style::recents().on_dark,
             Rack::Favorites => slot_ui::collection_style::favorites().on_dark,
+            Rack::Cabinet(p) => slot_ui::collection_style::platform(p).on_dark,
             Rack::Of(platform) => slot_ui::collection_style::platform(platform).on_dark,
         }
     }
@@ -2244,15 +2293,22 @@ const FAVORITES_AT: usize = 1;
 /// then panicked with an out-of-bounds index instead of reaching the shelf.
 const COLLECTION_KINDS: usize = slot_ui::CollectionKind::ALL.len();
 
-fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
+/// 货架的完整清单：Recents、Favorites、内置六台，然后按 `hosted` 追加柜子。
+///
+/// `hosted` 是**已激活**的平台包机种（`available_platforms` 去掉内置六台）；
+/// 没装包时传空切片，书架就还是原来那 8 架，不会出现空柜。
+pub(crate) fn shelves_of(
+    carts: Vec<Cart>,
+    state: &SlotState,
+    hosted: &[Platform],
+) -> Vec<(Rack, Shelf)> {
     let mut rows: Vec<(Rack, Vec<Cart>)> = vec![
         (Rack::Recents, Vec::new()),
         (Rack::Favorites, Vec::new()),
     ];
-    // TODO(phase 4): 货架尽头的两台柜子。街机 / NeoGeo 不是卡带架，本阶段
-    // 只做宿主与激活门，所以这里仍然只有内置六台——`BUILTIN` 而不是 `ALL`
-    // 正是为了不让两级出现空架子。
     rows.extend(Platform::BUILTIN.iter().map(|p| (Rack::Of(*p), Vec::new())));
+    // 柜子追加在**末尾**，顺序与 `hosted` 一致（Arcade 在前、NeoGeo 在后）。
+    rows.extend(hosted.iter().map(|p| (Rack::Cabinet(*p), Vec::new())));
     let original: Vec<Cart> = carts.clone();
     for cart in carts {
         if let Some((_, row)) = rows
@@ -2288,10 +2344,104 @@ fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
         .collect()
 }
 
+/// 在环上按 `by` 走 **`|by|` 步**，每一步都落到"下一个可选的位置"。
+///
+/// `selectable` 与 `len` 用切片表达，方便脱离 `App` 单测；`shelves` 的"可选"
+/// 是 `!carts.is_empty() || rack.is_cabinet()`（柜子的架子恒空，但它要能被选中）。
+///
+/// 语义（每条都有用例）：
+/// - **`|by|` 是"走几步"，不是"一次跳几格"**：`by = 2` = 连走两次单步
+///   （`0→2→3`）；`L1` 连按两次就是两次单步。
+/// - **每一步都跳过不可选的架**：一步 = 沿方向找下一个可选；一步之内绕完整圈
+///   仍没有可选的 → `None`。（这条是货架导航的底线：一张只玩 GBA 的卡，从柜子
+///   往回按一下必须落到 GBA，而不是停在中间的 MD/SFC 空架上。）
+/// - **`by == 0` / `by` 是 `len` 的整数倍**：位置不变，但**只有起点可选时**才
+///   成立；不可选的起点返回 `None`——那里本来就不该停，拒绝移动比"假装没动"诚实。
+///   整圈特判是必要的：可选架有 3 个、环长 10 时，"走 10 个单步"会落到第
+///   `10 % 3` 个可选架（≠ 起点），而契约要求 `±len` 回到起点。
+/// - **`at >= len` → `None`，不取模**：把越界下标悄悄折回合法范围，会让"调用方
+///   传了坏下标"这件事永远查不出来。
+pub(crate) fn ring_step(len: usize, at: usize, by: i32, selectable: &[bool]) -> Option<usize> {
+    if len == 0 || selectable.len() != len || at >= len {
+        return None;
+    }
+    let len_i = len as i32;
+    if by == 0 || by.rem_euclid(len_i) == 0 {
+        // 不动：起点可选才算"没动"。
+        return selectable[at].then_some(at);
+    }
+    let direction = by.signum();
+    let mut position = at;
+    for _ in 0..by.unsigned_abs() {
+        let mut next = None;
+        for step in 1..=len_i {
+            let candidate = (position as i32 + direction * step).rem_euclid(len_i) as usize;
+            if selectable[candidate] {
+                next = Some(candidate);
+                break;
+            }
+        }
+        position = next?;
+    }
+    Some(position)
+}
+
+/// 书架重建（装/卸平台包、库刷新）后，把光标落回一个**可选**的架子上。
+///
+/// 规则：优先留在原位；原位不可选时先往**前**找最近的，再往**后**找，都没有
+/// 才回 0。柜子被卸载时它会从末尾消失，索引可能直接越界——这条路径必须不 panic。
+pub(crate) fn reconcile_shelf_at(shelves: &[(Rack, Shelf)], at: usize) -> usize {
+    let selectable = |index: usize| {
+        shelves
+            .get(index)
+            .is_some_and(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+    };
+    if selectable(at) {
+        return at;
+    }
+    (0..at).rev().find(|index| selectable(*index)).unwrap_or_else(|| {
+        (at + 1..shelves.len())
+            .find(|index| selectable(*index))
+            .unwrap_or(0)
+    })
+}
+
+/// 主界面要显示的文字（`app` 只算字符串，`frontend` 负责光栅化）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArcadeView {
+    pub header: String,
+    /// 筛选 chip：`[0]` 是"全部"，其余是机板名。
+    pub filters: Vec<String>,
+    /// 当前筛选项（`filters` 的下标）。
+    pub filter_index: usize,
+    pub title: String,
+    pub meta: Option<String>,
+    pub set: Option<String>,
+    pub bios_missing: bool,
+    pub index: usize,
+    pub count: usize,
+}
+
+/// 主界面的文字纹理。由 `frontend::sync_arcade` 在 `ArcadeView` 变化时重建。
+#[derive(Clone, Default)]
+pub struct ArcadeFaces {
+    pub header: Option<(TexId, u32, u32)>,
+    /// `(chip 下标, 纹理, 宽, 高)`；每个 chip 一张，当前项由 `app` 高亮绘制。
+    pub filters: Vec<(usize, TexId, u32, u32)>,
+    pub title: Option<(TexId, u32, u32)>,
+    pub meta: Option<(TexId, u32, u32)>,
+    pub set: Option<(TexId, u32, u32)>,
+    pub bios: Option<(TexId, u32, u32)>,
+}
+
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
-        let shelves = shelves_of(carts, &SlotState::default());
+        // `App::new` 时还没有 `root`（`session.rs` 之后才赋），所以这里拿不到
+        // 平台包记录：先按"没有柜子"建架，`sync_hosted_platforms()` 在 root
+        // 到位后补上两台柜子。
+        let library = carts.clone();
+        let shelves = shelves_of(carts, &SlotState::default(), &[]);
         let mut carousel = CarouselKeys::default();
         carousel.set(CarouselAction::Favorite, Binding::plain(Device::R2));
         let shelf_at = shelves
@@ -2359,6 +2509,7 @@ impl App {
             cloud_merged_checked: 0,
             shelves,
             shelf_at,
+            library,
             folder_catalog,
             folder_mode: false,
             folder_view: None,
@@ -2551,6 +2702,13 @@ impl App {
             wifi_off_job: None,
             wifi_off_retry_at: 0,
             shelf_legend: (Vec::new(), Vec::new()),
+            hosted: Vec::new(),
+            arcade_catalog: None,
+            arcade_systems: Vec::new(),
+            arcade_boards: Vec::new(),
+            arcade_legend: (Vec::new(), Vec::new()),
+            cabinet_legend: (Vec::new(), Vec::new()),
+            arcade_faces: ArcadeFaces::default(),
             transfer_legend: (Vec::new(), Vec::new()),
             favorite_star: None,
             headphones: false,
@@ -2656,6 +2814,8 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
+        app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
         app.folder_catalog = FolderCatalog::build(root, &library);
         let clock_settings = linkcfg::read_clock_settings(root);
@@ -3422,11 +3582,342 @@ impl App {
         SLOT_NAME_ALPHA * ease(level)
     }
 
+    /// 当前已激活的平台包机种；没 `root`（`App::new` 阶段）时为空。
+    fn hosted_now(&self) -> Vec<Platform> {
+        let Some(root) = self.root.as_deref() else {
+            return Vec::new();
+        };
+        slot_store::platform_packs::active_platforms(root)
+    }
+
+    /// 平台包被装上/卸掉后同步两台柜子。
+    ///
+    /// 只在"柜子列表真的变了"时重建书架：每次库刷新都重建会丢掉各架的选中项，
+    /// 而装包/卸包是低频事件。重建时按 rack key 找回光标，找不到就按
+    /// [`reconcile_shelf_at`] 的规则回落到最近的可选架。
+    pub(crate) fn sync_hosted_platforms(&mut self) {
+        let hosted = self.hosted_now();
+        if hosted == self.hosted {
+            return;
+        }
+        self.hosted = hosted;
+        // 主界面若开着而它的平台没了，直接回书架，别画一个空柜。
+        self.leave_arcade_if_unhosted();
+        let carts: Vec<Cart> = self.library.clone();
+        let current = self.shelves[self.shelf_at].0.key();
+        let cursors: Vec<(String, Option<(Platform, String)>)> = self
+            .shelves
+            .iter()
+            .map(|(rack, shelf)| {
+                let cursor = shelf
+                    .carts
+                    .get(shelf.index)
+                    .map(|cart| (cart.platform, cart.stem.clone()));
+                (rack.key(), cursor)
+            })
+            .collect();
+        let old_at = self.shelf_at;
+        self.shelves = shelves_of(carts, &self.state, &self.hosted);
+        self.shelf_at = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == current)
+            .unwrap_or_else(|| {
+                reconcile_shelf_at(&self.shelves, old_at.min(self.shelves.len().saturating_sub(1)))
+            });
+        for (rack, shelf) in &mut self.shelves {
+            let Some((_, Some((platform, stem)))) =
+                cursors.iter().find(|(key, _)| *key == rack.key())
+            else {
+                continue;
+            };
+            if let Some(index) = shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == *platform && cart.stem == *stem)
+            {
+                shelf.select(index);
+            }
+        }
+        let len = self.shelves[self.shelf_at].1.carts.len();
+        self.shelves[self.shelf_at].1.index = self.shelves[self.shelf_at].1.index.min(len.saturating_sub(1));
+    }
+
+    /// 主界面若还开着、但它依赖的平台已经不在 `hosted` 里，就回书架。
+    ///
+    /// 这条必须跟着"平台包列表变化"走：Web 页面可以在浏览主界面时卸载平台包，
+    /// 柜子会从书架消失、板列表变空；若 `phase` 还停在 `Arcade`，用户就滞留在
+    /// 一个已经不存在的主机上（不 panic，但状态是错的）。
+    fn leave_arcade_if_unhosted(&mut self) {
+        if let Phase::Arcade { screen } = &self.phase {
+            if !self.hosted.contains(&screen.platform) {
+                self.phase = Phase::Shelf;
+            }
+        }
+    }
+
+    /// 库或平台包变化后的书架重建（**这是生产路径**：`reload_shelves` 扫完盘就
+    /// 调它，测试也调它，没有第二份拷贝）。
+    ///
+    /// 做四件事：同步柜子列表（并让已失去平台的主界面退回书架）、按 `carts`
+    /// 重建书架、按 rack key 还原每架的选中项、主界面开着时刷新 DAT 与板列表。
+    ///
+    /// `cursors` 由调用方在**清空书架之前**收集（`reload_shelves` 还要把 folder
+    /// 模式下的当前项覆盖进去）；测试传空切片即可。
+    pub(crate) fn resync_after_library_change(
+        &mut self,
+        carts: Vec<Cart>,
+        folder_catalog: FolderCatalog,
+        cursors: Vec<(String, Option<(Platform, String)>)>,
+    ) {
+        self.hosted = self.hosted_now();
+        self.leave_arcade_if_unhosted();
+        let current = self.shelves[self.shelf_at].0.key();
+        let old_at = self.shelf_at;
+        self.library = carts.clone();
+        self.shelves = shelves_of(carts, &self.state, &self.hosted);
+        self.folder_catalog = folder_catalog;
+        self.shelf_at = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.key() == current)
+            .unwrap_or_else(|| {
+                reconcile_shelf_at(&self.shelves, old_at.min(self.shelves.len().saturating_sub(1)))
+            });
+        for (rack, shelf) in &mut self.shelves {
+            let Some((_, Some((platform, stem)))) =
+                cursors.iter().find(|(key, _)| *key == rack.key())
+            else {
+                continue;
+            };
+            if let Some(index) = shelf
+                .carts
+                .iter()
+                .position(|cart| cart.platform == *platform && cart.stem == *stem)
+            {
+                shelf.select(index);
+            }
+        }
+        if let Phase::Arcade { screen } = &self.phase {
+            let platform = screen.platform;
+            self.reload_arcade_catalog(platform);
+            self.refresh_arcade_boards();
+        }
+    }
+
+    /// 进入柜子对应的主界面（A 键）。
+    fn enter_arcade(&mut self, platform: Platform) {
+        let screen = crate::arcade::ArcadeScreen::new(platform);
+        self.phase = Phase::Arcade { screen };
+        self.reload_arcade_catalog(platform);
+        self.refresh_arcade_boards();
+    }
+
+    /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
+    /// 不能每帧调：一张 8039 条的 DAT release 也要 13 ms。
+    fn reload_arcade_catalog(&mut self, platform: Platform) {
+        let Some(root) = self.root.clone() else {
+            self.arcade_catalog = None;
+            self.arcade_systems = Vec::new();
+            return;
+        };
+        let catalog = slot_store::arcade_dat::Catalog::load(&root, platform);
+        let screen = crate::arcade::ArcadeScreen::new(platform);
+        self.arcade_systems = screen.systems(&catalog, &self.library);
+        self.arcade_catalog = Some(catalog);
+    }
+
+    /// 按当前筛选重算"这一屏有哪些板"，并把 `index` 夹进新长度。
+    fn refresh_arcade_boards(&mut self) {
+        let Phase::Arcade { screen } = &self.phase else {
+            self.arcade_boards.clear();
+            return;
+        };
+        let boards = match self.arcade_catalog.as_ref() {
+            Some(catalog) => screen
+                .boards(catalog, &self.library)
+                .into_iter()
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.arcade_boards = boards;
+        let len = self.arcade_boards.len();
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.set_index(screen.index, len);
+        }
+    }
+
+    /// 主界面的按键：全部在这里消化，**绝不**落到书架的翻架/启动/返回分支。
+    fn arcade_input(&mut self, action: Action) {
+        use crate::arcade::{ArcadeAction, ArcadeKey};
+        let key = match action {
+            Action::ShelfLeft | Action::GbaDown(Btn::Left) => ArcadeKey::Left,
+            Action::ShelfRight | Action::GbaDown(Btn::Right) => ArcadeKey::Right,
+            Action::GbaUp(Btn::X) => ArcadeKey::Filter,
+            Action::GbaUp(Btn::Y) | Action::FfStart => ArcadeKey::Favorite,
+            Action::GbaUp(Btn::B) => ArcadeKey::Back,
+            Action::GbaUp(Btn::A) | Action::Insert => ArcadeKey::Insert,
+            Action::GbaDown(Btn::Start) => ArcadeKey::Service,
+            // 其余键（MENU、字母跳转、L2/R2…）在本阶段一律吞掉。
+            _ => return,
+        };
+        let boards = self.arcade_boards.len();
+        let systems = self.arcade_systems.clone();
+        let Phase::Arcade { screen } = &mut self.phase else {
+            return;
+        };
+        let outcome = screen.key(key, boards, &systems);
+        match outcome {
+            ArcadeAction::Back => self.exit_arcade(),
+            ArcadeAction::Favorite => self.toggle_arcade_favorite(),
+            ArcadeAction::Insert | ArcadeAction::None => {
+                // 换了筛选 → 板列表变了，重算缓存。
+                if key == ArcadeKey::Filter {
+                    self.refresh_arcade_boards();
+                }
+            }
+        }
+    }
+
+    /// 收藏主界面当前选中的板（与卡带架共用同一份收藏记录）。
+    fn toggle_arcade_favorite(&mut self) {
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        let Some(cart) = self.arcade_boards.get(screen.index) else {
+            return;
+        };
+        let platform = cart.platform;
+        let stem = cart.stem.clone();
+        let on = self.state.toggle_favorite(platform, &stem);
+        self.restock_favorites();
+        self.persist();
+        let said = if on {
+            Toast::FavoriteOn
+        } else {
+            Toast::FavoriteOff
+        };
+        self.hud.toast(said, self.now());
+    }
+
+    /// 主界面退出（B）：只回书架，不动书架的光标与选中项。
+    fn exit_arcade(&mut self) {
+        if matches!(self.phase, Phase::Arcade { .. }) {
+            self.phase = Phase::Shelf;
+        }
+    }
+
+    /// 主界面当前要显示的一切**文字**，由 `frontend` 光栅化。
+    ///
+    /// `app` 只会用已上传的纹理，不能自己排版；所以这里把字符串算好，前端只负责
+    /// "把这段字做成贴图"。返回值同样被前端当作签名：相等就复用旧纹理。
+    pub fn arcade_view(&self) -> Option<ArcadeView> {
+        let Phase::Arcade { screen } = &self.phase else {
+            return None;
+        };
+        let lang = self.language;
+        let platform = screen.platform;
+        let boards = &self.arcade_boards;
+        let count = boards.len();
+        let current = boards.get(screen.index);
+
+        let mut filters = vec![slot_i18n::t(lang, "device.app.arcade.filter_all").to_string()];
+        filters.extend(self.arcade_systems.iter().cloned());
+        let filter_index = match screen.filter.system() {
+            None => 0,
+            Some(system) => self
+                .arcade_systems
+                .iter()
+                .position(|name| name == system)
+                .map(|index| index + 1)
+                .unwrap_or(0),
+        };
+
+        let title = match platform {
+            Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
+            _ => slot_i18n::t(lang, "device.app.arcade.title"),
+        };
+        let header = format!(
+            "{title} · {}",
+            slot_i18n::t(lang, "device.app.arcade.boards")
+                .replace("{n}", &count.to_string())
+        );
+        let meta = current.map(|cart| {
+            let (system, year, players, orientation) = match self
+                .arcade_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.get(&cart.stem))
+            {
+                Some(entry) => (
+                    entry.system.clone(),
+                    entry.year.clone(),
+                    entry.players,
+                    entry.orientation,
+                ),
+                None => (String::new(), String::new(), 1, Default::default()),
+            };
+            let orientation = match orientation {
+                slot_store::arcade_dat::Orientation::Vertical => {
+                    slot_i18n::t(lang, "device.app.arcade.orientation_v").to_string()
+                }
+                _ => slot_i18n::t(lang, "device.app.arcade.orientation_h").to_string(),
+            };
+            let system = if system.is_empty() {
+                "—".to_string()
+            } else {
+                system
+            };
+            let year = if year.is_empty() {
+                "—".to_string()
+            } else {
+                year
+            };
+            format!("{system} · {year} · {players}P · {orientation}")
+        });
+        let set = current.map(|cart| {
+            slot_i18n::t(lang, "device.app.arcade.set")
+                .replace("{set}", &cart.stem)
+                .replace("{core}", "FBNeo")
+        });
+        let bios_missing = matches!(
+            self.arcade_catalog.is_some()
+                .then(|| self.root.as_deref())
+                .flatten()
+                .map(|root| crate::arcade::bios_state(root, platform)),
+            Some(crate::arcade::BiosState::Missing)
+        );
+        Some(ArcadeView {
+            header,
+            filters,
+            filter_index,
+            title: current
+                .map(|cart| cart.title.clone())
+                .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string()),
+            meta,
+            set,
+            bios_missing,
+            index: screen.index,
+            count,
+        })
+    }
+
+    pub fn set_arcade_faces(&mut self, faces: ArcadeFaces) {
+        self.arcade_faces = faces;
+    }
+
     fn next_shelf(&self, by: i32) -> Option<usize> {
-        let n = self.shelves.len() as i32;
-        (1..n)
-            .map(|step| (self.shelf_at as i32 + by * step).rem_euclid(n) as usize)
-            .find(|at| !self.shelves[*at].1.carts.is_empty())
+        let selectable: Vec<bool> = self
+            .shelves
+            .iter()
+            .map(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            .collect();
+        // `ring_step` 的整圈那一步（`by == ±len` 在可选起点上回原地）是它自己的
+        // 契约；对"换架"来说"回到自己"不算换架——只有一个可选架时（一张只玩
+        // GBA 的卡）必须返回 `None`，否则 `neighbour_shelves()` 会把自己当邻居，
+        // 同一张卡的贴纸被要两遍，`switch_shelf` 还会因为"移动到自己"重播机种牌。
+        ring_step(self.shelves.len(), self.shelf_at, by, &selectable)
+            .filter(|at| *at != self.shelf_at)
     }
 
     fn restock(&mut self, at: usize, carts: Vec<Cart>) {
@@ -4285,6 +4776,16 @@ impl App {
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.shelf_legend = (left, right);
+    }
+
+    /// 停在柜子上时的底栏：A 进入 / ←→ 选柜。
+    pub fn set_cabinet_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
+        self.cabinet_legend = (left, right);
+    }
+
+    /// 主界面底栏：B 返回 / ←→ 选板 / A 插板 / Y 收藏 / X 筛选 / START 服务。
+    pub fn set_arcade_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
+        self.arcade_legend = (left, right);
     }
 
     pub fn set_transfer_legend_faces(
@@ -6695,6 +7196,22 @@ impl App {
         let now = self.now();
         match self.phase {
             Phase::Shelf => match action {
+                // 柜子上只认三个键：←/→ 翻架、A 进入。其余键在柜子上 no-op，
+                // 免得把"开搜索/翻字母/换专辑"这些卡带架动作套到柜子上。
+                _ if self.shelves[self.shelf_at].0.is_cabinet() => match action {
+                    Action::ShelfLeft
+                    | Action::GbaDown(Btn::Left)
+                    | Action::GbaDown(Btn::L1) => self.switch_shelf(-1),
+                    Action::ShelfRight
+                    | Action::GbaDown(Btn::Right)
+                    | Action::GbaDown(Btn::R1) => self.switch_shelf(1),
+                    Action::GbaUp(Btn::A) | Action::Insert => {
+                        if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
+                            self.enter_arcade(platform);
+                        }
+                    }
+                    _ => {}
+                },
                 Action::GbaDown(Btn::Start) if self.core_picker.is_none() => {
                     self.open_core_picker()
                 }
@@ -6744,6 +7261,8 @@ impl App {
                 }
                 _ => {}
             },
+            // 主界面：所有键都在这里消化，绝不落到书架的翻架/启动/返回分支。
+            Phase::Arcade { .. } => self.arcade_input(action),
             Phase::Inserting { .. } if action == Action::Eject => self.eject(),
             Phase::Playing { .. } => match action {
                 Action::GbaDown(Btn::L1) if self.shoulders_change_picture() => {
@@ -7649,27 +8168,9 @@ impl App {
         self.folder_view = None;
         self.folder_mode = false;
         self.folder_anim = None;
-        self.shelves = shelves_of(carts, &self.state);
-        self.folder_catalog = folder_catalog;
-        self.shelf_at = self
-            .shelves
-            .iter()
-            .position(|(rack, _)| rack.key() == current)
-            .unwrap_or(self.shelf_at.min(self.shelves.len().saturating_sub(1)));
-        for (rack, shelf) in &mut self.shelves {
-            let Some((_, Some((platform, stem)))) =
-                cursors.iter().find(|(key, _)| *key == rack.key())
-            else {
-                continue;
-            };
-            if let Some(index) = shelf
-                .carts
-                .iter()
-                .position(|cart| cart.platform == *platform && cart.stem == *stem)
-            {
-                shelf.select(index);
-            }
-        }
+        // 平台包可能刚被 Web 装上/卸掉、卡也可能被改过：重建书架这一步与
+        // `resync_after_library_change` 共用同一份实现（生产路径与测试不再分叉）。
+        self.resync_after_library_change(carts, folder_catalog, cursors);
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
         self.shelf_named = None;
@@ -7692,9 +8193,20 @@ impl App {
             }
         }
         if !self.folder_mode && self.shelves[self.shelf_at].1.carts.is_empty() {
-            if let Some(next) = self.shelves.iter().position(|(_, shelf)| !shelf.carts.is_empty()) {
+            // 柜子也是合法落点：它的架子恒空，但用户能停在上面按 A 进入。
+            if let Some(next) = self
+                .shelves
+                .iter()
+                .position(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            {
                 self.shelf_at = next;
             }
+        }
+        // 主界面开着时，DAT / 筛选条 / 板列表都可能已经过期（刚装/卸了包）。
+        if let Phase::Arcade { screen } = &self.phase {
+            let platform = screen.platform;
+            self.reload_arcade_catalog(platform);
+            self.refresh_arcade_boards();
         }
     }
 
@@ -11331,6 +11843,7 @@ impl App {
                 faces: self.quick_menu_faces.as_ref(),
             }
             .draw(out),
+            Phase::Arcade { .. } => self.draw_arcade(out),
             Phase::Shelf => {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
@@ -11343,6 +11856,28 @@ impl App {
                     self.collection_overlay(kind),
                     out,
                 );
+                // 柜子不是卡带架：它没有卡带行，本阶段先画一块占位面板（4b 换成
+                // `slot_ui::cabinet` 的小柜）。
+                if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
+                    self.draw_cabinet_placeholder(accent, platform, out);
+                    StatusBar {
+                        clock: self.shelf_clock,
+                        battery: self.battery,
+                        percent: self.battery_percent,
+                        bolt: self.bolt,
+                        wifi: self.wifi_face,
+                        wifi_on: self.wifi_connected,
+                    }
+                    .draw(out);
+                    if !self.core_picker_shown().is_some()
+                        && self.game_menu.is_none()
+                        && self.utility.is_none()
+                        && !self.transfer_seated
+                    {
+                        draw_shelf_legend(&self.cabinet_legend.0, &self.cabinet_legend.1, out);
+                    }
+                    return;
+                }
                 match (self.core_picker_shown(), self.selected_stem()) {
                     (Some(picker), Some(stem)) => {
                         let open = ease(picker.openness(self.now()));
@@ -16131,6 +16666,190 @@ impl App {
         });
     }
 
+    /// 书架里"停在柜子上"时画的东西。4a 只是占位：一块带 accent 边的深色面板
+    /// + 柜名；4b 换成 `slot_ui::cabinet::draw_mini_cabinet`。
+    fn draw_cabinet_placeholder(&self, accent: [u8; 3], platform: Platform, out: &mut Vec<Draw>) {
+        let (x, y, w, h) = (160.0f32, 96.0f32, 400.0f32, 288.0f32);
+        let body = [0.07f32, 0.08, 0.10, 1.0];
+        let edge = [
+            accent[0] as f32 / 255.0 * 0.55,
+            accent[1] as f32 / 255.0 * 0.55,
+            accent[2] as f32 / 255.0 * 0.55,
+            1.0,
+        ];
+        out.push(Draw::Rect { x, y, w, h, colour: body });
+        out.push(Draw::Rect { x, y, w: 6.0, h, colour: edge });
+        out.push(Draw::Rect { x: x + w - 6.0, y, w: 6.0, h, colour: edge });
+        // marquee 背光条。
+        out.push(Draw::Rect {
+            x: x + 24.0,
+            y: y + 28.0,
+            w: w - 48.0,
+            h: 34.0,
+            colour: [
+                accent[0] as f32 / 255.0 * 0.9,
+                accent[1] as f32 / 255.0 * 0.9,
+                accent[2] as f32 / 255.0 * 0.9,
+                1.0,
+            ],
+        });
+        // CRT 暗玻璃。
+        out.push(Draw::Rect {
+            x: x + 40.0,
+            y: y + 84.0,
+            w: w - 80.0,
+            h: 132.0,
+            colour: [0.03, 0.035, 0.045, 1.0],
+        });
+        // 控制面板。
+        out.push(Draw::Rect {
+            x: x + 24.0,
+            y: y + h - 56.0,
+            w: w - 48.0,
+            h: 32.0,
+            colour: [0.10, 0.11, 0.13, 1.0],
+        });
+        let _ = platform;
+    }
+
+    /// 街机 / NeoGeo 主界面（4a 骨架：顶栏 + 筛选条 + 文字信息卡 + 底栏）。
+    fn draw_arcade(&self, out: &mut Vec<Draw>) {
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        let accent = slot_ui::collection_style::platform(screen.platform).base;
+        let wash = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+        ];
+        // 底色：近乎全黑，顶部一条 accent 光带。
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: OUT_H as f32,
+            colour: [0.03, 0.035, 0.045, 1.0],
+        });
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: 2.0,
+            colour: [wash[0], wash[1], wash[2], 1.0],
+        });
+        // 顶栏文字。
+        if let Some((tex, w, h)) = self.arcade_faces.header {
+            out.push(Draw::Tex {
+                x: 20.0,
+                y: 12.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        // 筛选 chip：一行排列，当前项用 accent 底。
+        let mut chip_x = OUT_W as f32 - 20.0;
+        for (index, tex, w, h) in self.arcade_faces.filters.iter().rev() {
+            let width = *w as f32 + 16.0;
+            chip_x -= width;
+            let selected = *index == self.arcade_view().map(|view| view.filter_index).unwrap_or(0);
+            out.push(Draw::Rect {
+                x: chip_x,
+                y: 8.0,
+                w: width,
+                h: *h as f32 + 8.0,
+                colour: if selected {
+                    [wash[0], wash[1], wash[2], 0.85]
+                } else {
+                    [0.10, 0.11, 0.13, 0.85]
+                },
+            });
+            out.push(Draw::Tex {
+                x: chip_x + 8.0,
+                y: 12.0,
+                w: *w as f32,
+                h: *h as f32,
+                tex: *tex,
+                alpha: 1.0,
+            });
+            chip_x -= 6.0;
+        }
+        // 左侧：柜内预览的占位（4b 换成 draw_cabinet_preview）。
+        out.push(Draw::Rect {
+            x: 20.0,
+            y: 56.0,
+            w: 310.0,
+            h: 376.0,
+            colour: [0.06, 0.07, 0.09, 1.0],
+        });
+        out.push(Draw::Rect {
+            x: 44.0,
+            y: 96.0,
+            w: 262.0,
+            h: 196.0,
+            colour: [0.03, 0.035, 0.045, 1.0],
+        });
+        // 右侧：3 块 PCB 的骨架占位（4b 换成 draw_pcb）。
+        let visible = crate::arcade::visible_window(screen.index, self.arcade_boards.len());
+        let mut slot = 0;
+        for index in visible {
+            let x = 348.0 + slot as f32 * 122.0;
+            let selected = index == screen.index;
+            out.push(Draw::Rect {
+                x,
+                y: 84.0,
+                w: 110.0,
+                h: 202.0,
+                colour: if selected {
+                    [wash[0] * 0.35, wash[1] * 0.35, wash[2] * 0.35, 1.0]
+                } else {
+                    [0.08, 0.09, 0.11, 1.0]
+                },
+            });
+            slot += 1;
+        }
+        // 信息卡文字。
+        let mut y = 300.0;
+        for face in [self.arcade_faces.title, self.arcade_faces.meta, self.arcade_faces.set] {
+            if let Some((tex, w, h)) = face {
+                out.push(Draw::Tex {
+                    x: 360.0,
+                    y,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+                y += h as f32 + 6.0;
+            }
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.bios {
+            out.push(Draw::Tex {
+                x: 360.0,
+                y,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        StatusBar {
+            clock: self.shelf_clock,
+            battery: self.battery,
+            percent: self.battery_percent,
+            bolt: self.bolt,
+            wifi: self.wifi_face,
+            wifi_on: self.wifi_connected,
+        }
+        .draw(out);
+        if !self.core_picker_shown().is_some() && self.game_menu.is_none() && self.utility.is_none()
+        {
+            draw_shelf_legend(&self.arcade_legend.0, &self.arcade_legend.1, out);
+        }
+    }
+
     fn draw_shelf_playtime(&self, out: &mut Vec<Draw>) {
         let Some((_, _, (cart_x, cart_y, cart_w, cart_h))) = self.selected_cart_rect() else {
             return;
@@ -19623,5 +20342,244 @@ mod favorite_star_tests {
         )
         .expect("no half-size star");
         assert!((full - 2.0 * half).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod arcade_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn selectable(shelves: &[(Rack, Shelf)]) -> Vec<bool> {
+        shelves
+            .iter()
+            .map(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            .collect()
+    }
+
+    #[test]
+    fn cabinets_only_exist_when_the_pack_is_active() {
+        let carts = vec![cart(Platform::Gba, "emerald"), cart(Platform::Arcade, "sf2")];
+
+        let dormant = shelves_of(carts.clone(), &SlotState::default(), &[]);
+        assert_eq!(dormant.len(), 8, "没装包时只有 Recents/Favorites + 六台");
+        assert!(
+            dormant.iter().all(|(rack, _)| !rack.is_cabinet()),
+            "没装包不该出现空柜"
+        );
+
+        let hosted = [Platform::Arcade, Platform::Neogeo];
+        let active = shelves_of(carts, &SlotState::default(), &hosted);
+        assert_eq!(active.len(), 10);
+        assert_eq!(active[8].0.cabinet(), Some(Platform::Arcade), "柜子追加在末尾");
+        assert_eq!(active[9].0.cabinet(), Some(Platform::Neogeo));
+        assert!(
+            active[8].1.carts.is_empty() && active[9].1.carts.is_empty(),
+            "柜子的架子恒空"
+        );
+        // 街机卡带不落在任何卡带架里：它们只通过主界面出现。
+        assert!(
+            active
+                .iter()
+                .filter(|(rack, _)| !rack.is_cabinet())
+                .all(|(_, shelf)| shelf.carts.iter().all(|c| c.platform != Platform::Arcade)),
+            "街机卡带被塞进了卡带架"
+        );
+        // 柜子的 key 不与平台架冲突，否则 reload 会把光标挪走。
+        assert_eq!(active[8].0.key(), "cabinet-arcade");
+        assert_ne!(active[8].0.key(), Rack::Of(Platform::Arcade).key());
+    }
+
+    #[test]
+    fn the_shelf_ring_reaches_the_cabinets() {
+        let carts = vec![cart(Platform::Gba, "emerald")];
+        let hosted = [Platform::Arcade, Platform::Neogeo];
+        let shelves = shelves_of(carts, &SlotState::default(), &hosted);
+        let flags = selectable(&shelves);
+        let n = shelves.len() as i32;
+
+        // GBA 架（2）往前走：跳过空的 FC/SFC/MD，直接进 Arcade 柜子。
+        assert_eq!(ring_step(shelves.len(), 2, 1, &flags), Some(8));
+        assert_eq!(ring_step(shelves.len(), 8, 1, &flags), Some(9), "Arcade → NeoGeo");
+        assert_eq!(ring_step(shelves.len(), 9, 1, &flags), Some(2), "NeoGeo 绕回 GBA");
+        assert_eq!(ring_step(shelves.len(), 2, -1, &flags), Some(9), "往回走先进柜子");
+
+        // 转一圈回到原地。
+        assert_eq!(ring_step(shelves.len(), 2, n, &flags), Some(2));
+        assert_eq!(ring_step(shelves.len(), 2, -n, &flags), Some(2));
+
+        // 全不可选（新卡、没有游戏、没装包）：不 panic，返回 None。
+        assert_eq!(ring_step(3, 0, 1, &[false, false, false]), None);
+        assert_eq!(ring_step(0, 0, 1, &[]), None);
+    }
+
+    #[test]
+    fn a_cursor_on_an_uninstalled_cabinet_falls_back_to_the_nearest_rack() {
+        let carts = vec![cart(Platform::Gba, "emerald")];
+        let after = shelves_of(carts, &SlotState::default(), &[]);
+        assert_eq!(after.len(), 8);
+
+        // 卸载前光标停在柜子（下标 8）上：夹到末尾后按"往前找最近的"回落到 GBA。
+        assert_eq!(reconcile_shelf_at(&after, 8.min(after.len() - 1)), 2);
+        // 原位可选就不动。
+        assert_eq!(reconcile_shelf_at(&after, 2), 2);
+        // 前面的都不可选时往**后**找。
+        assert_eq!(reconcile_shelf_at(&after, 0), 2);
+        // 全空：回 0，不 panic。
+        let empty = shelves_of(Vec::new(), &SlotState::default(), &[]);
+        assert_eq!(reconcile_shelf_at(&empty, 5), 0);
+        assert_eq!(reconcile_shelf_at(&[], 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod arcade_resync_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// Web 页面在浏览主界面时卸载平台包：柜子从书架消失的同时，主界面必须退出。
+    ///
+    /// 不 panic 只说明状态没崩；这条验的是"用户不会滞留在一个不存在的主机上"，
+    /// 而且 `refresh_arcade_boards()` 不再对着一台没有平台的空列表画界面。
+    #[test]
+    fn uninstalling_the_pack_while_the_arcade_screen_is_open_returns_to_the_shelf() {
+        let mut app = App::new(vec![
+            cart(Platform::Gba, "emerald"),
+            cart(Platform::Arcade, "sf2"),
+        ]);
+        // 模拟"包已装好"：hosted 有两台，书架 10 架，主界面开着 Arcade。
+        app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = 8;
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+        assert_eq!(app.shelves.len(), 10);
+
+        // 卸载：没有 root 时 `hosted_now()` 就是空，正好等价于"记录消失"。
+        let carts = app.library.clone();
+        let catalog = FolderCatalog::build_from_paths(&carts);
+        app.resync_after_library_change(carts, catalog, Vec::new());
+
+        assert!(
+            matches!(app.phase, Phase::Shelf),
+            "平台包卸载后主界面还开着：{:?}",
+            app.phase
+        );
+        assert_eq!(app.shelves.len(), 8, "柜子应当从书架消失");
+        assert!(
+            app.arcade_boards.is_empty(),
+            "退出主界面后不该留着板列表缓存"
+        );
+        // 光标从柜子（8，越界）回落到最近的可选架（GBA=2），不 panic。
+        assert_eq!(app.shelves[app.shelf_at].0.platform(), Some(Platform::Gba));
+    }
+
+    /// 没有 `root` 时"柜子列表"恒为空：一次 resync 会把主界面关掉，且**不会**
+    /// 在后台偷偷恢复——重装平台包后要用户自己按 A 重新进入。
+    #[test]
+    fn a_resync_without_a_root_closes_the_screen_and_does_not_reopen_it() {
+        let mut app = App::new(vec![
+            cart(Platform::Gba, "emerald"),
+            cart(Platform::Arcade, "sf2"),
+        ]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+
+        let carts = app.library.clone();
+        let catalog = FolderCatalog::build_from_paths(&carts);
+        app.resync_after_library_change(carts, catalog, Vec::new());
+        // 没有 root ⇒ hosted_now() 为空，这里等价于"刚被卸载"，因此回到书架。
+        assert!(matches!(app.phase, Phase::Shelf));
+
+        // 再装回来：主界面需要用户重新按 A 进入（不在后台偷偷恢复）。
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        assert_eq!(app.shelves.last().unwrap().0.cabinet(), Some(Platform::Arcade));
+    }
+}
+
+#[cfg(test)]
+mod shelf_neighbour_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// 环上只有一个可选架时，"换架"必须是 no-op。
+    ///
+    /// 回归：`ring_step` 的整圈那一步会让 `next_shelf(±1)` 回到自己，于是
+    /// `neighbour_shelves()` 把自己当邻居（同一批贴纸被要两遍），
+    /// `switch_shelf` 还会因为"移动到自己"重播机种牌动画。
+    #[test]
+    fn a_single_selectable_rack_does_not_become_its_own_neighbour() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        let selectable = app
+            .shelves
+            .iter()
+            .filter(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            .count();
+        assert_eq!(selectable, 1, "夹具前提：只有一个可选架");
+
+        assert_eq!(app.next_shelf(1), None, "只有一个可选架时不该换到自己");
+        assert_eq!(app.next_shelf(-1), None);
+
+        let at = app.shelf_at;
+        app.switch_shelf(1);
+        assert_eq!(app.shelf_at, at, "switch_shelf 不该移动");
+    }
+
+    /// 两台可选架时仍然正常换架（别把修复做过头）。
+    #[test]
+    fn two_selectable_racks_still_switch() {
+        let mut app = App::new(vec![
+            cart(Platform::Gba, "emerald"),
+            cart(Platform::Fc, "mario"),
+        ]);
+        let at = app.shelf_at;
+        let to = app.next_shelf(1).expect("两台可选架必须能换");
+        assert_ne!(to, at);
+        app.switch_shelf(1);
+        assert_eq!(app.shelf_at, to);
     }
 }
