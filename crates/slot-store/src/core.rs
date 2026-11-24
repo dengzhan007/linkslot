@@ -103,10 +103,18 @@ impl Core {
     }
 
     /// 核心二进制是否在卡上（`System/linkSlot/cores/<核心>/<dylib>_libretro.so`）。
+    ///
+    /// 只看**宿主**扩展名：桌面板能加载的就是本机格式的核心，卡上那个给设备
+    /// 用的 Linux `.so` 不能被当成"桌面也跑得起来"。平台包的激活门另有规则
+    /// （见 `platform_packs::core_present`），两者刻意不同。
     pub fn is_available(self, root: &Path) -> bool {
         root.join(slot_model::layout::SYSTEM_CORES)
             .join(self.as_str())
-            .join(format!("{}_libretro.{}", self.as_str(), std::env::consts::DLL_EXTENSION))
+            .join(format!(
+                "{}_libretro.{}",
+                self.as_str(),
+                std::env::consts::DLL_EXTENSION
+            ))
             .is_file()
     }
 
@@ -193,17 +201,20 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
 /// 而不是回退到默认核心。否则"没装包"也会被当成"有 FBNeo 可跑"，屏蔽条件就
 /// 从平台包跑到选择器里去了。
 pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
+    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+        if !crate::platform_packs::active(root, platform) {
+            return Vec::new();
+        }
+        // `active()` 已经证明卡上有能跑这台机种的核心文件；这里直接返回该机种
+        // 声明的核心，不再走 `is_available`——后者按**宿主**扩展名判定，桌面板
+        // 上会给一个装着设备 `.so` 的平台包判出空列表，与激活门自相矛盾。
+        return Core::options_for(platform).to_vec();
+    }
     let mut out: Vec<Core> = Core::options_for(platform)
         .iter()
         .copied()
         .filter(|core| core.is_available(root))
         .collect();
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
-        if !crate::platform_packs::active(root, platform) {
-            out.clear();
-        }
-        return out;
-    }
     if out.is_empty() {
         out.push(Core::default_for(platform));
     }

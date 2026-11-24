@@ -136,6 +136,12 @@ pub fn available_platforms(root: &Path) -> Vec<Platform> {
 ///
 /// 记录来自卡上的 JSON，因此核心名先做白名单校验再拼路径：一个带 `/` 或 `..`
 /// 的名字不该能把检查指到卡外去。
+///
+/// 两条候选路径：宿主扩展名优先（桌面板上自己构建/安装的核心），再试规范的
+/// `.so`（设备的卡格式）。**设备上两者是同一个文件**；桌面板上包里的 `.so` 仍
+/// 应点亮平台——它是给设备用的包，装到卡上就该生效。注意这与
+/// `Core::is_available` 刻意不同：那里只认宿主扩展名，否则 GBA/SFC 的选择器
+/// 会把设备用的 Linux `.so` 当成桌面可加载的核心。
 fn core_present(root: &Path, core: &str) -> bool {
     let core = core.trim();
     if core.is_empty()
@@ -147,17 +153,21 @@ fn core_present(root: &Path, core: &str) -> bool {
     {
         return false;
     }
-    let file = root
-        .join(slot_model::layout::SYSTEM_CORES)
-        .join(core)
-        .join(format!(
+    let dir = root.join(slot_model::layout::SYSTEM_CORES).join(core);
+    [
+        dir.join(format!(
             "{core}_libretro.{}",
             std::env::consts::DLL_EXTENSION
-        ));
-    // `symlink_metadata`：符号链接本身不算核心。一个悬空链接若算数，平台就会
-    // 被点亮，而运行时 dlopen 必然失败。
-    let Ok(meta) = std::fs::symlink_metadata(&file) else {
-        return false;
-    };
-    meta.file_type().is_file() && meta.len() > 0
+        )),
+        dir.join(format!("{core}_libretro.so")),
+    ]
+    .iter()
+    .any(|file| {
+        // `symlink_metadata`：符号链接本身不算核心。一个悬空链接若算数，平台
+        // 就会被点亮，而运行时 dlopen 必然失败。
+        let Ok(meta) = std::fs::symlink_metadata(file) else {
+            return false;
+        };
+        meta.file_type().is_file() && meta.len() > 0
+    })
 }

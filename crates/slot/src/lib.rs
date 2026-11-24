@@ -48,6 +48,7 @@ pub mod link_wifi;
 pub mod link_state;
 pub mod linkcfg;
 pub mod packs;
+#[cfg(test)] mod packs_qa;
 pub mod persist;
 pub mod playtime;
 pub mod prefetch;

@@ -45,6 +45,18 @@ fn install_fbneo(root: &Path) {
     install_core(root, "fbneo");
 }
 
+/// 按**卡格式**（字面量 `.so`）放一个核心：设备上就是这个文件名，桌面上
+/// 它不该被 `is_available` 认成"本机可加载的核心"。
+fn install_device_core(root: &Path, core: &str) {
+    let dir = root.join("System/linkSlot/cores").join(core);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{core}_libretro.so")),
+        b"\x7fELF device-only core",
+    )
+    .unwrap();
+}
+
 fn write_record(root: &Path, json: &str) {
     let path = root.join(RECORD);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -369,4 +381,71 @@ fn builtin_platforms_are_always_scanned() {
     assert_eq!(carts.len(), 1);
     assert_eq!(carts[0].platform, Platform::Gba);
     assert_eq!(carts[0].stem, "Emerald");
+}
+
+/// 宿主语义回归：`Core::is_available` 只认宿主扩展名。
+///
+/// 平台包的 `.so` 是给设备（Linux/aarch64）用的。撤回全局放宽之后，桌面板不该
+/// 因此把 Linux 核心当成"本机可加载的核心"——否则 GBA/SFC 的选择器会多出一颗
+/// 点开就加载失败的芯片，那和街机没有任何关系。
+#[test]
+fn the_host_only_core_check_does_not_accept_a_device_so() {
+    let d = root();
+    // 字面量 `.so`，故意不用 DLL_EXTENSION：这就是设备卡上的文件名。
+    install_device_core(d.path(), "gpsp");
+
+    #[cfg(windows)]
+    {
+        assert!(
+            !Core::Gpsp.is_available(d.path()),
+            "桌面板把设备用的 .so 当成了可加载核心"
+        );
+        let options = available_options(d.path(), Platform::Gba);
+        assert!(
+            !options.contains(&Core::Gpsp),
+            "GBA 选择器多出了桌面加载不了的 gpSP：{options:?}"
+        );
+        // 其它机种保持旧语义：全部缺失时回退到默认核心，UI 不为空。
+        assert_eq!(options, vec![Core::Mgba]);
+    }
+
+    #[cfg(unix)]
+    {
+        // Linux 上 `.so` 就是宿主扩展名；macOS 是 `.dylib`，那里这颗 .so 同样
+        // 不该算可用，所以只在扩展名一致时断言"相反"的一侧。
+        if std::env::consts::DLL_EXTENSION == "so" {
+            assert!(Core::Gpsp.is_available(d.path()));
+            assert!(available_options(d.path(), Platform::Gba).contains(&Core::Gpsp));
+        } else {
+            assert!(!Core::Gpsp.is_available(d.path()));
+        }
+    }
+}
+
+/// 无论宿主是什么，平台包激活后街机选择器正好是 FBNeo。
+///
+/// 这条刻意用卡格式的 `.so`（不是 DLL_EXTENSION）：它证明桌面板上"包里的
+/// 设备核心"仍然点亮平台，只是不混进内置机种的选择器。
+#[test]
+fn an_active_platform_pack_offers_fbneo_on_every_host() {
+    let d = root();
+    install_device_core(d.path(), "fbneo");
+    write_record(
+        d.path(),
+        &platform_record(&["arcade", "neogeo"], &["fbneo"]),
+    );
+
+    assert!(
+        platform_packs::active(d.path(), Platform::Arcade),
+        "卡格式的 .so 没能点亮平台"
+    );
+    assert!(platform_packs::active(d.path(), Platform::Neogeo));
+    assert_eq!(
+        available_options(d.path(), Platform::Arcade),
+        vec![Core::Fbneo]
+    );
+    assert_eq!(
+        available_options(d.path(), Platform::Neogeo),
+        vec![Core::Fbneo]
+    );
 }
