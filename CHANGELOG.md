@@ -1,10 +1,14 @@
 # Changelog
 
-## v1.1.0（开发中）
-- **Arcade / NeoGeo 平台包（B-lite）**：一个 `arcade-neogeo` 平台包激活
-  Arcade 和 NeoGeo 两个平台，共用一个 FBNeo 核心；不装包时两个平台不存在、
-  `Games/Arcade` / `Games/NeoGeo` 不扫描。设计/交付文档见
-  `doc/arcade-v1.1.0-workbuddy.md`。尚未构建，未打包。
+## v1.1.0（2026-11-24 构建）
+- **平台包机制（schema 2 / `kind=platform`）**：LSP 平台包可以新增机种与核心。一个 `arcade-neogeo` 包同时开启 Arcade 与 NeoGeo，两台机器共用 FBNeo 核心；不装包时这两个平台不存在，`Games/Arcade` / `Games/NeoGeo` 不扫描，架上也不会出现空机柜。
+- **安装约束**：平台包只能写 `cores/<core>/`、`metadata/<platform>.dat.json` 与 `assets/`（png/jpg/webp，单张 4 MiB）；单文件上限 96 MiB、负载 128 MiB（系统升级包仍是 64 MiB）。一个平台只能属于一个包；卸载只删登记过的文件，不动 `Games/` `BIOS/` `Saves/` `States/` `Cheats/`；`installed.json` 损坏时先改名 `.bad` 再当空处理。
+- **街机主界面**：卡带架末尾新增 Arcade / NeoGeo 两个机柜栏（装包后才出现），A 进入街机界面：左侧机柜预览、右侧三块 PCB、信息卡与筛选条；B 返回卡带架。
+- **投币与启动**：A 把选中的 PCB 插入 JAMMA 槽（180ms），CRT 消磁闪白后进入 attract，INSERT COIN 以 1 Hz 闪烁；SELECT 投币（上限 9 枚，FREE PLAY 只计数不消耗），START 走与卡带相同的插入管线启动 FBNeo，缺核心会退回 attract 而不会黑屏。
+- **存档与手柄**：街机板与卡带共用同一套路径规则（`Saves/` + 每核心的 `States/` 环），改过核心也能找到旧存档；手柄改六键布局（B/Y/A/X/L1/R1），方向沿用卡带表，Start/Select 仍是开始/投币。
+- **DAT 扫描**：读取包内 FBNeo DAT 来命名、筛选、贴标签；BIOS 集合不占架位，clone 在有父集时并入父集，标题缺失回退文件名；没有 DAT 也能正常浏览，只是丢标题与筛选。实测 8039 个 arcade 集 + 708 个 neogeo 集。
+- **检修门（service door）**：START 打开，五页——概览（核心 / BIOS 状态 / FREE PLAY）、板子（set / system / year / 启动次数 / 最后游玩）、BIOS、核心、DIP（FBNeo 不暴露 DIP，页面如实说明而不是画假的）。FREE PLAY 是唯一可改项，关闭时询问保存 / 放弃 / 取消；`Config/arcade.ini` 记录每套启动次数与最后游玩时间。
+- **FBNeo 交付**：核心由平台包分发，不进卡包；`cores/fbneo/build.sh` 记录构建方式（aarch64 原生或 bullseye 交叉，GLIBC ≤ 2.29，strip 后约 83.5 MB）。FBNeo 是 Non-commercial 许可，`licenses/fbneo-license.txt` 与 README 写明不可商用、须随附许可与源码。
 
 ## v1.0.42（2026-11-23 构建）
 
