@@ -51,6 +51,7 @@ pub mod linkcfg;
 pub mod packs;
 #[cfg(test)] mod packs_qa;
 #[cfg(test)] mod arcade_qa;
+#[cfg(test)] mod arcade_stage_qa;
 pub mod persist;
 pub mod playtime;
 pub mod prefetch;

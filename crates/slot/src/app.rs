@@ -2032,6 +2032,8 @@ pub struct App {
     arcade_boards: Vec<Cart>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
+    arcade_attract_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 柜子上（书架里停住时）的底栏提示：A 进入 / ←→ 选柜。
     cabinet_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 主界面的文字纹理，由 `frontend` 在视图变化时刷新。
@@ -2420,6 +2422,11 @@ pub struct ArcadeView {
     pub bios_missing: bool,
     /// 屏幕几何（只有 NeoGeo 有固定值：`304×224 · 2x`）。
     pub geometry: Option<String>,
+    /// 当前阶段（**无载荷**的拷贝枚举：`t`/`coin_t`/`blink` 这类每帧量不能进来，
+    /// 否则"视图变了才重建纹理"会变成每帧重建）。
+    pub stage: crate::arcade::ArcadeStage,
+    pub credits: u8,
+    pub free_play: bool,
     pub index: usize,
     pub count: usize,
 }
@@ -2440,6 +2447,12 @@ pub struct ArcadeFaces {
     pub insert: Option<(TexId, u32, u32)>,
     /// 右侧 `JAMMA PCB 架` 标题。
     pub rack: Option<(TexId, u32, u32)>,
+    /// `INSERT COIN`（闪烁只改 alpha，不重建）。
+    pub insert_coin: Option<(TexId, u32, u32)>,
+    /// `CREDIT {n}`（只在 credits 变化时重建）。
+    pub credit: Option<(TexId, u32, u32)>,
+    /// `FREE PLAY`（自由游玩，右上角）。
+    pub free_play: Option<(TexId, u32, u32)>,
 }
 
 impl App {
@@ -2715,6 +2728,7 @@ impl App {
             arcade_systems: Vec::new(),
             arcade_boards: Vec::new(),
             arcade_legend: (Vec::new(), Vec::new()),
+            arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
             arcade_faces: ArcadeFaces::default(),
             transfer_legend: (Vec::new(), Vec::new()),
@@ -3758,7 +3772,26 @@ impl App {
 
     /// 主界面的按键：全部在这里消化，**绝不**落到书架的翻架/启动/返回分支。
     fn arcade_input(&mut self, action: Action) {
-        use crate::arcade::{ArcadeAction, ArcadeKey};
+        use crate::arcade::{ArcadeAction, ArcadeKey, ArcadeStage};
+        let stage = match &self.phase {
+            Phase::Arcade { screen } => screen.stage(),
+            _ => return,
+        };
+        match stage {
+            // 插板动画期间所有键都吞掉（状态机自己也拒绝，这里是双保险）。
+            ArcadeStage::Inserting => return,
+            ArcadeStage::Attract => {
+                match action {
+                    Action::GbaDown(Btn::Select) => self.arcade_coin(),
+                    Action::GbaDown(Btn::Start) => self.arcade_start(),
+                    Action::GbaUp(Btn::B) => self.arcade_back(),
+                    // 其余键（含 ←/→、A、X、Y、MENU）在 attract 里不响应。
+                    _ => {}
+                }
+                return;
+            }
+            ArcadeStage::Main => {}
+        }
         let key = match action {
             Action::ShelfLeft | Action::GbaDown(Btn::Left) => ArcadeKey::Left,
             Action::ShelfRight | Action::GbaDown(Btn::Right) => ArcadeKey::Right,
@@ -3779,12 +3812,51 @@ impl App {
         match outcome {
             ArcadeAction::Back => self.exit_arcade(),
             ArcadeAction::Favorite => self.toggle_arcade_favorite(),
-            ArcadeAction::Insert | ArcadeAction::None => {
+            ArcadeAction::Insert => {
+                // A：把选中的板插进 JAMMA 槽，进入消磁/attract（5b 才启动核心）。
+                let Phase::Arcade { screen } = &mut self.phase else {
+                    return;
+                };
+                screen.insert(boards);
+            }
+            ArcadeAction::None => {
                 // 换了筛选 → 板列表变了，重算缓存。
                 if key == ArcadeKey::Filter {
                     self.refresh_arcade_boards();
                 }
             }
+        }
+    }
+
+    /// SELECT：投币（只在 attract 生效）。
+    fn arcade_coin(&mut self) {
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.coin();
+        }
+    }
+
+    /// START：开始游戏。**5a 不启动核心**，只留一条日志并留在 attract。
+    fn arcade_start(&mut self) {
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        let stem = self
+            .arcade_boards
+            .get(screen.index)
+            .map(|cart| cart.stem.clone())
+            .unwrap_or_default();
+        let Phase::Arcade { screen } = &mut self.phase else {
+            return;
+        };
+        if screen.start() {
+            eprintln!("slot: arcade: start {stem} (phase 5b)");
+        }
+    }
+
+    /// B：attract → 回到 PCB 架。
+    fn arcade_back(&mut self) {
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.back();
         }
     }
 
@@ -3911,6 +3983,12 @@ impl App {
             set,
             bios_missing,
             geometry,
+            stage: screen.stage(),
+            credits: match screen.stage {
+                crate::arcade::Stage::Attract { credits, .. } => credits,
+                _ => 0,
+            },
+            free_play: screen.free_play(),
             index: screen.index,
             count,
         })
@@ -4800,6 +4878,15 @@ impl App {
     /// 主界面底栏：B 返回 / ←→ 选板 / A 插板 / Y 收藏 / X 筛选 / START 服务。
     pub fn set_arcade_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.arcade_legend = (left, right);
+    }
+
+    /// attract 阶段的底栏（B 返回 / SELECT 投币 / START 开始）。
+    pub fn set_arcade_attract_legend_faces(
+        &mut self,
+        left: Vec<(TexId, u32)>,
+        right: Vec<(TexId, u32)>,
+    ) {
+        self.arcade_attract_legend = (left, right);
     }
 
     pub fn set_transfer_legend_faces(
@@ -10829,6 +10916,10 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.tick(dt);
+        }
         self.achievement_tick();
         self.notice_tick();
         self.clock += dt as f64 * 1000.0;
@@ -16788,14 +16879,99 @@ impl App {
             crt: None,
             glow,
         };
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
             out,
-            slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0),
+            cabinet,
             &skin,
             buttons,
             self.arcade_faces.title.map(|(tex, _, _)| tex),
             self.arcade_faces.geometry.map(|(tex, _, _)| tex),
         );
+        // 柜内覆盖层：插板消磁 / attract 的 INSERT COIN、CREDIT、FREE PLAY、token。
+        let parts = slot_ui::cabinet::preview_parts(cabinet);
+        match screen.stage {
+            crate::arcade::Stage::Inserting { t } => {
+                // 消磁：CRT 上一层白光，亮度随动画衰减到 0。
+                let p = (t / crate::arcade::INSERT_SECS).clamp(0.0, 1.0);
+                out.push(Draw::Rect {
+                    x: parts.screen.x,
+                    y: parts.screen.y,
+                    w: parts.screen.w,
+                    h: parts.screen.h,
+                    colour: [1.0, 1.0, 1.0, (1.0 - p) * 0.6],
+                });
+                // marquee：待机条纹淡出、标题淡入（两条矩形交叉）。
+                out.push(Draw::Rect {
+                    x: parts.marquee.x,
+                    y: parts.marquee.y,
+                    w: parts.marquee.w,
+                    h: parts.marquee.h,
+                    colour: [accent_f[0], accent_f[1], accent_f[2], 1.0 - p],
+                });
+                if let Some((tex, w, h)) = self.arcade_faces.title {
+                    out.push(Draw::Tex {
+                        x: parts.marquee.x + 4.0,
+                        y: parts.marquee.y + (parts.marquee.h - h as f32) / 2.0,
+                        w: w as f32,
+                        h: h as f32,
+                        tex,
+                        alpha: p,
+                    });
+                }
+            }
+            crate::arcade::Stage::Attract { credits, coin_t, blink } => {
+                // CRT 里闪烁的 INSERT COIN（1 Hz 方波：<0.5s 亮）。
+                if let Some((tex, w, h)) = self.arcade_faces.insert_coin {
+                    let on = if blink < 0.5 { 1.0 } else { 0.0 };
+                    out.push(Draw::Tex {
+                        x: parts.screen.x + (parts.screen.w - w as f32) / 2.0,
+                        y: parts.screen.y + parts.screen.h * 0.62,
+                        w: w as f32,
+                        h: h as f32,
+                        tex,
+                        alpha: on,
+                    });
+                }
+                // 左下 CREDIT，右上 FREE PLAY。
+                if credits > 0 {
+                    if let Some((tex, w, h)) = self.arcade_faces.credit {
+                        out.push(Draw::Tex {
+                            x: parts.screen.x + 6.0,
+                            y: parts.screen.bottom() - h as f32 - 6.0,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: 1.0,
+                        });
+                    }
+                }
+                if self.arcade_view().map(|view| view.free_play).unwrap_or(false) {
+                    if let Some((tex, w, h)) = self.arcade_faces.free_play {
+                        out.push(Draw::Tex {
+                            x: parts.screen.right() - w as f32 - 6.0,
+                            y: parts.screen.y + 6.0,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: 0.9,
+                        });
+                    }
+                }
+                // 投币 token：从投币口上方 24×10 上浮。
+                if coin_t > 0.0 {
+                    let rise = (coin_t / crate::arcade::COIN_SECS).clamp(0.0, 1.0);
+                    out.push(Draw::Rect {
+                        x: parts.coin.x + parts.coin.w * 0.5 - 12.0,
+                        y: parts.coin.y - 18.0 + (1.0 - rise) * 14.0,
+                        w: 24.0,
+                        h: 10.0,
+                        colour: [0.85, 0.70, 0.25, 1.0],
+                    });
+                }
+            }
+            crate::arcade::Stage::Main => {}
+        }
 
         // 右侧：JAMMA PCB 架。
         if let Some((tex, w, h)) = self.arcade_faces.rack {
@@ -16817,7 +16993,32 @@ impl App {
         let titles: Vec<Option<TexId>> = (0..window.len())
             .map(|slot| if slot == selected_slot { title } else { None })
             .collect();
-        slot_ui::cabinet::draw_boards(out, area, window, screen.index, len, accent_f, &titles);
+        let stage = screen.stage();
+        let inserting_t = match screen.stage {
+            crate::arcade::Stage::Inserting { t } => Some(t),
+            _ => None,
+        };
+        match inserting_t {
+            // 插板动画：选中的 PCB 从右侧架位滑进 JAMMA 槽（其余两块原位不动）。
+            Some(t) => {
+                let p = (t / crate::arcade::INSERT_SECS).clamp(0.0, 1.0);
+                let eased = slot_ui::ease(p);
+                for (board, rect) in slot_ui::cabinet::board_rects(area, window.clone(), len) {
+                    let selected = board == screen.index;
+                    let rect = if selected {
+                        slot_ui::cabinet::Rect::new(rect.x + (1.0 - eased) * 220.0, rect.y, rect.w, rect.h)
+                    } else {
+                        rect
+                    };
+                    let title = if selected { title } else { None };
+                    slot_ui::cabinet::draw_pcb(out, rect, selected, accent_f, title, None);
+                }
+            }
+            // 浏览 / attract：静态 PCB 架。
+            None => {
+                slot_ui::cabinet::draw_boards(out, area, window.clone(), screen.index, len, accent_f, &titles);
+            }
+        }
 
         // 信息卡：大标题 / 机板·年份·人数·方向 / SET 行 / `A 插板` 按钮 / BIOS 红字。
         let card = slot_ui::cabinet::Rect::new(348.0, 296.0, 364.0, 132.0);
@@ -16924,7 +17125,15 @@ impl App {
         .draw(out);
         if !self.core_picker_shown().is_some() && self.game_menu.is_none() && self.utility.is_none()
         {
-            draw_shelf_legend(&self.arcade_legend.0, &self.arcade_legend.1, out);
+            // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
+            let legend = match stage {
+                crate::arcade::ArcadeStage::Main => Some(&self.arcade_legend),
+                crate::arcade::ArcadeStage::Attract => Some(&self.arcade_attract_legend),
+                crate::arcade::ArcadeStage::Inserting => None,
+            };
+            if let Some(legend) = legend {
+                draw_shelf_legend(&legend.0, &legend.1, out);
+            }
         }
     }
 

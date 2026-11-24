@@ -424,6 +424,10 @@
     "device.app.arcade.set": "SET: {set} · {core}",
     "device.app.arcade.no_boards": "暂无基板",
     "device.app.arcade.cabinet_switch": "选柜",
-    "device.app.arcade.filter": "筛选"
+    "device.app.arcade.filter": "筛选",
+    "device.app.arcade.insert_coin": "INSERT COIN",
+    "device.app.arcade.credit": "CREDIT {n}",
+    "device.app.arcade.coin": "SELECT 投币",
+    "device.app.arcade.start": "START 开始"
   }
 }

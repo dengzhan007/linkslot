@@ -16,6 +16,58 @@ pub const MAX_SYSTEMS: usize = 5;
 /// 一屏同时可见的 PCB 块数。
 pub const WINDOW: usize = 3;
 
+/// 插板动画时长（秒）：PCB 从右侧架位滑进 JAMMA 槽 + CRT 消磁。
+pub const INSERT_SECS: f32 = 0.180;
+
+/// 投币动画时长（秒）：token 从投币口上方落进机器。
+pub const COIN_SECS: f32 = 0.240;
+
+/// 最多累计几个 credit（面板上是两位数，9 是设计稿的上限）。
+pub const MAX_CREDITS: u8 = 9;
+
+/// `tick` 的 `dt` 上限。掉帧后一帧就可能跑完整个插板动画，插值会"跳"过去；
+/// 夹住上限保证动画至少跨几帧。
+pub const MAX_TICK: f32 = 0.05;
+
+/// 阶段的**无载荷拷贝**：给 `ArcadeView` 当签名用。
+///
+/// `Stage` 里带着 `t` / `coin_t` / `blink` 这些每帧变量，放进视图会让"视图变了
+/// 才重建纹理"每帧都成立；这里只留类别。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ArcadeStage {
+    #[default]
+    Main,
+    Inserting,
+    Attract,
+}
+
+/// 街机主界面的阶段。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// 浏览 PCB 架。
+    Main,
+    /// 插板动画中（`t` 秒，0..[`INSERT_SECS`]）。
+    Inserting { t: f32 },
+    /// 机台待机：CRT 显示 attract，等投币 / START。
+    Attract {
+        credits: u8,
+        /// 投币 token 的上浮计时，`> 0` 时画 token。
+        coin_t: f32,
+        /// `INSERT COIN` 的闪烁相位（秒，取模 2.0；`< 0.5` 时亮）。
+        blink: f32,
+    },
+}
+
+impl Stage {
+    pub fn kind(&self) -> ArcadeStage {
+        match self {
+            Stage::Main => ArcadeStage::Main,
+            Stage::Inserting { .. } => ArcadeStage::Inserting,
+            Stage::Attract { .. } => ArcadeStage::Attract,
+        }
+    }
+}
+
 /// 主界面的筛选：全部，或某个机板（`CPS-2` / `NEOGEO` …）。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ArcadeFilter {
@@ -100,12 +152,18 @@ pub fn visible_window(index: usize, len: usize) -> Range<usize> {
 }
 
 /// 主界面状态机。
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// 不做 `Eq`：`Stage::Inserting{t}` / `Attract{coin_t, blink}` 里是浮点，只比较
+/// 相等性（`PartialEq`）就够，`Eq` 会逼着把浮点换成定点，得不偿失。
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArcadeScreen {
     pub platform: Platform,
     pub filter: ArcadeFilter,
     /// 当前选中的板，是该平台 + 当前筛选后的下标。
     pub index: usize,
+    pub stage: Stage,
+    /// FREE PLAY（默认开）：不投币也能 START；投币仍可听声音。
+    pub free_play: bool,
 }
 
 impl ArcadeScreen {
@@ -114,6 +172,8 @@ impl ArcadeScreen {
             platform,
             filter: ArcadeFilter::All,
             index: 0,
+            stage: Stage::Main,
+            free_play: true,
         }
     }
 
@@ -155,8 +215,12 @@ impl ArcadeScreen {
             .collect()
     }
 
-    /// 循环下一块；空列表保持 0。
+    /// 循环下一块；空列表保持 0。**只有 `Main` 能换板**（插板中与 attract 里
+    /// 机台状态已定，翻板没有意义，也免得 attract 时选中项被误改）。
     pub fn select_next(&mut self, len: usize) {
+        if self.stage.kind() != ArcadeStage::Main {
+            return;
+        }
         if len == 0 {
             self.index = 0;
         } else {
@@ -165,6 +229,9 @@ impl ArcadeScreen {
     }
 
     pub fn select_prev(&mut self, len: usize) {
+        if self.stage.kind() != ArcadeStage::Main {
+            return;
+        }
         if len == 0 {
             self.index = 0;
         } else {
@@ -179,6 +246,9 @@ impl ArcadeScreen {
 
     /// `全部 → 各机板 → 全部`；切换后回到第一块。
     pub fn cycle_filter(&mut self, systems: &[String]) {
+        if self.stage.kind() != ArcadeStage::Main {
+            return;
+        }
         let next = match &self.filter {
             ArcadeFilter::All => systems
                 .first()
@@ -199,9 +269,148 @@ impl ArcadeScreen {
         self.index = 0;
     }
 
+    /// A：把选中的板插进 JAMMA 槽。只有 Main 且列表非空时成立。
+    pub fn insert(&mut self, boards: usize) -> bool {
+        if self.stage.kind() != ArcadeStage::Main || boards == 0 {
+            return false;
+        }
+        self.stage = Stage::Inserting { t: 0.0 };
+        true
+    }
+
+    /// 推进动画。`dt` 是秒，且夹在 [`MAX_TICK`] 以内。
+    pub fn tick(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, MAX_TICK);
+        match &mut self.stage {
+            Stage::Main => {}
+            Stage::Inserting { t } => {
+                *t += dt;
+                if *t >= INSERT_SECS {
+                    // 进 attract 时把上一轮的 token / 闪烁相位清零，避免残留。
+                    self.stage = Stage::Attract {
+                        credits: 0,
+                        coin_t: 0.0,
+                        blink: 0.0,
+                    };
+                }
+            }
+            Stage::Attract { coin_t, blink, .. } => {
+                *blink = (*blink + dt) % 2.0;
+                *coin_t = (*coin_t - dt).max(0.0);
+            }
+        }
+    }
+
+    /// SELECT：投币。
+    ///
+    /// 规则（与 QA 的边界用例一致）：
+    /// - 只在 `Attract` 生效；
+    /// - **限流**：上一枚的 `coin_t` 还在倒数（`> 0`）时拒绝——`coin_t <= 0`
+    ///   才接受，接受后重新填满 `COIN_SECS`；所以 `0.240` 恰好可以投第二枚；
+    /// - **满员**：`credits == MAX_CREDITS` 时返回 `false`，且**不动 `coin_t`**
+    ///   （不占掉限流窗口，玩家松手再按也不算"刚投过"）；
+    /// - FREE PLAY 下照常接受、照常计数（设计稿：仍可投币听声音，只是 START
+    ///   不消耗）。
+    pub fn coin(&mut self) -> bool {
+        match &mut self.stage {
+            Stage::Attract { credits, coin_t, .. } => {
+                if *credits >= MAX_CREDITS {
+                    return false;
+                }
+                if *coin_t > 0.0 {
+                    return false;
+                }
+                *credits += 1;
+                *coin_t = COIN_SECS;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// START：开始游戏。只在 Attract 生效；FREE PLAY 或有 credit 时成立。
+    ///
+    /// **不在这里启动核心**（那是 5b）：这里只回答"能不能开"以及扣不扣币。
+    pub fn start(&mut self) -> bool {
+        let free = self.free_play;
+        match &mut self.stage {
+            Stage::Attract { credits, .. } => {
+                if free {
+                    return true;
+                }
+                if *credits > 0 {
+                    *credits -= 1;
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// B：从 attract 回到 PCB 架（插板动画期间不允许）。
+    pub fn back(&mut self) -> bool {
+        match self.stage {
+            Stage::Attract { .. } => {
+                self.stage = Stage::Main;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn stage(&self) -> ArcadeStage {
+        self.stage.kind()
+    }
+
+    /// 现在能不能接受输入。
+    ///
+    /// 这是"插板动画期间所有输入无效"的**唯一闸门**：调用方（`app`）与验收都看
+    /// 它，不必逐键列举。`Main`/`Attract` 为真，`Inserting` 为假。
+    pub fn accepts_input(&self) -> bool {
+        !self.is_busy()
+    }
+
+    pub fn free_play(&self) -> bool {
+        self.free_play
+    }
+
+    /// 开关 FREE PLAY。关掉之后 `start()` 才会扣币（Phase 6 的服务门也用这里）。
+    pub fn set_free_play(&mut self, on: bool) {
+        self.free_play = on;
+    }
+
+    /// 已投的币数。只有 `Attract` 里有意义，其它阶段恒 0。
+    pub fn credits(&self) -> u8 {
+        match self.stage {
+            Stage::Attract { credits, .. } => credits,
+            _ => 0,
+        }
+    }
+
+    /// 当前筛选项下标（`0` = 全部），给视图/顶栏 chip 用。
+    pub fn filter_index(&self, systems: &[String]) -> usize {
+        match self.filter.system() {
+            None => 0,
+            Some(system) => systems
+                .iter()
+                .position(|name| name == system)
+                .map(|index| index + 1)
+                .unwrap_or(0),
+        }
+    }
+
     /// 当前筛选下第 `index` 块板（没有就 `None`）。
     pub fn current<'a>(&self, catalog: &Catalog, carts: &'a [Cart]) -> Option<&'a Cart> {
         self.boards(catalog, carts).get(self.index).copied()
+    }
+
+    /// 插板动画期间不接受任何输入（选中、筛选、投币、返回全部 no-op）。
+    ///
+    /// 写在状态机里而不是只写在 `app` 里：这是 `ArcadeScreen` 自己的不变量，
+    /// 谁调用都该成立。
+    pub fn is_busy(&self) -> bool {
+        matches!(self.stage, Stage::Inserting { .. })
     }
 
     /// 一块按键，返回语义动作；**只在这个结构上改状态**，不碰 `Phase`。
@@ -215,6 +424,11 @@ impl ArcadeScreen {
         boards: usize,
         systems: &[String],
     ) -> ArcadeAction {
+        // 只有 Main 会走这张表；Inserting / Attract 的键由 `app` 直接分派到
+        // `insert/coin/start/back`，不经这里。
+        if self.stage.kind() != ArcadeStage::Main {
+            return ArcadeAction::None;
+        }
         match key {
             ArcadeKey::Left => {
                 self.select_prev(boards);
@@ -447,6 +661,215 @@ mod tests {
         assert_eq!(screen.key(ArcadeKey::Filter, 3, &systems), ArcadeAction::None);
         assert_eq!(screen.filter, ArcadeFilter::System("CPS-1".into()));
         assert_eq!(screen.index, 0);
+    }
+
+    // ---------------------------------------------------------------- 阶段机（5a）
+
+    /// 走完插板动画：`insert` → 按 60fps 的节奏 `tick` 到 attract。
+    ///
+    /// 注意 `tick` 会夹 `dt` 上限（[`MAX_TICK`]），所以不能一次 `tick(0.19)`
+    /// 就跳过去——那正是"掉帧不能一帧跑完动画"的保证。
+    fn attracted() -> ArcadeScreen {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        assert!(screen.insert(1));
+        for _ in 0..12 {
+            screen.tick(1.0 / 60.0);
+            if screen.stage() == ArcadeStage::Attract {
+                return screen;
+            }
+        }
+        panic!("12 帧（200ms）还没进 attract");
+    }
+
+    #[test]
+    fn inserting_takes_180ms_and_then_attracts() {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        assert!(screen.insert(3), "Main + 有板 → 可以插");
+        assert_eq!(screen.stage(), ArcadeStage::Inserting);
+
+        // dt 被夹到 MAX_TICK：一帧 0.1s 只推进 0.05s。
+        screen.tick(0.1);
+        assert_eq!(screen.stage(), ArcadeStage::Inserting, "50ms 还不够");
+        match screen.stage {
+            Stage::Inserting { t } => assert!((t - MAX_TICK).abs() < 1e-6, "dt 没夹上限：{t}"),
+            _ => panic!("still inserting"),
+        }
+
+        // 再推 3 帧（共 200ms ≥ 180ms）→ attract。
+        screen.tick(0.05);
+        screen.tick(0.05);
+        assert_eq!(screen.stage(), ArcadeStage::Inserting, "150ms 仍在插板");
+        screen.tick(0.05);
+        assert_eq!(screen.stage(), ArcadeStage::Attract, "200ms 之后进 attract");
+        match screen.stage {
+            Stage::Attract {
+                credits,
+                coin_t,
+                blink,
+            } => {
+                assert_eq!(credits, 0);
+                assert_eq!(coin_t, 0.0);
+                assert_eq!(blink, 0.0);
+            }
+            _ => panic!("attract"),
+        }
+
+        // 没有板的列表插不进去。
+        let mut idle = ArcadeScreen::new(Platform::Arcade);
+        assert!(!idle.insert(0));
+        assert_eq!(idle.stage(), ArcadeStage::Main);
+
+        // 掉帧也要夹住：一帧给 5 秒也只推进 MAX_TICK。
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        screen.insert(1);
+        screen.tick(5.0);
+        match screen.stage {
+            Stage::Inserting { t } => assert!(t <= MAX_TICK + 1e-6, "dt 没夹上限：{t}"),
+            _ => panic!("一帧不该跑完整个动画"),
+        }
+    }
+
+    #[test]
+    fn no_input_is_accepted_while_inserting() {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        screen.index = 1;
+        let systems = vec!["CPS-1".to_string()];
+        screen.insert(3);
+
+        assert!(!screen.coin(), "插板时不能投币");
+        assert!(!screen.start(), "插板时不能开始");
+        assert!(!screen.back(), "插板时不能返回");
+        screen.select_next(3);
+        assert_eq!(screen.index, 1, "插板时不能换板");
+        screen.cycle_filter(&systems);
+        assert_eq!(screen.filter, ArcadeFilter::All, "插板时不能换筛选");
+        assert_eq!(
+            screen.key(ArcadeKey::Filter, 3, &systems),
+            ArcadeAction::None,
+            "插板时按键表整体失效"
+        );
+        assert_eq!(screen.index, 1);
+        assert_eq!(screen.stage(), ArcadeStage::Inserting);
+    }
+
+    /// 投一枚币并把限流窗口走完（`coin()` 只有在 `coin_t <= 0` 时才接受）。
+    fn coin_after_window(screen: &mut ArcadeScreen) -> bool {
+        for _ in 0..8 {
+            screen.tick(COIN_SECS.max(MAX_TICK) / 8.0);
+        }
+        screen.coin()
+    }
+
+    #[test]
+    fn coins_stop_at_nine() {
+        let mut screen = attracted();
+        for index in 0..MAX_CREDITS {
+            assert!(coin_after_window(&mut screen), "第 {} 枚应当被接受", index + 1);
+        }
+        match screen.stage {
+            Stage::Attract { credits, coin_t, .. } => {
+                assert_eq!(credits, MAX_CREDITS);
+                assert_eq!(coin_t, COIN_SECS, "每次被接受的投币都要重放 token 动画");
+            }
+            _ => panic!("attract"),
+        }
+        // 满员之后的三枚：拒绝，且不动 coin_t（不占限流窗口）。
+        for _ in 0..3 {
+            assert!(!coin_after_window(&mut screen), "满 9 枚后应当拒绝");
+        }
+        match screen.stage {
+            Stage::Attract { credits, coin_t, .. } => {
+                assert_eq!(credits, MAX_CREDITS);
+                assert_eq!(coin_t, 0.0, "被拒的投币不该重置限流窗口");
+            }
+            _ => panic!("attract"),
+        }
+        // Main 里投币无效。
+        let mut main = ArcadeScreen::new(Platform::Arcade);
+        assert!(!main.coin());
+    }
+
+    #[test]
+    fn free_play_starts_without_a_credit() {
+        let mut screen = attracted();
+        assert!(screen.free_play(), "默认 FREE PLAY");
+        assert!(screen.start(), "FREE PLAY 下不投币也能开");
+        match screen.stage {
+            Stage::Attract { credits, .. } => assert_eq!(credits, 0, "FREE PLAY 不扣币"),
+            _ => panic!("attract"),
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Attract, "5a 不离开 attract");
+    }
+
+    #[test]
+    fn a_credit_is_spent_when_the_coin_slot_is_on() {
+        let mut screen = attracted();
+        screen.free_play = false;
+        assert!(!screen.start(), "没币不能开");
+        assert_eq!(screen.stage(), ArcadeStage::Attract, "失败要留在 attract");
+
+        assert!(coin_after_window(&mut screen));
+        assert!(coin_after_window(&mut screen));
+        match screen.stage {
+            Stage::Attract { credits, .. } => assert_eq!(credits, 2),
+            _ => panic!("attract"),
+        }
+        assert!(screen.start(), "有币就能开");
+        match screen.stage {
+            Stage::Attract { credits, .. } => assert_eq!(credits, 1, "START 扣一枚"),
+            _ => panic!("attract"),
+        }
+    }
+
+    #[test]
+    fn back_returns_to_main_and_clears_the_stage() {
+        let mut screen = attracted();
+        coin_after_window(&mut screen);
+        coin_after_window(&mut screen);
+        assert!(screen.back());
+        assert_eq!(screen.stage(), ArcadeStage::Main);
+        // 再插板一次：credits 从 0 起，不带上一轮的币与 token。
+        assert!(screen.insert(3));
+        for _ in 0..12 {
+            screen.tick(1.0 / 60.0);
+        }
+        match screen.stage {
+            Stage::Attract { credits, coin_t, .. } => {
+                assert_eq!(credits, 0);
+                assert_eq!(coin_t, 0.0);
+            }
+            _ => panic!("attract"),
+        }
+        // Main 里 back() 无效。
+        let mut main = ArcadeScreen::new(Platform::Arcade);
+        assert!(!main.back());
+    }
+
+    /// 三个公开入口：闸门 / FREE PLAY 开关 / 币数读取。
+    #[test]
+    fn the_three_accessors_report_the_stage_faithfully() {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        assert!(screen.accepts_input(), "Main 收输入");
+        assert_eq!(screen.credits(), 0);
+        assert!(screen.free_play(), "默认 FREE PLAY");
+
+        screen.insert(2);
+        assert!(!screen.accepts_input(), "插板期间不收输入");
+        assert!(screen.is_busy(), "两套闸门必须同向");
+        for _ in 0..12 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Attract);
+        assert!(screen.accepts_input(), "attract 收输入");
+
+        screen.set_free_play(false);
+        assert!(!screen.free_play(), "set_free_play 生效");
+        assert_eq!(screen.credits(), 0);
+        coin_after_window(&mut screen);
+        coin_after_window(&mut screen);
+        assert_eq!(screen.credits(), 2, "credits() 能读到 Attract 的币数");
+        screen.back();
+        assert_eq!(screen.credits(), 0, "回 Main 后币数归 0");
     }
 
     #[test]

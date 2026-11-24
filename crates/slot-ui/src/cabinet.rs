@@ -310,6 +310,55 @@ pub fn draw_mini_cabinet(out: &mut Vec<Draw>, rect: Rect, skin: &Skin) {
     fill_in(out, rect, ball, [accent[0], accent[1], accent[2], 1.0]);
 }
 
+/// 柜内预览的各块矩形。
+///
+/// 5a 要在 CRT 上叠消磁白光、在投币口上方画 token、在左下角写 `CREDIT`，
+/// 这些覆盖层必须和柜子里的部件**同一个矩形**，所以把布局抽出来共享；
+/// `draw_cabinet_preview` 自己也用这份，避免两处算两套坐标。
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewParts {
+    pub body: Rect,
+    pub marquee: Rect,
+    pub screen_panel: Rect,
+    /// 4:3 内接矩形（真正"画面"的区域）。
+    pub screen: Rect,
+    pub coin: Rect,
+    pub panel: Rect,
+}
+
+/// 按柜内预览的尺寸算各部件矩形（全部已裁进 `rect`）。
+pub fn preview_parts(rect: Rect) -> PreviewParts {
+    let body = rect.inset(3.0);
+    let marquee = Rect::new(body.x + 10.0, body.y + 8.0, body.w - 20.0, 34.0);
+    let screen_panel = Rect::new(
+        body.x + 16.0,
+        marquee.bottom() + 10.0,
+        body.w - 32.0,
+        (body.h * 0.52).max(20.0),
+    );
+    let coin_h = (body.h * 0.13).max(16.0);
+    let coin = Rect::new(
+        body.x + 16.0,
+        body.bottom() - coin_h - (body.h * 0.22).max(28.0),
+        (body.w * 0.30).max(30.0),
+        coin_h,
+    );
+    let panel = Rect::new(
+        body.x + 10.0,
+        body.bottom() - (body.h * 0.12).max(20.0),
+        body.w - 20.0,
+        (body.h * 0.10).max(16.0),
+    );
+    PreviewParts {
+        body: rect.fit(body),
+        marquee: rect.fit(marquee),
+        screen_panel: rect.fit(screen_panel),
+        screen: rect.fit(crt_rect(screen_panel)),
+        coin: rect.fit(coin),
+        panel: rect.fit(panel),
+    }
+}
+
 /// 主界面左侧的柜内预览：marquee（标题）+ 4:3 CRT + 几何文案 + 投币门 + 面板。
 ///
 /// `buttons` 是按键数：Arcade 6 键两排 3+3，NeoGeo 4 键一排。
@@ -327,6 +376,7 @@ pub fn draw_cabinet_preview(
     let accent = skin.accent;
     let glow = skin.glow.clamp(0.0, 1.0);
 
+    let parts = preview_parts(rect);
     // 柜体：外框 + 机身 + 内阴影（三层，做出厚度）。
     fill(out, rect, [0.09, 0.10, 0.12, 1.0]);
     let body = rect.inset(3.0);
@@ -339,7 +389,7 @@ pub fn draw_cabinet_preview(
     );
 
     // marquee 背光条 + 标题。
-    let marquee = Rect::new(body.x + 10.0, body.y + 8.0, body.w - 20.0, 34.0);
+    let marquee = parts.marquee;
     fill_in(
         out,
         rect,
@@ -358,15 +408,10 @@ pub fn draw_cabinet_preview(
     }
 
     // CRT：暗玻璃 + 1px 内框 + attract 占位。
-    let screen_panel = Rect::new(
-        body.x + 16.0,
-        marquee.bottom() + 10.0,
-        body.w - 32.0,
-        (body.h * 0.52).max(20.0),
-    );
+    let screen_panel = parts.screen_panel;
     fill_in(out, rect, screen_panel, [0.03, 0.035, 0.045, 1.0]);
     frame_in(out, rect, screen_panel, 1.0, [0.13, 0.14, 0.17, 1.0]);
-    let screen = crt_rect(screen_panel);
+    let screen = parts.screen;
     fill_in(out, rect, screen, [0.012, 0.016, 0.022, 1.0]);
     match skin.crt.or(title) {
         Some(tex) => tex_in(out, rect, screen.inset(8.0), tex, 0.9),
@@ -387,13 +432,7 @@ pub fn draw_cabinet_preview(
     }
 
     // 投币门：门板 + 两条投币口 + 锁孔。
-    let coin_h = (body.h * 0.13).max(16.0);
-    let coin = Rect::new(
-        body.x + 16.0,
-        body.bottom() - coin_h - (body.h * 0.22).max(28.0),
-        (body.w * 0.30).max(30.0),
-        coin_h,
-    );
+    let coin = parts.coin;
     fill_in(out, rect, coin, [0.10, 0.105, 0.12, 1.0]);
     frame_in(out, rect, coin, 1.0, [0.16, 0.17, 0.20, 1.0]);
     for index in 0..2 {
@@ -414,12 +453,7 @@ pub fn draw_cabinet_preview(
     fill_in(out, rect, lock, [accent[0], accent[1], accent[2], 0.95]);
 
     // 控制面板：摇杆 + 按键（Arcade 6 键 3+3，NeoGeo 4 键一排）。
-    let panel = Rect::new(
-        body.x + 10.0,
-        body.bottom() - (body.h * 0.12).max(20.0),
-        body.w - 20.0,
-        (body.h * 0.10).max(16.0),
-    );
+    let panel = parts.panel;
     fill_in(out, rect, panel, [0.11, 0.115, 0.13, 1.0]);
     frame_in(out, rect, panel, 1.0, [0.17, 0.18, 0.21, 1.0]);
 

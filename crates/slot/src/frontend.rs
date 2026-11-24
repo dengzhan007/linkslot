@@ -786,6 +786,21 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
+        let attract_left = sized_legend_faces(
+            compositor,
+            &[
+                ("B", slot_i18n::t(lang, "device.app.common.back")),
+                ("SELECT", slot_i18n::t(lang, "device.app.arcade.coin")),
+            ],
+        );
+        let attract_right = sized_legend_faces(
+            compositor,
+            &[("START", slot_i18n::t(lang, "device.app.arcade.start"))],
+        );
+        self.session
+            .app_mut()
+            .set_arcade_attract_legend_faces(attract_left, attract_right);
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
@@ -1112,6 +1127,21 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
+        let attract_left = sized_legend_faces(
+            compositor,
+            &[
+                ("B", slot_i18n::t(lang, "device.app.common.back")),
+                ("SELECT", slot_i18n::t(lang, "device.app.arcade.coin")),
+            ],
+        );
+        let attract_right = sized_legend_faces(
+            compositor,
+            &[("START", slot_i18n::t(lang, "device.app.arcade.start"))],
+        );
+        self.session
+            .app_mut()
+            .set_arcade_attract_legend_faces(attract_left, attract_right);
         let transfer_left = sized_legend_faces(
             compositor,
             &[("A", slot_i18n::t(lang, "device.app.transfer.legend_send"))],
@@ -1255,6 +1285,32 @@ impl Frontend {
             dim,
         ) {
             faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // attract 阶段的三张字：INSERT COIN（闪烁只改 alpha）、CREDIT {n}、FREE PLAY。
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.insert_coin"),
+            240,
+            18,
+            14.0,
+            [255, 236, 160],
+        ) {
+            faces.insert_coin = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        let credit = slot_i18n::t(lang, "device.app.arcade.credit")
+            .replace("{n}", &format!("{:02}", view.credits));
+        if let Some(face) = arcade_text_face(&credit, 160, 14, 12.0, [255, 236, 160]) {
+            faces.credit = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        if view.free_play {
+            if let Some(face) = arcade_text_face(
+                slot_i18n::t(lang, "device.app.arcade.free_play"),
+                160,
+                14,
+                12.0,
+                [120, 220, 150],
+            ) {
+                faces.free_play = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
         }
         if view.bios_missing {
             let text = slot_i18n::t(lang, "device.app.arcade.bios_missing");

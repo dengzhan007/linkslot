@@ -424,6 +424,10 @@
     "device.app.arcade.set": "SET: {set} · {core}",
     "device.app.arcade.no_boards": "NO BOARDS",
     "device.app.arcade.cabinet_switch": "CABINET",
-    "device.app.arcade.filter": "FILTER"
+    "device.app.arcade.filter": "FILTER",
+    "device.app.arcade.insert_coin": "INSERT COIN",
+    "device.app.arcade.credit": "CREDIT {n}",
+    "device.app.arcade.coin": "SELECT COIN",
+    "device.app.arcade.start": "START START"
   }
 }
