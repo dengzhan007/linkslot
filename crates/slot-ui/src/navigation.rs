@@ -1312,7 +1312,7 @@ pub fn hold_card(lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     let [bx, by, bw, bh] = HOLD_BAR;
-    sw::fill_round(&mut face, bx, by, bw, bh, bh / 2.0, sw::bg_top());
+    sw::fill_round(&mut face, bx, by, bw, bh, bh / 2.0, sw::surface_border());
     face
 }
 

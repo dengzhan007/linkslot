@@ -33,8 +33,9 @@ pub const SHEET_FILL: [u8; 4] = [0x1c, 0x1c, 0x22, 0x8f];
 /// Opaque panel colour for the active dot's cut-out ring.
 pub const SHEET_MASK: [u8; 4] = [0x1c, 0x1c, 0x22, 0xff];
 pub const SHEET_BORDER: [u8; 4] = [0x4d, 0x4d, 0x58, 0xff];
-pub use crate::paper::{PAPER, PAPER_BORDER};
-pub const STICKER_INK: [u8; 3] = crate::paper::PAPER_INK;
+pub const PAPER: [u8; 4] = [0xe8, 0xe2, 0xcd, 0xff];
+pub const PAPER_BORDER: [u8; 4] = [0xc9, 0xc3, 0xb4, 0xff];
+pub const STICKER_INK: [u8; 3] = [0x2e, 0x29, 0x22];
 pub const STICKER_DIM: [u8; 3] = [0x8c, 0x84, 0x72];
 pub const LANE_FILL: [u8; 4] = [0x14, 0x14, 0x18, 0xff];
 pub const LANE_EDGE: [u8; 4] = [0x3a, 0x3a, 0x44, 0xff];

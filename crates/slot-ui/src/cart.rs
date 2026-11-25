@@ -336,20 +336,6 @@ pub fn cart_box(platform: Platform) -> (u32, u32) {
 /// How much of its own art the FC cartridge is shown at, in percent.
 pub const FC_DISPLAY: u32 = 85;
 
-/// The height every cartridge is displayed at on the shelf and at the start of
-/// the insert animation.  Keeping the height fixed (instead of the width) lets
-/// a tall Game Boy cart and a wide Advance cart share one basline without the
-/// header/title colliding with either.
-pub const SHELF_CART_H: f32 = 186.0;
-
-/// The selected cartridge's display box, before the shelf's scroll scale.
-/// The art itself keeps its full raster size; callers draw it into this box.
-pub fn display_box(platform: Platform) -> (f32, f32) {
-    let (w, h) = cart_box(platform);
-    let scale = SHELF_CART_H / h.max(1) as f32;
-    (w as f32 * scale, SHELF_CART_H)
-}
-
 pub fn cart_shadow() -> CartFace {
     shadow(CART_W, CART_H, cart_mask())
 }
@@ -1302,37 +1288,48 @@ fn sticker_art(s: &Spec, src: &[u8], aw: u32, ah: u32) -> Vec<u8> {
     face.rgba
 }
 
-fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
+fn generated_label(s: &Spec, title: &str, _platform: Platform) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
-    // A physical label, not a random colour swatch: warm paper, dark ink and
-    // a narrow platform stripe.  The cartridge shell already carries the
-    // platform's plastic colour, so the label can stay neutral and readable.
-    let paper = [0xe9, 0xe3, 0xd2];
-    let ink = [0x24, 0x1f, 0x1a];
+    let paper = [0xf0, 0xe8, 0xdb];
+    let ink = [0x1f, 0x1f, 0x22];
     let mut rgba = Vec::with_capacity((lw * lh * 4) as usize);
     for _ in 0..lw * lh {
         rgba.extend_from_slice(&[paper[0], paper[1], paper[2], 255]);
     }
-    let stripe = crate::collection_style::platform(platform).base;
-    let stripe_h = 6.min(lh);
-    for y in 0..stripe_h {
-        for x in 0..lw {
+    // A printed Console Flat red spine; the platform is already on the card.
+    let stripe = [0xc4, 0x3b, 0x32];
+    let stripe_w = 5.min(lw);
+    for y in 0..lh {
+        for x in 0..stripe_w {
             let at = ((y * lw + x) * 4) as usize;
             rgba[at..at + 3].copy_from_slice(&stripe);
         }
     }
+    // A small printed barcode, always individual 1px bars.
+    let barcode_w = (lw / 4).min(44);
+    let barcode_x = lw.saturating_sub(barcode_w + 6);
+    let barcode_y = lh.saturating_sub(12);
+    for x in 0..barcode_w {
+        if x % 3 != 2 {
+            for y in 0..7 {
+                let at = (((barcode_y + y) * lw + barcode_x + x) * 4) as usize;
+                rgba[at..at + 3].copy_from_slice(&ink);
+            }
+        }
+    }
 
     if let Some(font) = text::label_font() {
+        let px = (lh as f32 * 0.22).clamp(12.0, 20.0);
         let layout = text::fit_box(
             font,
             title,
-            (lw - 2 * PAD) as f32,
-            s.max_h,
-            MAX_LINES,
-            s.max_px,
+            (lw - PAD - 14) as f32,
+            (lh - 18) as f32,
+            2,
+            px,
             MIN_PX,
         );
-        text::draw_centred(&mut rgba, lw, lh, &layout, ink);
+        text::draw_left(&mut rgba, lw, lh, &layout, ink, (PAD + 5) as f32);
     }
     rgba
 }

@@ -50,30 +50,29 @@ fn a_missing_file_is_the_default_theme() {
 
 #[test]
 fn preset_lines_select_a_complete_ui_palette() {
-    // `web` is the old dark teal palette; it now lands on Warm rather than
-    // unexpectedly lighting the device up.
+    // Every historic palette name now resolves to the single warm theme.
     let web = Theme::parse("preset web\n");
     assert_eq!(web.preset, ThemePreset::Warm);
-    assert_eq!(web.bg, [0x1c, 0x19, 0x17, 0xff]);
-    assert_eq!(web.accent, [0xc9, 0xa4, 0x5c]);
+    assert_eq!(web.bg, Theme::default().bg);
+    assert_eq!(web.accent, Theme::default().accent);
 
-    let paper = Theme::parse("theme paper\n");
-    assert_eq!(paper.preset, ThemePreset::Paper);
-    assert_eq!(paper.bg, [0xef, 0xe9, 0xdc, 0xff]);
-    assert_eq!(paper.ink, [0x24, 0x1f, 0x1a]);
+    let warm = Theme::parse("theme warm\n");
+    assert_eq!(warm.preset, ThemePreset::Warm);
+    assert_eq!(warm.bg, Theme::default().bg);
+    assert_eq!(warm.ink, Theme::default().ink);
 }
 
 #[test]
 fn explicit_colours_still_override_a_preset() {
     let t = Theme::parse("preset paper\naccent #112233\n");
-    assert_eq!(t.preset, ThemePreset::Paper);
+    assert_eq!(t.preset, ThemePreset::Warm);
     assert_eq!(t.accent, [0x11, 0x22, 0x33]);
-    assert_eq!(t.bg, [0xef, 0xe9, 0xdc, 0xff]);
+    assert_eq!(t.bg, Theme::default().bg);
 }
 
 #[test]
 fn writing_a_preset_round_trips() {
     let d = tempfile::tempdir().unwrap();
-    Theme::write_preset(d.path(), ThemePreset::Paper).unwrap();
-    assert_eq!(Theme::read(d.path()).preset, ThemePreset::Paper);
+    Theme::write_preset(d.path(), ThemePreset::Warm).unwrap();
+    assert_eq!(Theme::read(d.path()).preset, ThemePreset::Warm);
 }

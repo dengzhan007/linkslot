@@ -18,8 +18,9 @@ use slot_store::{
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 use slot_ui::{
-    board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend, draw_slot_name,
-    draw_about, ease, grown, lid_at, lid_from_for, lift_of, on_board_for, shelf_cart_at, ClockPicker,
+    board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend,
+    draw_about, draw_slot_name, ease, grown, lid_at, lid_from_for, lift_of, on_board_for,
+    shelf_cart_at, ClockPicker,
     Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice,
     QuickMenu, QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, StatusBar, TexId,
     Toast, BOARD_W, BOARD_X, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HINT_H, HOP_LIFT,
@@ -194,17 +195,17 @@ const INTRO_CLOSE_MS: Millis = 420;
 const INTRO_PLATE_W: f32 = 640.0;
 const INTRO_PLATE_H: f32 = 420.0;
 /// One paper colour for the back label, the paper tab and the card itself.
-pub const INTRO_PAPER: [u8; 4] = [234, 229, 215, 255];
-pub const INTRO_PAPER_BORDER: [u8; 4] = [201, 195, 180, 255];
+pub const INTRO_PAPER: [u8; 4] = [239, 221, 196, 255];
+pub const INTRO_PAPER_BORDER: [u8; 4] = [212, 186, 159, 255];
 /// Ink on that paper; kept for the small cartridge-label art.
-pub const INTRO_INK: [u8; 3] = [58, 60, 66];
+pub const INTRO_INK: [u8; 3] = [56, 28, 20];
 /// Dark dossier surface for the detail card.
-pub const INTRO_PANEL: [u8; 4] = [25, 26, 37, 255];
-pub const INTRO_PANEL_EDGE: [u8; 4] = [52, 54, 74, 255];
-pub const INTRO_TEXT: [u8; 3] = [233, 235, 242];
-pub const INTRO_MUTED: [u8; 3] = [158, 164, 184];
-pub const INTRO_DIM: [u8; 3] = [110, 116, 136];
-pub const INTRO_TRACK: [u8; 3] = [48, 50, 66];
+pub const INTRO_PANEL: [u8; 4] = [42, 36, 32, 255];
+pub const INTRO_PANEL_EDGE: [u8; 4] = [74, 61, 51, 255];
+pub const INTRO_TEXT: [u8; 3] = [242, 236, 226];
+pub const INTRO_MUTED: [u8; 3] = [179, 165, 150];
+pub const INTRO_DIM: [u8; 3] = [124, 112, 100];
+pub const INTRO_TRACK: [u8; 3] = [56, 46, 39];
 
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
@@ -1913,6 +1914,7 @@ pub struct App {
     power_labels: Vec<[(TexId, u32, u32); 2]>,
     power_icons: Vec<[(TexId, u32, u32); 2]>,
     power_title: Option<(TexId, u32, u32)>,
+    power_panel: Option<(TexId, u32, u32)>,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_lid_face: Option<TexId>,
@@ -2050,6 +2052,8 @@ pub struct App {
     clock_faces: Option<(TexId, TexId)>,
     quick_menu_faces: Option<QuickMenuFaces>,
     quick_clock_faces: Option<[(TexId, u32, u32); 2]>,
+    quick_mods_faces: Option<[(TexId, u32, u32); 2]>,
+    quick_version_faces: Option<[(TexId, u32, u32); 2]>,
     about_face: Option<TexId>,
     wallpaper: Option<TexId>,
     /// The active machine's screen overlay, once the frontend has uploaded
@@ -2087,6 +2091,7 @@ pub struct App {
     shelf_playtime_compact: String,
     shelf_playtime_key: Option<(String, Platform)>,
     shelf_playtime_face: Option<(TexId, u32, u32)>,
+    shelf_playtime_panel: Option<(TexId, u32, u32)>,
     name_pending: bool,
     slot_letter: Option<char>,
     shelf_named: Option<Millis>,
@@ -2488,6 +2493,7 @@ impl App {
             power_labels: Vec::new(),
             power_icons: Vec::new(),
             power_title: None,
+            power_panel: None,
             core_picker: None,
             core_board_face: None,
             core_lid_face: None,
@@ -2597,6 +2603,8 @@ impl App {
             clock_faces: None,
             quick_menu_faces: None,
             quick_clock_faces: None,
+            quick_mods_faces: None,
+            quick_version_faces: None,
             about_face: None,
             wallpaper: None,
             fc_mask_face: None,
@@ -2624,6 +2632,7 @@ impl App {
             shelf_playtime_compact: String::new(),
             shelf_playtime_key: None,
             shelf_playtime_face: None,
+            shelf_playtime_panel: None,
             name_pending: false,
             slot_letter: None,
             shelf_named: None,
@@ -3531,22 +3540,6 @@ impl App {
         self.name_pending = true;
     }
 
-    fn slot_name_alpha(&self) -> f32 {
-        let Some(at) = self.shelf_named else {
-            return 0.0;
-        };
-        let t = self.now().saturating_sub(at);
-        let level = if t < SLOT_NAME_IN_MS {
-            t as f32 / SLOT_NAME_IN_MS as f32
-        } else if t < SLOT_NAME_IN_MS + SLOT_NAME_HOLD_MS {
-            1.0
-        } else {
-            let out = t - SLOT_NAME_IN_MS - SLOT_NAME_HOLD_MS;
-            1.0 - (out as f32 / SLOT_NAME_OUT_MS as f32).min(1.0)
-        };
-        SLOT_NAME_ALPHA * ease(level)
-    }
-
     fn next_shelf(&self, by: i32) -> Option<usize> {
         let n = self.shelves.len() as i32;
         (1..n)
@@ -4071,12 +4064,12 @@ impl App {
             QuickRow::BlueLight => Some(QuickValue::level(self.state.blue_light)),
             QuickRow::Recents => Some(QuickValue::flag(self.state.show_recents)),
             QuickRow::Theme => None,
-            // Technical compatibility slots: the first is Warm (device
-            // default), the last is Paper.  ThemeWeb is retained for
-            // QuickRow index stability but is no longer shown.
+            // Technical compatibility slots: the first is Paper (device
+            // default), the last is Warm.  ThemeWeb stays for QuickRow index
+            // stability but is no longer shown.
             QuickRow::ThemeDefault => Some(self.theme_value(ThemePreset::Warm)),
             QuickRow::ThemeWeb => Some(self.theme_value(ThemePreset::Warm)),
-            QuickRow::ThemeWarm => Some(self.theme_value(ThemePreset::Paper)),
+            QuickRow::ThemeWarm => Some(self.theme_value(ThemePreset::Warm)),
             QuickRow::RomTitle => Some(QuickValue::flag(self.state.show_rom_title)),
             QuickRow::FallbackCover => Some(QuickValue::flag(self.state.fallback_cover)),
             QuickRow::LidTimeout => Some(match self.state.lid_minutes { 10=>QuickValue::Minutes10,30=>QuickValue::Minutes30,0=>QuickValue::Never,_=>QuickValue::Minutes3 }),
@@ -4107,6 +4100,22 @@ impl App {
 
     pub fn set_quick_menu_faces(&mut self, faces: QuickMenuFaces) {
         self.quick_menu_faces = Some(faces);
+    }
+
+    pub fn set_quick_special_values(
+        &mut self,
+        mods: [(TexId, u32, u32); 2],
+        version: [(TexId, u32, u32); 2],
+    ) {
+        self.quick_mods_faces = Some(mods);
+        self.quick_version_faces = Some(version);
+    }
+
+    pub fn quick_mods_count(&self) -> usize {
+        self.root
+            .as_deref()
+            .and_then(|root| slot_mods::list(root).ok())
+            .map_or(0, |rows| rows.len())
     }
 
     /// The language the UI should be drawn in.
@@ -4442,35 +4451,39 @@ impl App {
         }
     }
 
+    /// Legacy warm shelf header: active platform, `游戏库` and the item count.
+    pub fn shelf_header_text(&self) -> Option<(String, String, String)> {
+        let (platform, _) = self.shelf_plate_text()?;
+        let count = self.carts().count();
+        Some((
+            platform,
+            slot_i18n::t(self.language, "device.app.shelf.game_library").to_string(),
+            slot_i18n::t_args(
+                self.language,
+                "device.app.shelf.count",
+                &[("count", &count.to_string())],
+            )
+            .to_string(),
+        ))
+    }
+
+    /// Plate under the shelf slot: short code plus the full machine name.
+    pub fn shelf_plate_text(&self) -> Option<(String, String)> {
+        let code = self.slot_text()?;
+        let name = match code.as_str() {
+            "GBA" => "GAME BOY ADVANCE",
+            "GB" => "GAME BOY",
+            "GBC" => "GAME BOY COLOR",
+            "FC" => "FAMICOM",
+            "SFC" => "SUPER FAMICOM",
+            "MD" => "MEGA DRIVE",
+            _ => "LINKSLOT LIBRARY",
+        };
+        Some((code, name.to_string()))
+    }
+
     pub fn shelf_platform_name(&self) -> Option<&'static str> {
         Some(self.shelves[self.shelf_at].0.name(self.language))
-    }
-
-    /// The shelf rail is display-only; L1/R1 still owns navigation.  Keeping
-    /// every rack visible makes the library's shape legible even when one is
-    /// empty.
-    pub fn shelf_rail(&self) -> Vec<slot_ui::RailItem> {
-        self.shelves
-            .iter()
-            .enumerate()
-            .map(|(at, (rack, _))| {
-                slot_ui::RailItem::new(rack.name(self.language), at == self.shelf_at)
-            })
-            .collect()
-    }
-
-    pub fn shelf_rail_count(&self) -> String {
-        let count = self
-            .shelves
-            .get(self.shelf_at)
-            .map_or(0, |(_, shelf)| shelf.carts.len());
-        let count = count.to_string();
-        slot_i18n::t_args(
-            self.language,
-            "device.app.shelf.count",
-            &[("count", count.as_str())],
-        )
-        .to_string()
     }
 
     pub fn shelf_game_title_text(&self) -> Option<String> {
@@ -4505,17 +4518,6 @@ impl App {
         }
     }
 
-    pub fn shelf_folder_path(&self) -> Option<String> {
-        if !self.folder_mode {
-            return None;
-        }
-        self.folder_header().map(|header| header.folder)
-    }
-
-    pub fn shelf_section_title(&self) -> String {
-        slot_i18n::t(self.language, "device.app.shelf.game_library").to_string()
-    }
-
     /// Colour of the shelf's platform / collection name.  A one-letter jump
     /// keeps the neutral ink so only real collection identities are coloured.
     pub fn shelf_collection_ink(&self) -> [u8; 3] {
@@ -4544,6 +4546,11 @@ impl App {
 
     pub fn clear_shelf_playtime_face(&mut self) {
         self.shelf_playtime_face = None;
+        self.shelf_playtime_panel = None;
+    }
+
+    pub fn set_shelf_playtime_panel(&mut self, face: TexId, w: u32, h: u32) {
+        self.shelf_playtime_panel = Some((face, w, h));
     }
 
     pub fn phase(&self) -> &Phase {
@@ -10352,7 +10359,7 @@ impl App {
         match row {
             QuickRow::ThemeDefault => Some(ThemePreset::Warm),
             QuickRow::ThemeWeb => Some(ThemePreset::Warm),
-            QuickRow::ThemeWarm => Some(ThemePreset::Paper),
+            QuickRow::ThemeWarm => Some(ThemePreset::Warm),
             _ => None,
         }
     }
@@ -11789,29 +11796,34 @@ impl App {
                 picker.draw(line, hint, back, self.language, out);
                 return;
             }
-            Phase::QuickMenu { row } => QuickMenu {
-                row: *row,
-                values: QuickRow::ALL.map(|r| self.quick_value(r)),
-                clock: self.quick_clock_faces,
-                fc_mask_value: self.fc_mask_value,
-                gb_mask_value: self.gb_mask_value,
-                gbc_mask_value: self.gbc_mask_value,
-                sfc_mask_value: self.sfc_mask_value,
-                faces: self.quick_menu_faces.as_ref(),
+            Phase::QuickMenu { row } => {
+                QuickMenu {
+                    row: *row,
+                    values: QuickRow::ALL.map(|r| self.quick_value(r)),
+                    clock: self.quick_clock_faces,
+                    fc_mask_value: self.fc_mask_value,
+                    gb_mask_value: self.gb_mask_value,
+                    gbc_mask_value: self.gbc_mask_value,
+                    sfc_mask_value: self.sfc_mask_value,
+                    mods_value: self.quick_mods_faces,
+                    version_value: self.quick_version_faces,
+                    faces: self.quick_menu_faces.as_ref(),
+                }
+                .draw(out);
+                StatusBar {
+                    clock: self.shelf_clock,
+                    battery: self.battery,
+                    percent: self.battery_percent,
+                    bolt: self.bolt,
+                    wifi: self.wifi_face,
+                    wifi_on: self.wifi_connected,
+                }
+                .draw_compact(out);
             }
-            .draw(out),
             Phase::Shelf => {
-                let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 let plate = self.collection_slot_back(kind);
-                draw_backdrop(
-                    self.collection_backdrop(kind),
-                    self.shelf_backdrop,
-                    accent,
-                    kind,
-                    self.collection_overlay(kind),
-                    out,
-                );
+                self.draw_flat_shelf_ground(out);
                 match (self.core_picker_shown(), self.selected_stem()) {
                     (Some(picker), Some(stem)) => {
                         let open = ease(picker.openness(self.now()));
@@ -11906,12 +11918,16 @@ impl App {
                             slot_ui::draw_slot_front_layer(out);
                         } else {
                             draw_empty_slot_with(plate, out);
-                        }
-                        // A nameplate carries the rack's name itself (built-in
-                        // plates and upstream's slot_back art both do); fall
-                        // back to the printed name only when there is none.
-                        if plate.is_none() {
-                            draw_slot_name(self.shelf_platform, self.slot_name_alpha(), out);
+                            // A nameplate carries the rack's name itself
+                            // (built-in plates and upstream's slot_back art
+                            // both do); fall back to printed text without one.
+                            if plate.is_none() {
+                                draw_slot_name(
+                                    self.shelf_platform,
+                                    self.slot_name_alpha(),
+                                    out,
+                                );
+                            }
                         }
                     }
                 }
@@ -11947,8 +11963,7 @@ impl App {
                     || self.transfer_view().is_some()
                     || !matches!(self.shelf_sync, ShelfSync::Idle);
                 if !covered {
-                    // The playtime now lives in the centred meta line above
-                    // the cart; no floating plate on the shelf any more.
+                    self.draw_shelf_playtime(out);
                     // The room has its own keys: A sends the selected cart and
                     // M leaves.  The shelf's Y/X/B hints would be dead there.
                     let legend = if self.transfer.is_some() {
@@ -12165,6 +12180,10 @@ impl App {
         self.power_labels = labels;
         self.power_icons = icons;
         self.power_title = Some(title);
+    }
+
+    pub fn set_power_panel_face(&mut self, panel: (TexId, u32, u32)) {
+        self.power_panel = Some(panel);
     }
 
     pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
@@ -13041,10 +13060,29 @@ impl App {
             colour: switch_colour(slot_ui::switch_style::bg_top()),
         });
         out.push(Draw::Rect {
-            x: 48.0,
-            y: 22.0,
-            w: 5.0,
-            h: 30.0,
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: OUT_H as f32,
+            colour: [0.0, 0.0, 0.0, 0.44],
+        });
+        let panel_x = (OUT_W as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
+        let panel_y = 92.0;
+        if let Some((tex, w, h)) = self.power_panel {
+            out.push(Draw::Tex {
+                x: panel_x,
+                y: panel_y,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        out.push(Draw::Rect {
+            x: panel_x + 20.0,
+            y: 112.0,
+            w: 4.0,
+            h: 26.0,
             colour: switch_colour([
                 slot_ui::switch_style::accent()[0],
                 slot_ui::switch_style::accent()[1],
@@ -13054,8 +13092,8 @@ impl App {
         });
         if let Some((tex, w, h)) = self.power_title {
             out.push(Draw::Tex {
-                x: 64.0,
-                y: 18.0,
+                x: panel_x + 34.0,
+                y: 106.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -13070,7 +13108,7 @@ impl App {
         for choice in PowerChoice::ALL {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
-            let y = 176.0 + 68.0 * choice.index() as f32;
+            let y = 168.0 + 55.0 * choice.index() as f32;
             out.push(Draw::Tex {
                 x: card_x,
                 y,
@@ -16887,6 +16925,32 @@ impl App {
     }
 
     #[allow(dead_code)]
+    fn draw_flat_shelf_ground(&self, out: &mut Vec<Draw>) {
+        let bg = [0x1b as f32 / 255.0, 0x1b as f32 / 255.0, 0x1e as f32 / 255.0, 1.0];
+        let stage = [0x20 as f32 / 255.0, 0x20 as f32 / 255.0, 0x24 as f32 / 255.0, 1.0];
+        let line = [0x2a as f32 / 255.0, 0x2a as f32 / 255.0, 0x30 as f32 / 255.0, 1.0];
+        out.push(Draw::Rect { x: 0.0, y: 0.0, w: OUT_W as f32, h: OUT_H as f32, colour: bg });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 273.0, colour: stage });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 1.0, colour: line });
+        out.push(Draw::Rect { x: 0.0, y: 364.0, w: OUT_W as f32, h: 1.0, colour: line });
+    }
+
+    fn slot_name_alpha(&self) -> f32 {
+        let Some(at) = self.shelf_named else {
+            return 0.0;
+        };
+        let t = self.now().saturating_sub(at);
+        let level = if t < SLOT_NAME_IN_MS {
+            t as f32 / SLOT_NAME_IN_MS as f32
+        } else if t < SLOT_NAME_IN_MS + SLOT_NAME_HOLD_MS {
+            1.0
+        } else {
+            let out = t - SLOT_NAME_IN_MS - SLOT_NAME_HOLD_MS;
+            1.0 - (out as f32 / SLOT_NAME_OUT_MS as f32).min(1.0)
+        };
+        SLOT_NAME_ALPHA * ease(level)
+    }
+
     fn draw_shelf_playtime(&self, out: &mut Vec<Draw>) {
         let Some((_, _, (cart_x, cart_y, cart_w, cart_h))) = self.selected_cart_rect() else {
             return;
@@ -16901,20 +16965,31 @@ impl App {
             (cart_x, cart_y, cart_w, cart_h),
             (face_w, face_h),
         );
-        out.push(Draw::Rect {
-            x,
-            y,
-            w,
-            h,
-            colour: [0.0, 0.0, 0.0, 0.66],
-        });
-        out.push(Draw::Rect {
-            x,
-            y,
-            w,
-            h: 1.0,
-            colour: [1.0, 1.0, 1.0, 0.10],
-        });
+        if let Some((panel, pw, ph)) = self.shelf_playtime_panel {
+            out.push(Draw::Tex {
+                x,
+                y,
+                w: pw as f32,
+                h: ph as f32,
+                tex: panel,
+                alpha: 1.0,
+            });
+        } else {
+            out.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: [0.0, 0.0, 0.0, 0.66],
+            });
+            out.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h: 1.0,
+                colour: [1.0, 1.0, 1.0, 0.10],
+            });
+        }
         out.push(Draw::Tex {
             x: x + (w - face_w as f32) / 2.0,
             y: y + (h - face_h as f32) / 2.0,

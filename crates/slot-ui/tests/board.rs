@@ -2,7 +2,7 @@ use slot_store::{Cart, Core, Outline, Platform, ShellChoice, ShellFinish};
 use slot_ui::{
     board_at, board_face, chip_face, chip_shadow_face, gba_shell_for, lid_at, lift_of, on_board,
     padded, rom_marking, rom_marking_face, shelf_cart, single_core_spot, slide_of, socket_face,
-    board_from_for, board_size, board_units, core_chip_scale, display_box, lid_from_for, CartFace, Placed, BOARD_H, BOARD_W, CART_H, CAVITIES, CHIP_H, CHIP_W, DEFAULT_SHELL, LID_TURN, SHELF_CART_FOOT,
+    board_from_for, board_size, board_units, core_chip_scale, lid_from_for, CartFace, Placed, BOARD_H, BOARD_W, CART_H, CAVITIES, CHIP_H, CHIP_W, DEFAULT_SHELL, LID_TURN,
     ROM_H, ROM_W, SHADOW_H, SHADOW_W, SLIDE_SHARE, SLIDE_UP, SOCKET_H, SOCKET_W, TURN_PAD,
 };
 
@@ -143,14 +143,13 @@ fn alpha(face: &CartFace, x: u32, y: u32) -> u8 {
 
 #[test]
 fn the_open_cart_starts_as_the_shelf_cart_and_lands_where_the_mockup_has_it() {
-    let (w, h) = display_box(Platform::Gba);
     assert_eq!(
         shelf_cart(),
         Placed {
-            x: (720.0 - w) / 2.0,
-            y: SHELF_CART_FOOT - h,
-            w,
-            h
+            x: 180.0,
+            y: 139.0,
+            w: 360.0,
+            h: 202.0
         }
     );
     assert_eq!(board_at(0.0), shelf_cart());

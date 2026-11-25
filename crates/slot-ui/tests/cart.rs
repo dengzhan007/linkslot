@@ -138,8 +138,8 @@ fn a_long_title_stays_inside_the_label() {
         let d = tmp_root();
         std::fs::write(d.path().join(format!("Games/GBA/{stem}.gba")), [0u8; 8]).unwrap();
         let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let paper = [0xe9, 0xe3, 0xd2];
-        let stripe = slot_ui::collection_style::platform(Platform::Gba).base;
+        let paper = [0xf0, 0xe8, 0xdb];
+        let stripe = [0xc4, 0x3b, 0x32];
         let margin = 5;
         for y in 0..LABEL_H {
             for x in 0..LABEL_W {
@@ -523,8 +523,8 @@ fn a_game_boy_title_stays_inside_its_near_square_label() {
         let d = tmp_root();
         write_gb_rom(&d, "GB", &format!("{stem}.gb"), 0x00);
         let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let paper = [0xe9, 0xe3, 0xd2];
-        let stripe = slot_ui::collection_style::platform(Platform::Gb).base;
+        let paper = [0xf0, 0xe8, 0xdb];
+        let stripe = [0xc4, 0x3b, 0x32];
         let at = |x: u32, y: u32| pixel(&face, GB_LABEL_X + x, GB_LABEL_Y + y);
         let margin = 5;
         for y in 0..GB_LABEL_H {

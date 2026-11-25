@@ -787,33 +787,20 @@ pub fn draw_backdrop(
             tex,
             alpha: 1.0,
         }),
-        None => {
-            let bg = sw::bg();
-            out.push(Draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
-                colour: [
-                    bg[0] as f32 / 255.0,
-                    bg[1] as f32 / 255.0,
-                    bg[2] as f32 / 255.0,
-                    1.0,
-                ],
-            })
-        }
+        None => out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: OUT_W as f32,
+            h: OUT_H as f32,
+            colour: [0.07, 0.07, 0.09, 1.0],
+        }),
     }
-    let light = sw::is_light();
-    let scrim = if light {
-        let ink = sw::ink();
-        [
-            ink[0] as f32 / 255.0,
-            ink[1] as f32 / 255.0,
-            ink[2] as f32 / 255.0,
-            if wallpaper.is_some() { 0.12 } else { 0.04 },
-        ]
-    } else {
-        [
+    out.push(Draw::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: OUT_W as f32,
+        h: OUT_H as f32,
+        colour: [
             0.0,
             0.0,
             0.0,
@@ -822,14 +809,7 @@ pub fn draw_backdrop(
             } else {
                 SCRIM
             },
-        ]
-    };
-    out.push(Draw::Rect {
-        x: 0.0,
-        y: 0.0,
-        w: OUT_W as f32,
-        h: OUT_H as f32,
-        colour: scrim,
+        ],
     });
 
     let accent = [

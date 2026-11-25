@@ -1,9 +1,9 @@
 use slot_model::{Battery, Charge};
 use slot_store::{Cart, Platform};
 use slot_ui::{
-    display_box, draw_shelf_legend, gauge_width, hint_face, label_colour, wifi_face, Draw, GbShell,
-    Printed, Shelf, StatusBar, TexId, CART_W, GB_CART_H, GB_CART_W, HINT_H, OUT_W, SHELF_CART_FOOT,
-    STATUS_H, STATUS_MARGIN, WIFI_PX,
+    draw_shelf_legend, gauge_width, hint_face, label_colour, rest_y, wifi_face, Draw, GbShell,
+    Printed, Shelf, StatusBar, TexId, CART_W, GB_CART_H, GB_CART_W, HINT_H, OUT_W, STATUS_H,
+    STATUS_MARGIN, WIFI_PX,
 };
 
 fn shelf_with(n: usize) -> Shelf {
@@ -203,10 +203,7 @@ fn one_cart_stands_alone_in_the_middle() {
     let row = placed(&s);
     assert_eq!(row.len(), 1, "a lone cart is not alone on the row");
     let (x, w) = row[0];
-    assert!(
-        (w - display_box(Platform::Gba).0).abs() < 0.5,
-        "the lone cart is {w} wide"
-    );
+    assert!((w - CART_W as f32).abs() < 0.5, "the lone cart is {w} wide");
     let centre = x + w / 2.0;
     assert!(
         (centre - 360.0).abs() < 0.5,
@@ -234,7 +231,7 @@ fn two_carts_repeat_around_the_ring() {
     );
     for (a, b) in [(centres[0], centres[1]), (centres[1], centres[2])] {
         assert!(
-            (b - a - display_box(Platform::Gba).0).abs() < 0.5,
+            (b - a - CART_W as f32).abs() < 0.5,
             "the row is {} apart rather than one pitch",
             b - a
         );
@@ -380,7 +377,7 @@ fn the_shelf_says_where_its_selected_cart_stands() {
                 );
             }
             let (said_x, scale) = s.selected_at();
-            let said = (said_x, display_box(Platform::Gba).0 * scale);
+            let said = (said_x, CART_W as f32 * scale);
             assert!(
                 dropped
                     .iter()
@@ -453,10 +450,7 @@ fn the_selected_cart_is_centred_and_full_size() {
     let (x, w) = placed(&s)
         .into_iter()
         .fold((0.0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
-    assert!(
-        (w - display_box(Platform::Gba).0).abs() < 0.5,
-        "selected cart is {w} wide"
-    );
+    assert!((w - CART_W as f32).abs() < 0.5, "selected cart is {w} wide");
     let centre = x + w / 2.0;
     assert!(
         (centre - 360.0).abs() < 0.5,
@@ -861,19 +855,18 @@ fn the_row_draws_a_game_boy_pak_at_its_own_height() {
     s.set_faces((0..3).map(|i| TexId::from_raw(20 + i)).collect());
     let mut out = Vec::new();
     s.draw_row(None, 0.0, 0.0, 1.0, &mut out);
-    let (gb_w, gb_h) = display_box(Platform::Gb);
     let (h, y) = out
         .iter()
         .find_map(|d| match *d {
-            Draw::Tex { y, w, h, .. } if (w - gb_w).abs() < 0.01 => Some((h, y)),
+            Draw::Tex { y, w, h, .. } if (w - GB_CART_W as f32).abs() < 0.01 => Some((h, y)),
             _ => None,
         })
         .expect("no cart is drawn at full size");
-    assert_eq!(h, gb_h, "the pak was not drawn at the display height");
+    assert_eq!(h, GB_CART_H as f32, "the pak was drawn at the GBA height");
     assert_eq!(
         y,
-        SHELF_CART_FOOT - gb_h,
-        "the pak is not standing on the shelf line"
+        rest_y(GB_CART_H as f32),
+        "the pak is not centred on the carousel"
     );
 }
 
@@ -949,14 +942,11 @@ fn a_colour_pak_and_a_grey_one_are_backed_by_their_own_shells() {
                 _ => None,
             })
             .collect();
-        assert!(
-            backings.contains(&neighbour_shell),
-            "with the {} pak selected, the neighbour shell {neighbour_shell:?} was not drawn: {backings:?}",
+        assert_eq!(
+            backings,
+            vec![neighbour_shell; 2],
+            "with the {} pak selected, its neighbour was backed by the wrong shell",
             carts[selected].stem
-        );
-        assert!(
-            backings.contains(&if neighbour_shell == rounded { notched } else { rounded }),
-            "the other shell disappeared from the row: {backings:?}"
         );
     }
 }
@@ -976,10 +966,7 @@ fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
             .filter(|d| matches!(**d, Draw::Tex { tex, .. } if tex == gb || tex == gba))
             .count()
     };
-    assert!(
-        backed(&s) >= 2,
-        "the neighbours were not backed to begin with"
-    );
+    assert_eq!(backed(&s), 2, "the neighbour was not backed to begin with");
 
     s.carts.push(Cart {
         platform: Platform::Gb,
@@ -993,8 +980,9 @@ fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
     front: None,
 });
     settle(&mut s);
-    assert!(
-        backed(&s) >= 2,
-        "the row holding a cart the shells never heard of did not draw its neighbours"
+    assert_eq!(
+        backed(&s),
+        2,
+        "the row holding a cart the shells never heard of did not draw both its neighbours"
     );
 }

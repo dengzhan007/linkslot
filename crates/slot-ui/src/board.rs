@@ -4,8 +4,8 @@ use slot_gfx::OUT_W;
 use slot_store::{Cart, Core, Platform};
 
 use crate::art;
-use crate::cart::{clean_label, display_box, CartFace, CART_H};
-use crate::shelf::SHELF_CART_FOOT;
+use crate::cart::{clean_label, CartFace, CART_H, CART_W};
+use crate::shelf::foot_y;
 use crate::shell::shell_for;
 use crate::slot_chrome::ease;
 use crate::text;
@@ -894,16 +894,14 @@ pub struct Placed {
 }
 
 pub fn shelf_cart() -> Placed {
-    let (w, _) = display_box(Platform::Gba);
-    shelf_cart_at((OUT_W as f32 - w) / 2.0, 1.0)
+    shelf_cart_at((OUT_W - CART_W) as f32 / 2.0, 1.0)
 }
 
 pub fn shelf_cart_at(x: f32, scale: f32) -> Placed {
-    let (w, h) = display_box(Platform::Gba);
-    let (w, h) = (w * scale, h * scale);
+    let (w, h) = (CART_W as f32 * scale, CART_H as f32 * scale);
     Placed {
         x,
-        y: SHELF_CART_FOOT - h,
+        y: foot_y(CART_H as f32) - h,
         w,
         h,
     }

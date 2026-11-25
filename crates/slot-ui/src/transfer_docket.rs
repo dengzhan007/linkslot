@@ -35,9 +35,12 @@ pub const MINI_BAR_RIGHT: f32 = 44.0;
 /// The completion stamp's centre, absolute.
 pub const STAMP_CENTRE: (f32, f32) = (600.0, 112.0);
 
-pub use crate::paper::{
-    PAPER, PAPER_BORDER, PAPER_DIM, PAPER_EDGE, PAPER_FAINT, PAPER_INK,
-};
+pub const PAPER: [u8; 4] = [232, 226, 205, 255];
+pub const PAPER_BORDER: [u8; 4] = [201, 195, 180, 255];
+pub const PAPER_EDGE: [u8; 4] = [181, 174, 156, 255];
+pub const PAPER_INK: [u8; 3] = [46, 41, 34];
+pub const PAPER_DIM: [u8; 3] = [98, 92, 79];
+pub const PAPER_FAINT: [u8; 3] = [102, 95, 81];
 pub const HOST_DOT: [u8; 4] = [23, 107, 83, 255];
 pub const JOIN_DOT: [u8; 4] = [40, 91, 148, 255];
 
@@ -495,7 +498,7 @@ pub fn stamp_face() -> crate::CartFace {
     let c = n as f32 / 2.0;
     let angle = 8.0_f32.to_radians();
     let (sin, cos) = angle.sin_cos();
-    let ink = crate::paper::STAMP;
+    let ink = accent();
     for y in 0..n {
         for x in 0..n {
             let mut hits = 0u32;
@@ -521,7 +524,7 @@ pub fn stamp_face() -> crate::CartFace {
                 continue;
             }
             let at = ((y * n + x) * 4) as usize;
-            face.rgba[at..at + 3].copy_from_slice(&ink);
+            face.rgba[at..at + 3].copy_from_slice(&ink[..3]);
             face.rgba[at + 3] = (hits * 255 / 16) as u8;
         }
     }

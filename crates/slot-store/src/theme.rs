@@ -6,10 +6,10 @@ pub const THEME_FILE: &str = "theme.txt";
 /// [`ThemePreset::parse`]; their colours are remapped onto one of these.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreset {
-    /// Warm charcoal, paper cards, brass accents.  Device default.
+    /// Warm charcoal, paper cards, brass accents.  The only shipped theme.
     #[default]
     Warm,
-    /// Ivory paper, dark ink, brass accents.  Web default.
+    /// Kept as a data fallback for old theme files; mapped to Warm.
     Paper,
 }
 
@@ -18,7 +18,7 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Warm => "暖墨",
+            Self::Warm => "掌机平面",
             Self::Paper => "纸本",
         }
     }
@@ -32,13 +32,9 @@ impl ThemePreset {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            // `default` and the old `web`/teal palette were both dark.  They
-            // land on Warm so an upgrade does not unexpectedly light up the
-            // device; Paper is a deliberate new choice.
-            "warm" | "default" | "dark" | "retro" | "amber" | "web" | "teal" | "cyan" => {
-                Some(Self::Warm)
-            }
-            "paper" | "ivory" | "light" => Some(Self::Paper),
+            // One shipped theme: every historic name lands on Warm.
+            "paper" | "ivory" | "light" | "default" | "web" | "teal" | "cyan"
+            | "warm" | "dark" | "retro" | "amber" => Some(Self::Warm),
             _ => None,
         }
     }
@@ -99,7 +95,7 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::preset(ThemePreset::Warm)
+        Self::preset(ThemePreset::default())
     }
 }
 
@@ -108,29 +104,29 @@ impl Theme {
         match preset {
             ThemePreset::Warm => Theme {
                 preset,
-                housing: [0x2a, 0x24, 0x20],
-                recess: [0x1b, 0x15, 0x10],
-                opening: [0x0c, 0x0a, 0x08],
-                edge: [0x4a, 0x3d, 0x33],
-                bg: [0x1c, 0x19, 0x17, 0xff],
-                bg_top: [0x24, 0x20, 0x1c, 0xff],
-                surface: [0x2a, 0x24, 0x20, 0xff],
-                surface_border: [0x4a, 0x3d, 0x33, 0xff],
-                selected: [0xe9, 0xe3, 0xd2, 0xff],
-                selected_border: [0xf2, 0xec, 0xe2, 0xff],
-                ink: [0xf2, 0xec, 0xe2],
-                ink_selected: [0x1c, 0x19, 0x17],
-                ink_dim: [0xb3, 0xa5, 0x96],
-                accent: [0xc9, 0xa4, 0x5c],
-                accent_dim: [0x8a, 0x6a, 0x2f],
-                paper: [0xe9, 0xe3, 0xd2, 0xff],
-                paper_ink: [0x24, 0x1f, 0x1a],
-                paper_muted: [0x6e, 0x63, 0x54],
-                paper_edge: [0xc9, 0xc3, 0xb4, 0xff],
-                stamp: [0xa8, 0x34, 0x2f],
-                gold: [0xd6, 0xa8, 0x4b],
-                bar: [0x1c, 0x19, 0x17, 0xe6],
-                bar_edge: [0x4a, 0x3d, 0x33, 0xff],
+                housing: [0x16, 0x16, 0x19],
+                recess: [0x26, 0x26, 0x2b],
+                opening: [0x08, 0x08, 0x0a],
+                edge: [0x3a, 0x3a, 0x42],
+                bg: [0x1b, 0x1b, 0x1e, 0xff],
+                bg_top: [0x1b, 0x1b, 0x1e, 0xff],
+                surface: [0x26, 0x26, 0x2b, 0xff],
+                surface_border: [0x3a, 0x3a, 0x42, 0xff],
+                selected: [0xf6, 0xf6, 0xf3, 0xff],
+                selected_border: [0xf6, 0xf6, 0xf3, 0xff],
+                ink: [0xf4, 0xf4, 0xf1],
+                ink_selected: [0x1b, 0x1b, 0x1e],
+                ink_dim: [0xa6, 0xa6, 0xad],
+                accent: [0xc4, 0x3b, 0x32],
+                accent_dim: [0x8c, 0x2a, 0x24],
+                paper: [0xf0, 0xe8, 0xdb, 0xff],
+                paper_ink: [0x1f, 0x1f, 0x22],
+                paper_muted: [0x7a, 0x6a, 0x5a],
+                paper_edge: [0xd8, 0xc9, 0xb5, 0xff],
+                stamp: [0xc4, 0x3b, 0x32],
+                gold: [0xc4, 0x3b, 0x32],
+                bar: [0x1b, 0x1b, 0x1e, 0xff],
+                bar_edge: [0x3a, 0x3a, 0x42, 0xff],
             },
             ThemePreset::Paper => Theme {
                 preset,
@@ -178,7 +174,7 @@ impl Theme {
     }
 
     pub fn parse(text: &str) -> Self {
-        let mut preset = ThemePreset::Warm;
+        let mut preset = ThemePreset::default();
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {

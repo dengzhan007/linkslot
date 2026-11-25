@@ -23,10 +23,12 @@ fn the_builtin_sticker_is_a_dark_plate_with_a_red_rail_not_a_game_label() {
     // The project accent rail survives the paste (brass, not the old red).
     let accent = slot_ui::switch_style::accent();
     assert!(
-        has(&sticker, |px| px[0] > 150
-            && px[1] > 100
-            && px[2] < 130
-            && (px[0] as i16 - accent[0] as i16).abs() < 70),
+        has(&sticker, |px| {
+            (px[0] as i16 - accent[0] as i16).abs() < 80
+                && (px[1] as i16 - accent[1] as i16).abs() < 80
+                && (px[2] as i16 - accent[2] as i16).abs() < 80
+                && px[3] > 100
+        }),
         "no accent rail on the sticker"
     );
     // White ink, not the label's contrast colour.

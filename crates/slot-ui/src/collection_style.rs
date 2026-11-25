@@ -97,7 +97,7 @@ pub fn ink(style: AccentStyle, selected: bool) -> [u8; 3] {
     if selected {
         sw::ink_selected()
     } else if sw::is_light() {
-        style.on_light.unwrap_or(style.on_dark)
+        style.on_light.unwrap_or_else(sw::ink)
     } else {
         style.on_dark
     }
@@ -160,8 +160,8 @@ mod tests {
             let (dark_fill, _) = chip(style, false);
             let (light_fill, _) = chip(style, true);
             assert!(
-                contrast(style.on_dark, rgb(dark_fill)) >= 4.5,
-                "dark badge ink is too faint for {:?}",
+                contrast(ink(style, false), rgb(dark_fill)) >= 4.5,
+                "badge ink is too faint for {:?}",
                 style.base
             );
             assert!(
@@ -176,7 +176,7 @@ mod tests {
     fn system_collection_labels_are_readable_on_the_shelf() {
         for style in [RECENTS, FAVORITES] {
             assert!(
-                contrast(style.on_dark, rgb(sw::surface())) >= 4.5,
+                contrast(ink(style, false), rgb(sw::surface())) >= 4.5,
                 "collection shelf ink is too faint for {:?}",
                 style.base
             );
