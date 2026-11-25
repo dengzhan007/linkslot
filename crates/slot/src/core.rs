@@ -40,6 +40,16 @@ pub struct Opened {
     pub named: bool,
 }
 
+/// How a core is told to open for a link, before `load`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkSetup {
+    /// mGBA's cable: the core needs the player this device drives.
+    Mgba { player: u8 },
+    /// armGBA's netpacket link: Link Mode Separate and the port in use.
+    /// (The core reads both at load; changing either restarts the console.)
+    Armgba { wireless: bool },
+}
+
 pub fn open_core(
     root: &Path,
     core: Core,
@@ -47,7 +57,7 @@ pub fn open_core(
     serial: &str,
     colour: bool,
     palette: Option<GbPalette>,
-    link: Option<u8>,
+    link: Option<LinkSetup>,
 ) -> Opened {
     open_core_with_system_dir(root, core, platform, serial, colour, palette, link, None)
 }
@@ -65,7 +75,7 @@ pub fn open_core_with_system_dir(
     serial: &str,
     colour: bool,
     palette: Option<GbPalette>,
-    link: Option<u8>,
+    link: Option<LinkSetup>,
     system_dir: Option<&Path>,
 ) -> Opened {
     let paths = candidates(root, core);
@@ -124,7 +134,7 @@ fn open_named(
     serial: &str,
     colour: bool,
     palette: Option<GbPalette>,
-    link: Option<u8>,
+    link: Option<LinkSetup>,
     paths: &[PathBuf],
     system_dir: Option<&Path>,
 ) -> Option<Box<dyn RetroCore>> {
@@ -143,6 +153,7 @@ fn open_named(
                 // the first frame is already sized by it.
                 let (frame_w, frame_h) = platform.frame();
                 opened.set_canvas(frame_w, frame_h);
+                opened.set_six_button_pads(six_button_pads(platform));
                 apply_core_options(
                     &mut opened,
                     core,
@@ -151,8 +162,8 @@ fn open_named(
                     colour,
                     palette,
                 );
-                if let Some(player) = link {
-                    apply_link_options(&mut opened, core, player);
+                if let Some(link) = link {
+                    apply_link_options(&mut opened, core, link);
                 }
                 eprintln!("slot: core {}", path.display());
                 return Some(Box::new(opened));
@@ -161,6 +172,15 @@ fn open_named(
         }
     }
     None
+}
+
+/// Whether this machine's core has to be told its pads carry six buttons.
+///
+/// Only the Mega Drive: genesis_plus_gx emulates a 3-button pad unless the ROM
+/// header advertises the 6-button one, and then X/Y/Z — two of them on the face
+/// buttons, X/Z on the shoulders — silently do nothing.
+pub fn six_button_pads(platform: Platform) -> bool {
+    platform == Platform::Md
 }
 
 pub fn palette_for(
@@ -204,14 +224,43 @@ pub fn colour_option(which: Core, on: bool) -> Option<(&'static str, &'static st
         .map(|c| (c.key, if on { c.on } else { c.off }))
 }
 
-pub fn apply_link_options(core: &mut LibretroCore, which: Core, player: u8) {
-    // 目前只有 mGBA 声明了连机选项；能力位来自核心表。
-    if !which.spec().link {
-        return;
+/// armGBA 的 netpacket 联机选项：必须在 `load` 前设好。核心的 Link Mode /
+/// GBA Link Port 都是“重启生效”，改了会内部重启主机。
+pub fn armgba_link_options(wireless: bool) -> [(&'static str, &'static str); 3] {
+    [
+        ("armgba_link_mode", "separate"),
+        ("armgba_link_players", "2"),
+        (
+            "armgba_link_port",
+            if wireless { "wireless" } else { "cable" },
+        ),
+    ]
+}
+
+pub fn apply_link_options(core: &mut LibretroCore, which: Core, link: LinkSetup) {
+    match link {
+        LinkSetup::Mgba { player } => {
+            // 目前只有 mGBA 声明了这条电缆选项；能力位来自核心表。
+            if !which.spec().link {
+                return;
+            }
+            core.set_option("mgba_link", "on");
+            core.set_option("mgba_link_player", &player.to_string());
+            eprintln!("slot: core: link mode on, player {player}");
+        }
+        LinkSetup::Armgba { wireless } => {
+            if which != Core::Armgba {
+                return;
+            }
+            for (key, value) in armgba_link_options(wireless) {
+                core.set_option(key, value);
+            }
+            eprintln!(
+                "slot: core: armGBA link separate, {} port",
+                if wireless { "wireless" } else { "cable" }
+            );
+        }
     }
-    core.set_option("mgba_link", "on");
-    core.set_option("mgba_link_player", &player.to_string());
-    eprintln!("slot: core: link mode on, player {player}");
 }
 
 pub fn apply_core_options(
@@ -282,6 +331,23 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn only_the_mega_drive_asks_for_six_button_pads() {
+        assert!(six_button_pads(Platform::Md));
+        for platform in [
+            Platform::Gba,
+            Platform::Gb,
+            Platform::Gbc,
+            Platform::Fc,
+            Platform::Sfc,
+        ] {
+            assert!(
+                !six_button_pads(platform),
+                "{platform:?} asked its core for six-button pads"
+            );
+        }
+    }
+
+    #[test]
     fn each_core_spells_colour_correction_its_own_way() {
         assert_eq!(
             colour_option(Core::Mgba, true),
@@ -306,6 +372,26 @@ mod tests {
         assert_eq!(
             colour_option(Core::Armgba, false),
             Some(("armgba_color_correction", "disabled"))
+        );
+    }
+
+    #[test]
+    fn armgba_opens_a_two_player_separate_link_on_the_chosen_port() {
+        assert_eq!(
+            armgba_link_options(false),
+            [
+                ("armgba_link_mode", "separate"),
+                ("armgba_link_players", "2"),
+                ("armgba_link_port", "cable"),
+            ]
+        );
+        assert_eq!(
+            armgba_link_options(true),
+            [
+                ("armgba_link_mode", "separate"),
+                ("armgba_link_players", "2"),
+                ("armgba_link_port", "wireless"),
+            ]
         );
     }
 
