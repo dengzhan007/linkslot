@@ -297,7 +297,7 @@ pub fn stamp_face() -> CartFace {
     let c = n as f32 / 2.0;
     let angle = 8.0_f32.to_radians();
     let (sin, cos) = angle.sin_cos();
-    let ink = accent();
+    let ink = crate::paper::STAMP;
     for y in 0..n {
         for x in 0..n {
             let mut hits = 0u32;
@@ -323,7 +323,7 @@ pub fn stamp_face() -> CartFace {
                 continue;
             }
             let i = ((y * n + x) * 4) as usize;
-            face.rgba[i..i + 3].copy_from_slice(&ink[..3]);
+            face.rgba[i..i + 3].copy_from_slice(&ink);
             face.rgba[i + 3] = (hits * 255 / 16) as u8;
         }
     }

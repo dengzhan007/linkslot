@@ -21,6 +21,7 @@ pub mod mods_menu;
 pub mod navigation;
 pub mod notice;
 pub mod network;
+mod paper;
 mod net_slot;
 pub use net_slot::{module_label_face, net_card_face, net_card_label_face, net_module_face, net_slot_face, net_slot_face_with_sticker, NetSlotSticker};
 mod plate;
@@ -31,6 +32,7 @@ mod rebuild;
 mod refusal;
 pub mod search;
 mod shelf;
+mod shelf_header;
 mod shell;
 mod silhouette;
 mod slot_chrome;
@@ -64,12 +66,12 @@ pub use board::{
     TRAY_CHIP_U, TRAY_CHIP_V, TRAY_PLATE_H, TRAY_PLATE_U, TRAY_PLATE_V, TRAY_PLATE_W, TRAY_SOCKET_U, TRAY_SOCKET_V,
 };
 pub use cart::{
-    cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow, clean_label, fc_label_panel,
+    cart_art_box, cart_box, display_box, cart_face, cart_face_with, cart_shadow, clean_label, fc_label_panel,
     gb_cart_shadow, gb_label_panel, gb_shell_of, label_colour, label_panel, label_rect, label_size,
     label_tags,
     label_text, labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow,
     sync_cart_face_with_sticker, SYNC_SHELL, front_size, fit_front,
-    seated_box, CartFace, CartSticker, CART_H, CART_W,
+    seated_box, CartFace, CartSticker, CART_H, CART_W, SHELF_CART_H,
     FC_BASE_H, FC_BASE_W, FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y,
     GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y,
@@ -116,7 +118,11 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf};
+pub use shelf::{foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT, SHELF_CART_TOP};
+pub use shelf_header::{
+    game_title as shelf_game_title_face, header as shelf_header_face, RailItem, HEADER_H, HEADER_W,
+    SHELF_TITLE_H, SHELF_TITLE_W,
+};
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,
     shell_presets, table_keys, Finish, Shell, DEFAULT_SHELL, DMG_SHELL, DUAL_MODE_SHELL,

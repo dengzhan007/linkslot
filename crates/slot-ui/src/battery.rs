@@ -2,7 +2,6 @@ use slot_gfx::{Draw, TexId};
 use slot_model::{Battery, Charge};
 
 use crate::footer::Printed;
-use crate::hud::HUD_INK;
 use crate::plate::HINT_H;
 
 pub const BOLT_PX: f32 = 18.0;
@@ -20,12 +19,10 @@ const BOLT_H: f32 = 14.0;
 const BOLT_GAP: f32 = 5.0;
 const _: () = assert!(BOLT_GAP > 0.0);
 
-const INK: [f32; 4] = [
-    HUD_INK[0] as f32 / 255.0,
-    HUD_INK[1] as f32 / 255.0,
-    HUD_INK[2] as f32 / 255.0,
-    1.0,
-];
+fn ink() -> [f32; 4] {
+    let c = crate::switch_style::ink();
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
+}
 
 /// Width `draw_gauge` occupies, including the charging bolt's slot, the gauge,
 /// the nub, and the percentage when one is printed.
@@ -56,7 +53,7 @@ pub fn draw_gauge(
             y,
             w,
             h,
-            colour: INK,
+            colour: ink(),
         });
     };
 

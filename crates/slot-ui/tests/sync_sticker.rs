@@ -20,9 +20,13 @@ fn the_builtin_sticker_is_a_dark_plate_with_a_red_rail_not_a_game_label() {
     let sticker = cart("同步云存档", Some(CartSticker::Text));
     assert_ne!(legacy.rgba, sticker.rgba, "the sticker changed nothing");
 
-    // The project accent rail survives the paste.
+    // The project accent rail survives the paste (brass, not the old red).
+    let accent = slot_ui::switch_style::accent();
     assert!(
-        has(&sticker, |px| px[0] > 180 && px[1] < 70 && px[2] < 70),
+        has(&sticker, |px| px[0] > 150
+            && px[1] > 100
+            && px[2] < 130
+            && (px[0] as i16 - accent[0] as i16).abs() < 70),
         "no accent rail on the sticker"
     );
     // White ink, not the label's contrast colour.

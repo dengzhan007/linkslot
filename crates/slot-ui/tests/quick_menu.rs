@@ -115,7 +115,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
-        ["游戏标题", QuickRow::FallbackCover.label(Language::ZhCn), "显示最近游玩"]
+        ["游戏标题", "显示最近游玩"]
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
@@ -243,8 +243,15 @@ fn the_pages_partition_the_rows_without_overlap() {
             seen.push(row);
         }
     }
-    assert_eq!(seen.len(), QuickRow::ALL.len());
+    // Two compatibility slots stay in ALL to keep persisted indices stable but
+    // are no longer reachable from the UI: the removed save-screenshot toggle
+    // and the old Web Teal theme.
+    let hidden = [QuickRow::FallbackCover, QuickRow::ThemeWeb];
+    assert_eq!(seen.len(), QuickRow::ALL.len() - hidden.len());
     for row in QuickRow::ALL {
+        if hidden.contains(&row) {
+            continue;
+        }
         assert!(seen.contains(&row), "{row:?} is on no page");
     }
 
@@ -549,8 +556,10 @@ fn a_value_is_grey_until_its_row_is_in_hand() {
             .map(|p| [p[0], p[1], p[2]])
             .expect("an empty face")
     };
-    assert_eq!(inkiest(true), [0x1a, 0x1a, 0x1a]);
-    assert_eq!(inkiest(false), [0x9a, 0x9a, 0xa4]);
+    let lit = slot_ui::switch_style::ink_selected();
+    let dim = slot_ui::switch_style::ink_dim();
+    assert_eq!(inkiest(true), lit);
+    assert_eq!(inkiest(false), dim);
 }
 
 #[test]

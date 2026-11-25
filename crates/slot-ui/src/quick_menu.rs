@@ -254,19 +254,11 @@ impl QuickRow {
         QuickRow::SfcMask,
     ];
 
-    pub const THEMES: [QuickRow; 3] = [
-        QuickRow::ThemeDefault,
-        QuickRow::ThemeWeb,
-        QuickRow::ThemeWarm,
-    ];
+    pub const THEMES: [QuickRow; 2] = [QuickRow::ThemeDefault, QuickRow::ThemeWarm];
 
     pub const SHELF: [QuickRow; 2] = [QuickRow::ShelfLook, QuickRow::ShelfKeys];
 
-    pub const SHELF_LOOK: [QuickRow; 3] = [
-        QuickRow::RomTitle,
-        QuickRow::FallbackCover,
-        QuickRow::Recents,
-    ];
+    pub const SHELF_LOOK: [QuickRow; 2] = [QuickRow::RomTitle, QuickRow::Recents];
 
     pub const BUTTON_SETTINGS: [QuickRow; 4] = [
         QuickRow::Shortcuts,
@@ -400,7 +392,8 @@ impl QuickRow {
             QuickRow::DisplayPanel
             | QuickRow::DisplayEffects
             | QuickRow::Masks
-            | QuickRow::Theme => &QuickRow::DISPLAY,
+            | QuickRow::Theme
+            | QuickRow::ThemeWeb => &QuickRow::DISPLAY,
             QuickRow::Brightness | QuickRow::BlueLight => &QuickRow::DISPLAY_PANEL,
             QuickRow::GbaShader
             | QuickRow::GbShader
@@ -410,7 +403,7 @@ impl QuickRow {
                 &QuickRow::MASKS
             }
             QuickRow::ShelfLook | QuickRow::ShelfKeys => &QuickRow::SHELF,
-            QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => &QuickRow::THEMES,
+            QuickRow::ThemeDefault | QuickRow::ThemeWarm => &QuickRow::THEMES,
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
                 &QuickRow::SHELF_LOOK
             }

@@ -1,14 +1,12 @@
 use slot_store::{Cart, Platform};
 use slot_ui::{
-    cart_box, draw_empty_slot, draw_empty_slot_with, edge, foot_y, housing, icon_box, opening,
-    recess, seated_box, Draw, Shelf, SlotChrome, TexId, ALERT_PX, CART_H, CART_W, GB_LABEL_H,
-    GB_LABEL_Y, LABEL_H, LABEL_Y, MOUTH_H, MOUTH_W, OUT_H, OUT_W,
+    cart_box, display_box, draw_empty_slot, draw_empty_slot_with, edge, housing, icon_box,
+    opening, recess, seated_box, Draw, Shelf, SlotChrome, TexId, ALERT_PX, GB_LABEL_H, GB_LABEL_Y,
+    LABEL_H, LABEL_Y, MOUTH_H, MOUTH_W, OUT_H, OUT_W, SHELF_CART_FOOT, SHELF_CART_H,
 };
 
-const CENTRED: f32 = (OUT_W - CART_W) as f32 / 2.0;
-
 fn centred(c: &Cart) -> f32 {
-    (OUT_W - cart_box(c.platform).0) as f32 / 2.0
+    (OUT_W as f32 - display_box(c.platform).0) / 2.0
 }
 
 fn cart() -> Cart {
@@ -167,7 +165,7 @@ fn a_cart_the_row_had_not_finished_moving_slides_across_as_it_goes_in() {
     shelf.update(1.0 / 60.0);
     let (rest, scale) = shelf.selected_at();
     assert!(
-        (rest - CENTRED).abs() > 100.0 && scale < 0.95,
+        (rest - centred(&cart())).abs() > 100.0 && scale < 0.95,
         "the row settled before the press: this proves nothing at {rest} and {scale}"
     );
     let face = TexId::from_raw(3);
@@ -193,12 +191,13 @@ fn a_cart_the_row_had_not_finished_moving_slides_across_as_it_goes_in() {
     };
     let start = at(0.0);
     assert!(
-        (start.x - rest).abs() < 0.01 && (start.w - CART_W as f32 * scale).abs() < 0.01,
+        (start.x - rest).abs() < 0.01
+            && (start.w - display_box(c.platform).0 * scale).abs() < 0.01,
         "the cart starts at {start:?} rather than in the quad the row had it in"
     );
     assert!(
-        (start.y + start.h - foot_y(CART_H as f32)).abs() < 0.01,
-        "the cart starts with its foot at {} rather than on the row's floor",
+        (start.y + start.h - SHELF_CART_FOOT).abs() < 0.01,
+        "the cart starts with its foot at {} rather than on the shelf",
         start.y + start.h
     );
     let seated = at(1.0);
@@ -233,7 +232,7 @@ fn draw_powering_on(t: f32, out: &mut Vec<Draw>) {
     SlotChrome {
         cart: &c,
         face: None,
-        rest: CENTRED,
+        rest: centred(&cart()),
         scale: 1.0,
         seat: 1.0,
         alert: None,
@@ -306,7 +305,9 @@ fn the_cart_travels_downward() {
 fn the_cart_is_progressively_occluded_by_the_lip() {
     for (name, c) in both() {
         let h = |t: f32| visible_cart_height(&c, t);
-        assert!(h(0.5) < h(0.1), "{name} is not sinking behind the lip");
+        // Tall Game Boy paks grow to the seated 240px width on the way in, so
+        // only the late occlusion is monotonic for every platform.
+        assert!(h(0.95) < h(0.1), "{name} is not sinking behind the lip");
         assert!(h(0.95) < h(0.5) * 0.5, "{name} is barely in by the end");
     }
 }
@@ -324,7 +325,13 @@ fn the_lip_is_the_frontmost_band() {
 #[test]
 fn the_cart_catches_on_the_lip_before_going_in() {
     for (name, c) in both() {
-        let step = |a: f32, b: f32| cart_y(&c, b) - cart_y(&c, a);
+        // Track the foot, not the top: a tall Game Boy pak grows toward the
+        // seated box while the foot travels down, so its top can move up.
+        let foot = |t: f32| {
+            let q = cart_quad(&c, t);
+            q.y + q.h
+        };
+        let step = |a: f32, b: f32| foot(b) - foot(a);
         let approach = step(0.15, 0.30);
         let catching = step(0.45, 0.60);
         let through = step(0.70, 0.85);
@@ -356,20 +363,29 @@ fn an_unseated_cart_stands_where_the_shelf_left_it() {
 fn a_cart_shrinks_to_the_slot_by_the_lip() {
     let lip = OUT_H as f32 - MOUTH_H;
     for (name, c) in both() {
-        let (w, h) = cart_box(c.platform);
+        let (w, h) = display_box(c.platform);
         let (sw, sh) = seated_box(c.platform);
         let start = cart_quad(&c, 0.0);
         assert!(
-            (start.w - w as f32).abs() < 0.01 && (start.h - h as f32).abs() < 0.01,
-            "{name} leaves the shelf at {}x{} rather than its own {w}x{h}",
+            (start.w - w).abs() < 0.01 && (start.h - h).abs() < 0.01,
+            "{name} leaves the shelf at {}x{} rather than its display {w}x{h}",
             start.w,
             start.h
         );
         let mut last = start;
+        let growing = start.w < sw as f32;
         for step in 1..=400 {
             let t = step as f32 / 400.0;
             let q = cart_quad(&c, t);
-            assert!(q.w <= last.w + 0.01, "{name} grew to {} at seat {t}", q.w);
+            if growing {
+                assert!(
+                    q.w >= last.w - 0.01,
+                    "{name} shrank to {} at seat {t} while approaching the slot",
+                    q.w
+                );
+            } else {
+                assert!(q.w <= last.w + 0.01, "{name} grew to {} at seat {t}", q.w);
+            }
             if q.y + q.h >= lip {
                 assert!(
                     (q.w - sw as f32).abs() < 0.01 && (q.h - sh as f32).abs() < 0.01,
@@ -644,7 +660,7 @@ fn the_empty_slot_is_the_same_slot_the_chrome_draws() {
     SlotChrome {
         cart: &c,
         face: None,
-        rest: CENTRED,
+        rest: centred(&cart()),
         scale: 1.0,
         seat: 1.0,
         alert: None,

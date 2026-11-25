@@ -25,8 +25,25 @@ pub const WIFI_PX: f32 = 22.0;
 /// A dimmed Wi-Fi icon means "not associated".
 const WIFI_OFF_ALPHA: f32 = 0.28;
 
-const BAR: [f32; 4] = [0.02, 0.02, 0.03, 0.38];
-const BAR_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.05];
+fn bar() -> [f32; 4] {
+    let c = crate::switch_style::bar();
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        c[3] as f32 / 255.0,
+    ]
+}
+
+fn bar_edge() -> [f32; 4] {
+    let c = crate::switch_style::bar_edge();
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        c[3] as f32 / 255.0,
+    ]
+}
 
 /// The faces the header needs, owned by the caller (the `slot` app).
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,14 +63,14 @@ impl StatusBar {
             y: 0.0,
             w: OUT_W as f32,
             h: STATUS_H,
-            colour: BAR,
+            colour: bar(),
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: STATUS_H - 1.0,
             w: OUT_W as f32,
             h: 1.0,
-            colour: BAR_EDGE,
+            colour: bar_edge(),
         });
 
         let text_y = (STATUS_H - HINT_H as f32) / 2.0;

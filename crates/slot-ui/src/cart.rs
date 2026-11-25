@@ -336,6 +336,20 @@ pub fn cart_box(platform: Platform) -> (u32, u32) {
 /// How much of its own art the FC cartridge is shown at, in percent.
 pub const FC_DISPLAY: u32 = 85;
 
+/// The height every cartridge is displayed at on the shelf and at the start of
+/// the insert animation.  Keeping the height fixed (instead of the width) lets
+/// a tall Game Boy cart and a wide Advance cart share one basline without the
+/// header/title colliding with either.
+pub const SHELF_CART_H: f32 = 186.0;
+
+/// The selected cartridge's display box, before the shelf's scroll scale.
+/// The art itself keeps its full raster size; callers draw it into this box.
+pub fn display_box(platform: Platform) -> (f32, f32) {
+    let (w, h) = cart_box(platform);
+    let scale = SHELF_CART_H / h.max(1) as f32;
+    (w as f32 * scale, SHELF_CART_H)
+}
+
 pub fn cart_shadow() -> CartFace {
     shadow(CART_W, CART_H, cart_mask())
 }
@@ -447,7 +461,7 @@ fn labelled_face(
         Some(CartSticker::Text) => generated_sticker(s, label, true),
         Some(CartSticker::TextOnly) => generated_sticker(s, label, false),
         Some(CartSticker::Art { rgba, w, h }) => sticker_art(s, rgba, w, h),
-        None => generated_label(s, label),
+        None => generated_label(s, label, platform.unwrap_or(Platform::Gba)),
     };
     if let Some(platform) = platform {
         if reference_art(platform).is_some() {
@@ -751,7 +765,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     reference_spec_model(&mut s, cart.platform, cart.model);
     let label = match art {
         Some(rgba) => rgba,
-        None => generated_label(&s, &label_text(cart)),
+        None => generated_label(&s, &label_text(cart), cart.platform),
     };
     let mut face = if reference_art_model(cart.platform, cart.model).is_some() {
         // Follow the cartridge's actual/default shell colour, not the fixed
@@ -1288,12 +1302,24 @@ fn sticker_art(s: &Spec, src: &[u8], aw: u32, ah: u32) -> Vec<u8> {
     face.rgba
 }
 
-fn generated_label(s: &Spec, title: &str) -> Vec<u8> {
+fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
-    let bg = label_colour(title);
+    // A physical label, not a random colour swatch: warm paper, dark ink and
+    // a narrow platform stripe.  The cartridge shell already carries the
+    // platform's plastic colour, so the label can stay neutral and readable.
+    let paper = [0xe9, 0xe3, 0xd2];
+    let ink = [0x24, 0x1f, 0x1a];
     let mut rgba = Vec::with_capacity((lw * lh * 4) as usize);
     for _ in 0..lw * lh {
-        rgba.extend_from_slice(&[bg[0], bg[1], bg[2], 255]);
+        rgba.extend_from_slice(&[paper[0], paper[1], paper[2], 255]);
+    }
+    let stripe = crate::collection_style::platform(platform).base;
+    let stripe_h = 6.min(lh);
+    for y in 0..stripe_h {
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            rgba[at..at + 3].copy_from_slice(&stripe);
+        }
     }
 
     if let Some(font) = text::label_font() {
@@ -1306,18 +1332,9 @@ fn generated_label(s: &Spec, title: &str) -> Vec<u8> {
             s.max_px,
             MIN_PX,
         );
-        text::draw_centred(&mut rgba, lw, lh, &layout, ink(bg));
+        text::draw_centred(&mut rgba, lw, lh, &layout, ink);
     }
     rgba
-}
-
-fn ink(bg: [u8; 3]) -> [u8; 3] {
-    let luma = 0.2126 * bg[0] as f32 + 0.7152 * bg[1] as f32 + 0.0722 * bg[2] as f32;
-    if luma > 140.0 {
-        [0x1a, 0x18, 0x16]
-    } else {
-        [0xf4, 0xf1, 0xea]
-    }
 }
 
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {

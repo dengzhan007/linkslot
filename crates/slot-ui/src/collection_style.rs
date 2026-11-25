@@ -90,9 +90,13 @@ pub fn favorites() -> AccentStyle {
     FAVORITES
 }
 
-/// Text colour for a platform badge or collection label.
+/// Text colour for a platform badge or collection label.  The selected card's
+/// own theme ink wins: on Warm it is dark on paper, on Paper it is light on
+/// ink, so the badge stays readable without inventing a third palette.
 pub fn ink(style: AccentStyle, selected: bool) -> [u8; 3] {
     if selected {
+        sw::ink_selected()
+    } else if sw::is_light() {
         style.on_light.unwrap_or(style.on_dark)
     } else {
         style.on_dark
@@ -161,8 +165,8 @@ mod tests {
                 style.base
             );
             assert!(
-                contrast(style.on_light.unwrap(), rgb(light_fill)) >= 4.5,
-                "light badge ink is too faint for {:?}",
+                contrast(sw::ink_selected(), rgb(light_fill)) >= 4.5,
+                "selected badge ink is too faint for {:?}",
                 style.base
             );
         }

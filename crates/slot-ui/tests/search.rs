@@ -35,12 +35,12 @@ const W: u32 = 720;
 const H: u32 = 480;
 const BAR_W: u32 = 640;
 const BAR_H: u32 = 40;
-const BG: [u8; 3] = [0x1b, 0x1b, 0x1f];
-const BG_TOP: [u8; 3] = [0x24, 0x24, 0x29];
-const SURFACE: [u8; 3] = [0x2d, 0x2d, 0x33];
-const SELECTED: [u8; 3] = [0xf2, 0xf2, 0xf2];
-const INK: [u8; 3] = [0xf4, 0xf4, 0xf4];
-const ACCENT: [u8; 3] = [0xe6, 0x00, 0x12];
+const BG: [u8; 3] = [0x1c, 0x19, 0x17];
+const BG_TOP: [u8; 3] = [0x24, 0x20, 0x1c];
+const SURFACE: [u8; 3] = [0x2a, 0x24, 0x20];
+const SELECTED: [u8; 3] = [0xe9, 0xe3, 0xd2];
+const INK: [u8; 3] = [0xf2, 0xec, 0xe2];
+const ACCENT: [u8; 3] = [0xc9, 0xa4, 0x5c];
 const LIST_TOP: u32 = 96;
 const ROW_PITCH: u32 = 48;
 const ROW_H: u32 = 42;
@@ -252,7 +252,7 @@ fn platform_tags_use_their_identity_colours() {
     assert!(
         opaque_count(
             &face,
-            collection_style::GBA.on_light.expect("GBA light ink")
+            slot_ui::switch_style::ink_selected()
         ) > 0,
         "the selected GBA tag is not using its light identity ink"
     );

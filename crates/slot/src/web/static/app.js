@@ -11,6 +11,7 @@
   var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
   var MAX_UPLOAD_MB = 32;
   var STATUS_POLL_MS = 30000;
+  var THEME_KEY = 'linkslot.theme';
   var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
@@ -174,6 +175,69 @@
           });
         }
       });
+  }
+
+  // ----------------------------------------------------------------- 主题
+  // 默认 paper（纸本）。data-theme 由 index.html 的内联脚本在首帧前恢复，
+  // 这里负责按钮联动、localStorage 持久化与跨标签页同步。
+
+  function normalizeTheme(value) {
+    return value === 'warm' ? 'warm' : 'paper';
+  }
+
+  function currentTheme() {
+    return normalizeTheme(document.documentElement.getAttribute('data-theme'));
+  }
+
+  function themeMetaColor(theme) {
+    return theme === 'warm' ? '#1C1917' : '#EFE9DC';
+  }
+
+  function applyTheme(theme) {
+    var wanted = normalizeTheme(theme);
+    document.documentElement.setAttribute('data-theme', wanted);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', themeMetaColor(wanted));
+    var button = $('themeToggle');
+    if (button) {
+      var label = wanted === 'warm' ? '切换到纸本浅色主题' : '切换到暖墨深色主题';
+      button.setAttribute('aria-label', label);
+      button.setAttribute('title', label);
+      button.setAttribute('aria-pressed', wanted === 'warm' ? 'true' : 'false');
+    }
+  }
+
+  function storedTheme() {
+    var value = null;
+    try {
+      value = window.localStorage.getItem(THEME_KEY);
+    } catch (error) {
+      value = null;
+    }
+    return normalizeTheme(value);
+  }
+
+  function saveTheme(theme) {
+    try {
+      window.localStorage.setItem(THEME_KEY, normalizeTheme(theme));
+    } catch (error) {
+      /* 隐私模式或禁用存储时只在当前页面生效 */
+    }
+  }
+
+  function toggleTheme() {
+    var next = currentTheme() === 'warm' ? 'paper' : 'warm';
+    applyTheme(next);
+    saveTheme(next);
+  }
+
+  function bindTheme() {
+    applyTheme(storedTheme());
+    var button = $('themeToggle');
+    if (button) button.addEventListener('click', toggleTheme);
+    window.addEventListener('storage', function (event) {
+      if (event.key === THEME_KEY) applyTheme(normalizeTheme(event.newValue));
+    });
   }
 
   // --------------------------------------------------------------- 基础工具
@@ -770,11 +834,11 @@
   var achGames = [];
 
   var ACH_ACCENTS = {
-    'builtin:first-launch': '#00d4aa',
-    'builtin:play-1h': '#4fc3f7',
-    'builtin:play-5h': '#f2b84b',
-    'builtin:launch-10': '#a78bfa',
-    'builtin:launch-30': '#ff6b6b'
+    'builtin:first-launch': '#7A5620',
+    'builtin:play-1h': '#3F6B5A',
+    'builtin:play-5h': '#B07123',
+    'builtin:launch-10': '#6B5A8E',
+    'builtin:launch-30': '#A8342F'
   };
 
   function showAchTab(tab) {
@@ -2863,8 +2927,8 @@
         var sw = Number(layer.w) || 1;
         var sh = Number(layer.h) || 1;
         var stroke = Number(layer.stroke_width) || 0;
-        ctx.fillStyle = layer.colour || '#00d4aa';
-        ctx.strokeStyle = layer.stroke || layer.colour || '#00d4aa';
+        ctx.fillStyle = layer.colour || '#C9A45C';
+        ctx.strokeStyle = layer.stroke || layer.colour || '#C9A45C';
         ctx.lineWidth = Math.max(1, stroke);
         ctx.beginPath();
         if (layer.kind === 'ellipse') {
@@ -2922,7 +2986,7 @@
         selected.y + (selected.h || 0) >= size.height - 10;
       if (!bleed) {
         ctx.save();
-        ctx.strokeStyle = '#00d4aa';
+        ctx.strokeStyle = '#C9A45C';
         ctx.lineWidth = 1;
         var centreX = selected.x + (selected.w || 0) / 2;
         var centreY = selected.y + (selected.h || 0) / 2;
@@ -10168,6 +10232,7 @@
   }
 
   function start() {
+    bindTheme();
     if (!window.fetch) {
       var banner = $('writeBanner');
       if (banner) {

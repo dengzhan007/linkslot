@@ -136,6 +136,8 @@
     "device.app.shelf.cloud": "云存档",
     "device.app.shelf.favorites": "收藏",
     "device.app.shelf.recents": "最近游玩",
+    "device.app.shelf.game_library": "游戏库",
+    "device.app.shelf.count": "{count} TITLES",
     "device.app.sync.bad_choice": "选择请求无效",
     "device.app.sync.check": "✓ 已同步",
     "device.app.sync.cloud_moved": "云端已被其它设备更新，请重新选择方向",

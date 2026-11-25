@@ -2,7 +2,7 @@ use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
 use slot_store::Cart;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::cart::{cart_box, gb_shell_of, label_colour, label_text, CART_H, CART_W};
+use crate::cart::{display_box, gb_shell_of, label_colour, label_text, CART_H, CART_W};
 use crate::hud::Millis;
 use crate::silhouette::GbShell;
 use crate::slot_chrome::{draw_empty_slot, MOUTH_H};
@@ -30,6 +30,12 @@ pub fn playtime_plate(cart: (f32, f32, f32, f32), face: (u32, u32)) -> (f32, f32
 
 const SIDE_SCALE: f32 = 0.78;
 const SIDE_ALPHA: f32 = 0.55;
+
+/// The shelf v2 display line.  The cart's foot stays here for every platform;
+/// the insert animation starts from this foot and still ends in the existing
+/// bottom slot.
+pub const SHELF_CART_TOP: f32 = 168.0;
+pub const SHELF_CART_FOOT: f32 = SHELF_CART_TOP + crate::cart::SHELF_CART_H;
 
 static SLACK: AtomicU32 = AtomicU32::new(0);
 
@@ -331,18 +337,18 @@ impl Shelf {
     /// in-flight scroll.  Overlays use this to pin badges to the cartridge.
     pub fn selected_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let cart = self.carts.get(self.index)?;
-        let (cw, ch) = cart_box(cart.platform);
+        let (cw, ch) = display_box(cart.platform);
         let (x, scale) = self.selected_at();
-        let w = cw as f32 * scale;
-        let h = ch as f32 * scale;
-        Some((x, foot_y(ch as f32) - h, w, h))
+        let w = cw * scale;
+        let h = ch * scale;
+        Some((x, SHELF_CART_FOOT - h, w, h))
     }
 
     pub fn selected_at(&self) -> (f32, f32) {
         let w = self
             .carts
             .get(self.index)
-            .map_or(CART_W, |c| cart_box(c.platform).0) as f32;
+            .map_or(CART_W as f32, |c| display_box(c.platform).0);
         let target = self.scroll_target();
         let scroll = if self.scroll.is_finite() {
             self.scroll
@@ -417,15 +423,15 @@ impl Shelf {
             let t = offset.abs().min(1.0);
             let scale = shrink(offset);
             let alpha = (1.0 + (SIDE_ALPHA - 1.0) * t) * (1.0 - recede);
-            let (cw, ch) = cart_box(cart.platform);
-            let (w, h) = (cw as f32 * scale, ch as f32 * scale);
+            let (cw, ch) = display_box(cart.platform);
+            let (w, h) = (cw * scale, ch * scale);
             let away = offset.signum() * (1.0 + offset.abs());
-            let x = OUT_W as f32 / 2.0 + offset * cw as f32 - w / 2.0 + away * PART * recede;
+            let x = OUT_W as f32 / 2.0 + offset * cw - w / 2.0 + away * PART * recede;
             if x + w <= 0.0 || x >= OUT_W as f32 || alpha <= 0.0 {
                 continue;
             }
             let x = x + shake;
-            let y = foot_y(ch as f32) - h;
+            let y = SHELF_CART_FOOT - h;
             if alpha < 1.0 {
                 let backing = match self.shells.get(i).copied().flatten() {
                     None => self.shadow,

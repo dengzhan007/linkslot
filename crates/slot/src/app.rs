@@ -1851,8 +1851,6 @@ pub struct App {
     pub wifi_ui: Option<WifiUi>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
-    /// Rebuild fallback covers once the eject animation returns to the shelf.
-    fallback_refresh_after_eject: bool,
     sync_refresh_at: Millis,
     pub mods_ui: Option<ModsUi>,
     pub keyboard: Option<KeyboardState>,
@@ -2085,6 +2083,8 @@ pub struct App {
     bolt: Option<TexId>,
     shelf_platform: slot_ui::Printed,
     shelf_playtime_text: String,
+    /// Prefix-free duration used by the shelf v2 title meta line.
+    shelf_playtime_compact: String,
     shelf_playtime_key: Option<(String, Platform)>,
     shelf_playtime_face: Option<(TexId, u32, u32)>,
     name_pending: bool,
@@ -2428,7 +2428,7 @@ impl App {
             boot_mods: None,
             boot_job: None,
             utility: None, guide: None,
-            theme_preset: ThemePreset::Default,
+            theme_preset: ThemePreset::Warm,
             language: Language::default(),
             language_checked_at: 0,
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
@@ -2436,7 +2436,6 @@ impl App {
             wifi_ui: None,
             sync_ui: None,
             upgrade_ui: None,
-            fallback_refresh_after_eject: false,
             sync_refresh_at: 0,
             mods_ui: None,
             keyboard: None,
@@ -2622,6 +2621,7 @@ impl App {
             bolt: None,
             shelf_platform: slot_ui::Printed::default(),
             shelf_playtime_text: String::new(),
+            shelf_playtime_compact: String::new(),
             shelf_playtime_key: None,
             shelf_playtime_face: None,
             name_pending: false,
@@ -4071,9 +4071,12 @@ impl App {
             QuickRow::BlueLight => Some(QuickValue::level(self.state.blue_light)),
             QuickRow::Recents => Some(QuickValue::flag(self.state.show_recents)),
             QuickRow::Theme => None,
-            QuickRow::ThemeDefault => Some(self.theme_value(ThemePreset::Default)),
-            QuickRow::ThemeWeb => Some(self.theme_value(ThemePreset::Web)),
-            QuickRow::ThemeWarm => Some(self.theme_value(ThemePreset::Warm)),
+            // Technical compatibility slots: the first is Warm (device
+            // default), the last is Paper.  ThemeWeb is retained for
+            // QuickRow index stability but is no longer shown.
+            QuickRow::ThemeDefault => Some(self.theme_value(ThemePreset::Warm)),
+            QuickRow::ThemeWeb => Some(self.theme_value(ThemePreset::Warm)),
+            QuickRow::ThemeWarm => Some(self.theme_value(ThemePreset::Paper)),
             QuickRow::RomTitle => Some(QuickValue::flag(self.state.show_rom_title)),
             QuickRow::FallbackCover => Some(QuickValue::flag(self.state.fallback_cover)),
             QuickRow::LidTimeout => Some(match self.state.lid_minutes { 10=>QuickValue::Minutes10,30=>QuickValue::Minutes30,0=>QuickValue::Never,_=>QuickValue::Minutes3 }),
@@ -4443,6 +4446,76 @@ impl App {
         Some(self.shelves[self.shelf_at].0.name(self.language))
     }
 
+    /// The shelf rail is display-only; L1/R1 still owns navigation.  Keeping
+    /// every rack visible makes the library's shape legible even when one is
+    /// empty.
+    pub fn shelf_rail(&self) -> Vec<slot_ui::RailItem> {
+        self.shelves
+            .iter()
+            .enumerate()
+            .map(|(at, (rack, _))| {
+                slot_ui::RailItem::new(rack.name(self.language), at == self.shelf_at)
+            })
+            .collect()
+    }
+
+    pub fn shelf_rail_count(&self) -> String {
+        let count = self
+            .shelves
+            .get(self.shelf_at)
+            .map_or(0, |(_, shelf)| shelf.carts.len());
+        let count = count.to_string();
+        slot_i18n::t_args(
+            self.language,
+            "device.app.shelf.count",
+            &[("count", count.as_str())],
+        )
+        .to_string()
+    }
+
+    pub fn shelf_game_title_text(&self) -> Option<String> {
+        if !self.navigation_visible() || !self.state.show_rom_title {
+            return None;
+        }
+        self.shelf()
+            .carts
+            .get(self.shelf().index)
+            .map(slot_ui::label_text)
+    }
+
+    pub fn shelf_meta_text(&self) -> String {
+        if self.shelf_game_title_text().is_none() {
+            return String::new();
+        }
+        let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
+            return String::new();
+        };
+        let platform = match cart.platform {
+            Platform::Gba => slot_i18n::t(self.language, "device.app.platform.gba"),
+            Platform::Gb => slot_i18n::t(self.language, "device.app.platform.gb"),
+            Platform::Gbc => slot_i18n::t(self.language, "device.app.platform.gbc"),
+            Platform::Fc => slot_i18n::t(self.language, "device.app.platform.fc"),
+            Platform::Sfc => slot_i18n::t(self.language, "device.app.platform.sfc"),
+            Platform::Md => slot_i18n::t(self.language, "device.app.platform.md"),
+        };
+        if self.shelf_playtime_compact.is_empty() {
+            platform.to_string()
+        } else {
+            format!("{} · {}", platform, self.shelf_playtime_compact)
+        }
+    }
+
+    pub fn shelf_folder_path(&self) -> Option<String> {
+        if !self.folder_mode {
+            return None;
+        }
+        self.folder_header().map(|header| header.folder)
+    }
+
+    pub fn shelf_section_title(&self) -> String {
+        slot_i18n::t(self.language, "device.app.shelf.game_library").to_string()
+    }
+
     /// Colour of the shelf's platform / collection name.  A one-letter jump
     /// keeps the neutral ink so only real collection identities are coloured.
     pub fn shelf_collection_ink(&self) -> [u8; 3] {
@@ -4582,10 +4655,6 @@ impl App {
     /// browse sets, not only the cart labels.
     fn refresh_library_after_web(&mut self) {
         self.reload_shelves();
-    }
-
-    pub(crate) fn fallback_cover_enabled(&self) -> bool {
-        self.state.fallback_cover
     }
 
     pub fn face_cart(&self, shelf: usize, index: usize) -> Option<&Cart> {
@@ -10281,9 +10350,9 @@ impl App {
 
     fn theme_choice(row: QuickRow) -> Option<ThemePreset> {
         match row {
-            QuickRow::ThemeDefault => Some(ThemePreset::Default),
-            QuickRow::ThemeWeb => Some(ThemePreset::Web),
-            QuickRow::ThemeWarm => Some(ThemePreset::Warm),
+            QuickRow::ThemeDefault => Some(ThemePreset::Warm),
+            QuickRow::ThemeWeb => Some(ThemePreset::Warm),
+            QuickRow::ThemeWarm => Some(ThemePreset::Paper),
             _ => None,
         }
     }
@@ -10354,11 +10423,8 @@ impl App {
             return;
         }
         if row == QuickRow::FallbackCover {
-            self.state.fallback_cover = !self.state.fallback_cover;
-            self.persist();
-            // Existing face textures must be rebuilt with or without the
-            // state screenshot fallback.
-            self.invalidate_cart_faces();
+            // Kept as a compatibility row only; the shelf no longer uses
+            // state screenshots as covers.
             return;
         }
         let s = &mut self.state;
@@ -10870,11 +10936,9 @@ impl App {
             let returned_to_shelf =
                 matches!(self.phase, Phase::Ejecting { .. }) && matches!(phase, Phase::Shelf);
             self.phase = phase;
-            if returned_to_shelf && std::mem::take(&mut self.fallback_refresh_after_eject) {
-                // The cover is virtual: Labels/ is never touched, so the next
-                // generation still sees label.is_none() and may pick the newest
-                // state screenshot.
-                self.invalidate_cart_faces();
+            if returned_to_shelf {
+                // No fallback-cover refresh is needed; the default label is
+                // independent of the exit screenshot.
             }
             self.refused_from = None;
             let seated = match &self.phase {
@@ -11483,16 +11547,19 @@ impl App {
     fn refresh_shelf_playtime(&mut self) {
         if !matches!(self.phase, Phase::Shelf) {
             self.shelf_playtime_text.clear();
+            self.shelf_playtime_compact.clear();
             self.shelf_playtime_key = None;
             return;
         }
         let Some(stem) = self.selected_stem().map(str::to_string) else {
             self.shelf_playtime_text.clear();
+            self.shelf_playtime_compact.clear();
             self.shelf_playtime_key = None;
             return;
         };
         let Some(platform) = self.shelf().carts.get(self.shelf().index).map(|c| c.platform) else {
             self.shelf_playtime_text.clear();
+            self.shelf_playtime_compact.clear();
             self.shelf_playtime_key = None;
             return;
         };
@@ -11515,6 +11582,7 @@ impl App {
                 playtime.total_seconds.max(playtime.seconds)
             })
             .unwrap_or(0);
+        self.shelf_playtime_compact = crate::playtime::format_duration(seconds).unwrap_or_default();
         self.shelf_playtime_text = crate::playtime::format_duration(seconds)
             .map(|duration| {
                 slot_i18n::t_args(
@@ -11879,7 +11947,8 @@ impl App {
                     || self.transfer_view().is_some()
                     || !matches!(self.shelf_sync, ShelfSync::Idle);
                 if !covered {
-                    self.draw_shelf_playtime(out);
+                    // The playtime now lives in the centred meta line above
+                    // the cart; no floating plate on the shelf any more.
                     // The room has its own keys: A sends the selected cart and
                     // M leaves.  The shelf's Y/X/B hints would be dead there.
                     let legend = if self.transfer.is_some() {
@@ -14190,16 +14259,8 @@ impl App {
         // its clean flag into the next cartridge.
         self.restart_clean = false;
         self.restart_pending = false;
-        // Remember that this cart had no real cover before it leaves the screen.
-        // The actual face rebuild waits for the eject animation to finish so the
-        // current cart does not turn blank during the animation.
-        self.fallback_refresh_after_eject = self.state.fallback_cover
-            && self
-                .shelf()
-                .carts
-                .iter()
-                .find(|candidate| candidate.stem == cart)
-                .is_some_and(|candidate| candidate.label.is_none());
+        // The old fallback-cover refresh is gone; the default label is baked
+        // into the cart face and does not depend on the exit screenshot.
         // A host room lives with the current game.  A follow switch is the one
         // eject that keeps it: the peer is deliberately moving this side into
         // the host's next cart.
@@ -16748,10 +16809,7 @@ impl App {
     /// The selected cart's screen rectangle, matching `Shelf::draw_row`.
     fn selected_cart_rect(&self) -> Option<(usize, Platform, SyncRect)> {
         let cart = self.shelf().carts.get(self.shelf().index)?;
-        let (x, scale) = self.shelf().selected_at();
-        let (cw, ch) = slot_ui::cart_box(cart.platform);
-        let (w, h) = (cw as f32 * scale, ch as f32 * scale);
-        let y = slot_ui::rest_y(ch as f32) + ch as f32 - h;
+        let (x, y, w, h) = self.shelf().selected_rect()?;
         Some((self.shelf().index, cart.platform, (x, y, w, h)))
     }
 
@@ -16828,6 +16886,7 @@ impl App {
         });
     }
 
+    #[allow(dead_code)]
     fn draw_shelf_playtime(&self, out: &mut Vec<Draw>) {
         let Some((_, _, (cart_x, cart_y, cart_w, cart_h))) = self.selected_cart_rect() else {
             return;

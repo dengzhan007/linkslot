@@ -136,6 +136,8 @@
     "device.app.shelf.cloud": "Cloud Saves",
     "device.app.shelf.favorites": "Favourites",
     "device.app.shelf.recents": "Recent",
+    "device.app.shelf.game_library": "Library",
+    "device.app.shelf.count": "{count} TITLES",
     "device.app.sync.bad_choice": "That choice is not valid",
     "device.app.sync.check": "✓ synced",
     "device.app.sync.cloud_moved": "Another device updated the cloud — pick a direction again",

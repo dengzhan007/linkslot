@@ -81,18 +81,18 @@ fn the_theme_row_opens_a_list_and_applies_the_chosen_preset() {
     );
 
     press(&mut a, Btn::Down);
-    assert_eq!(a.quick_menu(), Some(QuickRow::ThemeWeb));
+    assert_eq!(a.quick_menu(), Some(QuickRow::ThemeWarm));
     assert_eq!(
-        a.quick_value(QuickRow::ThemeWeb),
+        a.quick_value(QuickRow::ThemeWarm),
         Some(QuickValue::ThemePick)
     );
     press(&mut a, Btn::A);
     assert_eq!(
-        a.quick_value(QuickRow::ThemeWeb),
+        a.quick_value(QuickRow::ThemeWarm),
         Some(QuickValue::ThemeCurrent)
     );
     let written = std::fs::read_to_string(d.path().join("linkSlot/Config/theme.txt")).unwrap();
-    assert!(written.contains("preset web"), "{written}");
+    assert!(written.contains("preset paper"), "{written}");
 
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Theme));

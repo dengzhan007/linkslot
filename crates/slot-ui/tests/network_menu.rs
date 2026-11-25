@@ -4,12 +4,12 @@ use slot_ui::{Language, QuickRow};
 const W: u32 = 720;
 const H: u32 = 480;
 /// Switch-style ground: the charcoal page and its slightly lighter heading band.
-const BACKGROUND: [u8; 4] = [0x1b, 0x1b, 0x1f, 255];
-const TOP_BACKGROUND: [u8; 4] = [0x24, 0x24, 0x29, 255];
-/// The charcoal card fill used by dialogs and unselected rows.
-const SURFACE: [u8; 4] = [0x2d, 0x2d, 0x33, 255];
-const ACCENT: [u8; 3] = [0xe6, 0x00, 0x12];
-const SELECTED: [u8; 3] = [0xf2, 0xf2, 0xf2];
+const BACKGROUND: [u8; 4] = [0x1c, 0x19, 0x17, 255];
+const TOP_BACKGROUND: [u8; 4] = [0x24, 0x20, 0x1c, 255];
+/// The warm card fill used by dialogs and unselected rows.
+const SURFACE: [u8; 4] = [0x2a, 0x24, 0x20, 255];
+const ACCENT: [u8; 3] = [0xc9, 0xa4, 0x5c];
+const SELECTED: [u8; 3] = [0xe9, 0xe3, 0xd2];
 
 fn pixel(f: &slot_ui::UndoFace, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * f.w + x) * 4) as usize;

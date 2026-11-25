@@ -160,6 +160,10 @@ pub struct Frontend {
     hold_tex: Option<TexId>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
+    shelf_header_tex: Option<TexId>,
+    shelf_header_shown: Option<(String, Vec<slot_ui::RailItem>, String, Option<String>)>,
+    shelf_title_tex: Option<TexId>,
+    shelf_title_shown: Option<(String, String)>,
     folder_tex: Option<TexId>,
     folder_shown: Option<crate::app::FolderHeader>,
     folder_prev_tex: Option<TexId>,
@@ -367,6 +371,8 @@ impl Frontend {
             guide_tex: None, guide_shown: None,
             hold_tex: None,
             nav_title: None, nav_title_shown: String::new(),
+            shelf_header_tex: None, shelf_header_shown: None,
+            shelf_title_tex: None, shelf_title_shown: None,
             folder_tex: None, folder_shown: None,
             folder_prev_tex: None, folder_prev_shown: None,
             transfer_header_tex: None, transfer_header_shown: None,
@@ -742,7 +748,7 @@ impl Frontend {
         let rounded = gb_cart_shadow(GbShell::Rounded);
         let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
         self.session.app_mut().set_gb_cart_shadows(notched, rounded);
-        let bolt = icon_face(Icon::Charging, BOLT_PX, HUD_INK);
+        let bolt = icon_face(Icon::Charging, BOLT_PX, slot_ui::switch_style::ink());
         let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
         self.session.app_mut().set_bolt_face(bolt_id);
         let star = slot_ui::favorite_star_face();
@@ -752,7 +758,7 @@ impl Frontend {
             .set_favorite_star(star_id, star.w, star.h);
         // Shelf header: Wi-Fi state icon and the bottom key legend. These are
         // static faces uploaded once at boot.
-        let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, HUD_INK);
+        let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, slot_ui::switch_style::ink());
         let (wifi_w, wifi_h) = (wifi.w, wifi.h);
         let wifi_id = compositor.create_texture(wifi_w, wifi_h, &wifi.rgba);
         self.session
@@ -1900,6 +1906,59 @@ impl Frontend {
                         y: y.round(),
                         w: 664.0,
                         h: 76.0,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
+        } else if self.session.app().navigation_visible()
+            && !self.session.app().folder_mode()
+        {
+            let header_key = (
+                self.session.app().shelf_section_title(),
+                self.session.app().shelf_rail(),
+                self.session.app().shelf_rail_count(),
+                self.session.app().shelf_folder_path(),
+            );
+            if self.shelf_header_shown.as_ref() != Some(&header_key)
+                || self.shelf_header_tex.is_none()
+            {
+                let face = slot_ui::shelf_header_face(
+                    &header_key.0,
+                    &header_key.1,
+                    &header_key.2,
+                    header_key.3.as_deref(),
+                );
+                upload(compositor, &mut self.shelf_header_tex, face);
+                self.shelf_header_shown = Some(header_key);
+            }
+            if let Some(tex) = self.shelf_header_tex {
+                self.draws.push(Draw::Tex {
+                    x: 28.0,
+                    y: 40.0,
+                    w: slot_ui::HEADER_W as f32,
+                    h: slot_ui::HEADER_H as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+
+            if let Some(title) = self.session.app().shelf_game_title_text() {
+                let meta = self.session.app().shelf_meta_text();
+                let title_key = (title, meta);
+                if self.shelf_title_shown.as_ref() != Some(&title_key)
+                    || self.shelf_title_tex.is_none()
+                {
+                    let face = slot_ui::shelf_game_title_face(&title_key.0, &title_key.1);
+                    upload(compositor, &mut self.shelf_title_tex, face);
+                    self.shelf_title_shown = Some(title_key);
+                }
+                if let Some(tex) = self.shelf_title_tex {
+                    self.draws.push(Draw::Tex {
+                        x: 28.0,
+                        y: 104.0,
+                        w: slot_ui::SHELF_TITLE_W as f32,
+                        h: slot_ui::SHELF_TITLE_H as f32,
                         tex,
                         alpha: 1.0,
                     });

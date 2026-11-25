@@ -1,10 +1,23 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="paper">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#1a1a2e">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#EFE9DC">
+<script>
+  /* 在样式表加载前恢复主题，避免暖墨主题先闪一帧纸本背景。
+     app.js 启动后会再次同步 data-theme、按钮文案与 theme-color。 */
+  (function () {
+    var theme = 'paper';
+    try {
+      if (window.localStorage.getItem('linkslot.theme') === 'warm') theme = 'warm';
+    } catch (error) { /* 隐私模式或禁用存储时使用默认 paper */ }
+    document.documentElement.setAttribute('data-theme', theme);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'warm' ? '#1C1917' : '#EFE9DC');
+  })();
+</script>
 <title data-i18n="web.page.title">linkSlot · Slot 掌机管理</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/app.css">
@@ -23,6 +36,15 @@
     </div>
     <div class="topbar-right">
       <span class="status-chip" id="statusChip"><i class="dot"></i><span id="statusText" data-i18n="web.shell.connecting">连接中…</span></span>
+      <button class="theme-toggle" type="button" id="themeToggle" aria-label="切换到暖墨深色主题" title="切换到暖墨深色主题" aria-pressed="false">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+        </svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M20.5 14.4A8.5 8.5 0 0 1 9.6 3.5a8.5 8.5 0 1 0 10.9 10.9z"></path>
+        </svg>
+      </button>
       <span class="version mono" id="linkslotVersion" title="linkSlot CLI 版本" data-i18n-title="web.shell.cliVersionTitle">CLI —</span>
     </div>
   </div>
