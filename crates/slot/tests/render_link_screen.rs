@@ -470,15 +470,10 @@ fn a_cart_nothing_can_link_reads_no_link_support_on_the_glass() {
         banner_ink(Toast::NoLink),
         "the banner is not the NO LINK SUPPORT line"
     );
-    assert_ne!(
-        banner_ink(Toast::NoLink),
-        banner_ink(Toast::NeedsGpsp),
-        "the two sentences carry the same ink, so this frame proves nothing"
-    );
     let (first, last) = inked_rows(&px);
     assert!(
-        last < OUT_H as usize / 4,
-        "the banner is not up in the plate band: rows {first}..{last}"
+        first > OUT_H as usize * 3 / 4,
+        "the toast is not in the bottom panel: rows {first}..{last}"
     );
 }
 

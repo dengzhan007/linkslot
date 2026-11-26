@@ -195,17 +195,17 @@ const INTRO_CLOSE_MS: Millis = 420;
 const INTRO_PLATE_W: f32 = 640.0;
 const INTRO_PLATE_H: f32 = 420.0;
 /// One paper colour for the back label, the paper tab and the card itself.
-pub const INTRO_PAPER: [u8; 4] = [239, 221, 196, 255];
+pub const INTRO_PAPER: [u8; 4] = [240, 232, 219, 255];
 pub const INTRO_PAPER_BORDER: [u8; 4] = [212, 186, 159, 255];
 /// Ink on that paper; kept for the small cartridge-label art.
 pub const INTRO_INK: [u8; 3] = [56, 28, 20];
 /// Dark dossier surface for the detail card.
-pub const INTRO_PANEL: [u8; 4] = [42, 36, 32, 255];
-pub const INTRO_PANEL_EDGE: [u8; 4] = [74, 61, 51, 255];
-pub const INTRO_TEXT: [u8; 3] = [242, 236, 226];
-pub const INTRO_MUTED: [u8; 3] = [179, 165, 150];
-pub const INTRO_DIM: [u8; 3] = [124, 112, 100];
-pub const INTRO_TRACK: [u8; 3] = [56, 46, 39];
+pub const INTRO_PANEL: [u8; 4] = [0x26, 0x26, 0x2b, 255];
+pub const INTRO_PANEL_EDGE: [u8; 4] = [0x3a, 0x3a, 0x42, 255];
+pub const INTRO_TEXT: [u8; 3] = [0xf4, 0xf4, 0xf1];
+pub const INTRO_MUTED: [u8; 3] = [0xa6, 0xa6, 0xad];
+pub const INTRO_DIM: [u8; 3] = [0x74, 0x74, 0x7c];
+pub const INTRO_TRACK: [u8; 3] = [0x3a, 0x3a, 0x42];
 
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
@@ -332,39 +332,12 @@ const SYNC_SETTLE_MS: Millis = 1_100;
 const SYNC_HOLD_BAR_W: f32 = 120.0;
 const SYNC_HOLD_BAR_H: f32 = 6.0;
 const SYNC_CYAN: [f32; 4] = [0.34, 0.89, 0.95, 1.0];
-const SYNC_PLACEHOLDER: [f32; 4] = [0.12, 0.12, 0.16, 1.0];
 
 /// The dimmed shelf behind the sync sheet.  The screen is deliberately still
 /// semi-transparent: the player can see the cartridge shelf they came from.
 const SYNC_PAGE_BG: [f32; 4] = [8.0 / 255.0, 8.0 / 255.0, 11.0 / 255.0, 0.66];
-/// The sheet's top-left corner; its face is baked at this size.
-const SYNC_SHEET_AT: (f32, f32) = (32.0, 20.0);
-/// The fixed footprint of the source cartridge on the stage.  Cards keep their
-/// own aspect inside this box and their foot stays on the dock's lip.
+#[allow(dead_code)]
 const SYNC_STAGE_BOX: (f32, f32, f32, f32) = (102.0, 180.0, 196.0, 110.0);
-const SYNC_DOCK_AT: (f32, f32) = (84.0, 286.0);
-const SYNC_CLOUD_CARD_AT: (f32, f32) = (444.0, 180.0);
-const SYNC_LANE_AT: (f32, f32) = (302.0, 230.0);
-const SYNC_LANE_W: f32 = 142.0;
-const SYNC_LANE_Y: f32 = 235.0;
-const SYNC_DIRECTION_CENTRE: (f32, f32) = (373.0, 235.0);
-const SYNC_NODE_X: [f32; 5] = [100.0, 230.0, 360.0, 490.0, 620.0];
-const SYNC_RAIL_Y: f32 = 342.0;
-const SYNC_RAIL_LABEL_Y: f32 = 352.0;
-const SYNC_PAPER_RECT: (f32, f32, f32, f32) = (456.0, 209.0, 148.0, 52.0);
-const SYNC_CLOUD_LABEL_AT: (f32, f32) = (510.0, 219.0);
-const SYNC_TARGET_LABEL_Y: f32 = 260.0;
-const SYNC_SIDE_LABEL_Y: f32 = 156.0;
-const SYNC_TITLE_AT: (f32, f32) = (76.0, 34.0);
-const SYNC_SUBTITLE_AT: (f32, f32) = (78.0, 74.0);
-const SYNC_BANNER_Y: f32 = 106.0;
-const SYNC_PERCENT_CHIP_AT: (f32, f32) = (592.0, 40.0);
-const SYNC_FOOTER_Y: f32 = 418.0;
-const SYNC_STAMP_CENTRE: (f32, f32) = (598.0, 260.0);
-/// The cartridge drops this far while the screen opens, like the picker's
-/// insert beat.
-const SYNC_CART_DROP: f32 = 14.0;
-const SYNC_CARD_SLIDE: f32 = 10.0;
 
 const SHUTDOWN_SHOW_MS: Millis = 250;
 
@@ -376,7 +349,7 @@ const SLOT_NAME_OUT_MS: Millis = 800;
 const SLOT_NAME_ALPHA: f32 = 0.82;
 const CORE_PICKER_DIM: f32 = 0.614;
 const CORE_LEGEND_Y: f32 = 386.0;
-const LINK_TEXT_Y: f32 = 44.0;
+const LINK_TEXT_Y: f32 = 51.0;
 const LINK_LEGEND_Y: f32 = 422.0;
 const LINK_LEGEND_GAP: f32 = 40.0;
 const LID_SHADOW_W: f32 = 168.0;
@@ -462,6 +435,8 @@ pub struct SyncFaces {
     pub banner: Option<SyncFace>,
     /// The larger face used by the result banner after the sheet closes.
     pub result: Option<SyncFace>,
+    /// The rounded card behind the result text, sized to that face.
+    pub result_panel: Option<SyncFace>,
     pub side_local: Option<SyncFace>,
     pub side_remote: Option<SyncFace>,
     pub cloud_label: Option<SyncFace>,
@@ -497,21 +472,10 @@ pub struct SyncTexts {
 /// The static artwork the frontend uploads once at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncArt {
-    pub sheet: SyncFace,
-    pub dock: SyncFace,
-    pub cloud_card: SyncFace,
-    pub target_card: SyncFace,
-    pub shadow: SyncFace,
-    pub lane: SyncFace,
-    pub packet: SyncFace,
-    pub stamp: SyncFace,
+    pub panel: SyncFace,
     pub dot_done: SyncFace,
     pub dot_active: SyncFace,
     pub dot_pending: SyncFace,
-    pub dir_left: SyncFace,
-    pub dir_right: SyncFace,
-    pub dir_wait: SyncFace,
-    pub chip: SyncFace,
 }
 
 /// A screen rectangle: left, top, width, height.
@@ -1177,9 +1141,7 @@ pub struct TransferFaces {
 /// The static transfer-docket artwork uploaded once at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransferArt {
-    pub stamp: SyncFace,
     pub check: SyncFace,
-    pub shadow: SyncFace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1935,6 +1897,7 @@ pub struct App {
     front_deck: Option<FrontDeck>,
     front_deck_texs: Vec<(TexId, u32, u32)>,
     front_deck_title: Option<(TexId, u32, u32)>,
+    core_picker_title: Option<(TexId, u32, u32)>,
     front_deck_controls: Vec<(TexId, u32)>,
     front_deck_names: Vec<(TexId, u32, u32)>,
     front_deck_counter: Option<(TexId, u32, u32)>,
@@ -1960,6 +1923,7 @@ pub struct App {
     link_band: linkcfg::LinkBand,
     five_ghz_supported: bool,
     link_band_faces: Vec<(TexId, u32, u32)>,
+    link_band_blocks: Vec<(TexId, u32, u32)>,
     /// Prompt stack position while asking the player to join a Wi-Fi.
     last_role: LinkRow,
     link_choices: HashMap<String, LinkKind>,
@@ -2511,6 +2475,7 @@ impl App {
             front_deck: None,
             front_deck_texs: Vec::new(),
             front_deck_title: None,
+            core_picker_title: None,
             front_deck_controls: Vec::new(),
             front_deck_names: Vec::new(),
             front_deck_counter: None,
@@ -2539,6 +2504,7 @@ impl App {
             link_band: linkcfg::LinkBand::default(),
             five_ghz_supported: true,
             link_band_faces: Vec::new(),
+            link_band_blocks: Vec::new(),
             last_role: LinkRow::Host,
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -4842,6 +4808,14 @@ impl App {
     /// masks.
     pub fn single_machine_link(&self) -> bool {
         matches!(self.platform, Platform::Fc | Platform::Sfc | Platform::Md)
+    }
+
+    pub fn link_kind(&self) -> LinkKind {
+        self.link_hardware
+    }
+
+    pub fn link_transport(&self) -> LinkTransport {
+        self.link_network
     }
 
     /// Whether this link is a cable session (one socket, many carts) rather
@@ -8105,26 +8079,6 @@ impl App {
         .draw(out);
     }
 
-    /// The seat card's face for the docket's product photo: the real shelf card
-    /// while sending (and after a received cart is reloaded), the generated
-    /// preview face while the receiver is still receiving.
-    fn transfer_docket_card(&self) -> Option<TexId> {
-        let receiving = self
-            .transfer
-            .as_ref()
-            .is_some_and(|transfer| transfer.stage == TransferStage::Receiving);
-        if receiving {
-            if let Some((tex, _, _)) = self.transfer_blank_face {
-                return Some(tex);
-            }
-        }
-        if let Some(stem) = self.transfer_insert_stem.as_deref() {
-            if let Some((_, Some(tex))) = self.shelf().find(stem) {
-                return Some(tex);
-            }
-        }
-        self.transfer_blank_face.map(|(tex, _, _)| tex)
-    }
 
     fn draw_cart_transfer(&self, out: &mut Vec<Draw>) {
         let Some(transfer) = &self.transfer else {
@@ -8164,18 +8118,6 @@ impl App {
         let (dx, top) = slot_ui::transfer_docket::DOCKET_AT;
         let top = top + dy;
 
-        if let Some(art) = self.transfer_art.as_ref() {
-            if art.shadow.w > 0 {
-                out.push(Draw::Tex {
-                    x: dx - 4.0,
-                    y: top + 4.0,
-                    w: art.shadow.w as f32,
-                    h: art.shadow.h as f32,
-                    tex: art.shadow.tex,
-                    alpha: 0.55 * alpha,
-                });
-            }
-        }
         out.push(Draw::Tex {
             x: dx,
             y: top,
@@ -8184,21 +8126,6 @@ impl App {
             tex: docket.tex,
             alpha,
         });
-
-        // Product photo.  Fit the card's own aspect inside the paper frame.
-        if let Some(tex) = self.transfer_docket_card() {
-            let (cw, ch) = slot_ui::cart_box(view.platform);
-            let scale = (84.0 / cw as f32).min(47.0 / ch as f32);
-            let (w, h) = (cw as f32 * scale, ch as f32 * scale);
-            out.push(Draw::Tex {
-                x: 99.0 + (84.0 - w) / 2.0,
-                y: 165.0 + (47.0 - h) / 2.0 + dy,
-                w,
-                h,
-                tex,
-                alpha,
-            });
-        }
 
         if !matches!(view.flow, TransferFlow::Waiting) {
             if let Some(percent) = faces.percent.filter(|face| face.w > 0 && face.h > 0) {
@@ -8222,7 +8149,11 @@ impl App {
                 });
             }
             let (bx, by, bw, bh) = slot_ui::transfer_docket::BAR;
-            let accent = slot_ui::switch_style::accent();
+            let accent = if view.host {
+                slot_ui::transfer_docket::HOST_DOT
+            } else {
+                slot_ui::transfer_docket::JOIN_DOT
+            };
             let accent = [
                 accent[0] as f32 / 255.0,
                 accent[1] as f32 / 255.0,
@@ -8250,7 +8181,11 @@ impl App {
 
         // Per-item check boxes and the current item's own progress.  The paper
         // already carries the labels and sizes; this layer only changes state.
-        let accent = slot_ui::switch_style::accent();
+        let accent = if view.host {
+            slot_ui::transfer_docket::HOST_DOT
+        } else {
+            slot_ui::transfer_docket::JOIN_DOT
+        };
         let accent = [
             accent[0] as f32 / 255.0,
             accent[1] as f32 / 255.0,
@@ -8369,30 +8304,6 @@ impl App {
             }
         }
 
-        if matches!(view.flow, TransferFlow::Done) {
-            if let Some(art) = self.transfer_art.as_ref() {
-                if art.stamp.w > 0 {
-                    let t = self.transfer_done_at.map_or(1.0, |start| {
-                        (now.saturating_sub(start) as f32 / 180.0).clamp(0.0, 1.0)
-                    });
-                    // 0.6 → 1.05 at three quarters, then settle back to 1.0.
-                    let scale = if t < 0.75 {
-                        0.6 + 0.45 * (t / 0.75)
-                    } else {
-                        1.05 - 0.05 * ((t - 0.75) / 0.25)
-                    };
-                    let size = art.stamp.w as f32 * scale;
-                    out.push(Draw::Tex {
-                        x: slot_ui::transfer_docket::STAMP_CENTRE.0 - size / 2.0,
-                        y: slot_ui::transfer_docket::STAMP_CENTRE.1 - size / 2.0 + dy,
-                        w: size,
-                        h: size,
-                        tex: art.stamp.tex,
-                        alpha,
-                    });
-                }
-            }
-        }
     }
 
     /// Build the achievement list for the cart currently under the cursor and
@@ -12186,6 +12097,10 @@ impl App {
         self.power_panel = Some(panel);
     }
 
+    pub fn set_core_picker_title(&mut self, tex: TexId, w: u32, h: u32) {
+        self.core_picker_title = Some((tex, w, h));
+    }
+
     pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
@@ -12354,6 +12269,10 @@ impl App {
         self.link_band_faces = faces;
     }
 
+    pub fn set_link_band_blocks(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_band_blocks = faces;
+    }
+
     pub fn set_link_linked_face(&mut self, face: (TexId, u32, u32)) {
         self.link_linked_face = Some(face);
     }
@@ -12485,20 +12404,17 @@ impl App {
         self.link_sprites.is_some()
     }
 
+    pub fn link_sprites(&self) -> Option<&crate::link_screen::LinkSprites> {
+        self.link_sprites.as_ref()
+    }
+
     /// The shelf behind the intro: the selected cart is hidden and drawn by
     /// the animation itself, so the rack must stay on screen underneath it.
     fn draw_intro_scene(&self, out: &mut Vec<Draw>) {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
-        draw_backdrop(
-            self.collection_backdrop(kind),
-            self.shelf_backdrop,
-            accent,
-            kind,
-            self.collection_overlay(kind),
-            out,
-        );
+        self.draw_flat_shelf_ground(out);
         let Some(intro) = &self.game_intro else {
             return;
         };
@@ -12730,13 +12646,6 @@ impl App {
         let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
         let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
         let (plate, pw, ph) = faces.plate;
-        out.push(Draw::Rect {
-            x: plate_x + 7.0,
-            y: plate_y + 12.0,
-            w: pw as f32,
-            h: ph as f32,
-            colour: [0.0, 0.0, 0.0, 0.35],
-        });
         out.push(Draw::Tex {
             x: plate_x,
             y: plate_y,
@@ -12759,7 +12668,7 @@ impl App {
             x: plate_x + 32.0,
             y: plate_y + 56.0,
             w: INTRO_PLATE_W - 64.0,
-            h: 2.0,
+            h: 1.0,
             colour: [
                 INTRO_PANEL_EDGE[0] as f32 / 255.0,
                 INTRO_PANEL_EDGE[1] as f32 / 255.0,
@@ -13056,13 +12965,6 @@ impl App {
             x: 0.0,
             y: 0.0,
             w: OUT_W as f32,
-            h: 96.0,
-            colour: switch_colour(slot_ui::switch_style::bg_top()),
-        });
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: OUT_W as f32,
             h: OUT_H as f32,
             colour: [0.0, 0.0, 0.0, 0.44],
         });
@@ -13078,22 +12980,10 @@ impl App {
                 alpha: 1.0,
             });
         }
-        out.push(Draw::Rect {
-            x: panel_x + 20.0,
-            y: 112.0,
-            w: 4.0,
-            h: 26.0,
-            colour: switch_colour([
-                slot_ui::switch_style::accent()[0],
-                slot_ui::switch_style::accent()[1],
-                slot_ui::switch_style::accent()[2],
-                255,
-            ]),
-        });
         if let Some((tex, w, h)) = self.power_title {
             out.push(Draw::Tex {
-                x: panel_x + 34.0,
-                y: 106.0,
+                x: panel_x + 24.0,
+                y: 108.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -13109,14 +12999,28 @@ impl App {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
             let y = 168.0 + 55.0 * choice.index() as f32;
-            out.push(Draw::Tex {
-                x: card_x,
-                y,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
-            });
+            if selected {
+                out.push(Draw::Tex {
+                    x: card_x,
+                    y,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+                out.push(Draw::Rect {
+                    x: card_x - 8.0,
+                    y: y + 12.0,
+                    w: 3.0,
+                    h: 24.0,
+                    colour: switch_colour([
+                        slot_ui::switch_style::accent()[0],
+                        slot_ui::switch_style::accent()[1],
+                        slot_ui::switch_style::accent()[2],
+                        255,
+                    ]),
+                });
+            }
             if let Some(&(icon, iw, ih)) = self.power_icons.get(choice.index()).map(|f| &f[selected as usize]) {
                 out.push(Draw::Tex {
                     x: card_x + 24.0,
@@ -13155,23 +13059,17 @@ impl App {
             h: OUT_H as f32,
             colour: [0.0, 0.0, 0.0, 190.0 / 255.0],
         });
-        let accent = slot_ui::switch_style::accent();
-        let accent = [
-            accent[0] as f32 / 255.0,
-            accent[1] as f32 / 255.0,
-            accent[2] as f32 / 255.0,
-        ];
+        out.push(Draw::Rect {
+            x: 28.0,
+            y: 40.0,
+            w: OUT_W as f32 - 56.0,
+            h: 1.0,
+            colour: switch_colour(slot_ui::switch_style::surface_border()),
+        });
         if let Some((tex, w, h)) = self.front_deck_title {
-            out.push(Draw::Rect {
-                x: 48.0,
-                y: 22.0,
-                w: 5.0,
-                h: 34.0,
-                colour: [accent[0], accent[1], accent[2], 1.0],
-            });
             out.push(Draw::Tex {
-                x: 64.0,
-                y: 16.0,
+                x: 32.0,
+                y: 48.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -13180,8 +13078,8 @@ impl App {
         }
         if let Some((tex, w, h)) = self.front_deck_counter {
             out.push(Draw::Tex {
-                x: OUT_W as f32 - 48.0 - w as f32,
-                y: 24.0,
+                x: OUT_W as f32 - 32.0 - w as f32,
+                y: 54.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -13263,7 +13161,7 @@ impl App {
                     w: width,
                     h: 6.0,
                     colour: if active {
-                        [accent[0], accent[1], accent[2], 1.0]
+                        [0.96, 0.96, 0.95, 1.0]
                     } else {
                         [0.36, 0.36, 0.40, 1.0]
                     },
@@ -13272,23 +13170,8 @@ impl App {
             }
         }
 
-        // The controls are the visual anchor at the bottom, like the shelf
-        // legend, but with larger keycaps and more breathing room.
-        let bar_y = OUT_H as f32 - 62.0;
-        out.push(Draw::Rect {
-            x: 40.0,
-            y: bar_y,
-            w: OUT_W as f32 - 80.0,
-            h: 50.0,
-            colour: [0.02, 0.02, 0.03, 0.72],
-        });
-        out.push(Draw::Rect {
-            x: 40.0,
-            y: bar_y,
-            w: OUT_W as f32 - 80.0,
-            h: 1.0,
-            colour: [1.0, 1.0, 1.0, 0.08],
-        });
+        // The controls sit directly on the dimmed shelf; no old black plate.
+        let bar_y = OUT_H as f32 - 50.0;
         if !self.front_deck_controls.is_empty() {
             let scale = 1.45;
             let gap = 14.0;
@@ -13490,24 +13373,22 @@ impl App {
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: OUT_W as f32,
-            h: 96.0,
-            colour: switch_colour(slot_ui::switch_style::bg_top()),
+            x: 28.0,
+            y: 40.0,
+            w: OUT_W as f32 - 56.0,
+            h: 1.0,
+            colour: switch_colour(slot_ui::switch_style::surface_border()),
         });
-        out.push(Draw::Rect {
-            x: 48.0,
-            y: 22.0,
-            w: 5.0,
-            h: 30.0,
-            colour: switch_colour([
-                slot_ui::switch_style::accent()[0],
-                slot_ui::switch_style::accent()[1],
-                slot_ui::switch_style::accent()[2],
-                255,
-            ]),
-        });
+        if let Some((tex, w, h)) = self.core_picker_title {
+            out.push(Draw::Tex {
+                x: 32.0,
+                y: 48.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
         let platform = self
             .shelf()
             .carts
@@ -14045,7 +13926,6 @@ impl App {
             ]),
         });
         // A short mode chip at the top-left, just right of the accent bar.
-        let single_machine = self.single_machine_link();
         let mode_index = if self.platform == Platform::Gba {
             match self.link_hardware {
                 LinkKind::Cable => Some(2),
@@ -14080,12 +13960,18 @@ impl App {
                         if band_h > 0 {
                             let bw = band_w as f32 * label_h / band_h as f32;
                             let x = 64.0 + label_w + 14.0;
-                            let colour = if band_index == 0 {
-                                [79.0 / 255.0, 195.0 / 255.0, 247.0 / 255.0, 1.0]
-                            } else {
-                                [242.0 / 255.0, 184.0 / 255.0, 75.0 / 255.0, 1.0]
-                            };
-                            out.push(Draw::Rect { x, y: 22.0, w: bw + 16.0, h: 30.0, colour });
+                            if let Some((block, block_w, block_h)) =
+                                self.link_band_blocks.get(band_index).copied()
+                            {
+                                out.push(Draw::Tex {
+                                    x,
+                                    y: 22.0,
+                                    w: block_w as f32,
+                                    h: block_h as f32,
+                                    tex: block,
+                                    alpha: 1.0,
+                                });
+                            }
                             out.push(Draw::Tex { x: x + 8.0, y: 22.0, w: bw, h: 30.0, tex: band_tex, alpha: 1.0 });
                         }
                     }
@@ -14118,7 +14004,8 @@ impl App {
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
                 x: ((OUT_W as f32 - w as f32) / 2.0).round(),
-                y: if single_machine { 40.0 } else { LINK_TEXT_Y },
+                // Centre the 24px line face on the 22px arrow pair.
+                y: LINK_TEXT_Y,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -17070,8 +16957,8 @@ impl App {
             ),
             ShelfSync::Ejecting { since, .. } => self.draw_sync_eject(*since, out),
             ShelfSync::Result { .. } => {
-                self.draw_sync_banner(out);
                 self.draw_sync_result_fade(out);
+                self.draw_sync_banner(out);
             }
         }
     }
@@ -17456,6 +17343,7 @@ impl App {
     /// The source cartridge's box on the sync stage.  The box is a GBA-shaped
     /// footprint; every platform keeps its own aspect inside it and its foot
     /// stays on the dock's lip instead of being stretched.
+    #[allow(dead_code)]
     fn sync_stage_cart(aspect: f32) -> (f32, f32, f32, f32) {
         let (x0, y0, w0, h0) = SYNC_STAGE_BOX;
         let h = (w0 / aspect.max(0.01)).min(h0);
@@ -17472,9 +17360,9 @@ impl App {
         started: Millis,
         direction: Option<Direction>,
         stage: Option<SyncStage>,
-        ui: Option<&slot_mods::ActionUi>,
+        _ui: Option<&slot_mods::ActionUi>,
         settled: bool,
-        noop: bool,
+        _noop: bool,
         out: &mut Vec<Draw>,
     ) {
         let now = self.now();
@@ -17490,513 +17378,239 @@ impl App {
             return;
         };
         let faces = &self.sync_faces;
-
-        // The sheet opens with the CRT window; the parts settle in with it.
         let open = self.sync_open_at.map_or(1.0, |start| {
             (now.saturating_sub(start) as f32 / (SYNC_FADE_S * 1000.0)).clamp(0.0, 1.0)
         });
         let open_e = slot_ui::ease(open);
-
-        let (sx, sy) = SYNC_SHEET_AT;
+        let line = [0x3au8, 0x3a, 0x42, 0xff];
         out.push(Draw::Tex {
-            x: sx,
-            y: sy,
-            w: art.sheet.w as f32,
-            h: art.sheet.h as f32,
-            tex: art.sheet.tex,
-            alpha: 1.0,
+            x: 24.0,
+            y: 96.0,
+            w: 672.0,
+            h: 300.0,
+            tex: art.panel.tex,
+            alpha: open_e,
         });
-
-        if let Some(title) = faces.title.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: SYNC_TITLE_AT.0,
-                y: SYNC_TITLE_AT.1,
-                w: title.w as f32,
-                h: title.h as f32,
-                tex: title.tex,
-                alpha: 1.0,
-            });
-        }
-        if let Some(subtitle) = faces.subtitle.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: SYNC_SUBTITLE_AT.0,
-                y: SYNC_SUBTITLE_AT.1,
-                w: subtitle.w as f32,
-                h: subtitle.h as f32,
-                tex: subtitle.tex,
-                alpha: 0.68,
-            });
-        }
-        if let Some(banner) = faces.banner.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: (OUT_W as f32 - banner.w as f32) / 2.0,
-                y: SYNC_BANNER_Y,
-                w: banner.w as f32,
-                h: banner.h as f32,
-                tex: banner.tex,
-                alpha: 1.0,
-            });
-        }
-        if let Some(percent) = faces.progress_right.filter(|face| face.w > 0 && face.h > 0) {
-            if art.chip.w > 0 && art.chip.h > 0 {
-                out.push(Draw::Tex {
-                    x: SYNC_PERCENT_CHIP_AT.0,
-                    y: SYNC_PERCENT_CHIP_AT.1,
-                    w: art.chip.w as f32,
-                    h: art.chip.h as f32,
-                    tex: art.chip.tex,
-                    alpha: 1.0,
-                });
-                out.push(Draw::Tex {
-                    x: SYNC_PERCENT_CHIP_AT.0 + (art.chip.w as f32 - percent.w as f32) / 2.0,
-                    y: SYNC_PERCENT_CHIP_AT.1 + (art.chip.h as f32 - percent.h as f32) / 2.0,
-                    w: percent.w as f32,
-                    h: percent.h as f32,
-                    tex: percent.tex,
-                    alpha: 1.0,
-                });
-            }
-        }
-
-        let show_cloud = ui.map_or(true, |ui| ui.show_cloud);
-        if let Some(side) = faces.side_local.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: 102.0,
-                y: SYNC_SIDE_LABEL_Y,
-                w: side.w as f32,
-                h: side.h as f32,
-                tex: side.tex,
-                alpha: 0.62,
-            });
-        }
-        if let Some(side) = faces.side_remote.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: 616.0 - side.w as f32,
-                y: SYNC_SIDE_LABEL_Y,
-                w: side.w as f32,
-                h: side.h as f32,
-                tex: side.tex,
-                alpha: 0.62,
-            });
-        }
-
-        // The cartridge and its dock.
-        let (platform, face) = match self.selected_cart_rect() {
-            Some((index, platform, _)) => (platform, self.shelf().face(index)),
-            None => (self.platform, None),
-        };
-        let (cw, ch) = slot_ui::cart_box(platform);
-        let aspect = if ch == 0 {
-            1.78
-        } else {
-            cw as f32 / ch as f32
-        };
-        let (cart_x, cart_y, cart_w, cart_h) = Self::sync_stage_cart(aspect);
-        let drop = SYNC_CART_DROP * (1.0 - open_e);
-        if art.shadow.w > 0 && art.shadow.h > 0 {
-            let shadow_w = cart_w + 14.0;
-            out.push(Draw::Tex {
-                x: cart_x - 7.0,
-                y: 284.0,
-                w: shadow_w,
-                h: art.shadow.h as f32,
-                tex: art.shadow.tex,
-                alpha: 0.55 * open_e,
-            });
-        }
-        match face {
-            Some(tex) => out.push(Draw::Tex {
-                x: cart_x,
-                y: cart_y - drop,
-                w: cart_w,
-                h: cart_h,
-                tex,
-                alpha: if settled { 0.9 } else { 1.0 },
-            }),
-            None => out.push(Draw::Rect {
-                x: cart_x,
-                y: cart_y - drop,
-                w: cart_w,
-                h: cart_h,
-                colour: with_alpha(SYNC_PLACEHOLDER, 0.95),
-            }),
-        }
-        if art.dock.w > 0 && art.dock.h > 0 {
-            out.push(Draw::Tex {
-                x: SYNC_DOCK_AT.0,
-                y: SYNC_DOCK_AT.1,
-                w: art.dock.w as f32,
-                h: art.dock.h as f32,
-                tex: art.dock.tex,
-                alpha: 1.0,
-            });
-        }
-
-        // The cloud sticker card (or the neutral target card for a mod).
-        let card_dx = SYNC_CARD_SLIDE * (1.0 - open_e);
-        let card_alpha = if settled {
-            1.0
-        } else {
-            0.62 + 0.38 * open_e
-        };
-        let (card_x, card_y) = SYNC_CLOUD_CARD_AT;
-        if show_cloud {
-            if art.cloud_card.w > 0 && art.cloud_card.h > 0 {
-                out.push(Draw::Tex {
-                    x: card_x + card_dx,
-                    y: card_y,
-                    w: art.cloud_card.w as f32,
-                    h: art.cloud_card.h as f32,
-                    tex: art.cloud_card.tex,
-                    alpha: card_alpha,
-                });
-            }
-            if let Some(label) = faces.cloud_label.filter(|face| face.w > 0 && face.h > 0) {
-                out.push(Draw::Tex {
-                    x: SYNC_CLOUD_LABEL_AT.0 + card_dx,
-                    y: SYNC_CLOUD_LABEL_AT.1,
-                    w: label.w as f32,
-                    h: label.h as f32,
-                    tex: label.tex,
-                    alpha: card_alpha,
-                });
-            }
-        } else {
-            if art.target_card.w > 0 && art.target_card.h > 0 {
-                out.push(Draw::Tex {
-                    x: card_x + card_dx,
-                    y: card_y,
-                    w: art.target_card.w as f32,
-                    h: art.target_card.h as f32,
-                    tex: art.target_card.tex,
-                    alpha: card_alpha,
-                });
-            }
-            if let Some(label) = faces.target_label.filter(|face| face.w > 0 && face.h > 0) {
-                out.push(Draw::Tex {
-                    x: card_x + card_dx + (art.target_card.w as f32 - label.w as f32) / 2.0,
-                    y: SYNC_TARGET_LABEL_Y,
-                    w: label.w as f32,
-                    h: label.h as f32,
-                    tex: label.tex,
-                    alpha: card_alpha,
-                });
-            }
-        }
-
-        // The lane: slots and packets while running, a plain white cable when done.
-        let direction = ui
-            .and_then(|ui| match ui.direction.as_deref() {
-                Some("upload") => Some(Direction::Upload),
-                Some("download") => Some(Direction::Download),
-                _ => None,
-            })
-            .or(direction);
-        let active = if settled {
-            6
-        } else {
-            sync_stage_step(stage).map_or(0, u8::from)
-        };
-        if settled {
-            out.push(Draw::Rect {
-                x: 302.0,
-                y: SYNC_LANE_Y - 1.0,
-                w: SYNC_LANE_W,
-                h: 2.0,
-                colour: [1.0, 1.0, 1.0, 1.0],
-            });
-            for x in [300.0, 442.0] {
-                out.push(Draw::Rect {
-                    x,
-                    y: SYNC_LANE_Y - 2.0,
-                    w: 4.0,
-                    h: 4.0,
-                    colour: [1.0, 1.0, 1.0, 1.0],
-                });
-            }
-        } else {
-            if art.lane.w > 0 && art.lane.h > 0 {
-                out.push(Draw::Tex {
-                    x: SYNC_LANE_AT.0,
-                    y: SYNC_LANE_AT.1,
-                    w: art.lane.w as f32,
-                    h: art.lane.h as f32,
-                    tex: art.lane.tex,
-                    alpha: 1.0,
-                });
-            }
-            match stage {
-                Some(SyncStage::Upload) | Some(SyncStage::Download) => {
-                    if let Some(dir) = direction {
-                        let right = dir == Direction::Upload;
-                        let phase = ((now.saturating_sub(started) as f32) / 1000.0).rem_euclid(1.0);
-                        for packet in 0..3 {
-                            let mut t = (packet as f32 / 3.0 + phase).rem_euclid(1.0);
-                            if !right {
-                                t = 1.0 - t;
-                            }
-                            let fade = (t / 0.12).min((1.0 - t) / 0.12).clamp(0.0, 1.0);
-                            if art.packet.w > 0 && art.packet.h > 0 {
-                                out.push(Draw::Tex {
-                                    x: 308.0 + t * 130.0 - 4.5,
-                                    y: SYNC_LANE_Y - 6.5,
-                                    w: art.packet.w as f32,
-                                    h: art.packet.h as f32,
-                                    tex: art.packet.tex,
-                                    alpha: fade,
-                                });
-                            }
-                        }
-                        let face = if right { art.dir_right } else { art.dir_left };
-                        if face.w > 0 {
-                            out.push(Draw::Tex {
-                                x: SYNC_DIRECTION_CENTRE.0 - face.w as f32 / 2.0,
-                                y: SYNC_DIRECTION_CENTRE.1 - face.h as f32 / 2.0,
-                                w: face.w as f32,
-                                h: face.h as f32,
-                                tex: face.tex,
-                                alpha: 1.0,
-                            });
-                        }
-                    } else if art.dir_wait.w > 0 {
-                        out.push(Draw::Tex {
-                            x: SYNC_DIRECTION_CENTRE.0 - art.dir_wait.w as f32 / 2.0,
-                            y: SYNC_DIRECTION_CENTRE.1 - art.dir_wait.h as f32 / 2.0,
-                            w: art.dir_wait.w as f32,
-                            h: art.dir_wait.h as f32,
-                            tex: art.dir_wait.tex,
-                            alpha: 1.0,
-                        });
-                    }
-                }
-                Some(SyncStage::Verify) => {
-                    let phase = ((now.saturating_sub(started) as f32) / 800.0).rem_euclid(1.0);
-                    let scan = 438.0 - phase * 130.0;
-                    for (offset, alpha) in [(-6.0, 0.08), (-2.0, 0.16), (2.0, 0.08)] {
-                        out.push(Draw::Rect {
-                            x: scan + offset,
-                            y: SYNC_LANE_Y - 3.0,
-                            w: 4.0,
-                            h: 6.0,
-                            colour: [1.0, 1.0, 1.0, alpha],
-                        });
-                    }
-                    out.push(Draw::Rect {
-                        x: scan,
-                        y: SYNC_LANE_Y - 11.0,
-                        w: 1.5,
-                        h: 22.0,
-                        colour: [0.92, 0.92, 0.94, 0.9],
-                    });
-                    let face = match direction {
-                        Some(Direction::Upload) => art.dir_right,
-                        Some(Direction::Download) => art.dir_left,
-                        None => art.dir_wait,
-                    };
-                    if face.w > 0 {
-                        out.push(Draw::Tex {
-                            x: SYNC_DIRECTION_CENTRE.0 - face.w as f32 / 2.0,
-                            y: SYNC_DIRECTION_CENTRE.1 - face.h as f32 / 2.0,
-                            w: face.w as f32,
-                            h: face.h as f32,
-                            tex: face.tex,
-                            alpha: 1.0,
-                        });
-                    }
-                }
-                Some(SyncStage::Commit) => {
-                    let face = match direction {
-                        Some(Direction::Upload) => art.dir_right,
-                        Some(Direction::Download) => art.dir_left,
-                        None => art.dir_wait,
-                    };
-                    if face.w > 0 {
-                        out.push(Draw::Tex {
-                            x: SYNC_DIRECTION_CENTRE.0 - face.w as f32 / 2.0,
-                            y: SYNC_DIRECTION_CENTRE.1 - face.h as f32 / 2.0,
-                            w: face.w as f32,
-                            h: face.h as f32,
-                            tex: face.tex,
-                            alpha: 1.0,
-                        });
-                    }
-                }
-                _ => {
-                    if art.dir_wait.w > 0 {
-                        out.push(Draw::Tex {
-                            x: SYNC_DIRECTION_CENTRE.0 - art.dir_wait.w as f32 / 2.0,
-                            y: SYNC_DIRECTION_CENTRE.1 - art.dir_wait.h as f32 / 2.0,
-                            w: art.dir_wait.w as f32,
-                            h: art.dir_wait.h as f32,
-                            tex: art.dir_wait.tex,
-                            alpha: 1.0,
-                        });
-                    }
-                }
-            }
-        }
-
-        // The five-stage rail.  It reports stages, not bytes; a real percentage
-        // is only drawn when a manual mod supplies one.  The dots fade in one
-        // after another while the sheet opens.
-        let rail_alpha = if settled { 1.0 } else { open_e };
         out.push(Draw::Rect {
-            x: SYNC_NODE_X[0],
-            y: SYNC_RAIL_Y - 1.0,
-            w: SYNC_NODE_X[4] - SYNC_NODE_X[0],
-            h: 2.0,
-            colour: [0.227, 0.227, 0.267, rail_alpha],
+            x: 28.0,
+            y: 40.0,
+            w: 664.0,
+            h: 1.0,
+            colour: [
+                line[0] as f32 / 255.0,
+                line[1] as f32 / 255.0,
+                line[2] as f32 / 255.0,
+                open_e,
+            ],
         });
-        if active > 1 {
-            let end = if settled {
-                SYNC_NODE_X[4]
-            } else {
-                SYNC_NODE_X[(active - 1) as usize]
-            };
-            out.push(Draw::Rect {
-                x: SYNC_NODE_X[0],
-                y: SYNC_RAIL_Y - 1.0,
-                w: end - SYNC_NODE_X[0],
-                h: 2.0,
-                colour: [1.0, 1.0, 1.0, rail_alpha],
-            });
+        macro_rules! draw_face {
+            ($face:expr, $x:expr, $y:expr, $alpha:expr) => {{
+                if let Some(face) = $face.filter(|f| f.w > 0 && f.h > 0) {
+                    out.push(Draw::Tex {
+                        x: $x,
+                        y: $y,
+                        w: face.w as f32,
+                        h: face.h as f32,
+                        tex: face.tex,
+                        alpha: $alpha * open_e,
+                    });
+                }
+            }};
         }
-        for (i, cx) in SYNC_NODE_X.iter().enumerate() {
-            let n = i as u8 + 1;
-            let node_alpha = (open_e * 5.0 - i as f32).clamp(0.0, 1.0);
-            let (face, x, y) = if settled || (active > 0 && n < active) {
-                (art.dot_done, cx - 5.0, SYNC_RAIL_Y - 5.0)
-            } else if active == n {
-                (art.dot_active, cx - 9.5, SYNC_RAIL_Y - 9.5)
+        draw_face!(faces.title, 32.0, 48.0, 1.0);
+        draw_face!(faces.subtitle, 32.0, 82.0, 0.68);
+        draw_face!(faces.banner, 40.0, 112.0, 1.0);
+
+        // The local cartridge and the cloud/target endpoint.  Both are flat
+        // surfaces; the only movement is the packet on the rail between them.
+        let node = [0x1du8, 0x1d, 0x22, 0xff];
+        let edge = [0x3au8, 0x3a, 0x42, 0xff];
+        let active_stage = matches!(
+            stage,
+            Some(SyncStage::Upload | SyncStage::Download | SyncStage::Verify | SyncStage::Commit)
+        ) || settled;
+        let activity = if active_stage { [0x66, 0xe2, 0xba] } else { [0x74, 0x74, 0x7c] };
+        for (x, label, remote) in [
+            (40.0, faces.side_local, false),
+            (508.0, faces.side_remote, true),
+        ] {
+            out.push(Draw::Rect {
+                x,
+                y: 146.0,
+                w: 148.0,
+                h: 74.0,
+                colour: [
+                    edge[0] as f32 / 255.0,
+                    edge[1] as f32 / 255.0,
+                    edge[2] as f32 / 255.0,
+                    open_e,
+                ],
+            });
+            out.push(Draw::Rect {
+                x: x + 1.0,
+                y: 147.0,
+                w: 146.0,
+                h: 72.0,
+                colour: [
+                    node[0] as f32 / 255.0,
+                    node[1] as f32 / 255.0,
+                    node[2] as f32 / 255.0,
+                    open_e,
+                ],
+            });
+            // Small endpoint icon: a cartridge on the left, a cloud on the right.
+            let ink = if remote { activity } else { [0xf4, 0xf4, 0xf1] };
+            if remote {
+                for (ix, iy, iw, ih) in [
+                    (x + 112.0, 157.0, 18.0, 2.0),
+                    (x + 108.0, 159.0, 26.0, 6.0),
+                    (x + 112.0, 165.0, 18.0, 2.0),
+                ] {
+                    out.push(Draw::Rect {
+                        x: ix,
+                        y: iy,
+                        w: iw,
+                        h: ih,
+                        colour: [
+                            ink[0] as f32 / 255.0,
+                            ink[1] as f32 / 255.0,
+                            ink[2] as f32 / 255.0,
+                            open_e,
+                        ],
+                    });
+                }
             } else {
-                (art.dot_pending, cx - 4.5, SYNC_RAIL_Y - 4.5)
-            };
-            if face.w > 0 {
+                out.push(Draw::Rect {
+                    x: x + 14.0,
+                    y: 158.0,
+                    w: 22.0,
+                    h: 30.0,
+                    colour: [0.96, 0.96, 0.95, open_e],
+                });
+                out.push(Draw::Rect {
+                    x: x + 18.0,
+                    y: 164.0,
+                    w: 14.0,
+                    h: 2.0,
+                    colour: [0.11, 0.11, 0.13, open_e],
+                });
+            }
+            if let Some(face) = label.filter(|f| f.w > 0 && f.h > 0) {
                 out.push(Draw::Tex {
-                    x,
-                    y,
+                    x: x + 10.0,
+                    y: 184.0,
                     w: face.w as f32,
                     h: face.h as f32,
                     tex: face.tex,
-                    alpha: node_alpha,
+                    alpha: 0.72 * open_e,
                 });
             }
-            if let Some(label) = faces.rail_labels[i].filter(|face| face.w > 0 && face.h > 0) {
-                let alpha = if settled || (active > 0 && n <= active) {
-                    1.0
-                } else {
-                    0.58
-                };
+        }
+        // Rail and the moving packet.  Upload runs left-to-right and download
+        // right-to-left; verify/commit park the packet at the cloud endpoint.
+        let rail_y = 168.0;
+        out.push(Draw::Rect {
+            x: 196.0,
+            y: rail_y,
+            w: 304.0,
+            h: 1.0,
+            colour: [0.23, 0.23, 0.26, open_e],
+        });
+        out.push(Draw::Rect {
+            x: 196.0,
+            y: rail_y,
+            w: 304.0,
+            h: 1.0,
+            colour: [
+                activity[0] as f32 / 255.0,
+                activity[1] as f32 / 255.0,
+                activity[2] as f32 / 255.0,
+                0.38 * open_e,
+            ],
+        });
+        let elapsed = now.saturating_sub(started) as f32;
+        let phase = (elapsed % 1400.0) / 1400.0;
+        let reverse = matches!(direction, Some(Direction::Download));
+        let parked = matches!(stage, Some(SyncStage::Verify | SyncStage::Commit)) || settled;
+        if active_stage {
+        for i in 0..3 {
+            let travel = if parked {
+                0.94
+            } else {
+                let t = (phase + i as f32 * 0.33) % 1.0;
+                if reverse { 1.0 - t } else { t }
+            };
+            let px = 196.0 + travel * 304.0;
+            let fade = if parked {
+                0.55 + 0.45 * (phase * 2.0).sin().abs()
+            } else {
+                0.35 + 0.65 * (1.0 - (travel - 0.5).abs() * 2.0)
+            };
+            out.push(Draw::Rect {
+                x: px,
+                y: rail_y - 3.0,
+                w: 6.0,
+                h: 6.0,
+                colour: [
+                    0.96,
+                    0.96,
+                    0.95,
+                    (fade * open_e).clamp(0.0, 1.0),
+                ],
+            });
+        }
+        }
+
+        let active = if settled {
+            5
+        } else {
+            sync_stage_step(stage).map_or(0, u8::from)
+        };
+        for i in 0..5 {
+            let x = 44.0 + i as f32 * 128.0;
+            let lit = (i as u8) <= active;
+            let dot = if (i as u8) < active {
+                art.dot_done
+            } else if i as u8 == active {
+                art.dot_active
+            } else {
+                art.dot_pending
+            };
+            if dot.w > 0 && dot.h > 0 {
+                let size = 12.0;
                 out.push(Draw::Tex {
-                    x: cx - label.w as f32 / 2.0,
-                    y: SYNC_RAIL_LABEL_Y,
+                    x,
+                    y: 286.0,
+                    w: size,
+                    h: size,
+                    tex: dot.tex,
+                    alpha: if lit { open_e } else { 0.55 * open_e },
+                });
+            }
+            if let Some(label) = faces.rail_labels[i].filter(|f| f.w > 0 && f.h > 0) {
+                // Keep the caption centred on the 12px stage dot.
+                let label_y = 286.0 + (12.0 - label.h as f32) / 2.0;
+                out.push(Draw::Tex {
+                    x: x + 18.0,
+                    y: label_y,
                     w: label.w as f32,
                     h: label.h as f32,
                     tex: label.tex,
-                    alpha: alpha * node_alpha,
+                    alpha: if lit { open_e } else { 0.55 * open_e },
                 });
             }
         }
-
-        if let Some(left) = faces.progress_left.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: 56.0,
-                y: SYNC_FOOTER_Y,
-                w: left.w as f32,
-                h: left.h as f32,
-                tex: left.tex,
-                alpha: 0.62,
-            });
+        draw_face!(faces.progress_left, 44.0, 344.0, 0.8);
+        if let Some(progress) = faces.progress_right.filter(|f| f.w > 0 && f.h > 0) {
+            draw_face!(Some(progress), 696.0 - progress.w as f32, 344.0, 1.0);
         }
         if settled {
-            if let Some(hint) = faces.completion_hint.filter(|face| face.w > 0 && face.h > 0) {
-                out.push(Draw::Tex {
-                    x: 664.0 - hint.w as f32,
-                    y: SYNC_FOOTER_Y,
-                    w: hint.w as f32,
-                    h: hint.h as f32,
-                    tex: hint.tex,
-                    alpha: 0.5,
-                });
-            }
-        } else if let Some(cancel) = faces.cancel_hint.filter(|face| face.w > 0 && face.h > 0) {
-            out.push(Draw::Tex {
-                x: 664.0 - cancel.w as f32,
-                y: 414.0,
-                w: cancel.w as f32,
-                h: cancel.h as f32,
-                tex: cancel.tex,
-                alpha: 0.82,
-            });
-        }
-
-        if settled && !noop {
-            let started = self.sync_close_at.unwrap_or(now);
-            let t = ((now.saturating_sub(started) as f32) / 180.0).clamp(0.0, 1.0);
-            let scale = 0.6 + 0.4 * slot_ui::ease(t);
-            let size = art.stamp.w as f32 * scale;
-            if art.stamp.w > 0 && art.stamp.h > 0 {
-                out.push(Draw::Tex {
-                    x: SYNC_STAMP_CENTRE.0 - size / 2.0,
-                    y: SYNC_STAMP_CENTRE.1 - size / 2.0,
-                    w: size,
-                    h: size,
-                    tex: art.stamp.tex,
-                    alpha: 1.0,
-                });
-            }
-        }
-        if settled && noop {
-            let started = self.sync_close_at.unwrap_or(now);
-            let t = ((now.saturating_sub(started) as f32) / 120.0).clamp(0.0, 1.0);
-            if t < 1.0 {
-                let alpha = 0.45 * (1.0 - t);
-                let (px, py, pw, ph) = if show_cloud {
-                    SYNC_PAPER_RECT
-                } else {
-                    (
-                        SYNC_CLOUD_CARD_AT.0,
-                        SYNC_CLOUD_CARD_AT.1,
-                        art.target_card.w as f32,
-                        art.target_card.h as f32,
-                    )
-                };
-                out.push(Draw::Rect {
-                    x: px,
-                    y: py,
-                    w: pw,
-                    h: 1.0,
-                    colour: [1.0, 1.0, 1.0, alpha],
-                });
-                out.push(Draw::Rect {
-                    x: px,
-                    y: py + ph - 1.0,
-                    w: pw,
-                    h: 1.0,
-                    colour: [1.0, 1.0, 1.0, alpha],
-                });
-                out.push(Draw::Rect {
-                    x: px,
-                    y: py,
-                    w: 1.0,
-                    h: ph,
-                    colour: [1.0, 1.0, 1.0, alpha],
-                });
-                out.push(Draw::Rect {
-                    x: px + pw - 1.0,
-                    y: py,
-                    w: 1.0,
-                    h: ph,
-                    colour: [1.0, 1.0, 1.0, alpha],
-                });
-            }
-        }
-
-        self.draw_sync_open_fade(out);
-        if settled {
-            self.draw_sync_close_fade(out);
+            draw_face!(faces.completion_hint, 44.0, 420.0, 0.8);
+        } else {
+            draw_face!(faces.cancel_hint, 44.0, 420.0, 0.8);
         }
     }
+
 
     fn sync_open_rect(t: f32) -> (f32, f32, f32, f32) {
     let t = t.clamp(0.0, 1.0);
@@ -18044,30 +17658,18 @@ impl App {
         self.draw_sync_window(t, out);
     }
 
-    fn draw_sync_close_fade(&self, out: &mut Vec<Draw>) {
-        let Some(started) = self.sync_close_at else {
-            return;
-        };
-        let elapsed = self.now().saturating_sub(started) as f32 / 1000.0;
-        // The shrink is the game's power-off beat, not the opening one: a
-        // cartridge screen breathes out faster than it comes up.
-        let fade_start = (SYNC_SETTLE_MS as f32 / 1000.0 - POWER_OFF_S).max(0.0);
-        let t = ((elapsed - fade_start) / POWER_OFF_S).clamp(0.0, 1.0);
-        self.draw_sync_window(1.0 - t, out);
-    }
-
     fn draw_sync_result_fade(&self, out: &mut Vec<Draw>) {
-        // After a network cartridge has ejected, the shelf is already visible;
-        // do not flash it back to black.
+        // The result is a Toast over the shelf, not a fade from a black
+        // screen.  A shallow dim keeps the card readable without hiding the
+        // shelf the user just returned to.
         if self.sync_card.is_some() {
             return;
         }
         let Some(started) = self.sync_result_at else {
             return;
         };
-        let t = (self.now().saturating_sub(started) as f32 / (SYNC_FADE_S * 1000.0))
-            .clamp(0.0, 1.0);
-        let alpha = 1.0 - ease(t);
+        let t = (self.now().saturating_sub(started) as f32 / 220.0).clamp(0.0, 1.0);
+        let alpha = 0.18 * ease(t);
         if alpha > 0.001 {
             out.push(Draw::Rect {
                 x: 0.0,
@@ -18083,30 +17685,72 @@ impl App {
         let Some(face) = self.sync_faces.result.or(self.sync_faces.banner) else {
             return;
         };
-        let y = (OUT_H as f32 - 58.0 - 12.0 - face.h as f32).round();
-        self.draw_sync_banner_at(y, out);
+        let base = (OUT_H as f32 - 58.0 - 12.0 - face.h as f32).round();
+        let (y, alpha) = if matches!(self.shelf_sync, ShelfSync::Result { .. }) {
+            let t = self
+                .sync_result_at
+                .map(|started| {
+                    (self.now().saturating_sub(started) as f32 / 220.0).clamp(0.0, 1.0)
+                })
+                .unwrap_or(1.0);
+            let enter = ease(t);
+            (base + 6.0 * (1.0 - enter), enter)
+        } else {
+            (base, 1.0)
+        };
+        self.draw_sync_banner_at(y, alpha, out);
     }
 
-    fn draw_sync_banner_at(&self, y: f32, out: &mut Vec<Draw>) {
+    fn draw_sync_banner_at(&self, y: f32, alpha: f32, out: &mut Vec<Draw>) {
         let Some(face) = self.sync_faces.result.or(self.sync_faces.banner) else {
             return;
         };
         let (w, h) = (face.w as f32, face.h as f32);
         let x = ((OUT_W as f32 - w) / 2.0).round();
-        out.push(Draw::Rect {
-            x: x - 12.0,
-            y: y - 5.0,
-            w: w + 24.0,
-            h: h + 10.0,
-            colour: [0.0, 0.0, 0.0, 0.55],
-        });
+        if let Some(panel) = self.sync_faces.result_panel {
+            out.push(Draw::Tex {
+                x: x - 30.0,
+                y: y - 8.0,
+                w: panel.w as f32,
+                h: panel.h as f32,
+                tex: panel.tex,
+                alpha,
+            });
+        } else {
+            out.push(Draw::Rect {
+                x: x - 30.0,
+                y: y - 8.0,
+                w: w + 60.0,
+                h: h + 16.0,
+                colour: [0x3a as f32 / 255.0, 0x3a as f32 / 255.0, 0x42 as f32 / 255.0, alpha],
+            });
+            out.push(Draw::Rect {
+                x: x - 29.0,
+                y: y - 7.0,
+                w: w + 58.0,
+                h: h + 14.0,
+                colour: [0x26 as f32 / 255.0, 0x26 as f32 / 255.0, 0x2b as f32 / 255.0, alpha],
+            });
+        }
+        let check = [0xf4 as f32 / 255.0, 0xf4 as f32 / 255.0, 0xf1 as f32 / 255.0, alpha];
+        let cx = x - 22.0;
+        let cy = y + h / 2.0 - 7.0;
+        for (dx, dy) in [(0.0, 6.0), (2.0, 8.0), (4.0, 10.0), (6.0, 8.0), (8.0, 6.0), (10.0, 4.0)] {
+            out.push(Draw::Rect {
+                x: cx + dx,
+                y: cy + dy,
+                w: 2.0,
+                h: 2.0,
+                colour: check,
+            });
+        }
         out.push(Draw::Tex {
             x,
             y,
             w,
             h,
             tex: face.tex,
-            alpha: 1.0,
+            alpha,
         });
     }
 
@@ -18922,6 +18566,10 @@ impl App {
         self.hud.set_toasts(faces);
     }
 
+    pub fn set_hud_panel_face(&mut self, tex: TexId) {
+        self.hud.set_panel(tex);
+    }
+
     pub fn toast(&self) -> Option<Toast> {
         self.hud.said(self.now())
     }
@@ -19260,10 +18908,6 @@ fn keep_search_result_visible(results: &mut SearchResults) {
     if results.selected >= results.offset + SEARCH_ROWS {
         results.offset = results.selected + 1 - SEARCH_ROWS;
     }
-}
-
-fn with_alpha(colour: [f32; 4], alpha: f32) -> [f32; 4] {
-    [colour[0], colour[1], colour[2], colour[3] * alpha]
 }
 
 /// Human byte size for the transfer docket.

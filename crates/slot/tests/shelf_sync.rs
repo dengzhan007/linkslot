@@ -2127,55 +2127,39 @@ fn test_sync_art() -> SyncArt {
         face(tex, 32, 32)
     };
     SyncArt {
-        sheet: face(40, 656, 440),
-        dock: face(41, 232, 16),
-        cloud_card: face(42, 172, 110),
-        target_card: face(43, 172, 110),
-        shadow: art(),
-        lane: art(),
-        packet: art(),
-        stamp: art(),
+        panel: face(40, 672, 300),
         dot_done: art(),
         dot_active: art(),
         dot_pending: art(),
-        dir_left: art(),
-        dir_right: art(),
-        dir_wait: art(),
-        chip: art(),
     }
 }
 
 #[test]
-fn the_sync_stage_draws_its_sheet_and_cloud_card() {
+fn the_sync_stage_draws_a_flat_panel() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut a, _fake) = rig(d.path());
     a.set_sync_art(test_sync_art());
     start_sync(&mut a);
     let out = drew(&a);
 
-    let page = out
-        .iter()
-        .position(|draw| {
-            matches!(
-                *draw,
-                Draw::Rect { w, h, colour, .. }
-                    if (w - 720.0).abs() < 0.01
-                        && (h - 480.0).abs() < 0.01
-                        && colour[3] > 0.2
-                        && colour[3] < 1.0
-            )
-        })
-        .expect("the translucent stage mask was not drawn");
-    let sheet = out
-        .iter()
-        .position(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == TexId::from_raw(40)))
-        .expect("the sync sheet was not drawn");
-    let card = out
-        .iter()
-        .position(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == TexId::from_raw(42)))
-        .expect("the cloud card was not drawn");
-    assert!(sheet > page, "the sheet is under the dim mask");
-    assert!(card > sheet, "the cloud card is under the sheet");
+    assert!(
+        out.iter().any(|draw| matches!(
+            *draw,
+            Draw::Tex { x, y, w, h, .. }
+                if (x - 24.0).abs() < 0.01
+                    && (y - 96.0).abs() < 0.01
+                    && (w - 672.0).abs() < 0.01
+                    && (h - 300.0).abs() < 0.01
+        )),
+        "the rounded sync panel was not drawn"
+    );
+    assert!(
+        out.iter().any(|draw| matches!(
+            *draw,
+            Draw::Rect { w, h, .. } if (w - 720.0).abs() < 0.01 && (h - 480.0).abs() < 0.01
+        )),
+        "the sync stage has no full-screen ground"
+    );
 }
 
 #[test]

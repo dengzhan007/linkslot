@@ -2,10 +2,11 @@ use slot_gfx::{OUT_H, OUT_W};
 use slot_i18n::Language;
 use slot_store::GbPalette;
 
-use crate::hud::{HUD_INK, PLATE_H};
+use crate::hud::HUD_INK;
 use crate::quick_menu::palette_name;
-use crate::icon::{haloed, HALO_PX};
+use crate::switch_style as sw;
 use crate::text;
+use crate::plate::UndoFace;
 use crate::CartFace;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -223,23 +224,22 @@ impl Toast {
     }
 }
 
-const TOAST_W: u32 = 240;
+const TOAST_W: u32 = 360;
 const TOAST_H: u32 = 22;
-const TOAST_PX: f32 = 16.0;
-const TOAST_MIN_PX: f32 = 12.0;
+const TOAST_PX: f32 = 14.0;
+const TOAST_MIN_PX: f32 = 11.0;
 
-const ALARM_W: u32 = 560;
-const ALARM_H: u32 = 44;
+const ALARM_W: u32 = 462;
+const ALARM_H: u32 = 40;
 const ALARM_PX: f32 = 32.0;
-const DETAIL_H: u32 = 30;
-const DETAIL_PX: f32 = 20.0;
+const DETAIL_H: u32 = 22;
+const DETAIL_PX: f32 = 15.0;
 
 struct Setting {
     w: u32,
     h: u32,
     px: f32,
     min_px: f32,
-    middle: f32,
 }
 
 fn setting(toast: Toast) -> Setting {
@@ -249,14 +249,12 @@ fn setting(toast: Toast) -> Setting {
             h: ALARM_H,
             px: ALARM_PX,
             min_px: ALARM_PX,
-            middle: OUT_H as f32 / 2.0,
         },
         false => Setting {
             w: TOAST_W,
             h: TOAST_H,
             px: TOAST_PX,
             min_px: TOAST_MIN_PX,
-            middle: PLATE_H / 2.0,
         },
     }
 }
@@ -264,13 +262,14 @@ fn setting(toast: Toast) -> Setting {
 pub fn toast_rect(toast: Toast) -> (f32, f32, f32, f32) {
     let (w, h) = toast_box(toast);
     let (w, h) = (w as f32, h as f32);
-    let middle = setting(toast).middle;
-    ((OUT_W as f32 - w) / 2.0, middle - h / 2.0, w, h)
+    ((OUT_W as f32 - w) / 2.0, OUT_H as f32 - h - 44.0, w, h)
 }
+
+const TOAST_PAD: u32 = 9;
 
 pub fn toast_box(toast: Toast) -> (u32, u32) {
     let s = setting(toast);
-    (s.w + 2 * HALO_PX, s.h + detail_h(toast) + 2 * HALO_PX)
+    (s.w + 2 * TOAST_PAD, s.h + detail_h(toast) + 2 * TOAST_PAD)
 }
 
 fn detail_h(toast: Toast) -> u32 {
@@ -290,13 +289,78 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
         };
     };
     let s = setting(toast);
-    let layout = text::fit(font, toast.text(lang), s.w as f32, 1, s.px, s.min_px);
-    let mut cov = text::coverage(s.w, s.h, &layout);
-    if let Some(detail) = toast.detail(lang) {
-        let layout = text::fit(font, detail, s.w as f32, 1, DETAIL_PX, DETAIL_PX);
-        cov.extend(text::coverage(s.w, DETAIL_H, &layout));
+    let (w, h) = toast_box(toast);
+    let mut face = UndoFace { rgba: vec![0u8; (w * h * 4) as usize], w, h };
+    sw::fill_round(&mut face, 0.0, 0.0, w as f32, h as f32, 10.0, sw::surface_border());
+    sw::fill_round(&mut face, 1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 9.0, sw::surface());
+    if toast.alarm() {
+        kb_fill(
+            &mut face,
+            8.0,
+            12.0,
+            3.0,
+            20.0,
+            [sw::accent()[0], sw::accent()[1], sw::accent()[2], 255],
+        );
     }
-    haloed(&cov, s.w, s.h + detail_h(toast), HUD_INK)
+    let pad = TOAST_PAD;
+    let icon_x = 14.0;
+    let icon_y = (h as f32 - 18.0) / 2.0;
+    if toast.alarm() {
+        let red = [sw::accent()[0], sw::accent()[1], sw::accent()[2], 255];
+        kb_fill(&mut face, icon_x + 7.0, icon_y + 1.0, 3.0, 11.0, red);
+        kb_fill(&mut face, icon_x + 7.0, icon_y + 15.0, 3.0, 2.0, red);
+    } else {
+        let white = [HUD_INK[0], HUD_INK[1], HUD_INK[2], 255];
+        for (dx, dy) in [(2.0, 9.0), (4.0, 11.0), (6.0, 13.0), (8.0, 11.0), (10.0, 9.0), (12.0, 7.0)] {
+            kb_fill(&mut face, icon_x + dx, icon_y + dy, 2.0, 2.0, white);
+        }
+    }
+    let text_x = 34.0;
+    let text_w = w.saturating_sub(46);
+    let layout = text::fit(font, toast.text(lang), text_w as f32, 1, s.px, s.min_px);
+    let mut title = UndoFace { rgba: vec![0u8; (text_w * s.h * 4) as usize], w: text_w, h: s.h };
+    text::draw_centred(&mut title.rgba, text_w, s.h, &layout, HUD_INK);
+    blit_face(&mut face, &title, text_x as u32, pad);
+    if let Some(detail) = toast.detail(lang) {
+        let layout = text::fit(font, detail, text_w as f32, 1, DETAIL_PX, DETAIL_PX);
+        let mut d = UndoFace { rgba: vec![0u8; (text_w * DETAIL_H * 4) as usize], w: text_w, h: DETAIL_H };
+        text::draw_centred(&mut d.rgba, text_w, DETAIL_H, &layout, sw::ink_dim());
+        blit_face(&mut face, &d, text_x as u32, pad + s.h - 2);
+    }
+    let (face_w, face_h) = (face.w, face.h);
+    CartFace { rgba: face.rgba, w: face_w, h: face_h }
+}
+
+fn kb_fill(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, colour: [u8; 4]) {
+    for py in y as u32..(y + h) as u32 {
+        for px in x as u32..(x + w) as u32 {
+            if px < face.w && py < face.h {
+                let at = ((py * face.w + px) * 4) as usize;
+                face.rgba[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+}
+
+fn blit_face(dst: &mut UndoFace, src: &UndoFace, x: u32, y: u32) {
+    for sy in 0..src.h {
+        for sx in 0..src.w {
+            let di = (((y + sy) * dst.w + x + sx) * 4) as usize;
+            let si = ((sy * src.w + sx) * 4) as usize;
+            let a = src.rgba[si + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            for c in 0..3 {
+                dst.rgba[di + c] = ((src.rgba[si + c] as u32 * a
+                    + dst.rgba[di + c] as u32 * (255 - a)
+                    + 127)
+                    / 255) as u8;
+            }
+            dst.rgba[di + 3] = 255;
+        }
+    }
 }
 
 #[cfg(test)]

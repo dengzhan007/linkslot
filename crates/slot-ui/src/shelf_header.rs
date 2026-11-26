@@ -94,72 +94,10 @@ pub fn header(title: &str, rail: &[RailItem], count: &str, folder: Option<&str>)
 
 /// Console Flat's flat neighbour tile: 160×160, a 4px colour spine and a cream
 /// platform slip.  No image, no filter, no shadow.
-pub const FLAT_TILE_W: u32 = 160;
-pub const FLAT_TILE_H: u32 = 160;
 
-pub fn flat_side_tile_face(code: &str) -> UndoFace {
-    let mut face = sw::rounded_face(
-        FLAT_TILE_W,
-        FLAT_TILE_H,
-        12.0,
-        [0x22, 0x22, 0x26, 255],
-        Some([0x30, 0x30, 0x37, 255]),
-    );
-    kb::fill(&mut face, 0.0, 0.0, 4.0, 160.0, [0x4c, 0x3a, 0x34, 255]);
-    kb::fill(&mut face, 22.0, 34.0, 116.0, 52.0, [0xf0, 0xe8, 0xdb, 255]);
-    kb::draw_box(
-        &mut face,
-        code,
-        7.0,
-        4.0,
-        32.0,
-        46.0,
-        104.0,
-        28.0,
-        [0x1f, 0x1f, 0x22],
-    );
-    face
-}
 
-pub const FLAT_SLOT_W: u32 = 360;
-pub const FLAT_SLOT_H: u32 = 58;
 
-pub fn flat_slot_face() -> UndoFace {
-    let mut face = sw::rounded_face(
-        FLAT_SLOT_W,
-        FLAT_SLOT_H,
-        7.0,
-        [0x26, 0x26, 0x2b, 255],
-        Some([0x3b, 0x3b, 0x43, 255]),
-    );
-    sw::fill_round(
-        &mut face,
-        8.0,
-        7.0,
-        344.0,
-        27.0,
-        4.0,
-        [0x08, 0x08, 0x0a, 255],
-    );
-    sw::fill_round(
-        &mut face,
-        111.0,
-        48.0,
-        138.0,
-        9.0,
-        4.0,
-        [0x10, 0x10, 0x13, 255],
-    );
-    face
-}
 
-pub fn flat_page_dot_face(on: bool) -> UndoFace {
-    if on {
-        sw::rounded_face(20, 6, 3.0, [0xf6, 0xf6, 0xf3, 255], None)
-    } else {
-        sw::rounded_face(6, 6, 3.0, [0x44, 0x44, 0x4b, 255], None)
-    }
-}
 
 /// Legacy warm header: platform chip + `游戏库`, item count at the right.
 /// No rail: the old design keeps the whole strip on the active rack.
@@ -323,24 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flat_tile_and_slot_have_the_console_flat_dimensions() {
-        assert_eq!(
-            (flat_side_tile_face("GBA").w, flat_side_tile_face("GBA").h),
-            (FLAT_TILE_W, FLAT_TILE_H)
-        );
-        assert_eq!(
-            (flat_slot_face().w, flat_slot_face().h),
-            (FLAT_SLOT_W, FLAT_SLOT_H)
-        );
-        assert_eq!(
-            (flat_page_dot_face(false).w, flat_page_dot_face(false).h),
-            (6, 6)
-        );
-        assert_eq!(
-            (flat_page_dot_face(true).w, flat_page_dot_face(true).h),
-            (20, 6)
-        );
-    }
 
     #[test]
     fn the_legacy_header_carries_the_platform_library_and_count() {

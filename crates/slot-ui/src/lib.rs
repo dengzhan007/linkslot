@@ -83,7 +83,7 @@ pub use conflict::{
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
 pub use hud::{
-    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, ALARM_BAND_H, HUD_ICON_PX,
+    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_ICON_PX,
     HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
@@ -121,9 +121,9 @@ pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
 pub use shelf::{display_box, foot_y, playtime_panel_face, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
 pub use shelf_header::{
-    design_plate_face, flat_page_dot_face, flat_side_tile_face, flat_slot_face,
+    design_plate_face,
     game_title as shelf_game_title_face, header as shelf_header_face, legacy_header, RailItem,
-    FLAT_SLOT_H, FLAT_SLOT_W, FLAT_TILE_H, FLAT_TILE_W, LEGACY_HEADER_H, LEGACY_HEADER_W,
+    LEGACY_HEADER_H, LEGACY_HEADER_W,
     DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_H, SHELF_TITLE_W,
 };
 pub use shell::{
@@ -145,12 +145,8 @@ pub use sticker::{
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
-    arrow_face, cloud_face, line_face, line_face_coloured, Arrow, StageDot, Travel,
-    CLOUD_CARD_H, CLOUD_CARD_W, DIRECTION_PX, DOCK_H, DOCK_W, DOT_ACTIVE_PX, DOT_DONE_PX,
-    DOT_PENDING_PX, LANE_H, LANE_W, PACKET_H, PACKET_W, SHEET_H, SHEET_W, STAMP_PX, STICKER_INK,
+    arrow_face, cloud_face, line_face, line_face_coloured, Arrow, StageDot,
+    DOT_ACTIVE_PX, DOT_DONE_PX, DOT_PENDING_PX, STICKER_INK,
 };
-pub use sync_stage::{
-    cloud_card_face, direction_face, dock_face, lane_face, packet_face, percent_chip_face,
-    shadow_face, stage_dot_face, stage_sheet_face, stamp_face, target_card_face, wait_face,
-};
+pub use sync_stage::{stage_dot_face, sync_panel_face};
 pub use toast::{toast_box, toast_face, toast_rect, Toast};

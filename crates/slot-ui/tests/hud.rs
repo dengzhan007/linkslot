@@ -45,36 +45,35 @@ fn volume_reads_against_100_not_the_nine_step_scale() {
 }
 
 #[test]
-fn the_hud_sits_at_the_top_of_the_screen() {
+fn the_hud_sits_at_the_bottom_of_the_screen() {
     let mut h = Hud::new();
     h.show(HudKind::Volume, 50, false, 0);
     let mut out = Vec::new();
     h.draw(0, &mut out);
     let lowest = out.iter().filter_map(bottom_edge).fold(0.0f32, f32::max);
     assert!(
-        lowest < OUT_H as f32 / 2.0,
-        "hud reaches {lowest}, expected the top half"
+        lowest > OUT_H as f32 * 0.8,
+        "hud reaches {lowest}, expected the bottom"
     );
 }
 
 #[test]
-fn the_hud_draws_a_dark_plate_behind_itself() {
+fn the_hud_draws_an_independent_panel() {
     let mut h = Hud::new();
     h.show(HudKind::Brightness, 5, false, 0);
     let mut out = Vec::new();
     h.draw(0, &mut out);
-    let plate = out.first().expect("nothing drawn");
-    let Draw::Rect { w, colour, .. } = plate else {
-        panic!("first draw is not the plate")
+    let panel = out.first().expect("nothing drawn");
+    let Draw::Rect { w, h: ph, colour, .. } = panel else {
+        panic!("first draw is not the panel")
     };
-    assert_eq!(*w, OUT_W as f32, "the plate does not span the screen");
+    assert_eq!(*w, 320.0, "the HUD is still a full-width bar");
+    assert_eq!(*ph, 54.0, "the HUD panel is the wrong height");
+    assert!(colour[3] > 0.6, "the panel is too transparent");
     assert!(
-        colour[0] < 0.2 && colour[1] < 0.2 && colour[2] < 0.2,
-        "the plate is not dark"
-    );
-    assert!(
-        colour[3] > 0.6,
-        "the plate is too transparent to give contrast"
+        !out.iter()
+            .any(|d| matches!(d, Draw::Rect { w, .. } if *w == OUT_W as f32)),
+        "the HUD still draws the full-width plate"
     );
 }
 
@@ -168,7 +167,7 @@ fn the_badge_leaves_when_fast_forward_stops() {
 }
 
 #[test]
-fn the_ff_badge_draws_no_plate_but_the_bar_still_does() {
+fn the_bar_and_badge_draw_no_full_width_plate() {
     let full = |out: &Vec<Draw>| {
         out.iter()
             .filter(|d| matches!(d, Draw::Rect { w, .. } if *w == OUT_W as f32))
@@ -179,17 +178,13 @@ fn the_ff_badge_draws_no_plate_but_the_bar_still_does() {
     badge_only.set_ff(FfState::Held);
     let mut out = Vec::new();
     badge_only.draw(60_000, &mut out);
-    assert_eq!(
-        full(&out),
-        0,
-        "the badge is still drawing the full width plate"
-    );
+    assert_eq!(full(&out), 0, "the badge is drawing a full width plate");
 
     let mut with_bar = Hud::new();
     with_bar.show(HudKind::Volume, 50, false, 0);
     let mut out = Vec::new();
     with_bar.draw(0, &mut out);
-    assert_eq!(full(&out), 1, "the bar lost the plate it is read against");
+    assert_eq!(full(&out), 0, "the HUD bar is still full width");
 }
 
 fn badges() -> Vec<TexId> {

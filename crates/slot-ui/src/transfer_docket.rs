@@ -1,6 +1,6 @@
-//! The cart-transfer "transfer docket": a cream paper manifest printed by the
-//! console while the card stays in the slot.  The app moves this finished
-//! face; the percentage, bar fill, check boxes and stamp are dynamic.
+//! The cart-transfer docket: a Console Flat manifest shown while the card
+//! stays in the slot.  The app moves this finished face; the percentage, bar
+//! fill and per-file check boxes are dynamic.
 //!
 //! The docket reports *real* byte progress.  Unlike the cloud-sync screen,
 //! which only knows stages, this one has a legitimate percentage; the manifest
@@ -25,7 +25,7 @@ pub const BAR: (f32, f32, f32, f32) = (240.0, 252.0, 384.0, 6.0);
 pub const ROW_Y: [f32; 4] = [310.0, 328.0, 346.0, 364.0];
 pub const COL_L: f32 = 96.0;
 pub const COL_R: f32 = 380.0;
-pub const COL_L_RIGHT: f32 = 312.0;
+pub const COL_L_RIGHT: f32 = 340.0;
 pub const COL_R_RIGHT: f32 = 624.0;
 pub const CHECK_PX: u32 = 10;
 pub const CHECK_DY: f32 = 2.0;
@@ -35,14 +35,14 @@ pub const MINI_BAR_RIGHT: f32 = 44.0;
 /// The completion stamp's centre, absolute.
 pub const STAMP_CENTRE: (f32, f32) = (600.0, 112.0);
 
-pub const PAPER: [u8; 4] = [232, 226, 205, 255];
-pub const PAPER_BORDER: [u8; 4] = [201, 195, 180, 255];
-pub const PAPER_EDGE: [u8; 4] = [181, 174, 156, 255];
-pub const PAPER_INK: [u8; 3] = [46, 41, 34];
-pub const PAPER_DIM: [u8; 3] = [98, 92, 79];
-pub const PAPER_FAINT: [u8; 3] = [102, 95, 81];
-pub const HOST_DOT: [u8; 4] = [23, 107, 83, 255];
-pub const JOIN_DOT: [u8; 4] = [40, 91, 148, 255];
+pub const PAPER: [u8; 4] = [0x26, 0x26, 0x2b, 255];
+pub const PAPER_BORDER: [u8; 4] = [0x3a, 0x3a, 0x42, 255];
+pub const PAPER_EDGE: [u8; 4] = [0x3a, 0x3a, 0x42, 255];
+pub const PAPER_INK: [u8; 3] = [0xf4, 0xf4, 0xf1];
+pub const PAPER_DIM: [u8; 3] = [0xa6, 0xa6, 0xad];
+pub const PAPER_FAINT: [u8; 3] = [0x74, 0x74, 0x7c];
+pub const HOST_DOT: [u8; 4] = [0x66, 0xe2, 0xba, 255];
+pub const JOIN_DOT: [u8; 4] = [0x8a, 0xc8, 0xff, 255];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DocketFlow {
@@ -100,10 +100,6 @@ fn cart(face: UndoFace) -> crate::CartFace {
     }
 }
 
-fn accent() -> [u8; 4] {
-    let a = sw::accent();
-    [a[0], a[1], a[2], 255]
-}
 
 fn blit(dst: &mut UndoFace, src: &UndoFace, x: i32, y: i32) {
     for sy in 0..src.h as i32 {
@@ -152,26 +148,6 @@ fn dot(face: &mut UndoFace, x: f32, y: f32, r: f32, colour: [u8; 4]) {
     sw::fill_round(face, x - r, y - r, r * 2.0, r * 2.0, (r - 0.01).max(0.0), colour);
 }
 
-/// A soft contact shadow under the paper.  The face is larger than the docket
-/// so the app can offset it without clipping.
-pub fn shadow_face() -> crate::CartFace {
-    let (w, h) = (DOCKET_W + 8, DOCKET_H + 8);
-    let mut face = blank(w, h);
-    for i in 0..7 {
-        let inset = i as f32;
-        let alpha = (16 - i * 2).max(0) as u8;
-        sw::fill_round(
-            &mut face,
-            4.0 + inset,
-            6.0 + inset,
-            DOCKET_W as f32 - inset * 2.0,
-            DOCKET_H as f32 - inset * 2.0,
-            7.0,
-            [0, 0, 0, alpha],
-        );
-    }
-    cart(face)
-}
 
 /// The paper, header and every line that does not change with the percentage.
 pub fn docket_face(view: &DocketView) -> crate::CartFace {
@@ -179,38 +155,26 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
     let paper = sw::rounded_face(
         DOCKET_W,
         DOCKET_H,
-        6.0,
+        12.0,
         PAPER,
         Some(PAPER_BORDER),
     );
     blit(&mut face, &paper, 0, 0);
-    sw::fill_round(&mut face, 2.0, 1.0, (DOCKET_W - 4) as f32, 1.0, 0.0, [245, 241, 226, 255]);
-    sw::fill_round(&mut face, 8.0, 6.0, 1.0, (DOCKET_H - 12) as f32, 0.0, [238, 233, 217, 255]);
-    sw::fill_round(
-        &mut face,
-        (DOCKET_W - 9) as f32,
-        6.0,
-        1.0,
-        (DOCKET_H - 12) as f32,
-        0.5,
-        [238, 233, 217, 255],
-    );
 
-    // Header: accent bar, title, content pill, status.
-    sw::fill_round(&mut face, 16.0, 16.0, 5.0, 26.0, 2.5, accent());
+    // Header: title, content pill, status.
     crate::keyboard::draw_left(
         &mut face,
         view.title,
         26.0,
         18.0,
         400.0,
-        30.0,
+        16.0,
         8.0,
         32.0,
         PAPER_INK,
     );
     if !matches!(view.flow, DocketFlow::Done) {
-        let pill = sw::rounded_face(90, 22, 6.0, [222, 216, 198, 255], Some(PAPER_BORDER));
+        let pill = sw::rounded_face(90, 22, 6.0, sw::surface(), Some(PAPER_BORDER));
         blit(&mut face, &pill, 454, 12);
         crate::keyboard::draw_box(
             &mut face,
@@ -224,11 +188,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             PAPER_INK,
         );
     }
-    let status_dot = if matches!(view.flow, DocketFlow::Waiting) {
-        PAPER_EDGE
-    } else {
-        accent()
-    };
+    let status_dot = if view.host { HOST_DOT } else { JOIN_DOT };
     dot(&mut face, 18.0, 59.0, 3.5, status_dot);
     crate::keyboard::draw_left(
         &mut face,
@@ -242,22 +202,14 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         PAPER_INK,
     );
 
-    // Product line: cartridge thumbnail frame, game name, platform / total.
-    let frame = sw::rounded_face(
-        90,
-        51,
-        2.0,
-        [PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255],
-        None,
-    );
-    blit(&mut face, &frame, 16, 74);
+    // Product line: game name and platform / total.
     crate::keyboard::draw_left(
         &mut face,
         view.game,
         18.0,
         13.0,
-        340.0,
-        118.0,
+        420.0,
+        16.0,
         68.0,
         24.0,
         PAPER_INK,
@@ -267,8 +219,8 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         view.platform_line,
         11.0,
         10.0,
-        340.0,
-        118.0,
+        420.0,
+        16.0,
         94.0,
         16.0,
         PAPER_DIM,
@@ -301,7 +253,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         (end - start).abs().max(1.0),
         2.0,
         1.0,
-        accent(),
+        [PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255],
     );
     let dir = if end > start { 1.0 } else { -1.0 };
     for i in 0..7 {
@@ -314,7 +266,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             1.0,
             half * 2.0,
             0.0,
-            accent(),
+            [PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255],
         );
     }
     let rx = x + 6.0 + left_w + gap + arrow_w + gap;
@@ -349,20 +301,42 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         );
     } else {
         // The track is static; the app paints the red fill on top.
-        sw::fill_round(&mut face, 160.0, 164.0, 384.0, 6.0, 3.0, [216, 208, 188, 255]);
-        sw::fill_round(&mut face, 160.0, 164.0, 384.0, 1.0, 0.0, [201, 195, 180, 255]);
-        sw::fill_round(&mut face, 160.0, 169.0, 384.0, 1.0, 0.0, [201, 195, 180, 255]);
+        sw::fill_round(&mut face, 160.0, 164.0, 384.0, 6.0, 3.0, [0x3a, 0x3a, 0x42, 255]);
+        sw::fill_round(&mut face, 160.0, 164.0, 384.0, 1.0, 0.0, [0x4a, 0x4a, 0x53, 255]);
+        sw::fill_round(&mut face, 160.0, 169.0, 384.0, 1.0, 0.0, [0x4a, 0x4a, 0x53, 255]);
     }
 
-    // Manifest: two semantic columns.  A group that is not part of this
-    // transfer still says so, so "仅存档" cannot be mistaken for a cart copy.
-    crate::keyboard::draw_text(&mut face, view.group_cart, 10.0, 16.0, 204.0, PAPER_DIM);
-    crate::keyboard::draw_text(&mut face, view.group_save, 10.0, 300.0, 204.0, PAPER_DIM);
-    sw::fill_round(&mut face, 16.0, 216.0, 216.0, 1.0, 0.0, [201, 195, 180, 255]);
-    sw::fill_round(&mut face, 300.0, 216.0, 244.0, 1.0, 0.0, [201, 195, 180, 255]);
+    // Manifest: two explicit, equal-width groups.  Counts stay in the group
+    // headers, and overflow is called out instead of silently disappearing.
+    let columns = [
+        (view.group_cart, view.cart, 16.0, 260.0),
+        (view.group_save, view.save, 300.0, 544.0),
+    ];
+    for (group, assets, x, right) in columns.iter() {
+        let width = right - x;
+        sw::fill_round(
+            &mut face,
+            *x,
+            198.0,
+            width,
+            16.0,
+            4.0,
+            [0x20, 0x20, 0x24, 255],
+        );
+        crate::keyboard::draw_text(&mut face, group, 10.0, x + 10.0, 204.0, PAPER_DIM);
+        let count = assets.len();
+        let extra = count.saturating_sub(4);
+        let count_label = if extra > 0 {
+            format!("{count}  (+{extra})")
+        } else {
+            count.to_string()
+        };
+        draw_right(&mut face, &count_label, 9.0, right - 10.0, 205.0, PAPER_FAINT);
+        sw::fill_round(&mut face, *x, 216.0, width, 1.0, 0.0, [0x34, 0x34, 0x3b, 255]);
+    }
 
     let rows = [
-        (view.cart, 16.0, 232.0),
+        (view.cart, 16.0, 260.0),
         (view.save, 300.0, 544.0),
     ];
     for (assets, x, right) in rows {
@@ -403,38 +377,19 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         crate::keyboard::draw_text(&mut face, view.partial_note, 9.0, 32.0, y, PAPER_FAINT);
     }
 
-    // Footer: perforation, barcode, network hint, maker's mark.
-    let mut x = 16.0;
-    while x < 544.0 {
-        sw::fill_round(&mut face, x, 302.0, 4.0, 1.0, 0.0, PAPER_EDGE);
-        x += 8.0;
-    }
-    let bars = [2u32, 1, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 3, 1, 1];
-    let mut bx = 16.0;
-    for width in bars {
-        sw::fill_round(
-            &mut face,
-            bx,
-            304.0,
-            width as f32,
-            12.0,
-            0.0,
-            [PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255],
-        );
-        bx += width as f32 + 2.0;
-    }
+    // Footer: one flat rule and the network hint.
+    sw::fill_round(&mut face, 16.0, 302.0, 528.0, 1.0, 0.0, [0x34, 0x34, 0x3b, 255]);
     crate::keyboard::draw_left(
         &mut face,
         view.footer_hint,
         9.0,
         8.0,
         430.0,
-        92.0,
+        16.0,
         304.0,
         12.0,
         PAPER_FAINT,
     );
-    draw_right(&mut face, "LINKSLOT", 7.0, 544.0, 305.0, PAPER_FAINT);
 
     cart(face)
 }
@@ -480,8 +435,8 @@ pub fn check_face() -> crate::CartFace {
             let at = ((y * n + x) * 4) as usize;
             let w = white as u32;
             for ch in 0..3 {
-                let under = accent()[ch] as u32 * (red - w) / red;
-                let over = 255u32 * w / red;
+                let under = 0x74u32 * (red - w) / red;
+                let over = 0xf4u32 * w / red;
                 face.rgba[at + ch] = (under + over).min(255) as u8;
             }
             face.rgba[at + 3] = (red * 255 / 16) as u8;
@@ -490,56 +445,7 @@ pub fn check_face() -> crate::CartFace {
     cart(face)
 }
 
-/// The completion stamp: two rings and a check, baked at an angle because
-/// `Draw::Tex` is axis-aligned.
-pub fn stamp_face() -> crate::CartFace {
-    let n = 40u32;
-    let mut face = blank(n, n);
-    let c = n as f32 / 2.0;
-    let angle = 8.0_f32.to_radians();
-    let (sin, cos) = angle.sin_cos();
-    let ink = accent();
-    for y in 0..n {
-        for x in 0..n {
-            let mut hits = 0u32;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let px = x as f32 + (sx as f32 + 0.5) / 4.0;
-                    let py = y as f32 + (sy as f32 + 0.5) / 4.0;
-                    let dx = px - c;
-                    let dy = py - c;
-                    let rx = dx * cos - dy * sin;
-                    let ry = dx * sin + dy * cos;
-                    let r = (rx * rx + ry * ry).sqrt();
-                    let ring = (r - 17.5).abs() <= 1.3;
-                    let inner = (r - 13.5).abs() <= 0.5;
-                    let check = segment_dist(rx, ry, -7.0, 1.0, -2.0, 7.0) <= 1.5
-                        || segment_dist(rx, ry, -2.0, 7.0, 8.0, -7.0) <= 1.5;
-                    if ring || inner || check {
-                        hits += 1;
-                    }
-                }
-            }
-            if hits == 0 {
-                continue;
-            }
-            let at = ((y * n + x) * 4) as usize;
-            face.rgba[at..at + 3].copy_from_slice(&ink[..3]);
-            face.rgba[at + 3] = (hits * 255 / 16) as u8;
-        }
-    }
-    cart(face)
-}
 
-fn segment_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let len2 = dx * dx + dy * dy;
-    if len2 <= f32::EPSILON {
-        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
-    }
-    let t = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
-    ((px - (ax + dx * t)).powi(2) + (py - (ay + dy * t)).powi(2)).sqrt()
-}
 
 #[cfg(test)]
 mod tests {
@@ -596,16 +502,6 @@ mod tests {
         assert!(inked > 20, "the check has too little ink: {inked}");
     }
 
-    #[test]
-    fn the_stamp_is_a_ring_with_a_check() {
-        let face = stamp_face();
-        assert_eq!((face.w, face.h), (40, 40));
-        assert_eq!(alpha(&face, 0, 0), 0);
-        let inked = (0..face.w * face.h)
-            .filter(|i| face.rgba[(*i as usize) * 4 + 3] > 0)
-            .count();
-        assert!(inked > 100, "the stamp has too little ink: {inked}");
-    }
 
     #[test]
     fn seven_assets_do_not_overflow_the_manifest() {

@@ -64,10 +64,10 @@ fn the_about_face_is_full_screen_and_has_the_switch_header() {
         let at = ((y * face.w + x) * 4) as usize;
         [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2]]
     };
-    let accent = sw::accent();
-    let top = sw::bg_top();
-    assert_eq!(pixel(50, 30), accent, "the accent bar");
-    assert_eq!(pixel(10, 10), [top[0], top[1], top[2]], "the top band");
+    let bg = sw::bg();
+    let line = sw::surface_border();
+    assert_eq!(pixel(10, 10), [bg[0], bg[1], bg[2]], "the page ground");
+    assert_eq!(pixel(100, 40), [line[0], line[1], line[2]], "the 1px header rule");
     assert!(
         face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
         "the page is empty"

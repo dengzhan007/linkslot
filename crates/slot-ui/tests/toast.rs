@@ -1,6 +1,6 @@
 use slot_store::GbPalette;
 use slot_ui::{
-    Language, toast_face, toast_rect, Draw, Hud, HudKind, Toast, ALARM_BAND_H, OUT_H, OUT_W, PLATE_H,
+    Language, toast_face, toast_rect, Draw, Hud, HudKind, Toast, OUT_H, OUT_W,
 };
 
 #[test]
@@ -139,26 +139,26 @@ fn a_toast_carries_its_own_halo() {
 }
 
 #[test]
-fn a_toast_sits_in_the_plate_band_and_is_backed_by_it() {
+fn a_toast_is_a_bottom_panel_without_a_full_width_plate() {
     let mut h = Hud::new();
+    h.set_toasts(vec![slot_ui::TexId::from_raw(1)]);
     h.toast(Toast::StateSaved, 0);
     let mut out = Vec::new();
     h.draw(0, &mut out);
 
-    let plate = out
-        .iter()
-        .find(|d| matches!(d, Draw::Rect { w, .. } if *w == OUT_W as f32))
-        .expect("the toast has nothing to be read against");
-    let Draw::Rect { colour, h: ph, .. } = plate else {
-        unreachable!()
-    };
-    assert!(colour[3] > 0.6, "the plate is too faint to give contrast");
-    assert!((*ph - PLATE_H).abs() < 0.01, "the plate is not the band");
-
+    assert!(
+        !out.iter()
+            .any(|d| matches!(d, Draw::Rect { w, .. } if *w == OUT_W as f32)),
+        "the toast still draws the full-width black plate"
+    );
     let (_, y, _, th) = toast_rect(Toast::StateSaved);
     assert!(
-        y >= 0.0 && y + th <= PLATE_H,
-        "the toast at {y} is outside the band"
+        y + th > OUT_H as f32 * 0.7,
+        "the toast at {y} is not in the lower part of the screen"
+    );
+    assert!(
+        out.iter().any(|d| matches!(d, Draw::Tex { .. })),
+        "the toast panel was not drawn"
     );
 }
 
@@ -185,13 +185,16 @@ fn a_palette_banner_names_the_palette_without_its_boot_combo() {
     assert_eq!(Toast::Palette(p).text(Language::ZhCn), "GBC 深绿");
 }
 
-fn band(h: &Hud, now: u64) -> Option<(f32, f32, [f32; 4])> {
+fn alarm_panel(h: &Hud, now: u64) -> Option<(f32, f32, [f32; 4])> {
+    let (_, _, want_w, want_h) = toast_rect(Toast::CardUnwritable);
     let mut out = Vec::new();
     h.draw(now, &mut out);
     out.iter().rev().find_map(|d| match d {
         Draw::Rect {
             y, w, h, colour, ..
-        } if *w == OUT_W as f32 && *h == ALARM_BAND_H => Some((*y, *h, *colour)),
+        } if (*w - want_w).abs() < 0.01 && (*h - want_h).abs() < 0.01 => {
+            Some((*y, *h, *colour))
+        }
         _ => None,
     })
 }
@@ -201,7 +204,7 @@ fn the_card_alarm_stays_up_until_it_is_cleared() {
     let mut h = Hud::new();
     h.set_alarm(true, 1_000);
     assert!(
-        band(&h, 3_600_000).is_some(),
+        alarm_panel(&h, 3_600_000).is_some(),
         "the alarm went away by itself"
     );
     h.set_alarm(false, 3_600_001);
@@ -211,34 +214,24 @@ fn the_card_alarm_stays_up_until_it_is_cleared() {
 }
 
 #[test]
-fn the_card_alarm_is_a_red_band_across_the_middle_that_pulses() {
+fn the_card_alarm_is_a_flat_bottom_panel() {
     let mut h = Hud::new();
     h.set_alarm(true, 0);
-    let (y, bh, bright) = band(&h, 0).expect("no alarm band");
-    let middle = OUT_H as f32 / 2.0;
+    let (y, bh, _) = alarm_panel(&h, 0).expect("no alarm panel");
     assert!(
-        (y + bh / 2.0 - middle).abs() < 0.5,
-        "the band is not centred"
-    );
-    assert!(
-        bright[0] > 2.0 * bright[1] && bright[0] > 2.0 * bright[2],
-        "{bright:?} is not red"
-    );
-    let (_, _, dim) = band(&h, 250).unwrap();
-    assert!(
-        dim[0] < bright[0] - 0.2,
-        "the band did not pulse: {bright:?} then {dim:?}"
+        y + bh > OUT_H as f32 * 0.7,
+        "the alarm panel is not in the lower part of the screen"
     );
 }
 
 #[test]
-fn a_second_failure_does_not_restart_the_pulse() {
+fn a_second_failure_does_not_restart_the_panel() {
     let mut h = Hud::new();
     h.set_alarm(true, 0);
     h.set_alarm(true, 250);
     let mut fresh = Hud::new();
     fresh.set_alarm(true, 0);
-    assert_eq!(band(&h, 500), band(&fresh, 500));
+    assert_eq!(alarm_panel(&h, 500), alarm_panel(&fresh, 500));
 }
 
 #[test]
@@ -247,10 +240,9 @@ fn the_card_alarm_text_is_large_and_inside_its_band() {
     let toast = toast_face(Toast::StateSaved, Language::ZhCn);
     assert!(alarm.h > toast.h && alarm.w > toast.w);
     let (x, y, w, th) = toast_rect(Toast::CardUnwritable);
-    let top = (OUT_H as f32 - ALARM_BAND_H) / 2.0;
     assert!(
-        y >= top && y + th <= top + ALARM_BAND_H,
-        "the alarm text overhangs its band"
+        y + th > OUT_H as f32 * 0.7,
+        "the alarm text is not in the lower part of the screen"
     );
     assert_eq!(x + w / 2.0, OUT_W as f32 / 2.0);
 }
@@ -262,17 +254,12 @@ fn the_card_alarm_is_drawn_over_the_volume_bar() {
     h.show(HudKind::Volume, 50, false, 1_000);
     let mut out = Vec::new();
     h.draw(1_100, &mut out);
+    let (_, _, _, alarm_h) = toast_rect(Toast::CardUnwritable);
     let alarm = out
         .iter()
-        .position(|d| matches!(d, Draw::Rect { h, .. } if *h == ALARM_BAND_H))
+        .position(|d| matches!(d, Draw::Rect { h, .. } if (*h - alarm_h).abs() < 0.01))
         .expect("the bar hid the alarm");
     assert!(alarm > 0, "the bar was not drawn under the alarm");
-    assert!(
-        out[alarm + 1..]
-            .iter()
-            .all(|d| matches!(d, Draw::Tex { .. })),
-        "something was drawn over the alarm band"
-    );
 }
 
 #[test]

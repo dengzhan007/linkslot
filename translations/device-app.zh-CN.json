@@ -465,6 +465,15 @@
     "device.app.confirm.delete_again_title": "删除卡带",
     "device.app.confirm.delete_again_heading": "确定要删除这张卡带吗？",
     "device.app.confirm.delete_again_body": "游戏文件、封面和介绍会一起移除；存档会保留。此操作无法撤销。",
-    "device.app.confirm.delete_again_hint": "A 确认删除 · B 取消"
+    "device.app.confirm.delete_again_hint": "A 确认删除 · B 取消",
+    "device.app.transfer.mode_folder": "文件夹",
+    "device.app.transfer.mode_host": "主机",
+    "device.app.transfer.mode_join": "加入",
+    "device.app.transfer.unit_self": "本机",
+    "device.app.transfer.unit_peer": "对方",
+    "device.app.transfer.state_wait": "等待",
+    "device.app.transfer.state_idle": "选择",
+    "device.app.transfer.mode_title": "选择模式",
+    "device.app.core_picker.title": "核心选择"
   }
 }

@@ -465,6 +465,15 @@
     "device.app.confirm.delete_again_title": "Delete cartridge",
     "device.app.confirm.delete_again_heading": "Delete this cartridge?",
     "device.app.confirm.delete_again_body": "The game, cover and intro are removed; saves are kept. This cannot be undone.",
-    "device.app.confirm.delete_again_hint": "A Delete · B Cancel"
+    "device.app.confirm.delete_again_hint": "A Delete · B Cancel",
+    "device.app.transfer.mode_folder": "Folder",
+    "device.app.transfer.mode_host": "Host",
+    "device.app.transfer.mode_join": "Join",
+    "device.app.transfer.unit_self": "This unit",
+    "device.app.transfer.unit_peer": "Peer",
+    "device.app.transfer.state_wait": "Waiting",
+    "device.app.transfer.state_idle": "Choose",
+    "device.app.transfer.mode_title": "Choose mode",
+    "device.app.core_picker.title": "Core Picker"
   }
 }

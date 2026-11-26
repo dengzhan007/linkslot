@@ -27,7 +27,7 @@ use slot_ui::{
 };
 
 use crate::app::{
-    App, GameIntroFaces, LinkRow, Phase, SyncFace, SyncFaces, SyncTexts, TransferFaces,
+    App, GameIntroFaces, GameMenu, LinkRow, Phase, SyncFace, SyncFaces, SyncTexts, TransferFaces,
 };
 use crate::build_info::Build;
 use crate::cart_faces::CartFaces;
@@ -147,7 +147,7 @@ impl FacesLang {
 pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
-    notice_shown: Option<(String, String, Option<u64>)>,
+    notice_shown: Option<(String, String, Option<u64>, Language)>,
     utility_shown: Option<(
         String,
         Vec<String>,
@@ -197,6 +197,8 @@ pub struct Frontend {
     core_board_tex: Option<TexId>,
     core_lid_tex: Option<TexId>,
     core_built: Option<String>,
+    core_picker_title_tex: Option<TexId>,
+    core_picker_title_lang: Option<Language>,
     front_deck_shown: Option<String>,
     front_deck_texs: Vec<(TexId, u32, u32)>,
     front_deck_title: Option<(TexId, u32, u32)>,
@@ -254,6 +256,7 @@ pub struct Frontend {
     search_candidate_tex: Option<TexId>,
     search_candidate_shown: Option<(String, Vec<String>, usize, usize, usize, Language)>,
     search_results_tex: Option<TexId>,
+    hud_panel_tex: Option<TexId>,
     search_results_shown: Option<(String, usize, usize, Vec<(CartPlatform, String)>, Language)>,
     /// Opaque full-screen textures for the multi-page conflict overlay; the
     /// key is the app's conflict view (page/direction/locks/versions/error).
@@ -297,6 +300,7 @@ struct SyncTextCache {
     subtitle: Option<TexId>,
     banner: Option<TexId>,
     result: Option<TexId>,
+    result_panel: Option<TexId>,
     side_local: Option<TexId>,
     side_remote: Option<TexId>,
     cloud_label: Option<TexId>,
@@ -401,6 +405,8 @@ impl Frontend {
             core_board_tex: None,
             core_lid_tex: None,
             core_built: None,
+            core_picker_title_tex: None,
+            core_picker_title_lang: None,
             front_deck_shown: None,
             front_deck_texs: Vec::new(),
             front_deck_title: None,
@@ -453,6 +459,7 @@ impl Frontend {
             search_candidate_tex: None,
             search_candidate_shown: None,
             search_results_tex: None,
+            hud_panel_tex: None,
             search_results_shown: None,
             conflict_tex: None,
             conflict_shown: None,
@@ -490,29 +497,95 @@ impl Frontend {
 
     /// The transfer menu's generic panel is text-only; overlay the role art
     /// selected by the current Host/Join row and hotspot/Wi-Fi mode.
-    fn draw_transfer_mode_art(&mut self) {
-        let Some((tex, ..)) = self.session.app().transfer_mode_art() else {
+    /// The transfer-mode left panel reuses the live link animation.  The menu
+    /// face leaves a transparent viewport; these draw ops sit underneath it, so
+    /// anything outside the viewport is hidden by the opaque face.
+    fn draw_transfer_anim(&mut self, selected: usize) {
+        // The menu face leaves this viewport transparent so the live link art
+        // can show through.  Paint an opaque stage first: the shelf behind the
+        // menu must never become the animation's background.
+        self.draws.push(Draw::Rect {
+            x: 40.0,
+            y: 164.0,
+            w: 308.0,
+            h: 194.0,
+            colour: [0x14 as f32 / 255.0, 0x14 as f32 / 255.0, 0x18 as f32 / 255.0, 1.0],
+        });
+        let app = self.session.app();
+        let Some(sprites) = app.link_sprites().copied() else {
             return;
         };
-        let width = 250.0;
-        let height = 148.0;
-        let x = 55.0;
-        let y = 112.0;
-        self.draws.push(Draw::Rect {
-            x,
-            y,
-            w: width,
-            h: height,
-            colour: [0.04, 0.05, 0.08, 0.92],
-        });
-        self.draws.push(Draw::Tex {
-            x,
-            y,
-            w: width,
-            h: height,
-            tex,
-            alpha: 1.0,
-        });
+        let role = if selected == 1 { LinkRow::Join } else { LinkRow::Host };
+        let now = app.now();
+        let menu = GameMenu::Working {
+            role,
+            step: LinkStep::Radio,
+            since: now.saturating_sub(900),
+        };
+        let mut art = Vec::new();
+        // Transfer mode is always a network session: use the Wi-Fi/hotspot
+        // art rather than the GBA cable/adapter art.  Passing `true` selects
+        // the transport-specific single-machine composition here.
+        crate::link_screen::draw_link_art_transport(
+            menu,
+            app.link_kind(),
+            app.link_transport(),
+            true,
+            now,
+            &sprites,
+            &mut art,
+        );
+        let (tx, ty, tw, th) = (40.0, 164.0, 308.0, 194.0);
+        let crop: (f32, f32, f32, f32) = (168.0, 120.0, 384.0, 232.0);
+        let scale: f32 = (tw / crop.2).min(th / crop.3);
+        let ox = tx + (tw - crop.2 * scale) / 2.0;
+        let oy = ty + (th - crop.3 * scale) / 2.0;
+        let map = |x: f32, y: f32| ((x - crop.0) * scale + ox, (y - crop.1) * scale + oy);
+        for op in art {
+            match op {
+                Draw::Rect { x, y, w, h, colour } => {
+                    let left = x.max(crop.0);
+                    let top = y.max(crop.1);
+                    let right = (x + w).min(crop.0 + crop.2);
+                    let bottom = (y + h).min(crop.1 + crop.3);
+                    if right <= left || bottom <= top {
+                        continue;
+                    }
+                    let (mx, my) = map(left, top);
+                    self.draws.push(Draw::Rect {
+                        x: mx,
+                        y: my,
+                        w: (right - left) * scale,
+                        h: (bottom - top) * scale,
+                        colour,
+                    });
+                }
+                Draw::Tex { x, y, w, h, tex, alpha } => {
+                    let (mx, my) = map(x, y);
+                    self.draws.push(Draw::Tex {
+                        x: mx,
+                        y: my,
+                        w: w * scale,
+                        h: h * scale,
+                        tex,
+                        alpha,
+                    });
+                }
+                Draw::Turned { x, y, w, h, tex, alpha, turn } => {
+                    let (mx, my) = map(x, y);
+                    self.draws.push(Draw::Turned {
+                        x: mx,
+                        y: my,
+                        w: w * scale,
+                        h: h * scale,
+                        tex,
+                        alpha,
+                        turn,
+                    });
+                }
+                Draw::Game | Draw::Shot { .. } => {}
+            }
+        }
     }
 
     fn draw_guide(&mut self, compositor: &mut Compositor) {
@@ -856,14 +929,7 @@ impl Frontend {
             .app_mut()
             .set_transfer_legend_faces(transfer_left, transfer_right);
         let sync = crate::app::SyncArt {
-            sheet: sync_face(compositor, slot_ui::stage_sheet_face()),
-            dock: sync_face(compositor, slot_ui::dock_face()),
-            cloud_card: sync_face(compositor, slot_ui::cloud_card_face()),
-            target_card: sync_face(compositor, slot_ui::target_card_face()),
-            shadow: sync_face(compositor, slot_ui::shadow_face()),
-            lane: sync_face(compositor, slot_ui::lane_face()),
-            packet: sync_face(compositor, slot_ui::packet_face()),
-            stamp: sync_face(compositor, slot_ui::stamp_face()),
+            panel: sync_face(compositor, slot_ui::sync_panel_face()),
             dot_done: sync_face(
                 compositor,
                 slot_ui::stage_dot_face(slot_ui::StageDot::Done),
@@ -876,22 +942,10 @@ impl Frontend {
                 compositor,
                 slot_ui::stage_dot_face(slot_ui::StageDot::Pending),
             ),
-            dir_left: sync_face(
-                compositor,
-                slot_ui::direction_face(slot_ui::Travel::Left),
-            ),
-            dir_right: sync_face(
-                compositor,
-                slot_ui::direction_face(slot_ui::Travel::Right),
-            ),
-            dir_wait: sync_face(compositor, slot_ui::wait_face()),
-            chip: sync_face(compositor, slot_ui::percent_chip_face()),
         };
         self.session.app_mut().set_sync_art(sync);
         let transfer_art = crate::app::TransferArt {
-            stamp: sync_face(compositor, slot_ui::transfer_docket::stamp_face()),
             check: sync_face(compositor, slot_ui::transfer_docket::check_face()),
-            shadow: sync_face(compositor, slot_ui::transfer_docket::shadow_face()),
         };
         self.session.app_mut().set_transfer_art(transfer_art);
         crate::boot_time::mark("shelf faces");
@@ -1104,7 +1158,23 @@ impl Frontend {
             .collect();
         let roles = faces.link_roles.into_iter().map(&mut up).collect();
         let modes = faces.link_modes.into_iter().map(&mut up).collect();
-        let bands = faces.link_bands.into_iter().map(&mut up).collect();
+        let mut bands = Vec::new();
+        let mut band_blocks = Vec::new();
+        for (index, face) in faces.link_bands.into_iter().enumerate() {
+            let (tex, w, h) = up(face);
+            bands.push((tex, w, h));
+            if h > 0 {
+                let block_w = ((w as f32 * 30.0 / h as f32).round() as u32).saturating_add(16);
+                let colour = if index == 0 {
+                    [0x4f, 0xc3, 0xf7, 255]
+                } else {
+                    [0xf2, 0xb8, 0x4b, 255]
+                };
+                let block = slot_ui::switch_style::rounded_face(block_w, 30, 6.0, colour, None);
+                let (block_tex, block_w, block_h) = up(block);
+                band_blocks.push((block_tex, block_w, block_h));
+            }
+        }
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
         let cart_delete = up(faces.cart_delete);
@@ -1146,6 +1216,7 @@ impl Frontend {
         app.set_link_menu_faces(roles);
         app.set_link_mode_faces(modes);
         app.set_link_band_faces(bands);
+        app.set_link_band_blocks(band_blocks);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
         app.set_cart_delete_face(cart_delete);
@@ -1153,6 +1224,17 @@ impl Frontend {
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
         app.set_toast_faces(toasts);
+        if self.hud_panel_tex.is_none() {
+            let face = slot_ui::switch_style::rounded_face(
+                320,
+                54,
+                11.0,
+                slot_ui::switch_style::surface(),
+                Some(slot_ui::switch_style::surface_border()),
+            );
+            self.hud_panel_tex = Some(compositor.create_texture(face.w, face.h, &face.rgba));
+        }
+        app.set_hud_panel_face(self.hud_panel_tex.expect("HUD panel texture"));
 
         // The shelf legend lives outside UiFaces, so it was uploaded only at
         // boot and kept the old language after a switch.  Rebuild it with the
@@ -1495,24 +1577,13 @@ impl Frontend {
         let platform = intro.platform;
         let shell = intro.shell;
         let title = intro.title.clone();
-        let mut plate = slot_ui::switch_style::rounded_face(
+        let plate = slot_ui::switch_style::rounded_face(
             640,
             420,
             18.0,
             crate::app::INTRO_PANEL,
             Some(crate::app::INTRO_PANEL_EDGE),
         );
-        // A thin accent rule along the top edge, matching the Web panels.
-        let accent = slot_ui::switch_style::accent();
-        for y in 1..4u32 {
-            for x in 18..622u32 {
-                let at = ((y * plate.w + x) * 4) as usize;
-                plate.rgba[at] = accent[0];
-                plate.rgba[at + 1] = accent[1];
-                plate.rgba[at + 2] = accent[2];
-                plate.rgba[at + 3] = 255;
-            }
-        }
         // The card no longer repeats the cartridge label: its white title art
         // was the "shelf title" showing through on the paper. Only a demo video
         // keeps a side column.
@@ -1865,6 +1936,8 @@ impl Frontend {
             &mut self.core_board_tex,
             &mut self.core_lid_tex,
             &mut self.core_built,
+            &mut self.core_picker_title_tex,
+            &mut self.core_picker_title_lang,
         );
         sync_network_chip(
             self.session.app_mut(),
@@ -1971,7 +2044,9 @@ impl Frontend {
                     self.transfer_header_shown = Some(header);
                 }
                 if let Some(tex) = self.transfer_header_tex {
-                    let y = 14.0 + self.session.app().transfer_header_offset();
+                    // The shelf clock/battery strip owns y=0..36.  Start the
+                    // room card below it instead of painting over the strip.
+                    let y = 40.0 + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
                         x: 28.0,
                         y: y.round(),
@@ -2197,6 +2272,9 @@ impl Frontend {
                 upload(compositor, &mut self.utility_tex, face);
                 self.utility_shown = Some(key);
             }
+            if self.session.app().transfer_menu_open() {
+                self.draw_transfer_anim(content.2);
+            }
             if let Some(tex) = self.utility_tex {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
@@ -2207,7 +2285,6 @@ impl Frontend {
                     alpha: 1.0,
                 });
             }
-            self.draw_transfer_mode_art();
         }
         self.draw_guide(compositor);
         // The exit prompt sits over the menu it was opened from. Only the bar
@@ -2273,9 +2350,15 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             return;
         };
         let badge = self.session.app().notice_badge();
-        let key = (title.to_string(), detail.to_string(), Self::badge_hash(badge));
+        let lang = self.session.app().language();
+        let key = (
+            title.to_string(),
+            detail.to_string(),
+            Self::badge_hash(badge),
+            lang,
+        );
         if self.notice_shown.as_ref() != Some(&key) {
-            let face = slot_ui::notice::notice_face(&key.0, &key.1, badge);
+            let face = slot_ui::notice::notice_face(&key.0, &key.1, badge, lang);
             upload(compositor, &mut self.notice_tex, face);
             self.notice_shown = Some(key);
         }
@@ -2949,6 +3032,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 upload(compositor, &mut self.utility_tex, face);
                 self.utility_shown = Some(key);
             }
+            if self.session.app().transfer_menu_open() {
+                self.draw_transfer_anim(content.2);
+            }
             if let Some(tex) = self.utility_tex {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
@@ -2959,7 +3045,6 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     alpha: 1.0,
                 });
             }
-            self.draw_transfer_mode_art();
         }
         compositor.draw_list(&self.draws);
         true
@@ -3106,7 +3191,7 @@ fn intro_title_face(title: &str) -> UndoFace {
     let (w, h) = (560u32, 34u32);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     if let Some(font) = slot_ui::text::label_font() {
-        let layout = slot_ui::text::fit(font, title, w as f32 - 4.0, 1, 22.0, 13.0);
+        let layout = slot_ui::text::fit(font, title, w as f32 - 4.0, 1, 26.0, 13.0);
         slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_TEXT, 1.0);
     }
     UndoFace { rgba, w, h }
@@ -3748,7 +3833,20 @@ fn sync_core_picker(
     board: &mut Option<TexId>,
     lid: &mut Option<TexId>,
     built: &mut Option<String>,
+    title_tex: &mut Option<TexId>,
+    title_lang: &mut Option<Language>,
 ) {
+    let lang = app.language();
+    if *title_lang != Some(lang) {
+        let face = slot_ui::switch_style::title_face(
+            slot_i18n::t(lang, "device.app.core_picker.title"),
+            26.0,
+        );
+        let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+        app.set_core_picker_title(tex, face.w, face.h);
+        *title_tex = Some(tex);
+        *title_lang = Some(lang);
+    }
     let current = app
         .selected_stem()
         .and_then(|stem| app.carts().find(|cart| cart.stem == stem).cloned());
@@ -3978,6 +4076,23 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         SYNC_RESULT_MAX_W,
         SYNC_RESULT_PX,
     );
+    if let Some(old) = cache.result_panel.take() {
+        compositor.delete_texture(old);
+    }
+    let result_panel = result.map(|face| {
+        let w = face.w + 60;
+        let h = face.h + 16;
+        let panel = slot_ui::switch_style::rounded_face(
+            w,
+            h,
+            10.0,
+            slot_ui::switch_style::surface(),
+            Some(slot_ui::switch_style::surface_border()),
+        );
+        let tex = compositor.create_texture(panel.w, panel.h, &panel.rgba);
+        cache.result_panel = Some(tex);
+        SyncFace { tex, w, h }
+    });
     let side_local = upload_line(
         compositor,
         &mut cache.side_local,
@@ -4071,6 +4186,7 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         subtitle,
         banner,
         result,
+        result_panel,
         side_local,
         side_remote,
         cloud_label,
@@ -4142,7 +4258,8 @@ fn folder_draw(
     let tex = (*slot)?;
     Some(Draw::Tex {
         x: 28.0 + dx,
-        y: 14.0 + dy,
+        // Keep the top clock/battery strip clear.
+        y: 40.0 + dy,
         w: 664.0,
         h: 76.0,
         tex,

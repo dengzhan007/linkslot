@@ -2,6 +2,7 @@ use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
 use slot_store::{BLUE_LIGHT_MAX, BRIGHTNESS_MAX, VOLUME_MAX};
 
 use crate::icon::icon_box;
+use crate::switch_style as sw;
 use crate::toast::toast_rect;
 use crate::{Badge, Icon, Toast};
 
@@ -9,17 +10,15 @@ pub type Millis = u64;
 
 pub const HUD_MS: Millis = 1500;
 const FADE_MS: Millis = 250;
-const PULSE_MS: Millis = 500;
+
 
 pub const PLATE_H: f32 = 40.0;
-pub(crate) const PLATE: [f32; 4] = [0.0, 0.0, 0.0, 0.72];
-pub const ALARM_BAND_H: f32 = 120.0;
-const ALARM_BRIGHT: [f32; 4] = [0.82, 0.10, 0.10, 0.94];
-const ALARM_DIM: [f32; 4] = [0.40, 0.03, 0.03, 0.94];
+const HUD_PANEL_W: f32 = 320.0;
+const HUD_PANEL_H: f32 = 54.0;
+const HUD_PANEL_BOTTOM: f32 = 44.0;
 
 pub const HUD_ICON_PX: f32 = 24.0;
 pub const HUD_INK: [u8; 3] = [0xf5, 0xf2, 0xef];
-const ICON_GAP: f32 = 10.0;
 
 const BADGE_MARGIN: f32 = 12.0;
 
@@ -27,9 +26,8 @@ pub fn badge_at(w: f32, h: f32) -> (f32, f32) {
     (OUT_W as f32 - BADGE_MARGIN - w, (PLATE_H - h) / 2.0)
 }
 
-const BAR_W: f32 = 320.0;
-const BAR_H: f32 = 6.0;
-const BAR_Y: f32 = (PLATE_H - BAR_H) / 2.0;
+const BAR_W: f32 = 206.0;
+const BAR_H: f32 = 3.0;
 pub(crate) const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
 pub(crate) const FILL: [f32; 4] = [
     HUD_INK[0] as f32 / 255.0,
@@ -142,6 +140,7 @@ pub struct Hud {
     alarm: Option<Millis>,
     icons: Vec<TexId>,
     toasts: Vec<TexId>,
+    panel: Option<TexId>,
     link: LinkBadge,
     link_faces: Vec<TexId>,
 }
@@ -157,6 +156,10 @@ impl Hud {
 
     pub fn set_toasts(&mut self, toasts: Vec<TexId>) {
         self.toasts = toasts;
+    }
+
+    pub fn set_panel(&mut self, panel: TexId) {
+        self.panel = Some(panel);
     }
 
     pub fn toast(&mut self, toast: Toast, now: Millis) {
@@ -235,19 +238,10 @@ impl Hud {
     pub fn draw(&self, now: Millis, out: &mut Vec<Draw>) {
         let alpha = self.alpha(now);
         let toast = self.toast_alpha(now);
-        if alpha > 0.0 || toast > 0.0 {
-            out.push(Draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: OUT_W as f32,
-                h: PLATE_H,
-                colour: faded(PLATE, alpha.max(toast)),
-            });
-            if toast > 0.0 {
-                self.draw_toast(now, out);
-            } else {
-                self.draw_bar(alpha, out);
-            }
+        if toast > 0.0 {
+            self.draw_toast(now, out);
+        } else if alpha > 0.0 {
+            self.draw_bar(alpha, out);
         }
         let link = self
             .link
@@ -263,32 +257,91 @@ impl Hud {
     }
 
     fn draw_bar(&self, alpha: f32, out: &mut Vec<Draw>) {
-        let x = (OUT_W as f32 - BAR_W) / 2.0;
+        let x = (OUT_W as f32 - HUD_PANEL_W) / 2.0;
+        let y = OUT_H as f32 - HUD_PANEL_H - HUD_PANEL_BOTTOM;
+        if let Some(tex) = self.panel {
+            out.push(Draw::Tex {
+                x,
+                y,
+                w: HUD_PANEL_W,
+                h: HUD_PANEL_H,
+                tex,
+                alpha,
+            });
+        } else {
+            let border = sw::surface_border();
+            let surface = sw::surface();
+            out.push(Draw::Rect {
+                x,
+                y,
+                w: HUD_PANEL_W,
+                h: HUD_PANEL_H,
+                colour: faded(
+                    [
+                        border[0] as f32 / 255.0,
+                        border[1] as f32 / 255.0,
+                        border[2] as f32 / 255.0,
+                        1.0,
+                    ],
+                    alpha,
+                ),
+            });
+            out.push(Draw::Rect {
+                x: x + 1.0,
+                y: y + 1.0,
+                w: HUD_PANEL_W - 2.0,
+                h: HUD_PANEL_H - 2.0,
+                colour: faded(
+                    [
+                        surface[0] as f32 / 255.0,
+                        surface[1] as f32 / 255.0,
+                        surface[2] as f32 / 255.0,
+                        1.0,
+                    ],
+                    alpha,
+                ),
+            });
+        }
         if let Some(tex) = self.icon() {
             let (w, h) = icon_box(HUD_ICON_PX);
             out.push(Draw::Tex {
-                x: x - ICON_GAP - w as f32,
-                y: (PLATE_H - h as f32) / 2.0,
+                x: x + 13.0,
+                y: y + (HUD_PANEL_H - h as f32) / 2.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha,
             });
         }
+        self.draw_value(x + 45.0, y + 17.0, alpha, out);
+        let track_x = x + 88.0;
+        let track_y = y + HUD_PANEL_H - 11.0;
         out.push(Draw::Rect {
-            x,
-            y: BAR_Y,
+            x: track_x,
+            y: track_y,
             w: BAR_W,
             h: BAR_H,
             colour: faded(TRACK, alpha),
         });
         out.push(Draw::Rect {
-            x,
-            y: BAR_Y,
+            x: track_x,
+            y: track_y,
             w: BAR_W * self.fraction(),
             h: BAR_H,
             colour: faded(FILL, alpha),
         });
+    }
+
+    fn draw_value(&self, x: f32, y: f32, alpha: f32, out: &mut Vec<Draw>) {
+        let value = self.value.min(self.kind.max());
+        let text = value.to_string();
+        let mut dx = x;
+        for ch in text.chars() {
+            if let Some(digit) = ch.to_digit(10) {
+                draw_digit(digit as u8, dx, y, alpha, out);
+            }
+            dx += 11.0;
+        }
     }
 
     fn place_badge(&self, tex: TexId, out: &mut Vec<Draw>) {
@@ -305,26 +358,45 @@ impl Hud {
         });
     }
 
-    fn draw_alarm(&self, age: Millis, out: &mut Vec<Draw>) {
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: (OUT_H as f32 - ALARM_BAND_H) / 2.0,
-            w: OUT_W as f32,
-            h: ALARM_BAND_H,
-            colour: pulse(age),
-        });
+    fn draw_alarm(&self, _age: Millis, out: &mut Vec<Draw>) {
         let alarm = Toast::CardUnwritable;
-        let Some(tex) = self.toasts.get(alarm.index()).copied() else {
-            return;
-        };
         let (x, y, w, h) = toast_rect(alarm);
-        out.push(Draw::Tex {
+        if let Some(tex) = self.toasts.get(alarm.index()).copied() {
+            out.push(Draw::Tex {
+                x,
+                y,
+                w,
+                h,
+                tex,
+                alpha: 1.0,
+            });
+            return;
+        }
+        let border = sw::surface_border();
+        let surface = sw::surface();
+        out.push(Draw::Rect {
             x,
             y,
             w,
             h,
-            tex,
-            alpha: 1.0,
+            colour: [
+                border[0] as f32 / 255.0,
+                border[1] as f32 / 255.0,
+                border[2] as f32 / 255.0,
+                1.0,
+            ],
+        });
+        out.push(Draw::Rect {
+            x: x + 1.0,
+            y: y + 1.0,
+            w: w - 2.0,
+            h: h - 2.0,
+            colour: [
+                surface[0] as f32 / 255.0,
+                surface[1] as f32 / 255.0,
+                surface[2] as f32 / 255.0,
+                1.0,
+            ],
         });
     }
 
@@ -392,10 +464,44 @@ fn fade(shown: Millis, now: Millis) -> f32 {
     ((HUD_MS - age) as f32 / FADE_MS as f32).min(1.0)
 }
 
-fn pulse(age: Millis) -> [f32; 4] {
-    let phase = (age % PULSE_MS) as f32 / PULSE_MS as f32;
-    let t = 0.5 + 0.5 * (phase * std::f32::consts::TAU).cos();
-    std::array::from_fn(|i| ALARM_DIM[i] + (ALARM_BRIGHT[i] - ALARM_DIM[i]) * t)
+fn draw_digit(digit: u8, x: f32, y: f32, alpha: f32, out: &mut Vec<Draw>) {
+    const A: u8 = 1;
+    const B: u8 = 2;
+    const C: u8 = 4;
+    const D: u8 = 8;
+    const E: u8 = 16;
+    const F: u8 = 32;
+    const G: u8 = 64;
+    let mask = match digit {
+        0 => A | B | C | D | E | F,
+        1 => B | C,
+        2 => A | B | G | E | D,
+        3 => A | B | C | D | G,
+        4 => F | G | B | C,
+        5 => A | F | G | C | D,
+        6 => A | F | G | E | C | D,
+        7 => A | B | C,
+        8 => A | B | C | D | E | F | G,
+        _ => A | B | C | D | F | G,
+    };
+    let mut seg = |bit: u8, sx: f32, sy: f32, w: f32, h: f32| {
+        if mask & bit != 0 {
+            out.push(Draw::Rect {
+                x: sx,
+                y: sy,
+                w,
+                h,
+                colour: faded(FILL, alpha),
+            });
+        }
+    };
+    seg(A, x + 1.0, y, 7.0, 2.0);
+    seg(B, x + 8.0, y + 1.0, 2.0, 8.0);
+    seg(C, x + 8.0, y + 10.0, 2.0, 8.0);
+    seg(D, x + 1.0, y + 18.0, 7.0, 2.0);
+    seg(E, x, y + 10.0, 2.0, 8.0);
+    seg(F, x, y + 1.0, 2.0, 8.0);
+    seg(G, x + 1.0, y + 9.0, 7.0, 2.0);
 }
 
 fn faded(colour: [f32; 4], alpha: f32) -> [f32; 4] {
