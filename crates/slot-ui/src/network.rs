@@ -152,8 +152,8 @@ pub fn wifi_panel(view: &WifiPanelView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         slot_i18n::t(lang, "device.quick.wifi.manual"),
-        13.0,
-        10.0,
+        16.0,
+        12.0,
         CARD_W - 48.0,
         SIDE + 40.0,
         MANUAL_TOP,
@@ -174,8 +174,8 @@ fn hint(face: &mut UndoFace, lang: Language) {
     kb::draw_box(
         face,
         slot_i18n::t(lang, "device.quick.wifi.hint"),
-        11.0,
-        9.0,
+        12.0,
+        10.0,
         SIDE,
         HINT_TOP,
         CARD_W,
@@ -209,8 +209,8 @@ fn switch_row(face: &mut UndoFace, on: bool, selected: bool) {
     kb::draw_left(
         face,
         "WiFi",
-        13.0,
-        10.0,
+        16.0,
+        12.0,
         300.0,
         SIDE + 16.0,
         SWITCH_TOP,
@@ -246,8 +246,8 @@ fn auto_off_row(face: &mut UndoFace, value: &str, selected: bool, lang: Language
     kb::draw_left(
         face,
         slot_i18n::t(lang, "device.quick.wifi.auto_off"),
-        13.0,
-        10.0,
+        16.0,
+        12.0,
         320.0,
         SIDE + 16.0,
         AUTO_OFF_TOP,
@@ -307,7 +307,7 @@ fn status_card(face: &mut UndoFace, view: &WifiPanelView, lang: Language) {
     } else {
         (line1, ink1)
     };
-    kb::draw_left(face, &text, 11.0, 9.0, CARD_W - 32.0, SIDE + 8.0, STATUS_TOP, STATUS_H, ink);
+    kb::draw_left(face, &text, 12.0, 10.0, CARD_W - 32.0, SIDE + 8.0, STATUS_TOP, STATUS_H, ink);
 }
 
 /// One row message centred over the list area.
@@ -340,14 +340,14 @@ fn wifi_row(
     } else {
         sw::ink_dim()
     };
-    signal_icon(face, SIDE + 16.0, y + 13.0, entry.signal, selected);
+    signal_icon(face, SIDE + 16.0, y + 12.0, entry.signal, selected);
     kb::draw_left(
         face,
         &entry.ssid,
-        13.0,
-        10.0,
-        300.0,
-        SIDE + 40.0,
+        16.0,
+        12.0,
+        292.0,
+        SIDE + 48.0,
         y,
         ROW_H,
         ink,
@@ -356,8 +356,8 @@ fn wifi_row(
         kb::draw_left(
             face,
             slot_i18n::t(lang, "device.quick.wifi.connecting"),
+            11.0,
             10.0,
-            9.0,
             100.0,
             SIDE + 360.0,
             y,
@@ -366,7 +366,7 @@ fn wifi_row(
         );
     }
     if is_current(view.connected, &entry.ssid) {
-        kb::draw_left(face, slot_i18n::t(lang, "device.quick.wifi.current"), 10.0, 9.0, 56.0, SIDE + 470.0, y, ROW_H, ink);
+        kb::draw_left(face, slot_i18n::t(lang, "device.quick.wifi.current"), 11.0, 10.0, 56.0, SIDE + 470.0, y, ROW_H, ink);
     }
     let lock = if entry.saved {
         slot_i18n::t(lang, "device.quick.wifi.saved")
@@ -375,7 +375,7 @@ fn wifi_row(
     } else {
         slot_i18n::t(lang, "device.quick.wifi.open")
     };
-    kb::draw_left(face, lock, 10.0, 9.0, 80.0, SIDE + 540.0, y, ROW_H, dim);
+    kb::draw_left(face, lock, 11.0, 10.0, 80.0, SIDE + 540.0, y, ROW_H, dim);
 }
 
 /// Whether `connected` (an SSID, optionally followed by " · <address>") names
@@ -410,13 +410,13 @@ fn signal_icon(face: &mut UndoFace, x: f32, top: f32, signal: i32, selected: boo
     } else {
         [0x4c, 0x51, 0x60, 0xff]
     };
-    for (i, height) in [5.0_f32, 8.0, 11.0, 14.0].into_iter().enumerate() {
+    for (i, height) in [6.0_f32, 9.0, 12.0, 16.0].into_iter().enumerate() {
         let colour = if i < bars { lit } else { dim };
         kb::fill(
             face,
-            x + i as f32 * 7.0,
-            top + 14.0 - height,
-            4.0,
+            x + i as f32 * 8.0,
+            top + 16.0 - height,
+            5.0,
             height,
             colour,
         );

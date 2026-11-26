@@ -46,19 +46,19 @@ const ALERT_INK: [u8; 3] = [0xf0, 0xb4, 0x3c];
 /// The shelf-sync overlay text sizes, in 720x480 pixels.
 const SYNC_TITLE_PX: f32 = 26.0;
 const SYNC_TITLE_MAX_W: f32 = 420.0;
-const SYNC_SUBTITLE_PX: f32 = 12.0;
+const SYNC_SUBTITLE_PX: f32 = 13.0;
 const SYNC_SUBTITLE_MAX_W: f32 = 540.0;
 const SYNC_BANNER_PX: f32 = 20.0;
 const SYNC_BANNER_MAX_W: f32 = 560.0;
 const SYNC_RESULT_PX: f32 = 26.0;
 const SYNC_RESULT_MAX_W: f32 = 620.0;
-const SYNC_SIDE_PX: f32 = 11.0;
+const SYNC_SIDE_PX: f32 = 12.0;
 const SYNC_SIDE_MAX_W: f32 = 80.0;
 const SYNC_STICKER_PX: f32 = 13.0;
 const SYNC_STICKER_MAX_W: f32 = 90.0;
-const SYNC_RAIL_PX: f32 = 11.0;
+const SYNC_RAIL_PX: f32 = 12.0;
 const SYNC_RAIL_MAX_W: f32 = 60.0;
-const SYNC_FOOTER_PX: f32 = 11.0;
+const SYNC_FOOTER_PX: f32 = 12.0;
 const SYNC_FOOTER_MAX_W: f32 = 400.0;
 const SYNC_PERCENT_PX: f32 = 12.0;
 const SYNC_PERCENT_MAX_W: f32 = 56.0;
@@ -4100,7 +4100,7 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         &mut cache.direction_upload,
         slot_i18n::t(lang, "device.app.sync.direction_upload"),
         100.0,
-        9.0,
+        10.0,
         slot_ui::HUD_INK,
     );
     let direction_download = upload_line_coloured(
@@ -4108,7 +4108,7 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         &mut cache.direction_download,
         slot_i18n::t(lang, "device.app.sync.direction_download"),
         100.0,
-        9.0,
+        10.0,
         slot_ui::HUD_INK,
     );
     let side_local = upload_line(

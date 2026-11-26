@@ -371,7 +371,7 @@ fn every_row_has_an_icon_and_every_page_a_title_in_both_languages() {
                 face.w > 0 && face.rgba.chunks(4).any(|p| p[3] > 0),
                 "no icon for {row:?} in {lang:?}"
             );
-            assert_eq!((face.w, face.h), (22, 22), "{row:?} has the wrong icon box");
+            assert_eq!((face.w, face.h), (26, 26), "{row:?} has the wrong icon box");
         }
         for index in 0..QuickRow::QUICK_PAGES {
             assert!(

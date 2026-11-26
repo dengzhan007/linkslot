@@ -9,7 +9,7 @@ const TOP_BACKGROUND: [u8; 4] = [0x1b, 0x1b, 0x1e, 255];
 /// The near-black card fill used by dialogs and unselected rows.
 const SURFACE: [u8; 4] = [0x26, 0x26, 0x2b, 255];
 const ACCENT: [u8; 3] = [0xc4, 0x3b, 0x32];
-const SELECTED: [u8; 3] = [0xf6, 0xf6, 0xf3];
+const SELECTED: [u8; 3] = [0xde, 0xdc, 0xd6];
 
 fn pixel(f: &slot_ui::UndoFace, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * f.w + x) * 4) as usize;

@@ -40,17 +40,17 @@ const ELLIPSIS: &str = "…";
 
 const SIDE: f32 = 24.0;
 const TITLE_PX: f32 = 26.0;
-const QUERY_PX: f32 = 11.0;
+const QUERY_PX: f32 = 12.0;
 const LIST_TOP: f32 = 96.0;
 const ROW_X: f32 = 24.0;
 const ROW_W: f32 = 672.0;
 const ROW_H: f32 = 42.0;
 const ROW_PITCH: f32 = 48.0;
 const ROWS: usize = 7;
-const ROW_NAME_PX: f32 = 13.0;
-const ROW_MIN_PX: f32 = 10.0;
-const TAG_PX: f32 = 10.0;
-const TAG_MIN_PX: f32 = 8.0;
+const ROW_NAME_PX: f32 = 16.0;
+const ROW_MIN_PX: f32 = 12.0;
+const TAG_PX: f32 = 11.0;
+const TAG_MIN_PX: f32 = 9.0;
 const TAG_MAX_W: f32 = 70.0;
 const TAG_H: f32 = 20.0;
 const HINT_Y: f32 = 440.0;
@@ -408,8 +408,8 @@ pub fn results_face(
     kb::draw_box(
         &mut face,
         slot_i18n::t(lang, "device.app.search.results_hint"),
-        11.0,
-        9.0,
+        12.0,
+        10.0,
         SIDE,
         HINT_Y,
         OUT_W as f32 - 2.0 * SIDE,

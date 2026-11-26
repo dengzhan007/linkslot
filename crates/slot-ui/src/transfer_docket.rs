@@ -238,7 +238,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
     crate::keyboard::draw_text(
         &mut face,
         view.role_local,
-        11.0,
+        12.0,
         x + 12.0,
         cy - 7.0,
         PAPER_DIM,
@@ -274,7 +274,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
     crate::keyboard::draw_text(
         &mut face,
         view.role_peer,
-        11.0,
+        12.0,
         rx + 12.0,
         cy - 7.0,
         PAPER_DIM,
@@ -291,7 +291,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         crate::keyboard::draw_left(
             &mut face,
             view.waiting_after,
-            10.0,
+            11.0,
             9.0,
             384.0,
             160.0,
@@ -323,7 +323,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             4.0,
             [0x20, 0x20, 0x24, 255],
         );
-        crate::keyboard::draw_text(&mut face, group, 10.0, x + 10.0, 204.0, PAPER_DIM);
+        crate::keyboard::draw_text(&mut face, group, 11.0, x + 10.0, 204.0, PAPER_DIM);
         let count = assets.len();
         let extra = count.saturating_sub(4);
         let count_label = if extra > 0 {
@@ -331,7 +331,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         } else {
             count.to_string()
         };
-        draw_right(&mut face, &count_label, 9.0, right - 10.0, 205.0, PAPER_FAINT);
+        draw_right(&mut face, &count_label, 10.0, right - 10.0, 205.0, PAPER_FAINT);
         sw::fill_round(&mut face, *x, 216.0, width, 1.0, 0.0, [0x34, 0x34, 0x3b, 255]);
     }
 
@@ -344,7 +344,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             crate::keyboard::draw_text(
                 &mut face,
                 view.not_included,
-                11.0,
+                12.0,
                 x + 16.0,
                 222.0,
                 PAPER_FAINT,
@@ -382,7 +382,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
     crate::keyboard::draw_left(
         &mut face,
         view.footer_hint,
-        9.0,
+        10.0,
         8.0,
         430.0,
         16.0,

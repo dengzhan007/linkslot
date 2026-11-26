@@ -359,9 +359,9 @@ fn draw_key(
         sw::ink()
     };
     let px = if label.chars().count() == 1 {
-        15.0
+        16.0
     } else {
-        12.0
+        13.0
     };
     draw_box(
         face,

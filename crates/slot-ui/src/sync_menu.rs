@@ -184,31 +184,31 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 row.name,
-                13.0,
-                10.0,
+                16.0,
+                12.0,
                 260.0,
                 SIDE + 16.0,
                 y,
-                ROW_H,
+                26.0,
                 row_ink,
             );
             kb::draw_left(
                 &mut face,
                 row.detail,
-                9.0,
-                8.0,
+                11.0,
+                10.0,
                 330.0,
                 SIDE + 16.0,
-                y + 25.0,
-                16.0,
+                y + 26.0,
+                15.0,
                 dim,
             );
             if row.active {
                 kb::draw_left(
                     &mut face,
                     slot_i18n::t(lang, "device.quick.sync.current"),
-                    13.0,
-                    10.0,
+                    15.0,
+                    12.0,
                     52.0,
                     SIDE + CARD_W - 112.0,
                     y,
@@ -220,8 +220,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 lock,
-                11.0,
-                9.0,
+                12.0,
+                10.0,
                 92.0,
                 SIDE + CARD_W - 174.0,
                 y,
@@ -314,12 +314,12 @@ fn action_card(
         [0x66, 0x66, 0x70]
     };
     let key_ink = if enabled { sw::accent() } else { [0x55, 0x55, 0x5d] };
-    kb::draw_left(face, key, 12.0, 9.0, 20.0, SIDE + 16.0, y, ACTION_H, key_ink);
+    kb::draw_left(face, key, 13.0, 10.0, 20.0, SIDE + 16.0, y, ACTION_H, key_ink);
     kb::draw_left(
         face,
         label,
-        11.0,
-        9.0,
+        15.0,
+        12.0,
         CARD_W - 70.0,
         SIDE + 46.0,
         y,

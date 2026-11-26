@@ -172,7 +172,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         136.0,
         500.0,
-        11.0,
+        12.0,
         9.0,
         sw::ink_dim(),
     );
@@ -182,7 +182,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         156.0,
         632.0,
-        10.0,
+        11.0,
         8.0,
         [sw::accent()[0], sw::accent()[1], sw::accent()[2]],
     );
@@ -192,7 +192,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         172.0,
         632.0,
-        9.0,
+        10.0,
         8.0,
         sw::ink_dim(),
     );
@@ -205,7 +205,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         206.0,
         74.0,
-        10.0,
+        11.0,
         8.0,
         sw::ink_dim(),
     );
@@ -216,7 +216,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         228.0,
         74.0,
-        10.0,
+        11.0,
         8.0,
         sw::ink_dim(),
     );
@@ -240,7 +240,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         540.0,
         264.0,
         136.0,
-        9.0,
+        10.0,
         8.0,
         sw::ink_dim(),
     );
@@ -271,7 +271,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         318.0,
         632.0,
-        10.0,
+        11.0,
         8.0,
         sw::ink_dim(),
     );
@@ -281,7 +281,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         336.0,
         632.0,
-        10.0,
+        11.0,
         8.0,
         sw::ink_dim(),
     );
@@ -291,7 +291,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         354.0,
         632.0,
-        10.0,
+        11.0,
         8.0,
         sw::ink(),
     );
@@ -311,7 +311,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         402.0,
         500.0,
-        9.0,
+        10.0,
         8.0,
         sw::ink_dim(),
     );
@@ -421,7 +421,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         44.0,
         402.0,
         500.0,
-        9.0,
+        10.0,
         8.0,
         sw::ink_dim(),
     );

@@ -626,7 +626,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         3.5,
         mode_rgba(mode_colour),
     );
-    let (status, px) = kb::fit_line(slot_i18n::t(lang, status_key), 292.0, 9.0, 8.0);
+    let (status, px) = kb::fit_line(slot_i18n::t(lang, status_key), 292.0, 10.0, 9.0);
     kb::draw_text(&mut face, &status, px, 57.0, 370.0, sw::ink_dim());
 
     // Right mode panel.
@@ -687,7 +687,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, title_key),
-            12.0,
+            14.0,
             440.0,
             y + 6.0,
             row_ink,
@@ -695,7 +695,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, hint_key),
-            8.0,
+            9.0,
             440.0,
             y + 24.0,
             hint_ink,
@@ -753,7 +753,7 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
     kb::draw_text(
         &mut face,
         slot_i18n::t(lang, "device.app.transfer.content_hint"),
-        10.0,
+        11.0,
         32.0,
         82.0,
         dim,
@@ -818,20 +818,20 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
         let (title, title_px) = kb::fit_line(
             slot_i18n::t(lang, title_key),
             470.0,
-            13.0,
-            10.0,
+            16.0,
+            12.0,
         );
-        kb::draw_text(&mut face, &title, title_px, ROW_X + 52.0, y + 11.0, title_ink);
+        kb::draw_text(&mut face, &title, title_px, ROW_X + 52.0, y + 7.0, title_ink);
         let (hint, hint_px) = kb::fit_line(
             slot_i18n::t(lang, hint_key),
             470.0,
+            11.0,
             9.0,
-            8.0,
         );
         kb::draw_text(&mut face, &hint, hint_px, ROW_X + 52.0, y + 34.0, hint_ink);
         if index == current {
             let label = slot_i18n::t(lang, "device.app.transfer.content_current");
-            let tag_px = 8.0;
+            let tag_px = 9.0;
             let tag_w = kb::ink_width(label, tag_px) + 14.0;
             let tag_x = ROW_X + ROW_W - 16.0 - tag_w;
             let border = if lit { [0xd0, 0xd0, 0xd2, 0xff] } else { sw::surface_border() };
@@ -942,7 +942,7 @@ pub fn panel_with_limit(
             &mut face,
             text,
             20.0,
-            12.0,
+            14.0,
             CARD_W - 72.0,
             SIDE + 36.0,
             y,
@@ -1035,8 +1035,8 @@ pub fn panel_badged(
     kb::draw_left(
         &mut face,
         summary,
-        12.0,
-        10.0,
+        13.0,
+        11.0,
         180.0,
         SIDE + CARD_W - 180.0,
         58.0,
@@ -1138,8 +1138,8 @@ pub fn panel_badged(
             kb::draw_left(
                 &mut face,
                 &row.subtitle,
-                11.0,
-                9.0,
+                12.0,
+                10.0,
                 CARD_W - 230.0,
                 icon_x + 70.0,
                 y + 25.0,
@@ -1149,8 +1149,8 @@ pub fn panel_badged(
             kb::draw_box(
                 &mut face,
                 &row.points,
-                13.0,
-                10.0,
+                14.0,
+                11.0,
                 SIDE + CARD_W - 70.0,
                 y + 8.0,
                 54.0,

@@ -1,12 +1,12 @@
-use slot_ui::conflict::{
+﻿use slot_ui::conflict::{
     conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 use slot_ui::{switch_style as sw, Language, UndoFace};
 
 fn unit(version: u32, locked: bool, reason: &str) -> ConflictUnitView {
     ConflictUnitView {
-        cloud_line: format!("cloud v{version} · RG34XX-A · 10-22 21:03 · 1 file"),
-        local_line: format!("local v{} · device · 10-22 21:12 · 1 file", version + 1),
+        cloud_line: format!("cloud v{version} 路 RG34XX-A 路 10-22 21:03 路 1 file"),
+        local_line: format!("local v{} 路 device 路 10-22 21:12 路 1 file", version + 1),
         reason: reason.to_string(),
         locked,
     }
@@ -58,17 +58,27 @@ fn the_conflict_face_is_opaque_and_full_screen() {
 }
 
 #[test]
-fn the_dialog_has_a_surface_panel_and_a_white_action() {
+fn the_dialog_lists_both_directions_with_the_selected_one_white() {
     let face = conflict_face(&view(ConflictPage::All), Language::ZhCn);
-    let action = pixel(&face, 360, 370);
+    let selected = pixel(&face, 120, 370);
     assert_eq!(
-        [action[0], action[1], action[2]],
+        [selected[0], selected[1], selected[2]],
         [
             sw::selected()[0],
             sw::selected()[1],
             sw::selected()[2]
         ],
-        "the direction action is not a white pill"
+        "the selected direction is not a white pill"
+    );
+    let other = pixel(&face, 600, 370);
+    assert_ne!(
+        [other[0], other[1], other[2]],
+        [
+            sw::selected()[0],
+            sw::selected()[1],
+            sw::selected()[2]
+        ],
+        "the second direction should stay visibly unselected"
     );
     let border = pixel(&face, 360, 64);
     assert_eq!(
@@ -119,3 +129,4 @@ fn an_error_is_red_and_a_notice_is_drawn() {
         p[0] as i32 > p[1] as i32 + 40 && p[0] as i32 > p[2] as i32 + 40
     }));
 }
+

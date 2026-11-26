@@ -1191,7 +1191,7 @@ pub const QUICK_EDGE: f32 = 24.0;
 pub const QUICK_CARD_W: u32 = 672;
 pub const QUICK_CARD_H: u32 = 48;
 const CARD_Y: f32 = 96.0;
-const ICON_BOX: f32 = 22.0;
+const ICON_BOX: f32 = 26.0;
 const ICON_X: f32 = 40.0;
 const LABEL_X: f32 = 75.0;
 const RIGHT_PAD: f32 = 16.0;
@@ -1207,7 +1207,7 @@ pub fn quick_card_face(selected: bool) -> UndoFace {
             QUICK_CARD_W,
             QUICK_CARD_H,
             11.0,
-            [0xF6, 0xF6, 0xF3, 255],
+            switch_style::selected(),
             None,
         )
     } else {
@@ -1231,8 +1231,8 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
         } else {
             switch_style::ink()
         },
-        13.0,
-        10.0,
+        16.0,
+        12.0,
     )
 }
 
@@ -1246,8 +1246,8 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
         } else {
             [0xA6, 0xA6, 0xAD]
         },
+        12.0,
         10.0,
-        8.0,
     )
 }
 
@@ -1267,8 +1267,8 @@ pub fn quick_page_meta_face(count: usize) -> UndoFace {
     quick_text_face_at(
         &format!("SETTINGS / {:02}", count),
         [0x74, 0x74, 0x7C],
+        10.0,
         9.0,
-        8.0,
     )
 }
 

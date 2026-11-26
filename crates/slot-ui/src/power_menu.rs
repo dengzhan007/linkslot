@@ -97,13 +97,16 @@ pub fn power_icon_face(choice: PowerChoice, lit: bool, _lang: Language) -> CartF
         switch_style::ink_dim()
     };
     let mut face = UndoFace {
-        rgba: vec![0u8; (22 * 22 * 4) as usize],
-        w: 22,
-        h: 22,
+        rgba: vec![0u8; (26 * 26 * 4) as usize],
+        w: 26,
+        h: 26,
     };
     let mut pen = |x: i32, y: i32| {
-        if (0..22).contains(&x) && (0..22).contains(&y) {
-            let at = ((y as u32 * 22 + x as u32) * 4) as usize;
+        // The glyph is authored on a 22px grid; scale it into the 26px tile.
+        let x = ((x as f32 + 0.5) * 26.0 / 22.0).floor() as i32;
+        let y = ((y as f32 + 0.5) * 26.0 / 22.0).floor() as i32;
+        if (0..26).contains(&x) && (0..26).contains(&y) {
+            let at = ((y as u32 * 26 + x as u32) * 4) as usize;
             face.rgba[at..at + 3].copy_from_slice(&colour);
             face.rgba[at + 3] = 255;
         }
@@ -206,9 +209,9 @@ fn text_face(label: &str, colour: [u8; 3]) -> UndoFace {
     UndoFace { rgba, w, h: MENU_H }
 }
 
-pub(crate) const MENU_PX: f32 = 13.0;
-const MENU_MIN_PX: f32 = 8.0;
-pub(crate) const MENU_H: u32 = 24;
+pub(crate) const MENU_PX: f32 = 16.0;
+const MENU_MIN_PX: f32 = 10.0;
+pub(crate) const MENU_H: u32 = 26;
 pub const MENU_PAD: u32 = 0;
 pub(crate) const MENU_INK: [u8; 3] = [0xf6, 0xf4, 0xef];
 

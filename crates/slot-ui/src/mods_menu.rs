@@ -137,8 +137,8 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
     kb::draw_left(
         face,
         &count_text,
-        9.0,
-        8.0,
+        11.0,
+        10.0,
         120.0,
         OUT_W as f32 - 32.0 - 120.0,
         52.0,
@@ -179,12 +179,12 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         row.name,
-        13.0,
-        10.0,
+        16.0,
+        12.0,
         CARD_W - 160.0,
         SIDE + 16.0,
         y,
-        ROW_H,
+        26.0,
         ink,
     );
     let status = match row.error {
@@ -203,8 +203,8 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         &status,
-        9.0,
-        8.0,
+        11.0,
+        10.0,
         CARD_W - 160.0,
         SIDE + 16.0,
         y + 28.0,
