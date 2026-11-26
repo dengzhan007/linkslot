@@ -179,12 +179,12 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         row.name,
-        16.0,
-        12.0,
+        18.0,
+        13.0,
         CARD_W - 160.0,
         SIDE + 16.0,
         y,
-        26.0,
+        28.0,
         ink,
     );
     let status = match row.error {
@@ -203,8 +203,8 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         &status,
+        12.0,
         11.0,
-        10.0,
         CARD_W - 160.0,
         SIDE + 16.0,
         y + 28.0,

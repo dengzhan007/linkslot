@@ -2057,7 +2057,6 @@ pub struct App {
     shelf_playtime_compact: String,
     shelf_playtime_key: Option<(String, Platform)>,
     shelf_playtime_face: Option<(TexId, u32, u32)>,
-    shelf_playtime_panel: Option<(TexId, u32, u32)>,
     name_pending: bool,
     slot_letter: Option<char>,
     shelf_named: Option<Millis>,
@@ -2600,7 +2599,6 @@ impl App {
             shelf_playtime_compact: String::new(),
             shelf_playtime_key: None,
             shelf_playtime_face: None,
-            shelf_playtime_panel: None,
             name_pending: false,
             slot_letter: None,
             shelf_named: None,
@@ -4464,6 +4462,16 @@ impl App {
             .map(slot_ui::label_text)
     }
 
+    /// Taller cartridges (GB/GBC/SFC/MD/FC) leave less than a full 58px title
+    /// band above the cart, so they use the compact one-line title instead of
+    /// painting the title over the cartridge shell.
+    pub fn shelf_title_compact(&self) -> bool {
+        self.shelf()
+            .carts
+            .get(self.shelf().index)
+            .is_some_and(|cart| !matches!(cart.platform, Platform::Gba))
+    }
+
     pub fn shelf_meta_text(&self) -> String {
         if self.shelf_game_title_text().is_none() {
             return String::new();
@@ -4514,11 +4522,6 @@ impl App {
 
     pub fn clear_shelf_playtime_face(&mut self) {
         self.shelf_playtime_face = None;
-        self.shelf_playtime_panel = None;
-    }
-
-    pub fn set_shelf_playtime_panel(&mut self, face: TexId, w: u32, h: u32) {
-        self.shelf_playtime_panel = Some((face, w, h));
     }
 
     pub fn phase(&self) -> &Phase {
@@ -16854,31 +16857,6 @@ impl App {
             (cart_x, cart_y, cart_w, cart_h),
             (face_w, face_h),
         );
-        if let Some((panel, pw, ph)) = self.shelf_playtime_panel {
-            out.push(Draw::Tex {
-                x,
-                y,
-                w: pw as f32,
-                h: ph as f32,
-                tex: panel,
-                alpha: 1.0,
-            });
-        } else {
-            out.push(Draw::Rect {
-                x,
-                y,
-                w,
-                h,
-                colour: [0.0, 0.0, 0.0, 0.66],
-            });
-            out.push(Draw::Rect {
-                x,
-                y,
-                w,
-                h: 1.0,
-                colour: [1.0, 1.0, 1.0, 0.10],
-            });
-        }
         out.push(Draw::Tex {
             x: x + (w - face_w as f32) / 2.0,
             y: y + (h - face_h as f32) / 2.0,

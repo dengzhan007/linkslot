@@ -119,12 +119,14 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{display_box, foot_y, playtime_panel_face, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
+pub use shelf::{display_box, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
 pub use shelf_header::{
     design_plate_face,
-    game_title as shelf_game_title_face, header as shelf_header_face, legacy_header, RailItem,
+    game_title as shelf_game_title_face, game_title_compact as shelf_game_title_compact,
+    header as shelf_header_face, legacy_header, RailItem,
     LEGACY_HEADER_H, LEGACY_HEADER_W,
-    DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_H, SHELF_TITLE_W,
+    DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_COMPACT_H, SHELF_TITLE_H,
+    SHELF_TITLE_W,
 };
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,

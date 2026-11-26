@@ -72,24 +72,25 @@ fn mode_status(
     mode: [u8; 3],
     detail: &str,
 ) {
-    let label_w = kb::ink_width(label, 8.0);
+    let px = 12.0;
+    let label_w = kb::ink_width(label, px);
     let detail_w = if detail.is_empty() {
         0.0
     } else {
-        kb::ink_width(detail, 8.0)
+        kb::ink_width(detail, px)
     };
-    let gap = if detail.is_empty() { 0.0 } else { 6.0 };
-    let total = 7.0 + 5.0 + label_w + gap + detail_w;
+    let gap = if detail.is_empty() { 0.0 } else { 8.0 };
+    let total = 10.0 + 7.0 + label_w + gap + detail_w;
     let x = card_x + card_w - 18.0 - total;
-    sw::fill_round(face, x, 19.0, 7.0, 7.0, 3.5, mode_rgba(mode));
-    let top = (44.0 - kb::line_height(8.0)) / 2.0;
-    kb::draw_text(face, label, 8.0, x + 12.0, top.max(0.0), mode);
+    sw::fill_round(face, x, 17.0, 10.0, 10.0, 5.0, mode_rgba(mode));
+    let top = (44.0 - kb::line_height(px)) / 2.0;
+    kb::draw_text(face, label, px, x + 17.0, top.max(0.0), mode);
     if !detail.is_empty() {
         kb::draw_text(
             face,
             detail,
-            8.0,
-            x + 12.0 + label_w + gap,
+            px,
+            x + 17.0 + label_w + gap,
             top.max(0.0),
             sw::ink_dim(),
         );
@@ -97,23 +98,23 @@ fn mode_status(
 }
 
 fn header_chip(face: &mut UndoFace, text: &str, mode: [u8; 3]) {
-    let (line, px) = kb::fit_line(text, 520.0, 14.0, 10.0);
+    let (line, px) = kb::fit_line(text, 520.0, 18.0, 13.0);
     let text_w = kb::ink_width(&line, px);
-    let chip_w = (text_w + 42.0).clamp(150.0, 600.0);
+    let chip_w = (text_w + 50.0).clamp(160.0, 620.0);
     let chip_x = ((664.0 - chip_w) / 2.0).round();
-    sw::fill_round(face, chip_x, 45.0, chip_w, 30.0, 8.0, sw::surface_border());
+    sw::fill_round(face, chip_x, 44.0, chip_w, 32.0, 9.0, sw::surface_border());
     sw::fill_round(
         face,
         chip_x + 1.0,
-        46.0,
+        45.0,
         chip_w - 2.0,
-        28.0,
-        7.0,
+        30.0,
+        8.0,
         [0x20, 0x20, 0x24, 0xff],
     );
-    sw::fill_round(face, chip_x + 11.0, 57.5, 5.0, 5.0, 2.5, mode_rgba(mode));
-    let top = 45.0 + (30.0 - kb::line_height(px)) / 2.0;
-    kb::draw_text(face, &line, px, chip_x + 22.0, top.max(45.0), sw::ink());
+    sw::fill_round(face, chip_x + 12.0, 56.5, 7.0, 7.0, 3.5, mode_rgba(mode));
+    let top = 44.0 + (32.0 - kb::line_height(px)) / 2.0;
+    kb::draw_text(face, &line, px, chip_x + 24.0, top.max(44.0), sw::ink());
 }
 
 fn folder_icon(face: &mut UndoFace, x: f32, y: f32, mode: [u8; 3]) {
@@ -163,7 +164,7 @@ pub fn folder_header(
     kb::fill(&mut face, 0.0, 0.0, 3.0, CARD_H, mode_rgba(FOLDER_MODE));
     mode_tile(&mut face, 12.0, 7.0, FOLDER_MODE);
     folder_icon(&mut face, 19.0, 15.0, FOLDER_MODE);
-    let (title, px) = kb::fit_line(folder, 470.0, 16.0, 11.0);
+    let (title, px) = kb::fit_line(folder, 400.0, 18.0, 13.0);
     kb::draw_text(&mut face, &title, px, 54.0, (CARD_H - kb::line_height(px)) / 2.0, sw::ink());
     let detail = format!("{platform} · {index}/{total}");
     mode_status(
@@ -212,9 +213,9 @@ pub fn transfer_header(
     }
     let (title, px) = kb::fit_line(
         slot_i18n::t(lang, "device.app.transfer.title"),
-        470.0,
-        16.0,
-        11.0,
+        400.0,
+        18.0,
+        13.0,
     );
     kb::draw_text(&mut face, &title, px, 54.0, (CARD_H - kb::line_height(px)) / 2.0, sw::ink());
     mode_status(&mut face, 0.0, W, &label, mode, "");
@@ -561,35 +562,36 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         _ => ([0xa6, 0xa6, 0xad], "device.app.transfer.back_hint"),
     };
     heading(&mut face, slot_i18n::t(lang, "device.app.transfer.title"));
-    let (network, network_px) = kb::fit_line(mode, 150.0, 9.0, 8.0);
+    let (network, network_px) = kb::fit_line(mode, 170.0, 14.0, 12.0);
     let network_w = kb::ink_width(&network, network_px);
-    let chip_w = network_w + 30.0;
+    let chip_w = network_w + 40.0;
     let chip_x = OUT_W as f32 - 32.0 - chip_w;
-    sw::fill_round(&mut face, chip_x, 52.0, chip_w, 22.0, 6.0, sw::surface_border());
+    sw::fill_round(&mut face, chip_x, 50.0, chip_w, 30.0, 8.0, sw::surface_border());
     sw::fill_round(
         &mut face,
         chip_x + 1.0,
-        53.0,
+        51.0,
         chip_w - 2.0,
-        20.0,
-        5.0,
+        28.0,
+        7.0,
         [0x20, 0x20, 0x24, 0xff],
     );
     sw::fill_round(
         &mut face,
-        chip_x + 9.0,
-        60.0,
-        6.0,
-        6.0,
-        3.0,
+        chip_x + 11.0,
+        61.0,
+        8.0,
+        8.0,
+        4.0,
         mode_rgba(mode_colour),
     );
+    let network_top = 50.0 + (30.0 - kb::line_height(network_px)) / 2.0;
     kb::draw_text(
         &mut face,
         &network,
         network_px,
-        chip_x + 20.0,
-        56.0,
+        chip_x + 26.0,
+        network_top.max(50.0),
         sw::ink(),
     );
 
@@ -602,7 +604,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         1 => "device.app.transfer.join",
         _ => "device.app.common.back",
     };
-    kb::draw_text(&mut face, "LIVE LINK / VIEWPORT", 7.0, 42.0, 112.0, sw::ink_dim());
+    kb::draw_text(&mut face, "LIVE LINK / VIEWPORT", 9.0, 42.0, 112.0, sw::ink_dim());
     kb::draw_text(
         &mut face,
         slot_i18n::t(lang, hero_key),
@@ -626,13 +628,13 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         3.5,
         mode_rgba(mode_colour),
     );
-    let (status, px) = kb::fit_line(slot_i18n::t(lang, status_key), 292.0, 10.0, 9.0);
+    let (status, px) = kb::fit_line(slot_i18n::t(lang, status_key), 292.0, 11.0, 10.0);
     kb::draw_text(&mut face, &status, px, 57.0, 370.0, sw::ink_dim());
 
     // Right mode panel.
     sw::fill_round(&mut face, 380.0, 96.0, 316.0, 300.0, 12.0, sw::surface_border());
     sw::fill_round(&mut face, 381.0, 97.0, 314.0, 298.0, 11.0, sw::surface());
-    kb::draw_text(&mut face, "MODE", 7.0, 400.0, 112.0, sw::ink_dim());
+    kb::draw_text(&mut face, "MODE", 9.0, 400.0, 112.0, sw::ink_dim());
     kb::draw_text(
         &mut face,
         slot_i18n::t(lang, "device.app.transfer.mode_title"),
@@ -687,17 +689,17 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, title_key),
-            14.0,
+            16.0,
             440.0,
-            y + 6.0,
+            y + 5.0,
             row_ink,
         );
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, hint_key),
-            9.0,
+            10.0,
             440.0,
-            y + 24.0,
+            y + 29.0,
             hint_ink,
         );
         if lit {
@@ -706,7 +708,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
                 1 => slot_i18n::t(lang, "device.app.transfer.mode_join"),
                 _ => "B",
             };
-            kb::draw_text(&mut face, rights, 8.0, 632.0, y + 19.0, [0x55, 0x55, 0x5d]);
+            kb::draw_text(&mut face, rights, 9.0, 632.0, y + 19.0, [0x55, 0x55, 0x5d]);
         }
     }
     let dim = sw::ink_dim();
@@ -818,20 +820,20 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
         let (title, title_px) = kb::fit_line(
             slot_i18n::t(lang, title_key),
             470.0,
-            16.0,
-            12.0,
+            18.0,
+            13.0,
         );
-        kb::draw_text(&mut face, &title, title_px, ROW_X + 52.0, y + 7.0, title_ink);
+        kb::draw_text(&mut face, &title, title_px, ROW_X + 52.0, y + 5.0, title_ink);
         let (hint, hint_px) = kb::fit_line(
             slot_i18n::t(lang, hint_key),
             470.0,
-            11.0,
-            9.0,
+            12.0,
+            10.0,
         );
         kb::draw_text(&mut face, &hint, hint_px, ROW_X + 52.0, y + 34.0, hint_ink);
         if index == current {
             let label = slot_i18n::t(lang, "device.app.transfer.content_current");
-            let tag_px = 9.0;
+            let tag_px = 10.0;
             let tag_w = kb::ink_width(label, tag_px) + 14.0;
             let tag_x = ROW_X + ROW_W - 16.0 - tag_w;
             let border = if lit { [0xd0, 0xd0, 0xd2, 0xff] } else { sw::surface_border() };

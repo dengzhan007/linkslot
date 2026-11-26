@@ -195,8 +195,8 @@ pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         "SYNC / CONFLICT",
+        9.0,
         8.0,
-        7.0,
         220.0,
         x + 24.0,
         y + 16.0,
@@ -382,7 +382,7 @@ fn modal_unit_row(
     sw::fill_round(face, x + 8.0, y + 12.0, 3.0, 24.0, 2.0, accent_ink());
     kb::draw_left(face, label, 12.0, 10.0, 110.0, x + 20.0, y, h, sw::ink());
     kb::draw_left(face, &unit.local_line, 10.0, 9.0, w - 128.0, x + 136.0, y + 8.0, 18.0, sw::ink());
-    kb::draw_left(face, &unit.cloud_line, 9.0, 8.0, w - 128.0, x + 136.0, y + 28.0, 16.0, sw::ink_dim());
+    kb::draw_left(face, &unit.cloud_line, 10.0, 9.0, w - 128.0, x + 136.0, y + 28.0, 16.0, sw::ink_dim());
 }
 
 

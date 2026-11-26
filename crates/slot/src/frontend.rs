@@ -46,19 +46,19 @@ const ALERT_INK: [u8; 3] = [0xf0, 0xb4, 0x3c];
 /// The shelf-sync overlay text sizes, in 720x480 pixels.
 const SYNC_TITLE_PX: f32 = 26.0;
 const SYNC_TITLE_MAX_W: f32 = 420.0;
-const SYNC_SUBTITLE_PX: f32 = 13.0;
+const SYNC_SUBTITLE_PX: f32 = 14.0;
 const SYNC_SUBTITLE_MAX_W: f32 = 540.0;
 const SYNC_BANNER_PX: f32 = 20.0;
 const SYNC_BANNER_MAX_W: f32 = 560.0;
 const SYNC_RESULT_PX: f32 = 26.0;
 const SYNC_RESULT_MAX_W: f32 = 620.0;
-const SYNC_SIDE_PX: f32 = 12.0;
+const SYNC_SIDE_PX: f32 = 13.0;
 const SYNC_SIDE_MAX_W: f32 = 80.0;
 const SYNC_STICKER_PX: f32 = 13.0;
 const SYNC_STICKER_MAX_W: f32 = 90.0;
-const SYNC_RAIL_PX: f32 = 12.0;
+const SYNC_RAIL_PX: f32 = 13.0;
 const SYNC_RAIL_MAX_W: f32 = 60.0;
-const SYNC_FOOTER_PX: f32 = 12.0;
+const SYNC_FOOTER_PX: f32 = 13.0;
 const SYNC_FOOTER_MAX_W: f32 = 400.0;
 const SYNC_PERCENT_PX: f32 = 12.0;
 const SYNC_PERCENT_MAX_W: f32 = 56.0;
@@ -164,6 +164,8 @@ pub struct Frontend {
     hold_tex: Option<TexId>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
+    shelf_title_tex: Option<TexId>,
+    shelf_title_shown: Option<(String, bool)>,
     quick_special_open: bool,
     quick_special_key: Option<(slot_i18n::Language, usize, String)>,
     quick_mods_texs: [Option<TexId>; 2],
@@ -349,7 +351,6 @@ struct Clocks {
     platform_tex: Option<TexId>,
     playtime: String,
     playtime_tex: Option<TexId>,
-    playtime_panel: Option<TexId>,
 }
 
 #[derive(Default)]
@@ -382,6 +383,7 @@ impl Frontend {
             guide_tex: None, guide_shown: None,
             hold_tex: None,
             nav_title: None, nav_title_shown: String::new(),
+            shelf_title_tex: None, shelf_title_shown: None,
             quick_special_open: false, quick_special_key: None,
             quick_mods_texs: [None; 2], quick_version_texs: [None; 2],
             folder_tex: None, folder_shown: None,
@@ -2061,9 +2063,43 @@ impl Frontend {
             }
         } else if self.session.app().navigation_visible()
             && !self.session.app().folder_mode()
+            && self.session.app().folder_animation().is_none()
         {
-            // v1.0.49 shelf: no centred game-title overlay.  The cartridge
-            // label and the playtime plate carry this information.
+            // Main shelf: the centred game title and platform/playtime line.
+            // Keep it above the cart (cart tops sit around y=139) instead of
+            // painting over the label.
+            if let Some(title) = self.session.app().shelf_game_title_text() {
+                // The plate under the cartridge already shows platform and
+                // playtime; the centred title carries only the game name.
+                let compact = self.session.app().shelf_title_compact();
+                let title_key = (title, compact);
+                if self.shelf_title_shown.as_ref() != Some(&title_key)
+                    || self.shelf_title_tex.is_none()
+                {
+                    let face = if compact {
+                        slot_ui::shelf_game_title_compact(&title_key.0)
+                    } else {
+                        slot_ui::shelf_game_title_face(&title_key.0, "")
+                    };
+                    upload(compositor, &mut self.shelf_title_tex, face);
+                    self.shelf_title_shown = Some(title_key);
+                }
+                if let Some(tex) = self.shelf_title_tex {
+                    let (y, h) = if compact {
+                        (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
+                    } else {
+                        (64.0, slot_ui::SHELF_TITLE_H as f32)
+                    };
+                    self.draws.push(Draw::Tex {
+                        x: 28.0,
+                        y,
+                        w: slot_ui::SHELF_TITLE_W as f32,
+                        h,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
         } else if self.session.app().navigation_visible() {
             let anim = self.session.app().folder_animation();
             let kind = anim.as_ref().map(|anim| anim.kind);
@@ -2073,8 +2109,10 @@ impl Frontend {
             let header = self.session.app().folder_header();
             let title_text = self.session.app().rom_title().map(str::to_string);
             let title_alpha = match kind {
-                Some(crate::app::FolderAnimKind::Enter) => 1.0 - eased,
-                Some(crate::app::FolderAnimKind::Leave) => eased,
+                // Entering folder mode: the folder header owns the top of the
+                // screen.  Do not cross-fade the game title through it.
+                Some(crate::app::FolderAnimKind::Enter) => 0.0,
+                Some(crate::app::FolderAnimKind::Leave) => 0.0,
                 Some(crate::app::FolderAnimKind::Group) => 0.0,
                 None if folder_mode => 0.0,
                 None => 1.0,
@@ -3749,21 +3787,16 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
         clocks.playtime = playtime_shown.clone();
         if playtime_shown.is_empty() {
             clocks.playtime_tex = None;
-            clocks.playtime_panel = None;
             app.clear_shelf_playtime_face();
         } else {
             let face = slot_ui::sync_overlay::line_face(&playtime_shown, 360.0, 20.0);
             if face.w == 0 || face.h == 0 {
                 clocks.playtime_tex = None;
-                clocks.playtime_panel = None;
                 app.clear_shelf_playtime_face();
             } else {
                 let (w, h) = (face.w, face.h);
                 let id = upload(compositor, &mut clocks.playtime_tex, face);
                 app.set_shelf_playtime_face(id, w, h);
-                let panel = slot_ui::playtime_panel_face(w + 12, h + 12);
-                let panel_id = upload(compositor, &mut clocks.playtime_panel, panel);
-                app.set_shelf_playtime_panel(panel_id, w + 12, h + 12);
             }
         }
     }

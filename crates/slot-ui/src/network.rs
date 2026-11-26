@@ -152,8 +152,8 @@ pub fn wifi_panel(view: &WifiPanelView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         slot_i18n::t(lang, "device.quick.wifi.manual"),
-        16.0,
-        12.0,
+        18.0,
+        13.0,
         CARD_W - 48.0,
         SIDE + 40.0,
         MANUAL_TOP,
@@ -174,8 +174,8 @@ fn hint(face: &mut UndoFace, lang: Language) {
     kb::draw_box(
         face,
         slot_i18n::t(lang, "device.quick.wifi.hint"),
-        12.0,
-        10.0,
+        13.0,
+        11.0,
         SIDE,
         HINT_TOP,
         CARD_W,
@@ -307,7 +307,7 @@ fn status_card(face: &mut UndoFace, view: &WifiPanelView, lang: Language) {
     } else {
         (line1, ink1)
     };
-    kb::draw_left(face, &text, 12.0, 10.0, CARD_W - 32.0, SIDE + 8.0, STATUS_TOP, STATUS_H, ink);
+    kb::draw_left(face, &text, 13.0, 11.0, CARD_W - 32.0, SIDE + 8.0, STATUS_TOP, STATUS_H, ink);
 }
 
 /// One row message centred over the list area.
@@ -344,8 +344,8 @@ fn wifi_row(
     kb::draw_left(
         face,
         &entry.ssid,
-        16.0,
-        12.0,
+        18.0,
+        13.0,
         292.0,
         SIDE + 48.0,
         y,
@@ -356,8 +356,8 @@ fn wifi_row(
         kb::draw_left(
             face,
             slot_i18n::t(lang, "device.quick.wifi.connecting"),
+            12.0,
             11.0,
-            10.0,
             100.0,
             SIDE + 360.0,
             y,
@@ -366,7 +366,7 @@ fn wifi_row(
         );
     }
     if is_current(view.connected, &entry.ssid) {
-        kb::draw_left(face, slot_i18n::t(lang, "device.quick.wifi.current"), 11.0, 10.0, 56.0, SIDE + 470.0, y, ROW_H, ink);
+        kb::draw_left(face, slot_i18n::t(lang, "device.quick.wifi.current"), 12.0, 11.0, 56.0, SIDE + 470.0, y, ROW_H, ink);
     }
     let lock = if entry.saved {
         slot_i18n::t(lang, "device.quick.wifi.saved")
@@ -375,7 +375,7 @@ fn wifi_row(
     } else {
         slot_i18n::t(lang, "device.quick.wifi.open")
     };
-    kb::draw_left(face, lock, 11.0, 10.0, 80.0, SIDE + 540.0, y, ROW_H, dim);
+    kb::draw_left(face, lock, 12.0, 11.0, 80.0, SIDE + 540.0, y, ROW_H, dim);
 }
 
 /// Whether `connected` (an SSID, optionally followed by " · <address>") names

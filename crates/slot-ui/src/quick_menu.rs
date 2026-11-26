@@ -18,6 +18,7 @@ enum MenuIcon {
     Update,
     Info,
     Monitor,
+    Shader,
     Palette,
     Mask,
     Theme,
@@ -30,6 +31,7 @@ enum MenuIcon {
     Keyboard,
     Map,
     Layout,
+    Home,
     Turbo,
     Wifi,
     Web,
@@ -563,14 +565,13 @@ impl QuickRow {
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader
             | QuickRow::GbShader
-            | QuickRow::GbPalettes
-            | QuickRow::ColourCorrection
-            | QuickRow::DisplayEffects
-            | QuickRow::ShortcutColorCorrection
+            | QuickRow::ShortcutShaderNext
+            | QuickRow::ShortcutShaderBack => MenuIcon::Shader,
+            QuickRow::GbPalettes
             | QuickRow::ShortcutPaletteBack
             | QuickRow::ShortcutPaletteNext
-            | QuickRow::ShortcutShaderNext
-            | QuickRow::ShortcutShaderBack => MenuIcon::Palette,
+            | QuickRow::DisplayEffects => MenuIcon::Palette,
+            QuickRow::ColourCorrection | QuickRow::ShortcutColorCorrection => MenuIcon::Sun,
             QuickRow::Masks
             | QuickRow::FcMask
             | QuickRow::GbMask
@@ -582,8 +583,8 @@ impl QuickRow {
             QuickRow::BlueLight
             | QuickRow::ShortcutBlueLightDown
             | QuickRow::ShortcutBlueLightUp => MenuIcon::Moon,
-            QuickRow::Game
-            | QuickRow::ButtonSettings
+            QuickRow::Game => MenuIcon::Cart,
+            QuickRow::ButtonSettings
             | QuickRow::ControlA
             | QuickRow::ControlB
             | QuickRow::ControlSelect
@@ -609,7 +610,8 @@ impl QuickRow {
             QuickRow::Shortcuts => MenuIcon::Keyboard,
             QuickRow::Network | QuickRow::Wifi => MenuIcon::Wifi,
             QuickRow::Web => MenuIcon::Web,
-            QuickRow::SyncStorage | QuickRow::SyncContent => MenuIcon::Cloud,
+            QuickRow::SyncStorage => MenuIcon::Cloud,
+            QuickRow::SyncContent => MenuIcon::Layout,
             QuickRow::ShelfKeys => MenuIcon::Arrows,
             QuickRow::ShelfPrev => MenuIcon::Prev,
             QuickRow::ShelfNext => MenuIcon::Next,
@@ -626,7 +628,7 @@ impl QuickRow {
             | QuickRow::ThemeDefault
             | QuickRow::ThemeWeb
             | QuickRow::ThemeWarm => MenuIcon::Theme,
-            QuickRow::Shelf => MenuIcon::Cart,
+            QuickRow::Shelf => MenuIcon::Home,
             QuickRow::HotspotBand => MenuIcon::Hotspot,
             QuickRow::Language => MenuIcon::Globe,
             QuickRow::SplitLink => MenuIcon::Link,
@@ -1191,9 +1193,9 @@ pub const QUICK_EDGE: f32 = 24.0;
 pub const QUICK_CARD_W: u32 = 672;
 pub const QUICK_CARD_H: u32 = 48;
 const CARD_Y: f32 = 96.0;
-const ICON_BOX: f32 = 26.0;
+const ICON_BOX: f32 = 30.0;
 const ICON_X: f32 = 40.0;
-const LABEL_X: f32 = 75.0;
+const LABEL_X: f32 = 78.0;
 const RIGHT_PAD: f32 = 16.0;
 const CARET_PX: f32 = 12.0;
 const LEGEND_Y: f32 = 440.0;
@@ -1231,8 +1233,8 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
         } else {
             switch_style::ink()
         },
-        16.0,
-        12.0,
+        18.0,
+        13.0,
     )
 }
 
@@ -1242,12 +1244,12 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
     quick_text_face_at(
         text,
         if lit {
-            [0x6C, 0x6C, 0x72]
+            [0x3A, 0x3A, 0x40]
         } else {
             [0xA6, 0xA6, 0xAD]
         },
-        12.0,
-        10.0,
+        13.0,
+        11.0,
     )
 }
 
@@ -1267,8 +1269,8 @@ pub fn quick_page_meta_face(count: usize) -> UndoFace {
     quick_text_face_at(
         &format!("SETTINGS / {:02}", count),
         [0x74, 0x74, 0x7C],
+        11.0,
         10.0,
-        9.0,
     )
 }
 
@@ -1286,11 +1288,12 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
     let size = ICON_BOX as u32;
     let ink = if lit { [0x1B, 0x1B, 0x1E] } else { switch_style::ink() };
     let mut tile = UndoFace {
-        rgba: vec![0u8; (size * size * 4) as usize],
-        w: size,
-        h: size,
+        rgba: vec![0u8; (22 * 22 * 4) as usize],
+        w: 22,
+        h: 22,
     };
     draw_menu_icon(&mut tile, row.menu_icon(), ink);
+    let tile = crate::plate::upscale_nearest(&tile, size, size);
     crate::cart::CartFace {
         rgba: tile.rgba,
         w: tile.w,
@@ -1301,6 +1304,9 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
 fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, ink: [u8; 3]) {
     let side = tile.w as i32;
     let mut pen = |x: i32, y: i32| {
+        // Draw on the native 22px grid, then enlarge the finished tile by
+        // nearest-neighbour below.  Scaling point-by-point would turn
+        // diagonals into dashes.
         if (0..side).contains(&x) && (0..side).contains(&y) {
             let at = ((y as u32 * tile.w + x as u32) * 4) as usize;
             tile.rgba[at..at + 3].copy_from_slice(&ink);
@@ -1385,6 +1391,14 @@ fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, ink: [u8; 3]) {
             line(&mut pen, 8, 19, 14, 19);
             line(&mut pen, 11, 16, 11, 19);
         }
+        MenuIcon::Shader => {
+            rounded_rect(&mut pen, 3, 5, 16, 12);
+            line(&mut pen, 6, 9, 9, 12);
+            line(&mut pen, 9, 12, 12, 9);
+            line(&mut pen, 12, 9, 15, 12);
+            line(&mut pen, 8, 19, 14, 19);
+            line(&mut pen, 11, 17, 11, 19);
+        }
         MenuIcon::Palette => {
             circle(&mut pen, 11, 11, 7);
             arc(&mut pen, 11, 11, 4, 300, 40);
@@ -1457,6 +1471,15 @@ fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, ink: [u8; 3]) {
             rounded_rect(&mut pen, 2, 5, 18, 12);
             line(&mut pen, 8, 5, 8, 17);
             line(&mut pen, 14, 5, 14, 17);
+        }
+        MenuIcon::Home => {
+            poly(&mut pen, &[(3, 11), (11, 4), (19, 11)]);
+            line(&mut pen, 5, 10, 5, 18);
+            line(&mut pen, 17, 10, 17, 18);
+            line(&mut pen, 5, 18, 17, 18);
+            line(&mut pen, 9, 18, 9, 13);
+            line(&mut pen, 9, 13, 13, 13);
+            line(&mut pen, 13, 13, 13, 18);
         }
         MenuIcon::Turbo => {
             line(&mut pen, 3, 6, 12, 6);

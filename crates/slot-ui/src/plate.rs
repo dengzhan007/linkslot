@@ -30,6 +30,26 @@ pub struct UndoFace {
     pub h: u32,
 }
 
+/// Nearest-neighbour enlargement for pixel-art glyphs.  Drawing the original
+/// 22px glyph into a 30px tile and sampling the source keeps line art sharp;
+/// scaling every plotted point instead would punch gaps into diagonals.
+pub fn upscale_nearest(src: &UndoFace, w: u32, h: u32) -> UndoFace {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    if src.w == 0 || src.h == 0 {
+        return UndoFace { rgba, w, h };
+    }
+    for y in 0..h {
+        let sy = (y * src.h / h).min(src.h - 1);
+        for x in 0..w {
+            let sx = (x * src.w / w).min(src.w - 1);
+            let from = ((sy * src.w + sx) * 4) as usize;
+            let to = ((y * w + x) * 4) as usize;
+            rgba[to..to + 4].copy_from_slice(&src.rgba[from..from + 4]);
+        }
+    }
+    UndoFace { rgba, w, h }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Hint {
     pub key: &'static str,

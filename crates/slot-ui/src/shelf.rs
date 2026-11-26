@@ -28,17 +28,6 @@ pub fn playtime_plate(cart: (f32, f32, f32, f32), face: (u32, u32)) -> (f32, f32
 }
 
 
-/// Flat Console Flat panel for the selected cart's playtime line.
-pub fn playtime_panel_face(w: u32, h: u32) -> crate::plate::UndoFace {
-    crate::switch_style::rounded_face(
-        w,
-        h,
-        8.0,
-        crate::switch_style::surface(),
-        Some(crate::switch_style::surface_border()),
-    )
-}
-
 const SIDE_SCALE: f32 = 0.78;
 const SIDE_ALPHA: f32 = 0.55;
 

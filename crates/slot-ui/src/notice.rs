@@ -60,12 +60,12 @@ pub fn notice_face(title: &str, detail: &str, badge: Option<&[u8]>, lang: Langua
             Language::ZhCn => "ACHIEVEMENT / 已解锁",
             Language::EnUs => "ACHIEVEMENT / UNLOCKED",
         };
-        kb::draw_left(&mut face, eyebrow, 7.0, 6.0, text_w, text_x, 12.0, 14.0, accent);
+        kb::draw_left(&mut face, eyebrow, 9.0, 8.0, text_w, text_x, 12.0, 14.0, accent);
         kb::draw_left(&mut face, title, 15.0, 11.0, text_w, text_x, 26.0, 24.0, sw::ink());
-        kb::draw_left(&mut face, detail, 9.0, 8.0, text_w, text_x, 51.0, 20.0, sw::ink_dim());
+        kb::draw_left(&mut face, detail, 10.0, 9.0, text_w, text_x, 51.0, 20.0, sw::ink_dim());
     } else {
         kb::draw_left(&mut face, title, 15.0, 11.0, text_w, text_x, 22.0, 26.0, sw::ink());
-        kb::draw_left(&mut face, detail, 10.0, 8.0, text_w, text_x, 48.0, 20.0, sw::ink_dim());
+        kb::draw_left(&mut face, detail, 11.0, 9.0, text_w, text_x, 48.0, 20.0, sw::ink_dim());
     }
     face
 }

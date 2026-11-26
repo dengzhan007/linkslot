@@ -184,8 +184,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 row.name,
-                16.0,
-                12.0,
+                17.0,
+                13.0,
                 260.0,
                 SIDE + 16.0,
                 y,

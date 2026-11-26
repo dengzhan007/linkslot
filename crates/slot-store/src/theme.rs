@@ -115,8 +115,8 @@ impl Theme {
                 // A warm off-white rather than pure white: the selected capsule
                 // is on screen for long stretches, so it is deliberately
                 // softened to avoid glare without losing the selected state.
-                selected: [0xde, 0xdc, 0xd6, 0xff],
-                selected_border: [0xde, 0xdc, 0xd6, 0xff],
+                selected: [0xcb, 0xc9, 0xc3, 0xff],
+                selected_border: [0xcb, 0xc9, 0xc3, 0xff],
                 ink: [0xf4, 0xf4, 0xf1],
                 ink_selected: [0x1b, 0x1b, 0x1e],
                 ink_dim: [0xa6, 0xa6, 0xad],

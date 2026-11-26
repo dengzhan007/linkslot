@@ -374,7 +374,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             view.cart.len().min(3)
         };
         let y = 222.0 + row as f32 * 18.0;
-        crate::keyboard::draw_text(&mut face, view.partial_note, 9.0, 32.0, y, PAPER_FAINT);
+        crate::keyboard::draw_text(&mut face, view.partial_note, 10.0, 32.0, y, PAPER_FAINT);
     }
 
     // Footer: one flat rule and the network hint.

@@ -1154,7 +1154,7 @@ fn labels_start_and_values_end_inside_the_selected_card() {
             100 + row.index()
         };
         let [x, ..] = placed(&out, id).expect("a label was not drawn");
-        assert_eq!(x, 75.0, "{row:?}'s label");
+        assert_eq!(x, 78.0, "{row:?}'s label");
     }
     let [x, _, w, _] = placed(&out, value(QuickValue::On, false)).expect("rumble's value");
     assert_eq!(x + w, card_right - 16.0 - 10.0 - 8.0, "an unselected value");
