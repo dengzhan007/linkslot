@@ -474,6 +474,8 @@
     "device.app.transfer.state_wait": "Waiting",
     "device.app.transfer.state_idle": "Choose",
     "device.app.transfer.mode_title": "Choose mode",
-    "device.app.core_picker.title": "Core Picker"
+    "device.app.core_picker.title": "Core Picker",
+    "device.app.sync.direction_upload": "Upload",
+    "device.app.sync.direction_download": "Download"
   }
 }

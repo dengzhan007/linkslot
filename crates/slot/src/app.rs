@@ -437,6 +437,8 @@ pub struct SyncFaces {
     pub result: Option<SyncFace>,
     /// The rounded card behind the result text, sized to that face.
     pub result_panel: Option<SyncFace>,
+    pub direction_upload: Option<SyncFace>,
+    pub direction_download: Option<SyncFace>,
     pub side_local: Option<SyncFace>,
     pub side_remote: Option<SyncFace>,
     pub cloud_label: Option<SyncFace>,
@@ -17509,6 +17511,64 @@ impl App {
         // Rail and the moving packet.  Upload runs left-to-right and download
         // right-to-left; verify/commit park the packet at the cloud endpoint.
         let rail_y = 168.0;
+        let elapsed = now.saturating_sub(started) as f32;
+        let phase = (elapsed % 1400.0) / 1400.0;
+        let reverse = matches!(direction, Some(Direction::Download));
+        let parked = matches!(stage, Some(SyncStage::Verify | SyncStage::Commit)) || settled;
+
+        // A direction label sits in the gap above the rail; it disappears
+        // before the first network stage so the page does not imply motion
+        // that has not started.
+        let direction_face = match direction {
+            Some(Direction::Upload) => faces.direction_upload,
+            Some(Direction::Download) => faces.direction_download,
+            None => None,
+        };
+        if active_stage {
+            if let Some(face) = direction_face.filter(|f| f.w > 0 && f.h > 0) {
+                let label_x = 360.0 - (face.w as f32 + 24.0) / 2.0;
+                let label_y = 152.0;
+                out.push(Draw::Tex {
+                    x: label_x,
+                    y: label_y,
+                    w: face.w as f32,
+                    h: face.h as f32,
+                    tex: face.tex,
+                    alpha: open_e,
+                });
+                let arrow_x = if reverse {
+                    label_x - 14.0
+                } else {
+                    label_x + face.w as f32 + 4.0
+                };
+                let ink = [0.96, 0.96, 0.95, open_e];
+                out.push(Draw::Rect {
+                    x: arrow_x,
+                    y: label_y + 6.0,
+                    w: 10.0,
+                    h: 1.0,
+                    colour: ink,
+                });
+                let tip = if reverse { arrow_x } else { arrow_x + 10.0 };
+                for i in 0..4 {
+                    out.push(Draw::Rect {
+                        x: if reverse { tip + i as f32 } else { tip - i as f32 },
+                        y: label_y + 3.0 + i as f32,
+                        w: 1.0,
+                        h: 1.0,
+                        colour: ink,
+                    });
+                    out.push(Draw::Rect {
+                        x: if reverse { tip + i as f32 } else { tip - i as f32 },
+                        y: label_y + 9.0 - i as f32,
+                        w: 1.0,
+                        h: 1.0,
+                        colour: ink,
+                    });
+                }
+            }
+        }
+
         out.push(Draw::Rect {
             x: 196.0,
             y: rail_y,
@@ -17516,49 +17576,117 @@ impl App {
             h: 1.0,
             colour: [0.23, 0.23, 0.26, open_e],
         });
+        let travel_head = if parked {
+            500.0
+        } else {
+            196.0 + phase * 304.0
+        };
         out.push(Draw::Rect {
             x: 196.0,
             y: rail_y,
-            w: 304.0,
+            w: (travel_head - 196.0).max(1.0),
             h: 1.0,
             colour: [
                 activity[0] as f32 / 255.0,
                 activity[1] as f32 / 255.0,
                 activity[2] as f32 / 255.0,
-                0.38 * open_e,
+                0.55 * open_e,
             ],
         });
-        let elapsed = now.saturating_sub(started) as f32;
-        let phase = (elapsed % 1400.0) / 1400.0;
-        let reverse = matches!(direction, Some(Direction::Download));
-        let parked = matches!(stage, Some(SyncStage::Verify | SyncStage::Commit)) || settled;
+        out.push(Draw::Rect {
+            x: 196.0,
+            y: rail_y - 1.0,
+            w: (travel_head - 196.0).max(1.0),
+            h: 1.0,
+            colour: [0.92, 0.92, 0.90, 0.34 * open_e],
+        });
+
+        // Four packets with one-pixel trails make a continuous stream without
+        // introducing gradients or shadows.
         if active_stage {
-        for i in 0..3 {
-            let travel = if parked {
-                0.94
+            for i in 0..4 {
+                let travel = if parked {
+                    0.94
+                } else {
+                    let t = (phase + i as f32 * 0.25) % 1.0;
+                    if reverse { 1.0 - t } else { t }
+                };
+                let px = 196.0 + travel * 304.0;
+                let fade = if parked {
+                    0.55 + 0.45 * (phase * 2.0).sin().abs()
+                } else {
+                    0.35 + 0.65 * (1.0 - (travel - 0.5).abs() * 2.0)
+                };
+                if !parked {
+                    let trail_x = if reverse { px } else { px - 16.0 };
+                    out.push(Draw::Rect {
+                        x: trail_x,
+                        y: rail_y - 1.0,
+                        w: 16.0,
+                        h: 1.0,
+                        colour: [0.96, 0.96, 0.95, fade * 0.24 * open_e],
+                    });
+                }
+                out.push(Draw::Rect {
+                    x: px,
+                    y: rail_y - 2.5,
+                    w: 5.0,
+                    h: 5.0,
+                    colour: [
+                        0.96,
+                        0.96,
+                        0.95,
+                        (fade * open_e).clamp(0.0, 1.0),
+                    ],
+                });
+            }
+
+            // A 1px ring at the local/cloud end of the rail; the cloud ring
+            // peaks as the leading packet arrives.
+            let arrival = ((phase - 0.72) / 0.28).clamp(0.0, 1.0);
+            let cloud_ring = if parked {
+                0.55 + 0.25 * (phase * 6.28).sin().abs()
             } else {
-                let t = (phase + i as f32 * 0.33) % 1.0;
-                if reverse { 1.0 - t } else { t }
+                arrival
             };
-            let px = 196.0 + travel * 304.0;
-            let fade = if parked {
-                0.55 + 0.45 * (phase * 2.0).sin().abs()
+            let ring_alpha = if parked {
+                cloud_ring * 0.35 * open_e
+            } else if arrival > 0.0 {
+                (1.0 - arrival) * 0.55 * open_e
             } else {
-                0.35 + 0.65 * (1.0 - (travel - 0.5).abs() * 2.0)
+                0.0
             };
-            out.push(Draw::Rect {
-                x: px,
-                y: rail_y - 3.0,
-                w: 6.0,
-                h: 6.0,
-                colour: [
-                    0.96,
-                    0.96,
-                    0.95,
-                    (fade * open_e).clamp(0.0, 1.0),
-                ],
-            });
-        }
+            for step in 0..20 {
+                let angle = step as f32 / 20.0 * std::f32::consts::TAU;
+                let radius = 10.0 + 3.0 * cloud_ring;
+                out.push(Draw::Rect {
+                    x: 500.0 + radius * angle.cos(),
+                    y: rail_y + radius * angle.sin(),
+                    w: 1.0,
+                    h: 1.0,
+                    colour: [
+                        activity[0] as f32 / 255.0,
+                        activity[1] as f32 / 255.0,
+                        activity[2] as f32 / 255.0,
+                        ring_alpha,
+                    ],
+                });
+            }
+            // A quieter departure ring at the local endpoint.
+            if !parked {
+                let departure = (phase / 0.18).clamp(0.0, 1.0);
+                for step in 0..16 {
+                    let angle = step as f32 / 16.0 * std::f32::consts::TAU;
+                    let radius = 8.0 + 3.0 * departure;
+                    out.push(Draw::Rect {
+                        x: 196.0 + radius * angle.cos(),
+                        y: rail_y + radius * angle.sin(),
+                        w: 1.0,
+                        h: 1.0,
+                        colour: [0.96, 0.96, 0.95, (1.0 - departure) * 0.35 * open_e],
+                    });
+                }
+            }
         }
 
         let active = if settled {

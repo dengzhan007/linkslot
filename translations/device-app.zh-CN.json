@@ -474,6 +474,8 @@
     "device.app.transfer.state_wait": "等待",
     "device.app.transfer.state_idle": "选择",
     "device.app.transfer.mode_title": "选择模式",
-    "device.app.core_picker.title": "核心选择"
+    "device.app.core_picker.title": "核心选择",
+    "device.app.sync.direction_upload": "上传",
+    "device.app.sync.direction_download": "下载"
   }
 }

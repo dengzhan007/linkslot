@@ -301,6 +301,8 @@ struct SyncTextCache {
     banner: Option<TexId>,
     result: Option<TexId>,
     result_panel: Option<TexId>,
+    direction_upload: Option<TexId>,
+    direction_download: Option<TexId>,
     side_local: Option<TexId>,
     side_remote: Option<TexId>,
     cloud_label: Option<TexId>,
@@ -4093,6 +4095,22 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         cache.result_panel = Some(tex);
         SyncFace { tex, w, h }
     });
+    let direction_upload = upload_line_coloured(
+        compositor,
+        &mut cache.direction_upload,
+        slot_i18n::t(lang, "device.app.sync.direction_upload"),
+        100.0,
+        9.0,
+        slot_ui::HUD_INK,
+    );
+    let direction_download = upload_line_coloured(
+        compositor,
+        &mut cache.direction_download,
+        slot_i18n::t(lang, "device.app.sync.direction_download"),
+        100.0,
+        9.0,
+        slot_ui::HUD_INK,
+    );
     let side_local = upload_line(
         compositor,
         &mut cache.side_local,
@@ -4187,6 +4205,8 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         banner,
         result,
         result_panel,
+        direction_upload,
+        direction_download,
         side_local,
         side_remote,
         cloud_label,
