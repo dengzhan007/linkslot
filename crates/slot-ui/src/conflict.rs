@@ -186,32 +186,32 @@ const SIDE: f32 = CARD_X;
 pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
     kb::fill(&mut face, 0.0, 0.0, OUT_W as f32, OUT_H as f32, [0x0d, 0x0d, 0x0f, 255]);
-    let x = 60.0;
-    let y = 44.0;
-    let w = 600.0;
-    let h = 376.0;
+    let x = 48.0;
+    let y = 32.0;
+    let w = 624.0;
+    let h = 400.0;
     sw::fill_round(&mut face, x, y, w, h, 12.0, sw::surface_border());
     sw::fill_round(&mut face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 11.0, sw::surface());
     kb::draw_left(
         &mut face,
         "SYNC / CONFLICT",
-        12.0,
-        10.0,
-        260.0,
+        13.0,
+        11.0,
+        300.0,
         x + 24.0,
-        y + 14.0,
+        y + 12.0,
         18.0,
         accent_rgb(),
     );
     kb::draw_left(
         &mut face,
         view.page.title(lang),
-        28.0,
+        30.0,
         18.0,
         w - 48.0,
         x + 24.0,
         y + 30.0,
-        40.0,
+        36.0,
         sw::ink(),
     );
     if view.tabbed() {
@@ -219,46 +219,53 @@ pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
         for page in &view.pages {
             let colour = if *page == view.page { sw::ink() } else { sw::ink_dim() };
             let label = page.tab(lang);
-            let tw = kb::ink_width(label, 13.0) + 20.0;
-            kb::draw_left(&mut face, label, 13.0, 11.0, tw, tx, y + 64.0, 24.0, colour);
+            let tw = kb::ink_width(label, 15.0) + 22.0;
+            kb::draw_left(&mut face, label, 15.0, 12.0, tw, tx, y + 72.0, 26.0, colour);
             if *page == view.page {
-                sw::fill_round(&mut face, tx, y + 90.0, tw - 8.0, 2.0, 1.0, accent_ink());
+                sw::fill_round(&mut face, tx, y + 100.0, tw - 8.0, 3.0, 1.5, accent_ink());
             }
-            tx += tw + 8.0;
+            tx += tw + 10.0;
         }
     }
-    let mut top = y + 100.0;
+    let mut top = y + 108.0;
     if let Some(error) = view.error.as_deref() {
-        kb::draw_left(&mut face, error, 14.0, 11.0, w - 48.0, x + 24.0, top, 22.0, accent_rgb());
-        top += 28.0;
+        kb::draw_left(&mut face, error, 16.0, 12.0, w - 48.0, x + 24.0, top, 24.0, accent_rgb());
+        top += 30.0;
     }
     if matches!(view.page, ConflictPage::All) {
         for page in [ConflictPage::State, ConflictPage::Sav] {
             if let Some(unit) = view.unit(page) {
-                modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 66.0, page.tab(lang), unit);
-                top += 72.0;
+                modal_unit_row(&mut face, x + 20.0, top, w - 40.0, 94.0, page.tab(lang), unit);
+                top += 100.0;
             }
         }
     } else if let Some(unit) = view.page_unit() {
-        modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 86.0, view.page.title(lang), unit);
+        modal_unit_row(&mut face, x + 20.0, top, w - 40.0, 108.0, view.page.tab(lang), unit);
     }
     if let Some(notice) = view.notice.as_deref() {
-        kb::draw_left(&mut face, notice, 14.0, 11.0, w - 48.0, x + 24.0, y + h - 96.0, 24.0, sw::ink_dim());
+        kb::draw_left(&mut face, notice, 15.0, 12.0, w - 40.0, x + 20.0, y + h - 92.0, 24.0, sw::ink_dim());
     }
-    draw_direction_choices(&mut face, view, x + 24.0, y + h - 62.0, w - 48.0, 46.0, lang);
+    draw_direction_choices(&mut face, view, x + 20.0, y + h - 60.0, w - 40.0, 48.0, lang);
     if view.page_locked() {
         veil(&mut face, x + 1.0, y + 1.0, w - 2.0, h - 2.0);
-        kb::draw_box(
+        // The locked message gets its own card so it reads as a state, not as
+        // text dropped over the save rows.
+        let label = locked_label(lang);
+        let plate_w = (kb::ink_width(label, 22.0) + 64.0).min(w - 48.0);
+        let plate_h = 64.0;
+        let plate_x = x + (w - plate_w) / 2.0;
+        let plate_y = y + h / 2.0 - plate_h / 2.0;
+        sw::fill_round(&mut face, plate_x, plate_y, plate_w, plate_h, 14.0, sw::surface_border());
+        sw::fill_round(
             &mut face,
-            locked_label(lang),
-            20.0,
-            14.0,
-            x + 24.0,
-            y + h / 2.0 - 28.0,
-            w - 48.0,
-            46.0,
-            sw::ink(),
+            plate_x + 1.0,
+            plate_y + 1.0,
+            plate_w - 2.0,
+            plate_h - 2.0,
+            13.0,
+            sw::surface(),
         );
+        kb::draw_box(&mut face, label, 22.0, 16.0, plate_x, plate_y, plate_w, plate_h, sw::ink());
     }
     draw_hint(&mut face, view, lang);
     face
@@ -292,17 +299,17 @@ fn draw_direction_choices(
             sw::fill_round(
                 face,
                 cx - 8.0,
-                y + 10.0,
+                y + 11.0,
                 3.0,
-                26.0,
+                28.0,
                 2.0,
                 accent_ink(),
             );
             kb::draw_box(
                 face,
                 direction.label(lang),
-                22.0,
-                14.0,
+                24.0,
+                16.0,
                 cx,
                 y,
                 chip_w,
@@ -335,8 +342,8 @@ fn draw_direction_choices(
             kb::draw_box(
                 face,
                 direction.label(lang),
-                22.0,
-                14.0,
+                24.0,
+                16.0,
                 cx,
                 y,
                 chip_w,
@@ -349,12 +356,12 @@ fn draw_direction_choices(
         kb::draw_box(
             face,
             slot_i18n::t(lang, "device.quick.conflict.syncing"),
-            13.0,
-            11.0,
+            15.0,
+            12.0,
             x,
-            y - 26.0,
+            y - 28.0,
             width,
-            22.0,
+            24.0,
             sw::ink_dim(),
         );
     }
@@ -379,10 +386,13 @@ fn modal_unit_row(
 ) {
     sw::fill_round(face, x, y, w, h, 10.0, sw::surface_border());
     sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, [0x1d, 0x1d, 0x22, 0xff]);
-    sw::fill_round(face, x + 8.0, y + 16.0, 3.0, 28.0, 2.0, accent_ink());
-    kb::draw_left(face, label, 18.0, 14.0, 120.0, x + 22.0, y, h, sw::ink());
-    kb::draw_left(face, &unit.local_line, 14.0, 11.0, w - 150.0, x + 150.0, y + 8.0, 24.0, sw::ink());
-    kb::draw_left(face, &unit.cloud_line, 13.0, 10.0, w - 150.0, x + 150.0, y + 34.0, 22.0, sw::ink_dim());
+    sw::fill_round(face, x + 10.0, y + (h - 30.0) / 2.0, 3.0, 30.0, 2.0, accent_ink());
+    kb::draw_left(face, label, 22.0, 16.0, 132.0, x + 24.0, y, h, sw::ink());
+    // The two info lines share the row's left inset and are centred as a block,
+    // so a taller row keeps its rhythm.
+    let info_top = y + (h - 74.0) / 2.0;
+    kb::draw_left(face, &unit.local_line, 18.0, 13.0, w - 178.0, x + 152.0, info_top, 32.0, sw::ink());
+    kb::draw_left(face, &unit.cloud_line, 17.0, 12.0, w - 178.0, x + 152.0, info_top + 44.0, 30.0, sw::ink_dim());
 }
 
 
