@@ -34,16 +34,18 @@ fn results_face(
 
 const W: u32 = 720;
 const H: u32 = 480;
+// Mirrors `search::CANDIDATE_SIZE` / the list geometry, which grew with the
+// menu type (46px bar, 52px row pitch, 46px rows, hint at 424).
 const BAR_W: u32 = 640;
-const BAR_H: u32 = 40;
+const BAR_H: u32 = 46;
 const BG: [u8; 3] = [0x1b, 0x1b, 0x1e];
 const SELECTED: [u8; 3] = [0xcb, 0xc9, 0xc3];
 const INK: [u8; 3] = [0xf4, 0xf4, 0xf1];
 const ACCENT: [u8; 3] = [0xc4, 0x3b, 0x32];
 const LIST_TOP: u32 = 96;
-const ROW_PITCH: u32 = 48;
-const ROW_H: u32 = 42;
-const HINT_Y: u32 = 440;
+const ROW_PITCH: u32 = 52;
+const ROW_H: u32 = 46;
+const HINT_Y: u32 = 424;
 
 fn pixel(f: &UndoFace, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * f.w + x) * 4) as usize;
@@ -113,7 +115,7 @@ fn rows(count: usize) -> Vec<(Platform, String)> {
 }
 
 #[test]
-fn the_candidate_bar_is_a_640_by_40_dark_strip() {
+fn the_candidate_bar_is_a_640_by_46_dark_strip() {
     let bar = candidate_bar(
         "baokemeng",
         &["宝可梦".into(), "宝可梦绿宝石".into(), "宝".into()],
@@ -122,7 +124,7 @@ fn the_candidate_bar_is_a_640_by_40_dark_strip() {
         1,
     );
     assert_eq!((bar.w, bar.h), (BAR_W, BAR_H));
-    assert_eq!(CANDIDATE_POS, (40.0, 146.0));
+    assert_eq!(CANDIDATE_POS, (40.0, 136.0));
     assert!(has_ink(&bar));
     assert_eq!(
         pixel(&bar, 0, 0)[3],
