@@ -17958,52 +17958,6 @@ impl App {
         }
     }
 
-    fn sync_open_rect(t: f32) -> (f32, f32, f32, f32) {
-        let t = t.clamp(0.0, 1.0);
-        let w = OUT_W as f32 * slot_gfx::screen_width(t);
-        let h = OUT_H as f32 * slot_gfx::screen_scale(t);
-        ((OUT_W as f32 - w) / 2.0, (OUT_H as f32 - h) / 2.0, w, h)
-    }
-
-    /// The sync screen opening over the shelf, with the same grammar as a
-    /// cartridge powering a game on: a 2 px line widens first, then the picture
-    /// splits open from the middle up and down, with the same brightness flash.
-    ///
-    /// `t` is linear progress, exactly like the game's `screen` value; the
-    /// curves live in [`slot_gfx::power`] and are shared, not re-derived here.
-    fn draw_sync_window(&self, t: f32, out: &mut Vec<Draw>) {
-        let t = t.clamp(0.0, 1.0);
-        if t >= 0.999 {
-            return;
-        }
-        let (x, y, w, h) = Self::sync_open_rect(t);
-        let black = [0.0, 0.0, 0.0, 1.0];
-        out.push(Draw::Rect { x: 0.0, y: 0.0, w: OUT_W as f32, h: y, colour: black });
-        out.push(Draw::Rect { x: 0.0, y: y + h, w: OUT_W as f32, h: OUT_H as f32 - y - h, colour: black });
-        out.push(Draw::Rect { x: 0.0, y, w: x, h, colour: black });
-        out.push(Draw::Rect { x: x + w, y, w: OUT_W as f32 - x - w, h, colour: black });
-        // The picture comes up bright and settles, the way a CRT does.
-        let flash = (slot_gfx::screen_brightness(t) - 1.0).max(0.0);
-        if flash > 0.001 && w >= 1.0 && h >= 1.0 {
-            out.push(Draw::Rect {
-                x,
-                y,
-                w,
-                h,
-                colour: [1.0, 1.0, 1.0, flash * 0.25],
-            });
-        }
-    }
-
-    fn draw_sync_open_fade(&self, out: &mut Vec<Draw>) {
-        let Some(started) = self.sync_open_at else {
-            return;
-        };
-        let t = (self.now().saturating_sub(started) as f32 / (SYNC_FADE_S * 1000.0))
-            .clamp(0.0, 1.0);
-        self.draw_sync_window(t, out);
-    }
-
     fn link_popup_input(&mut self, action: Action) {
         let Some(popup) = self.link_popup else {
             return;
@@ -19695,31 +19649,9 @@ mod sync_stage_tests {
 }
 
 #[cfg(test)]
-mod sync_open_tests {
-    use super::*;
-
-    /// The first frames must be a bright line, not a small square: that is the
-    /// whole difference the player sees between the two openings.
-    #[test]
-    fn the_sync_window_opens_like_a_cartridge_powering_a_game() {
-        // A thin dash that keeps widening: at the very start it is a line, not
-        // a small rectangle.
-        let (_, _, early_w, early_h) = App::sync_open_rect(0.02);
-        assert!(early_h < 30.0, "the picture opened too early: {early_h}");
-        assert!(
-            early_w > early_h * 3.0,
-            "the first frame was not line-shaped: {early_w}x{early_h}"
-        );
-
-        let (x, y, mid_w, mid_h) = App::sync_open_rect(0.5);
-        assert!(mid_w >= OUT_W as f32 - 1.0, "the width was still growing");
-        assert!(mid_h > 200.0 && mid_h < OUT_H as f32, "the split stalled");
-        assert!((x - 0.0).abs() < 1.0 && y > 0.0, "the split was not vertical");
-
-        let (_, _, full_w, full_h) = App::sync_open_rect(1.0);
-        assert_eq!((full_w, full_h), (OUT_W as f32, OUT_H as f32));
-    }
-
+mod power_curve_tests {
+    /// The shared power-on curve: the picture starts over-bright and settles
+    /// exactly on the canvas.
     #[test]
     fn the_flash_settles_before_the_window_is_full() {
         assert!(slot_gfx::screen_brightness(0.0) > 1.4);

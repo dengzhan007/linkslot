@@ -300,8 +300,6 @@ mod tests {
     }
 
     #[test]
-
-    #[test]
     fn the_legacy_header_carries_the_platform_library_and_count() {
         let face = legacy_header("GBA", "游戏库", "128 TITLES");
         assert_eq!((face.w, face.h), (LEGACY_HEADER_W, LEGACY_HEADER_H));

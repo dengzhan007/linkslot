@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use common::tmp_root_with_carts;
 use slot::app::{
     App, ConflictPage, ConflictUi, KeyboardPurpose, Phase, ShelfSync, SyncArt, SyncChoice,
-    SyncFace, SyncFaces,
+    SyncFace,
 };
 use slot::sync_job::{
     ChangedSince, ConflictInfo, Direction, ResolveSpec, SyncLauncher, SyncOutcome, SyncRequest,

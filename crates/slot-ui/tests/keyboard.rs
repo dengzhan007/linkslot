@@ -477,7 +477,7 @@ fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
     );
     assert_ne!(plain.rgba, picked.rgba, "the selection is not drawn");
 
-    let (x, y, _w, h) = row_rect(Cursor::default());
+    let (x, y, _w, _h) = row_rect(Cursor::default());
     let (xi, yi) = (x as u32, y as u32);
     let surface = pixel(&plain, xi + 4, yi + 4);
     let want_surface = sw::surface();
