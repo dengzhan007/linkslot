@@ -371,7 +371,7 @@ fn every_row_has_an_icon_and_every_page_a_title_in_both_languages() {
                 face.w > 0 && face.rgba.chunks(4).any(|p| p[3] > 0),
                 "no icon for {row:?} in {lang:?}"
             );
-            assert_eq!((face.w, face.h), (22, 22), "{row:?} has the wrong icon box");
+            assert_eq!((face.w, face.h), (30, 30), "{row:?} has the wrong icon box");
         }
         for index in 0..QuickRow::QUICK_PAGES {
             assert!(
@@ -559,7 +559,7 @@ fn a_value_is_grey_until_its_row_is_in_hand() {
             .map(|p| [p[0], p[1], p[2]])
             .expect("an empty face")
     };
-    let lit = [0x6C, 0x6C, 0x72];
+    let lit = [0x3A, 0x3A, 0x40];
     let dim = [0xA6, 0xA6, 0xAD];
     assert_eq!(inkiest(true), lit);
     assert_eq!(inkiest(false), dim);

@@ -79,6 +79,11 @@ pub struct SlotChrome<'a> {
     pub face: Option<TexId>,
     pub rest: f32,
     pub scale: f32,
+    /// Extra height at the floating pose; the transfer room drops the shelf so
+    /// tall cartridges clear the room header, and this lets the insert start
+    /// from that lowered row instead of snapping up on the first frame.  It
+    /// fades out as the cartridge catches the slot.
+    pub lift: f32,
     pub seat: f32,
     pub alert: Option<(TexId, f32)>,
     pub dim: f32,
@@ -122,7 +127,7 @@ impl SlotChrome<'_> {
         let (cw, ch) = (w0 + (sw - w0) * k, h0 + (sh - h0) * k);
         let centre = self.rest + w0 / 2.0;
         let x = centre + (CX - centre) * k - cw / 2.0;
-        let y = foot0 + (seated_foot - foot0) * travel - ch;
+        let y = foot0 + self.lift * (1.0 - travel) + (seated_foot - foot0) * travel - ch;
         let cart_alpha = if seat >= 1.0 { chrome } else { 1.0 };
         out.push(match self.face {
             Some(tex) => Draw::Tex {

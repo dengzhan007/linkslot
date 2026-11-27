@@ -12,6 +12,8 @@ pub const HEADER_W: u32 = 664;
 pub const HEADER_H: u32 = 60;
 pub const SHELF_TITLE_W: u32 = 664;
 pub const SHELF_TITLE_H: u32 = 58;
+/// A one-line title for tall cartridges that leave no room above the cart.
+pub const SHELF_TITLE_COMPACT_H: u32 = 24;
 
 /// One shelf tab: the already-localised label and whether it is the active
 /// rack.
@@ -43,11 +45,11 @@ pub fn header(title: &str, rail: &[RailItem], count: &str, folder: Option<&str>)
     kb::draw_box(&mut face, title, 18.0, 13.0, 12.0, 0.0, 360.0, 22.0, sw::ink());
 
     if !count.is_empty() {
-        let w = kb::ink_width(count, 9.0);
+        let w = kb::ink_width(count, 10.0);
         kb::draw_text(
             &mut face,
             count,
-            9.0,
+            10.0,
             HEADER_W as f32 - w,
             2.0,
             sw::ink_dim(),
@@ -63,7 +65,7 @@ pub fn header(title: &str, rail: &[RailItem], count: &str, folder: Option<&str>)
             let mut x = 2.0;
             let mut active_underline: Option<(f32, f32)> = None;
             for item in rail {
-                let (line, px) = kb::fit_line(&item.label, 88.0, 11.0, 9.0);
+                let (line, px) = kb::fit_line(&item.label, 88.0, 11.0, 10.0);
                 let w = kb::ink_width(&line, px);
                 if x + w > HEADER_W as f32 - 8.0 {
                     break;
@@ -94,72 +96,10 @@ pub fn header(title: &str, rail: &[RailItem], count: &str, folder: Option<&str>)
 
 /// Console Flat's flat neighbour tile: 160×160, a 4px colour spine and a cream
 /// platform slip.  No image, no filter, no shadow.
-pub const FLAT_TILE_W: u32 = 160;
-pub const FLAT_TILE_H: u32 = 160;
 
-pub fn flat_side_tile_face(code: &str) -> UndoFace {
-    let mut face = sw::rounded_face(
-        FLAT_TILE_W,
-        FLAT_TILE_H,
-        12.0,
-        [0x22, 0x22, 0x26, 255],
-        Some([0x30, 0x30, 0x37, 255]),
-    );
-    kb::fill(&mut face, 0.0, 0.0, 4.0, 160.0, [0x4c, 0x3a, 0x34, 255]);
-    kb::fill(&mut face, 22.0, 34.0, 116.0, 52.0, [0xf0, 0xe8, 0xdb, 255]);
-    kb::draw_box(
-        &mut face,
-        code,
-        7.0,
-        4.0,
-        32.0,
-        46.0,
-        104.0,
-        28.0,
-        [0x1f, 0x1f, 0x22],
-    );
-    face
-}
 
-pub const FLAT_SLOT_W: u32 = 360;
-pub const FLAT_SLOT_H: u32 = 58;
 
-pub fn flat_slot_face() -> UndoFace {
-    let mut face = sw::rounded_face(
-        FLAT_SLOT_W,
-        FLAT_SLOT_H,
-        7.0,
-        [0x26, 0x26, 0x2b, 255],
-        Some([0x3b, 0x3b, 0x43, 255]),
-    );
-    sw::fill_round(
-        &mut face,
-        8.0,
-        7.0,
-        344.0,
-        27.0,
-        4.0,
-        [0x08, 0x08, 0x0a, 255],
-    );
-    sw::fill_round(
-        &mut face,
-        111.0,
-        48.0,
-        138.0,
-        9.0,
-        4.0,
-        [0x10, 0x10, 0x13, 255],
-    );
-    face
-}
 
-pub fn flat_page_dot_face(on: bool) -> UndoFace {
-    if on {
-        sw::rounded_face(20, 6, 3.0, [0xf6, 0xf6, 0xf3, 255], None)
-    } else {
-        sw::rounded_face(6, 6, 3.0, [0x44, 0x44, 0x4b, 255], None)
-    }
-}
 
 /// Legacy warm header: platform chip + `游戏库`, item count at the right.
 /// No rail: the old design keeps the whole strip on the active rack.
@@ -182,7 +122,7 @@ pub fn legacy_header(platform: &str, title: &str, count: &str) -> UndoFace {
     kb::draw_box(
         &mut face,
         platform,
-        9.0,
+        10.0,
         5.0,
         16.0,
         6.0,
@@ -202,11 +142,11 @@ pub fn legacy_header(platform: &str, title: &str, count: &str) -> UndoFace {
         sw::ink(),
     );
     if !count.is_empty() {
-        let w = kb::ink_width(count, 9.0);
+        let w = kb::ink_width(count, 10.0);
         kb::draw_text(
             &mut face,
             count,
-            9.0,
+            10.0,
             LEGACY_HEADER_W as f32 - w,
             9.0,
             sw::ink_dim(),
@@ -250,13 +190,34 @@ pub fn design_plate_face(code: &str, name: &str) -> UndoFace {
     kb::draw_box(
         &mut face,
         name,
-        7.0,
-        7.0,
+        9.0,
+        8.0,
         376.0,
         21.0,
         190.0,
         14.0,
         sw::ink_dim(),
+    );
+    face
+}
+
+/// A compact one-line title used when a tall cartridge leaves less than a full
+/// title band between the status bar and the cart's top edge.
+pub fn game_title_compact(title: &str) -> UndoFace {
+    let mut face = kb::blank(SHELF_TITLE_W, SHELF_TITLE_COMPACT_H, [0, 0, 0, 0]);
+    if title.is_empty() {
+        return face;
+    }
+    kb::draw_box(
+        &mut face,
+        title,
+        20.0,
+        15.0,
+        12.0,
+        0.0,
+        SHELF_TITLE_W as f32 - 24.0,
+        SHELF_TITLE_COMPACT_H as f32,
+        sw::ink(),
     );
     face
 }
@@ -268,28 +229,44 @@ pub fn game_title(title: &str, meta: &str) -> UndoFace {
     if title.is_empty() && meta.is_empty() {
         return face;
     }
-    kb::draw_box(
-        &mut face,
-        title,
-        26.0,
-        14.0,
-        12.0,
-        0.0,
-        SHELF_TITLE_W as f32 - 24.0,
-        32.0,
-        sw::ink(),
-    );
-    kb::draw_box(
-        &mut face,
-        meta,
-        9.0,
-        7.0,
-        12.0,
-        32.0,
-        SHELF_TITLE_W as f32 - 24.0,
-        18.0,
-        sw::ink_dim(),
-    );
+    if meta.is_empty() {
+        // The main shelf already has a playtime plate under the cart, so the
+        // title face carries only the game name and centres it vertically.
+        kb::draw_box(
+            &mut face,
+            title,
+            20.0,
+            15.0,
+            12.0,
+            0.0,
+            SHELF_TITLE_W as f32 - 24.0,
+            SHELF_TITLE_H as f32,
+            sw::ink(),
+        );
+    } else {
+        kb::draw_box(
+            &mut face,
+            title,
+            26.0,
+            14.0,
+            12.0,
+            0.0,
+            SHELF_TITLE_W as f32 - 24.0,
+            32.0,
+            sw::ink(),
+        );
+        kb::draw_box(
+            &mut face,
+            meta,
+            11.0,
+            9.0,
+            12.0,
+            32.0,
+            SHELF_TITLE_W as f32 - 24.0,
+            18.0,
+            sw::ink_dim(),
+        );
+    }
     face
 }
 
@@ -320,26 +297,6 @@ mod tests {
         let folder = header("文件夹模式", &rail, "1 TITLES", Some("动作 / 角色扮演"));
         assert_ne!(shelf.rgba, folder.rgba);
         assert!(inked(&folder));
-    }
-
-    #[test]
-    fn the_flat_tile_and_slot_have_the_console_flat_dimensions() {
-        assert_eq!(
-            (flat_side_tile_face("GBA").w, flat_side_tile_face("GBA").h),
-            (FLAT_TILE_W, FLAT_TILE_H)
-        );
-        assert_eq!(
-            (flat_slot_face().w, flat_slot_face().h),
-            (FLAT_SLOT_W, FLAT_SLOT_H)
-        );
-        assert_eq!(
-            (flat_page_dot_face(false).w, flat_page_dot_face(false).h),
-            (6, 6)
-        );
-        assert_eq!(
-            (flat_page_dot_face(true).w, flat_page_dot_face(true).h),
-            (20, 6)
-        );
     }
 
     #[test]

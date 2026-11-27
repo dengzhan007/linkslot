@@ -3090,3 +3090,32 @@ fn the_front_deck_shows_default_plus_five_faces_and_wraps() {
         "the shelf cart still points at the custom front after choosing the default shell"
     );
 }
+
+/// The backing plates behind the side cartridges are uploaded once at boot;
+/// a rack rebuilt after that must get them back.  The Favorites rack is
+/// rebuilt on every favorite toggle, so it used to come back with no shadow.
+#[test]
+fn a_restocked_shelf_keeps_the_cart_shadow() {
+    let mut a = app_with_carts(&["Aaa", "Bbb", "Ccc", "Ddd"]);
+    let shadow = TexId::from_raw(0x5157);
+    a.set_cart_shadow(shadow);
+    a.set_gb_cart_shadows(shadow, shadow);
+    let drawn = |a: &mut App| {
+        let mut out = Vec::new();
+        a.draw(&mut out);
+        out.iter()
+            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == shadow))
+    };
+    assert!(drawn(&mut a), "the shelf had no shadow before the restock");
+
+    for _ in 0..3 {
+        a.apply(Action::FfStart);
+        a.apply(Action::ShelfRight);
+    }
+    a.apply(Action::RewindStart);
+    assert_eq!(a.shelf_platform_name(), Some("收藏"));
+    assert!(
+        drawn(&mut a),
+        "the restocked favourites rack lost the shelf shadow"
+    );
+}

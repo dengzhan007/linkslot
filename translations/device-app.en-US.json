@@ -513,6 +513,22 @@
     "device.app.arcade.service.close": "CLOSE",
     "device.app.arcade.service.choose": "SELECT",
     "device.app.arcade.service.pages": "PAGES",
-    "device.app.arcade.service.jamma": "PCB STAYS IN THE JAMMA SLOT"
+    "device.app.arcade.service.jamma": "PCB STAYS IN THE JAMMA SLOT",
+    "device.app.hud.brightness": "Brightness",
+    "device.app.hud.blue_light": "Blue light",
+    "device.app.hud.volume": "Volume",
+    "device.app.hud.rewind": "Rewind",
+    "device.app.sync.latest": "No new version in the cloud",
+    "device.app.transfer.mode_folder": "Folder",
+    "device.app.transfer.mode_host": "Host",
+    "device.app.transfer.mode_join": "Join",
+    "device.app.transfer.unit_self": "This unit",
+    "device.app.transfer.unit_peer": "Peer",
+    "device.app.transfer.state_wait": "Waiting",
+    "device.app.transfer.state_idle": "Choose",
+    "device.app.transfer.mode_title": "Choose mode",
+    "device.app.core_picker.title": "Core Picker",
+    "device.app.sync.direction_upload": "Upload",
+    "device.app.sync.direction_download": "Download"
   }
 }

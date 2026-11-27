@@ -85,7 +85,7 @@ pub use conflict::{
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
 pub use hud::{
-    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, ALARM_BAND_H, HUD_ICON_PX,
+    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_BAR_H, HUD_ICON_PX,
     HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
@@ -121,12 +121,14 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{display_box, foot_y, playtime_panel_face, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
+pub use shelf::{display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
 pub use shelf_header::{
-    design_plate_face, flat_page_dot_face, flat_side_tile_face, flat_slot_face,
-    game_title as shelf_game_title_face, header as shelf_header_face, legacy_header, RailItem,
-    FLAT_SLOT_H, FLAT_SLOT_W, FLAT_TILE_H, FLAT_TILE_W, LEGACY_HEADER_H, LEGACY_HEADER_W,
-    DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_H, SHELF_TITLE_W,
+    design_plate_face,
+    game_title as shelf_game_title_face, game_title_compact as shelf_game_title_compact,
+    header as shelf_header_face, legacy_header, RailItem,
+    LEGACY_HEADER_H, LEGACY_HEADER_W,
+    DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_COMPACT_H, SHELF_TITLE_H,
+    SHELF_TITLE_W,
 };
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,
@@ -147,12 +149,14 @@ pub use sticker::{
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
-    arrow_face, cloud_face, line_face, line_face_coloured, Arrow, StageDot, Travel,
-    CLOUD_CARD_H, CLOUD_CARD_W, DIRECTION_PX, DOCK_H, DOCK_W, DOT_ACTIVE_PX, DOT_DONE_PX,
-    DOT_PENDING_PX, LANE_H, LANE_W, PACKET_H, PACKET_W, SHEET_H, SHEET_W, STAMP_PX, STICKER_INK,
+    arrow_face, cloud_face, line_face, line_face_coloured, Arrow,
 };
 pub use sync_stage::{
-    cloud_card_face, direction_face, dock_face, lane_face, packet_face, percent_chip_face,
-    shadow_face, stage_dot_face, stage_sheet_face, stamp_face, target_card_face, wait_face,
+    sync_card_face, sync_check_face, sync_head_face, sync_ring_face, sync_scan_face,
+    sync_seal_face, sync_target_face, CARD_H as SYNC_CARD_H, CARD_W as SYNC_CARD_W,
+    RING_PX as SYNC_RING_PX, RING_R as SYNC_RING_R,
 };
-pub use toast::{toast_box, toast_face, toast_rect, Toast};
+pub use toast::{
+    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
+    TOAST_TOP,
+};

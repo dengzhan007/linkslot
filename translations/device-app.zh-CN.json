@@ -513,6 +513,22 @@
     "device.app.arcade.service.close": "关闭",
     "device.app.arcade.service.choose": "选择",
     "device.app.arcade.service.pages": "切页",
-    "device.app.arcade.service.jamma": "PCB 仍在 JAMMA，marquee 不变"
+    "device.app.arcade.service.jamma": "PCB 仍在 JAMMA，marquee 不变",
+    "device.app.hud.brightness": "亮度",
+    "device.app.hud.blue_light": "蓝光",
+    "device.app.hud.volume": "音量",
+    "device.app.hud.rewind": "倒带",
+    "device.app.sync.latest": "云端没有新版本",
+    "device.app.transfer.mode_folder": "文件夹",
+    "device.app.transfer.mode_host": "主机",
+    "device.app.transfer.mode_join": "加入",
+    "device.app.transfer.unit_self": "本机",
+    "device.app.transfer.unit_peer": "对方",
+    "device.app.transfer.state_wait": "等待",
+    "device.app.transfer.state_idle": "选择",
+    "device.app.transfer.mode_title": "选择模式",
+    "device.app.core_picker.title": "核心选择",
+    "device.app.sync.direction_upload": "上传",
+    "device.app.sync.direction_download": "下载"
   }
 }

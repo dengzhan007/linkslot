@@ -464,7 +464,7 @@ fn the_error_line_is_red_and_only_appears_with_an_error() {
 }
 
 #[test]
-fn the_keys_are_switch_cards_and_the_selected_one_is_white_with_a_red_rim() {
+fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
     use slot_ui::keyboard::panel_selected;
 
     let plain = panel(0, "标题", "提示", slot_ui::Language::ZhCn);
@@ -477,7 +477,7 @@ fn the_keys_are_switch_cards_and_the_selected_one_is_white_with_a_red_rim() {
     );
     assert_ne!(plain.rgba, picked.rgba, "the selection is not drawn");
 
-    let (x, y, _w, h) = row_rect(Cursor::default());
+    let (x, y, _w, _h) = row_rect(Cursor::default());
     let (xi, yi) = (x as u32, y as u32);
     let surface = pixel(&plain, xi + 4, yi + 4);
     let want_surface = sw::surface();
@@ -493,14 +493,6 @@ fn the_keys_are_switch_cards_and_the_selected_one_is_white_with_a_red_rim() {
         [want_selected[0], want_selected[1], want_selected[2]],
         "the selected key is not the selected card"
     );
-    let rim = pixel(&picked, xi + 1, yi + h as u32 / 2);
-    let want_accent = sw::accent();
-    assert_eq!(
-        [rim[0], rim[1], rim[2]],
-        [want_accent[0], want_accent[1], want_accent[2]],
-        "the selected key has no accent rim"
-    );
-
     for layout in 0..LAYOUT_COUNT {
         let f = panel_selected(
             layout,
