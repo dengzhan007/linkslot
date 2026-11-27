@@ -2,7 +2,7 @@ mod common;
 
 use common::{app_playing_in, tmp_root_with_carts};
 use slot_input::Action;
-use slot_ui::{Toast, HUD_MS};
+use slot_ui::Toast;
 
 #[test]
 fn a_save_hotkey_says_state_saved() {
@@ -36,6 +36,6 @@ fn a_toast_goes_away_on_its_own() {
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply_at(Action::SaveState, 1_000);
     assert_eq!(a.toast(), Some(Toast::StateSaved));
-    a.tick_ms(1_000 + HUD_MS);
+    a.tick_ms(1_000 + Toast::StateSaved.hold_ms());
     assert_eq!(a.toast(), None);
 }
