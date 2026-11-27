@@ -359,6 +359,84 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
     }
 }
 
+/// The attract placeholder on the CRT: a neon skyline, a floor grid and two
+/// silhouettes, drawn with rectangles only (the canvas has no other primitive).
+fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
+    if glass.w <= 0.0 || glass.h <= 0.0 {
+        return;
+    }
+    // Night sky: two bands, darker at the top.
+    let half = glass.h * 0.55;
+    fill_in(
+        out,
+        clip,
+        Rect::new(glass.x, glass.y, glass.w, half),
+        [0.05, 0.05, 0.14, 1.0],
+    );
+    fill_in(
+        out,
+        clip,
+        Rect::new(glass.x, glass.y + half, glass.w, glass.h - half),
+        [0.12, 0.05, 0.15, 1.0],
+    );
+    // Skyline: fourteen towers of pseudo-random height with lit windows.
+    for i in 0..14u32 {
+        let tower_w = (glass.w / 15.0).max(2.0);
+        let height = glass.h * (0.16 + ((i * 37) % 50) as f32 / 100.0);
+        let x = glass.x + i as f32 * glass.w / 14.0;
+        let tower = Rect::new(x, glass.bottom() - height, tower_w, height);
+        fill_in(out, clip, tower, [0.09, 0.08, 0.17, 1.0]);
+        let mut wy = tower.y + 6.0;
+        while wy < tower.bottom() - 6.0 {
+            fill_in(
+                out,
+                clip,
+                Rect::new(tower.x + 3.0, wy, (tower_w * 0.45).max(1.0), 2.0),
+                [0.55, 0.40, 0.85, 0.45],
+            );
+            wy += 12.0;
+        }
+    }
+    // Floor grid: horizontal lines fading into the distance.
+    for line in 0..6u32 {
+        let y = glass.y + glass.h * (0.64 + 0.05 * line as f32);
+        fill_in(
+            out,
+            clip,
+            Rect::new(glass.x, y, glass.w, 1.0),
+            [0.18, 0.83, 0.69, 0.14],
+        );
+    }
+    // Two fighters facing each other.
+    for (fx, colour) in [
+        (glass.x + glass.w * 0.34, [0.88, 0.30, 0.41, 0.85]),
+        (glass.x + glass.w * 0.66, [0.31, 0.65, 1.0, 0.85]),
+    ] {
+        fill_in(
+            out,
+            clip,
+            Rect::new(
+                fx - glass.w * 0.045,
+                glass.y + glass.h * 0.43,
+                glass.w * 0.09,
+                glass.h * 0.09,
+            ),
+            colour,
+        );
+        fill_in(
+            out,
+            clip,
+            Rect::new(
+                fx - glass.w * 0.035,
+                glass.y + glass.h * 0.52,
+                glass.w * 0.07,
+                glass.h * 0.17,
+            ),
+            colour,
+        );
+    }
+}
+
 /// 主界面左侧的柜内预览：marquee（标题）+ 4:3 CRT + 几何文案 + 投币门 + 面板。
 ///
 /// `buttons` 是按键数：Arcade 6 键两排 3+3，NeoGeo 4 键一排。
@@ -413,16 +491,23 @@ pub fn draw_cabinet_preview(
     frame_in(out, rect, screen_panel, 1.0, [0.13, 0.14, 0.17, 1.0]);
     let screen = parts.screen;
     fill_in(out, rect, screen, [0.012, 0.016, 0.022, 1.0]);
-    match skin.crt.or(title) {
-        Some(tex) => tex_in(out, rect, screen.inset(8.0), tex, 0.9),
+    let glass = screen.inset(8.0);
+    match skin.crt {
+        // 有 attract 图时铺满 4:3 画面（图本身就是 4:3，不会被拉变形）。
+        Some(tex) => tex_in(out, rect, glass, tex, 0.9),
         None => {
-            // 没有标题纹理时也给一块"有信号"的暗绿底，避免纯黑看起来像关机。
-            fill_in(
-                out,
-                rect,
-                screen.inset(8.0),
-                [0.04, 0.10, 0.06, 0.7],
-            );
+            // 没有 attract 图：画设计稿里的霓虹画面。标题纹理不能拉进来——
+            // 340x22 的文字塞进 4:3 会被拉成一排竖条。
+            attract_scene(out, rect, glass);
+            for line in 0..(glass.h / 3.0) as u32 {
+                let y = glass.y + line as f32 * 3.0;
+                fill_in(
+                    out,
+                    rect,
+                    Rect::new(glass.x, y, glass.w, 1.0),
+                    [0.0, 0.0, 0.0, 0.14],
+                );
+            }
         }
     }
     // 屏幕下方的几何文案（`304×224 · 2x` 之类）。
@@ -569,10 +654,18 @@ pub fn draw_pcb(
         fill_in(out, rect, finger, [0.72, 0.58, 0.22, 1.0]);
     }
 
-    // 贴纸标题 + 元信息。
+    // 贴纸：芯片下面一条奶油色标签，深色标题贴在上面（只有选中块有）。
     if let Some(tex) = title {
-        let area = Rect::new(pcb.x + 4.0, pcb.y + 8.0, pcb.w - 8.0, (pcb.h * 0.14).max(8.0));
-        tex_in(out, rect, area, tex, 1.0);
+        let label = Rect::new(
+            pcb.x + pcb.w * 0.06,
+            pcb.y + pcb.h * 0.56,
+            pcb.w * 0.88,
+            (pcb.h * 0.24).max(12.0),
+        );
+        fill_in(out, rect, label, [0.92, 0.89, 0.79, 1.0]);
+        frame_in(out, rect, label, 1.0, [0.45, 0.39, 0.29, 1.0]);
+        let inner = label.inset_each(3.0, 2.0, 3.0, 2.0);
+        tex_in(out, rect, inner, tex, 1.0);
     }
     if let Some(tex) = meta {
         let area = Rect::new(

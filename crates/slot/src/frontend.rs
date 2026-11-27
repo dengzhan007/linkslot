@@ -1524,14 +1524,24 @@ impl Frontend {
         if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
             faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        // 筛选 chip 按各自的字宽做面片：固定 150px 会把四块 chip 撑到盖住页眉。
         for (index, label) in view.filters.iter().enumerate() {
-            if let Some(face) = arcade_text_face(label, 150, 16, 13.0, dim) {
+            let width = chip_width(label);
+            if let Some(face) = arcade_text_face(label, width, 16, 13.0, dim) {
                 let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
                 faces.filters.push((index, tex, w, h));
             }
         }
         if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
             faces.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // marquee 灯箱约 270px 宽，用信息卡那一行会被压扁。
+        if let Some(face) = arcade_text_face(&view.title, 250, 24, 16.0, [0x10, 0x14, 0x18]) {
+            faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // 插在 PCB 标签窗里的小字：标签约 97px 宽，同样不能用信息卡那一行。
+        if let Some(face) = arcade_text_face(&view.title, 86, 16, 10.0, [0x22, 0x1e, 0x16]) {
+            faces.board_title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
             if let Some(face) = arcade_text_face(meta, 340, 16, 13.0, dim) {
@@ -3607,6 +3617,21 @@ fn intro_scrolling_face(
 
 /// Text-only face in a chosen ink colour, used for the printed label.
 /// 主界面的一行文字 → 贴图。`fit` 会按宽度自动缩字号，长标题不会溢出。
+/// The natural width of a filter chip's label at 13px, so the pill hugs its
+/// text instead of claiming a fixed 150px.
+fn chip_width(label: &str) -> u32 {
+    let Some(font) = slot_ui::text::label_font() else {
+        return 60;
+    };
+    let layout = slot_ui::text::fit(font, label, 150.0, 1, 13.0, 9.0);
+    let ink = layout
+        .lines
+        .iter()
+        .map(|line| slot_ui::text::line_width(font, line, layout.px, layout.tracking))
+        .fold(0.0, f32::max);
+    (ink.ceil() as u32 + 4).clamp(20, 150)
+}
+
 fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
     if text.trim().is_empty() {
         return None;

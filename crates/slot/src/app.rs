@@ -2568,6 +2568,10 @@ pub struct ArcadeFaces {
     /// `(chip 下标, 纹理, 宽, 高)`；每个 chip 一张，当前项由 `app` 高亮绘制。
     pub filters: Vec<(usize, TexId, u32, u32)>,
     pub title: Option<(TexId, u32, u32)>,
+    /// marquee 上的大字：按 270x34 的灯箱宽度排，不是信息卡那一行。
+    pub marquee: Option<(TexId, u32, u32)>,
+    /// 选中 PCB 的贴纸标题：字号按板上的标签窗，不是信息卡那一行。
+    pub board_title: Option<(TexId, u32, u32)>,
     pub meta: Option<(TexId, u32, u32)>,
     pub set: Option<(TexId, u32, u32)>,
     pub bios: Option<(TexId, u32, u32)>,
@@ -18329,15 +18333,6 @@ impl App {
                 choice_y += *h as f32 + 14.0;
             }
         }
-        StatusBar {
-            clock: self.shelf_clock,
-            battery: self.battery,
-            percent: self.battery_percent,
-            bolt: self.bolt,
-            wifi: self.wifi_face,
-            wifi_on: self.wifi_connected,
-        }
-        .draw(out);
         draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
     }
 
@@ -18417,7 +18412,7 @@ impl App {
         let glow = 1.0 - (phase * 2.0 - 1.0).abs();
         let skin = slot_ui::cabinet::Skin {
             accent: accent_f,
-            marquee: self.arcade_faces.title.map(|(tex, _, _)| tex),
+            marquee: self.arcade_faces.marquee.map(|(tex, _, _)| tex),
             crt: None,
             glow,
         };
@@ -18427,7 +18422,7 @@ impl App {
             cabinet,
             &skin,
             buttons,
-            self.arcade_faces.title.map(|(tex, _, _)| tex),
+            None,
             self.arcade_faces.geometry.map(|(tex, _, _)| tex),
         );
         // 柜内覆盖层：插板消磁 / attract 的 INSERT COIN、CREDIT、FREE PLAY、token。
@@ -18451,7 +18446,7 @@ impl App {
                     h: parts.marquee.h,
                     colour: [accent_f[0], accent_f[1], accent_f[2], 1.0 - p],
                 });
-                if let Some((tex, w, h)) = self.arcade_faces.title {
+                if let Some((tex, w, h)) = self.arcade_faces.marquee {
                     out.push(Draw::Tex {
                         x: parts.marquee.x + 4.0,
                         y: parts.marquee.y + (parts.marquee.h - h as f32) / 2.0,
@@ -18531,7 +18526,7 @@ impl App {
         let window = crate::arcade::visible_window(screen.index, len);
         // 只有选中那一格贴标题（`titles` 按槽位给，不是按板下标）。
         let selected_slot = screen.index.saturating_sub(window.start);
-        let title = self.arcade_faces.title.map(|(tex, _, _)| tex);
+        let title = self.arcade_faces.board_title.map(|(tex, _, _)| tex);
         let titles: Vec<Option<TexId>> = (0..window.len())
             .map(|slot| if slot == selected_slot { title } else { None })
             .collect();
@@ -18667,15 +18662,6 @@ impl App {
             });
         }
 
-        StatusBar {
-            clock: self.shelf_clock,
-            battery: self.battery,
-            percent: self.battery_percent,
-            bolt: self.bolt,
-            wifi: self.wifi_face,
-            wifi_on: self.wifi_connected,
-        }
-        .draw(out);
         if !self.core_picker_shown().is_some() && self.game_menu.is_none() && self.utility.is_none()
         {
             // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
