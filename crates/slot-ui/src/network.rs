@@ -59,15 +59,15 @@ pub struct WifiPanelView<'a> {
 
 const SIDE: f32 = 24.0;
 const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
-const SWITCH_TOP: f32 = 88.0;
-const SWITCH_H: f32 = 56.0;
-const AUTO_OFF_TOP: f32 = 150.0;
-const AUTO_OFF_H: f32 = 56.0;
-const STATUS_TOP: f32 = 212.0;
+const SWITCH_TOP: f32 = 90.0;
+const SWITCH_H: f32 = 54.0;
+const AUTO_OFF_TOP: f32 = 154.0;
+const AUTO_OFF_H: f32 = 54.0;
+const STATUS_TOP: f32 = 216.0;
 const STATUS_H: f32 = 24.0;
-const LIST_TOP: f32 = 240.0;
-const ROW_H: f32 = 46.0;
-const ROW_GAP: f32 = 5.0;
+const LIST_TOP: f32 = 248.0;
+const ROW_H: f32 = 44.0;
+const ROW_GAP: f32 = 6.0;
 const LIST_ROWS: usize = 3;
 const MANUAL_TOP: f32 = LIST_TOP + LIST_ROWS as f32 * (ROW_H + ROW_GAP);
 const HINT_TOP: f32 = 452.0;

@@ -198,12 +198,12 @@ const KEY_W: f32 = 64.0;
 const KEY_H: f32 = 40.0;
 const KEY_GAP: f32 = 6.0;
 const KEY_RADIUS: f32 = 9.0;
-const KEYS_TOP: f32 = 190.0;
+const KEYS_TOP: f32 = 194.0;
 const KEYS_BAND_H: f32 = 224.0;
 const TITLE_X: f32 = 32.0;
 const TITLE_TOP: f32 = 44.0;
 const TITLE_H: f32 = 38.0;
-const HINT_TOP: f32 = 420.0;
+const HINT_TOP: f32 = 428.0;
 const HINT_H: f32 = 26.0;
 const SIDE: f32 = 24.0;
 

@@ -39,13 +39,13 @@ const SIDE: f32 = 24.0;
 const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
 const STATUS_TOP: f32 = 92.0;
 const STATUS_H: f32 = 34.0;
-const LIST_TOP: f32 = 132.0;
-const LIST_ROWS: usize = 4;
-const ROW_H: f32 = 48.0;
-const ROW_GAP: f32 = 5.0;
-const TEST_TOP: f32 = 350.0;
-const SWITCH_TOP: f32 = 400.0;
-const ACTION_H: f32 = 44.0;
+const LIST_TOP: f32 = 134.0;
+const LIST_ROWS: usize = 3;
+const ROW_H: f32 = 56.0;
+const ROW_GAP: f32 = 8.0;
+const TEST_TOP: f32 = 330.0;
+const SWITCH_TOP: f32 = 388.0;
+const ACTION_H: f32 = 48.0;
 
 pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     let mut face = UndoFace {
@@ -119,7 +119,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             15.0,
             12.0,
             SIDE,
-            450.0,
+            446.0,
             CARD_W,
             22.0,
             sw::ink_dim(),
@@ -188,8 +188,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
                 15.0,
                 270.0,
                 SIDE + 20.0,
-                y + 4.0,
-                28.0,
+                y + 5.0,
+                26.0,
                 row_ink,
             );
             kb::draw_left(
@@ -199,8 +199,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
                 11.0,
                 340.0,
                 SIDE + 20.0,
-                y + 30.0,
-                18.0,
+                y + 34.0,
+                20.0,
                 dim,
             );
             // The row's right edge carries "当前" for the active profile and
@@ -263,7 +263,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         15.0,
         12.0,
         SIDE,
-        450.0,
+        446.0,
         CARD_W,
         22.0,
         sw::ink_dim(),

@@ -1270,18 +1270,18 @@ fn shortcut_chord(device: Device) -> &'static str {
     }
 }
 
-pub const QUICK_PITCH: f32 = 60.0;
-pub const QUICK_TOP: f32 = 88.0;
+pub const QUICK_PITCH: f32 = 58.0;
+pub const QUICK_TOP: f32 = 90.0;
 pub const QUICK_EDGE: f32 = 24.0;
 pub const QUICK_CARD_W: u32 = 672;
-pub const QUICK_CARD_H: u32 = 54;
-const CARD_Y: f32 = 88.0;
+pub const QUICK_CARD_H: u32 = 52;
+const CARD_Y: f32 = 90.0;
 const ICON_BOX: f32 = 34.0;
 const ICON_X: f32 = 40.0;
 const LABEL_X: f32 = 84.0;
 const RIGHT_PAD: f32 = 18.0;
 const CARET_PX: f32 = 18.0;
-const LEGEND_Y: f32 = 448.0;
+const LEGEND_Y: f32 = 444.0;
 const LEGEND_PX: f32 = 18.0;
 /// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
 pub(crate) const LEGEND_H: u32 = 27;
