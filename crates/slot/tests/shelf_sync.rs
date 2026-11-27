@@ -786,13 +786,12 @@ fn a_mod_without_a_cloud_uses_the_target_side() {
     start_sync(&mut a);
 
     let texts = a.sync_texts();
-    assert_eq!(texts.side_remote, "目标");
     assert_eq!(texts.rail[1], "连接");
-    assert_eq!(texts.target_label, "网络目标");
-    assert_eq!(texts.side_local, "本机");
     assert_eq!(texts.title, "同步电池存档");
     assert!(
-        texts.subtitle.contains("Emerald") && texts.subtitle.contains("手动同步"),
+        texts.subtitle.contains("Emerald")
+            && texts.subtitle.contains("手动同步")
+            && texts.subtitle.contains("上传"),
         "subtitle was {:?}",
         texts.subtitle
     );
@@ -1060,9 +1059,8 @@ fn a_mod_with_the_cloud_animation_gets_the_settle_beat() {
     );
     let texts = a.sync_texts();
     assert_eq!(texts.title, "同步 GBAStation");
-    assert_eq!(texts.side_remote, "云端");
     assert_eq!(texts.banner, "已推送到 GBAStation");
-    assert!(texts.completion_hint.contains("即将返回"));
+    assert_eq!(texts.completion_hint, "完成");
 
     for _ in 0..300 {
         a.update(1.0 / 60.0);
@@ -2120,22 +2118,35 @@ fn face(tex: usize, w: u32, h: u32) -> SyncFace {
 /// A complete set of stand-in stage textures; the drawing code only needs
 /// non-zero sizes and stable ids.
 fn test_sync_art() -> SyncArt {
-    let mut next = 40;
+    let mut next = 41;
     let mut art = || {
         let tex = next;
         next += 1;
         face(tex, 32, 32)
     };
     SyncArt {
-        panel: face(40, 672, 300),
-        dot_done: art(),
-        dot_active: art(),
-        dot_pending: art(),
+        card: face(40, 520, 400),
+        ring: [
+            face(50, 192, 192),
+            face(51, 192, 192),
+            face(52, 192, 192),
+            face(53, 192, 192),
+            face(54, 192, 192),
+            face(55, 192, 192),
+        ],
+        cloud: art(),
+        target: art(),
+        check: art(),
+        arrow_up: art(),
+        arrow_down: art(),
+        seal: art(),
+        head: art(),
+        scan: art(),
     }
 }
 
 #[test]
-fn the_sync_stage_draws_a_flat_panel() {
+fn the_sync_stage_draws_the_flat_sync_ring_card() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut a, _fake) = rig(d.path());
     a.set_sync_art(test_sync_art());
@@ -2146,12 +2157,12 @@ fn the_sync_stage_draws_a_flat_panel() {
         out.iter().any(|draw| matches!(
             *draw,
             Draw::Tex { x, y, w, h, .. }
-                if (x - 24.0).abs() < 0.01
-                    && (y - 96.0).abs() < 0.01
-                    && (w - 672.0).abs() < 0.01
-                    && (h - 300.0).abs() < 0.01
+                if (x - 100.0).abs() < 0.01
+                    && (y - 40.0).abs() < 0.01
+                    && (w - 520.0).abs() < 0.01
+                    && (h - 400.0).abs() < 0.01
         )),
-        "the rounded sync panel was not drawn"
+        "the rounded sync card was not drawn"
     );
     assert!(
         out.iter().any(|draw| matches!(

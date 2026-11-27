@@ -13,8 +13,10 @@ use crate::plate::UndoFace;
 
 pub const NOTICE_W: f32 = 480.0;
 pub const NOTICE_H: f32 = 82.0;
-/// Just under the status bar.
-pub const NOTICE_TOP: f32 = 72.0;
+/// The notice/achievement card sits in the same top notification stack as the
+/// toast; the app stacks the active rows (alarm, notice, toast, HUD bar) and
+/// this is the base row when nothing ranks above it.
+pub const NOTICE_TOP: f32 = 36.0;
 /// How long a notice stays on screen, counting the fades.
 pub const NOTICE_MS: u64 = 5000;
 /// Fade in at the start and out at the end.
@@ -129,9 +131,9 @@ mod tests {
     }
 
     #[test]
-    fn the_card_sits_under_the_status_bar() {
+    fn the_card_sits_below_the_status_bar() {
         let (_, y, _, h) = notice_rect();
-        assert!(y >= 40.0, "the notice overlapped the status bar: {y}");
+        assert!(y >= 36.0, "the notice overlapped the status bar: {y}");
         assert!(y + h <= 480.0, "the notice ran off the screen");
     }
 }

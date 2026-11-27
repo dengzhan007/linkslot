@@ -44,26 +44,20 @@ const DOZE_TIMEOUT: Duration = Duration::from_secs(180);
 const ALERT_INK: [u8; 3] = [0xf0, 0xb4, 0x3c];
 
 /// The shelf-sync overlay text sizes, in 720x480 pixels.
-const SYNC_TITLE_PX: f32 = 26.0;
+const SYNC_TITLE_PX: f32 = 20.0;
 const SYNC_TITLE_MAX_W: f32 = 420.0;
-const SYNC_SUBTITLE_PX: f32 = 14.0;
-const SYNC_SUBTITLE_MAX_W: f32 = 540.0;
+const SYNC_SUBTITLE_PX: f32 = 11.0;
+const SYNC_SUBTITLE_MAX_W: f32 = 420.0;
 const SYNC_BANNER_PX: f32 = 20.0;
-const SYNC_BANNER_MAX_W: f32 = 560.0;
+const SYNC_BANNER_MAX_W: f32 = 460.0;
 const SYNC_RESULT_PX: f32 = 26.0;
 const SYNC_RESULT_MAX_W: f32 = 620.0;
-const SYNC_SIDE_PX: f32 = 13.0;
-const SYNC_SIDE_MAX_W: f32 = 80.0;
-const SYNC_STICKER_PX: f32 = 13.0;
-const SYNC_STICKER_MAX_W: f32 = 90.0;
-const SYNC_RAIL_PX: f32 = 13.0;
+const SYNC_RAIL_PX: f32 = 9.0;
 const SYNC_RAIL_MAX_W: f32 = 60.0;
-const SYNC_FOOTER_PX: f32 = 13.0;
+const SYNC_FOOTER_PX: f32 = 9.0;
 const SYNC_FOOTER_MAX_W: f32 = 400.0;
 const SYNC_PERCENT_PX: f32 = 12.0;
 const SYNC_PERCENT_MAX_W: f32 = 56.0;
-const SYNC_HINT_PX: f32 = 11.0;
-const SYNC_HINT_MAX_W: f32 = 90.0;
 
 /// Which language the baked [`UiFaces`] belong to, and which build is in
 /// flight.
@@ -303,16 +297,11 @@ struct SyncTextCache {
     banner: Option<TexId>,
     result: Option<TexId>,
     result_panel: Option<TexId>,
-    direction_upload: Option<TexId>,
-    direction_download: Option<TexId>,
-    side_local: Option<TexId>,
-    side_remote: Option<TexId>,
-    cloud_label: Option<TexId>,
-    target_label: Option<TexId>,
     rail_labels: [Option<TexId>; 5],
     progress_left: Option<TexId>,
     progress_right: Option<TexId>,
-    completion_hint: Option<TexId>,
+    completion_hint: Option<SyncFace>,
+    return_hint: Option<SyncFace>,
     cancel_hint: Option<SyncFace>,
     cancel_lang: Option<Language>,
 }
@@ -933,23 +922,30 @@ impl Frontend {
             .app_mut()
             .set_transfer_legend_faces(transfer_left, transfer_right);
         let sync = crate::app::SyncArt {
-            panel: sync_face(compositor, slot_ui::sync_panel_face()),
-            dot_done: sync_face(
-                compositor,
-                slot_ui::stage_dot_face(slot_ui::StageDot::Done),
-            ),
-            dot_active: sync_face(
-                compositor,
-                slot_ui::stage_dot_face(slot_ui::StageDot::Active),
-            ),
-            dot_pending: sync_face(
-                compositor,
-                slot_ui::stage_dot_face(slot_ui::StageDot::Pending),
-            ),
+            card: sync_face(compositor, slot_ui::sync_card_face()),
+            ring: [
+                sync_face(compositor, slot_ui::sync_ring_face(0)),
+                sync_face(compositor, slot_ui::sync_ring_face(1)),
+                sync_face(compositor, slot_ui::sync_ring_face(2)),
+                sync_face(compositor, slot_ui::sync_ring_face(3)),
+                sync_face(compositor, slot_ui::sync_ring_face(4)),
+                sync_face(compositor, slot_ui::sync_ring_face(5)),
+            ],
+            cloud: sync_face(compositor, slot_ui::cloud_face(42.0)),
+            target: sync_face(compositor, slot_ui::sync_target_face()),
+            check: sync_face(compositor, slot_ui::sync_check_face()),
+            arrow_up: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Up, 12.0)),
+            arrow_down: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Down, 12.0)),
+            seal: sync_face(compositor, slot_ui::sync_seal_face()),
+            head: sync_face(compositor, slot_ui::sync_head_face()),
+            scan: sync_face(compositor, slot_ui::sync_scan_face()),
         };
         self.session.app_mut().set_sync_art(sync);
         let transfer_art = crate::app::TransferArt {
             check: sync_face(compositor, slot_ui::transfer_docket::check_face()),
+            badge: sync_face(compositor, slot_ui::transfer_docket::badge_face()),
+            arrow_right: sync_face(compositor, slot_ui::transfer_docket::arrow_face(false)),
+            arrow_left: sync_face(compositor, slot_ui::transfer_docket::arrow_face(true)),
         };
         self.session.app_mut().set_transfer_art(transfer_art);
         crate::boot_time::mark("shelf faces");
@@ -1447,7 +1443,7 @@ impl Frontend {
                 let percent = slot_ui::line_face_coloured(
                     &format!("{}%", view.percent),
                     140.0,
-                    36.0,
+                    32.0,
                     slot_ui::transfer_docket::PAPER_INK,
                 );
                 if percent.w > 0 && percent.h > 0 {
@@ -1465,7 +1461,7 @@ impl Frontend {
                         transfer_size_text(view.bytes_total)
                     ),
                     220.0,
-                    11.0,
+                    10.0,
                     slot_ui::transfer_docket::PAPER_DIM,
                 );
                 if bytes.w > 0 && bytes.h > 0 {
@@ -1598,42 +1594,21 @@ impl Frontend {
         };
         let (body_face, max_scroll) =
             intro_scrolling_face(&description, body_w, body_h, 0, crate::app::INTRO_TEXT);
-        let accent = slot_ui::switch_style::accent();
-        let hint_cap = [
-            crate::app::INTRO_PANEL_EDGE[0],
-            crate::app::INTRO_PANEL_EDGE[1],
-            crate::app::INTRO_PANEL_EDGE[2],
-        ];
         let hint = if max_scroll > 0 {
-            slot_ui::hint_face_ink(
+            slot_ui::hint_face(
                 "B",
                 slot_i18n::t(lang, "device.app.intro.back_scroll"),
-                hint_cap,
-                accent,
-                crate::app::INTRO_MUTED,
             )
         } else {
-            slot_ui::hint_face_ink(
-                "B",
-                slot_i18n::t(lang, "device.app.common.back"),
-                hint_cap,
-                accent,
-                crate::app::INTRO_MUTED,
-            )
+            slot_ui::hint_face("B", slot_i18n::t(lang, "device.app.common.back"))
         };
-        let hint_delete = slot_ui::hint_face_ink(
+        let hint_delete = slot_ui::hint_face(
             "X",
             slot_i18n::t(lang, "device.app.intro.delete_cart"),
-            hint_cap,
-                accent,
-                crate::app::INTRO_MUTED,
         );
-        let hint_achievements = slot_ui::hint_face_ink(
+        let hint_achievements = slot_ui::hint_face(
             "Y",
             slot_i18n::t(lang, "device.app.intro.achievements"),
-            hint_cap,
-                accent,
-                crate::app::INTRO_MUTED,
         );
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
@@ -2031,12 +2006,16 @@ impl Frontend {
         self.sync_transfer(compositor);
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        // The whole top notification stack (alarm, notice, toast, control bar)
+        // owns the strip under the clock/battery bar, so the headings step
+        // aside for it instead of painting over or peeking around it.
+        let top_up = self.session.app().top_notification_up();
         let transfer_header = self.session.app().transfer_header();
         if let Some(header) = transfer_header {
             // A transient HUD toast owns the top strip while it is up.  The
             // card painted over it hid "connected" / "they already own this
             // cart"; yield the strip until the message fades.
-            if !self.session.app().hud_toast_visible() {
+            if !top_up {
                 if self.transfer_header_shown.as_ref() != Some(&header) {
                     let face = slot_ui::navigation::transfer_header(
                         header.host,
@@ -2050,12 +2029,15 @@ impl Frontend {
                 if let Some(tex) = self.transfer_header_tex {
                     // The shelf clock/battery strip owns y=0..36.  Start the
                     // room card below it instead of painting over the strip.
-                    let y = 40.0 + self.session.app().transfer_header_offset();
+                    let w = slot_ui::navigation::TRANSFER_HEADER_W;
+                    let h = slot_ui::navigation::TRANSFER_HEADER_H;
+                    let y = crate::app::TRANSFER_HEADER_Y
+                        + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
-                        x: 28.0,
+                        x: (OUT_W as f32 - w) / 2.0,
                         y: y.round(),
-                        w: 664.0,
-                        h: 76.0,
+                        w,
+                        h,
                         tex,
                         alpha: 1.0,
                     });
@@ -2090,14 +2072,18 @@ impl Frontend {
                     } else {
                         (64.0, slot_ui::SHELF_TITLE_H as f32)
                     };
-                    self.draws.push(Draw::Tex {
-                        x: 28.0,
-                        y,
-                        w: slot_ui::SHELF_TITLE_W as f32,
-                        h,
-                        tex,
-                        alpha: 1.0,
-                    });
+                    // The notification stack owns the top of the screen; let
+                    // the game title return when the rows clear.
+                    if !top_up {
+                        self.draws.push(Draw::Tex {
+                            x: 28.0,
+                            y,
+                            w: slot_ui::SHELF_TITLE_W as f32,
+                            h,
+                            tex,
+                            alpha: 1.0,
+                        });
+                    }
                 }
             }
         } else if self.session.app().navigation_visible() {
@@ -2106,16 +2092,26 @@ impl Frontend {
             let progress = anim.as_ref().map(|anim| anim.progress).unwrap_or(1.0);
             let eased = slot_ui::ease(progress);
             let folder_mode = self.session.app().folder_mode();
-            let header = self.session.app().folder_header();
+            let header = if top_up {
+                None
+            } else {
+                self.session.app().folder_header()
+            };
             let title_text = self.session.app().rom_title().map(str::to_string);
-            let title_alpha = match kind {
-                // Entering folder mode: the folder header owns the top of the
-                // screen.  Do not cross-fade the game title through it.
-                Some(crate::app::FolderAnimKind::Enter) => 0.0,
-                Some(crate::app::FolderAnimKind::Leave) => 0.0,
-                Some(crate::app::FolderAnimKind::Group) => 0.0,
-                None if folder_mode => 0.0,
-                None => 1.0,
+            let title_alpha = if top_up {
+                // The top notification stack owns the strip under the
+                // clock/battery bar; the heading would peek around it.
+                0.0
+            } else {
+                match kind {
+                    // Entering folder mode: the folder header owns the top of
+                    // the screen.  Do not cross-fade the game title through it.
+                    Some(crate::app::FolderAnimKind::Enter) => 0.0,
+                    Some(crate::app::FolderAnimKind::Leave) => 0.0,
+                    Some(crate::app::FolderAnimKind::Group) => 0.0,
+                    None if folder_mode => 0.0,
+                    None => 1.0,
+                }
             };
             if let Some(text) = title_text {
                 if self.nav_title_shown != text || self.nav_title.is_none() {
@@ -2360,6 +2356,8 @@ impl Frontend {
             }
         }
         self.draw_notice(compositor);
+        self.draw_toast();
+        self.session.app().draw_top_hud(&mut self.draws);
         self.draw_network_overlays(compositor);
         // The conflict pages are opaque; draw them last so the shelf and every
         // other overlay can never show through them.
@@ -2389,6 +2387,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.notice_shown = None;
             return;
         };
+        let Some(top) = self.session.app().notice_top() else {
+            self.notice_shown = None;
+            return;
+        };
         let badge = self.session.app().notice_badge();
         let lang = self.session.app().language();
         let key = (
@@ -2410,16 +2412,40 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             return;
         }
         if let Some(tex) = self.notice_tex {
-            let (x, y, w, h) = slot_ui::notice::notice_rect();
+            let (x, _, w, h) = slot_ui::notice::notice_rect();
             self.draws.push(Draw::Tex {
                 x: x.round(),
-                y: y.round(),
+                y: top.round(),
                 w,
                 h,
                 tex,
                 alpha,
             });
         }
+    }
+
+    /// The transient HUD toast: one row of the top notification stack.  The
+    /// HUD owns its timer and the uploaded face; this layer blits it after the
+    /// headings so a shelf title, folder header or menu cannot paint over it.
+    fn draw_toast(&mut self) {
+        let Some(top) = self.session.app().toast_top() else {
+            return;
+        };
+        let Some((toast, alpha)) = self.session.app().hud_toast_view() else {
+            return;
+        };
+        let Some(tex) = self.session.app().hud_toast_face(toast) else {
+            return;
+        };
+        let (x, _, w, h) = slot_ui::toast_rect(toast);
+        self.draws.push(Draw::Tex {
+            x,
+            y: top,
+            w,
+            h,
+            tex,
+            alpha,
+        });
     }
 
     fn draw_conflict_page(&mut self, compositor: &mut Compositor) {
@@ -4072,10 +4098,21 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
             w: face.w,
             h: face.h,
         });
+        if let Some(old) = cache.return_hint.take() {
+            compositor.delete_texture(old.tex);
+        }
+        let face = hint_face("B", slot_i18n::t(lang, "device.app.common.back"));
+        let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+        cache.return_hint = Some(SyncFace {
+            tex,
+            w: face.w,
+            h: face.h,
+        });
         cache.cancel_lang = Some(lang);
         hint_rebuilt = true;
     }
     let cancel_hint = cache.cancel_hint;
+    let return_hint = cache.return_hint;
     let texts = app.sync_texts();
     if cache.texts.as_ref() == Some(&texts) && !hint_rebuilt {
         return;
@@ -4128,52 +4165,6 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         cache.result_panel = Some(tex);
         SyncFace { tex, w, h }
     });
-    let direction_upload = upload_line_coloured(
-        compositor,
-        &mut cache.direction_upload,
-        slot_i18n::t(lang, "device.app.sync.direction_upload"),
-        100.0,
-        10.0,
-        slot_ui::HUD_INK,
-    );
-    let direction_download = upload_line_coloured(
-        compositor,
-        &mut cache.direction_download,
-        slot_i18n::t(lang, "device.app.sync.direction_download"),
-        100.0,
-        10.0,
-        slot_ui::HUD_INK,
-    );
-    let side_local = upload_line(
-        compositor,
-        &mut cache.side_local,
-        &texts.side_local,
-        SYNC_SIDE_MAX_W,
-        SYNC_SIDE_PX,
-    );
-    let side_remote = upload_line(
-        compositor,
-        &mut cache.side_remote,
-        &texts.side_remote,
-        SYNC_SIDE_MAX_W,
-        SYNC_SIDE_PX,
-    );
-    let cloud_label = upload_line_coloured(
-        compositor,
-        &mut cache.cloud_label,
-        &texts.cloud_label,
-        SYNC_STICKER_MAX_W,
-        SYNC_STICKER_PX,
-        slot_ui::STICKER_INK,
-    );
-    let target_label = upload_line_coloured(
-        compositor,
-        &mut cache.target_label,
-        &texts.target_label,
-        SYNC_STICKER_MAX_W,
-        SYNC_STICKER_PX,
-        slot_ui::HUD_INK,
-    );
     let rail_labels = [
         upload_line(
             compositor,
@@ -4225,29 +4216,36 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         SYNC_PERCENT_MAX_W,
         SYNC_PERCENT_PX,
     );
-    let completion_hint = upload_line(
-        compositor,
-        &mut cache.completion_hint,
-        &texts.completion_hint,
-        SYNC_HINT_MAX_W,
-        SYNC_HINT_PX,
-    );
+    let completion_hint = if texts.completion_hint.is_empty() {
+        None
+    } else {
+        let face = hint_face("A", &texts.completion_hint);
+        let tex = match cache.completion_hint {
+            Some(old) => {
+                compositor.update_texture(old.tex, face.w, face.h, &face.rgba);
+                old.tex
+            }
+            None => compositor.create_texture(face.w, face.h, &face.rgba),
+        };
+        let sync_face = SyncFace {
+            tex,
+            w: face.w,
+            h: face.h,
+        };
+        cache.completion_hint = Some(sync_face);
+        Some(sync_face)
+    };
     app.set_sync_text_faces(SyncFaces {
         title,
         subtitle,
         banner,
         result,
         result_panel,
-        direction_upload,
-        direction_download,
-        side_local,
-        side_remote,
-        cloud_label,
-        target_label,
         rail_labels,
         progress_left,
         progress_right,
         completion_hint,
+        return_hint,
         cancel_hint,
     });
     cache.texts = Some(texts);

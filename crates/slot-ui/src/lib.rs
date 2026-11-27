@@ -83,7 +83,7 @@ pub use conflict::{
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
 pub use hud::{
-    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_ICON_PX,
+    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_BAR_H, HUD_ICON_PX,
     HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
@@ -119,7 +119,7 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{display_box, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
+pub use shelf::{display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
 pub use shelf_header::{
     design_plate_face,
     game_title as shelf_game_title_face, game_title_compact as shelf_game_title_compact,
@@ -147,8 +147,11 @@ pub use sticker::{
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
-    arrow_face, cloud_face, line_face, line_face_coloured, Arrow, StageDot,
-    DOT_ACTIVE_PX, DOT_DONE_PX, DOT_PENDING_PX, STICKER_INK,
+    arrow_face, cloud_face, line_face, line_face_coloured, Arrow,
 };
-pub use sync_stage::{stage_dot_face, sync_panel_face};
-pub use toast::{toast_box, toast_face, toast_rect, Toast};
+pub use sync_stage::{
+    sync_card_face, sync_check_face, sync_head_face, sync_ring_face, sync_scan_face,
+    sync_seal_face, sync_target_face, CARD_H as SYNC_CARD_H, CARD_W as SYNC_CARD_W,
+    RING_PX as SYNC_RING_PX, RING_R as SYNC_RING_R,
+};
+pub use toast::{alarm_rect, toast_box, toast_face, toast_rect, Toast, TOAST_TOP};

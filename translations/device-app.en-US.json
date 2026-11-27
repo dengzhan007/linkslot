@@ -162,6 +162,7 @@
     "device.app.sync.pushed": "Pushed version {version}",
     "device.app.sync.result": "{ok} synced, {failed} failed: {reason}",
     "device.app.sync.return_soon": "Closing",
+    "device.app.sync.latest": "No new version in the cloud",
     "device.app.sync.running": "Syncing",
     "device.app.sync.side_cloud": "Cloud",
     "device.app.sync.side_local": "Local",

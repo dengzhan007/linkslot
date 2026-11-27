@@ -926,6 +926,9 @@ fn value(v: QuickValue, lit: bool) -> usize {
 fn frame(a: &App) -> Vec<Draw> {
     let mut out = Vec::new();
     a.draw(&mut out);
+    // The bar/alarm live in the frontend's top notification layer; mirror it
+    // when a test looks at the whole frame.
+    a.draw_top_hud(&mut out);
     out
 }
 

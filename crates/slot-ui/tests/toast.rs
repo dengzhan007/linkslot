@@ -1,6 +1,7 @@
 use slot_store::GbPalette;
 use slot_ui::{
-    Language, toast_face, toast_rect, Draw, Hud, HudKind, Toast, OUT_H, OUT_W,
+    alarm_rect, toast_box, toast_face, toast_rect, Draw, Hud, HudKind, Language, Toast, OUT_H,
+    OUT_W, TOAST_TOP,
 };
 
 #[test]
@@ -139,43 +140,48 @@ fn a_toast_carries_its_own_halo() {
 }
 
 #[test]
-fn a_toast_is_a_bottom_panel_without_a_full_width_plate() {
+fn a_toast_is_a_top_panel_without_a_full_width_plate() {
     let mut h = Hud::new();
-    h.set_toasts(vec![slot_ui::TexId::from_raw(1)]);
+    let face = slot_ui::TexId::from_raw(1);
+    h.set_toasts(vec![face]);
     h.toast(Toast::StateSaved, 0);
-    let mut out = Vec::new();
-    h.draw(0, &mut out);
 
-    assert!(
-        !out.iter()
-            .any(|d| matches!(d, Draw::Rect { w, .. } if *w == OUT_W as f32)),
-        "the toast still draws the full-width black plate"
+    let (toast, alpha) = h.toast_view(0).expect("the toast disappeared");
+    assert_eq!(toast, Toast::StateSaved);
+    assert_eq!(alpha, 1.0);
+    assert_eq!(h.toast_face(toast), Some(face), "the face was not kept");
+    let (x, y, w, th) = toast_rect(Toast::StateSaved);
+    assert_eq!(
+        y, TOAST_TOP,
+        "the toast did not take the row under the status bar"
     );
-    let (_, y, _, th) = toast_rect(Toast::StateSaved);
     assert!(
-        y + th > OUT_H as f32 * 0.7,
-        "the toast at {y} is not in the lower part of the screen"
+        y + th < OUT_H as f32 * 0.2,
+        "the toast at {y} is not in the top row"
     );
-    assert!(
-        out.iter().any(|d| matches!(d, Draw::Tex { .. })),
-        "the toast panel was not drawn"
-    );
+    assert_eq!(x + w / 2.0, OUT_W as f32 / 2.0);
 }
 
 #[test]
-fn a_toast_takes_the_band_from_the_bar() {
+fn a_toast_and_the_hud_bar_live_in_separate_bands() {
     let mut h = Hud::new();
     h.show(HudKind::Volume, 50, false, 0);
-    let mut bar_only = Vec::new();
-    h.draw(0, &mut bar_only);
-    let bars = bar_only.len();
-
     h.toast(Toast::StateSaved, 0);
-    let mut both = Vec::new();
-    h.draw(0, &mut both);
+
+    assert!(h.toast_view(0).is_some(), "the toast was dropped");
+    assert!(h.bar_alpha(0).is_some(), "the bar disappeared");
+    let (_, y, _, _) = toast_rect(Toast::StateSaved);
+    assert!(y < OUT_H as f32 / 4.0, "the toast left the top row");
+
+    // The stack sits the bar under the toast row; the HUD just blits at the
+    // row the caller hands it.
+    let bar_y = y + toast_box(Toast::StateSaved).1 as f32 + 8.0;
+    let mut out = Vec::new();
+    h.draw_bar_at(h.bar_alpha(0).expect("no bar"), bar_y, &mut out);
     assert!(
-        both.len() < bars,
-        "the bar is still drawn underneath the toast"
+        out.iter()
+            .any(|d| matches!(d, Draw::Rect { y, .. } if (*y - bar_y).abs() < 0.01)),
+        "the bar did not take the row it was given"
     );
 }
 
@@ -185,10 +191,13 @@ fn a_palette_banner_names_the_palette_without_its_boot_combo() {
     assert_eq!(Toast::Palette(p).text(Language::ZhCn), "GBC 深绿");
 }
 
-fn alarm_panel(h: &Hud, now: u64) -> Option<(f32, f32, [f32; 4])> {
-    let (_, _, want_w, want_h) = toast_rect(Toast::CardUnwritable);
+fn alarm_panel(h: &Hud) -> Option<(f32, f32, [f32; 4])> {
+    if !h.alarmed() {
+        return None;
+    }
+    let (_, at, want_w, want_h) = alarm_rect();
     let mut out = Vec::new();
-    h.draw(now, &mut out);
+    h.draw_alarm_at(at, &mut out);
     out.iter().rev().find_map(|d| match d {
         Draw::Rect {
             y, w, h, colour, ..
@@ -204,23 +213,21 @@ fn the_card_alarm_stays_up_until_it_is_cleared() {
     let mut h = Hud::new();
     h.set_alarm(true, 1_000);
     assert!(
-        alarm_panel(&h, 3_600_000).is_some(),
+        alarm_panel(&h).is_some(),
         "the alarm went away by itself"
     );
     h.set_alarm(false, 3_600_001);
-    let mut out = Vec::new();
-    h.draw(3_600_002, &mut out);
-    assert!(out.is_empty(), "the alarm outlived a write that landed");
+    assert!(!h.alarmed(), "the alarm outlived a write that landed");
 }
 
 #[test]
-fn the_card_alarm_is_a_flat_bottom_panel() {
+fn the_card_alarm_is_a_flat_top_panel() {
     let mut h = Hud::new();
     h.set_alarm(true, 0);
-    let (y, bh, _) = alarm_panel(&h, 0).expect("no alarm panel");
+    let (y, bh, _) = alarm_panel(&h).expect("no alarm panel");
     assert!(
-        y + bh > OUT_H as f32 * 0.7,
-        "the alarm panel is not in the lower part of the screen"
+        y + bh < OUT_H as f32 * 0.25,
+        "the alarm panel is not in the top notification stack"
     );
 }
 
@@ -231,7 +238,7 @@ fn a_second_failure_does_not_restart_the_panel() {
     h.set_alarm(true, 250);
     let mut fresh = Hud::new();
     fresh.set_alarm(true, 0);
-    assert_eq!(alarm_panel(&h, 500), alarm_panel(&fresh, 500));
+    assert_eq!(alarm_panel(&h), alarm_panel(&fresh));
 }
 
 #[test]
@@ -239,27 +246,12 @@ fn the_card_alarm_text_is_large_and_inside_its_band() {
     let alarm = toast_face(Toast::CardUnwritable, Language::ZhCn);
     let toast = toast_face(Toast::StateSaved, Language::ZhCn);
     assert!(alarm.h > toast.h && alarm.w > toast.w);
-    let (x, y, w, th) = toast_rect(Toast::CardUnwritable);
+    let (x, y, w, th) = alarm_rect();
     assert!(
-        y + th > OUT_H as f32 * 0.7,
-        "the alarm text is not in the lower part of the screen"
+        y + th < OUT_H as f32 * 0.25,
+        "the alarm text is not in the top notification stack"
     );
     assert_eq!(x + w / 2.0, OUT_W as f32 / 2.0);
-}
-
-#[test]
-fn the_card_alarm_is_drawn_over_the_volume_bar() {
-    let mut h = Hud::new();
-    h.set_alarm(true, 0);
-    h.show(HudKind::Volume, 50, false, 1_000);
-    let mut out = Vec::new();
-    h.draw(1_100, &mut out);
-    let (_, _, _, alarm_h) = toast_rect(Toast::CardUnwritable);
-    let alarm = out
-        .iter()
-        .position(|d| matches!(d, Draw::Rect { h, .. } if (*h - alarm_h).abs() < 0.01))
-        .expect("the bar hid the alarm");
-    assert!(alarm > 0, "the bar was not drawn under the alarm");
 }
 
 #[test]

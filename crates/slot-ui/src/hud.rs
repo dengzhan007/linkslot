@@ -1,9 +1,8 @@
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use slot_gfx::{Draw, TexId, OUT_W};
 use slot_store::{BLUE_LIGHT_MAX, BRIGHTNESS_MAX, VOLUME_MAX};
 
 use crate::icon::icon_box;
 use crate::switch_style as sw;
-use crate::toast::toast_rect;
 use crate::{Badge, Icon, Toast};
 
 pub type Millis = u64;
@@ -14,8 +13,9 @@ const FADE_MS: Millis = 250;
 
 pub const PLATE_H: f32 = 40.0;
 const HUD_PANEL_W: f32 = 320.0;
-const HUD_PANEL_H: f32 = 54.0;
-const HUD_PANEL_BOTTOM: f32 = 44.0;
+/// The volume/brightness/rewind bar's height; the top notification stack uses
+/// it to place the rows under each other.
+pub const HUD_BAR_H: f32 = 54.0;
 
 pub const HUD_ICON_PX: f32 = 24.0;
 pub const HUD_INK: [u8; 3] = [0xf5, 0xf2, 0xef];
@@ -188,6 +188,20 @@ impl Hud {
             .flatten()
     }
 
+    /// The toast still on screen and its fade alpha.  The top notification
+    /// layer (frontend) blits it; the HUD itself only owns the bar/badges and
+    /// the storage-card alarm.
+    pub fn toast_view(&self, now: Millis) -> Option<(Toast, f32)> {
+        let (toast, _) = self.said?;
+        let alpha = self.toast_alpha(now);
+        (alpha > 0.0).then_some((toast, alpha))
+    }
+
+    /// The uploaded face for `toast`, if the boot pass supplied it.
+    pub fn toast_face(&self, toast: Toast) -> Option<TexId> {
+        self.toasts.get(toast.index()).copied()
+    }
+
     pub fn show(&mut self, kind: HudKind, value: u8, muted: bool, now: Millis) {
         self.kind = kind;
         self.value = value;
@@ -232,17 +246,19 @@ impl Hud {
     }
 
     pub fn visible(&self, now: Millis) -> bool {
-        self.alpha(now) > 0.0
+        self.bar_alpha(now).is_some()
     }
 
-    pub fn draw(&self, now: Millis, out: &mut Vec<Draw>) {
+    /// The volume/brightness/rewind bar's fade alpha while it is on screen.
+    pub fn bar_alpha(&self, now: Millis) -> Option<f32> {
         let alpha = self.alpha(now);
-        let toast = self.toast_alpha(now);
-        if toast > 0.0 {
-            self.draw_toast(now, out);
-        } else if alpha > 0.0 {
-            self.draw_bar(alpha, out);
-        }
+        (alpha > 0.0).then_some(alpha)
+    }
+
+    /// The overlay that sits above every screen: only the link and fast-forward
+    /// badges stay here.  The bar/alarm are blitted by the caller in the top
+    /// notification stack ([`Hud::draw_bar_at`] / [`Hud::draw_alarm_at`]).
+    pub fn draw(&self, out: &mut Vec<Draw>) {
         let link = self
             .link
             .face_index()
@@ -251,20 +267,17 @@ impl Hud {
         if let Some(tex) = link.or(ff) {
             self.place_badge(tex, out);
         }
-        if let Some(since) = self.alarm {
-            self.draw_alarm(now.saturating_sub(since), out);
-        }
     }
 
-    fn draw_bar(&self, alpha: f32, out: &mut Vec<Draw>) {
+    /// Draw the volume/brightness/rewind panel with its top edge at `y`.
+    pub fn draw_bar_at(&self, alpha: f32, y: f32, out: &mut Vec<Draw>) {
         let x = (OUT_W as f32 - HUD_PANEL_W) / 2.0;
-        let y = OUT_H as f32 - HUD_PANEL_H - HUD_PANEL_BOTTOM;
         if let Some(tex) = self.panel {
             out.push(Draw::Tex {
                 x,
                 y,
                 w: HUD_PANEL_W,
-                h: HUD_PANEL_H,
+                h: HUD_BAR_H,
                 tex,
                 alpha,
             });
@@ -275,7 +288,7 @@ impl Hud {
                 x,
                 y,
                 w: HUD_PANEL_W,
-                h: HUD_PANEL_H,
+                h: HUD_BAR_H,
                 colour: faded(
                     [
                         border[0] as f32 / 255.0,
@@ -290,7 +303,7 @@ impl Hud {
                 x: x + 1.0,
                 y: y + 1.0,
                 w: HUD_PANEL_W - 2.0,
-                h: HUD_PANEL_H - 2.0,
+                h: HUD_BAR_H - 2.0,
                 colour: faded(
                     [
                         surface[0] as f32 / 255.0,
@@ -306,7 +319,7 @@ impl Hud {
             let (w, h) = icon_box(HUD_ICON_PX);
             out.push(Draw::Tex {
                 x: x + 13.0,
-                y: y + (HUD_PANEL_H - h as f32) / 2.0,
+                y: y + (HUD_BAR_H - h as f32) / 2.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -315,7 +328,7 @@ impl Hud {
         }
         self.draw_value(x + 45.0, y + 17.0, alpha, out);
         let track_x = x + 88.0;
-        let track_y = y + HUD_PANEL_H - 11.0;
+        let track_y = y + HUD_BAR_H - 11.0;
         out.push(Draw::Rect {
             x: track_x,
             y: track_y,
@@ -358,9 +371,12 @@ impl Hud {
         });
     }
 
-    fn draw_alarm(&self, _age: Millis, out: &mut Vec<Draw>) {
+    /// Draw the persistent storage-card alarm with its top edge at `y`.
+    pub fn draw_alarm_at(&self, y: f32, out: &mut Vec<Draw>) {
         let alarm = Toast::CardUnwritable;
-        let (x, y, w, h) = toast_rect(alarm);
+        let (w, h) = crate::toast::toast_box(alarm);
+        let (w, h) = (w as f32, h as f32);
+        let x = (OUT_W as f32 - w) / 2.0;
         if let Some(tex) = self.toasts.get(alarm.index()).copied() {
             out.push(Draw::Tex {
                 x,
@@ -397,32 +413,6 @@ impl Hud {
                 surface[2] as f32 / 255.0,
                 1.0,
             ],
-        });
-    }
-
-    fn draw_toast(&self, now: Millis, out: &mut Vec<Draw>) {
-        let alpha = self.toast_alpha(now);
-        if alpha <= 0.0 {
-            return;
-        }
-        let Some(tex) = self
-            .said
-            .and_then(|(t, _)| self.toasts.get(t.index()))
-            .copied()
-        else {
-            return;
-        };
-        let Some((said, _)) = self.said else {
-            return;
-        };
-        let (x, y, w, h) = toast_rect(said);
-        out.push(Draw::Tex {
-            x,
-            y,
-            w,
-            h,
-            tex,
-            alpha,
         });
     }
 

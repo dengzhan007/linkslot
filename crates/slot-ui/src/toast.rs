@@ -1,4 +1,4 @@
-use slot_gfx::{OUT_H, OUT_W};
+use slot_gfx::OUT_W;
 use slot_i18n::Language;
 use slot_store::GbPalette;
 
@@ -229,6 +229,11 @@ const TOAST_H: u32 = 22;
 const TOAST_PX: f32 = 14.0;
 const TOAST_MIN_PX: f32 = 11.0;
 
+/// A toast sits directly under the 36 px clock/battery strip: all notifications
+/// and the volume/brightness/rewind bar share this top stack.  No notice is
+/// left floating over the bottom key legend.
+pub const TOAST_TOP: f32 = 36.0;
+
 const ALARM_W: u32 = 462;
 const ALARM_H: u32 = 40;
 const ALARM_PX: f32 = 32.0;
@@ -262,7 +267,15 @@ fn setting(toast: Toast) -> Setting {
 pub fn toast_rect(toast: Toast) -> (f32, f32, f32, f32) {
     let (w, h) = toast_box(toast);
     let (w, h) = (w as f32, h as f32);
-    ((OUT_W as f32 - w) / 2.0, OUT_H as f32 - h - 44.0, w, h)
+    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+}
+
+/// The storage-card alarm: a persistent alert in the top notification stack,
+/// above the transient toast/notice rows.  It is not a bottom HUD element.
+pub fn alarm_rect() -> (f32, f32, f32, f32) {
+    let (w, h) = toast_box(Toast::CardUnwritable);
+    let (w, h) = (w as f32, h as f32);
+    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
 
 const TOAST_PAD: u32 = 9;

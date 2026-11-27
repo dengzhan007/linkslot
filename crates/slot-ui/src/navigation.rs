@@ -28,6 +28,11 @@ const PICKER_CELL_H: f32 = 56.0;
 const PICKER_GAP: f32 = 10.0;
 const PICKER_TOP: f32 = 110.0;
 
+/// The transfer-room card's face size.  The frontend draws it at this size, and
+/// the app reserves the same band above the shelf.
+pub const TRANSFER_HEADER_W: f32 = 664.0;
+pub const TRANSFER_HEADER_H: f32 = 76.0;
+
 /// The game-title heading shown at the top of the navigation overlay: white
 /// title type on a transparent face.  The shelf reuses this as an optional
 /// title strip, so it deliberately carries no menu accent bar.
@@ -189,8 +194,8 @@ pub fn transfer_header(
     content: usize,
     lang: Language,
 ) -> UndoFace {
-    const W: f32 = 664.0;
-    const H: f32 = 76.0;
+    const W: f32 = TRANSFER_HEADER_W;
+    const H: f32 = TRANSFER_HEADER_H;
     const CARD_H: f32 = 44.0;
     let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
     let mode = if host { HOST_MODE } else { JOIN_MODE };

@@ -134,6 +134,25 @@ pub const TRANSFER_MIN_VISIBLE_MS: Millis = 1_000;
 pub const HEADER_SLIDE_PX: f32 = 90.0;
 const HEADER_SLIDE_MS: Millis = 450;
 
+/// Where the frontend rests the transfer-room card (just below the 36 px
+/// clock/battery strip).  Its height comes from the shared face size.
+pub const TRANSFER_HEADER_Y: f32 = 40.0;
+/// Air kept between that card and a full-size cartridge in the room.
+const TRANSFER_HEADER_GAP: f32 = 8.0;
+/// Air between the rows of the top notification stack.
+const TOP_STACK_GAP: f32 = 8.0;
+
+/// Vertical slots of the top notification stack, top to bottom: the storage
+/// alarm, the notice/achievement card, the toast, then the volume/brightness/
+/// rewind bar.  Every row is optional; the stack closes the gaps.
+#[derive(Clone, Copy, Debug, Default)]
+struct TopStack {
+    alarm: Option<f32>,
+    notice: Option<f32>,
+    toast: Option<f32>,
+    bar: Option<f32>,
+}
+
 const EJECT_HOLD_S: f32 = 0.35;
 
 const POWER_ON_S: f32 = 0.22;
@@ -335,7 +354,7 @@ const SYNC_CYAN: [f32; 4] = [0.34, 0.89, 0.95, 1.0];
 
 /// The dimmed shelf behind the sync sheet.  The screen is deliberately still
 /// semi-transparent: the player can see the cartridge shelf they came from.
-const SYNC_PAGE_BG: [f32; 4] = [8.0 / 255.0, 8.0 / 255.0, 11.0 / 255.0, 0.66];
+const SYNC_PAGE_BG: [f32; 4] = [13.0 / 255.0, 13.0 / 255.0, 15.0 / 255.0, 0.72];
 #[allow(dead_code)]
 const SYNC_STAGE_BOX: (f32, f32, f32, f32) = (102.0, 180.0, 196.0, 110.0);
 
@@ -437,16 +456,15 @@ pub struct SyncFaces {
     pub result: Option<SyncFace>,
     /// The rounded card behind the result text, sized to that face.
     pub result_panel: Option<SyncFace>,
-    pub direction_upload: Option<SyncFace>,
-    pub direction_download: Option<SyncFace>,
-    pub side_local: Option<SyncFace>,
-    pub side_remote: Option<SyncFace>,
-    pub cloud_label: Option<SyncFace>,
-    pub target_label: Option<SyncFace>,
     pub rail_labels: [Option<SyncFace>; 5],
     pub progress_left: Option<SyncFace>,
+    /// The manual mod's real percentage, when it reports one.
     pub progress_right: Option<SyncFace>,
+    /// The `A 完成` hint in the settled state.
     pub completion_hint: Option<SyncFace>,
+    /// The `B 返回` hint in the settled "already up to date" state.
+    pub return_hint: Option<SyncFace>,
+    /// The `B 取消` hint while the sync runs.
     pub cancel_hint: Option<SyncFace>,
 }
 
@@ -456,28 +474,32 @@ pub struct SyncFaces {
 pub struct SyncTexts {
     /// Heading above the animation; empty while no animation owns the screen.
     pub title: String,
-    /// `《游戏名》` or `《游戏名》 · 手动同步`.
+    /// `《游戏名》`, with the direction or the completion suffix.
     pub subtitle: String,
     /// The current stage or result line.
     pub banner: String,
-    pub side_local: String,
-    pub side_remote: String,
-    pub cloud_label: String,
-    pub target_label: String,
-    /// Stage-rail captions (network / cloud or link / transfer / verify / done).
+    /// Stage labels (network / cloud or link / transfer / verify / done).
     pub rail: [String; 5],
     pub progress_left: String,
     pub progress_right: String,
+    /// The settled state's action: `完成` (shown as `A 完成`).
     pub completion_hint: String,
 }
 
 /// The static artwork the frontend uploads once at boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncArt {
-    pub panel: SyncFace,
-    pub dot_done: SyncFace,
-    pub dot_active: SyncFace,
-    pub dot_pending: SyncFace,
+    pub card: SyncFace,
+    /// `ring[n]` is the ring with `n` completed stages; `[5]` is closed.
+    pub ring: [SyncFace; 6],
+    pub cloud: SyncFace,
+    pub target: SyncFace,
+    pub check: SyncFace,
+    pub arrow_up: SyncFace,
+    pub arrow_down: SyncFace,
+    pub seal: SyncFace,
+    pub head: SyncFace,
+    pub scan: SyncFace,
 }
 
 /// A screen rectangle: left, top, width, height.
@@ -1144,6 +1166,9 @@ pub struct TransferFaces {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransferArt {
     pub check: SyncFace,
+    pub badge: SyncFace,
+    pub arrow_right: SyncFace,
+    pub arrow_left: SyncFace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8074,6 +8099,7 @@ impl App {
             face: self.transfer_blank_face.map(|(tex, _, _)| tex),
             rest,
             scale,
+            lift: self.transfer_preview_lift(cart.platform),
             seat,
             alert: None,
             dim: seat,
@@ -8085,6 +8111,9 @@ impl App {
     }
 
 
+    /// The transfer card: a flat 560×344 sheet with a two-device link, the real
+    /// bytes and the per-item checks. The card keeps the room dimmed and the
+    /// cartridge in the slot.
     fn draw_cart_transfer(&self, out: &mut Vec<Draw>) {
         let Some(transfer) = &self.transfer else {
             return;
@@ -8099,7 +8128,6 @@ impl App {
             return;
         }
         if self.transfer_insert_at.is_some() {
-            // Let the normal insert animation own the screen first.
             return;
         }
         let Some(faces) = self.transfer_faces.as_ref() else {
@@ -8119,7 +8147,7 @@ impl App {
             (now.saturating_sub(start) as f32 / 160.0).clamp(0.0, 1.0)
         });
         let alpha = (slot_ui::ease(open) * (1.0 - slot_ui::ease(close))).clamp(0.0, 1.0);
-        let dy = 12.0 * (1.0 - slot_ui::ease(open)) + 8.0 * slot_ui::ease(close);
+        let dy = 10.0 * (1.0 - slot_ui::ease(open)) + 8.0 * slot_ui::ease(close);
         let (dx, top) = slot_ui::transfer_docket::DOCKET_AT;
         let top = top + dy;
 
@@ -8132,7 +8160,37 @@ impl App {
             alpha,
         });
 
-        if !matches!(view.flow, TransferFlow::Waiting) {
+        // The cartridge thumbnail: the incoming preview while receiving, the
+        // local source face while sending.  The frame itself is baked.
+        if let Some(tex) = self.transfer_thumb_face() {
+            let (x, y, w, h) = slot_ui::transfer_docket::CARD_INNER;
+            out.push(Draw::Tex {
+                x,
+                y: y + dy,
+                w,
+                h,
+                tex,
+                alpha,
+            });
+        }
+
+        let accent = slot_ui::switch_style::accent();
+        let accent = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+            alpha,
+        ];
+        let edge = slot_ui::transfer_docket::PAPER_EDGE;
+        let edge = [
+            edge[0] as f32 / 255.0,
+            edge[1] as f32 / 255.0,
+            edge[2] as f32 / 255.0,
+            alpha,
+        ];
+        let waiting = matches!(view.flow, TransferFlow::Waiting);
+
+        if !waiting {
             if let Some(percent) = faces.percent.filter(|face| face.w > 0 && face.h > 0) {
                 out.push(Draw::Tex {
                     x: slot_ui::transfer_docket::PERCENT_AT.0,
@@ -8154,17 +8212,6 @@ impl App {
                 });
             }
             let (bx, by, bw, bh) = slot_ui::transfer_docket::BAR;
-            let accent = if view.host {
-                slot_ui::transfer_docket::HOST_DOT
-            } else {
-                slot_ui::transfer_docket::JOIN_DOT
-            };
-            let accent = [
-                accent[0] as f32 / 255.0,
-                accent[1] as f32 / 255.0,
-                accent[2] as f32 / 255.0,
-                alpha,
-            ];
             let filled = bw * view.percent.min(100) as f32 / 100.0;
             if filled > 0.0 {
                 out.push(Draw::Rect {
@@ -8174,43 +8221,60 @@ impl App {
                     h: bh,
                     colour: accent,
                 });
-                out.push(Draw::Rect {
-                    x: bx + 2.0,
-                    y: by + 1.0 + dy,
-                    w: (filled - 4.0).max(0.0),
-                    h: 1.0,
-                    colour: [0.96, 0.54, 0.57, 0.55 * alpha],
-                });
             }
         }
 
-        // Per-item check boxes and the current item's own progress.  The paper
-        // already carries the labels and sizes; this layer only changes state.
-        let accent = if view.host {
-            slot_ui::transfer_docket::HOST_DOT
-        } else {
-            slot_ui::transfer_docket::JOIN_DOT
-        };
-        let accent = [
-            accent[0] as f32 / 255.0,
-            accent[1] as f32 / 255.0,
-            accent[2] as f32 / 255.0,
-            alpha,
-        ];
-        let edge = slot_ui::transfer_docket::PAPER_EDGE;
-        let edge = [
-            edge[0] as f32 / 255.0,
-            edge[1] as f32 / 255.0,
-            edge[2] as f32 / 255.0,
-            alpha,
-        ];
-        let faint = slot_ui::transfer_docket::PAPER_FAINT;
-        let faint = [
-            faint[0] as f32 / 255.0,
-            faint[1] as f32 / 255.0,
-            faint[2] as f32 / 255.0,
-            alpha,
-        ];
+        // The link: a red direction arrow and one moving data dot.
+        if !waiting {
+            if let Some(art) = self.transfer_art {
+                let arrow = if view.reverse {
+                    art.arrow_left
+                } else {
+                    art.arrow_right
+                };
+                if arrow.w > 0 && arrow.h > 0 {
+                    out.push(Draw::Tex {
+                        x: slot_ui::transfer_docket::ARROW_CENTRE.0 - arrow.w as f32 / 2.0,
+                        y: slot_ui::transfer_docket::ARROW_CENTRE.1 - arrow.h as f32 / 2.0 + dy,
+                        w: arrow.w as f32,
+                        h: arrow.h as f32,
+                        tex: arrow.tex,
+                        alpha,
+                    });
+                }
+                if !matches!(view.flow, TransferFlow::Done) {
+                    let phase = (now % 1_200) as f32 / 1_200.0;
+                    let (x0, x1) = (
+                        slot_ui::transfer_docket::LINK_X0,
+                        slot_ui::transfer_docket::LINK_X1,
+                    );
+                    let x = if view.reverse {
+                        x1 - (x1 - x0) * phase
+                    } else {
+                        x0 + (x1 - x0) * phase
+                    };
+                    let trail = if view.reverse { 4.0 } else { -4.0 };
+                    let y = slot_ui::transfer_docket::LINK_Y;
+                    out.push(Draw::Rect {
+                        x: x + trail - 1.0,
+                        y: y + dy - 0.5,
+                        w: 2.0,
+                        h: 1.0,
+                        colour: [1.0, 1.0, 1.0, 0.35 * alpha],
+                    });
+                    out.push(Draw::Rect {
+                        x: x - 2.0,
+                        y: y + dy - 2.0,
+                        w: 4.0,
+                        h: 4.0,
+                        colour: accent,
+                    });
+                }
+            }
+        }
+
+        // Per-item checks / current dot / pending ring, plus the current item's
+        // own 2 px progress bar.  The labels and sizes are baked in the card.
         let check = self.transfer_art.map(|art| art.check);
         let mut rows = [0usize; 2];
         for asset in &view.assets {
@@ -8234,7 +8298,8 @@ impl App {
                     slot_ui::transfer_docket::COL_R_RIGHT,
                 )
             };
-            let y = slot_ui::transfer_docket::ROW_Y[index] + slot_ui::transfer_docket::CHECK_DY
+            let y = slot_ui::transfer_docket::ROW_Y[index]
+                + slot_ui::transfer_docket::CHECK_DY
                 + dy;
             if asset.progress >= 1000 {
                 if let Some(check) = check.filter(|face| face.w > 0) {
@@ -8247,68 +8312,93 @@ impl App {
                         alpha,
                     });
                 }
-            } else {
-                let colour = if asset.progress > 0 { accent } else { faint };
+                continue;
+            }
+            // A 10 px 1 px ring for both the current and the pending row.
+            out.push(Draw::Rect {
+                x,
+                y,
+                w: 10.0,
+                h: 1.0,
+                colour: edge,
+            });
+            out.push(Draw::Rect {
+                x,
+                y: y + 9.0,
+                w: 10.0,
+                h: 1.0,
+                colour: edge,
+            });
+            out.push(Draw::Rect {
+                x,
+                y: y + 1.0,
+                w: 1.0,
+                h: 8.0,
+                colour: edge,
+            });
+            out.push(Draw::Rect {
+                x: x + 9.0,
+                y: y + 1.0,
+                w: 1.0,
+                h: 8.0,
+                colour: edge,
+            });
+            if asset.progress > 0 {
                 out.push(Draw::Rect {
-                    x,
-                    y,
-                    w: 10.0,
-                    h: 1.0,
-                    colour,
+                    x: x + 3.0,
+                    y: y + 3.0,
+                    w: 4.0,
+                    h: 4.0,
+                    colour: accent,
+                });
+                let track_x = x + 16.0;
+                let track_w = (right - track_x - slot_ui::transfer_docket::MINI_BAR_RIGHT)
+                    .max(2.0);
+                let track_y = y + slot_ui::transfer_docket::MINI_BAR_DY;
+                out.push(Draw::Rect {
+                    x: track_x,
+                    y: track_y,
+                    w: track_w,
+                    h: 2.0,
+                    colour: edge,
                 });
                 out.push(Draw::Rect {
-                    x,
-                    y: y + 9.0,
-                    w: 10.0,
-                    h: 1.0,
-                    colour,
+                    x: track_x,
+                    y: track_y,
+                    w: (track_w * asset.progress as f32 / 1000.0).max(2.0),
+                    h: 2.0,
+                    colour: accent,
                 });
-                out.push(Draw::Rect {
-                    x,
-                    y: y + 1.0,
-                    w: 1.0,
-                    h: 8.0,
-                    colour,
-                });
-                out.push(Draw::Rect {
-                    x: x + 9.0,
-                    y: y + 1.0,
-                    w: 1.0,
-                    h: 8.0,
-                    colour,
-                });
-                if asset.progress > 0 {
-                    out.push(Draw::Rect {
-                        x: x + 3.0,
-                        y: y + 4.0,
-                        w: 4.0,
-                        h: 4.0,
-                        colour: accent,
-                    });
-                    let track_x = x + 16.0;
-                    let track_w = (right - track_x - slot_ui::transfer_docket::MINI_BAR_RIGHT)
-                        .max(2.0);
-                    let track_y =
-                        slot_ui::transfer_docket::ROW_Y[index] + slot_ui::transfer_docket::MINI_BAR_DY
-                            + dy;
-                    out.push(Draw::Rect {
-                        x: track_x,
-                        y: track_y,
-                        w: track_w,
-                        h: 2.0,
-                        colour: edge,
-                    });
-                    out.push(Draw::Rect {
-                        x: track_x,
-                        y: track_y,
-                        w: (track_w * asset.progress as f32 / 1000.0).max(2.0),
-                        h: 2.0,
-                        colour: accent,
+            }
+        }
+
+        // Completion badge in the status row, to the right of the text.
+        if matches!(view.flow, TransferFlow::Done) {
+            if let Some(art) = self.transfer_art {
+                let badge = art.badge;
+                if badge.w > 0 && badge.h > 0 {
+                    out.push(Draw::Tex {
+                        x: slot_ui::transfer_docket::BADGE_CENTRE.0 - badge.w as f32 / 2.0,
+                        y: slot_ui::transfer_docket::BADGE_CENTRE.1 - badge.h as f32 / 2.0 + dy,
+                        w: badge.w as f32,
+                        h: badge.h as f32,
+                        tex: badge.tex,
+                        alpha,
                     });
                 }
             }
         }
+    }
 
+    /// The face of the cartridge shown in the transfer card: the incoming
+    /// preview while receiving, otherwise the source cartridge on the shelf.
+    fn transfer_thumb_face(&self) -> Option<TexId> {
+        if let Some((tex, _, _)) = self.transfer_blank_face {
+            return Some(tex);
+        }
+        let stem = self.transfer_insert_stem.as_deref()?;
+        let (_, face) = self.shelf().find(stem)?;
+        face
     }
 
     /// Build the achievement list for the cart currently under the cursor and
@@ -11662,7 +11752,7 @@ impl App {
             // Keep transient feedback (for example a failed delete) visible on
             // the intro, where the general HUD pass below is not reached.
             if self.hud.toast_visible(self.now()) {
-                self.hud.draw(self.now(), out);
+                self.hud.draw(out);
             }
             // The confirmation lives above the intro, and the intro branch
             // returns before the general overlay section below.
@@ -11739,13 +11829,23 @@ impl App {
             Phase::Shelf => {
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
                 let plate = self.collection_slot_back(kind);
+                // The transfer room keeps its card over the shelf; the whole
+                // row drops below it so a tall FC/GB/SFC/MD cartridge cannot
+                // rise into the card or its game chip.
+                let room_lift = self.transfer_shelf_lift();
                 self.draw_flat_shelf_ground(out);
                 match (self.core_picker_shown(), self.selected_stem()) {
                     (Some(picker), Some(stem)) => {
                         let open = ease(picker.openness(self.now()));
                         let dim = 1.0 + (CORE_PICKER_DIM - 1.0) * open;
-                        self.shelf()
-                            .draw_row(Some(stem), 0.0, CORE_PICKER_RECEDE * open, dim, out);
+                        self.shelf().draw_row_lifted(
+                            Some(stem),
+                            0.0,
+                            CORE_PICKER_RECEDE * open,
+                            dim,
+                            room_lift,
+                            out,
+                        );
                         draw_empty_slot_with(plate, out);
                     }
                     _ if self.transfer_seated => {
@@ -11778,7 +11878,8 @@ impl App {
                             .as_deref()
                             .filter(|stem| self.shelf().find(stem).is_some())
                         {
-                            self.shelf().draw_row(Some(stem), 0.0, seat, 0.55, out);
+                            self.shelf()
+                                .draw_row_lifted(Some(stem), 0.0, seat, 0.55, room_lift, out);
                             self.chrome_at(stem, seat, seat, out);
                         } else {
                             self.draw_transfer_preview(seat, out);
@@ -11818,8 +11919,14 @@ impl App {
                         } else {
                             1.0
                         };
-                        self.shelf()
-                            .draw_row(hidden, self.shelf_shake(), 0.0, shelf_dim, out);
+                        self.shelf().draw_row_lifted(
+                            hidden,
+                            self.shelf_shake(),
+                            0.0,
+                            shelf_dim,
+                            room_lift,
+                            out,
+                        );
                         if hidden.is_none() {
                             self.draw_favorite_star(out);
                         }
@@ -11879,7 +11986,11 @@ impl App {
                     || self.transfer_view().is_some()
                     || !matches!(self.shelf_sync, ShelfSync::Idle);
                 if !covered {
-                    self.draw_shelf_playtime(out);
+                    // In the transfer room the row sits low enough to meet the
+                    // slot; its playtime plate would land on the cartridge.
+                    if self.transfer.is_none() {
+                        self.draw_shelf_playtime(out);
+                    }
                     // The room has its own keys: A sends the selected cart and
                     // M leaves.  The shelf's Y/X/B hints would be dead there.
                     let legend = if self.transfer.is_some() {
@@ -11892,7 +12003,7 @@ impl App {
             }
             Phase::About => {
                 draw_about(self.about_face, out);
-                self.hud.draw(self.now(), out);
+                self.hud.draw(out);
                 return;
             }
             Phase::Inserting { cart, resumed, .. } => {
@@ -11962,7 +12073,7 @@ impl App {
             self.draw_game_menu(menu, out);
         }
         self.draw_cart_transfer(out);
-        self.hud.draw(self.now(), out);
+        self.hud.draw(out);
         if self.link_popup_open() {
             if let Some((tex, _, _)) = self.link_confirm_face {
                 out.push(Draw::Tex {
@@ -12051,6 +12162,7 @@ impl App {
             face,
             rest,
             scale,
+            lift: self.transfer_shelf_lift(),
             seat,
             alert: self.alert_face.filter(|_| alpha > 0.0).map(|t| (t, alpha)),
             dim,
@@ -14934,24 +15046,22 @@ impl App {
         ) {
             return SyncTexts::default();
         }
-        let side_local = slot_i18n::t(lang, "device.app.sync.side_this").to_string();
-        let side_cloud = slot_i18n::t(lang, "device.app.sync.side_cloud").to_string();
-        let side_target = slot_i18n::t(lang, "device.app.sync.side_target").to_string();
-        let cloud_label = slot_i18n::t(lang, "device.app.sync.cloud_label").to_string();
-        let target_label = slot_i18n::t(lang, "device.app.sync.target").to_string();
         match &self.shelf_sync {
             ShelfSync::Running {
                 stage,
                 request,
                 progress,
                 progress_label,
+                direction,
                 ..
             } => {
                 let manual = request.mode == SyncRequestMode::Mods;
                 let show_cloud = request.ui.as_ref().map_or(true, |ui| ui.show_cloud);
+                let subtitle_direction =
+                    (*direction).or_else(|| Self::ui_direction(request.ui.as_ref()));
                 SyncTexts {
                     title: Self::sync_title(lang, request.ui.as_ref()),
-                    subtitle: self.sync_subtitle(lang, manual),
+                    subtitle: self.sync_subtitle(lang, manual, subtitle_direction, false),
                     banner: stage.map_or_else(
                         || {
                             if manual {
@@ -14962,14 +15072,6 @@ impl App {
                         },
                         |stage| stage.line().to_string(),
                     ),
-                    side_local: side_local.clone(),
-                    side_remote: if show_cloud {
-                        side_cloud.clone()
-                    } else {
-                        side_target.clone()
-                    },
-                    cloud_label: cloud_label.clone(),
-                    target_label: target_label.clone(),
                     rail: Self::sync_rail_labels(lang, show_cloud),
                     progress_left: if manual {
                         progress_label
@@ -15004,26 +15106,25 @@ impl App {
                 text,
                 ui,
                 manual,
+                direction,
+                noop,
                 ..
             } => {
                 let show_cloud = ui.as_ref().map_or(true, |ui| ui.show_cloud);
+                let subtitle_direction =
+                    direction.or_else(|| Self::ui_direction(ui.as_ref()));
                 SyncTexts {
                     title: Self::sync_title(lang, ui.as_ref()),
-                    subtitle: self.sync_subtitle(lang, *manual),
+                    subtitle: self.sync_subtitle(lang, *manual, subtitle_direction, true),
                     banner: text.clone(),
-                    side_local,
-                    side_remote: if show_cloud {
-                        side_cloud
-                    } else {
-                        side_target
-                    },
-                    cloud_label,
-                    target_label,
                     rail: Self::sync_rail_labels(lang, show_cloud),
-                    progress_left: Self::sync_stage_counter(lang, 5),
+                    progress_left: if *noop {
+                        slot_i18n::t(lang, "device.app.sync.latest").to_string()
+                    } else {
+                        Self::sync_stage_counter(lang, 5)
+                    },
                     progress_right: String::new(),
-                    completion_hint: slot_i18n::t(lang, "device.app.sync.return_soon")
-                        .to_string(),
+                    completion_hint: slot_i18n::t(lang, "device.app.sync.rail.done").to_string(),
                 }
             }
             ShelfSync::Result { text, .. } => SyncTexts {
@@ -15032,13 +15133,10 @@ impl App {
             },
             ShelfSync::Connecting { .. } => SyncTexts {
                 title: slot_i18n::t(lang, "device.app.sync.title").to_string(),
-                subtitle: self.sync_subtitle(lang, false),
+                subtitle: self.sync_subtitle(lang, false, None, false),
                 banner: slot_i18n::t(lang, "device.app.sync.connecting").to_string(),
-                side_local,
-                side_remote: side_cloud,
-                cloud_label,
-                target_label,
                 rail: Self::sync_rail_labels(lang, true),
+                progress_left: Self::sync_stage_counter(lang, 1),
                 ..SyncTexts::default()
             },
             ShelfSync::Ejecting { text, .. } => SyncTexts {
@@ -15053,6 +15151,12 @@ impl App {
             | ShelfSync::Swapping { .. }
             | ShelfSync::Choice { .. } => SyncTexts::default(),
         }
+    }
+
+    /// The direction a manual mod declared, used until the CLI reports one.
+    fn ui_direction(ui: Option<&slot_mods::ActionUi>) -> Option<Direction> {
+        ui.and_then(|ui| ui.direction.as_deref())
+            .and_then(Direction::parse)
     }
 
     /// The sheet's title: the mod's declare title, or the built-in cloud title.
@@ -15070,8 +15174,14 @@ impl App {
         }
     }
 
-    /// `《游戏名》` or `《游戏名》 · 手动同步`.
-    fn sync_subtitle(&self, lang: Language, manual: bool) -> String {
+    /// `《游戏名》`, plus the direction or the completion suffix when known.
+    fn sync_subtitle(
+        &self,
+        lang: Language,
+        manual: bool,
+        direction: Option<Direction>,
+        settled: bool,
+    ) -> String {
         let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
             return String::new();
         };
@@ -15085,7 +15195,23 @@ impl App {
         } else {
             "device.app.sync.subtitle"
         };
-        slot_i18n::t_args(lang, key, &[("game", game)])
+        let base = slot_i18n::t_args(lang, key, &[("game", game)]);
+        let suffix = if settled {
+            Some(slot_i18n::t(lang, "device.app.sync.rail.done").to_string())
+        } else {
+            direction.map(|direction| match direction {
+                Direction::Upload => {
+                    slot_i18n::t(lang, "device.app.sync.direction_upload").to_string()
+                }
+                Direction::Download => {
+                    slot_i18n::t(lang, "device.app.sync.direction_download").to_string()
+                }
+            })
+        };
+        match suffix {
+            Some(suffix) if !suffix.is_empty() => format!("{base} · {suffix}"),
+            _ => base,
+        }
     }
 
     fn sync_rail_labels(lang: Language, show_cloud: bool) -> [String; 5] {
@@ -15720,9 +15846,82 @@ impl App {
         self.hud.toast_visible(self.now())
     }
 
+    /// The toast currently on screen and its fade alpha.  The frontend draws it
+    /// in the top notification layer, over the shelf/room headings.
+    pub fn hud_toast_view(&self) -> Option<(Toast, f32)> {
+        self.hud.toast_view(self.now())
+    }
+
+    /// The uploaded face for a toast, if the boot face pass supplied it.
+    pub fn hud_toast_face(&self, toast: Toast) -> Option<TexId> {
+        self.hud.toast_face(toast)
+    }
+
+    /// Layout of the top notification stack.  Every notification/HUD row shares
+    /// the same top area; the priority order is alarm, notice/achievement,
+    /// toast, then the volume/brightness/rewind bar.
+    fn top_stack(&self) -> TopStack {
+        let now = self.now();
+        let mut y = slot_ui::TOAST_TOP;
+        let mut stack = TopStack::default();
+        if self.hud.alarmed() {
+            stack.alarm = Some(y);
+            y += slot_ui::toast_box(Toast::CardUnwritable).1 as f32 + TOP_STACK_GAP;
+        }
+        if self.notice_view().is_some() {
+            stack.notice = Some(y);
+            y += slot_ui::notice::NOTICE_H + TOP_STACK_GAP;
+        }
+        if self.hud.toast_view(now).is_some() {
+            stack.toast = Some(y);
+            y += slot_ui::toast_box(Toast::StateSaved).1 as f32 + TOP_STACK_GAP;
+        }
+        if self.hud.bar_alpha(now).is_some() {
+            stack.bar = Some(y);
+        }
+        stack
+    }
+
+    /// Top edge of the notice/achievement card, when one is on screen.
+    pub fn notice_top(&self) -> Option<f32> {
+        self.top_stack().notice
+    }
+
+    /// Top edge of the transient toast, when one is on screen.
+    pub fn toast_top(&self) -> Option<f32> {
+        self.top_stack().toast
+    }
+
+    /// True while any row of the top notification stack is on screen.  The
+    /// shelf/folder/room headings step aside so their edges cannot peek out
+    /// around the stack.
+    pub fn top_notification_up(&self) -> bool {
+        let stack = self.top_stack();
+        stack.alarm.is_some()
+            || stack.notice.is_some()
+            || stack.toast.is_some()
+            || stack.bar.is_some()
+    }
+
+    /// Blit the app-owned rows (alarm, control bar) of the top stack.  The
+    /// frontend calls this right after the notice/toast so all four rows share
+    /// one layer above the headings and menus.
+    pub fn draw_top_hud(&self, out: &mut Vec<Draw>) {
+        let stack = self.top_stack();
+        let now = self.now();
+        if let Some(y) = stack.alarm {
+            self.hud.draw_alarm_at(y, out);
+        }
+        if let Some(y) = stack.bar {
+            if let Some(alpha) = self.hud.bar_alpha(now) {
+                self.hud.draw_bar_at(alpha, y, out);
+            }
+        }
+    }
+
     /// The room header's vertical offset: negative while it drops in from
     /// above or lifts back out, zero at rest.  The frontend adds it to the
-    /// header's normal y (`14`).
+    /// header's normal y ([`TRANSFER_HEADER_Y`]).
     pub fn transfer_header_offset(&self) -> f32 {
         if let Some(at) = self.transfer_leaving_at {
             let t = (self.now().saturating_sub(at) as f32 / HEADER_SLIDE_MS as f32)
@@ -15737,6 +15936,57 @@ impl App {
         -(1.0 - ease(t)) * HEADER_SLIDE_PX
     }
 
+    /// How much of the room's shelf drop has landed.  The shelf follows the
+    /// header's own slide: zero while the card is still off-screen (or a toast
+    /// covers it), one at rest, and back to zero as the card lifts out.
+    fn transfer_header_reveal(&self) -> f32 {
+        let Some(at) = self.transfer_header_at else {
+            return 0.0;
+        };
+        let now = self.now();
+        let span = HEADER_SLIDE_MS as f32;
+        let enter = ease(((now.saturating_sub(at)) as f32 / span).clamp(0.0, 1.0));
+        let leave = self.transfer_leaving_at.map_or(0.0, |left| {
+            ease(((now.saturating_sub(left)) as f32 / span).clamp(0.0, 1.0))
+        });
+        enter * (1.0 - leave)
+    }
+
+    /// The screen height the room card needs above a full-size cartridge.
+    fn transfer_header_clear(&self) -> f32 {
+        TRANSFER_HEADER_Y + slot_ui::navigation::TRANSFER_HEADER_H + TRANSFER_HEADER_GAP
+    }
+
+    /// How far the room's shelf row sits below its normal resting pose.  Tall
+    /// cassettes (GB, FC, SFC, MD) are centred high enough to meet the room card
+    /// and its game chip; dropping the whole row keeps every platform clear and
+    /// keeps the row's own alignment.  A mixed rack (recents / favourites) uses
+    /// the tallest cassette's drop so scrolling never moves the row.
+    fn transfer_shelf_lift(&self) -> f32 {
+        if !matches!(self.phase, Phase::Shelf) || self.transfer.is_none() {
+            return 0.0;
+        }
+        let clear = self.transfer_header_clear();
+        let drop = match self.shelves[self.shelf_at].0.platform() {
+            Some(platform) => slot_ui::drop_to_clear(platform, clear),
+            None => Platform::ALL
+                .iter()
+                .map(|platform| slot_ui::drop_to_clear(*platform, clear))
+                .fold(0.0_f32, f32::max),
+        };
+        drop * self.transfer_header_reveal()
+    }
+
+    /// The lift for a cartridge that is not on the shelf row (the receiving
+    /// side's blank preview): it follows the offer's own platform.
+    fn transfer_preview_lift(&self, platform: Platform) -> f32 {
+        if !matches!(self.phase, Phase::Shelf) || self.transfer.is_none() {
+            return 0.0;
+        }
+        slot_ui::drop_to_clear(platform, self.transfer_header_clear())
+            * self.transfer_header_reveal()
+    }
+
     /// Arm the room header's drop-in once it is actually drawable (after any
     /// "connected" toast), and finish an exit slide when its beat is over.
     fn poll_transfer_header_anim(&mut self) {
@@ -15744,10 +15994,10 @@ impl App {
         if self.transfer.is_none() {
             // The room is gone; the next one starts its own drop-in.
             self.transfer_header_at = None;
-        } else if self.transfer_header().is_some() && !self.hud.toast_visible(now) {
-            // A panel or the progress screen may cover the header for a
-            // while; keep the original stamp so it does not re-slide after
-            // every cartridge.
+        } else if self.transfer_header().is_some() && !self.top_notification_up() {
+            // A panel, the progress screen or a top notification row may cover
+            // the header for a while; keep the original stamp so it does not
+            // re-slide after every cartridge.
             self.transfer_header_at.get_or_insert(now);
         }
         if let Some(at) = self.transfer_leaving_at {
@@ -16739,7 +16989,8 @@ impl App {
     /// The selected cart's screen rectangle, matching `Shelf::draw_row`.
     fn selected_cart_rect(&self) -> Option<(usize, Platform, SyncRect)> {
         let cart = self.shelf().carts.get(self.shelf().index)?;
-        let (x, y, w, h) = self.shelf().selected_rect()?;
+        let lift = self.transfer_shelf_lift();
+        let (x, y, w, h) = self.shelf().selected_rect_lifted(lift)?;
         Some((self.shelf().index, cart.platform, (x, y, w, h)))
     }
 
@@ -17309,8 +17560,14 @@ impl App {
         ui: Option<&slot_mods::ActionUi>,
         out: &mut Vec<Draw>,
     ) {
+        // The settle beat starts one `SYNC_SETTLE_MS` before its deadline;
+        // that gives the ring-closing / check / seal animation its own clock.
+        let started = match &self.shelf_sync {
+            ShelfSync::Settling { until, .. } => until.saturating_sub(SYNC_SETTLE_MS),
+            _ => self.now(),
+        };
         self.draw_sync_anim(
-            self.now(),
+            started,
             direction,
             Some(SyncStage::Commit),
             ui,
@@ -17335,14 +17592,18 @@ impl App {
     /// sticker card, a short transfer lane and the stage rail.  The old
     /// neon-grid stage lived in its own visual world; this one uses the same
     /// charcoal / paper / red-accent vocabulary as the rest of the menus.
+    /// Sync Ring: a centred card, a five-stage ring around the cloud, one
+    /// status line, five stage labels and a single key hint.  The ring is the
+    /// only progress indicator; red marks the current segment, the direction
+    /// arrow and the completion seal.
     fn draw_sync_anim(
         &self,
         started: Millis,
         direction: Option<Direction>,
         stage: Option<SyncStage>,
-        _ui: Option<&slot_mods::ActionUi>,
+        ui: Option<&slot_mods::ActionUi>,
         settled: bool,
-        _noop: bool,
+        noop: bool,
         out: &mut Vec<Draw>,
     ) {
         let now = self.now();
@@ -17362,361 +17623,293 @@ impl App {
             (now.saturating_sub(start) as f32 / (SYNC_FADE_S * 1000.0)).clamp(0.0, 1.0)
         });
         let open_e = slot_ui::ease(open);
-        let line = [0x3au8, 0x3a, 0x42, 0xff];
+        let accent = slot_ui::switch_style::accent();
+        let edge = slot_ui::switch_style::surface_border();
+        // The stage that is live now: 0..=4 while running, 5 once settled.
+        let step = sync_stage_step(stage).unwrap_or(0).min(5) as usize;
+        let completed = if settled { 5 } else { step.saturating_sub(1) };
+        let settle_e = if settled {
+            slot_ui::ease(((now.saturating_sub(started) as f32) / 420.0).clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
         out.push(Draw::Tex {
-            x: 24.0,
-            y: 96.0,
-            w: 672.0,
-            h: 300.0,
-            tex: art.panel.tex,
+            x: 100.0,
+            y: 40.0,
+            w: art.card.w as f32,
+            h: art.card.h as f32,
+            tex: art.card.tex,
             alpha: open_e,
         });
+        // The project's red header spine and a 1 px divider.
         out.push(Draw::Rect {
-            x: 28.0,
-            y: 40.0,
-            w: 664.0,
-            h: 1.0,
+            x: 124.0,
+            y: 60.0,
+            w: 3.0,
+            h: 22.0,
             colour: [
-                line[0] as f32 / 255.0,
-                line[1] as f32 / 255.0,
-                line[2] as f32 / 255.0,
+                accent[0] as f32 / 255.0,
+                accent[1] as f32 / 255.0,
+                accent[2] as f32 / 255.0,
                 open_e,
             ],
         });
-        macro_rules! draw_face {
-            ($face:expr, $x:expr, $y:expr, $alpha:expr) => {{
-                if let Some(face) = $face.filter(|f| f.w > 0 && f.h > 0) {
-                    out.push(Draw::Tex {
-                        x: $x,
-                        y: $y,
-                        w: face.w as f32,
-                        h: face.h as f32,
-                        tex: face.tex,
-                        alpha: $alpha * open_e,
-                    });
-                }
-            }};
-        }
-        draw_face!(faces.title, 32.0, 48.0, 1.0);
-        draw_face!(faces.subtitle, 32.0, 82.0, 0.68);
-        draw_face!(faces.banner, 40.0, 112.0, 1.0);
-
-        // The local cartridge and the cloud/target endpoint.  Both are flat
-        // surfaces; the only movement is the packet on the rail between them.
-        let node = [0x1du8, 0x1d, 0x22, 0xff];
-        let edge = [0x3au8, 0x3a, 0x42, 0xff];
-        let active_stage = matches!(
-            stage,
-            Some(SyncStage::Upload | SyncStage::Download | SyncStage::Verify | SyncStage::Commit)
-        ) || settled;
-        let activity = if active_stage { [0x66, 0xe2, 0xba] } else { [0x74, 0x74, 0x7c] };
-        for (x, label, remote) in [
-            (40.0, faces.side_local, false),
-            (508.0, faces.side_remote, true),
-        ] {
-            out.push(Draw::Rect {
-                x,
-                y: 146.0,
-                w: 148.0,
-                h: 74.0,
-                colour: [
-                    edge[0] as f32 / 255.0,
-                    edge[1] as f32 / 255.0,
-                    edge[2] as f32 / 255.0,
-                    open_e,
-                ],
-            });
-            out.push(Draw::Rect {
-                x: x + 1.0,
-                y: 147.0,
-                w: 146.0,
-                h: 72.0,
-                colour: [
-                    node[0] as f32 / 255.0,
-                    node[1] as f32 / 255.0,
-                    node[2] as f32 / 255.0,
-                    open_e,
-                ],
-            });
-            // Small endpoint icon: a cartridge on the left, a cloud on the right.
-            let ink = if remote { activity } else { [0xf4, 0xf4, 0xf1] };
-            if remote {
-                for (ix, iy, iw, ih) in [
-                    (x + 112.0, 157.0, 18.0, 2.0),
-                    (x + 108.0, 159.0, 26.0, 6.0),
-                    (x + 112.0, 165.0, 18.0, 2.0),
-                ] {
-                    out.push(Draw::Rect {
-                        x: ix,
-                        y: iy,
-                        w: iw,
-                        h: ih,
-                        colour: [
-                            ink[0] as f32 / 255.0,
-                            ink[1] as f32 / 255.0,
-                            ink[2] as f32 / 255.0,
-                            open_e,
-                        ],
-                    });
-                }
-            } else {
-                out.push(Draw::Rect {
-                    x: x + 14.0,
-                    y: 158.0,
-                    w: 22.0,
-                    h: 30.0,
-                    colour: [0.96, 0.96, 0.95, open_e],
-                });
-                out.push(Draw::Rect {
-                    x: x + 18.0,
-                    y: 164.0,
-                    w: 14.0,
-                    h: 2.0,
-                    colour: [0.11, 0.11, 0.13, open_e],
-                });
-            }
-            if let Some(face) = label.filter(|f| f.w > 0 && f.h > 0) {
-                out.push(Draw::Tex {
-                    x: x + 10.0,
-                    y: 184.0,
-                    w: face.w as f32,
-                    h: face.h as f32,
-                    tex: face.tex,
-                    alpha: 0.72 * open_e,
-                });
-            }
-        }
-        // Rail and the moving packet.  Upload runs left-to-right and download
-        // right-to-left; verify/commit park the packet at the cloud endpoint.
-        let rail_y = 168.0;
-        let elapsed = now.saturating_sub(started) as f32;
-        let phase = (elapsed % 1400.0) / 1400.0;
-        let reverse = matches!(direction, Some(Direction::Download));
-        let parked = matches!(stage, Some(SyncStage::Verify | SyncStage::Commit)) || settled;
-
-        // A direction label sits in the gap above the rail; it disappears
-        // before the first network stage so the page does not imply motion
-        // that has not started.
-        let direction_face = match direction {
-            Some(Direction::Upload) => faces.direction_upload,
-            Some(Direction::Download) => faces.direction_download,
-            None => None,
-        };
-        if active_stage {
-            if let Some(face) = direction_face.filter(|f| f.w > 0 && f.h > 0) {
-                let label_x = 360.0 - (face.w as f32 + 24.0) / 2.0;
-                let label_y = 152.0;
-                out.push(Draw::Tex {
-                    x: label_x,
-                    y: label_y,
-                    w: face.w as f32,
-                    h: face.h as f32,
-                    tex: face.tex,
-                    alpha: open_e,
-                });
-                let arrow_x = if reverse {
-                    label_x - 14.0
-                } else {
-                    label_x + face.w as f32 + 4.0
-                };
-                let ink = [0.96, 0.96, 0.95, open_e];
-                out.push(Draw::Rect {
-                    x: arrow_x,
-                    y: label_y + 6.0,
-                    w: 10.0,
-                    h: 1.0,
-                    colour: ink,
-                });
-                let tip = if reverse { arrow_x } else { arrow_x + 10.0 };
-                for i in 0..4 {
-                    out.push(Draw::Rect {
-                        x: if reverse { tip + i as f32 } else { tip - i as f32 },
-                        y: label_y + 3.0 + i as f32,
-                        w: 1.0,
-                        h: 1.0,
-                        colour: ink,
-                    });
-                    out.push(Draw::Rect {
-                        x: if reverse { tip + i as f32 } else { tip - i as f32 },
-                        y: label_y + 9.0 - i as f32,
-                        w: 1.0,
-                        h: 1.0,
-                        colour: ink,
-                    });
-                }
-            }
-        }
-
         out.push(Draw::Rect {
-            x: 196.0,
-            y: rail_y,
-            w: 304.0,
-            h: 1.0,
-            colour: [0.23, 0.23, 0.26, open_e],
-        });
-        let travel_head = if parked {
-            500.0
-        } else {
-            196.0 + phase * 304.0
-        };
-        out.push(Draw::Rect {
-            x: 196.0,
-            y: rail_y,
-            w: (travel_head - 196.0).max(1.0),
+            x: 124.0,
+            y: 110.0,
+            w: 472.0,
             h: 1.0,
             colour: [
-                activity[0] as f32 / 255.0,
-                activity[1] as f32 / 255.0,
-                activity[2] as f32 / 255.0,
-                0.55 * open_e,
+                edge[0] as f32 / 255.0,
+                edge[1] as f32 / 255.0,
+                edge[2] as f32 / 255.0,
+                0.9 * open_e,
             ],
         });
-        out.push(Draw::Rect {
-            x: 196.0,
-            y: rail_y - 1.0,
-            w: (travel_head - 196.0).max(1.0),
-            h: 1.0,
-            colour: [0.92, 0.92, 0.90, 0.34 * open_e],
-        });
-
-        // Four packets with one-pixel trails make a continuous stream without
-        // introducing gradients or shadows.
-        if active_stage {
-            for i in 0..4 {
-                let travel = if parked {
-                    0.94
-                } else {
-                    let t = (phase + i as f32 * 0.25) % 1.0;
-                    if reverse { 1.0 - t } else { t }
-                };
-                let px = 196.0 + travel * 304.0;
-                let fade = if parked {
-                    0.55 + 0.45 * (phase * 2.0).sin().abs()
-                } else {
-                    0.35 + 0.65 * (1.0 - (travel - 0.5).abs() * 2.0)
-                };
-                if !parked {
-                    let trail_x = if reverse { px } else { px - 16.0 };
-                    out.push(Draw::Rect {
-                        x: trail_x,
-                        y: rail_y - 1.0,
-                        w: 16.0,
-                        h: 1.0,
-                        colour: [0.96, 0.96, 0.95, fade * 0.24 * open_e],
+        if let Some(face) = faces.title.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 136.0,
+                y: 54.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: open_e,
+            });
+        }
+        if let Some(face) = faces.subtitle.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 137.0,
+                y: 84.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: 0.68 * open_e,
+            });
+        }
+        // The five-stage ring.  Completion closes it into one white circle:
+        // the last segmented face fades out under the closed face.
+        let ring = art.ring[completed.min(5)];
+        if settled {
+            let close = slot_ui::ease((settle_e / 0.55).min(1.0));
+            if close < 0.999 {
+                let open_ring = art.ring[4];
+                if open_ring.w > 0 {
+                    out.push(Draw::Tex {
+                        x: 360.0 - open_ring.w as f32 / 2.0,
+                        y: 216.0 - open_ring.h as f32 / 2.0,
+                        w: open_ring.w as f32,
+                        h: open_ring.h as f32,
+                        tex: open_ring.tex,
+                        alpha: (1.0 - close) * open_e,
                     });
                 }
-                out.push(Draw::Rect {
-                    x: px,
-                    y: rail_y - 2.5,
-                    w: 5.0,
-                    h: 5.0,
-                    colour: [
-                        0.96,
-                        0.96,
-                        0.95,
-                        (fade * open_e).clamp(0.0, 1.0),
-                    ],
+            }
+            if ring.w > 0 && ring.h > 0 {
+                out.push(Draw::Tex {
+                    x: 360.0 - ring.w as f32 / 2.0,
+                    y: 216.0 - ring.h as f32 / 2.0,
+                    w: ring.w as f32,
+                    h: ring.h as f32,
+                    tex: ring.tex,
+                    alpha: close * open_e,
                 });
             }
-
-            // A 1px ring at the local/cloud end of the rail; the cloud ring
-            // peaks as the leading packet arrives.
-            let arrival = ((phase - 0.72) / 0.28).clamp(0.0, 1.0);
-            let cloud_ring = if parked {
-                0.55 + 0.25 * (phase * 6.28).sin().abs()
+        } else if ring.w > 0 && ring.h > 0 {
+            out.push(Draw::Tex {
+                x: 360.0 - ring.w as f32 / 2.0,
+                y: 216.0 - ring.h as f32 / 2.0,
+                w: ring.w as f32,
+                h: ring.h as f32,
+                tex: ring.tex,
+                alpha: open_e,
+            });
+        }
+        // The red head dot travels inside the current segment; on Verify it
+        // waits at the end so the scan has a clear target.
+        if !settled && completed < 5 {
+            let phase = if matches!(stage, Some(SyncStage::Verify)) {
+                0.8
             } else {
-                arrival
+                let t = (now.saturating_sub(started) % 1_200) as f32 / 1_200.0;
+                0.5 + 0.3 * (t * std::f32::consts::TAU).sin()
             };
-            let ring_alpha = if parked {
-                cloud_ring * 0.35 * open_e
-            } else if arrival > 0.0 {
-                (1.0 - arrival) * 0.55 * open_e
-            } else {
-                0.0
-            };
-            for step in 0..20 {
-                let angle = step as f32 / 20.0 * std::f32::consts::TAU;
-                let radius = 10.0 + 3.0 * cloud_ring;
-                out.push(Draw::Rect {
-                    x: 500.0 + radius * angle.cos(),
-                    y: rail_y + radius * angle.sin(),
-                    w: 1.0,
-                    h: 1.0,
-                    colour: [
-                        activity[0] as f32 / 255.0,
-                        activity[1] as f32 / 255.0,
-                        activity[2] as f32 / 255.0,
-                        ring_alpha,
-                    ],
+            let start = 270.0 + completed as f32 * 72.0 + 3.0;
+            let end = 270.0 + (completed as f32 + 1.0) * 72.0 - 3.0;
+            let angle = (start + (end - start) * phase).to_radians();
+            let x = 360.0 + 88.0 * angle.cos();
+            let y = 216.0 + 88.0 * angle.sin();
+            if art.head.w > 0 && art.head.h > 0 {
+                out.push(Draw::Tex {
+                    x: x - art.head.w as f32 / 2.0,
+                    y: y - art.head.h as f32 / 2.0,
+                    w: art.head.w as f32,
+                    h: art.head.h as f32,
+                    tex: art.head.tex,
+                    alpha: open_e,
                 });
-            }
-            // A quieter departure ring at the local endpoint.
-            if !parked {
-                let departure = (phase / 0.18).clamp(0.0, 1.0);
-                for step in 0..16 {
-                    let angle = step as f32 / 16.0 * std::f32::consts::TAU;
-                    let radius = 8.0 + 3.0 * departure;
-                    out.push(Draw::Rect {
-                        x: 196.0 + radius * angle.cos(),
-                        y: rail_y + radius * angle.sin(),
-                        w: 1.0,
-                        h: 1.0,
-                        colour: [0.96, 0.96, 0.95, (1.0 - departure) * 0.35 * open_e],
-                    });
-                }
             }
         }
-
-        let active = if settled {
-            5
+        // Cloud (or the manual mod's target), then the completion check.
+        let show_cloud = ui.map_or(true, |ui| ui.show_cloud);
+        let glyph = if show_cloud { art.cloud } else { art.target };
+        // The cloud breathes a little while the sync is live; the completion
+        // crossfade owns the alpha once the settle beat starts.
+        let breath = if settled {
+            1.0
         } else {
-            sync_stage_step(stage).map_or(0, u8::from)
+            let t = (now.saturating_sub(started) as f32 / 1_200.0) * std::f32::consts::TAU;
+            0.9 + 0.1 * (t.sin() * 0.5 + 0.5)
         };
-        for i in 0..5 {
-            let x = 44.0 + i as f32 * 128.0;
-            let lit = (i as u8) <= active;
-            let dot = if (i as u8) < active {
-                art.dot_done
-            } else if i as u8 == active {
-                art.dot_active
-            } else {
-                art.dot_pending
-            };
-            if dot.w > 0 && dot.h > 0 {
-                let size = 12.0;
-                out.push(Draw::Tex {
-                    x,
-                    y: 286.0,
-                    w: size,
-                    h: size,
-                    tex: dot.tex,
-                    alpha: if lit { open_e } else { 0.55 * open_e },
-                });
-            }
-            if let Some(label) = faces.rail_labels[i].filter(|f| f.w > 0 && f.h > 0) {
-                // Keep the caption centred on the 12px stage dot.
-                let label_y = 286.0 + (12.0 - label.h as f32) / 2.0;
-                out.push(Draw::Tex {
-                    x: x + 18.0,
-                    y: label_y,
-                    w: label.w as f32,
-                    h: label.h as f32,
-                    tex: label.tex,
-                    alpha: if lit { open_e } else { 0.55 * open_e },
-                });
-            }
-        }
-        draw_face!(faces.progress_left, 44.0, 344.0, 0.8);
-        if let Some(progress) = faces.progress_right.filter(|f| f.w > 0 && f.h > 0) {
-            draw_face!(Some(progress), 696.0 - progress.w as f32, 344.0, 1.0);
+        let cloud_alpha = (1.0 - settle_e) * open_e * breath;
+        if cloud_alpha > 0.001 && glyph.w > 0 && glyph.h > 0 {
+            out.push(Draw::Tex {
+                x: 360.0 - glyph.w as f32 / 2.0,
+                y: 216.0 - glyph.h as f32 / 2.0,
+                w: glyph.w as f32,
+                h: glyph.h as f32,
+                tex: glyph.tex,
+                alpha: cloud_alpha,
+            });
         }
         if settled {
-            draw_face!(faces.completion_hint, 44.0, 420.0, 0.8);
+            if settle_e > 0.001 && art.check.w > 0 {
+                out.push(Draw::Tex {
+                    x: 360.0 - art.check.w as f32 / 2.0,
+                    y: 216.0 - art.check.h as f32 / 2.0,
+                    w: art.check.w as f32,
+                    h: art.check.h as f32,
+                    tex: art.check.tex,
+                    alpha: settle_e * open_e,
+                });
+            }
+            if !noop {
+                let seal_e = slot_ui::ease(((settle_e - 0.35) / 0.65).clamp(0.0, 1.0));
+                if seal_e > 0.001 && art.seal.w > 0 {
+                    let scale = 1.2 - 0.2 * seal_e;
+                    let w = art.seal.w as f32 * scale;
+                    let h = art.seal.h as f32 * scale;
+                    out.push(Draw::Tex {
+                        x: 440.0 - w / 2.0,
+                        y: 162.0 - h / 2.0,
+                        w,
+                        h,
+                        tex: art.seal.tex,
+                        alpha: seal_e * open_e,
+                    });
+                }
+            }
+        }
+        // Direction: one arrow by the cloud, only once the direction is known.
+        if !settled {
+            if let Some(direction) = direction {
+                if matches!(
+                    stage,
+                    Some(SyncStage::Upload | SyncStage::Download | SyncStage::Verify)
+                ) {
+                    let (arrow, arrow_y) = match direction {
+                        Direction::Upload => (art.arrow_up, 178.0),
+                        Direction::Download => (art.arrow_down, 254.0),
+                    };
+                    if arrow.w > 0 && arrow.h > 0 {
+                        out.push(Draw::Tex {
+                            x: 360.0 - arrow.w as f32 / 2.0,
+                            y: arrow_y - arrow.h as f32 / 2.0,
+                            w: arrow.w as f32,
+                            h: arrow.h as f32,
+                            tex: arrow.tex,
+                            alpha: 0.9 * open_e,
+                        });
+                    }
+                }
+            }
+        }
+        // The verify scan pulses in place; it is one 1 px radial line.
+        if !settled && matches!(stage, Some(SyncStage::Verify)) && art.scan.w > 0 {
+            let t = (now.saturating_sub(started) % 600) as f32 / 600.0;
+            let pulse = 0.35 + 0.65 * (1.0 - (t * 2.0 - 1.0).abs());
+            out.push(Draw::Tex {
+                x: 360.0 - art.scan.w as f32 / 2.0,
+                y: 216.0 - art.scan.h as f32 / 2.0,
+                w: art.scan.w as f32,
+                h: art.scan.h as f32,
+                tex: art.scan.tex,
+                alpha: pulse * open_e,
+            });
+        }
+        // The single status line, centred under the ring.
+        if let Some(face) = faces.banner.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 360.0 - face.w as f32 / 2.0,
+                y: 314.0 - face.h as f32 / 2.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: open_e,
+            });
+        }
+        // The five stage labels: done dim, current white, later faint.
+        let labels_x = [208.0, 284.0, 360.0, 436.0, 512.0];
+        for (index, x) in labels_x.iter().enumerate() {
+            let alpha = if settled || index < completed {
+                0.6
+            } else if index == completed {
+                1.0
+            } else {
+                0.36
+            };
+            if let Some(face) = faces.rail_labels[index].filter(|f| f.w > 0 && f.h > 0) {
+                out.push(Draw::Tex {
+                    x: x - face.w as f32 / 2.0,
+                    y: 356.0 - face.h as f32 / 2.0,
+                    w: face.w as f32,
+                    h: face.h as f32,
+                    tex: face.tex,
+                    alpha: alpha * open_e,
+                });
+            }
+        }
+        // Footer: the stage counter or a manual mod's file count on the left,
+        // the one key hint that can actually do something on the right.
+        if let Some(face) = faces.progress_left.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 124.0,
+                y: 400.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: 0.6 * open_e,
+            });
+        }
+        if let Some(face) = faces.progress_right.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 540.0 - face.w as f32,
+                y: 400.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: 0.7 * open_e,
+            });
+        }
+        let hint = if settled {
+            if noop {
+                faces.return_hint
+            } else {
+                faces.completion_hint
+            }
         } else {
-            draw_face!(faces.cancel_hint, 44.0, 420.0, 0.8);
+            faces.cancel_hint
+        };
+        if let Some(face) = hint.filter(|f| f.w > 0 && f.h > 0) {
+            out.push(Draw::Tex {
+                x: 620.0 - 24.0 - face.w as f32,
+                y: 392.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: open_e,
+            });
         }
     }
-
 
     fn sync_open_rect(t: f32) -> (f32, f32, f32, f32) {
     let t = t.clamp(0.0, 1.0);
@@ -20326,6 +20519,72 @@ mod transfer_header_tests {
         app.tick_ms(left.saturating_add(HEADER_SLIDE_MS + 50));
         assert!(app.transfer.is_none(), "the room never closed");
     }
+
+    fn fc_cart() -> Cart {
+        Cart {
+            platform: Platform::Fc,
+            stem: "Mario".into(),
+            rom: "Games/FC/Mario.nes".into(),
+            label: None,
+            code: String::new(),
+            shell: None,
+            title: "MARIO".into(),
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    #[test]
+    fn a_transfer_room_drops_the_tall_carts_below_its_header() {
+        let mut app = App::new(vec![fc_cart()]);
+        app.phase = Phase::Shelf;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Shelf));
+        let now = app.now();
+        app.tick_ms(now);
+        assert_eq!(
+            app.transfer_shelf_lift(),
+            0.0,
+            "the row dropped before the room header came down"
+        );
+
+        app.tick_ms(now.saturating_add(HEADER_SLIDE_MS + 50));
+        let lift = app.transfer_shelf_lift();
+        assert!(lift > 0.0, "the room kept the FC cassette in its header");
+        let (_, _, (_, top, _, _)) = app.selected_cart_rect().expect("no selected cart");
+        let header_bottom = TRANSFER_HEADER_Y + slot_ui::navigation::TRANSFER_HEADER_H;
+        assert!(
+            top >= header_bottom,
+            "the FC cassette at {top} still meets the header ending at {header_bottom}"
+        );
+    }
+
+    #[test]
+    fn the_room_shelf_rises_when_the_header_lifts_out() {
+        let mut app = App::new(vec![fc_cart()]);
+        app.phase = Phase::Shelf;
+        app.transfer = Some(Transfer::stub(true, TransferStage::Shelf));
+        let now = app.now();
+        app.tick_ms(now);
+        app.tick_ms(now.saturating_add(HEADER_SLIDE_MS + 50));
+        let landed = app.transfer_shelf_lift();
+        assert!(landed > 0.0, "the room never dropped its shelf");
+
+        app.close_cart_transfer();
+        let left = app.now();
+        app.tick_ms(left.saturating_add(HEADER_SLIDE_MS / 2));
+        let rising = app.transfer_shelf_lift();
+        assert!(
+            rising < landed && rising > 0.0,
+            "the shelf jumped instead of following the lifting header: {rising} against {landed}"
+        );
+        app.tick_ms(left.saturating_add(HEADER_SLIDE_MS + 50));
+        assert!(app.transfer.is_none(), "the room never closed");
+        assert_eq!(
+            app.transfer_shelf_lift(),
+            0.0,
+            "the shelf stayed down after the room closed"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -20468,5 +20727,70 @@ mod favorite_star_tests {
         )
         .expect("no half-size star");
         assert!((full - 2.0 * half).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod notification_stack_tests {
+    use super::*;
+
+    fn stacked_app() -> App {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        let now = app.now();
+        app.hud.set_alarm(true, now);
+        app.say_notice("同步完成", "已拉取版本 7");
+        app.hud.toast(Toast::StateSaved, now);
+        app.hud.show(HudKind::Volume, 50, false, now);
+        app
+    }
+
+    #[test]
+    fn the_top_stack_orders_alarm_notice_toast_bar() {
+        let app = stacked_app();
+        let alarm_h = slot_ui::toast_box(Toast::CardUnwritable).1 as f32;
+        let notice_h = slot_ui::notice::NOTICE_H;
+        let toast_h = slot_ui::toast_box(Toast::StateSaved).1 as f32;
+        let alarm_y = slot_ui::TOAST_TOP;
+        let notice_y = alarm_y + alarm_h + 8.0;
+        let toast_y = notice_y + notice_h + 8.0;
+        let bar_y = toast_y + toast_h + 8.0;
+
+        assert_eq!(app.notice_top(), Some(notice_y));
+        assert_eq!(app.toast_top(), Some(toast_y));
+        assert!(app.top_notification_up());
+
+        let mut out = Vec::new();
+        app.draw_top_hud(&mut out);
+        assert!(
+            out.iter()
+                .any(|d| matches!(*d, Draw::Rect { y, .. } if (y - alarm_y).abs() < 0.01)),
+            "the alarm is not in the top row"
+        );
+        assert!(
+            out.iter()
+                .any(|d| matches!(*d, Draw::Rect { y, .. } if (y - bar_y).abs() < 0.01)),
+            "the control bar is not under the toast row"
+        );
+    }
+
+    #[test]
+    fn a_lone_toast_starts_at_the_top() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        let now = app.now();
+        app.hud.toast(Toast::StateSaved, now);
+        assert_eq!(app.toast_top(), Some(slot_ui::TOAST_TOP));
+        assert_eq!(app.notice_top(), None);
+        assert!(app.top_notification_up());
+    }
+
+    #[test]
+    fn a_plain_shelf_has_no_top_stack() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        assert!(!app.top_notification_up());
+        assert_eq!(app.notice_top(), None);
+        assert_eq!(app.toast_top(), None);
     }
 }

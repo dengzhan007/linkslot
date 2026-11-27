@@ -162,6 +162,7 @@
     "device.app.sync.pushed": "已推送版本 {version}",
     "device.app.sync.result": "{ok}已同步，{failed}失败：{reason}",
     "device.app.sync.return_soon": "即将返回",
+    "device.app.sync.latest": "云端没有新版本",
     "device.app.sync.running": "正在同步",
     "device.app.sync.side_cloud": "云端",
     "device.app.sync.side_local": "本地",
