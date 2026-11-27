@@ -50,8 +50,6 @@ const SYNC_SUBTITLE_PX: f32 = 11.0;
 const SYNC_SUBTITLE_MAX_W: f32 = 420.0;
 const SYNC_BANNER_PX: f32 = 20.0;
 const SYNC_BANNER_MAX_W: f32 = 460.0;
-const SYNC_RESULT_PX: f32 = 26.0;
-const SYNC_RESULT_MAX_W: f32 = 620.0;
 const SYNC_RAIL_PX: f32 = 9.0;
 const SYNC_RAIL_MAX_W: f32 = 60.0;
 const SYNC_FOOTER_PX: f32 = 9.0;
@@ -296,7 +294,7 @@ struct SyncTextCache {
     subtitle: Option<TexId>,
     banner: Option<TexId>,
     result: Option<TexId>,
-    result_panel: Option<TexId>,
+    status: Option<TexId>,
     rail_labels: [Option<TexId>; 5],
     progress_left: Option<TexId>,
     progress_right: Option<TexId>,
@@ -1224,22 +1222,63 @@ impl Frontend {
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
         app.set_toast_faces(toasts);
+        let lang = app.language();
         if self.hud_panel_tex.is_none() {
             let face = slot_ui::switch_style::rounded_face(
-                320,
-                54,
-                11.0,
+                378,
+                40,
+                12.0,
                 slot_ui::switch_style::surface(),
                 Some(slot_ui::switch_style::surface_border()),
             );
             self.hud_panel_tex = Some(compositor.create_texture(face.w, face.h, &face.rgba));
         }
         app.set_hud_panel_face(self.hud_panel_tex.expect("HUD panel texture"));
+        let labels = [
+            "device.app.hud.brightness",
+            "device.app.hud.blue_light",
+            "device.app.hud.volume",
+            "device.app.hud.rewind",
+        ]
+        .iter()
+        .map(|key| {
+            let face = slot_ui::line_face_coloured(
+                slot_i18n::t(lang, key),
+                140.0,
+                13.0,
+                slot_ui::HUD_INK,
+            );
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            (tex, face.w, face.h)
+        })
+        .collect();
+        app.set_hud_labels(labels);
+        let values = (0..=100u8)
+            .map(|value| {
+                let face = slot_ui::line_face_coloured(
+                    &value.to_string(),
+                    50.0,
+                    18.0,
+                    slot_ui::HUD_INK,
+                );
+                let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+                (tex, face.w, face.h)
+            })
+            .collect();
+        app.set_hud_value_faces(values);
+        let alarm_face = slot_ui::notice::notice_face(
+            slot_i18n::t(lang, "device.toast.card_unwritable"),
+            slot_i18n::t(lang, "device.toast.card_unwritable.detail"),
+            None,
+            lang,
+        );
+        let alarm_tex =
+            compositor.create_texture(alarm_face.w, alarm_face.h, &alarm_face.rgba);
+        app.set_hud_alarm_face(alarm_tex);
 
         // The shelf legend lives outside UiFaces, so it was uploaded only at
         // boot and kept the old language after a switch.  Rebuild it with the
         // same language as the freshly rebuilt menu.
-        let lang = self.session.app().language();
         let shelf_left = sized_legend_faces(
             compositor,
             &[
@@ -2356,6 +2395,7 @@ impl Frontend {
             }
         }
         self.draw_notice(compositor);
+        self.draw_sync_small();
         self.draw_toast();
         self.session.app().draw_top_hud(&mut self.draws);
         self.draw_network_overlays(compositor);
@@ -2428,6 +2468,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     /// HUD owns its timer and the uploaded face; this layer blits it after the
     /// headings so a shelf title, folder header or menu cannot paint over it.
     fn draw_toast(&mut self) {
+        if self.session.app().sync_small_active() {
+            return;
+        }
         let Some(top) = self.session.app().toast_top() else {
             return;
         };
@@ -2445,6 +2488,36 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             h,
             tex,
             alpha,
+        });
+    }
+
+    /// The sync result / manual-mod status: the small 378x40 row of the top
+    /// stack.  It replaces the old bottom result banner and the old dimmed
+    /// mods-running screen.
+    fn draw_sync_small(&mut self) {
+        let app = self.session.app();
+        if !app.sync_small_active() {
+            return;
+        }
+        let Some(top) = app.toast_top() else {
+            return;
+        };
+        let face = if app.sync_result_active() {
+            app.sync_result_face()
+        } else {
+            app.sync_status_face()
+        };
+        let Some(face) = face else {
+            return;
+        };
+        let x = (slot_gfx::OUT_W as f32 - face.w as f32) / 2.0;
+        self.draws.push(Draw::Tex {
+            x,
+            y: top,
+            w: face.w as f32,
+            h: face.h as f32,
+            tex: face.tex,
+            alpha: 1.0,
         });
     }
 
@@ -4141,29 +4214,31 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         SYNC_BANNER_PX,
         slot_ui::HUD_INK,
     );
-    let result = upload_line(
+    let result_face = slot_ui::small_result_face(&texts.banner);
+    let result_tex = upload_rgba(
         compositor,
         &mut cache.result,
-        &texts.banner,
-        SYNC_RESULT_MAX_W,
-        SYNC_RESULT_PX,
+        result_face.w,
+        result_face.h,
+        &result_face.rgba,
     );
-    if let Some(old) = cache.result_panel.take() {
-        compositor.delete_texture(old);
-    }
-    let result_panel = result.map(|face| {
-        let w = face.w + 60;
-        let h = face.h + 16;
-        let panel = slot_ui::switch_style::rounded_face(
-            w,
-            h,
-            10.0,
-            slot_ui::switch_style::surface(),
-            Some(slot_ui::switch_style::surface_border()),
-        );
-        let tex = compositor.create_texture(panel.w, panel.h, &panel.rgba);
-        cache.result_panel = Some(tex);
-        SyncFace { tex, w, h }
+    let result = Some(SyncFace {
+        tex: result_tex,
+        w: result_face.w,
+        h: result_face.h,
+    });
+    let status_face = slot_ui::small_status_face(&texts.banner);
+    let status_tex = upload_rgba(
+        compositor,
+        &mut cache.status,
+        status_face.w,
+        status_face.h,
+        &status_face.rgba,
+    );
+    let status = Some(SyncFace {
+        tex: status_tex,
+        w: status_face.w,
+        h: status_face.h,
     });
     let rail_labels = [
         upload_line(
@@ -4240,7 +4315,7 @@ fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncT
         subtitle,
         banner,
         result,
-        result_panel,
+        status,
         rail_labels,
         progress_left,
         progress_right,

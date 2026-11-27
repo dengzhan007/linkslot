@@ -67,8 +67,8 @@ fn the_hud_draws_an_independent_panel() {
     let Draw::Rect { w, h: ph, colour, .. } = panel else {
         panic!("first draw is not the panel")
     };
-    assert_eq!(*w, 320.0, "the HUD is still a full-width bar");
-    assert_eq!(*ph, 54.0, "the HUD panel is the wrong height");
+    assert_eq!(*w, 378.0, "the HUD is still a full-width bar");
+    assert_eq!(*ph, 40.0, "the HUD panel is the wrong height");
     assert!(colour[3] > 0.6, "the panel is too transparent");
     assert!(
         !out.iter()

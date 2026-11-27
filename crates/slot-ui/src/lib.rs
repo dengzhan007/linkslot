@@ -154,4 +154,7 @@ pub use sync_stage::{
     sync_seal_face, sync_target_face, CARD_H as SYNC_CARD_H, CARD_W as SYNC_CARD_W,
     RING_PX as SYNC_RING_PX, RING_R as SYNC_RING_R,
 };
-pub use toast::{alarm_rect, toast_box, toast_face, toast_rect, Toast, TOAST_TOP};
+pub use toast::{
+    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
+    TOAST_TOP,
+};

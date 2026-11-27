@@ -168,7 +168,8 @@ fn attempt_sync(app: &mut App) {
         if matches!(
             app.shelf_sync(),
             ShelfSync::Running { .. } | ShelfSync::Result { .. }
-        ) {
+        ) || app.notice_view().is_some()
+        {
             return;
         }
     }
@@ -282,6 +283,16 @@ fn running_phase(app: &App) -> &ShelfSync {
 
 fn banner(app: &App) -> String {
     app.sync_texts().banner
+}
+
+fn failure_notice(app: &App) -> String {
+    match app.notice_view() {
+        Some((title, detail, _)) => {
+            assert_eq!(title, "同步失败", "the failure is not the large notice");
+            detail.to_string()
+        }
+        None => String::new(),
+    }
 }
 
 fn has_rect(out: &[Draw], w: f32, h: f32) -> bool {
@@ -1002,7 +1013,7 @@ fn manual_mods_show_their_own_stage_and_error_detail() {
         ..outcome(SyncResult::Error)
     });
     a.update(0.1);
-    assert_eq!(banner(&a), "请先在 mod 管理页填写 GBAStation 地址");
+    assert_eq!(failure_notice(&a), "请先在 mod 管理页填写 GBAStation 地址");
 }
 
 #[test]
@@ -1406,11 +1417,15 @@ fn the_result_after_the_card_ejects_does_not_flash_the_screen() {
     assert!(ejected, "the cloud card never ejected");
     assert!(
         matches!(a.shelf_sync(), ShelfSync::Result { .. }),
-        "the eject never handed over to the result banner"
+        "the eject never handed over to the small result"
     );
     assert!(
-        !a.sync_result_fade_active(),
-        "the result painted the shelf black again after the eject"
+        a.sync_result_active(),
+        "the result is not the active small notification"
+    );
+    assert!(
+        a.toast_top().is_some(),
+        "the result does not occupy the top small row"
     );
 }
 
@@ -1446,9 +1461,9 @@ fn network_errors_show_the_cli_detail_and_other_errors_show_a_short_line() {
         start_sync(&mut a);
         fake.finish(failure(category));
         a.update(1.0 / 60.0);
-        assert_eq!(banner(&a), line, "wrong short line for {category:?}");
+        assert_eq!(failure_notice(&a), line, "wrong short line for {category:?}");
         assert!(
-            !banner(&a).contains("linkSlot"),
+            !failure_notice(&a).contains("linkSlot"),
             "the raw CLI detail leaked into the banner"
         );
     }
@@ -1461,7 +1476,7 @@ fn network_errors_show_the_cli_detail_and_other_errors_show_a_short_line() {
     start_sync(&mut a);
     fake.finish(failure(Some("net")));
     a.update(1.0 / 60.0);
-    assert_eq!(banner(&a), "linkSlot: 失败摘要");
+    assert_eq!(failure_notice(&a), "linkSlot: 失败摘要");
 }
 
 #[test]
@@ -1471,7 +1486,7 @@ fn a_process_that_vanishes_without_a_block_reports_an_error() {
     start_sync(&mut a);
     fake.exit_without_outcome();
     a.update(1.0 / 60.0);
-    assert_eq!(banner(&a), "同步进程意外退出");
+    assert_eq!(failure_notice(&a), "同步进程意外退出");
 }
 
 #[test]
@@ -1516,7 +1531,7 @@ fn a_job_running_past_two_minutes_is_cancelled_with_a_timeout_line() {
     a.update(SYNC_TIMEOUT_MS as f32 / 1000.0 + 1.0);
 
     assert_eq!(fake.cancels(), 1, "the timed out job was not terminated");
-    assert_eq!(banner(&a), "同步超时");
+    assert_eq!(failure_notice(&a), "同步超时");
     a.update(SYNC_RESULT_MS as f32 / 1000.0 + 0.1);
     assert!(!a.shelf_sync_active());
 }
@@ -1905,9 +1920,9 @@ fn b_abandons_the_remaining_unit_with_a_banner() {
     a.apply(Action::GbaDown(Btn::B));
     assert!(a.conflict_ui().is_none(), "B did not close the pages");
     assert!(
-        banner(&a).contains("电池存档未同步"),
+        failure_notice(&a).contains("电池存档未同步"),
         "the abandon banner was {:?}",
-        banner(&a)
+        failure_notice(&a)
     );
     assert_eq!(fake.launches(), 2, "B launched another sync");
 }
@@ -1921,7 +1936,7 @@ fn b_on_a_fresh_conflict_closes_without_launching() {
     assert!(a.conflict_ui().is_none(), "B did not close the pages");
     assert!(matches!(a.phase(), Phase::Shelf));
     assert_eq!(fake.launches(), 1, "B confirmed something");
-    assert!(banner(&a).contains("未同步"));
+    assert!(failure_notice(&a).contains("未同步"));
 }
 
 #[test]
@@ -2174,30 +2189,24 @@ fn the_sync_stage_draws_the_flat_sync_ring_card() {
 }
 
 #[test]
-fn the_result_banner_is_drawn_with_the_rasterised_text() {
+fn the_result_is_a_small_top_row() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut a, fake) = rig(d.path());
     start_sync(&mut a);
     fake.finish(ok(Direction::Download, 7));
     a.update(1.0 / 60.0);
-    a.set_sync_text_faces(SyncFaces {
-        banner: Some(face(21, 300, 28)),
-        ..SyncFaces::default()
-    });
-    let out = drew(&a);
+    a.update(1.2);
     assert!(
-        out.iter()
-            .any(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == TexId::from_raw(21))),
-        "the banner text was not drawn"
+        a.sync_result_active(),
+        "the result is not the small notification"
     );
-    assert!(
-        out.iter()
-            .any(|draw| matches!(*draw, Draw::Rect { colour, .. } if colour[3] > 0.3)),
-        "the banner has no backing band"
+    assert_eq!(
+        a.toast_top(),
+        Some(slot_ui::TOAST_TOP),
+        "the result is not in the top strip"
     );
+    assert_eq!(banner(&a), "已拉取版本 7");
 }
-
-// ---- gating ----------------------------------------------------------------
 
 #[test]
 fn a_linked_session_refuses_to_sync() {
@@ -2207,9 +2216,9 @@ fn a_linked_session_refuses_to_sync() {
     attempt_sync(&mut a);
     assert_eq!(fake.launches(), 0, "a sync ran during a link session");
     assert!(
-        banner(&a).contains("联机"),
+        failure_notice(&a).contains("联机"),
         "the refusal line was {:?}",
-        banner(&a)
+        failure_notice(&a)
     );
 }
 
@@ -2232,9 +2241,9 @@ fn a_read_only_card_refuses_to_sync() {
     attempt_sync(&mut a);
     assert_eq!(fake.launches(), 0, "a sync ran with a read-only card");
     assert!(
-        banner(&a).contains("只读"),
+        failure_notice(&a).contains("只读"),
         "the refusal line was {:?}",
-        banner(&a)
+        failure_notice(&a)
     );
 }
 

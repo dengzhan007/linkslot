@@ -46,7 +46,6 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::ShaderDot,
             Toast::ShaderSimpletex,
             Toast::ShaderFourPass,
-            Toast::CardUnwritable,
             Toast::FavoriteOn,
             Toast::FavoriteOff,
             Toast::RepairClean,
@@ -55,6 +54,7 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::LogDebug,
             Toast::LogDebugFailed,
             Toast::Duplicate,
+            Toast::UpgradeNoPackage,
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );
@@ -88,7 +88,7 @@ fn no_toast_is_shrunk_to_fit_its_box() {
     let (top, bottom) = rows(Toast::StateSaved);
     for t in Toast::all()
         .into_iter()
-        .filter(|t| !t.alarm() && !matches!(t, Toast::Palette(_)))
+        .filter(|t| !matches!(t, Toast::Palette(_)))
     {
         let (a, b) = rows(t);
         assert!(
@@ -243,12 +243,13 @@ fn a_second_failure_does_not_restart_the_panel() {
 
 #[test]
 fn the_card_alarm_text_is_large_and_inside_its_band() {
-    let alarm = toast_face(Toast::CardUnwritable, Language::ZhCn);
-    let toast = toast_face(Toast::StateSaved, Language::ZhCn);
-    assert!(alarm.h > toast.h && alarm.w > toast.w);
-    let (x, y, w, th) = alarm_rect();
+    let (x, y, w, h) = alarm_rect();
+    assert_eq!(
+        (w, h),
+        (slot_ui::notice::NOTICE_W, slot_ui::notice::NOTICE_H)
+    );
     assert!(
-        y + th < OUT_H as f32 * 0.25,
+        y + h < OUT_H as f32 * 0.25,
         "the alarm text is not in the top notification stack"
     );
     assert_eq!(x + w / 2.0, OUT_W as f32 / 2.0);
@@ -256,22 +257,40 @@ fn the_card_alarm_text_is_large_and_inside_its_band() {
 
 #[test]
 fn the_card_alarm_says_what_failed_and_what_it_costs() {
-    assert_eq!(Toast::CardUnwritable.text(Language::ZhCn), "无法写入存储卡");
     assert_eq!(
-        Toast::CardUnwritable.detail(Language::ZhCn),
-        Some("当前进度未能保存")
+        slot_i18n::t(Language::ZhCn, "device.toast.card_unwritable"),
+        "无法写入存储卡"
     );
-    assert_eq!(Toast::StateSaved.detail(Language::ZhCn), None);
+    assert_eq!(
+        slot_i18n::t(Language::ZhCn, "device.toast.card_unwritable.detail"),
+        "当前进度未能保存"
+    );
 }
 
 #[test]
-fn the_card_alarm_inks_both_of_its_lines() {
-    let f = toast_face(Toast::CardUnwritable, Language::ZhCn);
-    let inked = |rows: std::ops::Range<u32>| {
-        rows.into_iter()
-            .any(|y| (0..f.w).any(|x| f.rgba[((y * f.w + x) * 4 + 3) as usize] > 0x80))
-    };
-    let half = f.h / 2;
-    assert!(inked(0..half), "the first line is blank");
-    assert!(inked(half + 8..f.h), "the second line is blank");
+fn the_card_alarm_is_a_large_two_line_notice() {
+    let f = slot_ui::notice::notice_face(
+        "无法写入存储卡",
+        "当前进度未能保存",
+        None,
+        Language::ZhCn,
+    );
+    assert_eq!(
+        (f.w, f.h),
+        (
+            slot_ui::notice::NOTICE_W as u32,
+            slot_ui::notice::NOTICE_H as u32
+        )
+    );
+    assert!(f.rgba.iter().any(|a| *a > 0));
+}
+
+#[test]
+fn the_result_and_status_use_the_small_notification_shell() {
+    let result = slot_ui::small_result_face("已拉取版本 7");
+    let status = slot_ui::small_status_face("正在同步");
+    assert_eq!((result.w, result.h), (378, 40), "the result is not the small shell");
+    assert_eq!((status.w, status.h), (378, 40), "the status is not the small shell");
+    assert!(result.rgba.iter().any(|a| *a > 0), "the result drew nothing");
+    assert!(status.rgba.iter().any(|a| *a > 0), "the status drew nothing");
 }

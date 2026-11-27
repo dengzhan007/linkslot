@@ -452,10 +452,10 @@ pub struct SyncFaces {
     pub title: Option<SyncFace>,
     pub subtitle: Option<SyncFace>,
     pub banner: Option<SyncFace>,
-    /// The larger face used by the result banner after the sheet closes.
+    /// The 378x40 small result line (check + text) after the sheet closes.
     pub result: Option<SyncFace>,
-    /// The rounded card behind the result text, sized to that face.
-    pub result_panel: Option<SyncFace>,
+    /// The 378x40 persistent status line while a manual mod runs.
+    pub status: Option<SyncFace>,
     pub rail_labels: [Option<SyncFace>; 5],
     pub progress_left: Option<SyncFace>,
     /// The manual mod's real percentage, when it reports one.
@@ -2145,8 +2145,6 @@ pub struct App {
     sync_open_at: Option<Millis>,
     /// Power-off fade once the sync result is ready.
     sync_close_at: Option<Millis>,
-    /// Result banner fades in from black after the sync screen closes.
-    sync_result_at: Option<Millis>,
     /// The static cloud network cartridge used when no manual mod is installed.
     auto_cloud_card: Option<(TexId, u32, u32)>,
     /// The card being swapped out from behind the game card.
@@ -2412,7 +2410,6 @@ impl App {
             sync_pending: None,
             sync_open_at: None,
             sync_close_at: None,
-            sync_result_at: None,
             auto_cloud_card: None,
             sync_swap_card: None,
             sync_card: None,
@@ -12282,10 +12279,31 @@ impl App {
         }
     }
 
-    /// True while the result screen is painted from black.  The eject path
-    /// leaves this off so the shelf never flashes.
-    pub fn sync_result_fade_active(&self) -> bool {
-        self.sync_result_at.is_some()
+    /// The manual mod path has no cloud card; its running state is the
+    /// persistent 378x40 small status row in the top stack.
+    pub fn mods_running_active(&self) -> bool {
+        matches!(
+            &self.shelf_sync,
+            ShelfSync::Running { request, .. }
+                if request.mode != SyncRequestMode::Cloud && request.ui.is_none()
+        )
+    }
+
+    /// The settled 378x40 small result line.
+    pub fn sync_result_active(&self) -> bool {
+        matches!(self.shelf_sync, ShelfSync::Result { .. })
+    }
+
+    pub fn sync_small_active(&self) -> bool {
+        self.sync_result_active() || self.mods_running_active()
+    }
+
+    pub fn sync_result_face(&self) -> Option<SyncFace> {
+        self.sync_faces.result
+    }
+
+    pub fn sync_status_face(&self) -> Option<SyncFace> {
+        self.sync_faces.status
     }
 
     pub fn sync_picker_open(&self) -> bool {
@@ -15264,7 +15282,6 @@ impl App {
         self.play_held = None;
         self.sync_open_at = None;
         self.sync_close_at = None;
-        self.sync_result_at = None;
         self.sync_swap_card = None;
         self.sync_card = None;
         self.shelf_sync = ShelfSync::Holding {
@@ -15425,7 +15442,7 @@ impl App {
         self.sync_pop_at = None;
         if let Some(reason) = self.sync_refusal() {
             self.wifi_activity_finished();
-            self.show_sync_result(reason, now);
+            self.show_sync_failure(reason);
             return;
         }
         let run = self.sync_launcher.launch(request.clone());
@@ -15589,11 +15606,9 @@ impl App {
         if remaining.is_empty() {
             self.shelf_sync = ShelfSync::Idle;
         } else {
-            let now = self.now();
             let items = remaining.join("、");
-            self.show_sync_result(
+            self.show_sync_failure(
                 slot_i18n::t_args(lang, "device.app.sync.item_failed", &[("item", items.as_str())]),
-                now,
             );
         }
     }
@@ -15690,12 +15705,12 @@ impl App {
         let now = self.now();
         let Some((root, stem, platform, emulator)) = self.sync_target() else {
             self.refuse();
-            self.show_sync_result(slot_i18n::t(lang, "device.app.sync.no_card"), now);
+            self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.no_card"));
             return;
         };
         if let Some(reason) = self.sync_refusal() {
             self.refuse();
-            self.show_sync_result(reason, now);
+            self.show_sync_failure(reason);
             return;
         }
         // A conflict resolution always means the cloud; normal long-presses
@@ -15866,13 +15881,13 @@ impl App {
         let mut stack = TopStack::default();
         if self.hud.alarmed() {
             stack.alarm = Some(y);
-            y += slot_ui::toast_box(Toast::CardUnwritable).1 as f32 + TOP_STACK_GAP;
+            y += slot_ui::notice::NOTICE_H + TOP_STACK_GAP;
         }
         if self.notice_view().is_some() {
             stack.notice = Some(y);
             y += slot_ui::notice::NOTICE_H + TOP_STACK_GAP;
         }
-        if self.hud.toast_view(now).is_some() {
+        if self.hud.toast_view(now).is_some() || self.sync_small_active() {
             stack.toast = Some(y);
             y += slot_ui::toast_box(Toast::StateSaved).1 as f32 + TOP_STACK_GAP;
         }
@@ -16406,7 +16421,6 @@ impl App {
             self.sync_open_at = Some(now);
         }
         self.sync_close_at = None;
-        self.sync_result_at = None;
         let run = self.sync_launcher.launch(request.clone());
         self.shelf_mut().release_hold();
         self.play_held = None;
@@ -16467,21 +16481,29 @@ impl App {
     }
 
     fn show_sync_result(&mut self, text: impl Into<String>, now: Millis) {
-        self.show_sync_result_with(text, now, true);
+        self.show_sync_result_with(text, now);
     }
 
-    /// `fade` paints the screen black for one beat and fades the shelf in.
-    /// After a cartridge has ejected the shelf is already on screen, so the
-    /// fade would read as a flash; that path passes `false`.
-    fn show_sync_result_with(&mut self, text: impl Into<String>, now: Millis, fade: bool) {
+    fn show_sync_result_with(&mut self, text: impl Into<String>, now: Millis) {
         self.sync_card = None;
         self.sync_open_at = None;
         self.sync_close_at = None;
-        self.sync_result_at = fade.then_some(now);
         self.shelf_sync = ShelfSync::Result {
             text: text.into(),
             until: now + SYNC_RESULT_MS,
         };
+    }
+
+    /// A failed sync is an error: it takes the large 480x82 Info/error card,
+    /// not the small 378x40 result line. The shelf is left clean.
+    fn show_sync_failure(&mut self, reason: impl Into<String>) {
+        self.sync_card = None;
+        self.sync_open_at = None;
+        self.sync_close_at = None;
+        let lang = self.language;
+        self.say_notice(slot_i18n::t(lang, "device.app.sync.failed"), reason);
+        self.shelf_sync = ShelfSync::Idle;
+        self.wifi_activity_finished();
     }
 
     /// B: stop the CLI and leave a short slot_i18n::t(lang, "device.app.common.cancelled") banner (§6.5).
@@ -16705,12 +16727,11 @@ impl App {
                     _ => String::new(),
                 };
                 self.sync_card = None;
-                self.show_sync_result_with(text, now, false);
+                self.show_sync_result_with(text, now);
                 return;
             }
             ShelfSync::Result { until, .. } if now >= *until => {
                 self.shelf_sync = ShelfSync::Idle;
-                self.sync_result_at = None;
                 return;
             }
             ShelfSync::Running { .. } => {}
@@ -16757,11 +16778,10 @@ impl App {
             if let ShelfSync::Running { run, .. } = &mut self.shelf_sync {
                 run.cancel();
             }
-            self.wifi_activity_finished();
-            self.show_sync_result(slot_i18n::t(lang, "device.app.sync.timeout"), now);
+            self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.timeout"));
         } else if exited {
             self.wifi_activity_finished();
-            self.show_sync_result(slot_i18n::t(lang, "device.app.sync.exited"), now);
+            self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.exited"));
         } else if let Some(outcome) = finished {
             self.finish_shelf_sync(outcome, now);
         }
@@ -16859,11 +16879,11 @@ impl App {
             SyncResult::Choice => {
                 let (Some(request), Some(mut choice)) = (previous_request, outcome.choice.clone())
                 else {
-                    self.show_sync_result(slot_i18n::t(lang, "device.app.sync.bad_choice"), now);
+                    self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.bad_choice"));
                     return;
                 };
                 if request.mode != SyncRequestMode::Mods {
-                    self.show_sync_result(slot_i18n::t(lang, "device.app.sync.unexpected_choice"), now);
+                    self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.unexpected_choice"));
                     return;
                 }
                 // Name the mod in the title: with two bridges installed, a bare
@@ -16975,7 +16995,7 @@ impl App {
                         _ => outcome.error_line().unwrap_or(slot_i18n::t(lang, "device.app.sync.failed")).to_string(),
                     }
                 };
-                self.show_sync_result(text, now);
+                self.show_sync_failure(text);
             }
         }
         if mods_wrote {
@@ -17166,9 +17186,9 @@ impl App {
                 )
             }
             // Mods report their own stages and have no cloud direction or save
-            // units. Keep the old quiet waiting screen rather than claiming
-            // they are a cloud save.
-            ShelfSync::Running { .. } => self.draw_mods_running(out),
+            // units.  Their status is the persistent 378x40 small row in the
+            // top notification stack, so the shelf itself is not dimmed.
+            ShelfSync::Running { .. } => {}
             ShelfSync::Settling {
                 direction,
                 noop,
@@ -17187,26 +17207,10 @@ impl App {
                 out,
             ),
             ShelfSync::Ejecting { since, .. } => self.draw_sync_eject(*since, out),
-            ShelfSync::Result { .. } => {
-                self.draw_sync_result_fade(out);
-                self.draw_sync_banner(out);
-            }
+            // The result is a 378x40 small notification drawn by the frontend
+            // in the top stack; the shelf below is left clean.
+            ShelfSync::Result { .. } => {}
         }
-    }
-
-    /// A manual mod's quiet running state: dim the shelf and leave the stage
-    /// line visible. The cloud animation's units and rail would be misleading
-    /// for GBAStation/SaveDeck-style mods.
-    fn draw_mods_running(&self, out: &mut Vec<Draw>) {
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
-            colour: [0.0, 0.0, 0.0, 0.42],
-        });
-        self.draw_sync_banner(out);
-        self.draw_sync_open_fade(out);
     }
 
     /// The selected game card recedes and the cloud card comes forward.
@@ -17615,7 +17619,6 @@ impl App {
             colour: SYNC_PAGE_BG,
         });
         let Some(art) = self.sync_art.as_ref() else {
-            self.draw_sync_banner(out);
             return;
         };
         let faces = &self.sync_faces;
@@ -17912,11 +17915,11 @@ impl App {
     }
 
     fn sync_open_rect(t: f32) -> (f32, f32, f32, f32) {
-    let t = t.clamp(0.0, 1.0);
-    let w = OUT_W as f32 * slot_gfx::screen_width(t);
-    let h = OUT_H as f32 * slot_gfx::screen_scale(t);
-    ((OUT_W as f32 - w) / 2.0, (OUT_H as f32 - h) / 2.0, w, h)
-}
+        let t = t.clamp(0.0, 1.0);
+        let w = OUT_W as f32 * slot_gfx::screen_width(t);
+        let h = OUT_H as f32 * slot_gfx::screen_scale(t);
+        ((OUT_W as f32 - w) / 2.0, (OUT_H as f32 - h) / 2.0, w, h)
+    }
 
     /// The sync screen opening over the shelf, with the same grammar as a
     /// cartridge powering a game on: a 2 px line widens first, then the picture
@@ -17955,102 +17958,6 @@ impl App {
         let t = (self.now().saturating_sub(started) as f32 / (SYNC_FADE_S * 1000.0))
             .clamp(0.0, 1.0);
         self.draw_sync_window(t, out);
-    }
-
-    fn draw_sync_result_fade(&self, out: &mut Vec<Draw>) {
-        // The result is a Toast over the shelf, not a fade from a black
-        // screen.  A shallow dim keeps the card readable without hiding the
-        // shelf the user just returned to.
-        if self.sync_card.is_some() {
-            return;
-        }
-        let Some(started) = self.sync_result_at else {
-            return;
-        };
-        let t = (self.now().saturating_sub(started) as f32 / 220.0).clamp(0.0, 1.0);
-        let alpha = 0.18 * ease(t);
-        if alpha > 0.001 {
-            out.push(Draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
-                colour: [0.0, 0.0, 0.0, alpha],
-            });
-        }
-    }
-
-    fn draw_sync_banner(&self, out: &mut Vec<Draw>) {
-        let Some(face) = self.sync_faces.result.or(self.sync_faces.banner) else {
-            return;
-        };
-        let base = (OUT_H as f32 - 58.0 - 12.0 - face.h as f32).round();
-        let (y, alpha) = if matches!(self.shelf_sync, ShelfSync::Result { .. }) {
-            let t = self
-                .sync_result_at
-                .map(|started| {
-                    (self.now().saturating_sub(started) as f32 / 220.0).clamp(0.0, 1.0)
-                })
-                .unwrap_or(1.0);
-            let enter = ease(t);
-            (base + 6.0 * (1.0 - enter), enter)
-        } else {
-            (base, 1.0)
-        };
-        self.draw_sync_banner_at(y, alpha, out);
-    }
-
-    fn draw_sync_banner_at(&self, y: f32, alpha: f32, out: &mut Vec<Draw>) {
-        let Some(face) = self.sync_faces.result.or(self.sync_faces.banner) else {
-            return;
-        };
-        let (w, h) = (face.w as f32, face.h as f32);
-        let x = ((OUT_W as f32 - w) / 2.0).round();
-        if let Some(panel) = self.sync_faces.result_panel {
-            out.push(Draw::Tex {
-                x: x - 30.0,
-                y: y - 8.0,
-                w: panel.w as f32,
-                h: panel.h as f32,
-                tex: panel.tex,
-                alpha,
-            });
-        } else {
-            out.push(Draw::Rect {
-                x: x - 30.0,
-                y: y - 8.0,
-                w: w + 60.0,
-                h: h + 16.0,
-                colour: [0x3a as f32 / 255.0, 0x3a as f32 / 255.0, 0x42 as f32 / 255.0, alpha],
-            });
-            out.push(Draw::Rect {
-                x: x - 29.0,
-                y: y - 7.0,
-                w: w + 58.0,
-                h: h + 14.0,
-                colour: [0x26 as f32 / 255.0, 0x26 as f32 / 255.0, 0x2b as f32 / 255.0, alpha],
-            });
-        }
-        let check = [0xf4 as f32 / 255.0, 0xf4 as f32 / 255.0, 0xf1 as f32 / 255.0, alpha];
-        let cx = x - 22.0;
-        let cy = y + h / 2.0 - 7.0;
-        for (dx, dy) in [(0.0, 6.0), (2.0, 8.0), (4.0, 10.0), (6.0, 8.0), (8.0, 6.0), (10.0, 4.0)] {
-            out.push(Draw::Rect {
-                x: cx + dx,
-                y: cy + dy,
-                w: 2.0,
-                h: 2.0,
-                colour: check,
-            });
-        }
-        out.push(Draw::Tex {
-            x,
-            y,
-            w,
-            h,
-            tex: face.tex,
-            alpha,
-        });
     }
 
     fn link_popup_input(&mut self, action: Action) {
@@ -18867,6 +18774,19 @@ impl App {
 
     pub fn set_hud_panel_face(&mut self, tex: TexId) {
         self.hud.set_panel(tex);
+    }
+
+    /// The four control-bar labels and the 0..=100 value faces.
+    pub fn set_hud_labels(&mut self, labels: Vec<(TexId, u32, u32)>) {
+        self.hud.set_labels(labels);
+    }
+
+    pub fn set_hud_value_faces(&mut self, values: Vec<(TexId, u32, u32)>) {
+        self.hud.set_value_faces(values);
+    }
+
+    pub fn set_hud_alarm_face(&mut self, tex: TexId) {
+        self.hud.set_alarm_face(tex);
     }
 
     pub fn toast(&self) -> Option<Toast> {
@@ -20748,7 +20668,7 @@ mod notification_stack_tests {
     #[test]
     fn the_top_stack_orders_alarm_notice_toast_bar() {
         let app = stacked_app();
-        let alarm_h = slot_ui::toast_box(Toast::CardUnwritable).1 as f32;
+        let alarm_h = slot_ui::notice::NOTICE_H;
         let notice_h = slot_ui::notice::NOTICE_H;
         let toast_h = slot_ui::toast_box(Toast::StateSaved).1 as f32;
         let alarm_y = slot_ui::TOAST_TOP;

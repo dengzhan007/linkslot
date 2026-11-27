@@ -12,22 +12,28 @@ const FADE_MS: Millis = 250;
 
 
 pub const PLATE_H: f32 = 40.0;
-const HUD_PANEL_W: f32 = 320.0;
+const HUD_PANEL_W: f32 = 378.0;
 /// The volume/brightness/rewind bar's height; the top notification stack uses
 /// it to place the rows under each other.
-pub const HUD_BAR_H: f32 = 54.0;
+pub const HUD_BAR_H: f32 = 40.0;
 
 pub const HUD_ICON_PX: f32 = 24.0;
+/// The control bar's glyph is the small 16px version of the HUD icon.
+const BAR_ICON_PX: f32 = 16.0;
 pub const HUD_INK: [u8; 3] = [0xf5, 0xf2, 0xef];
-
 const BADGE_MARGIN: f32 = 12.0;
+/// The small notification's left marker.
+const MARKER_W: f32 = 3.0;
+const MARKER_H: f32 = 24.0;
+const BAR_X: f32 = 14.0;
+const BAR_Y: f32 = 32.0;
+const BAR_W: f32 = 350.0;
+const BAR_H: f32 = 2.0;
 
 pub fn badge_at(w: f32, h: f32) -> (f32, f32) {
     (OUT_W as f32 - BADGE_MARGIN - w, (PLATE_H - h) / 2.0)
 }
 
-const BAR_W: f32 = 206.0;
-const BAR_H: f32 = 3.0;
 pub(crate) const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
 pub(crate) const FILL: [f32; 4] = [
     HUD_INK[0] as f32 / 255.0,
@@ -141,6 +147,9 @@ pub struct Hud {
     icons: Vec<TexId>,
     toasts: Vec<TexId>,
     panel: Option<TexId>,
+    alarm_face: Option<TexId>,
+    labels: Vec<(TexId, u32, u32)>,
+    values: Vec<(TexId, u32, u32)>,
     link: LinkBadge,
     link_faces: Vec<TexId>,
 }
@@ -160,6 +169,18 @@ impl Hud {
 
     pub fn set_panel(&mut self, panel: TexId) {
         self.panel = Some(panel);
+    }
+
+    /// The four kind labels (brightness / blue light / volume / rewind), in
+    /// [`HudKind`] order; the frontend uploads them once per language.
+    pub fn set_labels(&mut self, labels: Vec<(TexId, u32, u32)>) {
+        self.labels = labels;
+    }
+
+    /// The 0..=100 value faces; the control bar picks the current value's face
+    /// instead of drawing four separate digit textures.
+    pub fn set_value_faces(&mut self, values: Vec<(TexId, u32, u32)>) {
+        self.values = values;
     }
 
     pub fn toast(&mut self, toast: Toast, now: Millis) {
@@ -269,7 +290,9 @@ impl Hud {
         }
     }
 
-    /// Draw the volume/brightness/rewind panel with its top edge at `y`.
+    /// Draw the volume/brightness/rewind control as the small 378x40
+    /// notification shell: a 3x24 marker, a 16px glyph, a 13px kind label, an
+    /// 18px value on the right and a 2px track along the bottom.
     pub fn draw_bar_at(&self, alpha: f32, y: f32, out: &mut Vec<Draw>) {
         let x = (OUT_W as f32 - HUD_PANEL_W) / 2.0;
         if let Some(tex) = self.panel {
@@ -315,10 +338,27 @@ impl Hud {
                 ),
             });
         }
+        // The shared small-notification marker at the left.
+        out.push(Draw::Rect {
+            x: x + 7.0,
+            y: y + 8.0,
+            w: MARKER_W,
+            h: MARKER_H,
+            colour: faded(FILL, alpha),
+        });
         if let Some(tex) = self.icon() {
-            let (w, h) = icon_box(HUD_ICON_PX);
             out.push(Draw::Tex {
-                x: x + 13.0,
+                x: x + 14.0,
+                y: y + (HUD_BAR_H - BAR_ICON_PX) / 2.0,
+                w: BAR_ICON_PX,
+                h: BAR_ICON_PX,
+                tex,
+                alpha,
+            });
+        }
+        if let Some((tex, w, h)) = self.labels.get(self.kind as usize).copied() {
+            out.push(Draw::Tex {
+                x: x + 38.0,
                 y: y + (HUD_BAR_H - h as f32) / 2.0,
                 w: w as f32,
                 h: h as f32,
@@ -326,34 +366,32 @@ impl Hud {
                 alpha,
             });
         }
-        self.draw_value(x + 45.0, y + 17.0, alpha, out);
-        let track_x = x + 88.0;
-        let track_y = y + HUD_BAR_H - 11.0;
+        if let Some((tex, w, h)) = self.values.get(self.value as usize).copied() {
+            out.push(Draw::Tex {
+                x: x + HUD_PANEL_W - 16.0 - w as f32,
+                y: y + (HUD_BAR_H - h as f32) / 2.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha,
+            });
+        }
         out.push(Draw::Rect {
-            x: track_x,
-            y: track_y,
+            x: x + BAR_X,
+            y: y + BAR_Y,
             w: BAR_W,
             h: BAR_H,
             colour: faded(TRACK, alpha),
         });
-        out.push(Draw::Rect {
-            x: track_x,
-            y: track_y,
-            w: BAR_W * self.fraction(),
-            h: BAR_H,
-            colour: faded(FILL, alpha),
-        });
-    }
-
-    fn draw_value(&self, x: f32, y: f32, alpha: f32, out: &mut Vec<Draw>) {
-        let value = self.value.min(self.kind.max());
-        let text = value.to_string();
-        let mut dx = x;
-        for ch in text.chars() {
-            if let Some(digit) = ch.to_digit(10) {
-                draw_digit(digit as u8, dx, y, alpha, out);
-            }
-            dx += 11.0;
+        let filled = BAR_W * self.fraction();
+        if filled > 0.0 {
+            out.push(Draw::Rect {
+                x: x + BAR_X,
+                y: y + BAR_Y,
+                w: filled,
+                h: BAR_H,
+                colour: faded(FILL, alpha),
+            });
         }
     }
 
@@ -371,13 +409,17 @@ impl Hud {
         });
     }
 
+    /// The persistent storage-card alarm is a large notification card, not a
+    /// toast: the frontend uploads its 480x82 face here.
+    pub fn set_alarm_face(&mut self, face: TexId) {
+        self.alarm_face = Some(face);
+    }
+
     /// Draw the persistent storage-card alarm with its top edge at `y`.
     pub fn draw_alarm_at(&self, y: f32, out: &mut Vec<Draw>) {
-        let alarm = Toast::CardUnwritable;
-        let (w, h) = crate::toast::toast_box(alarm);
-        let (w, h) = (w as f32, h as f32);
+        let (w, h) = (crate::notice::NOTICE_W, crate::notice::NOTICE_H);
         let x = (OUT_W as f32 - w) / 2.0;
-        if let Some(tex) = self.toasts.get(alarm.index()).copied() {
+        if let Some(tex) = self.alarm_face {
             out.push(Draw::Tex {
                 x,
                 y,
@@ -452,46 +494,6 @@ fn fade(shown: Millis, now: Millis) -> f32 {
         return 0.0;
     }
     ((HUD_MS - age) as f32 / FADE_MS as f32).min(1.0)
-}
-
-fn draw_digit(digit: u8, x: f32, y: f32, alpha: f32, out: &mut Vec<Draw>) {
-    const A: u8 = 1;
-    const B: u8 = 2;
-    const C: u8 = 4;
-    const D: u8 = 8;
-    const E: u8 = 16;
-    const F: u8 = 32;
-    const G: u8 = 64;
-    let mask = match digit {
-        0 => A | B | C | D | E | F,
-        1 => B | C,
-        2 => A | B | G | E | D,
-        3 => A | B | C | D | G,
-        4 => F | G | B | C,
-        5 => A | F | G | C | D,
-        6 => A | F | G | E | C | D,
-        7 => A | B | C,
-        8 => A | B | C | D | E | F | G,
-        _ => A | B | C | D | F | G,
-    };
-    let mut seg = |bit: u8, sx: f32, sy: f32, w: f32, h: f32| {
-        if mask & bit != 0 {
-            out.push(Draw::Rect {
-                x: sx,
-                y: sy,
-                w,
-                h,
-                colour: faded(FILL, alpha),
-            });
-        }
-    };
-    seg(A, x + 1.0, y, 7.0, 2.0);
-    seg(B, x + 8.0, y + 1.0, 2.0, 8.0);
-    seg(C, x + 8.0, y + 10.0, 2.0, 8.0);
-    seg(D, x + 1.0, y + 18.0, 7.0, 2.0);
-    seg(E, x, y + 10.0, 2.0, 8.0);
-    seg(F, x, y + 1.0, 2.0, 8.0);
-    seg(G, x + 1.0, y + 9.0, 7.0, 2.0);
 }
 
 fn faded(colour: [f32; 4], alpha: f32) -> [f32; 4] {

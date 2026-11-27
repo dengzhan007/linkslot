@@ -77,7 +77,7 @@ fn mode_status(
     mode: [u8; 3],
     detail: &str,
 ) {
-    let px = 12.0;
+    let px = 14.0;
     let label_w = kb::ink_width(label, px);
     let detail_w = if detail.is_empty() {
         0.0
@@ -102,24 +102,38 @@ fn mode_status(
     }
 }
 
-fn header_chip(face: &mut UndoFace, text: &str, mode: [u8; 3]) {
-    let (line, px) = kb::fit_line(text, 520.0, 18.0, 13.0);
-    let text_w = kb::ink_width(&line, px);
-    let chip_w = (text_w + 50.0).clamp(160.0, 620.0);
-    let chip_x = ((664.0 - chip_w) / 2.0).round();
-    sw::fill_round(face, chip_x, 44.0, chip_w, 32.0, 9.0, sw::surface_border());
+fn header_game(face: &mut UndoFace, game: &str, suffix: Option<&str>, mode: [u8; 3]) {
+    const TOP_H: f32 = 44.0;
+    const ROW_H: f32 = 32.0;
+    let (line, px) = kb::fit_line(game, 480.0, 18.0, 13.0);
+    let line_w = kb::ink_width(&line, px);
+    let suffix_px = 14.0;
+    let suffix_w = suffix.map_or(0.0, |text| kb::ink_width(text, suffix_px));
+    let gap = if suffix.is_some() { 8.0 } else { 0.0 };
+    let total = 10.0 + line_w + gap + suffix_w;
+    let x = ((664.0 - total) / 2.0).round();
+    let top = TOP_H + ((ROW_H - kb::line_height(px)) / 2.0).max(0.0);
     sw::fill_round(
         face,
-        chip_x + 1.0,
-        45.0,
-        chip_w - 2.0,
-        30.0,
-        8.0,
-        [0x20, 0x20, 0x24, 0xff],
+        x,
+        TOP_H + (ROW_H - 5.0) / 2.0,
+        5.0,
+        5.0,
+        2.5,
+        mode_rgba(mode),
     );
-    sw::fill_round(face, chip_x + 12.0, 56.5, 7.0, 7.0, 3.5, mode_rgba(mode));
-    let top = 44.0 + (32.0 - kb::line_height(px)) / 2.0;
-    kb::draw_text(face, &line, px, chip_x + 24.0, top.max(44.0), sw::ink());
+    kb::draw_text(face, &line, px, x + 12.0, top.max(TOP_H), sw::ink());
+    if let Some(suffix) = suffix {
+        let suffix_top = TOP_H + ((ROW_H - kb::line_height(suffix_px)) / 2.0).max(0.0);
+        kb::draw_text(
+            face,
+            suffix,
+            suffix_px,
+            x + 12.0 + line_w + gap,
+            suffix_top.max(TOP_H),
+            sw::ink_dim(),
+        );
+    }
 }
 
 fn folder_icon(face: &mut UndoFace, x: f32, y: f32, mode: [u8; 3]) {
@@ -162,15 +176,22 @@ pub fn folder_header(
 ) -> UndoFace {
     const W: f32 = 664.0;
     const H: f32 = 76.0;
-    const CARD_H: f32 = 44.0;
+    const TOP_H: f32 = 44.0;
     let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
-    sw::fill_round(&mut face, 0.0, 0.0, W, CARD_H, 11.0, sw::surface_border());
-    sw::fill_round(&mut face, 1.0, 1.0, W - 2.0, CARD_H - 2.0, 10.0, sw::surface());
-    kb::fill(&mut face, 0.0, 0.0, 3.0, CARD_H, mode_rgba(FOLDER_MODE));
+    sw::fill_round(&mut face, 0.0, 0.0, W, H, 11.0, sw::surface_border());
+    sw::fill_round(&mut face, 1.0, 1.0, W - 2.0, H - 2.0, 10.0, sw::surface());
+    kb::fill(&mut face, 0.0, 0.0, 3.0, H, mode_rgba(FOLDER_MODE));
     mode_tile(&mut face, 12.0, 7.0, FOLDER_MODE);
     folder_icon(&mut face, 19.0, 15.0, FOLDER_MODE);
     let (title, px) = kb::fit_line(folder, 400.0, 18.0, 13.0);
-    kb::draw_text(&mut face, &title, px, 54.0, (CARD_H - kb::line_height(px)) / 2.0, sw::ink());
+    kb::draw_text(
+        &mut face,
+        &title,
+        px,
+        54.0,
+        ((TOP_H - kb::line_height(px)) / 2.0).max(0.0),
+        sw::ink(),
+    );
     let detail = format!("{platform} · {index}/{total}");
     mode_status(
         &mut face,
@@ -180,8 +201,9 @@ pub fn folder_header(
         FOLDER_MODE,
         &detail,
     );
+    kb::fill(&mut face, 16.0, TOP_H, W - 32.0, 1.0, sw::surface_border());
     if let Some(game) = game {
-        header_chip(&mut face, game, FOLDER_MODE);
+        header_game(&mut face, game, None, FOLDER_MODE);
     }
     face
 }
@@ -196,7 +218,7 @@ pub fn transfer_header(
 ) -> UndoFace {
     const W: f32 = TRANSFER_HEADER_W;
     const H: f32 = TRANSFER_HEADER_H;
-    const CARD_H: f32 = 44.0;
+    const TOP_H: f32 = 44.0;
     let mut face = kb::blank(W as u32, H as u32, [0, 0, 0, 0]);
     let mode = if host { HOST_MODE } else { JOIN_MODE };
     let label = slot_i18n::t(
@@ -207,9 +229,9 @@ pub fn transfer_header(
             "device.app.transfer.mode_join"
         },
     );
-    sw::fill_round(&mut face, 0.0, 0.0, W, CARD_H, 11.0, sw::surface_border());
-    sw::fill_round(&mut face, 1.0, 1.0, W - 2.0, CARD_H - 2.0, 10.0, sw::surface());
-    kb::fill(&mut face, 0.0, 0.0, 3.0, CARD_H, mode_rgba(mode));
+    sw::fill_round(&mut face, 0.0, 0.0, W, H, 11.0, sw::surface_border());
+    sw::fill_round(&mut face, 1.0, 1.0, W - 2.0, H - 2.0, 10.0, sw::surface());
+    kb::fill(&mut face, 0.0, 0.0, 3.0, H, mode_rgba(mode));
     mode_tile(&mut face, 12.0, 7.0, mode);
     if host {
         link_icon(&mut face, 19.0, 13.0, mode);
@@ -222,7 +244,14 @@ pub fn transfer_header(
         18.0,
         13.0,
     );
-    kb::draw_text(&mut face, &title, px, 54.0, (CARD_H - kb::line_height(px)) / 2.0, sw::ink());
+    kb::draw_text(
+        &mut face,
+        &title,
+        px,
+        54.0,
+        ((TOP_H - kb::line_height(px)) / 2.0).max(0.0),
+        sw::ink(),
+    );
     mode_status(&mut face, 0.0, W, &label, mode, "");
     let content_key = match content.min(2) {
         1 => "device.app.transfer.content_save",
@@ -230,9 +259,10 @@ pub fn transfer_header(
         _ => "device.app.transfer.content_cart",
     };
     let content_label = slot_i18n::t(lang, content_key);
-    let chip_text = game.map(|game| format!("{game} · {content_label}"));
-    if let Some(text) = chip_text {
-        header_chip(&mut face, &text, mode);
+    kb::fill(&mut face, 16.0, TOP_H, W - 32.0, 1.0, sw::surface_border());
+    if let Some(game) = game {
+        let suffix = format!("· {content_label}");
+        header_game(&mut face, game, Some(&suffix), mode);
     }
     face
 }
@@ -1427,11 +1457,11 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_header_chip_only_appears_with_a_game() {
+    fn the_folder_header_game_line_only_appears_with_a_game() {
         let face = folder_header("动作游戏", Some("阿拉丁"), "GBA", 2, 6, Language::ZhCn);
-        assert!(alpha(&face, 332, 60) > 0, "the game chip is missing");
+        assert!(lower_ink(&face) > 0, "the game line is missing");
         let bare = folder_header("动作游戏", None, "GBA", 2, 6, Language::ZhCn);
-        assert_eq!(alpha(&bare, 332, 60), 0, "an empty game chip was drawn");
+        assert_eq!(lower_ink(&bare), 0, "an empty game line was drawn");
     }
 
     #[test]
@@ -1442,11 +1472,19 @@ mod tests {
         assert_eq!(rgb(&host, 1, 20), HOST_MODE, "the host spine");
         assert_eq!(rgb(&joiner, 1, 20), JOIN_MODE, "the join spine");
         assert_ne!(host.rgba, joiner.rgba);
-        assert!(alpha(&host, 332, 60) > 0, "the cart chip is missing");
+        assert!(lower_ink(&host) > 0, "the game line is missing");
         let bare = transfer_header(false, None, 0, Language::ZhCn);
-        assert_eq!(alpha(&bare, 332, 60), 0, "an empty cart chip was drawn");
+        assert_eq!(lower_ink(&bare), 0, "an empty game line was drawn");
         assert!(colour_count(&host, HOST_MODE) > 60);
         assert!(colour_count(&joiner, JOIN_MODE) > 60);
+    }
+
+    fn lower_ink(face: &UndoFace) -> usize {
+        let ink = sw::ink();
+        (44..76)
+            .flat_map(|y| (0..face.w).map(move |x| (x, y)))
+            .filter(|(x, y)| rgb(face, *x, *y) == ink)
+            .count()
     }
 
     fn colour_count(face: &UndoFace, colour: [u8; 3]) -> usize {
