@@ -53,6 +53,48 @@ enum MenuIcon {
     Sun,
     Moon,
     Link,
+    /// Colour temperature: a slider, not a second sun.
+    Colour,
+    /// Recently played: a clock with a backward arrow.
+    History,
+    /// Cloud sync content: a cloud with a list.
+    Content,
+    /// The network entry: a router with its signal, not the Wi-Fi fan.
+    Router,
+    /// Screen and brightness: a monitor with a sun.
+    MonitorSun,
+    /// GBA / GB shader: wide vs tall screen, same scanline family.
+    ShaderGba,
+    ShaderGb,
+}
+
+/// The small 6-9px badge drawn at the bottom-right of the 22x22 glyph.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+enum Badge {
+    #[default]
+    None,
+    Keycap,
+    Up,
+    Down,
+    Left,
+    Right,
+    CartGba,
+    CartGb,
+    CartGbc,
+    ScreenFc,
+    ScreenGb,
+    ScreenGbc,
+    ScreenSfc,
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+    LetterA,
+    LetterB,
+    LetterL,
+    LetterR,
+    Select,
+    Start,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -557,21 +599,22 @@ impl QuickRow {
         match self {
             QuickRow::FastForward | QuickRow::ShortcutFastForward => MenuIcon::FastForward,
             QuickRow::FastForwardSound => MenuIcon::Speaker,
-            QuickRow::Screen | QuickRow::DisplayPanel => MenuIcon::Monitor,
+            QuickRow::Screen => MenuIcon::Monitor,
+            QuickRow::DisplayPanel => MenuIcon::MonitorSun,
             QuickRow::Rumble => MenuIcon::Rumble,
-            QuickRow::DateTime | QuickRow::Recents => MenuIcon::Clock,
+            QuickRow::DateTime => MenuIcon::Clock,
+            QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
             QuickRow::SystemUpgrade => MenuIcon::Update,
-            QuickRow::GbaShader
-            | QuickRow::GbShader
-            | QuickRow::ShortcutShaderNext
-            | QuickRow::ShortcutShaderBack => MenuIcon::Shader,
+            QuickRow::GbaShader => MenuIcon::ShaderGba,
+            QuickRow::GbShader => MenuIcon::ShaderGb,
+            QuickRow::ShortcutShaderNext | QuickRow::ShortcutShaderBack => MenuIcon::Shader,
             QuickRow::GbPalettes
             | QuickRow::ShortcutPaletteBack
             | QuickRow::ShortcutPaletteNext
             | QuickRow::DisplayEffects => MenuIcon::Palette,
-            QuickRow::ColourCorrection | QuickRow::ShortcutColorCorrection => MenuIcon::Sun,
+            QuickRow::ColourCorrection | QuickRow::ShortcutColorCorrection => MenuIcon::Colour,
             QuickRow::Masks
             | QuickRow::FcMask
             | QuickRow::GbMask
@@ -608,10 +651,11 @@ impl QuickRow {
             QuickRow::LidTimeout => MenuIcon::Calendar,
             QuickRow::SystemSettings => MenuIcon::Gear,
             QuickRow::Shortcuts => MenuIcon::Keyboard,
-            QuickRow::Network | QuickRow::Wifi => MenuIcon::Wifi,
+            QuickRow::Network => MenuIcon::Router,
+            QuickRow::Wifi => MenuIcon::Wifi,
             QuickRow::Web => MenuIcon::Web,
             QuickRow::SyncStorage => MenuIcon::Cloud,
-            QuickRow::SyncContent => MenuIcon::Layout,
+            QuickRow::SyncContent => MenuIcon::Content,
             QuickRow::ShelfKeys => MenuIcon::Arrows,
             QuickRow::ShelfPrev => MenuIcon::Prev,
             QuickRow::ShelfNext => MenuIcon::Next,
@@ -632,6 +676,45 @@ impl QuickRow {
             QuickRow::HotspotBand => MenuIcon::Hotspot,
             QuickRow::Language => MenuIcon::Globe,
             QuickRow::SplitLink => MenuIcon::Link,
+        }
+    }
+
+    fn menu_badge(self) -> Badge {
+        match self {
+            QuickRow::SaveGba | QuickRow::LoadGba => Badge::CartGba,
+            QuickRow::SaveGb | QuickRow::LoadGb => Badge::CartGb,
+            QuickRow::SaveGbc | QuickRow::LoadGbc => Badge::CartGbc,
+            QuickRow::FcMask => Badge::ScreenFc,
+            QuickRow::GbMask => Badge::ScreenGb,
+            QuickRow::GbcMask => Badge::ScreenGbc,
+            QuickRow::SfcMask => Badge::ScreenSfc,
+            QuickRow::ControlUp => Badge::DpadUp,
+            QuickRow::ControlDown => Badge::DpadDown,
+            QuickRow::ControlLeft => Badge::DpadLeft,
+            QuickRow::ControlRight => Badge::DpadRight,
+            QuickRow::ControlA => Badge::LetterA,
+            QuickRow::ControlB => Badge::LetterB,
+            QuickRow::ControlSelect => Badge::Select,
+            QuickRow::ControlStart => Badge::Start,
+            QuickRow::ControlL => Badge::LetterL,
+            QuickRow::ControlR => Badge::LetterR,
+            QuickRow::ControlTurboA => Badge::LetterA,
+            QuickRow::ControlTurboB => Badge::LetterB,
+            QuickRow::ShortcutSaveState
+            | QuickRow::ShortcutLoadState
+            | QuickRow::ShortcutColorCorrection
+            | QuickRow::ShortcutFastForward
+            | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutReset => Badge::Keycap,
+            QuickRow::ShortcutBrightnessUp => Badge::Up,
+            QuickRow::ShortcutBrightnessDown => Badge::Down,
+            QuickRow::ShortcutBlueLightDown => Badge::Down,
+            QuickRow::ShortcutBlueLightUp => Badge::Up,
+            QuickRow::ShortcutPaletteBack => Badge::Left,
+            QuickRow::ShortcutPaletteNext => Badge::Right,
+            QuickRow::ShortcutShaderNext => Badge::Right,
+            QuickRow::ShortcutShaderBack => Badge::Left,
+            _ => Badge::None,
         }
     }
 
@@ -1292,7 +1375,7 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
         w: 22,
         h: 22,
     };
-    draw_menu_icon(&mut tile, row.menu_icon(), ink);
+    draw_menu_icon(&mut tile, row.menu_icon(), row.menu_badge(), ink);
     let tile = crate::plate::upscale_nearest(&tile, size, size);
     crate::cart::CartFace {
         rgba: tile.rgba,
@@ -1301,7 +1384,7 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
     }
 }
 
-fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, ink: [u8; 3]) {
+fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, badge: Badge, ink: [u8; 3]) {
     let side = tile.w as i32;
     let mut pen = |x: i32, y: i32| {
         // Draw on the native 22px grid, then enlarge the finished tile by
@@ -1604,6 +1687,161 @@ fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, ink: [u8; 3]) {
             poly(&mut pen, &[(5, 10), (3, 12), (3, 16), (6, 19), (10, 19), (12, 17)]);
             poly(&mut pen, &[(17, 12), (19, 10), (19, 6), (16, 3), (12, 3), (10, 5)]);
         }
+        MenuIcon::Colour => {
+            // Colour temperature: a slider, not a second sun.
+            line(&mut pen, 3, 11, 19, 11);
+            rounded_rect(&mut pen, 8, 8, 6, 7);
+            line(&mut pen, 11, 8, 11, 14);
+        }
+        MenuIcon::History => {
+            // Recently played: the clock with a backward arrow.
+            circle(&mut pen, 11, 11, 7);
+            line(&mut pen, 11, 11, 11, 7);
+            line(&mut pen, 11, 11, 14, 13);
+            arc(&mut pen, 11, 11, 7, 180, 260);
+            line(&mut pen, 3, 4, 6, 7);
+            line(&mut pen, 3, 4, 3, 8);
+        }
+        MenuIcon::Content => {
+            // Cloud sync content: the cloud with a three-line list.
+            arc(&mut pen, 8, 11, 4, 180, 360);
+            arc(&mut pen, 14, 11, 5, 0, 180);
+            line(&mut pen, 4, 11, 4, 15);
+            line(&mut pen, 19, 15, 19, 11);
+            line(&mut pen, 4, 15, 8, 18);
+            line(&mut pen, 8, 18, 16, 18);
+            line(&mut pen, 16, 18, 19, 15);
+            line(&mut pen, 6, 14, 16, 14);
+            line(&mut pen, 6, 17, 16, 17);
+            line(&mut pen, 6, 20, 12, 20);
+        }
+        MenuIcon::Router => {
+            // The network entry: router body + antennas + signal.
+            rounded_rect(&mut pen, 3, 14, 16, 5);
+            line(&mut pen, 7, 14, 7, 9);
+            line(&mut pen, 15, 14, 15, 9);
+            arc(&mut pen, 11, 9, 5, 200, 340);
+            arc(&mut pen, 11, 9, 8, 200, 340);
+        }
+        MenuIcon::MonitorSun => {
+            // Screen and brightness: the monitor plus a sun.
+            rounded_rect(&mut pen, 2, 8, 16, 10);
+            line(&mut pen, 10, 18, 10, 20);
+            line(&mut pen, 7, 20, 13, 20);
+            circle(&mut pen, 17, 4, 2);
+            line(&mut pen, 17, 0, 17, 1);
+            line(&mut pen, 17, 7, 17, 8);
+            line(&mut pen, 13, 4, 14, 4);
+            line(&mut pen, 20, 4, 21, 4);
+        }
+        MenuIcon::ShaderGba => {
+            // Wide screen = GBA, same scanline family.
+            rounded_rect(&mut pen, 2, 5, 18, 10);
+            line(&mut pen, 5, 9, 8, 12);
+            line(&mut pen, 8, 12, 11, 9);
+            line(&mut pen, 11, 9, 14, 12);
+            line(&mut pen, 14, 12, 17, 9);
+            line(&mut pen, 11, 15, 11, 17);
+            line(&mut pen, 8, 19, 14, 19);
+        }
+        MenuIcon::ShaderGb => {
+            // Tall screen = GB, same scanline family.
+            rounded_rect(&mut pen, 5, 3, 12, 14);
+            line(&mut pen, 7, 7, 9, 10);
+            line(&mut pen, 9, 10, 11, 7);
+            line(&mut pen, 11, 7, 13, 10);
+            line(&mut pen, 13, 10, 15, 7);
+            line(&mut pen, 11, 17, 11, 18);
+            line(&mut pen, 8, 20, 14, 20);
+        }
+    }
+    // The small badge at the bottom-right; the base glyph stays untouched.
+    let letter = |pen: &mut dyn FnMut(i32, i32), x: i32, y: i32, which: char| {
+        let rows: [&str; 5] = match which {
+            'A' => [".#.", "#.#", "###", "#.#", "#.#"],
+            'B' => ["##.", "#.#", "##.", "#.#", "##."],
+            'L' => ["#..", "#..", "#..", "#..", "###"],
+            'R' => ["##.", "#.#", "##.", "#.#", "#.#"],
+            _ => ["...", "...", "...", "...", "..."],
+        };
+        for (ry, row) in rows.iter().enumerate() {
+            for (cx, c) in row.chars().enumerate() {
+                if c == '#' {
+                    pen(x + cx as i32, y + ry as i32);
+                }
+            }
+        }
+    };
+    match badge {
+        Badge::None => {}
+        Badge::Keycap => rounded_rect(&mut pen, 13, 14, 7, 6),
+        Badge::Up => {
+            line(&mut pen, 17, 19, 17, 14);
+            line(&mut pen, 15, 16, 17, 14);
+            line(&mut pen, 19, 16, 17, 14);
+        }
+        Badge::Down => {
+            line(&mut pen, 17, 14, 17, 19);
+            line(&mut pen, 15, 17, 17, 19);
+            line(&mut pen, 19, 17, 17, 19);
+        }
+        Badge::Left => {
+            line(&mut pen, 19, 17, 14, 17);
+            line(&mut pen, 16, 15, 14, 17);
+            line(&mut pen, 16, 19, 14, 17);
+        }
+        Badge::Right => {
+            line(&mut pen, 14, 17, 19, 17);
+            line(&mut pen, 17, 15, 19, 17);
+            line(&mut pen, 17, 19, 19, 17);
+        }
+        Badge::CartGba => {
+            rounded_rect(&mut pen, 11, 15, 9, 5);
+            line(&mut pen, 14, 15, 14, 17);
+        }
+        Badge::CartGb => {
+            rounded_rect(&mut pen, 15, 11, 5, 9);
+            line(&mut pen, 15, 14, 17, 14);
+        }
+        Badge::CartGbc => {
+            rounded_rect(&mut pen, 13, 13, 7, 7);
+            line(&mut pen, 15, 15, 18, 15);
+        }
+        Badge::ScreenFc => {
+            rounded_rect(&mut pen, 11, 14, 9, 5);
+            line(&mut pen, 13, 19, 13, 21);
+            line(&mut pen, 18, 19, 18, 21);
+            line(&mut pen, 14, 16, 16, 16);
+        }
+        Badge::ScreenGb => {
+            rounded_rect(&mut pen, 15, 11, 5, 8);
+            line(&mut pen, 16, 14, 18, 14);
+        }
+        Badge::ScreenGbc => {
+            rounded_rect(&mut pen, 13, 13, 7, 6);
+            line(&mut pen, 15, 16, 18, 16);
+        }
+        Badge::ScreenSfc => {
+            rounded_rect(&mut pen, 10, 15, 10, 4);
+            pen(13, 17);
+            pen(16, 17);
+        }
+        Badge::DpadUp => rect(&mut pen, 9, 3, 4, 6),
+        Badge::DpadDown => rect(&mut pen, 9, 13, 4, 6),
+        Badge::DpadLeft => rect(&mut pen, 3, 9, 6, 4),
+        Badge::DpadRight => rect(&mut pen, 13, 9, 6, 4),
+        Badge::LetterA | Badge::LetterB => {
+            let (x, y) = if matches!(icon, MenuIcon::Turbo) {
+                (14, 7)
+            } else {
+                (14, 8)
+            };
+            letter(&mut pen, x, y, if badge == Badge::LetterA { 'A' } else { 'B' });
+        }
+        Badge::LetterL => letter(&mut pen, 9, 7, 'L'),
+        Badge::LetterR => letter(&mut pen, 9, 7, 'R'),
+        Badge::Select => rect(&mut pen, 13, 10, 6, 3),
+        Badge::Start => poly(&mut pen, &[(14, 8), (14, 13), (18, 10), (14, 8)]),
     }
 }
 
@@ -1924,6 +2162,39 @@ fn page_window(page: &[QuickRow], selected: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_page_has_distinct_menu_icons() {
+        let pages: [&[QuickRow]; 16] = [
+            &QuickRow::MAIN,
+            &QuickRow::DISPLAY,
+            &QuickRow::DISPLAY_PANEL,
+            &QuickRow::DISPLAY_EFFECTS,
+            &QuickRow::MASKS,
+            &QuickRow::SHELF,
+            &QuickRow::SHELF_LOOK,
+            &QuickRow::SHELF_KEYS,
+            &QuickRow::GAME,
+            &QuickRow::BUTTON_SETTINGS,
+            &QuickRow::CONTROLS,
+            &QuickRow::SHORTCUTS,
+            &QuickRow::NETWORK,
+            &QuickRow::SYSTEM_SETTINGS,
+            &QuickRow::SAVES,
+            QuickRow::THEMES,
+        ];
+        for (page_index, rows) in pages.iter().enumerate() {
+            let mut seen: Vec<(MenuIcon, Badge)> = Vec::new();
+            for row in *rows {
+                let key = (row.menu_icon(), row.menu_badge());
+                assert!(
+                    !seen.contains(&key),
+                    "page {page_index} repeats {key:?} for {row:?}"
+                );
+                seen.push(key);
+            }
+        }
+    }
 
     #[test]
     fn a_thirteen_row_page_scrolls_to_keep_the_selection_on_screen() {

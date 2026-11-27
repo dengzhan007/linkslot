@@ -1631,6 +1631,192 @@ dialog.modal::backdrop {
   margin: 7px 0 0;
 }
 
+.export-plan-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--wash);
+}
+
+.export-plan-banner[hidden] {
+  display: none;
+}
+
+.export-plan-banner .hint {
+  margin: 0;
+}
+
+.export-plan-banner-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.export-plan-dialog {
+  width: min(760px, calc(100vw - 28px));
+}
+
+.export-plan-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.export-plan-toolbar .hint {
+  margin: 0 0 0 auto;
+}
+
+.export-plan-list,
+.export-plan-items {
+  max-height: min(52vh, 460px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.export-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.export-plan-row:last-child {
+  border-bottom: 0;
+}
+
+.export-plan-row input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.export-plan-row .plan-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-plan-row .plan-meta {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.export-plan-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.export-plan-item:last-child {
+  border-bottom: 0;
+}
+
+.export-plan-item .plan-state {
+  width: 18px;
+  flex: 0 0 auto;
+  text-align: center;
+  color: var(--muted);
+}
+
+.export-plan-item.done .plan-state {
+  color: var(--ok);
+}
+
+.export-plan-item.failed .plan-state {
+  color: var(--danger);
+}
+
+.export-plan-item .plan-error {
+  display: block;
+  flex-basis: 100%;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-import-pick-dialog {
+  width: min(560px, calc(100vw - 28px));
+}
+
+.batch-import-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.batch-import-results {
+  max-height: min(40vh, 320px);
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.batch-import-result {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.batch-import-result:last-child {
+  border-bottom: 0;
+}
+
+.batch-import-result .result-state {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.batch-import-result.ok .result-state {
+  color: var(--ok);
+}
+
+.batch-import-result.failed .result-state {
+  color: var(--danger);
+}
+
+.batch-import-result .result-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-import-result .result-detail {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.batch-import-dialog {
+  width: min(720px, calc(100vw - 28px));
+}
+
 .front-editor-dialog {
   width: min(1600px, 99vw);
   max-width: 99vw;
