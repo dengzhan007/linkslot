@@ -2301,3 +2301,32 @@ fn a_manual_mod_can_ship_a_cover_for_its_network_chip() {
     );
 }
 
+
+/// A delete reloads every shelf from the card (`reload_shelves`); the backing
+/// plate ids are boot textures, so the rebuilt rack must get them again.
+#[test]
+fn deleting_a_cart_keeps_the_shelf_shadow() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion", "Other"]);
+    let (mut a, _fake) = rig(d.path());
+    let shadow = TexId::from_raw(0x5157);
+    a.set_cart_shadow(shadow);
+    let drawn = |a: &mut App| {
+        let mut out = Vec::new();
+        a.draw(&mut out);
+        out.iter()
+            .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == shadow))
+    };
+    assert!(drawn(&mut a), "the shelf had no shadow at boot");
+
+    a.apply(Action::GbaDown(Btn::B));
+    a.update(1.3);
+    a.apply(Action::GbaDown(Btn::X));
+    a.apply(Action::GbaDown(Btn::Up));
+    a.apply(Action::GbaDown(Btn::A));
+    a.apply(Action::GbaDown(Btn::A));
+    assert!(!d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(
+        drawn(&mut a),
+        "the reloaded shelf lost its shadow after a delete"
+    );
+}

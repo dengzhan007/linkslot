@@ -1885,6 +1885,12 @@ pub struct App {
     folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
+    /// The backing plates behind the shelf's side cartridges, uploaded once at
+    /// boot.  A shelf rebuilt by `restock` or `reload_shelves` starts without
+    /// them, so the ids live here and are re-applied to every new shelf.
+    cart_shadow_face: Option<TexId>,
+    gb_shadow_face: Option<TexId>,
+    gbc_shadow_face: Option<TexId>,
     carousel: CarouselKeys,
     shortcuts: ShortcutKeys,
     controls: Controls,
@@ -2345,6 +2351,11 @@ const FAVORITES_AT: usize = 1;
 /// then panicked with an out-of-bounds index instead of reaching the shelf.
 const COLLECTION_KINDS: usize = slot_ui::CollectionKind::ALL.len();
 
+/// Every rack's shelf, empty where a platform has no cartridges.
+///
+/// A fresh [`Shelf`] starts with no backing plate: `App` keeps the boot shadow
+/// ids and re-applies them with `apply_shelf_shadows` after every rebuild, so
+/// a new construction path must go through that helper too.
 fn shelves_of(carts: Vec<Cart>, state: &SlotState) -> Vec<(Rack, Shelf)> {
     let mut rows: Vec<(Rack, Vec<Cart>)> = vec![
         (Rack::Recents, Vec::new()),
@@ -2463,6 +2474,9 @@ impl App {
             folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
+            cart_shadow_face: None,
+            gb_shadow_face: None,
+            gbc_shadow_face: None,
             carousel,
             shortcuts: ShortcutKeys::default(),
             controls: Controls::default(),
@@ -3308,6 +3322,7 @@ impl App {
             group_index,
             shelf,
         });
+        self.apply_shelf_shadows();
         true
     }
 
@@ -3537,6 +3552,7 @@ impl App {
 
     fn restock(&mut self, at: usize, carts: Vec<Cart>) {
         let _old = std::mem::replace(&mut self.shelves[at].1, Shelf::new(carts));
+        self.apply_shelf_shadows();
         if self.shelf_at == at {
             if self.shelves[at].1.carts.is_empty() {
                 self.shelf_at = self.next_shelf(1).unwrap_or(0);
@@ -4187,15 +4203,42 @@ impl App {
     }
 
     pub fn set_cart_shadow(&mut self, face: TexId) {
-        for (_, shelf) in &mut self.shelves {
-            shelf.set_shadow(face);
-        }
+        self.cart_shadow_face = Some(face);
+        self.apply_shelf_shadows();
     }
 
     pub fn set_gb_cart_shadows(&mut self, notched: TexId, rounded: TexId) {
+        self.gb_shadow_face = Some(notched);
+        self.gbc_shadow_face = Some(rounded);
+        self.apply_shelf_shadows();
+    }
+
+    /// Re-apply the boot backing plates to every shelf.  `restock` and
+    /// `reload_shelves` replace shelves wholesale, and a fresh `Shelf` starts
+    /// with no shadow: without this the side cartridges lose their backing
+    /// plate after a favourite, a play, a Web refresh or a delete.
+    fn apply_shelf_shadows(&mut self) {
+        let (cart, notched, rounded) = (
+            self.cart_shadow_face,
+            self.gb_shadow_face,
+            self.gbc_shadow_face,
+        );
+        let apply = |shelf: &mut Shelf| {
+            if let Some(face) = cart {
+                shelf.set_shadow(face);
+            }
+            if let Some(face) = notched {
+                shelf.set_gb_shadow(GbShell::Notched, face);
+            }
+            if let Some(face) = rounded {
+                shelf.set_gb_shadow(GbShell::Rounded, face);
+            }
+        };
         for (_, shelf) in &mut self.shelves {
-            shelf.set_gb_shadow(GbShell::Notched, notched);
-            shelf.set_gb_shadow(GbShell::Rounded, rounded);
+            apply(shelf);
+        }
+        if let Some(view) = &mut self.folder_view {
+            apply(&mut view.shelf);
         }
     }
 
@@ -8001,6 +8044,7 @@ impl App {
         self.folder_mode = false;
         self.folder_anim = None;
         self.shelves = shelves_of(carts, &self.state);
+        self.apply_shelf_shadows();
         self.folder_catalog = folder_catalog;
         self.shelf_at = self
             .shelves
