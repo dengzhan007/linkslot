@@ -139,6 +139,89 @@ pub fn hint_face_ink(
     UndoFace { rgba, w, h: HINT_H }
 }
 
+/// The same key/label row rasterised at an explicit type size, for the menu
+/// footers that used to downscale a fixed 16px row in the compositor.  The
+/// keycap and the row height grow with `px` so the proportions of
+/// [`hint_face`] are kept.
+pub fn hint_face_sized(key: &str, label: &str, px: f32) -> UndoFace {
+    hint_face_sized_ink(key, label, px, INK, CAP_INK, INK)
+}
+
+/// [`hint_face_sized`] with the colours spelled out, so a light menu ground can
+/// keep dark type on the cap.
+pub fn hint_face_sized_ink(
+    key: &str,
+    label: &str,
+    px: f32,
+    cap_fill: [u8; 3],
+    cap_ink: [u8; 3],
+    label_ink: [u8; 3],
+) -> UndoFace {
+    let Some(font) = text::label_font() else {
+        return UndoFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let key_px = (px * 0.88).round();
+    let cap_h = (px * 1.25).round().max(1.0);
+    let h = (px * 1.5).round().max(cap_h) as u32;
+    let cap_pad = (px * 0.22).round().max(1.0);
+    let cap_w = (text::line_width(font, key, key_px, text::tracking(key_px)).ceil() + 2.0 * cap_pad)
+        .max(cap_h);
+    let band_w = text::line_width(font, label, px, text::tracking(px)).ceil() + 4.0;
+    let gap = (px * 0.45).round().max(3.0);
+    let w = (cap_w + gap + band_w).ceil() as u32;
+
+    let mut face = UndoFace {
+        rgba: vec![0u8; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    let cap_box = (cap_w.ceil() as u32, cap_h as u32);
+    let mut cap = UndoFace {
+        rgba: vec![0u8; (cap_box.0 * cap_box.1 * 4) as usize],
+        w: cap_box.0,
+        h: cap_box.1,
+    };
+    switch_style::fill_round(
+        &mut cap,
+        0.0,
+        0.0,
+        cap_box.0 as f32,
+        cap_box.1 as f32,
+        (cap_h / 2.6).max(2.0),
+        [cap_fill[0], cap_fill[1], cap_fill[2], 255],
+    );
+    let cap_layout = text::fit(font, key, cap.w as f32, 1, key_px, key_px);
+    text::draw_centred(&mut cap.rgba, cap.w, cap.h, &cap_layout, cap_ink);
+    blit(
+        &mut face.rgba,
+        w,
+        &cap.rgba,
+        cap.w,
+        cap.h,
+        0,
+        ((h as f32 - cap_h) / 2.0).round() as u32,
+    );
+
+    let band = band_w.ceil() as u32;
+    let mut strip = vec![0u8; (band as usize) * h as usize * 4];
+    let layout = text::fit(font, label, band as f32, 1, px, px);
+    text::draw_centred(&mut strip, band, h, &layout, label_ink);
+    blit(
+        &mut face.rgba,
+        w,
+        &strip,
+        band,
+        h,
+        (cap_w + gap).round() as u32,
+        0,
+    );
+    face
+}
+
 pub fn word_width(text: &str) -> u32 {
     band_width(text)
 }

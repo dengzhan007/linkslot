@@ -14211,7 +14211,7 @@ impl App {
         for choice in PowerChoice::ALL {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
-            let y = 168.0 + 55.0 * choice.index() as f32;
+            let y = 170.0 + 64.0 * choice.index() as f32;
             if selected {
                 out.push(Draw::Tex {
                     x: card_x,
@@ -14223,9 +14223,9 @@ impl App {
                 });
                 out.push(Draw::Rect {
                     x: card_x - 8.0,
-                    y: y + 12.0,
+                    y: y + 14.0,
                     w: 3.0,
-                    h: 24.0,
+                    h: 26.0,
                     colour: switch_colour([
                         slot_ui::switch_style::accent()[0],
                         slot_ui::switch_style::accent()[1],
@@ -14246,7 +14246,7 @@ impl App {
             }
             if let Some(&(label, lw, lh)) = self.power_labels.get(choice.index()).map(|f| &f[selected as usize]) {
                 out.push(Draw::Tex {
-                    x: card_x + 80.0,
+                    x: card_x + 86.0,
                     y: y + (card_h as f32 - lh as f32) / 2.0,
                     w: lw as f32,
                     h: lh as f32,

@@ -1,4 +1,4 @@
-﻿use slot_ui::conflict::{
+use slot_ui::conflict::{
     conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 use slot_ui::{switch_style as sw, Language, UndoFace};
@@ -80,7 +80,7 @@ fn the_dialog_lists_both_directions_with_the_selected_one_white() {
         ],
         "the second direction should stay visibly unselected"
     );
-    let border = pixel(&face, 360, 64);
+    let border = pixel(&face, 360, 44);
     assert_eq!(
         [border[0], border[1], border[2]],
         [

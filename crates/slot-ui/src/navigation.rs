@@ -978,8 +978,8 @@ pub fn panel_with_limit(
         kb::draw_left(
             &mut face,
             text,
-            20.0,
-            14.0,
+            22.0,
+            15.0,
             CARD_W - 72.0,
             SIDE + 36.0,
             y,
@@ -1053,31 +1053,36 @@ pub fn panel_badged(
     lang: Language,
 ) -> UndoFace {
     const ICON_TOP: f32 = 96.0;
-    const ICON_H: f32 = 44.0;
-    const ICON_GAP: f32 = 4.0;
+    const ICON_H: f32 = 52.0;
+    const ICON_GAP: f32 = 6.0;
     const ICON_ROWS: usize = 5;
     let mut face = kb::blank(OUT_W, 480, sw::bg());
     heading(&mut face, title);
+    // The game name and the unlock count ride the heading band to the right of
+    // the title; at the old size they were drawn across it.
+    let title_w = kb::ink_width(title, 30.0);
+    let band_x = SIDE + title_w + 24.0;
     kb::draw_left(
         &mut face,
         game,
-        13.0,
-        10.0,
-        CARD_W - 190.0,
-        SIDE,
-        57.0,
-        17.0,
+        15.0,
+        11.0,
+        (SIDE + CARD_W - 240.0 - band_x).max(60.0),
+        band_x,
+        50.0,
+        26.0,
         sw::ink_dim(),
     );
+    let summary_w = kb::ink_width(summary, 15.0);
     kb::draw_left(
         &mut face,
         summary,
-        13.0,
+        15.0,
         11.0,
-        180.0,
-        SIDE + CARD_W - 180.0,
-        58.0,
-        17.0,
+        summary_w.max(1.0),
+        OUT_W as f32 - SIDE - summary_w,
+        50.0,
+        26.0,
         sw::ink_dim(),
     );
     let done = rows.iter().filter(|row| row.unlocked).count();
@@ -1147,12 +1152,12 @@ pub fn panel_badged(
             kb::draw_box(
                 &mut face,
                 state,
-                15.0,
-                10.0,
-                icon_x + 44.0,
-                y + 5.0,
-                20.0,
-                20.0,
+                18.0,
+                12.0,
+                icon_x + 46.0,
+                y + 14.0,
+                22.0,
+                24.0,
                 if lit && row.unlocked {
                     sw::ink_selected()
                 } else if row.unlocked {
@@ -1164,34 +1169,34 @@ pub fn panel_badged(
             kb::draw_left(
                 &mut face,
                 &row.title,
-                16.0,
-                11.0,
-                CARD_W - 230.0,
-                icon_x + 70.0,
-                y + 3.0,
                 20.0,
+                14.0,
+                CARD_W - 230.0,
+                icon_x + 74.0,
+                y + 4.0,
+                26.0,
                 ink,
             );
             kb::draw_left(
                 &mut face,
                 &row.subtitle,
-                12.0,
-                10.0,
+                14.0,
+                11.0,
                 CARD_W - 230.0,
-                icon_x + 70.0,
-                y + 25.0,
-                15.0,
+                icon_x + 74.0,
+                y + 30.0,
+                20.0,
                 sub_ink,
             );
             kb::draw_box(
                 &mut face,
                 &row.points,
-                14.0,
-                11.0,
-                SIDE + CARD_W - 70.0,
-                y + 8.0,
-                54.0,
-                22.0,
+                18.0,
+                12.0,
+                SIDE + CARD_W - 74.0,
+                y + 9.0,
+                58.0,
+                26.0,
                 if row.unlocked { check_ink } else { sub_ink },
             );
             if let Some((measured, target)) = row.progress {
@@ -1200,12 +1205,12 @@ pub fn panel_badged(
                     kb::draw_left(
                         &mut face,
                         &text,
-                        10.0,
-                        8.0,
+                        12.0,
+                        9.0,
                         110.0,
                         SIDE + CARD_W - 140.0,
-                        y + 27.0,
-                        14.0,
+                        y + 32.0,
+                        18.0,
                         sub_ink,
                     );
                 }
@@ -1343,12 +1348,12 @@ fn heading(face: &mut UndoFace, title: &str) {
     kb::draw_left(
         face,
         title,
-        26.0,
-        15.0,
+        30.0,
+        18.0,
         OUT_W as f32 - 64.0,
         32.0,
-        48.0,
-        34.0,
+        44.0,
+        38.0,
         sw::ink(),
     );
 }

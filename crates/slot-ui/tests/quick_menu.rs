@@ -371,7 +371,7 @@ fn every_row_has_an_icon_and_every_page_a_title_in_both_languages() {
                 face.w > 0 && face.rgba.chunks(4).any(|p| p[3] > 0),
                 "no icon for {row:?} in {lang:?}"
             );
-            assert_eq!((face.w, face.h), (30, 30), "{row:?} has the wrong icon box");
+            assert_eq!((face.w, face.h), (34, 34), "{row:?} has the wrong icon box");
         }
         for index in 0..QuickRow::QUICK_PAGES {
             assert!(
@@ -566,14 +566,15 @@ fn a_value_is_grey_until_its_row_is_in_hand() {
 }
 
 #[test]
-fn the_arrows_are_faces_the_height_of_a_value() {
+fn the_arrows_are_faces_the_height_of_a_menu_row() {
     for right in [false, true] {
         let caret = quick_caret_face(right);
         assert!(
             caret.w > 0 && caret.rgba.chunks(4).any(|p| p[3] > 0),
             "an empty arrow"
         );
-        assert_eq!(caret.h, quick_value_face("On", true).h);
+        // The caret shares the label's line box so both centre on the row.
+        assert_eq!(caret.h, quick_label_face(QuickRow::Rumble, Language::ZhCn).h);
     }
 }
 

@@ -186,32 +186,32 @@ const SIDE: f32 = CARD_X;
 pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
     kb::fill(&mut face, 0.0, 0.0, OUT_W as f32, OUT_H as f32, [0x0d, 0x0d, 0x0f, 255]);
-    let x = 80.0;
-    let y = 64.0;
-    let w = 560.0;
-    let h = 352.0;
+    let x = 60.0;
+    let y = 44.0;
+    let w = 600.0;
+    let h = 376.0;
     sw::fill_round(&mut face, x, y, w, h, 12.0, sw::surface_border());
     sw::fill_round(&mut face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 11.0, sw::surface());
     kb::draw_left(
         &mut face,
         "SYNC / CONFLICT",
-        9.0,
-        8.0,
-        220.0,
+        12.0,
+        10.0,
+        260.0,
         x + 24.0,
-        y + 16.0,
-        14.0,
+        y + 14.0,
+        18.0,
         accent_rgb(),
     );
     kb::draw_left(
         &mut face,
         view.page.title(lang),
-        26.0,
-        16.0,
+        28.0,
+        18.0,
         w - 48.0,
         x + 24.0,
-        y + 28.0,
-        34.0,
+        y + 30.0,
+        40.0,
         sw::ink(),
     );
     if view.tabbed() {
@@ -219,44 +219,44 @@ pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
         for page in &view.pages {
             let colour = if *page == view.page { sw::ink() } else { sw::ink_dim() };
             let label = page.tab(lang);
-            let tw = kb::ink_width(label, 9.0) + 16.0;
-            kb::draw_left(&mut face, label, 10.0, 9.0, tw, tx, y + 62.0, 18.0, colour);
+            let tw = kb::ink_width(label, 13.0) + 20.0;
+            kb::draw_left(&mut face, label, 13.0, 11.0, tw, tx, y + 64.0, 24.0, colour);
             if *page == view.page {
-                sw::fill_round(&mut face, tx, y + 78.0, tw - 8.0, 2.0, 1.0, accent_ink());
+                sw::fill_round(&mut face, tx, y + 90.0, tw - 8.0, 2.0, 1.0, accent_ink());
             }
-            tx += tw + 6.0;
+            tx += tw + 8.0;
         }
     }
-    let mut top = y + 98.0;
+    let mut top = y + 100.0;
     if let Some(error) = view.error.as_deref() {
-        kb::draw_left(&mut face, error, 10.0, 9.0, w - 48.0, x + 24.0, top, 16.0, accent_rgb());
-        top += 24.0;
+        kb::draw_left(&mut face, error, 14.0, 11.0, w - 48.0, x + 24.0, top, 22.0, accent_rgb());
+        top += 28.0;
     }
     if matches!(view.page, ConflictPage::All) {
         for page in [ConflictPage::State, ConflictPage::Sav] {
             if let Some(unit) = view.unit(page) {
-                modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 58.0, page.tab(lang), unit);
-                top += 64.0;
+                modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 66.0, page.tab(lang), unit);
+                top += 72.0;
             }
         }
     } else if let Some(unit) = view.page_unit() {
-        modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 78.0, view.page.title(lang), unit);
+        modal_unit_row(&mut face, x + 24.0, top, w - 48.0, 86.0, view.page.title(lang), unit);
     }
     if let Some(notice) = view.notice.as_deref() {
-        kb::draw_left(&mut face, notice, 10.0, 9.0, w - 48.0, x + 24.0, y + h - 92.0, 16.0, sw::ink_dim());
+        kb::draw_left(&mut face, notice, 14.0, 11.0, w - 48.0, x + 24.0, y + h - 96.0, 24.0, sw::ink_dim());
     }
-    draw_direction_choices(&mut face, view, x + 24.0, y + h - 58.0, w - 48.0, 40.0, lang);
+    draw_direction_choices(&mut face, view, x + 24.0, y + h - 62.0, w - 48.0, 46.0, lang);
     if view.page_locked() {
         veil(&mut face, x + 1.0, y + 1.0, w - 2.0, h - 2.0);
         kb::draw_box(
             &mut face,
             locked_label(lang),
-            16.0,
-            12.0,
+            20.0,
+            14.0,
             x + 24.0,
-            y + h / 2.0 - 24.0,
+            y + h / 2.0 - 28.0,
             w - 48.0,
-            40.0,
+            46.0,
             sw::ink(),
         );
     }
@@ -292,17 +292,17 @@ fn draw_direction_choices(
             sw::fill_round(
                 face,
                 cx - 8.0,
-                y + 8.0,
+                y + 10.0,
                 3.0,
-                24.0,
+                26.0,
                 2.0,
                 accent_ink(),
             );
             kb::draw_box(
                 face,
                 direction.label(lang),
-                18.0,
-                12.0,
+                22.0,
+                14.0,
                 cx,
                 y,
                 chip_w,
@@ -335,8 +335,8 @@ fn draw_direction_choices(
             kb::draw_box(
                 face,
                 direction.label(lang),
-                18.0,
-                12.0,
+                22.0,
+                14.0,
                 cx,
                 y,
                 chip_w,
@@ -349,12 +349,12 @@ fn draw_direction_choices(
         kb::draw_box(
             face,
             slot_i18n::t(lang, "device.quick.conflict.syncing"),
-            10.0,
-            9.0,
+            13.0,
+            11.0,
             x,
-            y - 24.0,
+            y - 26.0,
             width,
-            20.0,
+            22.0,
             sw::ink_dim(),
         );
     }
@@ -379,10 +379,10 @@ fn modal_unit_row(
 ) {
     sw::fill_round(face, x, y, w, h, 10.0, sw::surface_border());
     sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, [0x1d, 0x1d, 0x22, 0xff]);
-    sw::fill_round(face, x + 8.0, y + 12.0, 3.0, 24.0, 2.0, accent_ink());
-    kb::draw_left(face, label, 12.0, 10.0, 110.0, x + 20.0, y, h, sw::ink());
-    kb::draw_left(face, &unit.local_line, 10.0, 9.0, w - 128.0, x + 136.0, y + 8.0, 18.0, sw::ink());
-    kb::draw_left(face, &unit.cloud_line, 10.0, 9.0, w - 128.0, x + 136.0, y + 28.0, 16.0, sw::ink_dim());
+    sw::fill_round(face, x + 8.0, y + 16.0, 3.0, 28.0, 2.0, accent_ink());
+    kb::draw_left(face, label, 18.0, 14.0, 120.0, x + 22.0, y, h, sw::ink());
+    kb::draw_left(face, &unit.local_line, 14.0, 11.0, w - 150.0, x + 150.0, y + 8.0, 24.0, sw::ink());
+    kb::draw_left(face, &unit.cloud_line, 13.0, 10.0, w - 150.0, x + 150.0, y + 34.0, 22.0, sw::ink_dim());
 }
 
 
@@ -775,16 +775,16 @@ fn draw_hint(face: &mut UndoFace, view: &ConflictView, lang: Language) {
     } else {
         slot_i18n::t(lang, "device.quick.conflict.hint")
     };
-    let px = 14.0;
+    let px = 15.0;
     let ink = kb::ink_width(hint, px);
     kb::draw_left(
         face,
         hint,
         px,
-        10.0,
+        11.0,
         ink.max(1.0),
         OUT_W as f32 - SIDE - ink,
-        OUT_H as f32 - 42.0,
+        OUT_H as f32 - 44.0,
         26.0,
         sw::ink_dim(),
     );

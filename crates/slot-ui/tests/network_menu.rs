@@ -232,7 +232,7 @@ fn the_wifi_panel_uses_flat_rows_and_a_white_selection() {
         "the selected switch is not a white card"
     );
     assert_eq!(
-        rgb(pixel(&on_switch, 650, 116)),
+        rgb(pixel(&on_switch, 636, 116)),
         ACCENT,
         "the on switch track is not accent coloured"
     );
@@ -241,7 +241,7 @@ fn the_wifi_panel_uses_flat_rows_and_a_white_selection() {
         ..view(&rows, 2)
     };
     assert_ne!(
-        rgb(pixel(&wifi_panel(&off, Language::ZhCn), 650, 116)),
+        rgb(pixel(&wifi_panel(&off, Language::ZhCn), 636, 116)),
         ACCENT,
         "the off switch track is accent coloured"
     );

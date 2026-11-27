@@ -4,7 +4,7 @@ use slot_store::{Device, GbPalette};
 use slot_store::{Platform, ResumeKind};
 
 use crate::draw::{Draw, TexId, OUT_H, OUT_W};
-use crate::plate::{hint_face, hint_face_ink, UndoFace};
+use crate::plate::{hint_face_sized, hint_face_sized_ink, UndoFace};
 use crate::power_menu::{MENU_H, MENU_PAD, MENU_PX};
 use crate::switch_style;
 use crate::text;
@@ -1270,19 +1270,27 @@ fn shortcut_chord(device: Device) -> &'static str {
     }
 }
 
-pub const QUICK_PITCH: f32 = 54.0;
-pub const QUICK_TOP: f32 = 96.0;
+pub const QUICK_PITCH: f32 = 60.0;
+pub const QUICK_TOP: f32 = 88.0;
 pub const QUICK_EDGE: f32 = 24.0;
 pub const QUICK_CARD_W: u32 = 672;
-pub const QUICK_CARD_H: u32 = 48;
-const CARD_Y: f32 = 96.0;
-const ICON_BOX: f32 = 30.0;
+pub const QUICK_CARD_H: u32 = 54;
+const CARD_Y: f32 = 88.0;
+const ICON_BOX: f32 = 34.0;
 const ICON_X: f32 = 40.0;
-const LABEL_X: f32 = 78.0;
-const RIGHT_PAD: f32 = 16.0;
-const CARET_PX: f32 = 12.0;
-const LEGEND_Y: f32 = 440.0;
+const LABEL_X: f32 = 84.0;
+const RIGHT_PAD: f32 = 18.0;
+const CARET_PX: f32 = 18.0;
+const LEGEND_Y: f32 = 448.0;
+const LEGEND_PX: f32 = 18.0;
+/// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
+pub(crate) const LEGEND_H: u32 = 27;
 pub const QUICK_SPLIT: f32 = LEGEND_Y - 2.0;
+/// Face heights for the three type roles on a menu page.  A face must be at
+/// least `1.2 × px` tall or the raster clips the ascenders.
+pub(crate) const TITLE_H: u32 = 36;
+pub(crate) const META_H: u32 = 18;
+pub(crate) const VALUE_H: u32 = 22;
 
 /// Console Flat menu: only the selected row has a face.  Unselected rows are
 /// the flat page background; the face stays transparent.
@@ -1316,8 +1324,9 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
         } else {
             switch_style::ink()
         },
-        18.0,
-        13.0,
+        24.0,
+        16.0,
+        MENU_H,
     )
 }
 
@@ -1331,8 +1340,9 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
         } else {
             [0xA6, 0xA6, 0xAD]
         },
+        17.0,
         13.0,
-        11.0,
+        VALUE_H,
     )
 }
 
@@ -1342,8 +1352,9 @@ pub fn quick_title_face(index: usize, lang: Language) -> UndoFace {
     quick_text_face_at(
         QuickRow::page_title_at(index, lang),
         switch_style::ink(),
-        26.0,
-        14.0,
+        30.0,
+        18.0,
+        TITLE_H,
     )
 }
 
@@ -1352,8 +1363,9 @@ pub fn quick_page_meta_face(count: usize) -> UndoFace {
     quick_text_face_at(
         &format!("SETTINGS / {:02}", count),
         [0x74, 0x74, 0x7C],
-        11.0,
-        10.0,
+        14.0,
+        12.0,
+        META_H,
     )
 }
 
@@ -1891,7 +1903,7 @@ fn circle(pen: &mut dyn FnMut(i32, i32), cx: i32, cy: i32, r: i32) {
     }
 }
 
-fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32) -> UndoFace {
+fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32, height: u32) -> UndoFace {
     let Some(font) = text::label_font() else {
         return UndoFace {
             rgba: Vec::new(),
@@ -1908,9 +1920,13 @@ fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32) -> Und
         .map(|l| text::line_width(font, l, layout.px, layout.tracking))
         .fold(0.0, f32::max);
     let w = set.ceil() as u32 + 2 * MENU_PAD;
-    let mut rgba = vec![0u8; (w * MENU_H * 4) as usize];
-    text::draw_centred(&mut rgba, w, MENU_H, &layout, colour);
-    UndoFace { rgba, w, h: MENU_H }
+    let mut rgba = vec![0u8; (w * height * 4) as usize];
+    text::draw_centred(&mut rgba, w, height, &layout, colour);
+    UndoFace {
+        rgba,
+        w,
+        h: height,
+    }
 }
 
 pub fn quick_caret_face(right: bool) -> UndoFace {
@@ -1956,13 +1972,16 @@ pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
     UndoFace { rgba, w, h }
 }
 
+/// The bottom key hints.  They are rasterised at the menu's own type size; the
+/// compositor used to shrink a 16px row to 72%, which left the footer unreadable.
 pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
     [
-        hint_face("B", slot_i18n::t(lang, "device.quick.legend.back")),
-        hint_face("A", slot_i18n::t(lang, "device.quick.legend.open_adjust")),
-        hint_face_ink(
+        hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
+        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open_adjust"), LEGEND_PX),
+        hint_face_sized_ink(
             "M",
             slot_i18n::t(lang, "device.quick.legend.close"),
+            LEGEND_PX,
             [0x2A, 0x24, 0x20],
             [0xF2, 0xEC, 0xE2],
             [0xB3, 0xA5, 0x96],
@@ -2039,14 +2058,14 @@ impl QuickMenu<'_> {
         };
         let page = self.row.page_index();
         if let Some(&(tex, w, h)) = faces.titles.get(page) {
-            push(out, tex, 14.0, 42.0, w, h);
+            push(out, tex, 14.0, 44.0, w, h);
         }
         let (meta_tex, meta_w, meta_h) = faces.page_metas[page];
         push(
             out,
             meta_tex,
             OUT_W as f32 - 32.0 - meta_w as f32,
-            43.0,
+            50.0,
             meta_w,
             meta_h,
         );
@@ -2063,9 +2082,9 @@ impl QuickMenu<'_> {
                 push(out, card_tex, card_x, y, card_w, card_h);
                 out.push(Draw::Rect {
                     x: card_x - 8.0,
-                    y: y + 12.0,
+                    y: y + 14.0,
                     w: 3.0,
-                    h: 24.0,
+                    h: 26.0,
                     colour: colour([0xC4, 0x3B, 0x32, 255]),
                 });
             }
@@ -2111,24 +2130,22 @@ impl QuickMenu<'_> {
         }
 
         // Old warm menu keybar: B 返回 / A 打开·调整 on the left, M 关闭 on
-        // the right.  The faces still contain the keycap.
+        // the right.  The faces still contain the keycap, now at full size.
         let legend_y = LEGEND_Y;
         let mut x = 28.0;
         for i in 0..2 {
             let (tex, w) = faces.legend[i];
-            let scaled_w = (w as f32 * 0.72) as u32;
-            push(out, tex, x, legend_y, scaled_w, 20);
-            x += scaled_w.saturating_sub(2) as f32 + 12.0;
+            push(out, tex, x, legend_y, w, LEGEND_H);
+            x += w as f32 - 2.0 + 14.0;
         }
         let (close_tex, close_w) = faces.legend[2];
-        let close_w = (close_w as f32 * 0.72) as u32;
         push(
             out,
             close_tex,
             OUT_W as f32 - 28.0 - close_w as f32,
             legend_y,
             close_w,
-            20,
+            LEGEND_H,
         );
     }
 }
