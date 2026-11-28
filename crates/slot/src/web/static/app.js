@@ -4322,7 +4322,11 @@
     GBC: { accept: '.gb,.gbc', dir: 'GBC', hint: '.gb / .gbc' },
     FC: { accept: '.nes', dir: 'FC', hint: '.nes' },
     SFC: { accept: '.sfc,.smc,.fig', dir: 'SFC', hint: '.sfc / .smc / .fig' },
-    MD: { accept: '.md,.gen,.smd,.bin', dir: 'MD', hint: '.md / .gen / .smd / .bin' }
+    MD: { accept: '.md,.gen,.smd,.bin', dir: 'MD', hint: '.md / .gen / .smd / .bin' },
+    // FBNeo sets are ZIPs; the cabinet itself only shows up once the arcade
+    // platform pack (core + BIOS + DAT) is installed.
+    Arcade: { accept: '.zip', dir: 'Arcade', hint: '.zip', arcade: true },
+    NeoGeo: { accept: '.zip', dir: 'NeoGeo', hint: '.zip', arcade: true }
   };
 
   function addGamePlatform() {
@@ -4338,7 +4342,7 @@
     if (input) input.accept = spec.accept;
     var hint = $('addGameHint');
     if (hint) {
-      hint.textContent = t('web.addGame.hint_for', {
+      hint.textContent = t(spec.arcade ? 'web.addGame.hint_arcade' : 'web.addGame.hint_for', {
         ext: spec.hint,
         dir: spec.dir
       });

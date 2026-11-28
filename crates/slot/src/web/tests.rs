@@ -146,6 +146,44 @@ fn adds_a_rom_to_the_chosen_platform() {
 }
 
 #[test]
+fn adds_an_arcade_set_to_the_arcade_directory() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "sf2.zip"),
+        b"PK\x03\x04 fake fbneo set",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/Arcade/sf2.zip").is_file());
+
+    // The set stays invisible to the library until a platform pack activates
+    // the machine (the device does the same: no pack, no cabinet rack).
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    assert!(
+        !games["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|game| game["stem"] == "sf2"),
+        "an inactive arcade machine leaked into the library listing"
+    );
+
+    // The NeoGeo cabinet has its own directory.
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("NeoGeo", "mslug.zip"),
+        b"PK\x03\x04 fake neogeo set",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/NeoGeo/mslug.zip").is_file());
+}
+
+#[test]
 fn renames_a_rom_and_moves_its_sidecars() {
     let dir = rom_fixture();
     let root = dir.path();

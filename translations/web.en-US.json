@@ -469,6 +469,7 @@
     "web.rom.play_unsupported": "GBA / GB / GBC / FC can be played in the browser right now",
     "web.rom.play_readonly": "The device is in a game or a sync; saves cannot be written back right now",
     "web.addGame.hint_for": "Accepts {ext}; the upload is saved under Games/{dir}/ and appears in the library right away.",
+    "web.addGame.hint_arcade": "The .zip set is saved to Games/{dir}/; the cabinet only appears once the arcade platform pack (FBNeo core + BIOS + DAT) is installed.",
     "web.addGame.readonly": "The device is in a game or a sync, so a game cannot be added right now.",
     "web.addGame.too_large": "The ROM exceeds the {limit} limit; cancelled.",
     "web.addGame.uploading": "Adding the {platform} game…",

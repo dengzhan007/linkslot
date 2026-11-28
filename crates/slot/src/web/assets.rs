@@ -460,6 +460,16 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"exportLogs\""));
         assert!(INDEX_HTML.contains("id=\"exportLogsStatus\""));
         assert!(APP_JS.contains("/api/logs/export"));
+        // The add-game dialog has to offer the arcade machines as well: their
+        // sets are plain ZIPs that live in Games/Arcade and Games/NeoGeo.
+        for platform in ["Arcade", "NeoGeo"] {
+            assert!(
+                INDEX_HTML.contains(&format!("value=\"{platform}\""))
+                    && APP_JS.contains(&format!("{platform}: {{ accept: '.zip'")),
+                "the add-game dialog does not offer {platform}"
+            );
+        }
+
         // Log cleanup sits beside the export, before the long service-log view.
         assert!(INDEX_HTML.contains("id=\"clearLogs\""));
         assert!(INDEX_HTML.contains("id=\"clearLogsStatus\""));
