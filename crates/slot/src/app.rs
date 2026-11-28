@@ -343,6 +343,8 @@ const SHORTCUT_CLEAR: u8 = 9;
 const CONTROL_CAPTURE: u8 = 16;
 /// 按键映射：确认这个键。
 const CONTROL_CONFIRM: u8 = 17;
+/// 快捷键：确认这个组合键。
+const SHORTCUT_CONFIRM: u8 = 18;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
 /// (`kind 2`) stays the full, static help list.
@@ -2051,6 +2053,10 @@ pub struct App {
     follow_ask: Option<FollowAsk>,
     /// A shortcut row is waiting for the player to press its new key.
     shortcut_capture: Option<Shortcut>,
+    /// 快捷键捕获里暂存的那个组合键（还没确认，不写盘）。
+    shortcut_picked: Option<Binding>,
+    /// 捕获结束后回到这一行。
+    shortcut_row: Option<QuickRow>,
     /// 按键映射：A 打开捕获面板，按一个键暂存、M 结束、A/B 确认或取消。
     control_capture: Option<ControlCapture>,
     /// The answer the session acts on (taken once).
@@ -2871,6 +2877,8 @@ impl App {
             insert_after_eject: None,
             follow_ask: None,
             shortcut_capture: None,
+            shortcut_picked: None,
+            shortcut_row: None,
             control_capture: None,
             follow_answer: None,
             rom_hashes: HashMap::new(),
@@ -5017,22 +5025,30 @@ impl App {
         }
     }
 
-    fn begin_shortcut_capture(&mut self, shortcut: Shortcut) {
+    fn begin_shortcut_capture(&mut self, shortcut: Shortcut, row: QuickRow) {
         self.shortcut_capture = Some(shortcut);
+        self.shortcut_picked = None;
+        self.shortcut_row = Some(row);
         self.utility = Some((SHORTCUT_CAPTURE, 0));
     }
 
-    /// Input while the popup waits for a key: a press becomes the binding
-    /// (SEL held = a chord), M ends the input, a clash changes nothing.
+    /// Input while the popup waits for a key: a press only *stages* the binding
+    /// (SEL held = a chord), M moves on to the confirm panel, and nothing is
+    /// written until A there - a stray START can no longer become the save-state
+    /// shortcut the moment it is touched.
     fn capture_shortcut_input(&mut self, action: Action) {
         let Some(shortcut) = self.shortcut_capture else {
             return;
         };
         match action {
             Action::QuickMenu => {
-                // M is the way out. Nothing captured means "set to 无", which
-                // asks once more before it forgets the old chord.
-                self.utility = Some((SHORTCUT_CLEAR, 0));
+                if self.shortcut_picked.is_some() {
+                    self.utility = Some((SHORTCUT_CONFIRM, 0));
+                } else {
+                    // Nothing captured means "set to 无", which asks once more
+                    // before it forgets the old chord.
+                    self.utility = Some((SHORTCUT_CLEAR, 0));
+                }
             }
             Action::GbaDown(btn) => {
                 let Some(device) = btn_device(btn) else {
@@ -5042,23 +5058,67 @@ impl App {
                     // SELECT is the chord modifier, not a key on its own.
                     return;
                 }
-                let binding = if self.select_held {
+                self.shortcut_picked = if self.select_held {
                     Binding::with(Modifier::Select, device)
                 } else {
                     Binding::plain(device)
                 };
                 if Shortcut::ALL
                     .into_iter()
-                    .any(|other| other != shortcut && self.shortcuts.get(other) == binding)
+                    .any(|other| other != shortcut && self.shortcuts.get(other) == self.shortcut_picked)
                 {
                     self.hud.toast(Toast::Duplicate, self.now());
-                    return;
                 }
-                self.set_shortcut(shortcut, binding);
-                self.shortcut_capture = None;
-                self.utility = None;
+                self.utility = Some((SHORTCUT_CAPTURE, 0));
             }
             _ => {}
+        }
+    }
+
+    /// 快捷键确认面板：上下选「确认设置 / 取消」，A 执行，B 放弃。
+    fn confirm_shortcut_input(&mut self, action: Action) {
+        let Some(shortcut) = self.shortcut_capture else {
+            self.back_to_shortcut_page();
+            return;
+        };
+        let picked = self
+            .utility
+            .filter(|(kind, _)| *kind == SHORTCUT_CONFIRM)
+            .map_or(0, |(_, index)| index.min(1));
+        match action {
+            Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Left) => {
+                self.utility = Some((SHORTCUT_CONFIRM, 0));
+            }
+            Action::GbaDown(Btn::Down) | Action::GbaDown(Btn::Right) => {
+                self.utility = Some((SHORTCUT_CONFIRM, 1));
+            }
+            Action::GbaDown(Btn::A) => {
+                if picked == 0 {
+                    if let Some(binding) = self.shortcut_picked {
+                        let clash = Shortcut::ALL
+                            .into_iter()
+                            .any(|other| other != shortcut && self.shortcuts.get(other) == Some(binding));
+                        if clash {
+                            self.hud.toast(Toast::Duplicate, self.now());
+                            return;
+                        }
+                        self.set_shortcut(shortcut, Some(binding));
+                    }
+                }
+                self.back_to_shortcut_page();
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => self.back_to_shortcut_page(),
+            _ => {}
+        }
+    }
+
+    fn back_to_shortcut_page(&mut self) {
+        let row = self.shortcut_row.take();
+        self.shortcut_capture = None;
+        self.shortcut_picked = None;
+        self.utility = None;
+        if let Some(row) = row {
+            self.phase = Phase::QuickMenu { row };
         }
     }
 
@@ -5066,12 +5126,23 @@ impl App {
         if let Some(shortcut) = self.shortcut_capture.take() {
             self.set_shortcut(shortcut, None);
         }
+        self.shortcut_picked = None;
+        self.shortcut_row = None;
         self.utility = None;
     }
 
     fn cancel_shortcut_capture(&mut self) {
-        self.shortcut_capture = None;
-        self.utility = None;
+        self.back_to_shortcut_page();
+    }
+
+    /// `SELECT+X` / `MENU+X` / `X`, for the capture and confirm panels.
+    fn binding_label(binding: Binding) -> String {
+        match binding.modifier {
+            Some(Modifier::Select) => format!("SELECT+{}", binding.button.label()),
+            Some(Modifier::Menu) => format!("MENU+{}", binding.button.label()),
+            Some(Modifier::Button(first)) => format!("{}+{}", first.label(), binding.button.label()),
+            None => binding.button.label().to_string(),
+        }
     }
 
     fn set_shortcut(&mut self, shortcut: Shortcut, binding: Option<Binding>) {
@@ -7551,6 +7622,10 @@ impl App {
             self.capture_shortcut_input(action);
             return;
         }
+        if kind == SHORTCUT_CONFIRM {
+            self.confirm_shortcut_input(action);
+            return;
+        }
         if kind == CONTROL_CAPTURE {
             self.capture_control_input(action);
             return;
@@ -7998,14 +8073,49 @@ impl App {
                     .and_then(Self::shortcut_row_of)
                     .map(|row| row.label(lang))
                     .unwrap_or(slot_i18n::t(lang, "device.app.menu.shortcut_capture"));
+                // The staged key is shown, not applied: M confirms first.
+                let picked = self
+                    .shortcut_picked
+                    .map(|binding| {
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.menu.control_picked",
+                            &[("key", Self::binding_label(binding).as_str())],
+                        )
+                        .to_string()
+                    })
+                    .unwrap_or_else(|| slot_i18n::t(lang, "device.app.menu.press_chord").to_string());
                 (
                     slot_i18n::t_args(lang, "device.app.menu.setting_name", &[("name", name)]),
                     vec![
                         slot_i18n::t(lang, "device.app.menu.press_key").to_string(),
-                        slot_i18n::t(lang, "device.app.menu.press_chord").to_string(),
+                        picked,
                         slot_i18n::t(lang, "device.app.menu.press_end").to_string(),
                     ],
-                    index.min(2),
+                    0,
+                )
+            }
+            SHORTCUT_CONFIRM => {
+                let name = self
+                    .shortcut_capture
+                    .and_then(Self::shortcut_row_of)
+                    .map(|row| row.label(lang))
+                    .unwrap_or(slot_i18n::t(lang, "device.app.menu.shortcut_capture"));
+                let key = self
+                    .shortcut_picked
+                    .map(Self::binding_label)
+                    .unwrap_or_default();
+                (
+                    slot_i18n::t_args(
+                        lang,
+                        "device.app.confirm.shortcut_set",
+                        &[("name", name), ("key", key.as_str())],
+                    ),
+                    vec![
+                        slot_i18n::t(lang, "device.app.confirm.control_yes").to_string(),
+                        slot_i18n::t(lang, "device.app.common.cancel").to_string(),
+                    ],
+                    index.min(1),
                 )
             }
             SHORTCUT_CLEAR => (
@@ -10093,7 +10203,7 @@ impl App {
             self.refresh_masks();
         }
         if let Some(shortcut) = Self::shortcut_row(row) {
-            return self.begin_shortcut_capture(shortcut);
+            return self.begin_shortcut_capture(shortcut, row);
         }
         // 按键映射：A 打开捕获面板，按下哪个键就设成哪个键，M 结束。
         if let Some(button) = Self::control_row(row) {

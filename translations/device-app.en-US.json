@@ -118,6 +118,7 @@
     "device.app.menu.press_end": "Press M to finish",
     "device.app.toast.controls_picked": "Key picked, press M to finish",
     "device.app.confirm.control_yes": "Confirm",
+"device.app.confirm.shortcut_set": "Set {name} to {key}?",
     "device.app.confirm.control_set": "Set {name} to {key}?",
     "device.app.menu.control_finish": "Press M to finish",
     "device.app.menu.control_none": "No key yet",

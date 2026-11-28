@@ -562,6 +562,54 @@ fn a_platform_mapping_only_moves_that_platform() {
     assert!(text.contains("[GBA]"), "the per-platform section is missing:\n{text}");
 }
 
+/// Setting a shortcut stages the key and only writes it after M + A.  This is
+/// what keeps a stray START from becoming the save-state shortcut: press A on
+/// 保存状态, tap START, and nothing is saved or written yet.
+#[test]
+fn a_shortcut_capture_waits_for_the_confirm_panel() {
+    let (d, mut a, _) = on_carousel();
+    let before = a.quick_value(QuickRow::ShortcutSaveState);
+    assert_ne!(
+        before,
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start)),
+        "the default save-state chord is already START"
+    );
+
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    press(&mut a, Btn::A); // open the capture panel
+    press(&mut a, Btn::Start); // stage START
+
+    // Nothing written yet, and the row still shows the old chord.
+    let path = d.path().join("linkSlot/Config/shortcuts.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !text.contains("save_state=start"),
+        "the capture wrote the shortcut before confirming:\n{text}"
+    );
+
+    // M then A confirms it.
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start))
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(text.contains("save_state=start"), "{text}");
+
+    // And B in the confirm panel leaves the old chord alone.
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::X);
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::B);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start)),
+        "B in the confirm panel wrote the staged key"
+    );
+}
+
 /// 恢复默认按键: the machine page drops its own map and follows the fallback
 /// again, and the machine list says so before and after.
 #[test]
@@ -1838,22 +1886,32 @@ fn a_shortcut_row_takes_the_key_the_player_presses() {
     assert_eq!(title, "设置「保存状态」");
     assert!(rows.iter().any(|row| row.contains("按下一个按键")), "{rows:?}");
 
-    // A plain press becomes a plain key.
+    // A plain press is staged; M then A writes it.
     press(&mut a, Btn::R1);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::Shortcut(slot_store::Device::R1)),
+        "the staged key was applied before the confirm panel"
+    );
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(a.utility_text(), None, "the popup stayed up");
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::PlainShortcut(slot_store::Device::R1))
     );
-    assert_eq!(a.utility_text(), None, "the popup stayed up");
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
     assert!(text.contains("save_state=r1\n"), "{text}");
     assert!(a.take_shortcut_reload());
 
-    // SELECT held makes a chord.
+    // SELECT held makes a chord, staged the same way.
     open_at(&mut a, QuickRow::ShortcutSaveState);
     press(&mut a, Btn::A);
     a.apply(Action::GbaDown(Btn::Select));
     press(&mut a, Btn::R1);
+    a.apply(Action::GbaUp(Btn::Select));
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Shortcut(slot_store::Device::R1))
@@ -1867,9 +1925,11 @@ fn a_clashing_key_does_not_change_the_shortcut() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::ShortcutSaveState);
     press(&mut a, Btn::A);
-    // R2 is already 按住快进's key.
+    // R2 is already 按住快进's key: the stage warns and the confirm refuses.
     press(&mut a, Btn::R2);
     assert_eq!(a.toast(), Some(Toast::Duplicate));
+    a.apply(Action::QuickMenu);
+    a.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Shortcut(slot_store::Device::R1)),
@@ -1877,7 +1937,7 @@ fn a_clashing_key_does_not_change_the_shortcut() {
     );
     assert!(
         a.utility_text().is_some(),
-        "the popup closed on a clash instead of asking again"
+        "the confirm closed on a clash instead of staying on the question"
     );
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap_or_default();
     assert!(!text.contains("save_state="), "a clash was written: {text}");

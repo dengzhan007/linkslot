@@ -118,6 +118,7 @@
     "device.app.menu.press_end": "按 M 结束",
     "device.app.toast.controls_picked": "已选好，按 M 结束",
     "device.app.confirm.control_yes": "确认设置",
+"device.app.confirm.shortcut_set": "把「{name}」设为「{key}」？",
     "device.app.confirm.control_set": "把「{name}」设为「{key}」？",
     "device.app.menu.control_finish": "按 M 结束",
     "device.app.menu.control_none": "还没有按键",
