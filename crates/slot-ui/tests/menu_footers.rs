@@ -158,6 +158,25 @@ fn the_about_footer_uses_keycaps_for_b_and_m() {
     assert!(left > 200, "the A hints are not keycaps ({left} bright pixels)");
 }
 
+/// 传输内容 (the cart-transfer content chooser) and the shared list panel used
+/// to end in loose dim labels; both are keycap bars now.
+#[test]
+fn the_transfer_and_panel_footers_are_keycap_bars() {
+    let content = slot_ui::navigation::transfer_content_menu(0, 2, slot_ui::Language::ZhCn);
+    let caps = bright(&content, 24, 420, 672, 40);
+    assert!(caps > 400, "the transfer content footer has no keycaps ({caps})");
+
+    let rows = vec!["无限命".to_string(), "满金币".to_string()];
+    let panel = slot_ui::navigation::panel("金手指", &rows, 0, slot_ui::Language::ZhCn);
+    let caps = bright(&panel, 24, 420, 672, 40);
+    assert!(caps > 400, "the list panel footer has no keycaps ({caps})");
+
+    // The empty list keeps a bar too, so the screen still shows how to leave.
+    let empty = slot_ui::navigation::panel("即时存档", &[], 0, slot_ui::Language::ZhCn);
+    let caps = bright(&empty, 24, 420, 672, 40);
+    assert!(caps > 150, "the empty panel footer has no keycaps ({caps})");
+}
+
 #[test]
 fn an_empty_bar_draws_nothing() {
     let mut face = slot_ui::UndoFace {

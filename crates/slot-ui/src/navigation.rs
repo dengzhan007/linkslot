@@ -398,21 +398,41 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
             ink,
         );
     }
-    kb::draw_box(
-        &mut face,
-        if available[index] {
-            slot_i18n::t(lang, "device.quick.nav.picker_hint")
-        } else {
-            slot_i18n::t(lang, "device.quick.nav.picker_empty")
-        },
-        18.0,
-        12.0,
-        SIDE,
-        HINT_Y,
-        CARD_W,
-        HINT_H,
-        sw::ink_dim(),
-    );
+    if available[index] {
+        crate::plate::draw_hint_bar(
+            &mut face,
+            SIDE,
+            HINT_Y,
+            CARD_W,
+            &[
+                (
+                    crate::plate::HintCap::Arrows,
+                    slot_i18n::t(lang, "device.app.common.select"),
+                ),
+                (
+                    crate::plate::HintCap::Key("A"),
+                    slot_i18n::t(lang, "device.app.common.jump"),
+                ),
+                (
+                    crate::plate::HintCap::Key("B/X"),
+                    slot_i18n::t(lang, "device.app.common.back"),
+                ),
+            ],
+        );
+    } else {
+        // An empty page is a message, not a key hint.
+        kb::draw_box(
+            &mut face,
+            slot_i18n::t(lang, "device.quick.nav.picker_empty"),
+            18.0,
+            12.0,
+            SIDE,
+            HINT_Y,
+            CARD_W,
+            HINT_H,
+            sw::ink_dim(),
+        );
+    }
     face
 }
 
@@ -905,22 +925,30 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
         }
     }
 
-    let hints = [
-        ("device.app.transfer.hint_nav", 32.0),
-        ("device.app.transfer.hint_confirm", 148.0),
-        ("device.app.transfer.hint_back", 248.0),
-        ("device.app.transfer.content_close", 328.0),
-    ];
-    for (key, x) in hints {
-        kb::draw_text(
-            &mut face,
-            slot_i18n::t(lang, key),
-            10.0,
-            x,
-            HINT_Y + 6.0,
-            sw::ink_dim(),
-        );
-    }
+    crate::plate::draw_hint_bar(
+        &mut face,
+        SIDE,
+        HINT_Y,
+        CARD_W,
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+            (
+                crate::plate::HintCap::Key("Y"),
+                slot_i18n::t(lang, "device.app.common.close"),
+            ),
+        ],
+    );
     face
 }
 
@@ -952,16 +980,15 @@ pub fn panel_with_limit(
             EMPTY_CARD_H,
             sw::ink_dim(),
         );
-        kb::draw_box(
+        crate::plate::draw_hint_bar(
             &mut face,
-            slot_i18n::t(lang, "device.quick.nav.panel_back"),
-            18.0,
-            12.0,
             SIDE,
             HINT_Y,
             CARD_W,
-            HINT_H,
-            sw::ink_dim(),
+            &[(
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            )],
         );
         return face;
     }
@@ -1034,16 +1061,25 @@ pub fn panel_with_limit(
         24.0,
         sw::ink_dim(),
     );
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.panel_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
     );
     face
 }
@@ -1254,16 +1290,25 @@ pub fn panel_badged(
         )
     };
     kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, CARD_W, 24.0, sw::ink_dim());
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.achievement_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.detail"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
     );
     face
 }
