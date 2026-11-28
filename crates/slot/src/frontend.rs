@@ -1539,6 +1539,9 @@ impl Frontend {
         let ink = slot_ui::switch_style::ink();
         let dim = slot_ui::switch_style::ink_dim();
 
+        // 4:3, twice the cabinet preview's glass so the cover stays sharp.
+        const ARCADE_CRT_W: u32 = 320;
+        const ARCADE_CRT_H: u32 = 240;
         let mut faces = crate::app::ArcadeFaces::default();
         if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
             faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
@@ -1644,6 +1647,21 @@ impl Frontend {
             if let Some(face) = arcade_text_face(text, 340, 16, 13.0, [255, 96, 96]) {
                 faces.bios = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
+        }
+        // The cabinet CRT shows the selected board's own cover, fitted 4:3 with
+        // the tube's letterbox ground baked in.  No art -> the built-in
+        // placeholder keeps the screen alive.
+        if let Some(face) = slot_ui::cabinet::crt_face(
+            self.session.app().arcade_cover_path().as_deref(),
+            ARCADE_CRT_W,
+            ARCADE_CRT_H,
+        ) {
+            let face = UndoFace {
+                rgba: face.rgba,
+                w: face.w,
+                h: face.h,
+            };
+            faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         self.session.app_mut().set_arcade_faces(faces);
         self.arcade_shown = Some(view);

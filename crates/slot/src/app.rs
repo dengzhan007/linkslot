@@ -2595,6 +2595,9 @@ pub struct ArcadeFaces {
     pub insert: Option<(TexId, u32, u32)>,
     /// 右侧 `JAMMA PCB 架` 标题。
     pub rack: Option<(TexId, u32, u32)>,
+    /// CRT attract picture = the selected board's own cover, already fitted to
+    /// the 4:3 glass.  `None` keeps the generated placeholder.
+    pub crt: Option<(TexId, u32, u32)>,
     /// `INSERT COIN`（闪烁只改 alpha，不重建）。
     pub insert_coin: Option<(TexId, u32, u32)>,
     /// `CREDIT {n}`（只在 credits 变化时重建）。
@@ -4447,6 +4450,17 @@ impl App {
             index: screen.index,
             count,
         })
+    }
+
+    /// The selected board's artwork for the cabinet CRT: `slot_store` resolves
+    /// the cover sidecar, the label art and the conventional path in one call.
+    pub fn arcade_cover_path(&self) -> Option<PathBuf> {
+        let Phase::Arcade { screen } = &self.phase else {
+            return None;
+        };
+        let cart = self.arcade_boards.get(screen.index)?;
+        let root = self.root.as_deref()?;
+        slot_store::cart_meta::cover_path(root, cart)
     }
 
     pub fn set_arcade_faces(&mut self, faces: ArcadeFaces) {
@@ -18649,7 +18663,7 @@ impl App {
         let skin = slot_ui::cabinet::Skin {
             accent: accent_f,
             marquee: self.arcade_faces.marquee.map(|(tex, _, _)| tex),
-            crt: None,
+            crt: self.arcade_faces.crt.map(|(tex, _, _)| tex),
             glow,
             style: slot_ui::cabinet::CabinetStyle::paper(),
         };
@@ -23052,6 +23066,28 @@ mod arcade_key_tests {
             app.phase
         );
         assert_eq!(board_index(&app), 1, "the board selection was lost");
+    }
+
+    #[test]
+    fn the_cabinet_crt_follows_the_selected_board() {
+        let d = tempfile::tempdir().expect("tempdir");
+        // The convention is Labels/<platform.dir_name()>/<stem>.png.
+        let labels = d.path().join("Labels").join(Platform::Arcade.dir_name());
+        std::fs::create_dir_all(&labels).expect("labels dir");
+        let cover = labels.join("dino.png");
+        std::fs::write(&cover, b"not really a png").expect("cover");
+
+        let mut app = cabinet_app();
+        app.root = Some(d.path().to_path_buf());
+        // The first board (sf2) has no artwork: the placeholder stays.
+        assert_eq!(app.arcade_cover_path(), None);
+        // Moving to dino picks up its label art.
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(board_index(&app), 1);
+        assert_eq!(app.arcade_cover_path(), Some(cover));
+        // Without a card there is nothing to read.
+        app.root = None;
+        assert_eq!(app.arcade_cover_path(), None);
     }
 
     #[test]

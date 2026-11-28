@@ -765,6 +765,37 @@ pub fn draw_cabinet_preview(
     }
 }
 
+/// The arcade cabinet's CRT attract picture: the game's own cover, fitted into
+/// a 4:3 glass (letterboxed, never stretched) over the dark CRT ground and
+/// finished with soft scanlines.  `None` when there is no artwork, so the caller
+/// keeps the generated neon placeholder.
+pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate::cart::CartFace> {
+    let path = cover?;
+    let (w, h) = (w.max(16), h.max(12));
+    let art = crate::art::contain(path, w, h)?;
+    // CRT ground: the glass colour the cabinet uses, so the letterbox margins
+    // read as the tube rather than as a white border.
+    let glass = [0x06u8, 0x07, 0x09];
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for (dst, src) in rgba.chunks_exact_mut(4).zip(art.chunks_exact(4)) {
+        let a = src[3] as f32 / 255.0;
+        for channel in 0..3 {
+            dst[channel] = (src[channel] as f32 * a + glass[channel] as f32 * (1.0 - a)) as u8;
+        }
+        dst[3] = 255;
+    }
+    // Scanlines every third row, as on the cabinet's own placeholder.
+    for y in (0..h).step_by(3) {
+        for x in 0..w {
+            let at = ((y * w + x) * 4) as usize;
+            for channel in 0..3 {
+                rgba[at + channel] = (rgba[at + channel] as f32 * 0.86) as u8;
+            }
+        }
+    }
+    Some(crate::cart::CartFace { rgba, w, h })
+}
+
 /// 一块 JAMMA PCB：板身 + 顶部系统色条 + 金手指 + 两颗芯片 + 丝印框。
 pub fn draw_pcb(
     out: &mut Vec<Draw>,
