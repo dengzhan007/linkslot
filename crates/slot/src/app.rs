@@ -8159,15 +8159,12 @@ impl App {
         let now = self.now();
         match self.phase {
             Phase::Shelf => match action {
-                // 柜子上只认三个键：←/→ 翻架、A 进入。其余键在柜子上 no-op，
-                // 免得把"开搜索/翻字母/换专辑"这些卡带架动作套到柜子上。
+                // 柜子上只认 L1/R1 翻架 + A 进入。←/→ 在这一屏没有动作（和机台
+                // 主界面一致，切换只走肩键），其余键 no-op，免得把"开搜索/翻字母/
+                // 换专辑"这些卡带架动作套到柜子上。
                 _ if self.shelves[self.shelf_at].0.is_cabinet() => match action {
-                    Action::ShelfLeft
-                    | Action::GbaDown(Btn::Left)
-                    | Action::GbaDown(Btn::L1) => self.switch_shelf(-1),
-                    Action::ShelfRight
-                    | Action::GbaDown(Btn::Right)
-                    | Action::GbaDown(Btn::R1) => self.switch_shelf(1),
+                    Action::GbaDown(Btn::L1) | Action::ShelfLeft => self.switch_shelf(-1),
+                    Action::GbaDown(Btn::R1) | Action::ShelfRight => self.switch_shelf(1),
                     Action::GbaUp(Btn::A) | Action::Insert => {
                         if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
                             self.enter_arcade(platform);
@@ -23321,6 +23318,32 @@ mod arcade_key_tests {
             Phase::Arcade { screen } => screen.index,
             other => panic!("not on the cabinet screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_cabinet_rack_switches_only_on_the_shoulders() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        let cabinet = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.is_cabinet())
+            .expect("no cabinet rack");
+        app.shelf_at = cabinet;
+        let at = |app: &App| app.shelf_at;
+
+        // Left/Right used to walk the ring from the cabinet; now they do nothing.
+        app.apply(Action::GbaDown(Btn::Left));
+        app.apply(Action::GbaUp(Btn::Left));
+        assert_eq!(at(&app), cabinet, "Left moved off the cabinet rack");
+        app.apply(Action::GbaDown(Btn::Right));
+        app.apply(Action::GbaUp(Btn::Right));
+        assert_eq!(at(&app), cabinet, "Right moved off the cabinet rack");
+
+        // The shoulders still switch racks.
+        app.apply(Action::GbaDown(Btn::L1));
+        assert_ne!(at(&app), cabinet, "L1 did not switch racks");
     }
 
     #[test]
