@@ -2577,8 +2577,10 @@ pub struct ArcadeView {
 #[derive(Clone, Default)]
 pub struct ArcadeFaces {
     pub header: Option<(TexId, u32, u32)>,
-    /// `(chip 下标, 纹理, 宽, 高)`；每个 chip 一张，当前项由 `app` 高亮绘制。
+    /// `(chip 下标, 纹理, 宽, 高)`；未选中时的灰字版本。
     pub filters: Vec<(usize, TexId, u32, u32)>,
+    /// 同一批 chip 的深色字版本，画在奶油胶囊上（当前筛选）。
+    pub filters_lit: Vec<(usize, TexId, u32, u32)>,
     pub title: Option<(TexId, u32, u32)>,
     /// marquee 上的大字：按 270x34 的灯箱宽度排，不是信息卡那一行。
     pub marquee: Option<(TexId, u32, u32)>,
@@ -18388,7 +18390,7 @@ impl App {
             marquee: self.cabinet_marquee[index].map(|(tex, _, _)| tex),
             crt: None,
             glow,
-            style: slot_ui::cabinet::CabinetStyle::neon(),
+            style: slot_ui::cabinet::CabinetStyle::paper(),
         };
         slot_ui::cabinet::draw_mini_cabinet(out, rect, &skin);
     }
@@ -18403,12 +18405,12 @@ impl App {
     /// 文字全部来自 `frontend::sync_service` 上传的纹理；这里只做排版，**不画任何
     /// 可点控件**（DIP / 核心页的"不支持"就是一行灰字）。
     fn draw_service(&self, state: &crate::service::ServiceState, out: &mut Vec<Draw>) {
-        let platform = state.platform;
-        let style = slot_ui::collection_style::platform(platform);
+        // Same console accent as the arcade screen it is opened from.
+        let accent = slot_ui::switch_style::accent();
         let accent = [
-            style.base[0] as f32 / 255.0,
-            style.base[1] as f32 / 255.0,
-            style.base[2] as f32 / 255.0,
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
             1.0,
         ];
         out.push(Draw::Rect {
@@ -18541,22 +18543,27 @@ impl App {
         let Phase::Arcade { screen } = &self.phase else {
             return;
         };
-        let style = slot_ui::collection_style::platform(screen.platform);
-        let accent = style.base;
+        // The arcade screen uses the console's own accent (the alert red) and
+        // ground instead of the coin-op teal: one palette for the whole UI.
+        let accent = slot_ui::switch_style::accent();
         let accent_f = [
             accent[0] as f32 / 255.0,
             accent[1] as f32 / 255.0,
             accent[2] as f32 / 255.0,
             1.0,
         ];
+        let bg = switch_colour(slot_ui::switch_style::bg());
+        let surface = switch_colour(slot_ui::switch_style::surface());
+        let border = switch_colour(slot_ui::switch_style::surface_border());
+        let selected = switch_colour(slot_ui::switch_style::selected());
 
-        // 底色：近黑 + 顶部一条 accent 光带。
+        // 底色 + 顶部一条 accent 光带 + 顶栏下的一条发丝线。
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
             w: OUT_W as f32,
             h: OUT_H as f32,
-            colour: [0.03, 0.035, 0.045, 1.0],
+            colour: bg,
         });
         out.push(Draw::Rect {
             x: 0.0,
@@ -18564,6 +18571,13 @@ impl App {
             w: OUT_W as f32,
             h: 2.0,
             colour: accent_f,
+        });
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 44.0,
+            w: OUT_W as f32,
+            h: 1.0,
+            colour: border,
         });
 
         // 顶栏：标题 + 右侧筛选 chip。
@@ -18581,28 +18595,49 @@ impl App {
             .arcade_view()
             .map(|view| view.filter_index)
             .unwrap_or(0);
+        let lit_labels: std::collections::HashMap<usize, (TexId, u32, u32)> = self
+            .arcade_faces
+            .filters_lit
+            .iter()
+            .map(|(index, tex, w, h)| (*index, (*tex, *w, *h)))
+            .collect();
         let mut chip_x = OUT_W as f32 - 20.0;
         for (index, tex, w, h) in self.arcade_faces.filters.iter().rev() {
             let width = *w as f32 + 16.0;
             chip_x -= width;
+            let lit = *index == active_chip;
+            // 未选中：surface 胶囊；当前项：奶油胶囊 + 深色字，和菜单里
+            // 被选中那一行是同一套「奶油块 + 深字」。
             out.push(Draw::Rect {
                 x: chip_x,
-                y: 8.0,
+                y: 10.0,
                 w: width,
-                h: *h as f32 + 8.0,
-                colour: if *index == active_chip {
-                    [accent_f[0] * 0.55, accent_f[1] * 0.55, accent_f[2] * 0.55, 1.0]
+                h: *h as f32 + 6.0,
+                colour: if lit { selected } else { surface },
+            });
+            out.push(Draw::Rect {
+                x: chip_x,
+                y: 10.0,
+                w: width,
+                h: 1.0,
+                colour: if lit {
+                    [1.0, 1.0, 1.0, 0.55]
                 } else {
-                    [0.10, 0.11, 0.13, 0.85]
+                    border
                 },
             });
+            let face = if lit {
+                lit_labels.get(index).copied().unwrap_or((*tex, *w, *h))
+            } else {
+                (*tex, *w, *h)
+            };
             out.push(Draw::Tex {
                 x: chip_x + 8.0,
-                y: 12.0,
-                w: *w as f32,
-                h: *h as f32,
-                tex: *tex,
-                alpha: if *index == active_chip { 1.0 } else { 0.75 },
+                y: 13.0,
+                w: face.1 as f32,
+                h: face.2 as f32,
+                tex: face.0,
+                alpha: if lit { 1.0 } else { 0.9 },
             });
             chip_x -= 6.0;
         }
@@ -18616,7 +18651,7 @@ impl App {
             marquee: self.arcade_faces.marquee.map(|(tex, _, _)| tex),
             crt: None,
             glow,
-            style: slot_ui::cabinet::CabinetStyle::neon(),
+            style: slot_ui::cabinet::CabinetStyle::paper(),
         };
         let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
@@ -18766,13 +18801,27 @@ impl App {
             y: card.y,
             w: card.w,
             h: card.h,
-            colour: [0.06, 0.065, 0.08, 0.9],
+            colour: surface,
         });
+        for (x, y, w, h) in [
+            (card.x, card.y, card.w, 1.0),
+            (card.x, card.bottom() - 1.0, card.w, 1.0),
+            (card.x, card.y, 1.0, card.h),
+            (card.right() - 1.0, card.y, 1.0, card.h),
+        ] {
+            out.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: border,
+            });
+        }
         out.push(Draw::Rect {
             x: card.x,
-            y: card.y,
-            w: 2.0,
-            h: card.h,
+            y: card.y + 12.0,
+            w: 3.0,
+            h: card.h - 24.0,
             colour: accent_f,
         });
         let mut y = card.y + 10.0;

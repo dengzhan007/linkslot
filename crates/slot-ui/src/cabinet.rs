@@ -789,18 +789,27 @@ pub fn draw_pcb(
         );
         frame_in(out, rect, board, 2.0, accent);
     } else {
-        fill_in(out, rect, board, [0.07, 0.075, 0.09, 1.0]);
-        frame_in(out, rect, board, 1.0, [0.14, 0.15, 0.18, 1.0]);
+        fill_in(out, rect, board, [0.130, 0.135, 0.155, 1.0]);
+        frame_in(out, rect, board, 1.0, [0.28, 0.29, 0.33, 1.0]);
     }
 
     // 板身（深绿黑）+ 丝印白框。
     let pcb = board.inset_each(6.0, 8.0, 6.0, 10.0);
-    fill_in(out, rect, pcb, [0.05, 0.09, 0.07, 1.0]);
-    frame_in(out, rect, pcb, 1.0, [0.55, 0.60, 0.55, 0.35]);
+    fill_in(out, rect, pcb, [0.078, 0.090, 0.082, 1.0]);
+    frame_in(out, rect, pcb, 1.0, [0.80, 0.80, 0.76, 0.30]);
 
-    // 顶部系统色条。
+    // 顶部系统色条：只有选中块用强调色，其余走灰，免得三块都像被选中。
     let bar = Rect::new(pcb.x, pcb.y, pcb.w, 4.0);
-    fill_in(out, rect, bar, [accent[0], accent[1], accent[2], 0.95]);
+    fill_in(
+        out,
+        rect,
+        bar,
+        if selected {
+            [accent[0], accent[1], accent[2], 0.95]
+        } else {
+            [0.38, 0.39, 0.43, 0.9]
+        },
+    );
 
     // 两颗芯片 + 引脚。
     let chip_w = (pcb.w * 0.42).max(6.0);
@@ -812,7 +821,7 @@ pub fn draw_pcb(
             chip_w,
             chip_h,
         );
-        fill_in(out, rect, chip, [0.03, 0.03, 0.035, 1.0]);
+        fill_in(out, rect, chip, [0.020, 0.020, 0.025, 1.0]);
         for pin in 0..4 {
             let pins = Rect::new(
                 chip.x + chip.w * (0.12 + 0.22 * pin as f32),
@@ -820,7 +829,7 @@ pub fn draw_pcb(
                 (chip.w * 0.06).max(1.0),
                 (chip.h * 0.18).max(1.0),
             );
-            fill_in(out, rect, pins, [0.35, 0.36, 0.38, 1.0]);
+            fill_in(out, rect, pins, [0.30, 0.31, 0.33, 1.0]);
         }
     }
 
@@ -834,7 +843,7 @@ pub fn draw_pcb(
             (pcb.w * 0.05).max(1.0),
             finger_h,
         );
-        fill_in(out, rect, finger, [0.72, 0.58, 0.22, 1.0]);
+        fill_in(out, rect, finger, [0.60, 0.50, 0.26, 1.0]);
     }
 
     // 贴纸：芯片下面一条奶油色标签，深色标题贴在上面（只有选中块有）。
@@ -845,8 +854,8 @@ pub fn draw_pcb(
             pcb.w * 0.88,
             (pcb.h * 0.24).max(12.0),
         );
-        fill_in(out, rect, label, [0.92, 0.89, 0.79, 1.0]);
-        frame_in(out, rect, label, 1.0, [0.45, 0.39, 0.29, 1.0]);
+        fill_in(out, rect, label, [0.871, 0.863, 0.839, 1.0]);
+        frame_in(out, rect, label, 1.0, [0.30, 0.29, 0.27, 1.0]);
         let inner = label.inset_each(3.0, 2.0, 3.0, 2.0);
         tex_in(out, rect, inner, tex, 1.0);
     }

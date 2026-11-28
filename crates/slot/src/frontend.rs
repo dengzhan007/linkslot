@@ -1534,23 +1534,26 @@ impl Frontend {
             return;
         };
         let lang = self.session.app().language();
-        let accent = match view.header.starts_with("NeoGeo") {
-            true => slot_ui::collection_style::platform(slot_store::Platform::Neogeo),
-            false => slot_ui::collection_style::platform(slot_store::Platform::Arcade),
-        };
-        let ink = accent.on_dark;
-        let dim = [ink[0] / 2 + 40, ink[1] / 2 + 40, ink[2] / 2 + 40];
+        // The arcade screen uses the console's own ink, not a per-platform
+        // neon tint: it is one of the app's pages like any other.
+        let ink = slot_ui::switch_style::ink();
+        let dim = slot_ui::switch_style::ink_dim();
 
         let mut faces = crate::app::ArcadeFaces::default();
         if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
             faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         // 筛选 chip 按各自的字宽做面片：固定 150px 会把四块 chip 撑到盖住页眉。
+        let ink_selected = slot_ui::switch_style::ink_selected();
         for (index, label) in view.filters.iter().enumerate() {
             let width = chip_width(label);
             if let Some(face) = arcade_text_face(label, width, 16, 13.0, dim) {
                 let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
                 faces.filters.push((index, tex, w, h));
+            }
+            if let Some(face) = arcade_text_face(label, width, 16, 13.0, ink_selected) {
+                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
+                faces.filters_lit.push((index, tex, w, h));
             }
         }
         if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
@@ -1575,7 +1578,9 @@ impl Frontend {
             }
         }
         if let Some(geometry) = &view.geometry {
-            if let Some(face) = arcade_text_face(geometry, 200, 12, 11.0, dim) {
+            // This line sits on the cabinet's paper body now, so it needs dark
+            // ink rather than the dark-screen grey.
+            if let Some(face) = arcade_text_face(geometry, 200, 12, 11.0, [0x5f, 0x5b, 0x55]) {
                 faces.geometry = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
