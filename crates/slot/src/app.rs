@@ -2571,6 +2571,8 @@ pub struct ArcadeView {
     pub core_missing: bool,
     /// 屏幕几何（只有 NeoGeo 有固定值：`304×224 · 2x`）。
     pub geometry: Option<String>,
+    /// 这块板是竖屏（TATE）的吗？只用于信息卡文字：**画面本身不旋转**。
+    pub vertical: bool,
     /// 当前阶段（**无载荷**的拷贝枚举：`t`/`coin_t`/`blink` 这类每帧量不能进来，
     /// 否则"视图变了才重建纹理"会变成每帧重建）。
     pub stage: crate::arcade::ArcadeStage,
@@ -2590,6 +2592,8 @@ pub struct ArcadePlay {
     pub title: String,
     pub meta: String,
     pub free_play: bool,
+    /// 竖屏（TATE）板：画面按"正持显示"处理——旋转成竖屏、两侧留黑。
+    pub vertical: bool,
 }
 
 /// 主界面的文字纹理。由 `frontend::sync_arcade` 在 `ArcadeView` 变化时重建。
@@ -4115,6 +4119,7 @@ impl App {
             title: view.title.clone(),
             meta: view.meta.clone().unwrap_or_default(),
             free_play: view.free_play,
+            vertical: view.vertical,
         });
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
@@ -4417,6 +4422,19 @@ impl App {
             slot_i18n::t(lang, "device.app.arcade.boards")
                 .replace("{n}", &count.to_string())
         );
+        let vertical = current.is_some_and(|cart| {
+            self.arcade_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.get(&cart.stem))
+                .or_else(|| {
+                    self.arcade_catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.get(&cart.stem.to_ascii_lowercase()))
+                })
+                .is_some_and(|entry| {
+                    entry.orientation == slot_store::arcade_dat::Orientation::Vertical
+                })
+        });
         let meta = current.map(|cart| {
             let (system, year, players, orientation) = match self
                 .arcade_catalog
@@ -4486,6 +4504,7 @@ impl App {
             bios_missing,
             core_missing: screen.core_missing(),
             geometry,
+            vertical,
             stage: screen.stage(),
             credits: match screen.stage {
                 crate::arcade::Stage::Attract { credits, .. } => credits,
@@ -5971,6 +5990,11 @@ impl App {
     }
 
     pub fn source_rect(&self) -> [f32; 4] {
+        if self.tate() {
+            // The crop table is authored against the landscape canvas; a turned
+            // picture is shown whole instead of being sliced by it.
+            return [0.0, 0.0, 1.0, 1.0];
+        }
         video_mode::source_rect(self.platform, self.video_mode)
     }
 
@@ -6536,11 +6560,39 @@ impl App {
     /// 240x160, or a Famicom's 256x224. Everything picture-shaped downstream is
     /// a ratio of this — the picture rect, the source rect, the texture the
     /// compositor sizes — so it is answered in one place.
+    /// The picture is a TATE (vertical) arcade board shown upright: the frame is
+    /// turned into portrait and letterboxed, so the player does not have to turn
+    /// the handheld.
+    pub fn tate(&self) -> bool {
+        if !matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. }) {
+            return false;
+        }
+        self.arcade_return.is_some()
+            && self.arcade_play.as_ref().is_some_and(|play| play.vertical)
+    }
+
     pub fn frame_size(&self) -> (u32, u32) {
-        self.platform.frame()
+        // A cabinet game keeps the arcade machine's own canvas even before the
+        // session has switched `platform` over to it.
+        let machine = if self.tate() {
+            self.arcade_return.unwrap_or(self.platform)
+        } else {
+            self.platform
+        };
+        let (w, h) = machine.frame();
+        if self.tate() {
+            (h, w)
+        } else {
+            (w, h)
+        }
     }
 
     pub fn picture_rect(&self) -> [f32; 4] {
+        if self.tate() {
+            // The mask window is authored for the landscape canvas; a turned
+            // picture keeps the whole frame instead of a misplaced bezel.
+            return [0.0, 0.0, 1.0, 1.0];
+        }
         let (fw, fh) = self.frame_size();
         let (sw, sh) = (fw as f32, fh as f32);
         let (w, h) = self.platform.picture();
@@ -23321,6 +23373,99 @@ mod arcade_key_tests {
     }
 
     #[test]
+    fn a_vertical_board_is_turned_into_portrait_while_it_runs() {
+        use slot_store::arcade_dat::{Catalog, Entry, Orientation};
+
+        let entry = |set: &str, orientation| Entry {
+            set: set.to_string(),
+            title: set.to_uppercase(),
+            system: "CPS2".to_string(),
+            year: "1993".to_string(),
+            players: 2,
+            orientation,
+            parent: String::new(),
+            is_bios: false,
+        };
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.arcade_catalog = Some(Catalog::from_entries(
+            Platform::Arcade,
+            vec![
+                entry("sf2", Orientation::Horizontal),
+                entry("dino", Orientation::Vertical),
+                entry("ffight", Orientation::Horizontal),
+            ],
+        ));
+
+        // Landscape board: the canvas stays as the machine defines it.
+        assert_eq!(app.frame_size(), (384, 224));
+        assert!(!app.tate());
+
+        // Move to the vertical board and start it.
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        let view = app.arcade_view().expect("no arcade view");
+        assert!(view.vertical, "the DAT says dino is vertical");
+        if let Phase::Arcade { screen } = &mut app.phase {
+            screen.free_play = true;
+            screen.stage = crate::arcade::Stage::Attract {
+                credits: 0,
+                coin_t: 0.0,
+                blink: 0.0,
+            };
+        }
+        app.arcade_input(Action::GbaDown(Btn::Start));
+        assert!(
+            matches!(app.phase, Phase::Inserting { .. }),
+            "START did not launch the board"
+        );
+
+        // The running picture is portrait and needs no bezel mask.
+        assert!(app.tate(), "a vertical board is not in TATE mode");
+        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(
+            app.source_rect(),
+            [0.0, 0.0, 1.0, 1.0],
+            "the landscape crop table sliced the turned picture"
+        );
+    }
+
+    #[test]
+    fn a_horizontal_arcade_board_keeps_the_landscape_canvas() {
+        use slot_store::arcade_dat::{Catalog, Entry, Orientation};
+
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.arcade_catalog = Some(Catalog::from_entries(
+            Platform::Arcade,
+            vec![Entry {
+                set: "sf2".to_string(),
+                title: "SF2".to_string(),
+                system: "CPS2".to_string(),
+                year: "1993".to_string(),
+                players: 2,
+                orientation: Orientation::Horizontal,
+                parent: String::new(),
+                is_bios: false,
+            }],
+        ));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        if let Phase::Arcade { screen } = &mut app.phase {
+            screen.index = 0;
+            screen.free_play = true;
+            screen.stage = crate::arcade::Stage::Attract {
+                credits: 0,
+                coin_t: 0.0,
+                blink: 0.0,
+            };
+        }
+        app.arcade_input(Action::GbaDown(Btn::Start));
+        assert!(!app.tate(), "a landscape board entered TATE mode");
+        assert_eq!(app.frame_size(), (384, 224));
+    }
+
+    #[test]
     fn the_cabinet_rack_switches_only_on_the_shoulders() {
         let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
         app.hosted = vec![Platform::Arcade];
@@ -23442,10 +23587,10 @@ mod arcade_key_tests {
     #[test]
     fn a_cabinet_launch_shows_a_loading_bar_until_the_core_is_ready() {
         let mut app = cabinet_app();
-        app.arcade_play = Some(ArcadePlay {
-            title: "DINO".to_string(),
+        app.arcade_play = Some(ArcadePlay {            title: "DINO".to_string(),
             meta: "CPS1 · 1993".to_string(),
             free_play: false,
+            vertical: false,
         });
         app.arcade_return = Some(Platform::Arcade);
         app.arcade_faces.loading = Some((TexId::from_raw(80), 200, 18));
@@ -23549,10 +23694,10 @@ mod arcade_key_tests {
         let mut app = cabinet_app();
         assert!(app.arcade_plaque().is_none(), "no game is running yet");
 
-        app.arcade_play = Some(ArcadePlay {
-            title: "DINO".to_string(),
+        app.arcade_play = Some(ArcadePlay {            title: "DINO".to_string(),
             meta: "CPS1 · 1993".to_string(),
             free_play: true,
+            vertical: false,
         });
         app.arcade_return = Some(Platform::Arcade);
         app.phase = Phase::Playing {
@@ -23583,10 +23728,10 @@ mod arcade_key_tests {
     #[test]
     fn the_arcade_plaque_leaves_after_its_two_and_a_bit_seconds() {
         let mut app = cabinet_app();
-        app.arcade_play = Some(ArcadePlay {
-            title: "DINO".to_string(),
+        app.arcade_play = Some(ArcadePlay {            title: "DINO".to_string(),
             meta: "CPS1 · 1993".to_string(),
             free_play: false,
+            vertical: false,
         });
         app.arcade_return = Some(Platform::Arcade);
         app.phase = Phase::Playing {

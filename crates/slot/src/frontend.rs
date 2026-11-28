@@ -276,6 +276,9 @@ pub struct Frontend {
     transfer_blank_key: Option<String>,
     /// 主界面的文字纹理：与 `ArcadeView` 配套，视图不变就不重建。
     arcade_shown: Option<crate::app::ArcadeView>,
+    /// Scratch buffer for the turned TATE frame (kept so we do not allocate a
+    /// portrait copy every frame).
+    tate_frame: Vec<u8>,
     /// 游戏中机台小牌的纹理（街机相位的 `arcade_texs` 在 Playing 里已被释放）。
     arcade_plaque_title: Option<TexId>,
     arcade_plaque_meta: Option<TexId>,
@@ -481,6 +484,7 @@ impl Frontend {
             transfer_blank_tex: None,
             transfer_blank_key: None,
             arcade_shown: None,
+            tate_frame: Vec::new(),
             arcade_plaque_title: None,
             arcade_plaque_meta: None,
             arcade_plaque_shown: None,
@@ -2404,7 +2408,15 @@ impl Frontend {
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
-            compositor.upload_game(&frame, w, h);
+            if self.session.app().tate()
+                && slot_gfx::rotate_cw(&frame, w, h, &mut self.tate_frame)
+            {
+                // Vertical arcade board: turn the sideways frame into a portrait
+                // picture, which the pipeline letterboxes on the landscape screen.
+                compositor.upload_game(&self.tate_frame, h, w);
+            } else {
+                compositor.upload_game(&frame, w, h);
+            }
             crate::latency::taken();
         }
         self.cart_faces.sync(self.session.app_mut(), compositor);
