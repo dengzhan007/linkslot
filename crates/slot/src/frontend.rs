@@ -140,6 +140,9 @@ pub struct Frontend {
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>, Language)>,
+    /// The last HUD toast that was painted; a change logs `slot: toast: …` so a
+    /// report of "it says saved but nothing was written" names the toast.
+    toast_logged: Option<slot_ui::Toast>,
     utility_shown: Option<(
         String,
         Vec<String>,
@@ -381,7 +384,7 @@ impl Frontend {
             .set_power(Power::new(platform, DOZE_TIMEOUT));
         let lang = session.app().language();
         Frontend {
-            utility_tex: None, utility_shown: None,
+            utility_tex: None, toast_logged: None, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             hold_tex: None,
@@ -2962,8 +2965,13 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             return;
         };
         let Some((toast, alpha)) = self.session.app().hud_toast_view() else {
+            self.toast_logged = None;
             return;
         };
+        if self.toast_logged != Some(toast) {
+            self.toast_logged = Some(toast);
+            eprintln!("slot: toast: {toast:?} at {:.1} ms", crate::boot_time::ms());
+        }
         let Some(tex) = self.session.app().hud_toast_face(toast) else {
             return;
         };

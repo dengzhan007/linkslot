@@ -6820,6 +6820,23 @@ impl App {
     /// compositor sizes — so it is answered in one place.
     /// A game is on screen right now.  Per-machine key maps only apply here;
     /// the shelf and the menus always use the fallback map.
+    /// The phase as a short word, for the log lines only.
+    fn phase_name(&self) -> &'static str {
+        match self.phase {
+            Phase::Shelf => "shelf",
+            Phase::Inserting { .. } => "inserting",
+            Phase::Playing { .. } => "playing",
+            Phase::Polaroids { .. } => "polaroids",
+            Phase::QuickMenu { .. } => "quick-menu",
+            Phase::Arcade { .. } => "arcade",
+            Phase::Service { .. } => "service",
+            Phase::About => "about",
+            Phase::SetClock { .. } => "clock",
+            Phase::Doze { .. } => "doze",
+            Phase::Ejecting { .. } => "ejecting",
+        }
+    }
+
     pub fn in_game(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. })
     }
@@ -8302,6 +8319,15 @@ impl App {
 
     pub fn apply(&mut self, action: Action) {
         self.last_input_at = self.now();
+        // START and SELECT presses are the ones that keep getting mixed up in
+        // reports: name them in the log with the phase they landed in.
+        if matches!(action, Action::GbaDown(Btn::Start) | Action::GbaDown(Btn::Select)) {
+            eprintln!(
+                "slot: input: {action:?} in {} at {:.1} ms",
+                self.phase_name(),
+                crate::boot_time::ms()
+            );
+        }
         // The browser can edit `Games/` while the Web service is still up on
         // the device.  Pick that up before the first shelf key, so folder mode
         // never has to wait for a reboot (or for the service to be stopped).
