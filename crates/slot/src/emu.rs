@@ -167,6 +167,9 @@ struct Shared {
     ach_progress: Mutex<Vec<(u32, u32, u32)>>,
     /// A state load needs the achievement hit state cleared.
     cheevos_reset: AtomicBool,
+    /// The DIP switch layout the core reported at load (`"0|1|0"`), for the
+    /// service door to list and the session to persist.
+    dip_layout: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -267,6 +270,7 @@ impl EmuHandle {
             pending_cheevos: Mutex::new(Vec::new()),
             ach_progress: Mutex::new(Vec::new()),
             cheevos_reset: AtomicBool::new(false),
+            dip_layout: Mutex::new(None),
         });
         let (tx, rx) = channel();
         let worker = Worker {
@@ -554,6 +558,15 @@ impl EmuHandle {
         request(&self.cmds, &self.shared, Cmd::Load(state));
     }
 
+    /// The DIP switch layout the core reported at load, if it asked.
+    pub fn dip_layout(&self) -> Option<String> {
+        self.shared
+            .dip_layout
+            .lock()
+            .ok()
+            .and_then(|layout| layout.clone())
+    }
+
     pub fn snapshot(&self) -> EmuSnapshot {
         EmuSnapshot {
             cmds: self.cmds.clone(),
@@ -699,6 +712,13 @@ impl Worker {
                 .state
                 .store(CoreState::Failed as u8, Ordering::Release);
             return;
+        }
+        // Cores with DIP switches answer the layout question while loading.
+        if let Some(layout) = core.dip_layout() {
+            eprintln!("slot: core: dip switches {layout}");
+            if let Ok(mut slot) = self.shared.dip_layout.lock() {
+                *slot = Some(layout);
+            }
         }
         if let Some(sav) = sav {
             eprintln!(

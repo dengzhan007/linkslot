@@ -22,6 +22,7 @@ pub const FREE_PLAY_KEY: &str = "free_play";
 pub const LAUNCHES_SUFFIX: &str = ".launches";
 /// 上次开局时间后缀：`<set>.last_played`。
 pub const LAST_PLAYED_SUFFIX: &str = ".last_played";
+pub const DIPS_SUFFIX: &str = ".dips";
 
 /// 门的五页。`Overview` 与 `Board` 有可执行项，其余三页只读。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,8 +54,9 @@ impl ServicePage {
     }
 
     /// 这一页有没有可编辑/可执行的项。`Dip` / `Core` 恒为假。
+    /// 只读页（没有可执行行）。DIP 页在核心报过布局之后是可编辑的，所以不算。
     pub fn is_read_only(self) -> bool {
-        matches!(self, ServicePage::Bios | ServicePage::Core | ServicePage::Dip)
+        matches!(self, ServicePage::Bios | ServicePage::Core)
     }
 
     /// 翻译键（标题行）。
@@ -88,6 +90,8 @@ pub const CONFIRM_CHOICES: [ServiceConfirm; 3] = [
 pub struct SetRecord {
     pub launches: u32,
     pub last_played: Option<String>,
+    /// 这块板的 DIP 开关值（`"0|1|0"`，一位一个开关）。`None` = 还没记录过。
+    pub dips: Option<String>,
 }
 
 /// `Config/arcade.ini` 的全部内容。
@@ -117,6 +121,11 @@ impl Records {
     /// 某块板的记录（没有就是零值，不写进 map）。
     pub fn set(&self, set: &str) -> SetRecord {
         self.sets.get(set).cloned().unwrap_or_default()
+    }
+
+    /// 记下这块板的 DIP 值（服务门翻开关、核心报告布局时都用这里）。
+    pub fn set_dip(&mut self, set: &str, value: &str) {
+        self.sets.entry(set.to_string()).or_default().dips = Some(value.to_string());
     }
 }
 
@@ -182,6 +191,11 @@ pub fn records_from(text: &str) -> Records {
                     Some(value.clone()).filter(|v| !v.is_empty());
                 continue;
             }
+            if let Some(set) = key.strip_suffix(DIPS_SUFFIX) {
+                records.sets.entry(set.to_string()).or_default().dips =
+                    Some(value.clone()).filter(|v| !v.is_empty());
+                continue;
+            }
         }
         records.extras.push((section, key, value));
     }
@@ -196,6 +210,9 @@ pub fn records_text(records: &Records) -> String {
         out.push_str(&format!("{set}{LAUNCHES_SUFFIX} = {}\n", record.launches));
         if let Some(stamp) = &record.last_played {
             out.push_str(&format!("{set}{LAST_PLAYED_SUFFIX} = {stamp}\n"));
+        }
+        if let Some(dips) = &record.dips {
+            out.push_str(&format!("{set}{DIPS_SUFFIX} = {dips}\n"));
         }
     }
     out.push_str("\n[settings]\n");
@@ -309,8 +326,35 @@ impl ServiceState {
         match self.page {
             ServicePage::Overview => 1, // FREE PLAY
             ServicePage::Board => 1,    // 退板
+            ServicePage::Dip => self.dips().map_or(0, |dips| dips.len()),
             _ => 0,
         }
+    }
+
+    /// 这块板的 DIP 开关值，一位一个开关。`None` = 还没启动过，核心还没报过
+    /// 布局（第一次启动后才会记进来）。
+    pub fn dips(&self) -> Option<Vec<bool>> {
+        let layout = self.records.set(&self.set).dips?;
+        Some(layout.split('|').map(|bit| bit.trim() == "1").collect())
+    }
+
+    /// 翻一位 DIP（只改内存里的记录，和 FREE PLAY 一样按 B 保存/丢弃）。
+    fn toggle_dip(&mut self) {
+        let Some(bits) = self.dips() else {
+            return;
+        };
+        if self.focus >= bits.len() {
+            return;
+        }
+        let mut bits = bits;
+        bits[self.focus] = !bits[self.focus];
+        let layout = bits
+            .iter()
+            .map(|on| if *on { "1" } else { "0" })
+            .collect::<Vec<_>>()
+            .join("|");
+        self.records.set_dip(&self.set, &layout);
+        self.dirty = true;
     }
 
     /// A：执行焦点行。返回 `true` 表示"要离开门"（退板）。
@@ -324,8 +368,13 @@ impl ServiceState {
             }
             // 退板：交给 app 关掉门并回 PCB 架。
             ServicePage::Board => true,
+            // DIP：翻焦点那一格开关。
+            ServicePage::Dip => {
+                self.toggle_dip();
+                false
+            }
             // 只读页没有可执行项。
-            ServicePage::Bios | ServicePage::Core | ServicePage::Dip => false,
+            ServicePage::Bios | ServicePage::Core => false,
         }
     }
 
@@ -523,18 +572,67 @@ mod tests {
     }
 
     #[test]
-    fn dip_and_core_pages_are_read_only() {
+    fn bios_and_core_pages_are_read_only() {
         let mut door = state();
-        for page in [ServicePage::Dip, ServicePage::Core, ServicePage::Bios] {
+        for page in [ServicePage::Core, ServicePage::Bios] {
             door.page = page;
             assert!(page.is_read_only(), "{page:?} 应当只读");
             assert_eq!(door.rows(), 0, "{page:?} 不该有可执行行");
             door.activate();
             assert!(!door.dirty, "{page:?} 的任何操作都不该置 dirty");
         }
-        // 有可执行项的两页不是只读。
-        assert!(!ServicePage::Overview.is_read_only());
-        assert!(!ServicePage::Board.is_read_only());
+        // 有可执行项的三页不是只读。
+        for page in [ServicePage::Overview, ServicePage::Board, ServicePage::Dip] {
+            assert!(!page.is_read_only(), "{page:?} 不该算只读");
+        }
+    }
+
+    #[test]
+    fn dip_switches_toggle_once_the_core_reported_a_layout() {
+        let mut door = state();
+        door.page = ServicePage::Dip;
+        // 还没启动过：核心没报布局，这页没有可拨的开关。
+        assert_eq!(door.dips(), None);
+        assert_eq!(door.rows(), 0);
+        door.activate();
+        assert!(!door.dirty);
+
+        // 核心报过布局之后：一位一行，A 拨焦点那格。
+        door.records.set_dip("mslug", "0|1|0");
+        assert_eq!(door.rows(), 3);
+        door.focus = 1;
+        assert!(!door.activate(), "拨开关不该离开门");
+        assert!(door.dirty);
+        assert_eq!(door.records.set("mslug").dips.as_deref(), Some("0|0|0"));
+        assert_eq!(door.dips(), Some(vec![false, false, false]));
+
+        // 焦点越界不会 panic、也不改记录。
+        door.focus = 9;
+        door.activate();
+        assert_eq!(door.records.set("mslug").dips.as_deref(), Some("0|0|0"));
+    }
+
+    #[test]
+    fn the_dip_value_round_trips_through_arcade_ini() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        let mut records = Records::default();
+        records.set_dip("mslug", "1|0|1");
+        write_records(root, &records).unwrap();
+
+        let text = std::fs::read_to_string(records_path(root)).unwrap();
+        assert!(text.contains("mslug.dips = 1|0|1"), "{text}");
+        let read = read_records(root);
+        assert_eq!(read.set("mslug").dips.as_deref(), Some("1|0|1"));
+        assert_eq!(read, records, "写→读必须完全相等");
+
+        // 只有 dips 的板也能写回去（不丢 launches/时间）。
+        records.set_dip("mslug", "0|0|0");
+        write_records(root, &records).unwrap();
+        assert_eq!(
+            read_records(root).set("mslug").dips.as_deref(),
+            Some("0|0|0")
+        );
     }
 
     #[test]

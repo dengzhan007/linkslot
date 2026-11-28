@@ -2610,6 +2610,8 @@ pub struct ArcadeFaces {
     /// 游戏中左下小牌的两行字（机台相位不在时也要有）。
     pub plaque_title: Option<(TexId, u32, u32)>,
     pub plaque_meta: Option<(TexId, u32, u32)>,
+    /// 载入中的一行字（`正在载入 DINO`）。
+    pub loading: Option<(TexId, u32, u32)>,
     pub meta: Option<(TexId, u32, u32)>,
     pub set: Option<(TexId, u32, u32)>,
     pub bios: Option<(TexId, u32, u32)>,
@@ -4254,9 +4256,15 @@ impl App {
                 rows.push(format!("{}: FBNeo", t(lang, "device.app.arcade.service.selected_core")));
                 note = Some(t(lang, "device.app.arcade.service.only_core"));
             }
-            crate::service::ServicePage::Dip => {
-                note = Some(t(lang, "device.app.arcade.service.no_dip"));
-            }
+            crate::service::ServicePage::Dip => match state.dips() {
+                Some(bits) => {
+                    for (index, on) in bits.iter().enumerate() {
+                        rows.push(format!("DIP {}: {}", index + 1, on_off(*on)));
+                    }
+                    note = Some(t(lang, "device.app.arcade.service.dip_note"));
+                }
+                None => note = Some(t(lang, "device.app.arcade.service.no_dip")),
+            },
         }
         let confirm = state.confirm.map(|_| {
             vec![
@@ -4500,6 +4508,21 @@ impl App {
         slot_store::cart_meta::cover_path(root, cart)
     }
 
+    /// 街机开局那 0.73 s（可能更久：核心还没就绪时相位会一直停着）要用的一行
+    /// 载入文案。`None` = 现在不是街机载入。
+    pub fn arcade_loading_label(&self) -> Option<String> {
+        if !matches!(self.phase, Phase::Inserting { .. }) || self.arcade_return.is_none() {
+            return None;
+        }
+        let play = self.arcade_play.as_ref()?;
+        let lang = self.language;
+        Some(format!(
+            "{}  {}",
+            slot_i18n::t(lang, "device.app.arcade.loading"),
+            play.title
+        ))
+    }
+
     /// 从机台开的游戏还在跑吗？（决定要不要画街机小牌）
     pub fn arcade_playing(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. }) && self.arcade_return.is_some()
@@ -4586,6 +4609,11 @@ impl App {
                 alpha: 0.85 * alpha,
             });
         }
+    }
+
+    /// 载入条上方那行字（由 `frontend::sync_arcade_loading` 上传）。
+    pub fn set_arcade_loading_face(&mut self, face: Option<(TexId, u32, u32)>) {
+        self.arcade_faces.loading = face;
     }
 
     /// 游戏中左下小牌的两行字（由 `frontend::sync_arcade_play` 上传）。
@@ -13362,12 +13390,15 @@ impl App {
                 self.hud.draw(out);
                 return;
             }
-            Phase::Inserting { cart, resumed, .. } => {
+            Phase::Inserting {
+                cart, resumed, t, ..
+            } => {
                 // 街机不是卡带：不画"卡带滑入 + 机种牌"，只做 180ms 的黑场 +
                 // 顶部一条 accent 闪（等价于 CRT 消磁），然后交给 `chrome` 起亮。
                 if self.arcade_return.is_some() {
                     // 和街机界面同一支红强调（原来是机种青绿，和新的纸白柜不搭）。
                     let accent = slot_ui::switch_style::accent();
+                    let elapsed = *t;
                     let open = ease(self.seat());
                     out.push(Draw::Rect {
                         x: 0.0,
@@ -13388,6 +13419,59 @@ impl App {
                             open,
                         ],
                     });
+                    // 载入条：核心装 ROM 的时候这里是唯一反馈。
+                    // 进度是"爬升"的（0.73 s 内到 95%），核心就绪那一刻相位直接
+                    // 换到 Playing，所以不会停在 95%；流光表示它还在干活。
+                    let track = slot_ui::cabinet::Rect::new(180.0, 296.0, 360.0, 6.0);
+                    let track_colour = switch_colour(slot_ui::switch_style::surface_border());
+                    out.push(Draw::Rect {
+                        x: track.x,
+                        y: track.y,
+                        w: track.w,
+                        h: track.h,
+                        colour: track_colour,
+                    });
+                    let fill = ((elapsed / crate::app::INSERT_S) * 0.95).clamp(0.0, 0.95);
+                    let accent_f = [
+                        accent[0] as f32 / 255.0,
+                        accent[1] as f32 / 255.0,
+                        accent[2] as f32 / 255.0,
+                        1.0,
+                    ];
+                    if fill > 0.0 {
+                        out.push(Draw::Rect {
+                            x: track.x,
+                            y: track.y,
+                            w: track.w * fill,
+                            h: track.h,
+                            colour: accent_f,
+                        });
+                        // 流光：沿已填充部分来回扫，证明没有卡死。
+                        let span = track.w * fill;
+                        let sweep = 56.0_f32;
+                        if span > sweep {
+                            let travel = (span - sweep).max(1.0);
+                            let phase = (self.now() as f32 / 900.0).fract();
+                            let x = track.x + (phase * travel).min(travel);
+                            out.push(Draw::Rect {
+                                x,
+                                y: track.y,
+                                w: sweep,
+                                h: track.h,
+                                colour: [1.0, 1.0, 1.0, 0.22],
+                            });
+                        }
+                    }
+                    if let Some((tex, w, h)) = self.arcade_faces.loading {
+                        out.push(Draw::Tex {
+                            x: track.x + (track.w - w as f32) / 2.0,
+                            y: track.y - h as f32 - 12.0,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: 1.0,
+                        });
+                    }
                     self.hud.draw(out);
                     return;
                 }
@@ -23315,6 +23399,78 @@ mod arcade_key_tests {
         // Without a card there is nothing to read.
         app.root = None;
         assert_eq!(app.arcade_cover_path(), None);
+    }
+
+    #[test]
+    fn a_cabinet_launch_shows_a_loading_bar_until_the_core_is_ready() {
+        let mut app = cabinet_app();
+        app.arcade_play = Some(ArcadePlay {
+            title: "DINO".to_string(),
+            meta: "CPS1 · 1993".to_string(),
+            free_play: false,
+        });
+        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_faces.loading = Some((TexId::from_raw(80), 200, 18));
+
+        let frame = |app: &mut App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out
+        };
+        let fill_at = |out: &[Draw]| {
+            out.iter()
+                .filter_map(|draw| match draw {
+                    // The track itself is 360 wide; the fill is what grows.
+                    Draw::Rect { w, h, .. } if (*h - 6.0).abs() < 0.01 && *w < 359.0 => Some(*w),
+                    _ => None,
+                })
+                .next()
+        };
+
+        app.phase = Phase::Inserting {
+            cart: "dino".to_string(),
+            t: 0.20,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        assert!(
+            out.iter()
+                .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(80))),
+            "the loading label was not drawn"
+        );
+        let early = fill_at(&out).expect("no loading track");
+        assert!(early > 0.0 && early < 360.0, "fill {early} is not partial");
+
+        // A slower core (still loading past INSERT_S) keeps filling to ~95 %.
+        app.phase = Phase::Inserting {
+            cart: "dino".to_string(),
+            t: 2.0,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let late = fill_at(&out).expect("no loading track");
+        assert!(late > early, "the bar did not grow: {early} -> {late}");
+        assert!(late < 360.0, "the bar must not claim to be finished");
+
+        // A cartridge insert has its own feedback and no loading bar.
+        app.arcade_return = None;
+        app.phase = Phase::Inserting {
+            cart: "dino".to_string(),
+            t: 0.20,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        assert!(
+            !out.iter()
+                .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(80))),
+            "the arcade loading bar leaked into a cart insert"
+        );
     }
 
     #[test]

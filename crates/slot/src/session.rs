@@ -879,6 +879,17 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 {
                     emu.set_option("mgba_gb_colors", p.core_name());
                 }
+                // Remember the switch layout the core reported, so the service
+                // door can list (and next launch re-apply) the same switches.
+                if let Some(layout) = self.emu.as_ref().and_then(|emu| emu.dip_layout()) {
+                    let mut records = crate::service::read_records(&self.root);
+                    if records.set(&stem).dips.as_deref() != Some(layout.as_str()) {
+                        records.set_dip(&stem, &layout);
+                        if let Err(error) = crate::service::write_records(&self.root, &records) {
+                            eprintln!("slot: arcade dips: {error}");
+                        }
+                    }
+                }
                 self.app.on_core_ready()
             }
             Some(CoreState::Failed) | None => {
@@ -967,7 +978,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         // 街机的 BIOS 在 `BIOS/fbneo/`：用 `launch_plan` 算出的 system 目录覆盖
         // 默认的 `BIOS/`；其余机种拿到 `None`，行为与以前一致。
         let system_dir = crate::arcade::launch_plan(&self.root, platform, stem, "").system_dir;
-        let opened = open_core_with_system_dir(
+        let mut opened = open_core_with_system_dir(
             &self.root,
             core,
             platform,
@@ -977,6 +988,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             link,
             system_dir.as_deref(),
         );
+        // DIP switches have to be answered while `retro_load_game` runs, so the
+        // stored value (if the board has one) goes in before the worker spawns.
+        if let Some(dips) = crate::service::read_records(&self.root).set(stem).dips {
+            opened.core.set_dips(&dips);
+        }
         self.app.set_named_core(opened.named);
         launch("core opened");
         let sav = persist::read_sav(&self.root, platform, stem);

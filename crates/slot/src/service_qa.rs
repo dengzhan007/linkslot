@@ -82,6 +82,7 @@ fn the_records_survive_a_round_trip() {
         SetRecord {
             launches: 7,
             last_played: Some("2026-11-24_20-41-03".to_string()),
+            dips: Some("0|1".to_string()),
         },
     );
 
@@ -226,7 +227,7 @@ fn only_the_free_play_row_dirties_the_door() {
     assert!(door.dirty, "翻了 FREE PLAY 却没置 dirty");
 }
 
-/// 只读页没有可执行行；`Overview` 与 `Board` 各一行。
+/// 只读页没有可执行行；`Overview` / `Board` 各一行，`Dip` 有多少开关多少行。
 #[test]
 fn only_the_editable_pages_have_rows() {
     let mut door = state(Records::default());
@@ -234,17 +235,27 @@ fn only_the_editable_pages_have_rows() {
         door.page = page;
         let expected = match page {
             ServicePage::Overview | ServicePage::Board => 1,
+            // 还没记下 DIP 布局时，这一页也没有行。
             _ => 0,
         };
         assert_eq!(door.rows(), expected, "{page:?} 的行数不对");
-        assert_eq!(
-            page.is_read_only(),
-            expected == 0,
-            "{page:?} 的只读标记与行数不一致"
-        );
+        if page != ServicePage::Dip {
+            assert_eq!(
+                page.is_read_only(),
+                expected == 0,
+                "{page:?} 的只读标记与行数不一致"
+            );
+        }
     }
-}
 
+    // DIP 页在核心报过布局后一位一行，且不再是只读页。
+    let mut records = Records::default();
+    records.set_dip("mslug", "0|1|1|0");
+    let mut door = state(records);
+    door.page = ServicePage::Dip;
+    assert_eq!(door.rows(), 4);
+    assert!(!ServicePage::Dip.is_read_only());
+}
 /// 页面顺序固定且双向环绕。
 #[test]
 fn the_pages_follow_the_declared_order_and_wrap() {

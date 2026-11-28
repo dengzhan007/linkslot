@@ -47,6 +47,11 @@ struct Host {
     options: std::collections::HashMap<String, std::ffi::CString>,
     options_dirty: bool,
     declared: std::collections::HashMap<String, Vec<String>>,
+    /// libretro DIP switch value to hand back at load (`"0|1"`).
+    dips: Option<CString>,
+    /// The layout the core asked about (its own defaults), so the UI can list
+    /// the same switches next time.
+    dip_layout: Option<String>,
     memory_regions: Vec<MemoryRegion>,
 }
 
@@ -127,6 +132,30 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 };
                 *(data as *mut *const c_char) = dir.as_ptr();
                 true
+            })
+            .unwrap_or(false)
+        }
+        GET_DIP_SWITCH_VALUES => {
+            if data.is_null() {
+                return false;
+            }
+            with_host(|h| {
+                let var = &mut *(data as *mut Variable);
+                // The core fills `value` with the layout it would use; remember
+                // it even when we answer with our own value.
+                if !var.value.is_null() {
+                    if let Ok(text) = std::ffi::CStr::from_ptr(var.value).to_str() {
+                        h.dip_layout = Some(text.to_string());
+                    }
+                }
+                match &h.dips {
+                    Some(value) => {
+                        var.key = ptr::null();
+                        var.value = value.as_ptr();
+                        true
+                    }
+                    None => false,
+                }
             })
             .unwrap_or(false)
         }
@@ -581,6 +610,8 @@ impl LibretroCore {
             options: std::collections::HashMap::new(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
+            dips: None,
+            dip_layout: None,
             memory_regions: Vec::new(),
         });
         unsafe {
@@ -657,6 +688,20 @@ impl Drop for LibretroCore {
     }
 }
 
+impl LibretroCore {
+    /// Hand the core a DIP switch value at the next load (before `retro_load_game`).
+    pub fn set_dips(&mut self, value: &str) {
+        if let Ok(text) = CString::new(value) {
+            self.host.dips = Some(text);
+        }
+    }
+
+    /// The DIP layout the core reported while loading, if it asked at all.
+    pub fn dip_layout(&self) -> Option<String> {
+        self.host.dip_layout.clone()
+    }
+}
+
 impl RetroCore for LibretroCore {
     fn set_cheats(&mut self, codes: &[String]) {
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return; };
@@ -664,6 +709,14 @@ impl RetroCore for LibretroCore {
         for (i, code) in codes.iter().enumerate() {
             if let Ok(code) = std::ffi::CString::new(code.as_str()) { unsafe { set(i as u32, true, code.as_ptr()); } }
         }
+    }
+
+    fn set_dips(&mut self, value: &str) {
+        LibretroCore::set_dips(self, value);
+    }
+
+    fn dip_layout(&self) -> Option<String> {
+        LibretroCore::dip_layout(self)
     }
 
     fn set_option(&mut self, key: &str, value: &str) {
@@ -912,6 +965,8 @@ mod tests {
             options,
             options_dirty,
             declared: HashMap::new(),
+            dips: None,
+            dip_layout: None,
             memory_regions: Vec::new(),
         })
     }
