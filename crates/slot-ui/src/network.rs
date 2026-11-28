@@ -340,7 +340,14 @@ fn wifi_row(
     view: &WifiPanelView,
     lang: Language,
 ) {
+    let current = is_current(view.connected, &entry.ssid);
     card_at(face, SIDE, y, CARD_W, ROW_H, selected);
+    // The associated network keeps a red rail of its own, so it reads even
+    // while the cursor sits on another row (the focused row already carries the
+    // same rail outside its card).
+    if current && !selected {
+        kb::fill(face, SIDE + 9.0, y + 10.0, 3.0, ROW_H - 20.0, accent());
+    }
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     let dim = if selected {
         [0x55, 0x55, 0x5d]
@@ -372,8 +379,30 @@ fn wifi_row(
             ink,
         );
     }
-    if is_current(view.connected, &entry.ssid) {
-        kb::draw_left(face, slot_i18n::t(lang, "device.quick.wifi.current"), 14.0, 12.0, LOCK_X - CURRENT_X - 8.0, CURRENT_X, y, ROW_H, ink);
+    if current {
+        // A pill instead of a 14 px word: the connected row is the one thing
+        // this list has to make obvious at a glance.
+        let label = slot_i18n::t(lang, "device.quick.wifi.current");
+        let px = 14.0;
+        let text_w = kb::ink_width(label, px);
+        let pill_h = 22.0;
+        let pill_w = (text_w + 24.0).min(LOCK_X - CURRENT_X - 10.0);
+        let pill_y = y + (ROW_H - pill_h) / 2.0;
+        let (fill, text_ink) = if selected {
+            // On the cream capsule the red filled pill stays readable.
+            (accent(), [0xff, 0xff, 0xff])
+        } else {
+            (sw::selected(), sw::ink_selected())
+        };
+        sw::fill_round(face, CURRENT_X, pill_y, pill_w, pill_h, pill_h / 2.0, fill);
+        kb::draw_text(
+            face,
+            label,
+            px,
+            CURRENT_X + (pill_w - text_w) / 2.0,
+            pill_y + (pill_h - kb::line_height(px)) / 2.0,
+            [text_ink[0], text_ink[1], text_ink[2]],
+        );
     }
     let lock = if entry.saved {
         slot_i18n::t(lang, "device.quick.wifi.saved")
