@@ -3,7 +3,7 @@ use slot_store::{Cart, Platform};
 use slot_ui::{
     cart_box, draw_shelf_legend, drop_to_clear, gauge_width, hint_face, label_colour, rest_y,
     wifi_face, Draw, GbShell, Printed, Shelf, StatusBar, TexId, CART_W, GB_CART_H, GB_CART_W,
-    HINT_H, OUT_W, STATUS_H, STATUS_MARGIN, WIFI_PX,
+    GAUGE_H, HINT_H, OUT_W, STATUS_H, STATUS_MARGIN, WIFI_PX,
 };
 
 fn shelf_with(n: usize) -> Shelf {
@@ -687,6 +687,82 @@ fn the_wifi_face_draws_a_visible_icon() {
         face.rgba.chunks_exact(4).any(|p| p[3] > 0),
         "the Wi-Fi icon is blank"
     );
+}
+
+/// 状态栏的 Wi-Fi 图标要和电池表对齐：条里按 36 px 居中、菜单页按电池表中心
+/// 线居中，两处都不能靠"固定 y + 图形自己偏下"凑。
+#[test]
+fn the_wifi_icon_lines_up_with_the_battery_in_both_bars() {
+    let (tex, w, h) = (TexId::from_raw(77), WIFI_PX as u32, WIFI_PX as u32);
+    let bar = StatusBar {
+        battery: Some(Battery {
+            percent: 80,
+            charge: Charge::Charging,
+        }),
+        wifi: Some((tex, w, h)),
+        wifi_on: true,
+        ..StatusBar::default()
+    };
+
+    let icon_centre = |bar: &StatusBar, compact: bool| {
+        let mut out = Vec::new();
+        if compact {
+            bar.draw_compact(&mut out);
+        } else {
+            bar.draw(&mut out);
+        }
+        out.iter()
+            .find_map(|draw| match draw {
+                Draw::Tex { y, h: th, .. } if *th == h as f32 => Some(*y + th / 2.0),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no Wi-Fi icon (compact: {compact})"))
+    };
+
+    // Menu page: the gauge sits at y + 7, so its centre line is 22.
+    let compact = icon_centre(&bar, true);
+    let compact_gauge = 10.0 + 7.0 + GAUGE_H / 2.0;
+    assert!(
+        (compact - compact_gauge).abs() <= 1.0,
+        "compact bar: icon centre {compact} vs gauge centre {compact_gauge}"
+    );
+
+    // Shelf bar: both are centred in the 36 px band.
+    let icon = icon_centre(&bar, false);
+    let shelf_gauge = (STATUS_H - GAUGE_H) / 2.0 + GAUGE_H / 2.0;
+    assert!(
+        (icon - shelf_gauge).abs() <= 1.0,
+        "shelf bar: icon centre {icon} vs gauge centre {shelf_gauge}"
+    );
+    let band_centre = STATUS_H / 2.0;
+    assert!(
+        (icon - band_centre).abs() <= 1.0,
+        "the shelf icon is not centred in its band: {icon} vs {band_centre}"
+    );
+}
+
+/// 状态栏按纹理高度居中，所以图形本身必须在格子里居中：只要墨迹中心比格子
+/// 中心低 2 px，图标在 36 px 的条里就会明显偏低（贴电池那一侧）。
+#[test]
+fn the_wifi_icon_sits_centred_in_its_own_face() {
+    for px in [WIFI_PX, 18.0, WIFI_PX * 0.8] {
+        let face = wifi_face(px, [0xf5, 0xf2, 0xef]);
+        let mut top = None;
+        let mut bottom = 0;
+        for y in 0..face.h {
+            if (0..face.w).any(|x| face.rgba[((y * face.w + x) * 4 + 3) as usize] > 8) {
+                top.get_or_insert(y);
+                bottom = y;
+            }
+        }
+        let top = top.expect("blank icon");
+        let ink = (top as f32 + bottom as f32) / 2.0;
+        let centre = (face.h as f32 - 1.0) / 2.0;
+        assert!(
+            (ink - centre).abs() <= 1.0,
+            "the Wi-Fi ink at {px}px is centred at {ink}, the face at {centre}"
+        );
+    }
 }
 
 #[test]
