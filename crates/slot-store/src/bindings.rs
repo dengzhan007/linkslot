@@ -547,6 +547,16 @@ impl Controls {
         self.custom[platform.index()]
     }
 
+    /// The fallback map on its own: a machine override must not reach the
+    /// menus, so outside a running game the input layer uses this.
+    pub fn fallback_only(&self) -> Controls {
+        Controls {
+            game: self.game,
+            platform: [[None; 14]; PLATFORM_MAPS],
+            custom: [false; PLATFORM_MAPS],
+        }
+    }
+
     /// The map resolved for one platform, shaped like a [`Controls`] so the
     /// input layer can keep its "is this the default map?" fast path.
     pub fn effective(&self, platform: Platform) -> Controls {
@@ -690,6 +700,24 @@ mod per_platform_tests {
             controls.game_for(Platform::Gb, GameButton::A),
             Controls::default().game(GameButton::A)
         );
+    }
+
+    #[test]
+    fn the_fallback_map_ignores_every_machine_override() {
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Gba);
+        controls.set_game_for(Some(Platform::Gba), GameButton::A, Binding::plain(Device::Y));
+
+        // Outside a running game the input layer resolves the fallback map, so a
+        // GBA override must not leak into the menus.
+        let menu = controls.fallback_only();
+        assert_eq!(menu.game(GameButton::A), Controls::default().game(GameButton::A));
+        assert_eq!(
+            menu,
+            Controls::default(),
+            "the fallback map carried a machine override"
+        );
+        assert!(!menu.platform_custom(Platform::Gba));
     }
 
     #[test]

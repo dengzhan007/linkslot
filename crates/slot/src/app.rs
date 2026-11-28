@@ -339,6 +339,10 @@ const SHORTCUT_CAPTURE: u8 = 8;
 /// the shortcut keys and 11..14 the help pages, so this one takes 15.
 const TRANSFER_CONTENT: u8 = 15;
 const SHORTCUT_CLEAR: u8 = 9;
+/// 按键映射：等待按键。
+const CONTROL_CAPTURE: u8 = 16;
+/// 按键映射：确认这个键。
+const CONTROL_CONFIRM: u8 = 17;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
 /// (`kind 2`) stays the full, static help list.
@@ -1829,6 +1833,18 @@ enum NoticeKind {
     Achievement,
 }
 
+/// 按键映射的一次捕获：从哪一行来、要改哪个键、暂存了哪个按键。
+#[derive(Clone, Copy, Debug)]
+struct ControlCapture {
+    /// 完成后回到这一行所在的映射页。
+    row: QuickRow,
+    button: GameButton,
+    /// 开始时的映射页（`None` = 默认（全部机种））。
+    platform: Option<Platform>,
+    /// 用户按下的那个键；`None` = 还没按。
+    picked: Option<slot_store::Device>,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -2035,6 +2051,8 @@ pub struct App {
     follow_ask: Option<FollowAsk>,
     /// A shortcut row is waiting for the player to press its new key.
     shortcut_capture: Option<Shortcut>,
+    /// 按键映射：A 打开捕获面板，按一个键暂存、M 结束、A/B 确认或取消。
+    control_capture: Option<ControlCapture>,
     /// The answer the session acts on (taken once).
     follow_answer: Option<FollowAnswer>,
     /// Famicom cart hashes, computed on demand for follow matching.
@@ -2853,6 +2871,7 @@ impl App {
             insert_after_eject: None,
             follow_ask: None,
             shortcut_capture: None,
+            control_capture: None,
             follow_answer: None,
             rom_hashes: HashMap::new(),
             rom_index: RomIndex::empty(),
@@ -4784,47 +4803,6 @@ impl App {
             .then_some(QuickValue::Control(binding.button))
     }
 
-    fn change_control(&mut self, button: GameButton, right: bool) {
-        let platform = self.controls_platform;
-        let current = match platform {
-            Some(platform) => self.controls.game_for(platform, button),
-            None => self.controls.game(button),
-        }
-        .map(|b| b.button)
-        .unwrap_or(Device::A);
-        let at = Device::ALL
-            .iter()
-            .position(|d| *d == current)
-            .unwrap_or(0);
-        let to = Device::ALL[if right {
-            (at + 1) % Device::ALL.len()
-        } else {
-            (at + Device::ALL.len() - 1) % Device::ALL.len()
-        }];
-        let duplicate = GameButton::ALL.into_iter().any(|other| {
-            other != button
-                && match platform {
-                    Some(platform) => self.controls.game_for(platform, other),
-                    None => self.controls.game(other),
-                }
-                .is_some_and(|binding| binding.button == to)
-        });
-        // Editing one button seeds the platform's map from the fallback first,
-        // so the other thirteen rows keep their bindings.
-        if let Some(platform) = platform {
-            self.controls.seed_platform(platform);
-        }
-        self.controls.set_game_for(platform, button, Binding::plain(to));
-        self.controls_reload = true;
-        if duplicate {
-            self.hud.toast(Toast::Duplicate, self.now());
-        }
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_controls(root, &self.controls) {
-                eprintln!("slot: control bindings: {error}");
-            }
-        }
-    }
 
     /// The reverse of shortcut_row, for the mapping popup's title.
     fn shortcut_row_of(shortcut: Shortcut) -> Option<QuickRow> {
@@ -4926,6 +4904,107 @@ impl App {
     }
 
     /// Open the 「按一个键」 popup for one shortcut row.
+    /// 按键映射：开捕获面板。面板里按一个键暂存，M 进确认，A 写入、B 放弃，
+    /// 最后都回到这张映射页。
+    fn begin_control_capture(&mut self, row: QuickRow, button: GameButton) {
+        self.control_capture = Some(ControlCapture {
+            row,
+            button,
+            platform: self.controls_platform,
+            picked: None,
+        });
+        self.utility = Some((CONTROL_CAPTURE, 0));
+    }
+
+    /// 捕获面板的输入：按一个键就暂存它（再按换一个），M 进确认，B 放弃。
+    fn capture_control_input(&mut self, action: Action) {
+        if self.control_capture.is_none() {
+            return;
+        }
+        match action {
+            Action::GbaDown(btn) => {
+                let Some(picked) = btn_device(btn) else {
+                    return;
+                };
+                if let Some(capture) = &mut self.control_capture {
+                    capture.picked = Some(picked);
+                }
+                self.utility = Some((CONTROL_CAPTURE, 0));
+                self.hud.toast(Toast::ControlsPicked, self.now());
+            }
+            Action::QuickMenu => {
+                let some = self
+                    .control_capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.picked.is_some());
+                if some {
+                    self.utility = Some((CONTROL_CONFIRM, 0));
+                } else {
+                    self.back_to_control_page();
+                }
+            }
+            Action::GbaDown(Btn::B) => self.back_to_control_page(),
+            _ => {}
+        }
+    }
+
+    /// 确认面板：A 写入这个键，B 放弃；两种都回映射页。
+    fn confirm_control_input(&mut self, action: Action) {
+        let Some(capture) = self.control_capture else {
+            self.back_to_control_page();
+            return;
+        };
+        match action {
+            Action::GbaDown(Btn::A) => {
+                if let Some(device) = capture.picked {
+                    self.apply_control_binding(capture.platform, capture.button, device);
+                }
+                self.back_to_control_page();
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => self.back_to_control_page(),
+            _ => {}
+        }
+    }
+
+    fn back_to_control_page(&mut self) {
+        let row = self.control_capture.take().map(|capture| capture.row);
+        self.utility = None;
+        if let Some(row) = row {
+            self.phase = Phase::QuickMenu { row };
+        }
+    }
+
+    /// 真正写一个按键：先按平台的现有表播种，再改这一格。
+    fn apply_control_binding(
+        &mut self,
+        platform: Option<Platform>,
+        button: GameButton,
+        device: slot_store::Device,
+    ) {
+        let duplicate = GameButton::ALL.into_iter().any(|other| {
+            other != button
+                && match platform {
+                    Some(platform) => self.controls.game_for(platform, other),
+                    None => self.controls.game(other),
+                }
+                .is_some_and(|binding| binding.button == device)
+        });
+        if let Some(platform) = platform {
+            self.controls.seed_platform(platform);
+        }
+        self.controls
+            .set_game_for(platform, button, Binding::plain(device));
+        self.controls_reload = true;
+        if let Some(root) = &self.root {
+            if let Err(error) = slot_store::write_controls(root, &self.controls) {
+                eprintln!("slot: control bindings: {error}");
+            }
+        }
+        if duplicate {
+            self.hud.toast(Toast::Duplicate, self.now());
+        }
+    }
+
     fn begin_shortcut_capture(&mut self, shortcut: Shortcut) {
         self.shortcut_capture = Some(shortcut);
         self.utility = Some((SHORTCUT_CAPTURE, 0));
@@ -6594,6 +6673,12 @@ impl App {
     /// 240x160, or a Famicom's 256x224. Everything picture-shaped downstream is
     /// a ratio of this — the picture rect, the source rect, the texture the
     /// compositor sizes — so it is answered in one place.
+    /// A game is on screen right now.  Per-machine key maps only apply here;
+    /// the shelf and the menus always use the fallback map.
+    pub fn in_game(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+    }
+
     /// The picture is a TATE (vertical) arcade board shown upright: the frame is
     /// turned into portrait and letterboxed, so the player does not have to turn
     /// the handheld.
@@ -7444,6 +7529,14 @@ impl App {
             self.capture_shortcut_input(action);
             return;
         }
+        if kind == CONTROL_CAPTURE {
+            self.capture_control_input(action);
+            return;
+        }
+        if kind == CONTROL_CONFIRM {
+            self.confirm_control_input(action);
+            return;
+        }
         if kind == SHORTCUT_CLEAR {
             match action {
                 Action::GbaDown(Btn::A) => self.confirm_clear_shortcut(),
@@ -7831,6 +7924,50 @@ impl App {
                     slot_i18n::t_args(lang, "device.app.link.host_started", &[("name", name.as_str())]),
                     vec![slot_i18n::t(lang, "device.app.link.join_cart").to_string(), slot_i18n::t(lang, "device.app.common.cancel").to_string()],
                     index.min(1),
+                )
+            }
+            CONTROL_CAPTURE => {
+                let Some(capture) = self.control_capture else {
+                    return None;
+                };
+                let name = capture.row.label(lang);
+                let picked = capture
+                    .picked
+                    .map(|device| {
+                        slot_i18n::t_args(lang, "device.app.menu.control_picked", &[("key", device.label())])
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| slot_i18n::t(lang, "device.app.menu.control_none").to_string());
+                (
+                    slot_i18n::t_args(lang, "device.app.menu.setting_name", &[("name", name)]),
+                    vec![
+                        slot_i18n::t(lang, "device.app.menu.control_pick").to_string(),
+                        picked,
+                        slot_i18n::t(lang, "device.app.menu.control_finish").to_string(),
+                    ],
+                    0,
+                )
+            }
+            CONTROL_CONFIRM => {
+                let Some(capture) = self.control_capture else {
+                    return None;
+                };
+                let name = capture.row.label(lang);
+                let key = capture
+                    .picked
+                    .map(|device| device.label().to_string())
+                    .unwrap_or_default();
+                (
+                    slot_i18n::t_args(
+                        lang,
+                        "device.app.confirm.control_set",
+                        &[("name", name), ("key", key.as_str())],
+                    ),
+                    vec![
+                        slot_i18n::t(lang, "device.app.confirm.control_yes").to_string(),
+                        slot_i18n::t(lang, "device.app.common.cancel").to_string(),
+                    ],
+                    0,
                 )
             }
             SHORTCUT_CAPTURE => {
@@ -8230,7 +8367,9 @@ impl App {
         if self.guide.is_some() {
             return self.guide_input(action);
         }
-        if self.utility.is_some() { return self.utility_input(action); }
+        if self.utility.is_some() {
+            return self.utility_input(action);
+        }
         if self.adjust(action) {
             return;
         }
@@ -9933,6 +10072,10 @@ impl App {
         }
         if let Some(shortcut) = Self::shortcut_row(row) {
             return self.begin_shortcut_capture(shortcut);
+        }
+        // 按键映射：A 打开捕获面板，按下哪个键就设成哪个键，M 结束。
+        if let Some(button) = Self::control_row(row) {
+            return self.begin_control_capture(row, button);
         }
         // 按键映射 → 机种 → (that platform's mapping page).
         if let Some(platform) = Self::control_platform_of(row) {
@@ -11811,8 +11954,8 @@ impl App {
             self.change_shortcut(shortcut, right);
             return;
         }
-        if let Some(button) = Self::control_row(row) {
-            self.change_control(button, right);
+        // 按键映射：现在只有 A 进捕获面板这一条路，左右不再轮换按键。
+        if Self::control_row(row).is_some() {
             return;
         }
         if row == QuickRow::Brightness || row == QuickRow::BlueLight {
@@ -23336,7 +23479,12 @@ mod control_platform_tests {
         let original = app.controls.game(GameButton::A);
 
         app.controls_platform = Some(Platform::Gba);
-        app.change_control(GameButton::A, true);
+        // A on the row opens the capture panel; Y is staged, M ends the capture
+        // and A confirms, which is the same path the device takes.
+        app.begin_control_capture(QuickRow::ControlA, GameButton::A);
+        app.capture_control_input(Action::GbaDown(Btn::Y));
+        app.capture_control_input(Action::QuickMenu);
+        app.confirm_control_input(Action::GbaDown(Btn::A));
         let gba = app.controls.game_for(Platform::Gba, GameButton::A);
         assert_ne!(gba, original, "the GBA row did not change");
         assert_eq!(

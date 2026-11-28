@@ -361,7 +361,13 @@ impl Session {
             } else { slot_store::ButtonLayout::Off };
             // The map is per cartridge platform: a GBA-only remap must leave
             // the Famicom games on their own buttons.
-            let controls = self.controls.effective(self.app.platform());
+            // A machine's own map only counts inside a running game: the shelf
+            // and the menus keep using the fallback map.
+            let controls = if self.app.in_game() {
+                self.controls.effective(self.app.platform())
+            } else {
+                self.controls.fallback_only()
+            };
             if let Some(ev) = self.remap.feed_with(ev, layout, &controls) {
                 actions.extend(self.gestures.feed(ev, now));
             }

@@ -41,6 +41,15 @@ fn press(a: &mut App, btn: Btn) {
     a.apply(Action::GbaUp(btn));
 }
 
+/// A on a mapping row opens the capture panel; pressing `key` stages it, M ends
+/// the capture and A confirms.  Leaves the menu on that mapping page.
+fn bind_key(a: &mut App, key: Btn) {
+    press(a, Btn::A);
+    press(a, key);
+    a.apply(Action::QuickMenu);
+    press(a, Btn::A);
+}
+
 fn open_at(a: &mut App, row: QuickRow) {
     let mut path = Vec::new();
     let mut current = row;
@@ -533,7 +542,7 @@ fn a_platform_mapping_only_moves_that_platform() {
     };
     open_at(&mut a, QuickRow::ControlPlatformGba);
     press(&mut a, Btn::A);
-    press(&mut a, Btn::Right);
+    bind_key(&mut a, Btn::Down);
     let gba_after = a.quick_value(QuickRow::ControlUp);
     assert_ne!(
         gba_after, fallback_before,
@@ -568,7 +577,7 @@ fn the_reset_row_drops_a_machines_own_key_map() {
     // Give GBA its own map.
     open_at(&mut a, QuickRow::ControlPlatformGba);
     press(&mut a, Btn::A);
-    press(&mut a, Btn::Right);
+    bind_key(&mut a, Btn::Down);
     let tuned = a.quick_value(QuickRow::ControlUp);
     open_at(&mut a, QuickRow::ControlPlatformGba);
     assert_eq!(
@@ -665,7 +674,14 @@ fn game_button_rows_remap_the_in_game_controls() {
         a.quick_value(QuickRow::ControlUp),
         Some(QuickValue::Control(slot_store::Device::Up))
     );
-    press(&mut a, Btn::Right);
+    // A opens the capture panel; the pressed key becomes the binding once M ends
+    // the capture and A confirms it.
+    bind_key(&mut a, Btn::Down);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::ControlUp),
+        "the confirm did not return to the mapping page"
+    );
     assert_eq!(
         a.quick_value(QuickRow::ControlUp),
         Some(QuickValue::Control(slot_store::Device::Down))
@@ -674,6 +690,55 @@ fn game_button_rows_remap_the_in_game_controls() {
     assert!(text.contains("up=down\n"), "{text}");
     assert_eq!(a.toast(), Some(Toast::Duplicate));
     assert!(a.take_controls_reload());
+}
+
+/// The capture panel names the row, stages the key the player presses and the
+/// confirm panel spells the pair out before anything is written.
+#[test]
+fn the_capture_and_confirm_panels_say_what_will_be_set() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::A);
+    let (title, rows, _) = a.utility_text().expect("no capture panel");
+    assert!(title.contains('上'), "the panel does not name the row: {title}");
+    assert!(rows.iter().any(|row| row.contains("还没有")), "{rows:?}");
+
+    press(&mut a, Btn::Y);
+    let (_, rows, _) = a.utility_text().expect("capture panel closed");
+    assert!(
+        rows.iter().any(|row| row.contains('Y')),
+        "the panel does not show the picked key: {rows:?}"
+    );
+
+    a.apply(Action::QuickMenu);
+    let (title, rows, _) = a.utility_text().expect("no confirm panel");
+    assert!(title.contains('Y'), "the confirm does not name the key: {title}");
+    assert!(
+        rows.iter().any(|row| row.contains("确认")),
+        "the confirm panel has no confirm row: {rows:?}"
+    );
+}
+
+/// B in the confirm panel throws the captured key away and still goes back to
+/// the page.
+#[test]
+fn cancelling_the_confirm_panel_keeps_the_old_binding() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    let before = a.quick_value(QuickRow::ControlUp);
+    press(&mut a, Btn::A); // open the capture panel
+    press(&mut a, Btn::Down); // stage Down
+    a.apply(Action::QuickMenu); // M -> confirm
+    press(&mut a, Btn::B); // B -> back without writing
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+    assert_eq!(a.quick_value(QuickRow::ControlUp), before, "B wrote the binding");
+    // Nothing was written to the card either.
+    let path = d.path().join("linkSlot/Config/controls.txt");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        assert!(!text.contains("up=down"), "{text}");
+    }
 }
 
 #[test]
