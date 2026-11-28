@@ -774,13 +774,17 @@ pub enum CarouselAction {
     PreviousShelf,
     NextShelf,
     Favorite,
+    /// Jump straight to the Favorites rack (not a toggle: the shelf already has
+    /// `Favorite` for that).
+    Favorites,
 }
 
 impl CarouselAction {
-    pub const ALL: [CarouselAction; 3] = [
+    pub const ALL: [CarouselAction; 4] = [
         CarouselAction::PreviousShelf,
         CarouselAction::NextShelf,
         CarouselAction::Favorite,
+        CarouselAction::Favorites,
     ];
 
     pub fn label(self) -> &'static str {
@@ -788,6 +792,7 @@ impl CarouselAction {
             CarouselAction::PreviousShelf => "Previous Shelf",
             CarouselAction::NextShelf => "Next Shelf",
             CarouselAction::Favorite => "Favorite",
+            CarouselAction::Favorites => "Jump to Favorites",
         }
     }
 
@@ -796,6 +801,7 @@ impl CarouselAction {
             CarouselAction::PreviousShelf => "previous_shelf",
             CarouselAction::NextShelf => "next_shelf",
             CarouselAction::Favorite => "favorite",
+            CarouselAction::Favorites => "favorites",
         }
     }
 
@@ -806,7 +812,7 @@ impl CarouselAction {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct CarouselKeys {
-    keys: [Option<Binding>; 3],
+    keys: [Option<Binding>; 4],
 }
 
 impl Default for CarouselKeys {
@@ -816,6 +822,7 @@ impl Default for CarouselKeys {
                 Binding::plain(Device::L1),
                 Binding::plain(Device::R1),
                 Binding::plain(Device::Y),
+                Binding::plain(Device::L2),
             ],
         }
     }

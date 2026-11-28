@@ -159,6 +159,8 @@ fn the_carousel_starts_on_the_shoulders_and_y_and_reads_back() {
     assert_eq!(keys.get(CarouselAction::PreviousShelf), plain(Device::L1));
     assert_eq!(keys.get(CarouselAction::NextShelf), plain(Device::R1));
     assert_eq!(keys.get(CarouselAction::Favorite), plain(Device::Y));
+    // The favourites jump is the one the shelf opens on L2.
+    assert_eq!(keys.get(CarouselAction::Favorites), plain(Device::L2));
     assert_eq!(read_carousel(d.path()), keys);
     let mut moved = keys;
     moved.set(CarouselAction::PreviousShelf, plain(Device::Y));

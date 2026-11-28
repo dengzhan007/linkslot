@@ -688,6 +688,19 @@ fn draw_glyph(c: &mut Ink, icon: MenuIcon) {
             points.push(points[0]);
             c.stroke(&points, w);
         }
+        MenuIcon::FavoritesJump => {
+            // A star with a chevron: the jump row, next to the plain star the
+            // favourite toggle uses.
+            let mut points = Vec::new();
+            for i in 0..10 {
+                let angle = (-90.0 + 36.0 * i as f32).to_radians();
+                let r = if i % 2 == 0 { 9.4 } else { 4.1 };
+                points.push((12.0 + angle.cos() * r, 17.0 + angle.sin() * r));
+            }
+            points.push(points[0]);
+            c.stroke(&points, w);
+            c.stroke(&[(22.0, 11.0), (27.5, 17.0), (22.0, 23.0)], 2.2);
+        }
         MenuIcon::Prev => c.stroke(&[(21.5, 6.5), (11.0, 17.0), (21.5, 27.5)], 2.4),
         MenuIcon::Next => c.stroke(&[(12.5, 6.5), (23.0, 17.0), (12.5, 27.5)], 2.4),
         MenuIcon::Reset => arc_arrow(c, 17.0, 17.0, 11.0, 45.0, 340.0, 2.4),

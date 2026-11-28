@@ -63,6 +63,8 @@ pub(crate) enum MenuIcon {
     Router,
     /// Screen and brightness: a monitor with a sun.
     MonitorSun,
+    /// 主界面按键 → 收藏夹: a star with a chevron.
+    FavoritesJump,
     /// GBA / GB shader: wide vs tall screen, same scanline family.
     ShaderGba,
     ShaderGb,
@@ -222,13 +224,15 @@ pub enum QuickRow {
     ControlPlatformMd,
     ControlPlatformArcade,
     ControlPlatformNeogeo,
+    /// 主界面按键 → 收藏夹: the L2 jump to the Favorites rack.
+    ShelfJump,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 96] = [
+    pub const ALL: [QuickRow; 97] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -325,6 +329,7 @@ impl QuickRow {
         QuickRow::ControlPlatformMd,
         QuickRow::ControlPlatformArcade,
         QuickRow::ControlPlatformNeogeo,
+        QuickRow::ShelfJump,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -399,10 +404,11 @@ impl QuickRow {
         QuickRow::HotspotBand,
     ];
 
-    pub const SHELF_KEYS: [QuickRow; 3] = [
+    pub const SHELF_KEYS: [QuickRow; 4] = [
         QuickRow::ShelfPrev,
         QuickRow::ShelfNext,
         QuickRow::ShelfFav,
+        QuickRow::ShelfJump,
     ];
 
     pub const SHORTCUTS: [QuickRow; 14] = [
@@ -572,9 +578,10 @@ impl QuickRow {
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
-            QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav => {
-                &QuickRow::SHELF_KEYS
-            }
+            QuickRow::ShelfPrev
+            | QuickRow::ShelfNext
+            | QuickRow::ShelfFav
+            | QuickRow::ShelfJump => &QuickRow::SHELF_KEYS,
             QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutBrightnessUp
@@ -705,6 +712,7 @@ impl QuickRow {
             QuickRow::ShelfPrev => MenuIcon::Prev,
             QuickRow::ShelfNext => MenuIcon::Next,
             QuickRow::ShelfFav => MenuIcon::Star,
+            QuickRow::ShelfJump => MenuIcon::FavoritesJump,
             QuickRow::ShortcutMap => MenuIcon::Map,
             QuickRow::ShortcutReset => MenuIcon::Reset,
             QuickRow::ControlUp
@@ -814,6 +822,7 @@ impl QuickRow {
             QuickRow::ShelfPrev => "device.quick.label.shelf_prev",
             QuickRow::ShelfNext => "device.quick.label.shelf_next",
             QuickRow::ShelfFav => "device.quick.label.shelf_fav",
+            QuickRow::ShelfJump => "device.quick.label.shelf_jump",
             QuickRow::ShortcutMap => "device.quick.label.shortcut_map",
             QuickRow::ShortcutSaveState => "device.quick.label.shortcut_save_state",
             QuickRow::ShortcutLoadState => "device.quick.label.shortcut_load_state",
@@ -930,9 +939,10 @@ impl QuickRow {
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
                 Some(QuickRow::ShelfLook)
             }
-            QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav => {
-                Some(QuickRow::ShelfKeys)
-            }
+            QuickRow::ShelfPrev
+            | QuickRow::ShelfNext
+            | QuickRow::ShelfFav
+            | QuickRow::ShelfJump => Some(QuickRow::ShelfKeys),
             QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::Rewind

@@ -494,6 +494,28 @@ fn shelf_key_rows_change_and_write_the_carousel_config() {
     assert!(text.contains("previous_shelf="), "{text}");
 }
 
+/// The 主界面按键 page lists the L2 jump to the Favorites rack next to L1 / R1 /
+/// R2, and moving it writes the same `carousel.txt`.
+#[test]
+fn the_shelf_key_page_also_lists_the_l2_favourites_jump() {
+    let (d, mut a, _) = on_carousel();
+    assert_eq!(
+        a.quick_value(QuickRow::ShelfJump),
+        Some(QuickValue::Control(slot_store::Device::L2)),
+        "the L2 favourites jump is missing from 主界面按键"
+    );
+    assert_eq!(QuickRow::ShelfJump.page(), &QuickRow::SHELF_KEYS[..]);
+
+    open_at(&mut a, QuickRow::ShelfJump);
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::ShelfJump),
+        Some(QuickValue::Control(slot_store::Device::R2))
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/carousel.txt")).unwrap();
+    assert!(text.contains("favorites=r2\n"), "{text}");
+}
+
 #[test]
 fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
     let (d, mut a, _) = on_carousel();
@@ -543,6 +565,10 @@ fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
 fn game_button_rows_remap_the_in_game_controls() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::ButtonLayout);
+    press(&mut a, Btn::A);
+    // 按键映射 opens the 机种 list; the fallback entry is the global map the
+    // old single-page editor used to show.
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlPlatformDefault));
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
     assert_eq!(
@@ -907,6 +933,7 @@ fn fake_faces(a: &mut App) {
             (id(808), 160, 40),
             (id(809), 160, 40),
             (id(815), 160, 40),
+            (id(816), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),

@@ -2633,6 +2633,9 @@ impl App {
         let shelves = shelves_of(carts, &SlotState::default(), &[]);
         let mut carousel = CarouselKeys::default();
         carousel.set(CarouselAction::Favorite, Binding::plain(Device::R2));
+        // L2 jumps to the Favorites rack, as it always did; the row in
+        // 主界面按键 now lets the player move it.
+        carousel.set(CarouselAction::Favorites, Binding::plain(Device::L2));
         let shelf_at = shelves
             .iter()
             .position(|(_, s)| !s.carts.is_empty())
@@ -4482,6 +4485,7 @@ impl App {
             QuickRow::ShelfPrev => Some(CarouselAction::PreviousShelf),
             QuickRow::ShelfNext => Some(CarouselAction::NextShelf),
             QuickRow::ShelfFav => Some(CarouselAction::Favorite),
+            QuickRow::ShelfJump => Some(CarouselAction::Favorites),
             _ => None,
         }
     }
@@ -4941,6 +4945,7 @@ impl App {
             QuickRow::ShelfPrev => self.carousel_value(CarouselAction::PreviousShelf),
             QuickRow::ShelfNext => self.carousel_value(CarouselAction::NextShelf),
             QuickRow::ShelfFav => self.carousel_value(CarouselAction::Favorite),
+            QuickRow::ShelfJump => self.carousel_value(CarouselAction::Favorites),
             QuickRow::ShortcutSaveState => self.shortcut_value(Shortcut::SaveState),
             QuickRow::ShortcutLoadState => self.shortcut_value(Shortcut::LoadState),
             QuickRow::ShortcutBrightnessUp => self.shortcut_value(Shortcut::BrightnessUp),
@@ -7859,6 +7864,7 @@ impl App {
                             }
                         }
                         CarouselAction::Favorite => self.toggle_favorite(),
+                        CarouselAction::Favorites => self.jump_to_favorites(),
                     }
                     return;
                 }
@@ -7998,7 +8004,7 @@ impl App {
                 }
                 Action::Insert => self.insert(false),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
-                Action::RewindStart => self.jump_to_favorites(),
+
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
                 Action::GbaDown(Btn::L1) => {
                     if self.folder_mode {
@@ -9721,6 +9727,7 @@ impl App {
             | QuickRow::ShelfPrev
             | QuickRow::ShelfNext
             | QuickRow::ShelfFav
+            | QuickRow::ShelfJump
             | QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutBrightnessUp
@@ -11627,7 +11634,7 @@ impl App {
             | QuickRow::Brightness
             | QuickRow::BlueLight
             | QuickRow::FallbackCover
-            | QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav
+            | QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav | QuickRow::ShelfJump
             | QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutBrightnessUp

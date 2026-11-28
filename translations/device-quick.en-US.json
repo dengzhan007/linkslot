@@ -152,6 +152,7 @@
     "device.quick.label.sfc_mask": "SFC Mask",
     "device.quick.label.shelf": "Home Screen",
     "device.quick.label.shelf_fav": "Favourite Cart",
+    "device.quick.label.shelf_jump": "Jump to Favourites",
     "device.quick.label.shelf_keys": "Home Buttons",
     "device.quick.label.shelf_look": "Look & Display",
     "device.quick.label.shelf_next": "Next Shelf",
