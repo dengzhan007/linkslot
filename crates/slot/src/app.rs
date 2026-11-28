@@ -2156,6 +2156,8 @@ pub struct App {
     arcade_attract_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 柜子上（书架里停住时）的底栏提示：A 进入 / ←→ 选柜。
     cabinet_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 柜子 marquee 上的机种名（[0] Arcade，[1] NeoGeo）。
+    cabinet_marquee: [Option<(TexId, u32, u32)>; 2],
     /// 主界面的文字纹理，由 `frontend` 在视图变化时刷新。
     arcade_faces: ArcadeFaces,
     /// 服务门的文字纹理（视图变化时重建）。
@@ -2901,6 +2903,7 @@ impl App {
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
+            cabinet_marquee: [None, None],
             arcade_faces: ArcadeFaces::default(),
             service_faces: ServiceFaces::default(),
             service_legend: (Vec::new(), Vec::new()),
@@ -5336,6 +5339,11 @@ impl App {
     /// 停在柜子上时的底栏：A 进入 / ←→ 选柜。
     pub fn set_cabinet_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.cabinet_legend = (left, right);
+    }
+
+    /// 货架上柜子 marquee 的机种名纹理：`[Arcade, NeoGeo]`。
+    pub fn set_cabinet_marquee(&mut self, faces: [Option<(TexId, u32, u32)>; 2]) {
+        self.cabinet_marquee = faces;
     }
 
     /// 主界面底栏：B 返回 / ←→ 选板 / A 插板 / Y 收藏 / X 筛选 / START 服务。
@@ -18174,9 +18182,26 @@ impl App {
     /// 槽位尺度：宽 180、贴到书架基线；呼吸灯用一个 1.6 s 的三角波，和机种牌
     /// 的节拍一致。书架里没有主界面那几张文字纹理，所以 marquee / CRT 只画背光。
     fn draw_cabinet_placeholder(&self, accent: [u8; 3], platform: Platform, out: &mut Vec<Draw>) {
-        let rect = slot_ui::cabinet::Rect::new(270.0, 150.0, 180.0, 250.0);
+        // 比原来大一圈：书架上的柜子要能一眼认出是街机柜，而不是一块立着的箱子。
+        let rect = slot_ui::cabinet::Rect::new(252.0, 132.0, 216.0, 272.0);
         let phase = (self.now() % 1600) as f32 / 1600.0;
         let glow = 1.0 - (phase * 2.0 - 1.0).abs();
+        // 落在舞台上的影子：柜子下面是空的就会像悬在半空。
+        out.push(Draw::Rect {
+            x: rect.x - 10.0,
+            y: rect.bottom() - 4.0,
+            w: rect.w + 20.0,
+            h: 14.0,
+            colour: [0.0, 0.0, 0.0, 0.30],
+        });
+        out.push(Draw::Rect {
+            x: rect.x + 6.0,
+            y: rect.bottom() + 10.0,
+            w: rect.w - 12.0,
+            h: 3.0,
+            colour: [0.0, 0.0, 0.0, 0.18],
+        });
+        let index = usize::from(platform == Platform::Neogeo);
         let skin = slot_ui::cabinet::Skin {
             accent: [
                 accent[0] as f32 / 255.0,
@@ -18184,11 +18209,10 @@ impl App {
                 accent[2] as f32 / 255.0,
                 1.0,
             ],
-            marquee: None,
+            marquee: self.cabinet_marquee[index].map(|(tex, _, _)| tex),
             crt: None,
             glow,
         };
-        let _ = platform;
         slot_ui::cabinet::draw_mini_cabinet(out, rect, &skin);
     }
 
@@ -18662,7 +18686,7 @@ impl App {
             });
         }
 
-        if !self.core_picker_shown().is_some() && self.game_menu.is_none() && self.utility.is_none()
+        if self.core_picker_shown().is_none() && self.game_menu.is_none() && self.utility.is_none()
         {
             // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
             let legend = match stage {

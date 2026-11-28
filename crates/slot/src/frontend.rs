@@ -926,6 +926,19 @@ impl Frontend {
         self.session
             .app_mut()
             .set_cabinet_legend_faces(cabinet_left, cabinet_right);
+        // 货架里那台小柜子的 marquee：机种名，深色字写在暖色灯箱上。
+        let cabinet_titles = [
+            slot_i18n::t(lang, "device.app.arcade.title"),
+            slot_i18n::t(lang, "device.app.arcade.neogeo"),
+        ]
+        .map(|text| {
+            arcade_text_face(text, 170, 24, 16.0, [0x10, 0x14, 0x18]).map(|face| {
+                let (w, h) = (face.w, face.h);
+                let tex = compositor.create_texture(w, h, &face.rgba);
+                (tex, w, h)
+            })
+        });
+        self.session.app_mut().set_cabinet_marquee(cabinet_titles);
         // 主界面底栏。
         let arcade_left = sized_legend_faces(
             compositor,

@@ -198,166 +198,110 @@ fn tex_in(out: &mut Vec<Draw>, parent: Rect, rect: Rect, tex: TexId, alpha: f32)
     });
 }
 
-/// 书架尺度的整台柜子：机身 + marquee 背光 + CRT + 投币门 + 控制面板。
+/// 书架上的那台柜子：同一套柜体，细节按 180x250 缩。
 pub fn draw_mini_cabinet(out: &mut Vec<Draw>, rect: Rect, skin: &Skin) {
-    if rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    let accent = skin.accent;
-    let glow = skin.glow.clamp(0.0, 1.0);
-
-    // 机身三层：外框 → 机身 → 内阴影。
-    fill(out, rect, [0.10, 0.11, 0.13, 1.0]);
-    let body = rect.inset(2.0);
-    fill_in(out, rect, body, [0.05, 0.055, 0.07, 1.0]);
-    let shade = body.inset_each(3.0, 3.0, 1.0, 1.0);
-    fill_in(out, rect, shade, [0.035, 0.04, 0.05, 1.0]);
-
-    // marquee：低透明度外扩 + 内芯。
-    let marquee = Rect::new(body.x, body.y, body.w, (body.h * 0.14).max(8.0));
-    fill_in(
-        out,
-        rect,
-        marquee.inset(-2.0),
-        [accent[0] * 0.4, accent[1] * 0.4, accent[2] * 0.4, 0.45 + 0.35 * glow],
-    );
-    fill_in(
-        out,
-        rect,
-        marquee,
-        [accent[0] * 0.9, accent[1] * 0.9, accent[2] * 0.9, 0.9],
-    );
-    if let Some(tex) = skin.marquee {
-        tex_in(out, rect, marquee.inset(2.0), tex, 0.95);
-    }
-
-    // CRT：深色玻璃 + 1px 内框。
-    let screen = Rect::new(
-        body.x + 5.0,
-        marquee.bottom() + 4.0,
-        body.w - 10.0,
-        (body.h * 0.46).max(6.0),
-    );
-    fill_in(out, rect, screen, [0.015, 0.02, 0.025, 1.0]);
-    frame_in(out, rect, screen, 1.0, [0.12, 0.13, 0.16, 1.0]);
-    if let Some(tex) = skin.crt {
-        tex_in(out, rect, crt_rect(screen), tex, 0.85);
-    }
-
-    // 投币门：门板 + 两条投币口 + 锁孔。
-    let coin = Rect::new(
-        body.x + 4.0,
-        (screen.bottom() + 4.0).min(body.bottom() - body.h * 0.24),
-        (body.w * 0.34).max(6.0),
-        (body.h * 0.18).max(6.0),
-    );
-    fill_in(out, rect, coin, [0.09, 0.095, 0.11, 1.0]);
-    for index in 0..2 {
-        let slot = Rect::new(
-            coin.x + coin.w * (0.18 + 0.38 * index as f32),
-            coin.y + coin.h * 0.24,
-            (coin.w * 0.12).max(1.5),
-            (coin.h * 0.52).max(2.0),
-        );
-        fill_in(out, rect, slot, [0.02, 0.02, 0.03, 1.0]);
-    }
-    let lock = Rect::new(
-        coin.x + coin.w * 0.82,
-        coin.y + coin.h * 0.42,
-        (coin.w * 0.10).max(1.5),
-        (coin.w * 0.10).max(1.5),
-    );
-    fill_in(out, rect, lock, [accent[0], accent[1], accent[2], 0.9]);
-
-    // 控制面板 + 按键排。
-    let panel = Rect::new(
-        body.x + 2.0,
-        body.bottom() - (body.h * 0.16).max(5.0),
-        body.w - 4.0,
-        (body.h * 0.14).max(4.0),
-    );
-    fill_in(out, rect, panel, [0.10, 0.105, 0.12, 1.0]);
-    for column in 0..3 {
-        let button = Rect::new(
-            panel.x + panel.w * (0.42 + 0.15 * column as f32),
-            panel.y + panel.h * 0.28,
-            (panel.w * 0.09).max(1.5),
-            (panel.h * 0.42).max(1.5),
-        );
-        fill_in(out, rect, button, [accent[0] * 0.8, accent[1] * 0.8, accent[2] * 0.8, 1.0]);
-    }
-    // 摇杆：底座 + 杆 + 球头。
-    let base = Rect::new(
-        panel.x + panel.w * 0.12,
-        panel.y + panel.h * 0.58,
-        (panel.w * 0.16).max(2.0),
-        (panel.h * 0.22).max(1.5),
-    );
-    fill_in(out, rect, base, [0.06, 0.065, 0.08, 1.0]);
-    let rod = Rect::new(
-        base.x + base.w * 0.4,
-        panel.y + panel.h * 0.18,
-        (base.w * 0.2).max(1.0),
-        (panel.h * 0.5).max(1.0),
-    );
-    fill_in(out, rect, rod, [0.14, 0.15, 0.18, 1.0]);
-    let ball = Rect::new(
-        rod.x - (rod.w * 0.6).max(0.5),
-        rod.y - (rod.w * 0.9).max(1.0),
-        (rod.w * 2.2).max(1.5),
-        (rod.w * 1.6).max(1.5),
-    );
-    fill_in(out, rect, ball, [accent[0], accent[1], accent[2], 1.0]);
+    cabinet_shell(out, rect, skin, 3, false);
 }
 
-/// 柜内预览的各块矩形。
-///
-/// 5a 要在 CRT 上叠消磁白光、在投币口上方画 token、在左下角写 `CREDIT`，
-/// 这些覆盖层必须和柜子里的部件**同一个矩形**，所以把布局抽出来共享；
-/// `draw_cabinet_preview` 自己也用这份，避免两处算两套坐标。
+/// 柜子的各块矩形（全部由传入的 `rect` 算出并裁进其中）。
 #[derive(Clone, Copy, Debug)]
 pub struct PreviewParts {
+    /// 机身（比 `rect` 窄，好让控制台前伸出来）。
     pub body: Rect,
+    /// marquee 灯箱。
     pub marquee: Rect,
+    /// 灯箱下的喇叭格栅。
+    pub speaker: Rect,
+    /// 显像管外框。
     pub screen_panel: Rect,
-    /// 4:3 内接矩形（真正"画面"的区域）。
+    /// 4:3 玻璃（真正"画面"的区域）。
     pub screen: Rect,
+    /// 控制台台面（比机身宽）与它的前唇。
+    pub deck: Rect,
+    pub deck_lip: Rect,
+    /// 投币门。
     pub coin: Rect,
+    /// 底部的 JAMMA 插槽。
+    pub jamma: Rect,
+    /// 踢脚板。
+    pub kick: Rect,
+    /// 兼容旧字段：等于 [`deck`](Self::deck)。
     pub panel: Rect,
 }
 
-/// 按柜内预览的尺寸算各部件矩形（全部已裁进 `rect`）。
+/// 立式柜的正面比例：灯箱 / 喇叭 / 显像管 / 控制台 / 投币门 / JAMMA / 踢脚。
 pub fn preview_parts(rect: Rect) -> PreviewParts {
-    let body = rect.inset(3.0);
-    let marquee = Rect::new(body.x + 10.0, body.y + 8.0, body.w - 20.0, 34.0);
+    let inset_x = (rect.w * 0.045).max(3.0);
+    let body = rect.inset_each(inset_x, 1.0, inset_x, 1.0);
+    let side = (body.w * 0.05).max(3.0);
+    let front = body.inset_each(side, 0.0, side, 0.0);
+    let marquee = Rect::new(
+        front.x + front.w * 0.06,
+        body.y + body.h * 0.035,
+        front.w * 0.88,
+        (body.h * 0.125).max(8.0),
+    );
+    let speaker = Rect::new(
+        front.x + front.w * 0.30,
+        marquee.bottom() + body.h * 0.02,
+        front.w * 0.40,
+        (body.h * 0.035).max(4.0),
+    );
     let screen_panel = Rect::new(
-        body.x + 16.0,
-        marquee.bottom() + 10.0,
-        body.w - 32.0,
-        (body.h * 0.52).max(20.0),
+        front.x + front.w * 0.03,
+        speaker.bottom() + body.h * 0.018,
+        front.w * 0.94,
+        (body.h * 0.300).max(12.0),
     );
-    let coin_h = (body.h * 0.13).max(16.0);
+    let deck = Rect::new(
+        body.x,
+        screen_panel.bottom() + body.h * 0.040,
+        body.w,
+        (body.h * 0.090).max(6.0),
+    );
+    let deck_lip = Rect::new(rect.x, deck.bottom(), rect.w, (body.h * 0.060).max(6.0));
     let coin = Rect::new(
-        body.x + 16.0,
-        body.bottom() - coin_h - (body.h * 0.22).max(28.0),
-        (body.w * 0.30).max(30.0),
-        coin_h,
+        front.x + front.w * 0.28,
+        deck_lip.bottom() + body.h * 0.030,
+        front.w * 0.44,
+        (body.h * 0.085).max(8.0),
     );
-    let panel = Rect::new(
-        body.x + 10.0,
-        body.bottom() - (body.h * 0.12).max(20.0),
-        body.w - 20.0,
-        (body.h * 0.10).max(16.0),
+    let jamma = Rect::new(
+        front.x + front.w * 0.24,
+        coin.bottom() + body.h * 0.015,
+        front.w * 0.52,
+        (body.h * 0.045).max(4.0),
+    );
+    let kick = Rect::new(
+        body.x,
+        body.bottom() - (body.h * 0.065).max(4.0),
+        body.w,
+        (body.h * 0.065).max(4.0),
     );
     PreviewParts {
-        body: rect.fit(body),
-        marquee: rect.fit(marquee),
-        screen_panel: rect.fit(screen_panel),
+        body,
+        marquee,
+        speaker,
+        screen_panel,
         screen: rect.fit(crt_rect(screen_panel)),
-        coin: rect.fit(coin),
-        panel: rect.fit(panel),
+        deck,
+        deck_lip,
+        coin,
+        jamma,
+        kick,
+        panel: deck,
     }
 }
+
+/// 按钮排的颜色：红、琥珀、青、蓝、紫、白。
+const BUTTONS: [[f32; 4]; 6] = [
+    [0.88, 0.30, 0.41, 1.0],
+    [0.95, 0.72, 0.30, 1.0],
+    [0.18, 0.83, 0.69, 1.0],
+    [0.31, 0.65, 1.0, 1.0],
+    [0.62, 0.45, 0.85, 1.0],
+    [0.95, 0.96, 0.98, 1.0],
+];
 
 /// The attract placeholder on the CRT: a neon skyline, a floor grid and two
 /// silhouettes, drawn with rectangles only (the canvas has no other primitive).
@@ -365,7 +309,6 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
     if glass.w <= 0.0 || glass.h <= 0.0 {
         return;
     }
-    // Night sky: two bands, darker at the top.
     let half = glass.h * 0.55;
     fill_in(
         out,
@@ -379,7 +322,6 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
         Rect::new(glass.x, glass.y + half, glass.w, glass.h - half),
         [0.12, 0.05, 0.15, 1.0],
     );
-    // Skyline: fourteen towers of pseudo-random height with lit windows.
     for i in 0..14u32 {
         let tower_w = (glass.w / 15.0).max(2.0);
         let height = glass.h * (0.16 + ((i * 37) % 50) as f32 / 100.0);
@@ -397,7 +339,6 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
             wy += 12.0;
         }
     }
-    // Floor grid: horizontal lines fading into the distance.
     for line in 0..6u32 {
         let y = glass.y + glass.h * (0.64 + 0.05 * line as f32);
         fill_in(
@@ -407,7 +348,6 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
             [0.18, 0.83, 0.69, 0.14],
         );
     }
-    // Two fighters facing each other.
     for (fx, colour) in [
         (glass.x + glass.w * 0.34, [0.88, 0.30, 0.41, 0.85]),
         (glass.x + glass.w * 0.66, [0.31, 0.65, 1.0, 0.85]),
@@ -435,9 +375,262 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
             colour,
         );
     }
+    for line in 0..(glass.h / 3.0) as u32 {
+        let y = glass.y + line as f32 * 3.0;
+        fill_in(
+            out,
+            clip,
+            Rect::new(glass.x, y, glass.w, 1.0),
+            [0.0, 0.0, 0.0, 0.14],
+        );
+    }
 }
 
-/// 主界面左侧的柜内预览：marquee（标题）+ 4:3 CRT + 几何文案 + 投币门 + 面板。
+/// 一台立式柜的正面：机身 + 侧板 + 灯箱 + 喇叭 + 显像管 + 前伸控制台 +
+/// 投币门 + JAMMA 槽 + 踢脚。`detail` 关掉的是 4px 以下会糊成一片的小件。
+fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, detail: bool) {
+    if rect.w <= 4.0 || rect.h <= 8.0 {
+        return;
+    }
+    let accent = skin.accent;
+    let glow = skin.glow.clamp(0.0, 1.0);
+    let p = preview_parts(rect);
+    // 细节按柜宽缩：书架上的小柜子不能画成 2px 的噪声。
+    let s = (rect.w / 310.0).clamp(0.45, 1.0);
+    let px = move |n: f32| (n * s).max(1.0);
+
+    // --- 机身：两侧深色侧板 + 正面三段明暗
+    fill_in(out, rect, p.body, [0.10, 0.11, 0.13, 1.0]);
+    let side = (p.body.w * 0.05).max(3.0);
+    fill_in(
+        out,
+        rect,
+        Rect::new(p.body.x, p.body.y, side, p.body.h),
+        [0.045, 0.05, 0.062, 1.0],
+    );
+    fill_in(
+        out,
+        rect,
+        Rect::new(p.body.right() - side, p.body.y, side, p.body.h),
+        [0.045, 0.05, 0.062, 1.0],
+    );
+    let front = p.body.inset_each(side, 0.0, side, 0.0);
+    for (from, to, colour) in [
+        (0.00, 0.45, [0.150, 0.160, 0.190]),
+        (0.45, 0.75, [0.120, 0.130, 0.160]),
+        (0.75, 1.00, [0.100, 0.110, 0.130]),
+    ] {
+        fill_in(
+            out,
+            rect,
+            Rect::new(front.x, front.y + front.h * from, front.w, front.h * (to - from)),
+            [colour[0], colour[1], colour[2], 1.0],
+        );
+    }
+    // 包边（T-molding）：2px 亮边 + 内侧 1px 机种色。
+    frame_in(out, rect, p.body, px(2.0), [0.26, 0.28, 0.33, 1.0]);
+    frame_in(
+        out,
+        rect,
+        p.body.inset(px(2.0)),
+        px(1.0),
+        [accent[0] * 0.55, accent[1] * 0.55, accent[2] * 0.55, 0.55],
+    );
+
+    // --- marquee 灯箱：暖色三段 + 灯管外扩 + 城市条纹
+    fill_in(
+        out,
+        rect,
+        p.marquee.inset(-px(2.0)),
+        [accent[0] * 0.5, accent[1] * 0.5, accent[2] * 0.5, 0.30 + 0.35 * glow],
+    );
+    for (from, to, colour) in [
+        (0.00, 0.40, [1.00, 0.94, 0.74]),
+        (0.40, 0.72, [0.98, 0.80, 0.46]),
+        (0.72, 1.00, [0.82, 0.38, 0.34]),
+    ] {
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.marquee.x, p.marquee.y + p.marquee.h * from, p.marquee.w, p.marquee.h * (to - from)),
+            [colour[0], colour[1], colour[2], 1.0],
+        );
+    }
+    frame_in(out, rect, p.marquee, px(1.0), [1.0, 0.96, 0.85, 0.9]);
+    for line in 0..3u32 {
+        let y = p.marquee.y + p.marquee.h * (0.22 + 0.20 * line as f32);
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.marquee.x + px(3.0), y, p.marquee.w - px(6.0), px(1.0)),
+            [1.0, 1.0, 1.0, 0.16],
+        );
+    }
+    if let Some(tex) = skin.marquee {
+        tex_in(out, rect, p.marquee.inset(px(3.0)), tex, 1.0);
+    }
+
+    // --- 喇叭格栅：灯箱下面三条横槽
+    frame_in(out, rect, p.speaker, px(1.0), [0.20, 0.21, 0.25, 1.0]);
+    let slat = (p.speaker.h - px(2.0)) / 3.0;
+    for i in 0..3u32 {
+        let top = p.speaker.y + px(1.0) + i as f32 * slat;
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.speaker.x + px(2.0), top + slat * 0.25, p.speaker.w - px(4.0), (slat * 0.5).max(1.0)),
+            [0.03, 0.03, 0.04, 1.0],
+        );
+    }
+
+    // --- 显像管：黑框 + 1px 内框 + 四角螺丝 + 4:3 玻璃
+    fill_in(out, rect, p.screen_panel, [0.02, 0.025, 0.03, 1.0]);
+    frame_in(out, rect, p.screen_panel, px(2.0), [0.15, 0.16, 0.20, 1.0]);
+    if detail {
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let x = if dx < 0.5 { p.screen_panel.x } else { p.screen_panel.right() };
+            let y = if dy < 0.5 { p.screen_panel.y } else { p.screen_panel.bottom() };
+            let sx = if dx < 0.5 { x + px(4.0) } else { x - px(6.0) };
+            let sy = if dy < 0.5 { y + px(4.0) } else { y - px(6.0) };
+            fill_in(
+                out,
+                rect,
+                Rect::new(sx, sy, px(2.0), px(2.0)),
+                [0.38, 0.40, 0.45, 1.0],
+            );
+        }
+    }
+    fill_in(out, rect, p.screen, [0.012, 0.016, 0.022, 1.0]);
+    match skin.crt {
+        // 有 attract 图就铺满玻璃（图是 4:3 的，不会被拉变形）。
+        Some(tex) => tex_in(out, rect, p.screen, tex, 0.9),
+        // 没有就画设计稿里的霓虹画面——标题纹理不能拉进来，会被拉成竖条。
+        None => attract_scene(out, rect, p.screen),
+    }
+    frame_in(out, rect, p.screen, px(1.0), [0.10, 0.11, 0.14, 1.0]);
+
+    // --- 控制台：台面比机身宽（前伸），加一条前唇
+    fill_in(out, rect, p.deck, [0.19, 0.20, 0.24, 1.0]);
+    fill_in(
+        out,
+        rect,
+        Rect::new(p.deck.x, p.deck.y, p.deck.w, px(1.0)),
+        [0.42, 0.45, 0.52, 1.0],
+    );
+    fill_in(
+        out,
+        rect,
+        Rect::new(p.deck.x, p.deck.bottom() - px(1.0), p.deck.w, px(1.0)),
+        [accent[0] * 0.8, accent[1] * 0.8, accent[2] * 0.8, 0.9],
+    );
+    fill_in(out, rect, p.deck_lip, [0.085, 0.09, 0.11, 1.0]);
+    frame_in(out, rect, p.deck_lip, px(1.0), [0.22, 0.24, 0.29, 1.0]);
+
+    // 摇杆：底座 + 杆 + 球头。
+    let stick_x = p.deck.x + p.deck.w * 0.22;
+    let base_w = (p.deck.w * 0.075).max(6.0);
+    fill_in(
+        out,
+        rect,
+        Rect::new(stick_x - base_w / 2.0, p.deck.y + p.deck.h * 0.55, base_w, (p.deck.h * 0.28).max(1.0)),
+        [0.055, 0.06, 0.075, 1.0],
+    );
+    fill_in(
+        out,
+        rect,
+        Rect::new(stick_x - px(2.0), p.deck.y + p.deck.h * 0.30, px(4.0), p.deck.h * 0.40),
+        [0.52, 0.54, 0.58, 1.0],
+    );
+    fill_in(
+        out,
+        rect,
+        Rect::new(stick_x - px(5.0), p.deck.y + p.deck.h * 0.04, px(10.0), px(10.0)),
+        BUTTONS[0],
+    );
+    // 按键排：6 键 2x3，4 键一排，小柜子 3 键。
+    let count = buttons.clamp(1, 6) as usize;
+    let rows = if count > 3 { 2 } else { 1 };
+    let per_row = count.div_ceil(rows);
+    let key = (p.deck.h * 0.30).max(4.0);
+    for i in 0..count {
+        let row = i / per_row;
+        let col = i % per_row;
+        let cx = p.deck.x + p.deck.w * 0.45 + col as f32 * (p.deck.w * 0.13);
+        let cy = p.deck.y + p.deck.h * (0.26 + 0.38 * row as f32);
+        fill_in(out, rect, Rect::new(cx, cy, key, key), BUTTONS[i % BUTTONS.len()]);
+        fill_in(
+            out,
+            rect,
+            Rect::new(cx + key * 0.22, cy + key * 0.20, key * 0.30, key * 0.30),
+            [1.0, 1.0, 1.0, 0.35],
+        );
+    }
+
+    // --- 投币门：门板 + 两条投币口 + 锁 + 散热横纹
+    fill_in(out, rect, p.coin, [0.14, 0.15, 0.18, 1.0]);
+    frame_in(out, rect, p.coin, px(1.0), [0.36, 0.38, 0.43, 1.0]);
+    for line in 0..2u32 {
+        let y = p.coin.y + p.coin.h * (0.14 + 0.12 * line as f32);
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.coin.x + px(2.0), y, p.coin.w - px(4.0), px(1.0)),
+            [0.28, 0.30, 0.34, 0.6],
+        );
+    }
+    for index in 0..2u32 {
+        let slot = Rect::new(
+            p.coin.x + p.coin.w * (0.14 + 0.30 * index as f32),
+            p.coin.y + p.coin.h * 0.42,
+            (p.coin.w * 0.10).max(2.0),
+            (p.coin.h * 0.46).max(2.0),
+        );
+        fill_in(out, rect, slot, [0.02, 0.02, 0.03, 1.0]);
+        fill_in(
+            out,
+            rect,
+            Rect::new(slot.x + px(1.0), slot.y + slot.h * 0.18, (slot.w - px(2.0)).max(1.0), px(2.0)),
+            [accent[0], accent[1], accent[2], 0.85],
+        );
+    }
+    fill_in(
+        out,
+        rect,
+        Rect::new(
+            p.coin.right() - px(9.0),
+            p.coin.y + p.coin.h * 0.42,
+            px(4.0),
+            px(4.0),
+        ),
+        [0.55, 0.57, 0.62, 1.0],
+    );
+
+    // --- JAMMA 插槽：深口 + 金手指
+    fill_in(out, rect, p.jamma, [0.03, 0.03, 0.04, 1.0]);
+    frame_in(out, rect, p.jamma, px(1.0), [0.62, 0.50, 0.20, 1.0]);
+    let fingers = if detail { 9 } else { 5 };
+    let pitch = p.jamma.w / (fingers as f32 + 1.0);
+    for i in 1..=fingers {
+        let x = p.jamma.x + pitch * i as f32;
+        fill_in(
+            out,
+            rect,
+            Rect::new(x, p.jamma.y + px(2.0), (pitch * 0.45).max(1.0), (p.jamma.h - px(4.0)).max(1.0)),
+            [0.80, 0.65, 0.25, 0.9],
+        );
+    }
+
+    // --- 踢脚板
+    fill_in(out, rect, p.kick, [0.06, 0.065, 0.08, 1.0]);
+    fill_in(
+        out,
+        rect,
+        Rect::new(p.kick.x, p.kick.y, p.kick.w, px(1.0)),
+        [0.20, 0.21, 0.25, 1.0],
+    );
+}
+
+/// 主界面左侧的柜内预览：整台柜子 + marquee 标题 + 屏幕下的几何文案。
 ///
 /// `buttons` 是按键数：Arcade 6 键两排 3+3，NeoGeo 4 键一排。
 pub fn draw_cabinet_preview(
@@ -448,137 +641,15 @@ pub fn draw_cabinet_preview(
     title: Option<TexId>,
     geometry: Option<TexId>,
 ) {
-    if rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    let accent = skin.accent;
-    let glow = skin.glow.clamp(0.0, 1.0);
-
-    let parts = preview_parts(rect);
-    // 柜体：外框 + 机身 + 内阴影（三层，做出厚度）。
-    fill(out, rect, [0.09, 0.10, 0.12, 1.0]);
-    let body = rect.inset(3.0);
-    fill_in(out, rect, body, [0.06, 0.065, 0.08, 1.0]);
-    fill_in(
-        out,
-        rect,
-        body.inset_each(6.0, 6.0, 3.0, 3.0),
-        [0.04, 0.045, 0.055, 1.0],
-    );
-
-    // marquee 背光条 + 标题。
-    let marquee = parts.marquee;
-    fill_in(
-        out,
-        rect,
-        marquee.inset(-4.0),
-        [accent[0] * 0.45, accent[1] * 0.45, accent[2] * 0.45, 0.35 + 0.35 * glow],
-    );
-    fill_in(
-        out,
-        rect,
-        marquee,
-        [accent[0] * 0.85, accent[1] * 0.85, accent[2] * 0.85, 0.95],
-    );
-    frame_in(out, rect, marquee, 1.0, [0.05, 0.05, 0.07, 1.0]);
-    if let Some(tex) = skin.marquee.or(title) {
-        tex_in(out, rect, marquee.inset(6.0), tex, 1.0);
-    }
-
-    // CRT：暗玻璃 + 1px 内框 + attract 占位。
-    let screen_panel = parts.screen_panel;
-    fill_in(out, rect, screen_panel, [0.03, 0.035, 0.045, 1.0]);
-    frame_in(out, rect, screen_panel, 1.0, [0.13, 0.14, 0.17, 1.0]);
-    let screen = parts.screen;
-    fill_in(out, rect, screen, [0.012, 0.016, 0.022, 1.0]);
-    let glass = screen.inset(8.0);
-    match skin.crt {
-        // 有 attract 图时铺满 4:3 画面（图本身就是 4:3，不会被拉变形）。
-        Some(tex) => tex_in(out, rect, glass, tex, 0.9),
-        None => {
-            // 没有 attract 图：画设计稿里的霓虹画面。标题纹理不能拉进来——
-            // 340x22 的文字塞进 4:3 会被拉成一排竖条。
-            attract_scene(out, rect, glass);
-            for line in 0..(glass.h / 3.0) as u32 {
-                let y = glass.y + line as f32 * 3.0;
-                fill_in(
-                    out,
-                    rect,
-                    Rect::new(glass.x, y, glass.w, 1.0),
-                    [0.0, 0.0, 0.0, 0.14],
-                );
-            }
-        }
-    }
-    // 屏幕下方的几何文案（`304×224 · 2x` 之类）。
+    let skin = Skin {
+        marquee: skin.marquee.or(title),
+        ..*skin
+    };
+    cabinet_shell(out, rect, &skin, buttons, true);
     if let Some(tex) = geometry {
-        let line = Rect::new(screen.x, screen.bottom() + 4.0, screen.w, 12.0);
+        let p = preview_parts(rect);
+        let line = Rect::new(p.screen.x, p.screen_panel.bottom() + 2.0, p.screen.w, 11.0);
         tex_in(out, rect, line, tex, 0.8);
-    }
-
-    // 投币门：门板 + 两条投币口 + 锁孔。
-    let coin = parts.coin;
-    fill_in(out, rect, coin, [0.10, 0.105, 0.12, 1.0]);
-    frame_in(out, rect, coin, 1.0, [0.16, 0.17, 0.20, 1.0]);
-    for index in 0..2 {
-        let slot = Rect::new(
-            coin.x + coin.w * (0.16 + 0.34 * index as f32),
-            coin.y + coin.h * 0.26,
-            (coin.w * 0.10).max(3.0),
-            (coin.h * 0.46).max(4.0),
-        );
-        fill_in(out, rect, slot, [0.02, 0.02, 0.03, 1.0]);
-    }
-    let lock = Rect::new(
-        coin.x + coin.w * 0.80,
-        coin.y + coin.h * 0.44,
-        (coin.h * 0.28).max(3.0),
-        (coin.h * 0.28).max(3.0),
-    );
-    fill_in(out, rect, lock, [accent[0], accent[1], accent[2], 0.95]);
-
-    // 控制面板：摇杆 + 按键（Arcade 6 键 3+3，NeoGeo 4 键一排）。
-    let panel = parts.panel;
-    fill_in(out, rect, panel, [0.11, 0.115, 0.13, 1.0]);
-    frame_in(out, rect, panel, 1.0, [0.17, 0.18, 0.21, 1.0]);
-
-    let stick = Rect::new(
-        panel.x + panel.w * 0.10,
-        panel.y + panel.h * 0.30,
-        (panel.w * 0.10).max(8.0),
-        (panel.h * 0.55).max(6.0),
-    );
-    fill_in(out, rect, stick, [0.05, 0.055, 0.07, 1.0]);
-    let rod = Rect::new(
-        stick.x + stick.w * 0.42,
-        panel.y + panel.h * 0.10,
-        (stick.w * 0.16).max(2.0),
-        (panel.h * 0.5).max(3.0),
-    );
-    fill_in(out, rect, rod, [0.16, 0.17, 0.20, 1.0]);
-    let ball = Rect::new(
-        rod.x - (rod.w * 0.7).max(1.0),
-        rod.y - (rod.w * 1.1).max(2.0),
-        (rod.w * 2.4).max(4.0),
-        (rod.w * 1.8).max(3.0),
-    );
-    fill_in(out, rect, ball, [accent[0], accent[1], accent[2], 1.0]);
-
-    let per_row = if buttons >= 6 { 3 } else { 2 };
-    let rows = if buttons >= 6 { 2 } else { 1 };
-    let button_w = (panel.w * 0.055).max(4.0);
-    let button_h = (panel.h * 0.26).max(3.0);
-    for row in 0..rows {
-        for column in 0..per_row {
-            let button = Rect::new(
-                panel.x + panel.w * 0.40 + column as f32 * (button_w * 1.6),
-                panel.y + panel.h * (0.16 + 0.40 * row as f32),
-                button_w,
-                button_h,
-            );
-            fill_in(out, rect, button, [accent[0] * 0.75, accent[1] * 0.75, accent[2] * 0.75, 1.0]);
-            frame_in(out, rect, button, 1.0, [0.20, 0.21, 0.24, 1.0]);
-        }
     }
 }
 
