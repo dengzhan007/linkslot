@@ -720,6 +720,58 @@ fn the_capture_and_confirm_panels_say_what_will_be_set() {
     );
 }
 
+/// The confirm panel is a real two-row choice: Up/Down move the highlight and A
+/// runs whichever row is lit, so picking 取消 needs no B.
+#[test]
+fn the_confirm_panel_navigates_and_runs_the_selected_row() {
+    // The panel's third tuple field is the highlighted row.
+    fn panel_row(a: &App) -> Option<usize> {
+        a.utility_text().map(|(_, _, index)| index)
+    }
+
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    let before = a.quick_value(QuickRow::ControlUp);
+
+    // Capture Down, end with M: the confirm panel opens on 确认设置.
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    a.apply(Action::QuickMenu);
+    assert_eq!(panel_row(&a), Some(0), "the confirm panel opened off the first row");
+
+    // Down highlights 取消 and A then throws the capture away.
+    press(&mut a, Btn::Down);
+    assert_eq!(panel_row(&a), Some(1), "Down did not move the highlight");
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::ControlUp),
+        "A did not close the panel"
+    );
+    assert_eq!(
+        a.quick_value(QuickRow::ControlUp),
+        before,
+        "取消 still wrote the key"
+    );
+
+    // Up walks back to 确认设置 and A writes it.
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Up);
+    assert_eq!(panel_row(&a), Some(0), "Up did not move the highlight back");
+    press(&mut a, Btn::A);
+    assert_ne!(
+        a.quick_value(QuickRow::ControlUp),
+        before,
+        "确认设置 did not write the key"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("up=down\n"), "{text}");
+}
+
 /// B in the confirm panel throws the captured key away and still goes back to
 /// the page.
 #[test]

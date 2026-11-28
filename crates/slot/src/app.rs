@@ -4947,16 +4947,29 @@ impl App {
         }
     }
 
-    /// 确认面板：A 写入这个键，B 放弃；两种都回映射页。
+    /// 确认面板：上下（左右也行）选「确认设置 / 取消」，A 执行选中项，B 放弃。
+    /// 两种都回映射页。
     fn confirm_control_input(&mut self, action: Action) {
         let Some(capture) = self.control_capture else {
             self.back_to_control_page();
             return;
         };
+        let picked = self
+            .utility
+            .filter(|(kind, _)| *kind == CONTROL_CONFIRM)
+            .map_or(0, |(_, index)| index.min(1));
         match action {
+            Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Left) => {
+                self.utility = Some((CONTROL_CONFIRM, 0));
+            }
+            Action::GbaDown(Btn::Down) | Action::GbaDown(Btn::Right) => {
+                self.utility = Some((CONTROL_CONFIRM, 1));
+            }
             Action::GbaDown(Btn::A) => {
-                if let Some(device) = capture.picked {
-                    self.apply_control_binding(capture.platform, capture.button, device);
+                if picked == 0 {
+                    if let Some(device) = capture.picked {
+                        self.apply_control_binding(capture.platform, capture.button, device);
+                    }
                 }
                 self.back_to_control_page();
             }
@@ -7976,7 +7989,7 @@ impl App {
                         slot_i18n::t(lang, "device.app.confirm.control_yes").to_string(),
                         slot_i18n::t(lang, "device.app.common.cancel").to_string(),
                     ],
-                    0,
+                    index.min(1),
                 )
             }
             SHORTCUT_CAPTURE => {
