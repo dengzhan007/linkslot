@@ -130,6 +130,46 @@ mod tests {
     use super::*;
     use slot_store::Binding;
 
+    /// 上就是上：默认表、改过的表、街机布局都不许把 Up 变成 Down。
+    #[test]
+    fn no_map_turns_up_into_down() {
+        // The fallback map, a machine override and the arcade layout all agree
+        // with the physical key for the four directions.
+        let mut controls = Controls::default();
+        controls.seed_platform(slot_store::Platform::Arcade);
+        controls.set_game_for(
+            Some(slot_store::Platform::Arcade),
+            GameButton::Right,
+            Binding::plain(Device::Right),
+        );
+        let arcade = controls.effective(slot_store::Platform::Arcade);
+        for (physical, expected) in [
+            (Btn::Up, Btn::Up),
+            (Btn::Down, Btn::Down),
+            (Btn::Left, Btn::Left),
+            (Btn::Right, Btn::Right),
+        ] {
+            let mut remap = Remap::default();
+            assert_eq!(
+                remap.feed_with(RawEvent::Down(physical), ButtonLayout::Off, &arcade),
+                Some(RawEvent::Down(expected)),
+                "{physical:?} did not stay {expected:?}"
+            );
+        }
+
+        // ...and the pad mask carries exactly the libretro joypad id of the
+        // direction: UP is 4, DOWN is 5, never swapped.
+        use crate::input::{Pad, PadLayout};
+        use slot_input::Action;
+        let mut pad = Pad::default();
+        pad.apply_for(Action::GbaDown(Btn::Up), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, slot_retro::ButtonMask::UP);
+        pad.apply_for(Action::GbaUp(Btn::Up), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, 0, "Up left a bit behind");
+        pad.apply_for(Action::GbaDown(Btn::Down), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, slot_retro::ButtonMask::DOWN);
+    }
+
     #[test]
     fn a_platform_override_only_moves_that_platform() {
         use slot_store::Platform;

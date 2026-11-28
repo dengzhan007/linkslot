@@ -119,7 +119,7 @@
     "device.app.toast.controls_picked": "Key picked, press M to finish",
     "device.app.confirm.control_yes": "Confirm",
     "device.app.confirm.control_set": "Set {name} to {key}?",
-    "device.app.menu.control_finish": "M to finish · B to cancel",
+    "device.app.menu.control_finish": "Press M to finish",
     "device.app.menu.control_none": "No key yet",
     "device.app.menu.control_picked": "Picked: {key}",
     "device.app.menu.control_pick": "Press the key to bind (press another to change)",

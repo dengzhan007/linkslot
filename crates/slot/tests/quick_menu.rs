@@ -741,6 +741,26 @@ fn cancelling_the_confirm_panel_keeps_the_old_binding() {
     }
 }
 
+/// 竖屏方向: Left/Right (and A) toggle the TATE turn and it is saved.
+#[test]
+fn the_portrait_turn_row_toggles_and_persists() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::TateFlip);
+    assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::TateFlip),
+        Some(QuickValue::TateFlipped),
+        "Right did not flip the portrait turn"
+    );
+    assert!(a.tate_flip());
+    let state = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(state.contains("tate_flip=1"), "{state}");
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
+    assert!(!a.tate_flip());
+}
+
 #[test]
 fn boot_restores_the_last_shelf_and_cart() {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);

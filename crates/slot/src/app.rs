@@ -4943,7 +4943,6 @@ impl App {
                     self.back_to_control_page();
                 }
             }
-            Action::GbaDown(Btn::B) => self.back_to_control_page(),
             _ => {}
         }
     }
@@ -5265,6 +5264,11 @@ impl App {
                     QuickValue::Follow
                 })
             }
+            QuickRow::TateFlip => Some(if self.state.tate_flip {
+                QuickValue::TateFlipped
+            } else {
+                QuickValue::TateCw
+            }),
             QuickRow::ControlPlatformDefault => None,
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
@@ -6688,6 +6692,11 @@ impl App {
         }
         self.arcade_return.is_some()
             && self.arcade_play.as_ref().is_some_and(|play| play.vertical)
+    }
+
+    /// 竖屏街机板：`false` 正转，`true` 反过来转（画面上下颠倒时用）。
+    pub fn tate_flip(&self) -> bool {
+        self.state.tate_flip
     }
 
     pub fn frame_size(&self) -> (u32, u32) {
@@ -10097,6 +10106,11 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::ControlReset => self.reset_controls(),
+            // 竖屏方向：A 也翻一下，和左右键一样。
+            QuickRow::TateFlip => {
+                self.state.tate_flip = !self.state.tate_flip;
+                self.persist();
+            }
             QuickRow::DateTime => {
                 self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
             }
@@ -11996,6 +12010,10 @@ impl App {
                 s.ff_speed = to;
             }
             QuickRow::FastForwardSound => s.ff_sound = !s.ff_sound,
+            QuickRow::TateFlip => {
+                self.state.tate_flip = !self.state.tate_flip;
+                self.persist();
+            }
             QuickRow::ColourCorrection => {
                 s.colour_correction = !s.colour_correction;
                 self.colour_pending = Some(s.colour_correction);

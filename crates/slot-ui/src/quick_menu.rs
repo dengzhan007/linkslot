@@ -228,13 +228,15 @@ pub enum QuickRow {
     ShelfJump,
     /// 按键映射页最后一行：这个机种的全部按键恢复默认。
     ControlReset,
+    /// 竖屏（TATE）街机板的画面朝哪边转。
+    TateFlip,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 98] = [
+    pub const ALL: [QuickRow; 99] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -333,6 +335,7 @@ impl QuickRow {
         QuickRow::ControlPlatformNeogeo,
         QuickRow::ShelfJump,
         QuickRow::ControlReset,
+        QuickRow::TateFlip,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -344,12 +347,13 @@ impl QuickRow {
         QuickRow::SystemSettings,
     ];
 
-    pub const DISPLAY: [QuickRow; 4] = [
+    pub const DISPLAY: [QuickRow; 5] = [
         QuickRow::DisplayPanel,
         QuickRow::DisplayEffects,
         QuickRow::Masks,
         // 主题 lives under 画面: it is a look, like the masks and shaders.
         QuickRow::Theme,
+        QuickRow::TateFlip,
     ];
 
     pub const DISPLAY_PANEL: [QuickRow; 2] = [QuickRow::Brightness, QuickRow::BlueLight];
@@ -601,6 +605,7 @@ impl QuickRow {
             | QuickRow::ShortcutRewind
             | QuickRow::ShortcutReset => &QuickRow::SHORTCUTS,
             QuickRow::ControlReset => &QuickRow::CONTROLS,
+            QuickRow::TateFlip => &QuickRow::DISPLAY,
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -663,6 +668,7 @@ impl QuickRow {
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
+            QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
             QuickRow::GbShader => MenuIcon::ShaderGb,
@@ -829,6 +835,7 @@ impl QuickRow {
             QuickRow::ShelfFav => "device.quick.label.shelf_fav",
             QuickRow::ShelfJump => "device.quick.label.shelf_jump",
             QuickRow::ControlReset => "device.quick.label.control_reset",
+            QuickRow::TateFlip => "device.quick.label.tate_flip",
             QuickRow::ShortcutMap => "device.quick.label.shortcut_map",
             QuickRow::ShortcutSaveState => "device.quick.label.shortcut_save_state",
             QuickRow::ShortcutLoadState => "device.quick.label.shortcut_load_state",
@@ -931,6 +938,7 @@ impl QuickRow {
             | QuickRow::Masks
             | QuickRow::Theme => Some(QuickRow::Screen),
             QuickRow::Brightness | QuickRow::BlueLight => Some(QuickRow::DisplayPanel),
+            QuickRow::TateFlip => Some(QuickRow::Screen),
             QuickRow::GbaShader
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
@@ -1123,6 +1131,10 @@ pub enum QuickValue {
     Follow,
     /// A machine that carries its own adjusted key map.
     Tuned,
+    /// 竖屏方向：正转。
+    TateCw,
+    /// 竖屏方向：翻转 180°。
+    TateFlipped,
     /// A shortcut that was turned off: no chording will fire it.
     Unbound,
     /// The palette that is already selected in the theme list.
@@ -1136,7 +1148,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 38] = [
+    pub const ALL: [QuickValue; 40] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1170,6 +1182,8 @@ impl QuickValue {
         QuickValue::SyncSav,
         QuickValue::Follow,
         QuickValue::Tuned,
+        QuickValue::TateCw,
+        QuickValue::TateFlipped,
         QuickValue::Unbound,
         QuickValue::ThemeCurrent,
         QuickValue::ThemePick,
@@ -1274,6 +1288,8 @@ impl QuickValue {
             QuickValue::SyncSav => slot_i18n::t(lang, "device.quick.value.sync_sav"),
             QuickValue::Follow => slot_i18n::t(lang, "device.quick.value.follow"),
             QuickValue::Tuned => slot_i18n::t(lang, "device.quick.value.tuned"),
+            QuickValue::TateCw => slot_i18n::t(lang, "device.quick.value.tate_cw"),
+            QuickValue::TateFlipped => slot_i18n::t(lang, "device.quick.value.tate_flipped"),
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
             QuickValue::ThemePick => slot_i18n::t(lang, "device.quick.value.theme_pick"),
@@ -1839,8 +1855,8 @@ mod tests {
     #[test]
     fn the_main_page_never_scrolls() {
         assert_eq!(page_window(&QuickRow::MAIN, 5), (0, 6));
-        // 主题 moved under 画面, so that page must still fit without scrolling.
-        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 4));
+        // 主题 and 竖屏方向 live under 画面 too, and the page must still fit.
+        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 5));
     }
 
     #[test]

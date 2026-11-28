@@ -2408,9 +2408,12 @@ impl Frontend {
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
-            if self.session.app().tate()
-                && slot_gfx::rotate_cw(&frame, w, h, &mut self.tate_frame)
-            {
+            let turned = if self.session.app().tate_flip() {
+                slot_gfx::rotate_ccw(&frame, w, h, &mut self.tate_frame)
+            } else {
+                slot_gfx::rotate_cw(&frame, w, h, &mut self.tate_frame)
+            };
+            if self.session.app().tate() && turned {
                 // Vertical arcade board: turn the sideways frame into a portrait
                 // picture, which the pipeline letterboxes on the landscape screen.
                 compositor.upload_game(&self.tate_frame, h, w);

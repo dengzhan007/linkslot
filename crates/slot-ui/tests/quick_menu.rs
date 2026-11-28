@@ -90,7 +90,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
-        ["屏幕与亮度", "画面效果", "遮罩", "主题"]
+        ["屏幕与亮度", "画面效果", "遮罩", "主题", "竖屏方向"]
     );
     assert_eq!(
         QuickRow::DISPLAY_PANEL.map(|row| row.label(Language::ZhCn)),
@@ -485,6 +485,8 @@ fn the_values_read_as_the_menu_prints_them() {
             "仅电池存档",
             "默认",
             "自定义",
+            "正转",
+            "翻转",
             "无",
             "当前",
             "选择",

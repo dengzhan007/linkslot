@@ -67,6 +67,26 @@ pub fn blit_rect(window: (u32, u32), shake: f32) -> (i32, i32, i32, i32) {
     (x + dx.round() as i32, y, w, h)
 }
 
+/// Rotate the other way: some vertical boards arrive mirrored across the turn,
+/// which is the 180° difference between the two directions.
+pub fn rotate_ccw(xrgb: &[u8], w: u32, h: u32, out: &mut Vec<u8>) -> bool {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || xrgb.len() < w * h * 4 {
+        return false;
+    }
+    out.clear();
+    out.resize(w * h * 4, 0);
+    // Counter-clockwise: dst(x, y) = src(w - 1 - y, x).
+    for dy in 0..w {
+        for dx in 0..h {
+            let src = ((dx * w + (w - 1 - dy)) * 4) as usize;
+            let dst = ((dy * h + dx) * 4) as usize;
+            out[dst..dst + 4].copy_from_slice(&xrgb[src..src + 4]);
+        }
+    }
+    true
+}
+
 /// Rotate an XRGB8888 frame 90° clockwise into a portrait buffer.
 ///
 /// TATE (vertical) arcade boards render themselves sideways in a landscape

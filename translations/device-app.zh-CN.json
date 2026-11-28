@@ -119,7 +119,7 @@
     "device.app.toast.controls_picked": "已选好，按 M 结束",
     "device.app.confirm.control_yes": "确认设置",
     "device.app.confirm.control_set": "把「{name}」设为「{key}」？",
-    "device.app.menu.control_finish": "M 结束 · B 取消",
+    "device.app.menu.control_finish": "按 M 结束",
     "device.app.menu.control_none": "还没有按键",
     "device.app.menu.control_picked": "已选：{key}",
     "device.app.menu.control_pick": "按一个键就设成它（可以换一个）",
