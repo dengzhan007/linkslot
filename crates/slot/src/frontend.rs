@@ -276,6 +276,10 @@ pub struct Frontend {
     transfer_blank_key: Option<String>,
     /// 主界面的文字纹理：与 `ArcadeView` 配套，视图不变就不重建。
     arcade_shown: Option<crate::app::ArcadeView>,
+    /// 游戏中机台小牌的纹理（街机相位的 `arcade_texs` 在 Playing 里已被释放）。
+    arcade_plaque_title: Option<TexId>,
+    arcade_plaque_meta: Option<TexId>,
+    arcade_plaque_shown: Option<String>,
     arcade_texs: Vec<TexId>,
     /// 服务门的文字纹理（同样按视图签名重建）。
     service_shown: Option<crate::app::ServiceView>,
@@ -474,6 +478,9 @@ impl Frontend {
             transfer_blank_tex: None,
             transfer_blank_key: None,
             arcade_shown: None,
+            arcade_plaque_title: None,
+            arcade_plaque_meta: None,
+            arcade_plaque_shown: None,
             arcade_texs: Vec::new(),
             service_shown: None,
             service_texs: Vec::new(),
@@ -1520,6 +1527,50 @@ impl Frontend {
     ///
     /// 和 intro 卡一样，纹理按帧上传但不按帧创建：只有"选中块 / 筛选 / 计数"
     /// 三者之一变了才动 GL。
+    /// 从机台开的游戏：左下角那块 2.6 s 的机台小牌，两行字。
+    ///
+    /// 街机相位不在时 `arcade_texs` 会被释放，所以这里自带一份缓存；
+    /// 离开 `Playing` 或换游戏时纹理要主动删。
+    fn sync_arcade_play(&mut self, compositor: &mut Compositor) {
+        let Some((title, meta)) = self.session.app().arcade_plaque() else {
+            if self.arcade_plaque_shown.take().is_some() {
+                for tex in [
+                    self.arcade_plaque_title.take(),
+                    self.arcade_plaque_meta.take(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    compositor.delete_texture(tex);
+                }
+                self.session
+                    .app_mut()
+                    .set_arcade_plaque_faces(None, None);
+            }
+            return;
+        };
+        let key = format!("{title}|{meta}");
+        if self.arcade_plaque_shown.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let ink = slot_ui::switch_style::ink();
+        let dim = slot_ui::switch_style::ink_dim();
+        let upload = |compositor: &mut Compositor, slot: &mut Option<TexId>, text: &str, px: f32, colour| {
+            let face = arcade_text_face(text, 236, 18, px, colour)?;
+            let id = compositor.create_texture(face.w, face.h, &face.rgba);
+            if let Some(old) = slot.replace(id) {
+                compositor.delete_texture(old);
+            }
+            Some((id, face.w, face.h))
+        };
+        let title_face = upload(compositor, &mut self.arcade_plaque_title, &title, 13.0, ink);
+        let meta_face = upload(compositor, &mut self.arcade_plaque_meta, &meta, 11.0, dim);
+        self.session
+            .app_mut()
+            .set_arcade_plaque_faces(title_face, meta_face);
+        self.arcade_plaque_shown = Some(key);
+    }
+
     fn sync_arcade(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().arcade_view();
         if view.is_none() {
@@ -2419,6 +2470,7 @@ impl Frontend {
         self.sync_masks(compositor);
         self.sync_game_intro(compositor);
         self.sync_arcade(compositor);
+        self.sync_arcade_play(compositor);
         self.sync_service(compositor);
         self.sync_transfer(compositor);
         self.draws.clear();

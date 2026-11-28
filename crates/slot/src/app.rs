@@ -312,6 +312,9 @@ enum LinkAdminRow {
 /// answer before it counts as a no.
 const FOLLOW_ASK_MS: Millis = 10_000;
 
+/// 街机开局后左下角机台小牌停留的时长（淡入 180 ms、淡出 400 ms 都算在内）。
+const ARCADE_PLAQUE_MS: Millis = 2_600;
+
 
 /// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
 const DELETE_CONFIRM_CANCEL: usize = 1;
@@ -2159,6 +2162,10 @@ pub struct App {
     /// the arcade screen used to be swallowed; closing the menu now returns to
     /// the cabinet instead of dropping to the shelf.
     arcade_paused: Option<crate::arcade::ArcadeScreen>,
+    /// 街机开局时记下的 SET / 机板 / 币，供游戏中的小牌使用。
+    arcade_play: Option<ArcadePlay>,
+    /// 小牌的计时起点：真正进 `Playing` 的那一刻。
+    arcade_play_at: Millis,
     arcade_return: Option<Platform>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
@@ -2576,6 +2583,15 @@ pub struct ArcadeView {
     pub count: usize,
 }
 
+/// 从机台 START 进游戏后要记住的一小片机台信息：机台相位已经被 `Playing`
+/// 换掉了，左下那块小牌还要靠它写 SET / 机板 / 币。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArcadePlay {
+    pub title: String,
+    pub meta: String,
+    pub free_play: bool,
+}
+
 /// 主界面的文字纹理。由 `frontend::sync_arcade` 在 `ArcadeView` 变化时重建。
 #[derive(Clone, Default)]
 pub struct ArcadeFaces {
@@ -2591,6 +2607,9 @@ pub struct ArcadeFaces {
     pub board_title: Option<(TexId, u32, u32)>,
     /// 其余可见板的小名字（槽位下标 → 纹理），贴在灰底小贴纸上。
     pub board_names: Vec<(usize, TexId, u32, u32)>,
+    /// 游戏中左下小牌的两行字（机台相位不在时也要有）。
+    pub plaque_title: Option<(TexId, u32, u32)>,
+    pub plaque_meta: Option<(TexId, u32, u32)>,
     pub meta: Option<(TexId, u32, u32)>,
     pub set: Option<(TexId, u32, u32)>,
     pub bios: Option<(TexId, u32, u32)>,
@@ -2925,6 +2944,8 @@ impl App {
             arcade_systems: Vec::new(),
             arcade_boards: Vec::new(),
             arcade_paused: None,
+            arcade_play: None,
+            arcade_play_at: 0,
             arcade_return: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
@@ -4087,12 +4108,19 @@ impl App {
             .get(screen.index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
+        // 机台信息留一份给游戏中的小牌（机台相位马上就被 Inserting 换掉了）。
+        let plaque = self.arcade_view().map(|view| ArcadePlay {
+            title: view.title.clone(),
+            meta: view.meta.clone().unwrap_or_default(),
+            free_play: view.free_play,
+        });
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
         };
         if !screen.start() {
             return;
         }
+        self.arcade_play = plaque;
         // 记一次开局（`Config/arcade.ini`），失败只打日志。
         if let Some(root) = self.root.clone() {
             let mut records = crate::service::read_records(&root);
@@ -4470,6 +4498,104 @@ impl App {
         let cart = self.arcade_boards.get(screen.index)?;
         let root = self.root.as_deref()?;
         slot_store::cart_meta::cover_path(root, cart)
+    }
+
+    /// 从机台开的游戏还在跑吗？（决定要不要画街机小牌）
+    pub fn arcade_playing(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. }) && self.arcade_return.is_some()
+    }
+
+    /// 游戏中左下小牌的两行字：`(SET 标题, 机板 · 年份 · 免费/币)`。
+    pub fn arcade_plaque(&self) -> Option<(String, String)> {
+        if !self.arcade_playing() {
+            return None;
+        }
+        let play = self.arcade_play.as_ref()?;
+        let meta = if play.free_play {
+            format!("{} · FREE PLAY", play.meta)
+        } else {
+            play.meta.clone()
+        };
+        Some((play.title.clone(), meta))
+    }
+
+    /// 游戏中开场 2.6 s 的机台小牌：surface 牌 + 红色书脊 + 两行字。
+    fn draw_arcade_plaque(&self, out: &mut Vec<Draw>) {
+        let elapsed = self.now().saturating_sub(self.arcade_play_at);
+        if elapsed >= ARCADE_PLAQUE_MS {
+            return;
+        }
+        // 180 ms 淡入 + 最后 400 ms 淡出。
+        let fade = (elapsed as f32 / 180.0).min(1.0)
+            * ((ARCADE_PLAQUE_MS - elapsed) as f32 / 400.0).min(1.0);
+        let alpha = fade.clamp(0.0, 1.0);
+        let plate = slot_ui::cabinet::Rect::new(16.0, OUT_H as f32 - 62.0, 268.0, 46.0);
+        let surface = switch_colour(slot_ui::switch_style::surface());
+        out.push(Draw::Rect {
+            x: plate.x,
+            y: plate.y,
+            w: plate.w,
+            h: plate.h,
+            colour: [surface[0], surface[1], surface[2], 0.92 * alpha],
+        });
+        let border = switch_colour(slot_ui::switch_style::surface_border());
+        for (x, y, w, h) in [
+            (plate.x, plate.y, plate.w, 1.0),
+            (plate.x, plate.bottom() - 1.0, plate.w, 1.0),
+            (plate.x, plate.y, 1.0, plate.h),
+            (plate.right() - 1.0, plate.y, 1.0, plate.h),
+        ] {
+            out.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: [border[0], border[1], border[2], alpha],
+            });
+        }
+        let accent = slot_ui::switch_style::accent();
+        out.push(Draw::Rect {
+            x: plate.x,
+            y: plate.y + 10.0,
+            w: 3.0,
+            h: plate.h - 20.0,
+            colour: [
+                accent[0] as f32 / 255.0,
+                accent[1] as f32 / 255.0,
+                accent[2] as f32 / 255.0,
+                alpha,
+            ],
+        });
+        if let Some((tex, w, h)) = self.arcade_faces.plaque_title {
+            out.push(Draw::Tex {
+                x: plate.x + 14.0,
+                y: plate.y + 8.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha,
+            });
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.plaque_meta {
+            out.push(Draw::Tex {
+                x: plate.x + 14.0,
+                y: plate.y + 27.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.85 * alpha,
+            });
+        }
+    }
+
+    /// 游戏中左下小牌的两行字（由 `frontend::sync_arcade_play` 上传）。
+    pub fn set_arcade_plaque_faces(
+        &mut self,
+        title: Option<(TexId, u32, u32)>,
+        meta: Option<(TexId, u32, u32)>,
+    ) {
+        self.arcade_faces.plaque_title = title;
+        self.arcade_faces.plaque_meta = meta;
     }
 
     pub fn set_arcade_faces(&mut self, faces: ArcadeFaces) {
@@ -12097,6 +12223,9 @@ impl App {
                 let started = *t >= INSERT_S && *core_ready;
                 if started {
                     fresh_launch = !*resumed;
+                    if self.arcade_return.is_some() {
+                        self.arcade_play_at = now;
+                    }
                 }
                 started.then(|| Phase::Playing {
                     cart: std::mem::take(cart),
@@ -12135,6 +12264,7 @@ impl App {
             self.refused_from = None;
             if matches!(self.phase, Phase::Arcade { .. } | Phase::Shelf) {
                 self.arcade_return = None;
+                self.arcade_play = None;
             }
             let seated = match &self.phase {
                 Phase::Playing { cart } => Some(cart.clone()),
@@ -13293,7 +13423,12 @@ impl App {
                 self.chrome(cart, self.seat(), out);
             }
             Phase::Playing { cart } if self.screen < 1.0 => self.chrome(cart, 0.0, out),
-            Phase::Playing { .. } => self.push_game(out),
+            Phase::Playing { .. } => {
+                self.push_game(out);
+                if self.arcade_playing() {
+                    self.draw_arcade_plaque(out);
+                }
+            }
             Phase::Polaroids { .. } => {
                 self.push_game(out);
                 if let Some(p) = &self.polaroids {
@@ -18717,11 +18852,27 @@ impl App {
             }
             crate::arcade::Stage::Attract { credits, coin_t, blink } => {
                 // CRT 里闪烁的 INSERT COIN（1 Hz 方波：<0.5s 亮）。
+                // CRT 上的字一律压一块 45% 黑底：封面亮的时候（比如红色标题
+                // 条）白字会被吃掉，街机 OSD 本来就是"带黑边的字"。
+                let osd = |out: &mut Vec<Draw>, x: f32, y: f32, w: f32, h: f32| {
+                    out.push(Draw::Rect {
+                        x: x - 6.0,
+                        y: y - 3.0,
+                        w: w + 12.0,
+                        h: h + 6.0,
+                        colour: [0.0, 0.0, 0.0, 0.45],
+                    });
+                };
                 if let Some((tex, w, h)) = self.arcade_faces.insert_coin {
                     let on = if blink < 0.5 { 1.0 } else { 0.0 };
+                    let x = parts.screen.x + (parts.screen.w - w as f32) / 2.0;
+                    let y = parts.screen.y + parts.screen.h * 0.62;
+                    if on > 0.0 {
+                        osd(out, x, y, w as f32, h as f32);
+                    }
                     out.push(Draw::Tex {
-                        x: parts.screen.x + (parts.screen.w - w as f32) / 2.0,
-                        y: parts.screen.y + parts.screen.h * 0.62,
+                        x,
+                        y,
                         w: w as f32,
                         h: h as f32,
                         tex,
@@ -18731,9 +18882,14 @@ impl App {
                 // 左下 CREDIT，右上 FREE PLAY。
                 if credits > 0 {
                     if let Some((tex, w, h)) = self.arcade_faces.credit {
+                        let (x, y) = (
+                            parts.screen.x + 6.0,
+                            parts.screen.bottom() - h as f32 - 6.0,
+                        );
+                        osd(out, x, y, w as f32, h as f32);
                         out.push(Draw::Tex {
-                            x: parts.screen.x + 6.0,
-                            y: parts.screen.bottom() - h as f32 - 6.0,
+                            x,
+                            y,
                             w: w as f32,
                             h: h as f32,
                             tex,
@@ -18743,9 +18899,14 @@ impl App {
                 }
                 if self.arcade_view().map(|view| view.free_play).unwrap_or(false) {
                     if let Some((tex, w, h)) = self.arcade_faces.free_play {
+                        let (x, y) = (
+                            parts.screen.right() - w as f32 - 6.0,
+                            parts.screen.y + 6.0,
+                        );
+                        osd(out, x, y, w as f32, h as f32);
                         out.push(Draw::Tex {
-                            x: parts.screen.right() - w as f32 - 6.0,
-                            y: parts.screen.y + 6.0,
+                            x,
+                            y,
                             w: w as f32,
                             h: h as f32,
                             tex,
@@ -23103,6 +23264,38 @@ mod arcade_key_tests {
     }
 
     #[test]
+    fn the_attract_labels_sit_on_their_own_scrims() {
+        let mut app = cabinet_app();
+        if let Phase::Arcade { screen } = &mut app.phase {
+            screen.free_play = true;
+            screen.stage = crate::arcade::Stage::Attract {
+                credits: 2,
+                coin_t: 0.0,
+                blink: 0.1,
+            };
+        }
+        app.arcade_faces.insert_coin = Some((TexId::from_raw(70), 180, 20));
+        app.arcade_faces.credit = Some((TexId::from_raw(71), 120, 14));
+        app.arcade_faces.free_play = Some((TexId::from_raw(72), 90, 12));
+
+        let mut out = Vec::new();
+        app.draw_arcade(&mut out);
+        let scrims = out
+            .iter()
+            .filter(|draw| match draw {
+                Draw::Rect { colour, .. } => {
+                    (colour[0]).abs() < 0.01
+                        && (colour[1]).abs() < 0.01
+                        && (colour[2]).abs() < 0.01
+                        && (colour[3] - 0.45).abs() < 0.01
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(scrims, 3, "each attract label needs its own scrim: {scrims}");
+    }
+
+    #[test]
     fn the_cabinet_crt_follows_the_selected_board() {
         let d = tempfile::tempdir().expect("tempdir");
         // The convention is Labels/<platform.dir_name()>/<stem>.png.
@@ -23122,6 +23315,80 @@ mod arcade_key_tests {
         // Without a card there is nothing to read.
         app.root = None;
         assert_eq!(app.arcade_cover_path(), None);
+    }
+
+    #[test]
+    fn the_arcade_plaque_only_shows_while_a_cabinet_game_runs() {
+        let mut app = cabinet_app();
+        assert!(app.arcade_plaque().is_none(), "no game is running yet");
+
+        app.arcade_play = Some(ArcadePlay {
+            title: "DINO".to_string(),
+            meta: "CPS1 · 1993".to_string(),
+            free_play: true,
+        });
+        app.arcade_return = Some(Platform::Arcade);
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        app.screen = 1.0;
+        assert_eq!(
+            app.arcade_plaque(),
+            Some(("DINO".to_string(), "CPS1 · 1993 · FREE PLAY".to_string()))
+        );
+
+        // Inserting (before the game is up) and a cartridge game have no plaque.
+        app.phase = Phase::Inserting {
+            cart: "dino".to_string(),
+            t: 0.1,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        assert!(app.arcade_plaque().is_none());
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        app.arcade_return = None;
+        assert!(app.arcade_plaque().is_none(), "a cart game drew the plaque");
+    }
+
+    #[test]
+    fn the_arcade_plaque_leaves_after_its_two_and_a_bit_seconds() {
+        let mut app = cabinet_app();
+        app.arcade_play = Some(ArcadePlay {
+            title: "DINO".to_string(),
+            meta: "CPS1 · 1993".to_string(),
+            free_play: false,
+        });
+        app.arcade_return = Some(Platform::Arcade);
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        app.screen = 1.0;
+        app.arcade_faces.plaque_title = Some((TexId::from_raw(90), 200, 18));
+        app.arcade_faces.plaque_meta = Some((TexId::from_raw(91), 200, 18));
+
+        let opaque_rects = |app: &App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out.iter()
+                .filter(|draw| match draw {
+                    Draw::Rect { colour, .. } => colour[3] > 0.05,
+                    _ => false,
+                })
+                .count()
+        };
+
+        app.arcade_play_at = app.now();
+        app.update(0.30);
+        let up = opaque_rects(&app);
+        assert!(up >= 6, "the plaque did not draw: {up} rects");
+
+        // Past the window (2.6 s) nothing is left.
+        app.update(2.5);
+        let gone = opaque_rects(&app);
+        assert_eq!(gone, 0, "the plaque outlived its timer: {gone} rects");
     }
 
     #[test]
