@@ -13236,10 +13236,8 @@ impl App {
                 // 街机不是卡带：不画"卡带滑入 + 机种牌"，只做 180ms 的黑场 +
                 // 顶部一条 accent 闪（等价于 CRT 消磁），然后交给 `chrome` 起亮。
                 if self.arcade_return.is_some() {
-                    let accent = slot_ui::collection_style::platform(
-                        self.arcade_return.unwrap_or(Platform::Arcade),
-                    )
-                    .base;
+                    // 和街机界面同一支红强调（原来是机种青绿，和新的纸白柜不搭）。
+                    let accent = slot_ui::switch_style::accent();
                     let open = ease(self.seat());
                     out.push(Draw::Rect {
                         x: 0.0,
