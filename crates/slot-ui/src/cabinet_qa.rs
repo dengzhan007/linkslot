@@ -17,8 +17,8 @@
 use slot_gfx::{Draw, TexId};
 
 use crate::cabinet::{
-    board_rects, draw_boards, draw_cabinet_preview, draw_mini_cabinet, draw_pcb, Rect, Skin,
-    BOARD_GAP, BOARD_SLOTS,
+    board_rects, draw_boards, draw_cabinet_preview, draw_mini_cabinet, draw_pcb, BoardLabels, Rect,
+    Skin, BOARD_GAP, BOARD_SLOTS,
 };
 
 // ---------------------------------------------------------------- 夹具
@@ -298,9 +298,9 @@ fn only_the_selected_pcb_paints_a_two_pixel_accent_frame() {
     };
 
     let mut selected = Vec::new();
-    draw_pcb(&mut selected, rect, true, accent, None, None);
+    draw_pcb(&mut selected, rect, true, accent, None, None, None);
     let mut idle = Vec::new();
-    draw_pcb(&mut idle, rect, false, accent, None, None);
+    draw_pcb(&mut idle, rect, false, accent, None, None, None);
 
     assert_eq!(
         accent_frame(&selected),
@@ -404,7 +404,7 @@ fn tiny_panels_are_clipped_rather_than_overflowing() {
         }
 
         let mut out = Vec::new();
-        draw_pcb(&mut out, panel, true, [0.2, 0.5, 0.8, 1.0], None, None);
+        draw_pcb(&mut out, panel, true, [0.2, 0.5, 0.8, 1.0], None, None, None);
         for draw in &out {
             let Some(child) = rect_of(draw) else { continue };
             assert!(
@@ -461,7 +461,18 @@ fn one_two_and_three_boards_are_all_painted() {
     ] {
         let titles: Vec<Option<TexId>> = (0..window.len()).map(|_| None).collect();
         let mut out = Vec::new();
-        draw_boards(&mut out, panel, window.clone(), index, 3, accent, &titles);
+        draw_boards(
+            &mut out,
+            panel,
+            window.clone(),
+            index,
+            3,
+            accent,
+            BoardLabels {
+                titles: &titles,
+                names: &[],
+            },
+        );
         assert!(!out.is_empty(), "window={window:?} 一条绘制都没有");
         for draw in &out {
             let Some(child) = rect_of(draw) else { continue };
@@ -479,7 +490,7 @@ fn one_two_and_three_boards_are_all_painted() {
 
     // `titles` 比窗口短（甚至空）不许 panic：`draw_boards` 用的是 `titles.get(slot)`。
     let mut out = Vec::new();
-    draw_boards(&mut out, panel, 0..3, 0, 3, accent, &[]);
+    draw_boards(&mut out, panel, 0..3, 0, 3, accent, BoardLabels::default());
     assert!(!out.is_empty(), "空 titles 时一条绘制都没有");
 }
 
@@ -497,7 +508,18 @@ fn only_the_selected_board_gets_the_accent_frame_at_both_ends() {
         let window = window_for(index, len);
         let titles: Vec<Option<TexId>> = (0..window.len()).map(|_| None).collect();
         let mut out = Vec::new();
-        draw_boards(&mut out, panel, window.clone(), index, len, accent, &titles);
+        draw_boards(
+            &mut out,
+            panel,
+            window.clone(),
+            index,
+            len,
+            accent,
+            BoardLabels {
+                titles: &titles,
+                names: &[],
+            },
+        );
 
         let frames = out
             .iter()

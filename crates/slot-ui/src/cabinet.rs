@@ -803,6 +803,7 @@ pub fn draw_pcb(
     selected: bool,
     accent: [f32; 4],
     title: Option<TexId>,
+    name: Option<TexId>,
     meta: Option<TexId>,
 ) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -877,18 +878,30 @@ pub fn draw_pcb(
         fill_in(out, rect, finger, [0.60, 0.50, 0.26, 1.0]);
     }
 
-    // 贴纸：芯片下面一条奶油色标签，深色标题贴在上面（只有选中块有）。
-    if let Some(tex) = title {
+    // 贴纸：选中块是奶油底深字（大一号）；其余块是灰底暗字（小一号），
+    // 这样架子上三块各是谁一眼就能认出来。
+    if let Some(tex) = title.filter(|_| selected).or(name) {
+        let lit = selected;
+        let height = if lit {
+            (pcb.h * 0.24).max(12.0)
+        } else {
+            (pcb.h * 0.18).max(10.0)
+        };
         let label = Rect::new(
             pcb.x + pcb.w * 0.06,
             pcb.y + pcb.h * 0.56,
             pcb.w * 0.88,
-            (pcb.h * 0.24).max(12.0),
+            height,
         );
-        fill_in(out, rect, label, [0.871, 0.863, 0.839, 1.0]);
-        frame_in(out, rect, label, 1.0, [0.30, 0.29, 0.27, 1.0]);
-        let inner = label.inset_each(3.0, 2.0, 3.0, 2.0);
-        tex_in(out, rect, inner, tex, 1.0);
+        let (fill, edge) = if lit {
+            ([0.871, 0.863, 0.839, 1.0], [0.30, 0.29, 0.27, 1.0])
+        } else {
+            ([0.243, 0.243, 0.271, 1.0], [0.353, 0.361, 0.384, 1.0])
+        };
+        fill_in(out, rect, label, fill);
+        frame_in(out, rect, label, 1.0, edge);
+        let inner = label.inset_each(3.0, 1.0, 3.0, 1.0);
+        tex_in(out, rect, inner, tex, if lit { 1.0 } else { 0.95 });
     }
     if let Some(tex) = meta {
         let area = Rect::new(
@@ -915,6 +928,16 @@ pub fn draw_pcb(
 /// `titles` 按**窗口内槽位**给：`titles[slot]` 是那一格要贴的标题纹理，缺省为
 /// `None`（非选中块不贴标题）。`index` 是当前选中板的**列表下标**，不是槽位——
 /// 首尾两格（`index == 0` / `index == len-1`）正是"用窗口中心"会取错的地方。
+/// 架子上每块板的贴纸纹理，按**槽位**给（槽位 0 是最左边那块）。
+///
+/// 选中槽位用 `titles`（大号奶油贴纸 + 深字），其余槽位用 `names`（小号
+/// 灰贴纸 + 暗字），这样三块板各是谁一眼就能认出来。
+#[derive(Default, Clone, Copy)]
+pub struct BoardLabels<'a> {
+    pub titles: &'a [Option<TexId>],
+    pub names: &'a [Option<TexId>],
+}
+
 pub fn draw_boards(
     out: &mut Vec<Draw>,
     area: Rect,
@@ -922,12 +945,13 @@ pub fn draw_boards(
     index: usize,
     len: usize,
     accent: [f32; 4],
-    titles: &[Option<TexId>],
+    labels: BoardLabels<'_>,
 ) {
     for (slot, (board, rect)) in board_rects(area, window, len).into_iter().enumerate() {
         let selected = board == index;
-        let title = titles.get(slot).copied().flatten();
-        draw_pcb(out, rect, selected, accent, title, None);
+        let title = labels.titles.get(slot).copied().flatten();
+        let name = labels.names.get(slot).copied().flatten();
+        draw_pcb(out, rect, selected, accent, title, name, None);
     }
 }
 
@@ -1000,6 +1024,7 @@ mod tests {
             true,
             [0.9, 0.4, 0.2, 1.0],
             Some(TexId::from_raw(5)),
+            None,
             Some(TexId::from_raw(6)),
         );
         assert_inside(
@@ -1007,6 +1032,55 @@ mod tests {
             Rect::new(348.0, 84.0, 110.0, 202.0),
             "pcb-selected",
         );
+    }
+
+    #[test]
+    fn every_visible_board_can_carry_its_own_name() {
+        let area = Rect::new(348.0, 84.0, 364.0, 202.0);
+        let title = TexId::from_raw(51);
+        let names = [None, Some(TexId::from_raw(52)), Some(TexId::from_raw(53))];
+        let titles = [Some(title), None, None];
+        let mut out = Vec::new();
+        draw_boards(
+            &mut out,
+            area,
+            0..3,
+            0,
+            3,
+            [0.77, 0.23, 0.20, 1.0],
+            BoardLabels {
+                titles: &titles,
+                names: &names,
+            },
+        );
+
+        let used: Vec<TexId> = out
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Tex { tex, .. } => Some(*tex),
+                _ => None,
+            })
+            .collect();
+        assert!(used.contains(&title), "the selected board lost its sticker");
+        for name in names.iter().flatten() {
+            assert!(used.contains(name), "an unselected board has no name");
+        }
+
+        // One cream sticker (selected) and two grey ones (the rest).
+        let count = |rgb: [f32; 3]| {
+            out.iter()
+                .filter(|draw| match draw {
+                    Draw::Rect { colour, .. } => {
+                        (colour[0] - rgb[0]).abs() < 0.01
+                            && (colour[1] - rgb[1]).abs() < 0.01
+                            && (colour[2] - rgb[2]).abs() < 0.01
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(count([0.871, 0.863, 0.839]), 1, "the selected sticker is not cream");
+        assert_eq!(count([0.243, 0.243, 0.271]), 2, "the other stickers are not grey");
     }
 
     #[test]
@@ -1093,7 +1167,15 @@ mod tests {
         for index in [0usize, 4, 9] {
             let window = window_for(index, 10);
             let mut draws = Vec::new();
-            draw_boards(&mut draws, area, window.clone(), index, 10, accent, &[]);
+            draw_boards(
+                &mut draws,
+                area,
+                window.clone(),
+                index,
+                10,
+                accent,
+                BoardLabels::default(),
+            );
             // 选中块的 2px accent 外框 = 4 条（上下 h=2、左右 w=2，alpha 1.0）。
             let frames: Vec<Rect> = draws
                 .iter()
@@ -1130,9 +1212,9 @@ mod tests {
         let area = Rect::new(348.0, 84.0, 110.0, 202.0);
         let accent = [0.9f32, 0.4, 0.2, 1.0];
         let mut plain = Vec::new();
-        draw_pcb(&mut plain, area, false, accent, None, None);
+        draw_pcb(&mut plain, area, false, accent, None, None, None);
         let mut selected = Vec::new();
-        draw_pcb(&mut selected, area, true, accent, None, None);
+        draw_pcb(&mut selected, area, true, accent, None, None, None);
 
         assert!(
             selected.len() > plain.len(),

@@ -1559,6 +1559,17 @@ impl Frontend {
                 faces.filters_lit.push((index, tex, w, h));
             }
         }
+        // 非选中板的灰字小贴纸（窗口顺序；选中槽位留给 `board_title`）。
+        let window = crate::arcade::visible_window(view.index, view.count);
+        for (slot, name) in view.titles.iter().enumerate() {
+            if window.start + slot == view.index {
+                continue;
+            }
+            if let Some(face) = arcade_text_face(name, 84, 12, 9.0, dim) {
+                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
+                faces.board_names.push((slot, tex, w, h));
+            }
+        }
         if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
             faces.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }

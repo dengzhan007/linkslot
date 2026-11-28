@@ -2569,6 +2569,9 @@ pub struct ArcadeView {
     pub stage: crate::arcade::ArcadeStage,
     pub credits: u8,
     pub free_play: bool,
+    /// 可见窗口里每块板的名字（窗口顺序，槽位 0 是最左边那块）；选中槽位
+    /// 用 `board_title` 的大字贴纸，其余槽位用这里的灰字小贴纸。
+    pub titles: Vec<String>,
     pub index: usize,
     pub count: usize,
 }
@@ -2586,6 +2589,8 @@ pub struct ArcadeFaces {
     pub marquee: Option<(TexId, u32, u32)>,
     /// 选中 PCB 的贴纸标题：字号按板上的标签窗，不是信息卡那一行。
     pub board_title: Option<(TexId, u32, u32)>,
+    /// 其余可见板的小名字（槽位下标 → 纹理），贴在灰底小贴纸上。
+    pub board_names: Vec<(usize, TexId, u32, u32)>,
     pub meta: Option<(TexId, u32, u32)>,
     pub set: Option<(TexId, u32, u32)>,
     pub bios: Option<(TexId, u32, u32)>,
@@ -4429,10 +4434,14 @@ impl App {
             Platform::Neogeo => Some("304×224 · 2x".to_string()),
             _ => None,
         };
+        let window_titles: Vec<String> = crate::arcade::visible_window(screen.index, count)
+            .filter_map(|at| boards.get(at).map(|cart| cart.title.clone()))
+            .collect();
         Some(ArcadeView {
             header,
             filters,
             filter_index,
+            titles: window_titles,
             title: current
                 .map(|cart| cart.title.clone())
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string()),
@@ -18781,6 +18790,19 @@ impl App {
         let titles: Vec<Option<TexId>> = (0..window.len())
             .map(|slot| if slot == selected_slot { title } else { None })
             .collect();
+        // 非选中槽位的灰字小贴纸（`board_names` 与窗口同序）。
+        let names: Vec<Option<TexId>> = (0..window.len())
+            .map(|slot| {
+                if slot == selected_slot {
+                    return None;
+                }
+                self.arcade_faces
+                    .board_names
+                    .iter()
+                    .find(|(at, _, _, _)| *at == slot)
+                    .map(|(_, tex, _, _)| *tex)
+            })
+            .collect();
         let stage = screen.stage();
         let inserting_t = match screen.stage {
             crate::arcade::Stage::Inserting { t } => Some(t),
@@ -18791,7 +18813,9 @@ impl App {
             Some(t) => {
                 let p = (t / crate::arcade::INSERT_SECS).clamp(0.0, 1.0);
                 let eased = slot_ui::ease(p);
-                for (board, rect) in slot_ui::cabinet::board_rects(area, window.clone(), len) {
+                for (slot, (board, rect)) in
+                    slot_ui::cabinet::board_rects(area, window.clone(), len).into_iter().enumerate()
+                {
                     let selected = board == screen.index;
                     let rect = if selected {
                         slot_ui::cabinet::Rect::new(rect.x + (1.0 - eased) * 220.0, rect.y, rect.w, rect.h)
@@ -18799,12 +18823,24 @@ impl App {
                         rect
                     };
                     let title = if selected { title } else { None };
-                    slot_ui::cabinet::draw_pcb(out, rect, selected, accent_f, title, None);
+                    let name = if selected { None } else { names.get(slot).copied().flatten() };
+                    slot_ui::cabinet::draw_pcb(out, rect, selected, accent_f, title, name, None);
                 }
             }
             // 浏览 / attract：静态 PCB 架。
             None => {
-                slot_ui::cabinet::draw_boards(out, area, window.clone(), screen.index, len, accent_f, &titles);
+                slot_ui::cabinet::draw_boards(
+                    out,
+                    area,
+                    window.clone(),
+                    screen.index,
+                    len,
+                    accent_f,
+                    slot_ui::cabinet::BoardLabels {
+                        titles: &titles,
+                        names: &names,
+                    },
+                );
             }
         }
 
@@ -23088,6 +23124,24 @@ mod arcade_key_tests {
         // Without a card there is nothing to read.
         app.root = None;
         assert_eq!(app.arcade_cover_path(), None);
+    }
+
+    #[test]
+    fn the_view_names_every_visible_board() {
+        let mut app = cabinet_app();
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.titles, ["SF2", "DINO", "FFIGHT"]);
+        assert_eq!(view.index, 0);
+
+        // The window follows the cursor, so mid-list starts still name three.
+        app.arcade_boards
+            .push(cart(Platform::Arcade, "1944"));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.index, 2);
+        assert_eq!(view.titles, ["DINO", "FFIGHT", "1944"]);
+        assert_eq!(view.count, 4);
     }
 
     #[test]
