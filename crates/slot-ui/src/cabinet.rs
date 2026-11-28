@@ -86,6 +86,8 @@ pub struct Skin {
     pub crt: Option<TexId>,
     /// 选中呼吸灯 0..1。
     pub glow: f32,
+    /// 柜子的配色表。
+    pub style: CabinetStyle,
 }
 
 /// 三块一屏的 PCB 布局。
@@ -293,15 +295,127 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
     }
 }
 
-/// 按钮排的颜色：红、琥珀、青、蓝、紫、白。
-const BUTTONS: [[f32; 4]; 6] = [
-    [0.88, 0.30, 0.41, 1.0],
-    [0.95, 0.72, 0.30, 1.0],
-    [0.18, 0.83, 0.69, 1.0],
-    [0.31, 0.65, 1.0, 1.0],
-    [0.62, 0.45, 0.85, 1.0],
-    [0.95, 0.96, 0.98, 1.0],
-];
+/// 柜子的配色。机身、控制台、投币门都由一个基色推出来（几档明暗），
+/// 所以换一版风格只要换这张表，不用改绘制代码。
+///
+/// 默认的 [`CabinetStyle::neon`] 复刻当初的投币厅配色；另外两版是按项目
+/// 「Console flat」配色（暖炭黑 / 奶油 / 红）拟的稿。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CabinetStyle {
+    /// 机身塑料基色：正面三段与侧板都按它乘明暗系数。
+    pub plastic: [f32; 4],
+    /// marquee 灯箱的三段（上、中、下）。
+    pub marquee: [[f32; 4]; 3],
+    /// 灯箱描边。
+    pub marquee_rim: [f32; 4],
+    /// 灯箱上的细条纹。
+    pub stripes: [f32; 4],
+    /// 控制台台面；前唇按它压暗，台面高光单独给。
+    pub deck: [f32; 4],
+    pub deck_edge: [f32; 4],
+    /// 投币门的金属色。
+    pub metal: [f32; 4],
+    /// 摇杆球与按键排。
+    pub buttons: [[f32; 4]; 6],
+    /// JAMMA 金手指与插槽边。
+    pub gold: [f32; 4],
+}
+
+fn shade(c: [f32; 4], by: f32) -> [f32; 4] {
+    [
+        (c[0] * by).clamp(0.0, 1.0),
+        (c[1] * by).clamp(0.0, 1.0),
+        (c[2] * by).clamp(0.0, 1.0),
+        c[3],
+    ]
+}
+
+impl Default for CabinetStyle {
+    fn default() -> Self {
+        CabinetStyle::neon()
+    }
+}
+
+impl CabinetStyle {
+    /// 现行配色：玻璃炭黑机身、暖色灯箱、机种色画龙点睛。
+    pub fn neon() -> CabinetStyle {
+        CabinetStyle {
+            plastic: [0.100, 0.110, 0.130, 1.0],
+            marquee: [
+                [1.00, 0.94, 0.74, 1.0],
+                [0.98, 0.80, 0.46, 1.0],
+                [0.82, 0.38, 0.34, 1.0],
+            ],
+            marquee_rim: [1.0, 0.96, 0.85, 0.9],
+            stripes: [1.0, 1.0, 1.0, 0.16],
+            deck: [0.190, 0.200, 0.240, 1.0],
+            deck_edge: [0.42, 0.45, 0.52, 1.0],
+            metal: [0.140, 0.150, 0.180, 1.0],
+            buttons: [
+                [0.88, 0.30, 0.41, 1.0],
+                [0.95, 0.72, 0.30, 1.0],
+                [0.18, 0.83, 0.69, 1.0],
+                [0.31, 0.65, 1.0, 1.0],
+                [0.62, 0.45, 0.85, 1.0],
+                [0.95, 0.96, 0.98, 1.0],
+            ],
+            gold: [0.72, 0.58, 0.22, 1.0],
+        }
+    }
+
+    /// 拟稿 A「炭黑 · 奶油灯箱」：机身就是菜单的 surface 色，灯箱换成奶油
+    /// 胶囊，摇杆球和按键只用红 / 奶油 / 灰三色。
+    pub fn console() -> CabinetStyle {
+        CabinetStyle {
+            plastic: [0.149, 0.149, 0.169, 1.0],
+            marquee: [
+                [0.945, 0.933, 0.906, 1.0],
+                [0.886, 0.871, 0.839, 1.0],
+                [0.808, 0.792, 0.761, 1.0],
+            ],
+            marquee_rim: [1.0, 0.99, 0.96, 1.0],
+            stripes: [0.0, 0.0, 0.0, 0.07],
+            deck: [0.208, 0.208, 0.231, 1.0],
+            deck_edge: [0.871, 0.863, 0.839, 1.0],
+            metal: [0.231, 0.235, 0.259, 1.0],
+            buttons: [
+                [0.769, 0.231, 0.196, 1.0],
+                [0.871, 0.863, 0.839, 1.0],
+                [0.478, 0.478, 0.510, 1.0],
+                [0.871, 0.863, 0.839, 1.0],
+                [0.769, 0.231, 0.196, 1.0],
+                [0.478, 0.478, 0.510, 1.0],
+            ],
+            gold: [0.667, 0.545, 0.229, 1.0],
+        }
+    }
+
+    /// 拟稿 B「纸白柜」：奶白色机身，深色玻璃与红强调，像一页纸做的柜子。
+    pub fn paper() -> CabinetStyle {
+        CabinetStyle {
+            plastic: [0.780, 0.761, 0.722, 1.0],
+            marquee: [
+                [0.980, 0.973, 0.957, 1.0],
+                [0.949, 0.933, 0.898, 1.0],
+                [0.902, 0.878, 0.831, 1.0],
+            ],
+            marquee_rim: [1.0, 1.0, 1.0, 1.0],
+            stripes: [0.0, 0.0, 0.0, 0.08],
+            deck: [0.561, 0.549, 0.522, 1.0],
+            deck_edge: [0.949, 0.933, 0.898, 1.0],
+            metal: [0.400, 0.396, 0.404, 1.0],
+            buttons: [
+                [0.769, 0.231, 0.196, 1.0],
+                [0.980, 0.973, 0.957, 1.0],
+                [0.173, 0.173, 0.188, 1.0],
+                [0.980, 0.973, 0.957, 1.0],
+                [0.769, 0.231, 0.196, 1.0],
+                [0.173, 0.173, 0.188, 1.0],
+            ],
+            gold: [0.667, 0.545, 0.229, 1.0],
+        }
+    }
+}
 
 /// The attract placeholder on the CRT: a neon skyline, a floor grid and two
 /// silhouettes, drawn with rectangles only (the canvas has no other primitive).
@@ -388,11 +502,15 @@ fn attract_scene(out: &mut Vec<Draw>, clip: Rect, glass: Rect) {
 
 /// 一台立式柜的正面：机身 + 侧板 + 灯箱 + 喇叭 + 显像管 + 前伸控制台 +
 /// 投币门 + JAMMA 槽 + 踢脚。`detail` 关掉的是 4px 以下会糊成一片的小件。
+///
+/// 所有颜色都来自 [`Skin::style`]：塑料基色乘几档明暗就是机身/侧板/踢脚，
+/// 换一版风格只换配色表。
 fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, detail: bool) {
     if rect.w <= 4.0 || rect.h <= 8.0 {
         return;
     }
     let accent = skin.accent;
+    let st = skin.style;
     let glow = skin.glow.clamp(0.0, 1.0);
     let p = preview_parts(rect);
     // 细节按柜宽缩：书架上的小柜子不能画成 2px 的噪声。
@@ -400,35 +518,27 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     let px = move |n: f32| (n * s).max(1.0);
 
     // --- 机身：两侧深色侧板 + 正面三段明暗
-    fill_in(out, rect, p.body, [0.10, 0.11, 0.13, 1.0]);
+    fill_in(out, rect, p.body, st.plastic);
     let side = (p.body.w * 0.05).max(3.0);
-    fill_in(
-        out,
-        rect,
-        Rect::new(p.body.x, p.body.y, side, p.body.h),
-        [0.045, 0.05, 0.062, 1.0],
-    );
-    fill_in(
-        out,
-        rect,
-        Rect::new(p.body.right() - side, p.body.y, side, p.body.h),
-        [0.045, 0.05, 0.062, 1.0],
-    );
+    for x in [p.body.x, p.body.right() - side] {
+        fill_in(
+            out,
+            rect,
+            Rect::new(x, p.body.y, side, p.body.h),
+            shade(st.plastic, 0.45),
+        );
+    }
     let front = p.body.inset_each(side, 0.0, side, 0.0);
-    for (from, to, colour) in [
-        (0.00, 0.45, [0.150, 0.160, 0.190]),
-        (0.45, 0.75, [0.120, 0.130, 0.160]),
-        (0.75, 1.00, [0.100, 0.110, 0.130]),
-    ] {
+    for (from, to, by) in [(0.00, 0.45, 1.50), (0.45, 0.75, 1.20), (0.75, 1.00, 1.00)] {
         fill_in(
             out,
             rect,
             Rect::new(front.x, front.y + front.h * from, front.w, front.h * (to - from)),
-            [colour[0], colour[1], colour[2], 1.0],
+            shade(st.plastic, by),
         );
     }
     // 包边（T-molding）：2px 亮边 + 内侧 1px 机种色。
-    frame_in(out, rect, p.body, px(2.0), [0.26, 0.28, 0.33, 1.0]);
+    frame_in(out, rect, p.body, px(2.0), shade(st.plastic, 2.6));
     frame_in(
         out,
         rect,
@@ -437,33 +547,34 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         [accent[0] * 0.55, accent[1] * 0.55, accent[2] * 0.55, 0.55],
     );
 
-    // --- marquee 灯箱：暖色三段 + 灯管外扩 + 城市条纹
+    // --- marquee 灯箱：三段 + 灯管外扩 + 细条纹
     fill_in(
         out,
         rect,
         p.marquee.inset(-px(2.0)),
         [accent[0] * 0.5, accent[1] * 0.5, accent[2] * 0.5, 0.30 + 0.35 * glow],
     );
-    for (from, to, colour) in [
-        (0.00, 0.40, [1.00, 0.94, 0.74]),
-        (0.40, 0.72, [0.98, 0.80, 0.46]),
-        (0.72, 1.00, [0.82, 0.38, 0.34]),
-    ] {
+    for (index, (from, to)) in [(0.00, 0.40), (0.40, 0.72), (0.72, 1.00)].iter().enumerate() {
         fill_in(
             out,
             rect,
-            Rect::new(p.marquee.x, p.marquee.y + p.marquee.h * from, p.marquee.w, p.marquee.h * (to - from)),
-            [colour[0], colour[1], colour[2], 1.0],
+            Rect::new(
+                p.marquee.x,
+                p.marquee.y + p.marquee.h * from,
+                p.marquee.w,
+                p.marquee.h * (to - from),
+            ),
+            st.marquee[index],
         );
     }
-    frame_in(out, rect, p.marquee, px(1.0), [1.0, 0.96, 0.85, 0.9]);
+    frame_in(out, rect, p.marquee, px(1.0), st.marquee_rim);
     for line in 0..3u32 {
         let y = p.marquee.y + p.marquee.h * (0.22 + 0.20 * line as f32);
         fill_in(
             out,
             rect,
             Rect::new(p.marquee.x + px(3.0), y, p.marquee.w - px(6.0), px(1.0)),
-            [1.0, 1.0, 1.0, 0.16],
+            st.stripes,
         );
     }
     if let Some(tex) = skin.marquee {
@@ -471,7 +582,7 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     }
 
     // --- 喇叭格栅：灯箱下面三条横槽
-    frame_in(out, rect, p.speaker, px(1.0), [0.20, 0.21, 0.25, 1.0]);
+    frame_in(out, rect, p.speaker, px(1.0), shade(st.plastic, 2.0));
     let slat = (p.speaker.h - px(2.0)) / 3.0;
     for i in 0..3u32 {
         let top = p.speaker.y + px(1.0) + i as f32 * slat;
@@ -479,13 +590,13 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
             out,
             rect,
             Rect::new(p.speaker.x + px(2.0), top + slat * 0.25, p.speaker.w - px(4.0), (slat * 0.5).max(1.0)),
-            [0.03, 0.03, 0.04, 1.0],
+            shade(st.plastic, 0.30),
         );
     }
 
     // --- 显像管：黑框 + 1px 内框 + 四角螺丝 + 4:3 玻璃
-    fill_in(out, rect, p.screen_panel, [0.02, 0.025, 0.03, 1.0]);
-    frame_in(out, rect, p.screen_panel, px(2.0), [0.15, 0.16, 0.20, 1.0]);
+    fill_in(out, rect, p.screen_panel, shade(st.plastic, 0.20));
+    frame_in(out, rect, p.screen_panel, px(2.0), shade(st.plastic, 1.50));
     if detail {
         for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
             let x = if dx < 0.5 { p.screen_panel.x } else { p.screen_panel.right() };
@@ -496,7 +607,7 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
                 out,
                 rect,
                 Rect::new(sx, sy, px(2.0), px(2.0)),
-                [0.38, 0.40, 0.45, 1.0],
+                shade(st.plastic, 3.80),
             );
         }
     }
@@ -507,15 +618,15 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         // 没有就画设计稿里的霓虹画面——标题纹理不能拉进来，会被拉成竖条。
         None => attract_scene(out, rect, p.screen),
     }
-    frame_in(out, rect, p.screen, px(1.0), [0.10, 0.11, 0.14, 1.0]);
+    frame_in(out, rect, p.screen, px(1.0), shade(st.plastic, 1.00));
 
     // --- 控制台：台面比机身宽（前伸），加一条前唇
-    fill_in(out, rect, p.deck, [0.19, 0.20, 0.24, 1.0]);
+    fill_in(out, rect, p.deck, st.deck);
     fill_in(
         out,
         rect,
         Rect::new(p.deck.x, p.deck.y, p.deck.w, px(1.0)),
-        [0.42, 0.45, 0.52, 1.0],
+        st.deck_edge,
     );
     fill_in(
         out,
@@ -523,8 +634,8 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         Rect::new(p.deck.x, p.deck.bottom() - px(1.0), p.deck.w, px(1.0)),
         [accent[0] * 0.8, accent[1] * 0.8, accent[2] * 0.8, 0.9],
     );
-    fill_in(out, rect, p.deck_lip, [0.085, 0.09, 0.11, 1.0]);
-    frame_in(out, rect, p.deck_lip, px(1.0), [0.22, 0.24, 0.29, 1.0]);
+    fill_in(out, rect, p.deck_lip, shade(st.deck, 0.45));
+    frame_in(out, rect, p.deck_lip, px(1.0), shade(st.deck, 1.15));
 
     // 摇杆：底座 + 杆 + 球头。
     let stick_x = p.deck.x + p.deck.w * 0.22;
@@ -533,19 +644,19 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         out,
         rect,
         Rect::new(stick_x - base_w / 2.0, p.deck.y + p.deck.h * 0.55, base_w, (p.deck.h * 0.28).max(1.0)),
-        [0.055, 0.06, 0.075, 1.0],
+        shade(st.deck, 0.28),
     );
     fill_in(
         out,
         rect,
         Rect::new(stick_x - px(2.0), p.deck.y + p.deck.h * 0.30, px(4.0), p.deck.h * 0.40),
-        [0.52, 0.54, 0.58, 1.0],
+        shade(st.deck, 2.70),
     );
     fill_in(
         out,
         rect,
         Rect::new(stick_x - px(5.0), p.deck.y + p.deck.h * 0.04, px(10.0), px(10.0)),
-        BUTTONS[0],
+        st.buttons[0],
     );
     // 按键排：6 键 2x3，4 键一排，小柜子 3 键。
     let count = buttons.clamp(1, 6) as usize;
@@ -557,7 +668,7 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         let col = i % per_row;
         let cx = p.deck.x + p.deck.w * 0.45 + col as f32 * (p.deck.w * 0.13);
         let cy = p.deck.y + p.deck.h * (0.26 + 0.38 * row as f32);
-        fill_in(out, rect, Rect::new(cx, cy, key, key), BUTTONS[i % BUTTONS.len()]);
+        fill_in(out, rect, Rect::new(cx, cy, key, key), st.buttons[i % st.buttons.len()]);
         fill_in(
             out,
             rect,
@@ -567,15 +678,16 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     }
 
     // --- 投币门：门板 + 两条投币口 + 锁 + 散热横纹
-    fill_in(out, rect, p.coin, [0.14, 0.15, 0.18, 1.0]);
-    frame_in(out, rect, p.coin, px(1.0), [0.36, 0.38, 0.43, 1.0]);
+    fill_in(out, rect, p.coin, st.metal);
+    frame_in(out, rect, p.coin, px(1.0), shade(st.metal, 2.50));
+    let hatch = shade(st.metal, 2.0);
     for line in 0..2u32 {
         let y = p.coin.y + p.coin.h * (0.14 + 0.12 * line as f32);
         fill_in(
             out,
             rect,
             Rect::new(p.coin.x + px(2.0), y, p.coin.w - px(4.0), px(1.0)),
-            [0.28, 0.30, 0.34, 0.6],
+            [hatch[0], hatch[1], hatch[2], 0.6],
         );
     }
     for index in 0..2u32 {
@@ -602,12 +714,12 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
             px(4.0),
             px(4.0),
         ),
-        [0.55, 0.57, 0.62, 1.0],
+        shade(st.metal, 4.00),
     );
 
     // --- JAMMA 插槽：深口 + 金手指
     fill_in(out, rect, p.jamma, [0.03, 0.03, 0.04, 1.0]);
-    frame_in(out, rect, p.jamma, px(1.0), [0.62, 0.50, 0.20, 1.0]);
+    frame_in(out, rect, p.jamma, px(1.0), st.gold);
     let fingers = if detail { 9 } else { 5 };
     let pitch = p.jamma.w / (fingers as f32 + 1.0);
     for i in 1..=fingers {
@@ -616,17 +728,17 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
             out,
             rect,
             Rect::new(x, p.jamma.y + px(2.0), (pitch * 0.45).max(1.0), (p.jamma.h - px(4.0)).max(1.0)),
-            [0.80, 0.65, 0.25, 0.9],
+            [st.gold[0], st.gold[1], st.gold[2], 0.9],
         );
     }
 
     // --- 踢脚板
-    fill_in(out, rect, p.kick, [0.06, 0.065, 0.08, 1.0]);
+    fill_in(out, rect, p.kick, shade(st.plastic, 0.60));
     fill_in(
         out,
         rect,
         Rect::new(p.kick.x, p.kick.y, p.kick.w, px(1.0)),
-        [0.20, 0.21, 0.25, 1.0],
+        shade(st.plastic, 2.0),
     );
 }
 
@@ -789,6 +901,7 @@ mod tests {
             marquee: Some(TexId::from_raw(7)),
             crt: Some(TexId::from_raw(9)),
             glow: 0.75,
+            style: CabinetStyle::default(),
         }
     }
 

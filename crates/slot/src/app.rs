@@ -18388,6 +18388,7 @@ impl App {
             marquee: self.cabinet_marquee[index].map(|(tex, _, _)| tex),
             crt: None,
             glow,
+            style: slot_ui::cabinet::CabinetStyle::neon(),
         };
         slot_ui::cabinet::draw_mini_cabinet(out, rect, &skin);
     }
@@ -18615,6 +18616,7 @@ impl App {
             marquee: self.arcade_faces.marquee.map(|(tex, _, _)| tex),
             crt: None,
             glow,
+            style: slot_ui::cabinet::CabinetStyle::neon(),
         };
         let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
