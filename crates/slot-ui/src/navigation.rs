@@ -586,13 +586,6 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
     face
 }
 
-fn back_icon(face: &mut UndoFace, x: f32, y: f32, colour: [u8; 4]) {
-    kb::fill(face, x, y + 7.0, 14.0, 2.0, colour);
-    kb::fill(face, x + 2.0, y + 3.0, 2.0, 2.0, colour);
-    kb::fill(face, x, y + 5.0, 2.0, 6.0, colour);
-    kb::fill(face, x + 2.0, y + 11.0, 2.0, 2.0, colour);
-}
-
 fn clear_rect(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32) {
     let x0 = x.max(0.0) as u32;
     let y0 = y.max(0.0) as u32;
@@ -728,20 +721,27 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         } else {
             mode_rgba(mode_colour)
         };
-        match index {
-            0 => {
-                kb::fill(&mut face, 416.0, y + 15.0, 14.0, 2.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 11.0, 2.0, 6.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 22.0, 2.0, 2.0, icon_colour);
-            }
-            1 => {
-                kb::fill(&mut face, 416.0, y + 22.0, 14.0, 2.0, icon_colour);
-                kb::fill(&mut face, 426.0, y + 18.0, 2.0, 2.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 20.0, 2.0, 6.0, icon_colour);
-                kb::fill(&mut face, 426.0, y + 26.0, 2.0, 2.0, icon_colour);
-            }
-            _ => back_icon(&mut face, 416.0, y + 15.0, icon_colour),
-        }
+        // Antialiased vector glyphs on the same 34-unit grid as the quick menu,
+        // instead of the 2 px blocks these rows used to be made of.
+        let kind = match index {
+            0 => crate::menu_icon::TransferKind::Host,
+            1 => crate::menu_icon::TransferKind::Join,
+            _ => crate::menu_icon::TransferKind::Back,
+        };
+        let glyph = crate::menu_icon::transfer_glyph(
+            kind,
+            [icon_colour[0], icon_colour[1], icon_colour[2]],
+            24,
+        );
+        blit_rgba(
+            &mut face,
+            &glyph.rgba,
+            glyph.w,
+            glyph.h,
+            410.0,
+            y + (48.0 - glyph.h as f32) / 2.0,
+            1.0,
+        );
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, title_key),
@@ -767,31 +767,24 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
             kb::draw_text(&mut face, rights, 9.0, 632.0, y + 19.0, [0x55, 0x55, 0x5d]);
         }
     }
-    let dim = sw::ink_dim();
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.hint_back"),
-        10.0,
-        32.0,
-        436.0,
-        dim,
-    );
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.select_mode"),
-        10.0,
-        300.0,
-        436.0,
-        dim,
-    );
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.hint_confirm"),
-        10.0,
-        600.0,
-        436.0,
-        dim,
-    );
+    // The footer uses the same keycap pills as every other console screen.
+    let hints = [
+        ("↑↓", slot_i18n::t(lang, "device.app.transfer.key_select")),
+        ("A", slot_i18n::t(lang, "device.app.common.confirm")),
+        ("SELECT", slot_i18n::t(lang, "device.app.transfer.key_switch")),
+        ("B", slot_i18n::t(lang, "device.app.common.back")),
+    ];
+    let pills: Vec<UndoFace> = hints
+        .iter()
+        .map(|(key, label)| crate::plate::hint_face(key, label))
+        .collect();
+    let total = pills.iter().map(|pill| pill.w as f32).sum::<f32>()
+        + crate::plate::HINT_GAP * pills.len().saturating_sub(1) as f32;
+    let mut x = (OUT_W as f32 - total) / 2.0;
+    for pill in &pills {
+        blit_rgba(&mut face, &pill.rgba, pill.w, pill.h, x, HINT_Y + 8.0, 1.0);
+        x += pill.w as f32 + crate::plate::HINT_GAP;
+    }
     face
 }
 

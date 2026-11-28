@@ -8234,6 +8234,15 @@ impl App {
             self.hud.toast(Toast::NoLink, self.now());
             return;
         }
+        // Stay on the quick-menu page we came from: the matching screen is a
+        // dialog, and B / 返回 must land back on that page instead of dropping
+        // the player onto the shelf.  Picking 创建 / 加入 moves to the shelf
+        // itself (`start_transfer_match`), which is where the room lives.
+        if matches!(self.phase, Phase::QuickMenu { .. }) {
+            self.utility = Some((5, 0));
+            self.transfer = None;
+            return;
+        }
         self.phase = Phase::Shelf;
         self.transfer = None;
         self.utility = Some((5, 0));
@@ -8487,7 +8496,11 @@ impl App {
         self.transfer_blank_face = None;
         self.transfer_header_at = None;
         self.transfer_leaving_at = None;
-        self.phase = Phase::Shelf;
+        // A close that never left the quick menu returns to its page (the
+        // matching screen's B / 返回); a room close still lands on the shelf.
+        if !matches!(self.phase, Phase::QuickMenu { .. }) {
+            self.phase = Phase::Shelf;
+        }
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
         self.wifi_activity_finished();
@@ -22635,5 +22648,62 @@ mod notification_stack_tests {
         assert!(!app.top_notification_up());
         assert_eq!(app.notice_top(), None);
         assert_eq!(app.toast_top(), None);
+    }
+}
+
+#[cfg(test)]
+mod transfer_nav_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// The matching screen is a dialog over the quick menu: opening it must not
+    /// drop the page, and B / 返回 must come back to that page rather than to
+    /// the shelf.
+    #[test]
+    fn closing_the_matching_screen_returns_to_the_quick_menu_page() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::CartTransfer,
+        };
+        app.open_cart_transfer();
+        assert!(app.transfer_menu_open(), "the matching dialog did not open");
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { .. }),
+            "opening the dialog left the quick menu: {:?}",
+            app.phase
+        );
+
+        app.close_cart_transfer();
+        assert!(!app.transfer_menu_open(), "the dialog stayed up");
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { .. }),
+            "closing the dialog did not return to the menu: {:?}",
+            app.phase
+        );
+    }
+
+    /// The same dialog opened from the shelf still closes onto the shelf.
+    #[test]
+    fn a_shelf_matching_screen_still_closes_to_the_shelf() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        app.phase = Phase::Shelf;
+        app.open_cart_transfer();
+        assert!(app.transfer_menu_open());
+        assert!(matches!(app.phase, Phase::Shelf));
+        app.close_cart_transfer();
+        assert!(matches!(app.phase, Phase::Shelf));
     }
 }

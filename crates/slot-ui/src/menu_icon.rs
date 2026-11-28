@@ -896,6 +896,44 @@ pub(crate) fn power_glyph(kind: PowerKind, ink: [u8; 3], size: u32) -> UndoFace 
     c.face(ink)
 }
 
+/// Which transfer-screen row glyph to draw.
+pub(crate) enum TransferKind {
+    /// Create a room: a cartridge with an arrow leaving it.
+    Host,
+    /// Join a room: a cartridge with an arrow arriving at it.
+    Join,
+    /// Back to the menu.
+    Back,
+}
+
+/// The transfer screen's row glyphs, on the same 34-unit grid and stroke as the
+/// quick menu's icons so the two screens share one icon language.
+pub(crate) fn transfer_glyph(kind: TransferKind, ink: [u8; 3], size: u32) -> UndoFace {
+    let mut c = Ink::new(size.max(1) as usize);
+    let w = 2.2;
+    match kind {
+        TransferKind::Host => {
+            c.rrect(3.0, 6.0, 14.0, 22.0, 2.5, w);
+            c.line((6.5, 12.0), (13.5, 12.0), 1.8);
+            c.line((6.5, 16.0), (13.5, 16.0), 1.8);
+            c.line((19.5, 17.0), (29.5, 17.0), w);
+            c.stroke(&[(25.0, 12.5), (29.5, 17.0), (25.0, 21.5)], w);
+        }
+        TransferKind::Join => {
+            c.rrect(3.0, 6.0, 14.0, 22.0, 2.5, w);
+            c.line((6.5, 12.0), (13.5, 12.0), 1.8);
+            c.line((6.5, 16.0), (13.5, 16.0), 1.8);
+            c.line((29.5, 17.0), (19.5, 17.0), w);
+            c.stroke(&[(24.0, 12.5), (19.5, 17.0), (24.0, 21.5)], w);
+        }
+        TransferKind::Back => {
+            c.line((8.5, 17.0), (28.5, 17.0), w);
+            c.stroke(&[(15.5, 9.5), (8.0, 17.0), (15.5, 24.5)], w);
+        }
+    }
+    c.face(ink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
