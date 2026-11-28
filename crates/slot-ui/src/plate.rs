@@ -59,7 +59,12 @@ pub fn cap_width(key: &str) -> u32 {
     CAP.max(ink.ceil() as u32 + 2 * CAP_PAD)
 }
 
+/// Width of one key/label row.  A hint with an empty key is a bare label (the
+/// arcade footer's `FREE PLAY`), so it gets no keycap and no gap.
 pub fn hint_width(key: &str, label: &str) -> u32 {
+    if key.is_empty() {
+        return band_width(label) + EDGE;
+    }
     cap_width(key) + CAP_GAP + band_width(label) + EDGE
 }
 
@@ -78,6 +83,19 @@ pub fn hint_face_ink(
 ) -> UndoFace {
     let w = hint_width(key, label);
     let mut rgba = vec![0u8; (w * HINT_H * 4) as usize];
+
+    // No key: no keycap.  Everything below is written for the cap + label row,
+    // so the capless case returns after painting the words.
+    if key.is_empty() {
+        if let Some(font) = text::label_font() {
+            let text_w = band_width(label);
+            let mut band = vec![0u8; (text_w * HINT_H * 4) as usize];
+            let layout = text::fit(font, label, text_w as f32, 1, LABEL_PX, LABEL_MIN_PX);
+            text::draw_centred(&mut band, text_w, HINT_H, &layout, label_ink);
+            blit(&mut rgba, w, &band, text_w, HINT_H, 0, 0);
+        }
+        return UndoFace { rgba, w, h: HINT_H };
+    }
 
     let cap_w = cap_width(key);
     let mut cap_face = UndoFace {

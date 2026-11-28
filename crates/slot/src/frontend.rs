@@ -1411,11 +1411,13 @@ impl Frontend {
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
+                // The legend keycap already says A / START, so the labels must
+                // not repeat them (the info card's button keeps its own "A 插板").
+                ("A", slot_i18n::t(lang, "device.app.arcade.legend_insert")),
                 ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
                 // X 筛选 is not hinted: the filter chips are already on screen,
                 // and the six-hint row collided with FREE PLAY.
-                ("START", slot_i18n::t(lang, "device.app.arcade.service")),
+                ("START", slot_i18n::t(lang, "device.app.arcade.legend_service")),
             ],
         );
         let arcade_right = sized_legend_faces(
