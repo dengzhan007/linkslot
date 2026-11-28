@@ -780,24 +780,26 @@ fn draw_sav_icon(face: &mut UndoFace, x: f32, y: f32) {
 // ---------------------------------------------------------------------------
 
 fn draw_hint(face: &mut UndoFace, view: &ConflictView, lang: Language) {
-    let hint = if view.tabbed() {
-        slot_i18n::t(lang, "device.quick.conflict.hint_paged")
-    } else {
-        slot_i18n::t(lang, "device.quick.conflict.hint")
-    };
-    let px = 15.0;
-    let ink = kb::ink_width(hint, px);
-    kb::draw_left(
-        face,
-        hint,
-        px,
-        11.0,
-        ink.max(1.0),
-        OUT_W as f32 - SIDE - ink,
-        OUT_H as f32 - 44.0,
-        26.0,
-        sw::ink_dim(),
-    );
+    use crate::plate::{draw_hint_bar, HintCap};
+    let mut hints = vec![(
+        HintCap::VerticalArrows,
+        slot_i18n::t(lang, "device.quick.conflict.key_dir"),
+    )];
+    if view.tabbed() {
+        hints.push((
+            HintCap::Arrows,
+            slot_i18n::t(lang, "device.quick.conflict.key_page"),
+        ));
+    }
+    hints.push((
+        HintCap::Key("A"),
+        slot_i18n::t(lang, "device.quick.conflict.key_ok"),
+    ));
+    hints.push((
+        HintCap::Key("B"),
+        slot_i18n::t(lang, "device.quick.conflict.key_give_up"),
+    ));
+    draw_hint_bar(face, SIDE, OUT_H as f32 - 46.0, CARD_W, &hints);
 }
 
 // ---------------------------------------------------------------------------

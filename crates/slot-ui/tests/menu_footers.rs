@@ -1,0 +1,102 @@
+//! The menu footers are keycap bars now, not dim sentences: the Wi-Fi screen is
+//! the reference, and the rest share the same `draw_hint_bar`.
+
+use slot_i18n::Language;
+use slot_ui::network::{wifi_panel, WifiEntry, WifiPanelView};
+use slot_ui::{draw_hint_bar, HintCap};
+
+fn bright(face: &slot_ui::UndoFace, x: u32, y: u32, w: u32, h: u32) -> usize {
+    let mut count = 0;
+    for row in y..(y + h).min(face.h) {
+        for col in x..(x + w).min(face.w) {
+            let at = ((row * face.w + col) * 4) as usize;
+            let px = &face.rgba[at..at + 4];
+            if px[0] >= 0xE0 && px[1] >= 0xDC && px[2] >= 0xD4 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn entry(ssid: &str, signal: i32) -> WifiEntry {
+    WifiEntry {
+        ssid: ssid.to_string(),
+        signal,
+        secured: true,
+        saved: true,
+    }
+}
+
+#[test]
+fn the_wifi_footer_is_a_keycap_bar() {
+    let rows = [entry("HomeWiFi", 82), entry("Neighbour-5G", 47)];
+    let view = WifiPanelView {
+        connected: Some("HomeWiFi"),
+        status: "已连接",
+        error: None,
+        rows: &rows,
+        offset: 0,
+        selected: 0,
+        manual_row: false,
+        connecting: None,
+        radio_on: true,
+        radio_known: true,
+        auto_off_label: "10 分钟",
+    };
+    let face = wifi_panel(&view, Language::ZhCn);
+    // The old footer was one dim sentence (#8E8E96-ish): no cream pixels at all.
+    // A row of five keycaps gives hundreds.
+    let caps = bright(&face, 24, 450, 672, 26);
+    assert!(
+        caps > 500,
+        "the Wi-Fi footer has no keycap bar ({caps} bright pixels)"
+    );
+}
+
+#[test]
+fn the_hint_bar_shrinks_to_fit_and_stays_inside() {
+    let mut face = slot_ui::UndoFace {
+        rgba: vec![0u8; 200 * 40 * 4],
+        w: 200,
+        h: 40,
+    };
+    draw_hint_bar(
+        &mut face,
+        0.0,
+        8.0,
+        200.0,
+        &[
+            (HintCap::Key("A"), "开关/选择"),
+            (HintCap::Arrows, "自动关闭"),
+            (HintCap::Key("X"), "改密码"),
+            (HintCap::Key("Y"), "刷新"),
+            (HintCap::Key("B"), "返回"),
+        ],
+    );
+    // Everything the bar drew lives inside the row it was given.
+    let drawn = face
+        .rgba
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, px)| px[3] != 0)
+        .map(|(i, _)| i as u32 % 200)
+        .max()
+        .unwrap_or(0);
+    assert!(drawn < 200, "the bar overflowed its width: right edge {drawn}");
+    assert!(
+        bright(&face, 0, 0, 200, 40) > 300,
+        "the fitted bar lost its keycaps"
+    );
+}
+
+#[test]
+fn an_empty_bar_draws_nothing() {
+    let mut face = slot_ui::UndoFace {
+        rgba: vec![0u8; 64 * 32 * 4],
+        w: 64,
+        h: 32,
+    };
+    draw_hint_bar(&mut face, 0.0, 0.0, 64.0, &[]);
+    assert!(face.rgba.iter().all(|b| *b == 0), "an empty bar painted pixels");
+}

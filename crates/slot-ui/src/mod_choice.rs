@@ -156,16 +156,25 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         );
     }
 
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.app.mod_choice.hint"),
-        16.0,
-        12.0,
         x + 40.0,
         y + DIALOG_H - 56.0,
         DIALOG_W - 80.0,
-        32.0,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.mod_choice.key_select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_ok"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_cancel"),
+            ),
+        ],
     );
     face
 }

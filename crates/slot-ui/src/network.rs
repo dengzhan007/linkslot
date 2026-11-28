@@ -178,16 +178,21 @@ fn heading(face: &mut UndoFace, title: &str) {
 }
 
 fn hint(face: &mut UndoFace, lang: Language) {
-    kb::draw_box(
+    // The same cream keycaps as the shelf and quick-menu footers, instead of a
+    // dim sentence that read like body copy.
+    use crate::plate::{draw_hint_bar, HintCap};
+    draw_hint_bar(
         face,
-        slot_i18n::t(lang, "device.quick.wifi.hint"),
-        15.0,
-        12.0,
         SIDE,
         HINT_TOP,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (HintCap::Key("A"), slot_i18n::t(lang, "device.quick.wifi.key_select")),
+            (HintCap::Arrows, slot_i18n::t(lang, "device.quick.wifi.key_auto_off")),
+            (HintCap::Key("X"), slot_i18n::t(lang, "device.quick.wifi.key_password")),
+            (HintCap::Key("Y"), slot_i18n::t(lang, "device.quick.wifi.key_refresh")),
+            (HintCap::Key("B"), slot_i18n::t(lang, "device.quick.wifi.key_back")),
+        ],
     );
 }
 

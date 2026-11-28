@@ -257,16 +257,20 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         true,
     );
 
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.sync.hint"),
-        15.0,
-        12.0,
         SIDE,
         446.0,
         CARD_W,
-        22.0,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.quick.sync.key_select"),
+            ),
+            (crate::plate::HintCap::Key("A"), slot_i18n::t(lang, "device.quick.sync.key_test")),
+            (crate::plate::HintCap::Key("X"), slot_i18n::t(lang, "device.quick.sync.key_switch")),
+            (crate::plate::HintCap::Key("B"), slot_i18n::t(lang, "device.quick.sync.key_back")),
+        ],
     );
     face
 }

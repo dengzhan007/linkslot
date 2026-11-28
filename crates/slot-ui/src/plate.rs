@@ -362,6 +362,83 @@ pub fn title_face(text: &str) -> UndoFace {
     }
 }
 
+/// Which keycap a footer hint shows.
+///
+/// The D-pad hints reuse the project's caret caps so the footer reads like the
+/// rest of the console-flat UI instead of a sentence with arrow characters.
+pub enum HintCap<'a> {
+    Key(&'a str),
+    Arrows,
+    VerticalArrows,
+}
+
+/// Alpha-composite `src` into `dst` at `(x, y)`, clipping at the edges.
+pub fn stamp(dst: &mut UndoFace, src: &UndoFace, x: i32, y: i32) {
+    for row in 0..src.h as i32 {
+        let dy = y + row;
+        if dy < 0 || dy >= dst.h as i32 {
+            continue;
+        }
+        for col in 0..src.w as i32 {
+            let dx = x + col;
+            if dx < 0 || dx >= dst.w as i32 {
+                continue;
+            }
+            let s = ((row as u32 * src.w + col as u32) * 4) as usize;
+            let a = src.rgba[s + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let d = (((dy as u32) * dst.w + dx as u32) * 4) as usize;
+            for c in 0..3 {
+                let sc = src.rgba[s + c] as u32;
+                let dc = dst.rgba[d + c] as u32;
+                dst.rgba[d + c] = ((sc * a + dc * (255 - a) + 127) / 255) as u8;
+            }
+            let da = dst.rgba[d + 3] as u32;
+            dst.rgba[d + 3] = (a + da * (255 - a) / 255).min(255) as u8;
+        }
+    }
+}
+
+/// The footer every menu screen uses: a centred row of keycap hints in the same
+/// cream-capsule style as the shelf and quick-menu legends.
+///
+/// The row shrinks until it fits `width`; the arrow caps keep their fixed size
+/// because they are glyphs, not type.
+pub fn draw_hint_bar(face: &mut UndoFace, x: f32, y: f32, width: f32, hints: &[(HintCap<'_>, &str)]) {
+    if hints.is_empty() {
+        return;
+    }
+    let gap = 12.0_f32;
+    let build = |px: f32| -> Vec<UndoFace> {
+        hints
+            .iter()
+            .map(|(cap, label)| match cap {
+                HintCap::Key(key) => hint_face_sized(key, label, px),
+                HintCap::Arrows => arrows_hint_face(label),
+                HintCap::VerticalArrows => vertical_arrows_hint_face(label),
+            })
+            .collect()
+    };
+    let total = |faces: &[UndoFace]| -> f32 {
+        faces.iter().map(|f| f.w as f32).sum::<f32>() + gap * faces.len().saturating_sub(1) as f32
+    };
+    let mut px = 17.0_f32;
+    let mut faces = build(px);
+    while total(&faces) > width && px > 13.0 {
+        px -= 1.0;
+        faces = build(px);
+    }
+    let row_h = faces.iter().map(|f| f.h).max().unwrap_or(HINT_H);
+    let mut at = x + ((width - total(&faces)) / 2.0).max(0.0);
+    for hint in &faces {
+        let top = y + row_h.saturating_sub(hint.h) as f32 / 2.0;
+        stamp(face, hint, at.round() as i32, top.round() as i32);
+        at += hint.w as f32 + gap;
+    }
+}
+
 pub(crate) fn blit(dst: &mut [u8], dst_w: u32, src: &[u8], src_w: u32, src_h: u32, x: u32, y: u32) {
     for row in 0..src_h {
         let from = ((row * src_w) * 4) as usize;

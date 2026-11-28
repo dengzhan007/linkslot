@@ -79,8 +79,8 @@ pub fn rotate_ccw(xrgb: &[u8], w: u32, h: u32, out: &mut Vec<u8>) -> bool {
     // Counter-clockwise: dst(x, y) = src(w - 1 - y, x).
     for dy in 0..w {
         for dx in 0..h {
-            let src = ((dx * w + (w - 1 - dy)) * 4) as usize;
-            let dst = ((dy * h + dx) * 4) as usize;
+            let src = (dx * w + (w - 1 - dy)) * 4;
+            let dst = (dy * h + dx) * 4;
             out[dst..dst + 4].copy_from_slice(&xrgb[src..src + 4]);
         }
     }

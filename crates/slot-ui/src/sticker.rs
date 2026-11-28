@@ -326,15 +326,21 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         132.0,
         24.0,
     );
-    line(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.about.hint"),
         170.0,
-        432.0,
-        380.0,
-        10.0,
-        8.0,
-        sw::ink_dim(),
+        426.0,
+        340.0,
+        &[
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.quick.about.key_short"),
+            ),
+            (
+                crate::plate::HintCap::Key("长按 A"),
+                slot_i18n::t(lang, "device.quick.about.key_long"),
+            ),
+        ],
     );
 
     face

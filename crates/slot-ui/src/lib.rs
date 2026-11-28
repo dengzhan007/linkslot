@@ -98,7 +98,7 @@ pub use link_art::{
 pub use plate::{
     arrows_hint_face, arrows_hint_width, cap_width, centred_hints, hint_face, hint_face_ink, hint_quad, hint_row,
     hint_width, large_word_face, slot_name_face, title_face, vertical_arrows_hint_face,
-    vertical_arrows_hint_width, status_face, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
+    draw_hint_bar, stamp, HintCap, vertical_arrows_hint_width, status_face, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
     ARROW_GAP, CAP,
     CAP_GAP,
     HINT_EDGE, HINT_GAP, HINT_H, LEGEND_GAP, TITLE_H, TITLE_W,

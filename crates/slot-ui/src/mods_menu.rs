@@ -148,16 +148,29 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
 }
 
 fn hint(face: &mut UndoFace, lang: Language) {
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         face,
-        slot_i18n::t(lang, "device.app.mods.hint"),
-        18.0,
-        13.0,
         SIDE,
         HINT_TOP,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.mods.key_select"),
+            ),
+            (
+                crate::plate::HintCap::Arrows,
+                slot_i18n::t(lang, "device.app.mods.key_priority"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.mods.key_toggle"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.mods.key_back"),
+            ),
+        ],
     );
 }
 
