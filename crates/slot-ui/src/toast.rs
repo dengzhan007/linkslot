@@ -50,6 +50,8 @@ pub enum Toast {
     LinkWaiting,
     /// Every shortcut went back to its factory chord.
     ShortcutsReset,
+    /// A machine's key map went back to the default map.
+    ControlsReset,
     /// The joiner's clock was set from the host's on connect.
     ClockSynced,
     /// The joiner accepted an invite and is switching carts.
@@ -80,7 +82,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 48] = [
+    const FIXED: [Toast; 49] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -111,6 +113,7 @@ impl Toast {
         Toast::LinkJoined,
         Toast::LinkWaiting,
         Toast::ShortcutsReset,
+        Toast::ControlsReset,
         Toast::ClockSynced,
         Toast::Following,
         Toast::HostRestarted,
@@ -233,6 +236,7 @@ impl Toast {
             Toast::LinkJoined => slot_i18n::t(lang, "device.toast.link_joined"),
             Toast::LinkWaiting => slot_i18n::t(lang, "device.toast.link_waiting"),
             Toast::ShortcutsReset => slot_i18n::t(lang, "device.toast.shortcuts_reset"),
+            Toast::ControlsReset => slot_i18n::t(lang, "device.toast.controls_reset"),
             Toast::ClockSynced => slot_i18n::t(lang, "device.toast.clock_synced"),
             Toast::Following => slot_i18n::t(lang, "device.toast.following"),
             Toast::HostRestarted => slot_i18n::t(lang, "device.toast.host_restarted"),

@@ -226,13 +226,15 @@ pub enum QuickRow {
     ControlPlatformNeogeo,
     /// 主界面按键 → 收藏夹: the L2 jump to the Favorites rack.
     ShelfJump,
+    /// 按键映射页最后一行：这个机种的全部按键恢复默认。
+    ControlReset,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 97] = [
+    pub const ALL: [QuickRow; 98] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -330,6 +332,7 @@ impl QuickRow {
         QuickRow::ControlPlatformArcade,
         QuickRow::ControlPlatformNeogeo,
         QuickRow::ShelfJump,
+        QuickRow::ControlReset,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -442,7 +445,7 @@ impl QuickRow {
         QuickRow::ControlPlatformNeogeo,
     ];
 
-    pub const CONTROLS: [QuickRow; 13] = [
+    pub const CONTROLS: [QuickRow; 14] = [
         QuickRow::ControlUp,
         QuickRow::ControlDown,
         QuickRow::ControlLeft,
@@ -456,6 +459,7 @@ impl QuickRow {
         QuickRow::ControlTurboA,
         QuickRow::ControlTurboB,
         QuickRow::ControlPreset,
+        QuickRow::ControlReset,
     ];
 
     pub const GAME: [QuickRow; 5] = [
@@ -596,6 +600,7 @@ impl QuickRow {
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
             | QuickRow::ShortcutReset => &QuickRow::SHORTCUTS,
+            QuickRow::ControlReset => &QuickRow::CONTROLS,
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -714,7 +719,7 @@ impl QuickRow {
             QuickRow::ShelfFav => MenuIcon::Star,
             QuickRow::ShelfJump => MenuIcon::FavoritesJump,
             QuickRow::ShortcutMap => MenuIcon::Map,
-            QuickRow::ShortcutReset => MenuIcon::Reset,
+            QuickRow::ShortcutReset | QuickRow::ControlReset => MenuIcon::Reset,
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -823,6 +828,7 @@ impl QuickRow {
             QuickRow::ShelfNext => "device.quick.label.shelf_next",
             QuickRow::ShelfFav => "device.quick.label.shelf_fav",
             QuickRow::ShelfJump => "device.quick.label.shelf_jump",
+            QuickRow::ControlReset => "device.quick.label.control_reset",
             QuickRow::ShortcutMap => "device.quick.label.shortcut_map",
             QuickRow::ShortcutSaveState => "device.quick.label.shortcut_save_state",
             QuickRow::ShortcutLoadState => "device.quick.label.shortcut_load_state",
@@ -988,7 +994,8 @@ impl QuickRow {
             | QuickRow::ControlR
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
-            | QuickRow::ControlPreset => Some(QuickRow::ControlPlatformDefault),
+            | QuickRow::ControlPreset
+            | QuickRow::ControlReset => Some(QuickRow::ControlPlatformDefault),
             QuickRow::ControlPlatformDefault
             | QuickRow::ControlPlatformGba
             | QuickRow::ControlPlatformGb
@@ -1111,8 +1118,11 @@ pub enum QuickValue {
     SyncAll,
     SyncState,
     SyncSav,
-    /// A per-platform resume switch that follows the global default.
+    /// A per-platform resume switch that follows the global default, and the
+    /// machine rows of the mapping page when a machine has no map of its own.
     Follow,
+    /// A machine that carries its own adjusted key map.
+    Tuned,
     /// A shortcut that was turned off: no chording will fire it.
     Unbound,
     /// The palette that is already selected in the theme list.
@@ -1126,7 +1136,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 37] = [
+    pub const ALL: [QuickValue; 38] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1159,6 +1169,7 @@ impl QuickValue {
         QuickValue::SyncState,
         QuickValue::SyncSav,
         QuickValue::Follow,
+        QuickValue::Tuned,
         QuickValue::Unbound,
         QuickValue::ThemeCurrent,
         QuickValue::ThemePick,
@@ -1262,6 +1273,7 @@ impl QuickValue {
             QuickValue::SyncState => slot_i18n::t(lang, "device.quick.value.sync_state"),
             QuickValue::SyncSav => slot_i18n::t(lang, "device.quick.value.sync_sav"),
             QuickValue::Follow => slot_i18n::t(lang, "device.quick.value.follow"),
+            QuickValue::Tuned => slot_i18n::t(lang, "device.quick.value.tuned"),
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
             QuickValue::ThemePick => slot_i18n::t(lang, "device.quick.value.theme_pick"),

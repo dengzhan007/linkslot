@@ -516,6 +516,96 @@ fn the_shelf_key_page_also_lists_the_l2_favourites_jump() {
     assert!(text.contains("favorites=r2\n"), "{text}");
 }
 
+/// A per-platform row must only move that platform's map: the fallback map and
+/// the other machines keep their own bindings.
+#[test]
+fn a_platform_mapping_only_moves_that_platform() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+
+    let fallback_before = {
+        // The default page shows the fallback map.
+        open_at(&mut a, QuickRow::ControlPlatformDefault);
+        press(&mut a, Btn::A);
+        a.quick_value(QuickRow::ControlUp)
+    };
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Right);
+    let gba_after = a.quick_value(QuickRow::ControlUp);
+    assert_ne!(
+        gba_after, fallback_before,
+        "the GBA row did not move"
+    );
+
+    // The fallback page still shows the old value...
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_value(QuickRow::ControlUp),
+        fallback_before,
+        "editing GBA changed the fallback map"
+    );
+    // ...and the file keeps the GBA section.
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("[GBA]"), "the per-platform section is missing:\n{text}");
+}
+
+/// 恢复默认按键: the machine page drops its own map and follows the fallback
+/// again, and the machine list says so before and after.
+#[test]
+fn the_reset_row_drops_a_machines_own_key_map() {
+    let (d, mut a, _) = on_carousel();
+    // The list starts on "默认" for a machine without a map of its own.
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Follow),
+        "a fresh GBA is not marked as following the default map"
+    );
+
+    // Give GBA its own map.
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Right);
+    let tuned = a.quick_value(QuickRow::ControlUp);
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Tuned),
+        "the GBA row does not say it was adjusted"
+    );
+
+    // Reset it from that machine's mapping page: enter it, then walk down to
+    // the reset row (open_at would re-enter through the default page).
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    for _ in 0..QuickRow::ControlReset.position() {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlReset));
+    press(&mut a, Btn::A);
+
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Follow),
+        "the reset did not put GBA back on the default map"
+    );
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    assert_ne!(
+        a.quick_value(QuickRow::ControlUp),
+        tuned,
+        "the GBA mapping kept the adjusted row"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(
+        !text.contains("[GBA]"),
+        "the reset left the GBA section behind:\n{text}"
+    );
+}
+
 #[test]
 fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
     let (d, mut a, _) = on_carousel();

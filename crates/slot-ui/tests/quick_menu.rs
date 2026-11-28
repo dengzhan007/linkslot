@@ -484,6 +484,7 @@ fn the_values_read_as_the_menu_prints_them() {
             "仅即时存档",
             "仅电池存档",
             "默认",
+            "自定义",
             "无",
             "当前",
             "选择",

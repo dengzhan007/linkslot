@@ -4993,6 +4993,28 @@ impl App {
         }
     }
 
+    /// 「恢复默认按键」: the machine page drops its override and follows the
+    /// fallback map again; the fallback page restores the factory bindings while
+    /// keeping every machine's own map.
+    fn reset_controls(&mut self) {
+        match self.controls_platform {
+            Some(platform) => self.controls.clear_platform(platform),
+            None => {
+                let factory = slot_store::Controls::default();
+                for button in slot_store::GameButton::CONFIGURED {
+                    self.controls.set_game(button, factory.game(button));
+                }
+            }
+        }
+        self.controls_reload = true;
+        if let Some(root) = &self.root {
+            if let Err(error) = slot_store::write_controls(root, &self.controls) {
+                eprintln!("slot: control bindings: {error}");
+            }
+        }
+        self.hud.toast(Toast::ControlsReset, self.now());
+    }
+
     /// 「重置快捷键」: every shortcut back to the factory chord.
     fn reset_shortcuts(&mut self) {
         self.shortcuts = slot_store::ShortcutKeys::default();
@@ -5146,15 +5168,27 @@ impl App {
         // 按键映射 → 机种: the row itself carries no value; the marker is the
         // "customised" badge the mapping page shows.
         match row {
-            QuickRow::ControlPlatformDefault
-            | QuickRow::ControlPlatformGba
+            // 按键映射 → 机种: says whether that machine carries its own map
+            // (自定义) or still follows the fallback (默认).  The fallback row
+            // itself has no state of its own.
+            QuickRow::ControlPlatformGba
             | QuickRow::ControlPlatformGb
             | QuickRow::ControlPlatformGbc
             | QuickRow::ControlPlatformFc
             | QuickRow::ControlPlatformSfc
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
-            | QuickRow::ControlPlatformNeogeo => None,
+            | QuickRow::ControlPlatformNeogeo => {
+                let platform = Self::control_platform_of(row)??;
+                Some(if self.controls.platform_custom(platform) {
+                    QuickValue::Tuned
+                } else {
+                    QuickValue::Follow
+                })
+            }
+            QuickRow::ControlPlatformDefault => None,
+            // 恢复默认按键: the row acts on A, it has no value column.
+            QuickRow::ControlReset => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::ColourCorrection => Some(QuickValue::flag(self.state.colour_correction)),
@@ -9919,6 +9953,7 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
+            QuickRow::ControlReset => self.reset_controls(),
             QuickRow::DateTime => {
                 self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
             }
@@ -11809,6 +11844,7 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
+            QuickRow::ControlReset => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {
