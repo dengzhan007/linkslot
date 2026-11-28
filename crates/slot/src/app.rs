@@ -2155,6 +2155,10 @@ pub struct App {
     arcade_boards: Vec<Cart>,
     /// 从主界面 START 进入游戏时记住来源平台：退出要回主界面而不是书架，
     /// 且不能污染卡带续玩指针（见 `record_cart`）。
+    /// The cabinet screen, parked while the quick menu is open over it.  M on
+    /// the arcade screen used to be swallowed; closing the menu now returns to
+    /// the cabinet instead of dropping to the shelf.
+    arcade_paused: Option<crate::arcade::ArcadeScreen>,
     arcade_return: Option<Platform>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
@@ -2910,6 +2914,7 @@ impl App {
             arcade_catalog: None,
             arcade_systems: Vec::new(),
             arcade_boards: Vec::new(),
+            arcade_paused: None,
             arcade_return: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
@@ -3989,7 +3994,9 @@ impl App {
                     Action::GbaDown(Btn::Select) => self.arcade_coin(),
                     Action::GbaDown(Btn::Start) => self.arcade_start(),
                     Action::GbaUp(Btn::B) => self.arcade_back(),
-                    // 其余键（含 ←/→、A、X、Y、MENU）在 attract 里不响应。
+                    // The menu still opens over the attract loop.
+                    Action::QuickMenu | Action::GameMenu => self.pause_arcade_into_menu(),
+                    // 其余键（含 ←/→、A、X、Y）在 attract 里不响应。
                     _ => {}
                 }
                 return;
@@ -3997,8 +4004,14 @@ impl App {
             ArcadeStage::Main => {}
         }
         let key = match action {
-            Action::ShelfLeft | Action::GbaDown(Btn::Left) => ArcadeKey::Left,
-            Action::ShelfRight | Action::GbaDown(Btn::Right) => ArcadeKey::Right,
+            // Boards switch on the shoulders, like every rack on the shelf.
+            // Left/Right are not board keys any more.
+            Action::GbaDown(Btn::L1) | Action::ShelfLeft => ArcadeKey::Left,
+            Action::GbaDown(Btn::R1) | Action::ShelfRight => ArcadeKey::Right,
+            Action::QuickMenu | Action::GameMenu => {
+                self.pause_arcade_into_menu();
+                return;
+            }
             Action::GbaUp(Btn::X) => ArcadeKey::Filter,
             Action::GbaUp(Btn::Y) | Action::FfStart => ArcadeKey::Favorite,
             Action::GbaUp(Btn::B) => ArcadeKey::Back,
@@ -4035,6 +4048,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// M on the cabinet screen: park the screen and open the quick menu over it.
+    /// Closing the menu comes back here instead of to the shelf.
+    fn pause_arcade_into_menu(&mut self) {
+        let Phase::Arcade { screen } = std::mem::replace(&mut self.phase, Phase::Shelf) else {
+            return;
+        };
+        self.arcade_paused = Some(screen);
+        self.open_quick_menu();
     }
 
     /// SELECT：投币（只在 attract 生效）。
@@ -8275,7 +8298,13 @@ impl App {
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 self.phase = match row.parent() {
                     Some(row) => Phase::QuickMenu { row },
-                    None => Phase::Shelf,
+                    None => match self.arcade_paused.take() {
+                        // Only return to a cabinet whose pack is still there.
+                        Some(screen) if self.hosted.contains(&screen.platform) => {
+                            Phase::Arcade { screen }
+                        }
+                        _ => Phase::Shelf,
+                    },
                 };
                 return;
             }
@@ -22891,6 +22920,101 @@ mod control_platform_tests {
         assert!(
             matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROL_PLATFORMS.contains(&row)),
             "B did not return to the 机种 list: {:?}",
+            app.phase
+        );
+    }
+}
+
+#[cfg(test)]
+mod arcade_key_tests {
+    use super::*;
+
+    fn cart(platform: Platform, stem: &str) -> Cart {
+        Cart {
+            platform,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn cabinet_app() -> App {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        app.hosted = vec![Platform::Arcade];
+        app.arcade_boards = vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+            cart(Platform::Arcade, "ffight"),
+        ];
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+        app
+    }
+
+    fn board_index(app: &App) -> usize {
+        match &app.phase {
+            Phase::Arcade { screen } => screen.index,
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shoulders_switch_boards_and_left_right_no_longer_do() {
+        let mut app = cabinet_app();
+        assert_eq!(board_index(&app), 0);
+
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        assert_eq!(board_index(&app), 2, "L1 did not step back a board");
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(board_index(&app), 0, "R1 did not step forward a board");
+
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(board_index(&app), 0, "right still moves the board cursor");
+        app.arcade_input(Action::GbaDown(Btn::Left));
+        assert_eq!(board_index(&app), 0, "left still moves the board cursor");
+    }
+
+    #[test]
+    fn m_opens_the_menu_over_the_cabinet_and_returns_to_it() {
+        let mut app = cabinet_app();
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(board_index(&app), 1);
+
+        app.arcade_input(Action::QuickMenu);
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { .. }),
+            "M did not open the menu on the cabinet screen: {:?}",
+            app.phase
+        );
+        assert!(app.arcade_paused.is_some(), "the cabinet screen was not kept");
+
+        app.quick_menu_input(QuickRow::MAIN[0], Action::GbaDown(Btn::B));
+        assert!(
+            matches!(app.phase, Phase::Arcade { .. }),
+            "closing the menu dropped out of the cabinet: {:?}",
+            app.phase
+        );
+        assert_eq!(board_index(&app), 1, "the board selection was lost");
+    }
+
+    #[test]
+    fn the_menu_closes_to_the_shelf_when_the_pack_vanished() {
+        let mut app = cabinet_app();
+        app.arcade_input(Action::QuickMenu);
+        assert!(matches!(app.phase, Phase::QuickMenu { .. }));
+
+        // The platform pack is uninstalled while the menu is open.
+        app.hosted.clear();
+        app.quick_menu_input(QuickRow::MAIN[0], Action::GbaDown(Btn::B));
+        assert!(
+            matches!(app.phase, Phase::Shelf),
+            "a cabinet with no pack came back: {:?}",
             app.phase
         );
     }

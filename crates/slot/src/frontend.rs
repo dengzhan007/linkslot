@@ -917,7 +917,7 @@ impl Frontend {
         // 柜子上（书架里停住时）：A 进入，←→ 选柜。
         let cabinet_left = sized_legend_faces(
             compositor,
-            &[("←→", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
+            &[("L1/R1", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
         );
         let cabinet_right = sized_legend_faces(
             compositor,
@@ -944,7 +944,7 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
@@ -1384,7 +1384,7 @@ impl Frontend {
         // 柜子上（书架里停住时）：A 进入，←→ 选柜。
         let cabinet_left = sized_legend_faces(
             compositor,
-            &[("←→", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
+            &[("L1/R1", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
         );
         let cabinet_right = sized_legend_faces(
             compositor,
@@ -1398,10 +1398,11 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
                 ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
-                ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
+                // X 筛选 is not hinted: the filter chips are already on screen,
+                // and the six-hint row collided with FREE PLAY.
                 ("START", slot_i18n::t(lang, "device.app.arcade.service")),
             ],
         );
