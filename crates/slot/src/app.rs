@@ -21263,6 +21263,27 @@ impl App {
             eprintln!("slot: save: {e}");
             return;
         }
+        // Only tell the player it is saved once the ring can list it back.  A
+        // toast that outlives a failed or misdirected write is worse than no
+        // toast at all.
+        let listed = ring
+            .list()
+            .map(|entries| entries.iter().any(|entry| entry.stamp == stamp))
+            .unwrap_or(false);
+        if !listed {
+            eprintln!(
+                "slot: save: wrote {stamp} but the ring does not list it ({} bytes -> {})",
+                state.len(),
+                ring.dir().display()
+            );
+            self.refuse();
+            return;
+        }
+        eprintln!(
+            "slot: save: {} bytes as {stamp} -> {}",
+            state.len(),
+            ring.dir().display()
+        );
         self.hud.toast(Toast::StateSaved, self.now());
         self.pending = Some((PendingUndo::Save { stamp, evicted }, self.now()));
     }

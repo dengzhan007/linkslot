@@ -350,6 +350,12 @@ impl Session {
                             actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                             self.app.dismiss_in_game_menu();
                         }
+                        // One line per custom shortcut press: when a stray
+                        // binding makes START save a state, the log says so.
+                        eprintln!(
+                            "slot: shortcut: {action:?} from {btn:?} (select={} menu={})",
+                            self.select_down, self.menu_down
+                        );
                         self.custom_held.push((btn, action));
                         actions.push(action);
                         continue;

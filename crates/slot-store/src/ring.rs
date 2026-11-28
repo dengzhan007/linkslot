@@ -46,6 +46,12 @@ impl StateRing {
         }
     }
 
+    /// Where this ring writes, for the logs (a state that lands under another
+    /// core's folder is invisible to the running game's list).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn push(&self, state: &[u8], thumb_png: &[u8], stamp: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         atomic_write(&self.path(stamp, THUMB_EXT), thumb_png)?;
