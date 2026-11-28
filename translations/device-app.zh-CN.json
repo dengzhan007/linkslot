@@ -460,7 +460,7 @@
     "device.app.link_band.current": "当前",
     "device.app.link_band.hint": "两端必须选择同一档；切换后新建联机生效",
     "device.app.wifi.need_detail": "当前未连接 Wi-Fi，请先在「网络 → WiFi 连接」中连接，再回来开始联机。",
-    "device.app.shelf.jump_favorites": "收藏",
+    "device.app.shelf.jump_favorites": "收藏夹",
     "device.app.folder.mode": "文件夹模式",
     "device.app.folder.hold": "按住 SELECT 切换文件夹",
     "device.app.folder.search": "搜索：{folder}",

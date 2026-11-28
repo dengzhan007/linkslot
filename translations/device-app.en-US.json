@@ -460,7 +460,7 @@
     "device.app.link_band.current": "Current",
     "device.app.link_band.hint": "Both handhelds must choose the same band; applies to new links",
     "device.app.wifi.need_detail": "Wi-Fi is not connected. Connect it under \"Network → Wi-Fi\" and try linking again.",
-    "device.app.shelf.jump_favorites": "Favorites",
+    "device.app.shelf.jump_favorites": "Favourites",
     "device.app.folder.mode": "Folder mode",
     "device.app.folder.hold": "Hold SELECT to switch folders",
     "device.app.folder.search": "Search: {folder}",

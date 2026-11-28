@@ -900,11 +900,14 @@ impl Frontend {
         self.session
             .app_mut()
             .set_wifi_face(wifi_id, wifi_w, wifi_h);
+        // L2 jumps straight to the Favorites rack (Action::RewindStart on the
+        // shelf), so the legend has to advertise it next to sync and search.
         let shelf_left = sized_legend_faces(
             compositor,
             &[
                 ("Y", slot_i18n::t(lang, "device.app.shelf.hold_sync")),
                 ("X", slot_i18n::t(lang, "device.app.shelf.search")),
+                ("L2", slot_i18n::t(lang, "device.app.shelf.jump_favorites")),
             ],
         );
         let shelf_right = sized_legend_faces(
