@@ -3,6 +3,7 @@
   "language": "en-US",
   "strings": {
     "device.quick.about.author": "Author: {author}",
+    "device.quick.about.back_label": "Back",
     "device.quick.about.back": "B / M back",
     "device.quick.about.build": "Build: {serial}{dirty} · {date}",
     "device.quick.about.build_short": "Build {serial}{dirty} · {date}",

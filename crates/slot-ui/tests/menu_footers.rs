@@ -131,6 +131,33 @@ fn the_vertical_dpad_cap_shows_two_separate_arrows() {
     assert!(face.rgba[at] > 0xE0, "the keycap fill is not cream");
 }
 
+/// 热点频段 used to end in three dim text labels; it is a keycap bar now.
+#[test]
+fn the_hotspot_band_footer_is_a_keycap_bar() {
+    let face = slot_ui::navigation::band_menu(0, 1, true, slot_ui::Language::ZhCn);
+    let caps = bright(&face, 24, 420, 672, 40);
+    assert!(caps > 400, "the band footer has no keycap bar ({caps} bright pixels)");
+}
+
+/// 关于 closed with a grey pill holding "B / M 返回"; both pages draw a keycap
+/// instead now.
+#[test]
+fn the_about_footer_uses_keycaps_for_b_and_m() {
+    let fields = slot_ui::AboutFields {
+        serial: "ABCDEF0",
+        date: "2026-11-29 00:10",
+        dirty: false,
+        device: "RG34XX",
+    };
+    let face = slot_ui::about_face(&fields, slot_ui::Language::ZhCn);
+    // The right-hand close hint sits at x=470..692, y=426..450.
+    let close = bright(&face, 470, 426, 222, 26);
+    assert!(close > 200, "the B/M close hint is not a keycap ({close} bright pixels)");
+    // The A / 长按 A hints on the left are keycaps too.
+    let left = bright(&face, 160, 426, 320, 26);
+    assert!(left > 200, "the A hints are not keycaps ({left} bright pixels)");
+}
+
 #[test]
 fn an_empty_bar_draws_nothing() {
     let mut face = slot_ui::UndoFace {

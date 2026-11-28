@@ -3,6 +3,7 @@
   "language": "zh-CN",
   "strings": {
     "device.quick.about.author": "作者：{author}",
+    "device.quick.about.back_label": "返回",
     "device.quick.about.back": "B / M 返回",
     "device.quick.about.build": "构建：{serial}{dirty} · {date}",
     "device.quick.about.build_short": "构建 {serial}{dirty} · {date}",

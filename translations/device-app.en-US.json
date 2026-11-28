@@ -196,6 +196,7 @@
     "device.app.transfer.hint_nav": "Up/down select",
     "device.app.transfer.hint_confirm": "A Confirm",
     "device.app.transfer.hint_back": "B Back",
+    "device.app.common.select": "Select",
     "device.app.common.confirm": "Confirm",
     "device.app.transfer.failed": "Cartridge transfer failed",
     "device.app.transfer.join": "Join Match",

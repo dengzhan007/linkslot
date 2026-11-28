@@ -443,16 +443,15 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
         );
         y += 40.0;
     }
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.notice_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[(
+            crate::plate::HintCap::Key("A/B"),
+            slot_i18n::t(lang, "device.app.common.back"),
+        )],
     );
     face
 }
@@ -568,21 +567,27 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
         [dim[0], dim[1], dim[2]],
     );
 
-    let hint = [
-        ("device.app.transfer.hint_nav", 48.0),
-        ("device.app.transfer.hint_confirm", 180.0),
-        ("device.app.transfer.hint_back", 330.0),
-    ];
-    for (key, x) in hint {
-        kb::draw_text(
-            &mut face,
-            slot_i18n::t(lang, key),
-            12.0,
-            x,
-            HINT_Y + 8.0,
-            [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
-        );
-    }
+    // The same cream keycaps as every other footer in the menu.
+    crate::plate::draw_hint_bar(
+        &mut face,
+        SIDE,
+        HINT_Y,
+        OUT_W as f32 - 2.0 * SIDE,
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
+    );
     face
 }
 

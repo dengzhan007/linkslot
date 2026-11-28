@@ -118,21 +118,6 @@ fn draw_panel(face: &mut UndoFace) {
     sw::fill_round(face, 25.0, 89.0, 670.0, 334.0, 11.0, sw::surface());
 }
 
-fn hint_pill(face: &mut UndoFace, text: &str, x: f32, y: f32, w: f32, h: f32) {
-    sw::fill_round(face, x, y, w, h, 6.0, sw::surface_border());
-    sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 5.0, sw::surface());
-    kb::draw_box(
-        face,
-        text,
-        10.0,
-        8.0,
-        x + 1.0,
-        y + 1.0,
-        w - 2.0,
-        h - 2.0,
-        sw::ink_dim(),
-    );
-}
 
 pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
@@ -318,13 +303,17 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         8.0,
         sw::ink_dim(),
     );
-    hint_pill(
+    // B and M close this page: draw them as a real keycap instead of the old
+    // grey pill with dim type.
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.about.back"),
-        540.0,
-        430.0,
-        132.0,
-        24.0,
+        470.0,
+        426.0,
+        222.0,
+        &[(
+            crate::plate::HintCap::Key("B/M"),
+            slot_i18n::t(lang, "device.quick.about.back_label"),
+        )],
     );
     crate::plate::draw_hint_bar(
         &mut face,
@@ -448,13 +437,17 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         8.0,
         sw::ink_dim(),
     );
-    hint_pill(
+    // B and M close this page: draw them as a real keycap instead of the old
+    // grey pill with dim type.
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.about.back"),
-        540.0,
-        430.0,
-        132.0,
-        24.0,
+        470.0,
+        426.0,
+        222.0,
+        &[(
+            crate::plate::HintCap::Key("B/M"),
+            slot_i18n::t(lang, "device.quick.about.back_label"),
+        )],
     );
     // Only B/M returns from this page; the right-hand key hint already says so.
     face

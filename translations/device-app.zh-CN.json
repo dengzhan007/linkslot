@@ -196,6 +196,7 @@
     "device.app.transfer.hint_nav": "上下选择",
     "device.app.transfer.hint_confirm": "A 确认",
     "device.app.transfer.hint_back": "B 返回",
+    "device.app.common.select": "选择",
     "device.app.common.confirm": "确认",
     "device.app.transfer.failed": "卡带传输失败",
     "device.app.transfer.join": "加入匹配",
