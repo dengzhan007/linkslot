@@ -1906,6 +1906,9 @@ pub struct App {
     shortcuts: ShortcutKeys,
     controls: Controls,
     controls_reload: bool,
+    /// Which platform's map the 按键映射 page edits.  `None` is the fallback
+    /// entry (按键映射 → 默认), which every platform without its own map uses.
+    controls_platform: Option<Platform>,
     shortcut_reload: bool,
     play_held: Option<Millis>,
     /// A on the About page; held for [`ABOUT_DEBUG_HOLD_MS`] to enable debug logs.
@@ -2059,6 +2062,9 @@ pub struct App {
     undo_face: Option<TexId>,
     clock_faces: Option<(TexId, TexId)>,
     quick_menu_faces: Option<QuickMenuFaces>,
+    /// 机种 names for the 按键映射 page's chip: default first, then
+    /// `Platform::ALL` in order.
+    quick_platform_faces: Vec<(TexId, u32, u32)>,
     quick_clock_faces: Option<[(TexId, u32, u32); 2]>,
     quick_mods_faces: Option<[(TexId, u32, u32); 2]>,
     quick_version_faces: Option<[(TexId, u32, u32); 2]>,
@@ -2706,6 +2712,7 @@ impl App {
             shortcuts: ShortcutKeys::default(),
             controls: Controls::default(),
             controls_reload: false,
+            controls_platform: None,
             shortcut_reload: false,
             play_held: None,
             about_hold: None,
@@ -2830,6 +2837,7 @@ impl App {
             undo_face: None,
             clock_faces: None,
             quick_menu_faces: None,
+            quick_platform_faces: Vec::new(),
             quick_clock_faces: None,
             quick_mods_faces: None,
             quick_version_faces: None,
@@ -4541,7 +4549,10 @@ impl App {
     }
 
     fn control_value(&self, button: GameButton) -> Option<QuickValue> {
-        let binding = self.controls.game(button)?;
+        let binding = match self.controls_platform {
+            Some(platform) => self.controls.game_for(platform, button),
+            None => self.controls.game(button),
+        }?;
         binding
             .modifier
             .is_none()
@@ -4549,11 +4560,13 @@ impl App {
     }
 
     fn change_control(&mut self, button: GameButton, right: bool) {
-        let current = self
-            .controls
-            .game(button)
-            .map(|b| b.button)
-            .unwrap_or(Device::A);
+        let platform = self.controls_platform;
+        let current = match platform {
+            Some(platform) => self.controls.game_for(platform, button),
+            None => self.controls.game(button),
+        }
+        .map(|b| b.button)
+        .unwrap_or(Device::A);
         let at = Device::ALL
             .iter()
             .position(|d| *d == current)
@@ -4565,12 +4578,18 @@ impl App {
         }];
         let duplicate = GameButton::ALL.into_iter().any(|other| {
             other != button
-                && self
-                    .controls
-                    .game(other)
-                    .is_some_and(|binding| binding.button == to)
+                && match platform {
+                    Some(platform) => self.controls.game_for(platform, other),
+                    None => self.controls.game(other),
+                }
+                .is_some_and(|binding| binding.button == to)
         });
-        self.controls.set_game(button, Binding::plain(to));
+        // Editing one button seeds the platform's map from the fallback first,
+        // so the other thirteen rows keep their bindings.
+        if let Some(platform) = platform {
+            self.controls.seed_platform(platform);
+        }
+        self.controls.set_game_for(platform, button, Binding::plain(to));
         self.controls_reload = true;
         if duplicate {
             self.hud.toast(Toast::Duplicate, self.now());
@@ -4883,8 +4902,34 @@ impl App {
         }
     }
 
+    /// The 机种 chip on the mapping page: which platform's map is on screen.
+    fn quick_platform_chip(&self) -> Option<(TexId, u32, u32)> {
+        let Phase::QuickMenu { row } = self.phase else {
+            return None;
+        };
+        if !QuickRow::CONTROLS.contains(&row) {
+            return None;
+        }
+        let index = match self.controls_platform {
+            None => 0,
+            Some(platform) => 1 + Platform::ALL.iter().position(|p| *p == platform)?,
+        };
+        self.quick_platform_faces.get(index).copied()
+    }
+
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
+        // 按键映射 → 机种: the row itself carries no value; the marker is the
+        // "customised" badge the mapping page shows.
         match row {
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::ColourCorrection => Some(QuickValue::flag(self.state.colour_correction)),
@@ -4981,6 +5026,10 @@ impl App {
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
             | QuickRow::Masks => None,
         }
+    }
+
+    pub fn set_quick_platform_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.quick_platform_faces = faces;
     }
 
     pub fn set_quick_menu_faces(&mut self, faces: QuickMenuFaces) {
@@ -9562,6 +9611,22 @@ impl App {
         (summary, done, total)
     }
 
+    /// The platform a 按键映射 row edits: `None` is the fallback map.
+    fn control_platform_of(row: QuickRow) -> Option<Option<Platform>> {
+        match row {
+            QuickRow::ControlPlatformDefault => Some(None),
+            QuickRow::ControlPlatformGba => Some(Some(Platform::Gba)),
+            QuickRow::ControlPlatformGb => Some(Some(Platform::Gb)),
+            QuickRow::ControlPlatformGbc => Some(Some(Platform::Gbc)),
+            QuickRow::ControlPlatformFc => Some(Some(Platform::Fc)),
+            QuickRow::ControlPlatformSfc => Some(Some(Platform::Sfc)),
+            QuickRow::ControlPlatformMd => Some(Some(Platform::Md)),
+            QuickRow::ControlPlatformArcade => Some(Some(Platform::Arcade)),
+            QuickRow::ControlPlatformNeogeo => Some(Some(Platform::Neogeo)),
+            _ => None,
+        }
+    }
+
     fn open_quick_row(&mut self, row: QuickRow) {
         // Opening 画面 itself only shows the display panel; the mask
         // directories are needed when the user actually enters 遮罩. Scanning
@@ -9572,7 +9637,25 @@ impl App {
         if let Some(shortcut) = Self::shortcut_row(row) {
             return self.begin_shortcut_capture(shortcut);
         }
+        // 按键映射 → 机种 → (that platform's mapping page).
+        if let Some(platform) = Self::control_platform_of(row) {
+            self.controls_platform = platform;
+            self.phase = Phase::QuickMenu {
+                row: QuickRow::ControlUp,
+            };
+            return;
+        }
         match row {
+            // Handled above: they open the mapping page for their platform.
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::DateTime => {
                 self.phase = clock_screen(self.utc_secs(), self.state.utc_offset_min, true);
             }
@@ -11451,6 +11534,17 @@ impl App {
         }
         let s = &mut self.state;
         match row {
+            // The platform rows only open a page; left/right has nothing to
+            // change there.
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {
@@ -12859,6 +12953,7 @@ impl App {
                     sfc_mask_value: self.sfc_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
+                    platform_chip: self.quick_platform_chip(),
                     faces: self.quick_menu_faces.as_ref(),
                 }
                 .draw(out);
@@ -22705,5 +22800,71 @@ mod transfer_nav_tests {
         assert!(matches!(app.phase, Phase::Shelf));
         app.close_cart_transfer();
         assert!(matches!(app.phase, Phase::Shelf));
+    }
+}
+
+#[cfg(test)]
+mod control_platform_tests {
+    use super::*;
+
+    #[test]
+    fn a_platform_row_opens_the_mapping_page_for_that_platform() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::ButtonLayout,
+        };
+        app.open_quick_row(QuickRow::ControlPlatformGba);
+        assert_eq!(app.controls_platform, Some(Platform::Gba));
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROLS.contains(&row)),
+            "the platform row did not open the mapping page: {:?}",
+            app.phase
+        );
+    }
+
+    #[test]
+    fn the_default_entry_edits_the_fallback_map() {
+        let mut app = App::new(Vec::new());
+        app.controls_platform = Some(Platform::Gb);
+        app.open_quick_row(QuickRow::ControlPlatformDefault);
+        assert_eq!(app.controls_platform, None);
+    }
+
+    #[test]
+    fn editing_one_platform_leaves_the_others_on_their_own_map() {
+        let mut app = App::new(Vec::new());
+        let original = app.controls.game(GameButton::A);
+
+        app.controls_platform = Some(Platform::Gba);
+        app.change_control(GameButton::A, true);
+        let gba = app.controls.game_for(Platform::Gba, GameButton::A);
+        assert_ne!(gba, original, "the GBA row did not change");
+        assert_eq!(
+            app.controls.game_for(Platform::Fc, GameButton::A),
+            original,
+            "the Famicom map picked up the GBA edit"
+        );
+        // The untouched GBA rows came from the fallback map.
+        assert_eq!(
+            app.controls.game_for(Platform::Gba, GameButton::B),
+            app.controls.game(GameButton::B)
+        );
+        // The fallback map itself is untouched.
+        assert_eq!(app.controls.game(GameButton::A), original);
+    }
+
+    #[test]
+    fn b_on_the_mapping_page_steps_back_to_the_platform_list() {
+        let mut app = App::new(Vec::new());
+        app.controls_platform = Some(Platform::Gba);
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::ControlUp,
+        };
+        app.quick_menu_input(QuickRow::ControlUp, Action::GbaDown(Btn::B));
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROL_PLATFORMS.contains(&row)),
+            "B did not return to the 机种 list: {:?}",
+            app.phase
+        );
     }
 }

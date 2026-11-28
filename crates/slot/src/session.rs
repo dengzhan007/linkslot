@@ -359,7 +359,10 @@ impl Session {
             let layout = if self.playing() && !self.showing_polaroids() {
                 self.app.button_layout()
             } else { slot_store::ButtonLayout::Off };
-            if let Some(ev) = self.remap.feed_with(ev, layout, &self.controls) {
+            // The map is per cartridge platform: a GBA-only remap must leave
+            // the Famicom games on their own buttons.
+            let controls = self.controls.effective(self.app.platform());
+            if let Some(ev) = self.remap.feed_with(ev, layout, &controls) {
                 actions.extend(self.gestures.feed(ev, now));
             }
         }

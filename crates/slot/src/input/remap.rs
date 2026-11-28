@@ -131,6 +131,40 @@ mod tests {
     use slot_store::Binding;
 
     #[test]
+    fn a_platform_override_only_moves_that_platform() {
+        use slot_store::Platform;
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Gba);
+        controls.set_game_for(
+            Some(Platform::Gba),
+            GameButton::A,
+            Binding::plain(Device::B),
+        );
+
+        let mut gba = Remap::default();
+        assert_eq!(
+            gba.feed_with(
+                RawEvent::Down(Btn::B),
+                ButtonLayout::Off,
+                &controls.effective(Platform::Gba)
+            ),
+            Some(RawEvent::Down(Btn::A)),
+            "the GBA override did not reach the remap"
+        );
+
+        let mut fc = Remap::default();
+        assert_eq!(
+            fc.feed_with(
+                RawEvent::Down(Btn::B),
+                ButtonLayout::Off,
+                &controls.effective(Platform::Fc)
+            ),
+            Some(RawEvent::Down(Btn::B)),
+            "the Famicom map picked up the GBA override"
+        );
+    }
+
+    #[test]
     fn a_custom_control_moves_the_physical_button() {
         let mut controls = Controls::default();
         controls.set_game(GameButton::A, Binding::plain(Device::B));

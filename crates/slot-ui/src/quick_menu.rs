@@ -209,15 +209,26 @@ pub enum QuickRow {
     /// discriminant: keeping `SplitLink` last keeps `Language` inside the value
     /// table.
     HotspotBand,
-    /// The system language row.  It stays last in QuickRow::ALL.
+    /// The system language row.
     Language,
+    /// 按键映射 → 默认（全部机种）: the fallback map every other platform uses
+    /// until it gets one of its own.  Also the head of the per-platform page.
+    ControlPlatformDefault,
+    ControlPlatformGba,
+    ControlPlatformGb,
+    ControlPlatformGbc,
+    ControlPlatformFc,
+    ControlPlatformSfc,
+    ControlPlatformMd,
+    ControlPlatformArcade,
+    ControlPlatformNeogeo,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 87] = [
+    pub const ALL: [QuickRow; 96] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -305,6 +316,15 @@ impl QuickRow {
         QuickRow::ThemeWarm,
         QuickRow::HotspotBand,
         QuickRow::Language,
+        QuickRow::ControlPlatformDefault,
+        QuickRow::ControlPlatformGba,
+        QuickRow::ControlPlatformGb,
+        QuickRow::ControlPlatformGbc,
+        QuickRow::ControlPlatformFc,
+        QuickRow::ControlPlatformSfc,
+        QuickRow::ControlPlatformMd,
+        QuickRow::ControlPlatformArcade,
+        QuickRow::ControlPlatformNeogeo,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -402,6 +422,20 @@ impl QuickRow {
         QuickRow::ShortcutReset,
     ];
 
+    /// 按键映射 → 机种.  One row per platform plus the fallback entry: entering
+    /// one opens the same mapping page, scoped to that platform.
+    pub const CONTROL_PLATFORMS: [QuickRow; 9] = [
+        QuickRow::ControlPlatformDefault,
+        QuickRow::ControlPlatformGba,
+        QuickRow::ControlPlatformGb,
+        QuickRow::ControlPlatformGbc,
+        QuickRow::ControlPlatformFc,
+        QuickRow::ControlPlatformSfc,
+        QuickRow::ControlPlatformMd,
+        QuickRow::ControlPlatformArcade,
+        QuickRow::ControlPlatformNeogeo,
+    ];
+
     pub const CONTROLS: [QuickRow; 13] = [
         QuickRow::ControlUp,
         QuickRow::ControlDown,
@@ -442,7 +476,7 @@ impl QuickRow {
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 16] = [
+    const PAGE_KEYS: [&'static str; 17] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -459,6 +493,7 @@ impl QuickRow {
     "device.quick.title.system",
     "device.quick.title.save_settings",
     "device.quick.title.theme",
+    "device.quick.title.control_platforms",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -567,6 +602,15 @@ impl QuickRow {
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
             | QuickRow::ControlPreset => &QuickRow::CONTROLS,
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => &QuickRow::CONTROL_PLATFORMS,
             _ => &QuickRow::MAIN,
         }
     }
@@ -591,6 +635,7 @@ impl QuickRow {
             QuickRow::Wifi => 12,
             QuickRow::DateTime => 13,
             QuickRow::DefaultLoad => 14,
+            QuickRow::ControlPlatformDefault => 16,
             _ => 0,
         }
     }
@@ -674,6 +719,15 @@ impl QuickRow {
             | QuickRow::ThemeWarm => MenuIcon::Theme,
             QuickRow::Shelf => MenuIcon::Home,
             QuickRow::HotspotBand => MenuIcon::Hotspot,
+            QuickRow::ControlPlatformDefault => MenuIcon::Gamepad,
+            QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => MenuIcon::Cart,
             QuickRow::Language => MenuIcon::Globe,
             QuickRow::SplitLink => MenuIcon::Link,
         }
@@ -807,6 +861,15 @@ impl QuickRow {
             QuickRow::ThemeWeb => "device.quick.label.theme_web",
             QuickRow::ThemeWarm => "device.quick.label.theme_warm",
             QuickRow::Language => "device.quick.label.language",
+            QuickRow::ControlPlatformDefault => "device.quick.label.control_platform_default",
+            QuickRow::ControlPlatformGba => "device.quick.label.control_platform_gba",
+            QuickRow::ControlPlatformGb => "device.quick.label.control_platform_gb",
+            QuickRow::ControlPlatformGbc => "device.quick.label.control_platform_gbc",
+            QuickRow::ControlPlatformFc => "device.quick.label.control_platform_fc",
+            QuickRow::ControlPlatformSfc => "device.quick.label.control_platform_sfc",
+            QuickRow::ControlPlatformMd => "device.quick.label.control_platform_md",
+            QuickRow::ControlPlatformArcade => "device.quick.label.control_platform_arcade",
+            QuickRow::ControlPlatformNeogeo => "device.quick.label.control_platform_neogeo",
             QuickRow::SplitLink => "device.quick.label.split_link",
         }
     }
@@ -901,6 +964,8 @@ impl QuickRow {
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
             | QuickRow::ShortcutReset => Some(QuickRow::ShortcutMap),
+            // The mapping rows live one level below the platform picker, so B
+            // steps back to 机种 instead of skipping it.
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -913,7 +978,16 @@ impl QuickRow {
             | QuickRow::ControlR
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
-            | QuickRow::ControlPreset => Some(QuickRow::ButtonLayout),
+            | QuickRow::ControlPreset => Some(QuickRow::ControlPlatformDefault),
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::ButtonLayout),
             QuickRow::Wifi
             | QuickRow::Web
             | QuickRow::SyncStorage
@@ -944,7 +1018,7 @@ impl QuickRow {
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
             QuickRow::ShelfKeys => Some(QuickRow::SHELF_KEYS[0]),
             QuickRow::ShortcutMap => Some(QuickRow::SHORTCUTS[0]),
-            QuickRow::ButtonLayout => Some(QuickRow::CONTROLS[0]),
+            QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
@@ -1525,6 +1599,9 @@ pub struct QuickMenu<'a> {
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
+    /// Which platform's map the 按键映射 page is showing (`GBA`, `默认`); only
+    /// present on that page.
+    pub platform_chip: Option<(TexId, u32, u32)>,
     pub faces: Option<&'a QuickMenuFaces>,
 }
 
@@ -1554,6 +1631,17 @@ impl QuickMenu<'_> {
         let page = self.row.page_index();
         if let Some(&(tex, w, h)) = faces.titles.get(page) {
             push(out, tex, 14.0, 44.0, w, h);
+        }
+        if let Some((chip_tex, chip_w, chip_h)) = self.platform_chip {
+            let (_, title_w, _) = faces.titles[page];
+            push(
+                out,
+                chip_tex,
+                14.0 + title_w as f32 + 14.0,
+                52.0,
+                chip_w,
+                chip_h,
+            );
         }
         let (meta_tex, meta_w, meta_h) = faces.page_metas[page];
         push(
@@ -1734,11 +1822,14 @@ mod tests {
     }
 
     #[test]
-    fn the_language_row_is_appended_so_no_earlier_index_moves() {
-        assert_eq!(*QuickRow::ALL.last().expect("ALL is not empty"), QuickRow::Language);
-        // `index()` is the enum discriminant and the key into the value table:
-        // the new row must stay inside it, which is why `Language` is declared
-        // before `SplitLink` even though it is last in `ALL`.
+    fn every_row_sits_at_its_own_discriminant_so_no_index_moves() {
+        // `index()` is the enum discriminant and the key into the value table,
+        // so `ALL` must list the variants in declaration order.  New rows are
+        // appended (the per-platform 按键映射 entries come after 语言), which
+        // keeps every existing index stable.
+        for (at, row) in QuickRow::ALL.iter().enumerate() {
+            assert_eq!(row.index(), at, "{row:?} moved off its discriminant");
+        }
         assert!(QuickRow::Language.index() < QuickRow::ALL.len());
         assert_eq!(QuickRow::Language.page(), &QuickRow::SYSTEM_SETTINGS[..]);
         assert!(QuickRow::SYSTEM_SETTINGS.contains(&QuickRow::Language));

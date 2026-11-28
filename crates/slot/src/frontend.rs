@@ -1225,6 +1225,12 @@ impl Frontend {
             .collect();
         let titles = faces.quick_titles.map(&mut up);
         let page_metas = faces.quick_page_metas.map(&mut up);
+        let platform_chips: Vec<(TexId, u32, u32)> = faces
+            .quick_platform_chips
+            .into_iter()
+            .filter(|face| face.w > 0 && face.h > 0)
+            .map(&mut up)
+            .collect();
         let numbers = faces.quick_numbers.into_iter().map(&mut up).collect();
         let legend = faces.quick_legend.map(|f| {
             let (tex, w, _) = up(f);
@@ -1275,6 +1281,7 @@ impl Frontend {
         app.set_shutdown_faces(lines);
         app.set_power_menu_faces(power_cards, power_labels, power_icons, power_title);
         app.set_power_panel_face(power_panel);
+        app.set_quick_platform_faces(platform_chips);
         app.set_quick_menu_faces(QuickMenuFaces {
             background: quick_background,
             cards,
@@ -4001,6 +4008,8 @@ struct UiFaces {
     quick_icons: Vec<[CartFace; 2]>,
     quick_titles: [UndoFace; QuickRow::QUICK_PAGES],
     quick_page_metas: [UndoFace; QuickRow::QUICK_PAGES],
+    /// 机种 names for the 按键映射 page's chip: 默认 first, then the platforms.
+    quick_platform_chips: Vec<UndoFace>,
     quick_numbers: Vec<UndoFace>,
     quick_legend: [UndoFace; 3],
     sockets: Vec<CartFace>,
@@ -4091,6 +4100,17 @@ impl UiFaces {
             quick_page_metas: std::array::from_fn(|index| {
                 quick_page_meta_face(QuickRow::page_len_at(index))
             }),
+            quick_platform_chips: QuickRow::CONTROL_PLATFORMS
+                .iter()
+                .map(|row| {
+                    slot_ui::sync_overlay::line_face_coloured(
+                        row.label(lang),
+                        220.0,
+                        18.0,
+                        slot_ui::switch_style::ink_dim(),
+                    )
+                })
+                .collect(),
             quick_numbers: (1..=7).map(quick_number_face).collect(),
             quick_legend: quick_legend_faces(lang),
             sockets: slot_store::Core::EVERY

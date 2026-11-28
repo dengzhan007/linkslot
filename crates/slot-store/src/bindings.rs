@@ -455,9 +455,18 @@ impl Shortcut {
     }
 }
 
+/// How many per-platform maps a [`Controls`] carries: one per `Platform`.
+pub const PLATFORM_MAPS: usize = 8;
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Controls {
+    /// The fallback map: used by any platform without its own entry.
     game: [Option<Binding>; 14],
+    /// Per-platform overrides, indexed by `Platform::index()`.
+    platform: [[Option<Binding>; 14]; PLATFORM_MAPS],
+    /// Which platform slots carry an override.  An override can legitimately
+    /// equal the default map, so presence needs its own flag.
+    custom: [bool; PLATFORM_MAPS],
 }
 
 impl Default for Controls {
@@ -470,11 +479,16 @@ impl Default for Controls {
         // screen keeps its twelve rows).
         game[GameButton::X.index()] = Binding::plain(GameButton::X.default_device());
         game[GameButton::Y.index()] = Binding::plain(GameButton::Y.default_device());
-        Controls { game }
+        Controls {
+            game,
+            platform: [[None; 14]; PLATFORM_MAPS],
+            custom: [false; PLATFORM_MAPS],
+        }
     }
 }
 
 impl Controls {
+    /// The fallback binding (the map a platform uses when it has no override).
     pub fn game(&self, button: GameButton) -> Option<Binding> {
         self.game[button.index()]
     }
@@ -483,24 +497,212 @@ impl Controls {
         self.game[button.index()] = binding;
     }
 
+    /// The binding a platform's games actually use.
+    pub fn game_for(&self, platform: Platform, button: GameButton) -> Option<Binding> {
+        let at = platform.index();
+        if self.custom[at] {
+            self.platform[at][button.index()]
+        } else {
+            self.game[button.index()]
+        }
+    }
+
+    /// Write one button: `Some(platform)` edits that platform's override,
+    /// `None` edits the fallback map.
+    pub fn set_game_for(
+        &mut self,
+        platform: Option<Platform>,
+        button: GameButton,
+        binding: Option<Binding>,
+    ) {
+        match platform {
+            Some(platform) => {
+                let at = platform.index();
+                self.platform[at][button.index()] = binding;
+                self.custom[at] = true;
+            }
+            None => self.set_game(button, binding),
+        }
+    }
+
+    /// Start a platform's override from the fallback map, so editing one button
+    /// does not reset the other thirteen.  No-op once the platform has one.
+    pub fn seed_platform(&mut self, platform: Platform) {
+        let at = platform.index();
+        if !self.custom[at] {
+            self.platform[at] = self.game;
+            self.custom[at] = true;
+        }
+    }
+
+    /// Drop a platform's override, putting it back on the fallback map.
+    pub fn clear_platform(&mut self, platform: Platform) {
+        let at = platform.index();
+        self.custom[at] = false;
+        self.platform[at] = [None; 14];
+    }
+
+    /// Whether a platform carries its own map.
+    pub fn platform_custom(&self, platform: Platform) -> bool {
+        self.custom[platform.index()]
+    }
+
+    /// The map resolved for one platform, shaped like a [`Controls`] so the
+    /// input layer can keep its "is this the default map?" fast path.
+    pub fn effective(&self, platform: Platform) -> Controls {
+        let at = platform.index();
+        let game = if self.custom[at] {
+            self.platform[at]
+        } else {
+            self.game
+        };
+        Controls {
+            game,
+            platform: [[None; 14]; PLATFORM_MAPS],
+            custom: [false; PLATFORM_MAPS],
+        }
+    }
+
     fn text(&self) -> String {
-        GameButton::CONFIGURED
+        let mut out: String = GameButton::CONFIGURED
             .iter()
             .map(|g| format!("{}={}\n", g.key(), Binding::key(self.game(*g))))
-            .collect()
+            .collect();
+        for platform in Platform::ALL {
+            let at = platform.index();
+            if !self.custom[at] {
+                continue;
+            }
+            out.push_str(&format!("\n[{}]\n", platform.dir_name()));
+            for button in GameButton::CONFIGURED {
+                out.push_str(&format!(
+                    "{}={}\n",
+                    button.key(),
+                    Binding::key(self.platform[at][button.index()])
+                ));
+            }
+        }
+        out
     }
 
     fn parse(text: &str) -> Controls {
+        enum Section {
+            Fallback,
+            Platform(Platform),
+            /// An unknown `[name]`: ignore its lines instead of leaking them
+            /// into the fallback map.
+            Unknown,
+        }
         let mut c = Controls::default();
-        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+        let mut section = Section::Fallback;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = match Platform::ALL
+                    .iter()
+                    .copied()
+                    .find(|platform| platform.dir_name().eq_ignore_ascii_case(name.trim()))
+                {
+                    Some(platform) => {
+                        c.seed_platform(platform);
+                        Section::Platform(platform)
+                    }
+                    None => Section::Unknown,
+                };
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             let game = GameButton::CONFIGURED
                 .into_iter()
                 .find(|g| g.key().eq_ignore_ascii_case(key.trim()));
-            if let (Some(g), Some(binding)) = (game, Binding::parse(value)) {
-                c.set_game(g, binding);
+            let (Some(game), Some(binding)) = (game, Binding::parse(value)) else {
+                continue;
+            };
+            match section {
+                Section::Fallback => c.set_game(game, binding),
+                Section::Platform(platform) => c.set_game_for(Some(platform), game, binding),
+                Section::Unknown => {}
             }
         }
         c
+    }
+}
+
+#[cfg(test)]
+mod per_platform_tests {
+    use super::*;
+
+    #[test]
+    fn a_platform_override_only_affects_that_platform() {
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Gba);
+        controls.set_game_for(Some(Platform::Gba), GameButton::A, Binding::plain(Device::Y));
+
+        assert_eq!(
+            controls.game_for(Platform::Gba, GameButton::A),
+            Binding::plain(Device::Y)
+        );
+        assert_eq!(
+            controls.game_for(Platform::Fc, GameButton::A),
+            Controls::default().game(GameButton::A),
+            "another platform picked up the GBA override"
+        );
+        // The other GBA buttons keep the fallback map.
+        assert_eq!(
+            controls.game_for(Platform::Gba, GameButton::B),
+            Controls::default().game(GameButton::B)
+        );
+    }
+
+    #[test]
+    fn a_platform_section_round_trips_and_legacy_text_still_parses() {
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Sfc);
+        controls.set_game_for(Some(Platform::Sfc), GameButton::X, Binding::plain(Device::L1));
+        let text = controls.text();
+        assert!(text.contains("[SFC]"), "the platform section is missing:\n{text}");
+
+        let parsed = Controls::parse(&text);
+        assert_eq!(parsed, controls);
+        assert!(parsed.platform_custom(Platform::Sfc));
+
+        // The pre-per-platform file (plain `key=binding` lines) still loads into
+        // the fallback map.
+        let legacy = Controls::parse("a=b\nup=down\n");
+        assert_eq!(legacy.game(GameButton::A), Binding::plain(Device::B));
+        assert_eq!(legacy.game(GameButton::Up), Binding::plain(Device::Down));
+        assert!(!legacy.platform_custom(Platform::Gba));
+    }
+
+    #[test]
+    fn clearing_a_platform_returns_it_to_the_fallback() {
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Gb);
+        controls.set_game_for(Some(Platform::Gb), GameButton::A, Binding::plain(Device::X));
+        controls.clear_platform(Platform::Gb);
+        assert!(!controls.platform_custom(Platform::Gb));
+        assert_eq!(
+            controls.game_for(Platform::Gb, GameButton::A),
+            Controls::default().game(GameButton::A)
+        );
+    }
+
+    #[test]
+    fn the_effective_map_of_an_untouched_platform_is_the_default_map() {
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Md);
+        controls.set_game_for(Some(Platform::Md), GameButton::A, Binding::plain(Device::X));
+        assert_eq!(
+            controls.effective(Platform::Gba),
+            Controls::default(),
+            "an untouched platform must keep the input layer's identity path"
+        );
+        assert_ne!(controls.effective(Platform::Md), Controls::default());
     }
 }
 

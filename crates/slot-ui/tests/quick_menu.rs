@@ -206,6 +206,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
     ] {
@@ -235,6 +236,7 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
     ] {
@@ -640,6 +642,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::SAVES[..],
         &QuickRow::THEMES[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {
