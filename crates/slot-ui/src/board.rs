@@ -363,23 +363,24 @@ pub fn chip_along(platform: Platform, across: f32) -> Option<(f32, f32)> {
     ))
 }
 
-/// GBA 第三核心（armGBA）的扩展托盘位，单位与 `SOCKET_U/V` 相同（板坐标）。
+/// GBA 第三核心（armGBA）的备用位：主板右侧的一条竖排托架。
 ///
-/// 托盘不在主板上：它在板下 30px 的独立座上，所以 v 会超过板图高度 135；
-/// `on_board_for` 的线性映射正好把它放在板下。
-pub const TRAY_SOCKET_U: f32 = 171.5;
-pub const TRAY_SOCKET_V: f32 = 142.1;
-pub const TRAY_CHIP_U: f32 = 173.0;
-pub const TRAY_CHIP_V: f32 = 143.6;
-/// 托盘底板的左上角（板坐标）与屏幕尺寸（板缩放为 1 时 200×64）。
-pub const TRAY_PLATE_U: f32 = 127.7;
-pub const TRAY_PLATE_V: f32 = 138.3;
-pub const TRAY_PLATE_W: f32 = 200.0;
-pub const TRAY_PLATE_H: f32 = 64.0;
+/// 托架不在主板上，所以 u 超过板自身的 240 单位宽；`on_board_for` 的线性映射
+/// 正好把它摆到板的右边，一颗竖着排下来的备用芯片连同它的座都在托架里。
+pub const TRAY_PLATE_U: f32 = 246.0;
+pub const TRAY_PLATE_V: f32 = 18.0;
+/// 托架底板的屏幕尺寸（板缩放为 1 时 84×140）。
+pub const TRAY_PLATE_W: f32 = 84.0;
+pub const TRAY_PLATE_H: f32 = 140.0;
+/// 托架里的插座与芯片在托架中的位置（板坐标）。
+pub const TRAY_SOCKET_U: f32 = 252.3;
+pub const TRAY_SOCKET_V: f32 = 37.5;
+pub const TRAY_CHIP_U: f32 = 253.9;
+pub const TRAY_CHIP_V: f32 = 39.0;
 
 /// 选择器第 `position` 个选项的 socket 位置（板坐标），按 `count` 个选项布局。
 ///
-/// 2 个选项与以前完全一致；GBA 的第 3 个选项落到板下的扩展托盘位。
+/// 2 个选项与以前完全一致；GBA 的第 3 个选项落到板右侧的竖排托架。
 pub fn core_slot(platform: Platform, count: usize, position: usize) -> Option<(f32, f32)> {
     if count > 2 && platform == Platform::Gba && position == 2 {
         return Some((TRAY_SOCKET_U, TRAY_SOCKET_V));
@@ -389,7 +390,7 @@ pub fn core_slot(platform: Platform, count: usize, position: usize) -> Option<(f
 
 /// 3 核选择器里第 `position` 个座位的芯片位置（板坐标）。
 ///
-/// 0 = 槽 1，1 = 槽 2，2 = 托盘。其它平台 / 越界返回 `None`。
+/// 0 = 槽 1，1 = 槽 2，2 = 右侧托架。其它平台 / 越界返回 `None`。
 pub fn core_chip(platform: Platform, position: usize) -> Option<(f32, f32)> {
     if platform != Platform::Gba {
         return None;
@@ -404,7 +405,7 @@ pub fn core_chip(platform: Platform, position: usize) -> Option<(f32, f32)> {
 
 /// 芯片在选择器中的位置（板坐标），`across` ∈ 0..=1，按 `count` 个选项分段。
 ///
-/// 2 个选项沿用两槽插值；GBA 的第 3 个选项从槽 2 继续向下落到托盘位。
+/// 2 个选项沿用两槽插值；GBA 的第 3 个选项从槽 2 继续向右落到托架位。
 pub fn chip_place(platform: Platform, count: usize, across: f32) -> Option<(f32, f32)> {
     if count <= 2 || platform != Platform::Gba {
         return chip_along(platform, across);

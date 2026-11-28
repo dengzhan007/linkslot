@@ -14739,12 +14739,13 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
-        let mut board = board_from_for(platform, shelf, progress);
-        // A third GBA core lives in the tray under the board: lift the board 30px
-        // (within the open animation) to leave it room.
-        if three {
-            board.y -= 30.0 * lift;
-        }
+        let board = board_from_for(platform, shelf, progress);
+        // The spare core lives in a strip to the right of the board, so the
+        // board no longer has to make room underneath.  The strip arrives a
+        // beat after the board: it fades in and slides over from the right.
+        let strip = if three { picker.tray_reveal(now) } else { 1.0 };
+        let strip_dx = (1.0 - strip) * 18.0;
+        let strip_du = strip_dx * slot_ui::board_units(platform).0 / board.w.max(1.0);
         let zoom = board_zoom(board);
         let core_zoom = zoom * slot_ui::core_chip_scale(platform);
         let ready = self.core_faces_ready();
@@ -14774,48 +14775,42 @@ impl App {
                     alpha: 1.0,
                 });
             }
-            if three {
+            if three && strip > 0.001 {
                 if let Some(tex) = self.core_tray_face {
                     let (u, v) = (slot_ui::TRAY_PLATE_U, slot_ui::TRAY_PLATE_V);
                     let (x, y) = on_board_for(platform, board, u, v);
+                    let x = x + strip_dx;
+                    let (pw, ph) = (
+                        slot_ui::TRAY_PLATE_W * zoom,
+                        slot_ui::TRAY_PLATE_H * zoom,
+                    );
                     out.push(Draw::Tex {
                         x: x.round(),
                         y: y.round(),
-                        w: slot_ui::TRAY_PLATE_W * zoom,
-                        h: slot_ui::TRAY_PLATE_H * zoom,
+                        w: pw,
+                        h: ph,
                         tex,
-                        alpha: lift,
+                        alpha: strip,
                     });
+                    // The strip is portrait: the label sits centred at its top
+                    // and the powered lamp at its foot.
                     if let Some((tex, w, h)) = self.core_tray_label {
-                        let (tx, ty) = on_board_for(
-                            platform,
-                            board,
-                            u + 10.0 / 1.55,
-                            v + 3.0 / 1.548,
-                        );
+                        let label_w = w as f32 * zoom;
                         out.push(Draw::Tex {
-                            x: tx.round(),
-                            y: ty.round(),
-                            w: w as f32 * zoom,
+                            x: (x + (pw - label_w) / 2.0).round(),
+                            y: (y + 9.0 * zoom).round(),
+                            w: label_w,
                             h: h as f32 * zoom,
                             tex,
-                            alpha: lift,
+                            alpha: strip,
                         });
                     }
-                    // A small teal lamp marks the tray as the powered extension
-                    // seat, the way the board's network module has its own LED.
-                    let (lx, ly) = on_board_for(
-                        platform,
-                        board,
-                        u + 192.0 / 1.55,
-                        v + 6.0 / 1.548,
-                    );
                     out.push(Draw::Rect {
-                        x: lx.round(),
-                        y: ly.round(),
+                        x: (x + pw / 2.0 - 2.0 * zoom).round(),
+                        y: (y + ph - 16.0 * zoom).round(),
                         w: 4.0 * zoom,
                         h: 4.0 * zoom,
-                        colour: [0.18, 0.83, 0.69, 1.0],
+                        colour: [0.18, 0.83, 0.69, strip],
                     });
                 }
             }
@@ -14832,13 +14827,15 @@ impl App {
                         continue;
                     };
                     let (x, y) = on_board_for(platform, board, socket_u, socket_v);
+                    // The spare socket rides in with the strip.
+                    let tray_seat = position == 2;
                     out.push(Draw::Tex {
-                        x: x.round(),
+                        x: (x + if tray_seat { strip_dx } else { 0.0 }).round(),
                         y: y.round(),
                         w: SOCKET_W as f32 * core_zoom,
                         h: SOCKET_H as f32 * core_zoom,
                         tex,
-                        alpha: 1.0,
+                        alpha: if tray_seat { strip } else { 1.0 },
                     });
                 }
 
@@ -14903,22 +14900,36 @@ impl App {
                             continue;
                         };
                         let is_selected = position == selected;
+                        let tray_seat = position == 2;
+                        let seat_alpha = if tray_seat { strip } else { 1.0 };
                         let alpha = if is_selected { 1.0 } else { 0.45 };
                         let chip_lift = if is_selected { select_lift_norm } else { 0.0 };
                         let chip_shake = if is_selected { shake } else { 0.0 };
                         self.draw_picker_chip(
-                            out, platform, board, *core, u, v, 0.0, alpha, chip_lift, chip_shake,
+                            out,
+                            platform,
+                            board,
+                            *core,
+                            u + if tray_seat { strip_du } else { 0.0 },
+                            v,
+                            0.0,
+                            alpha * seat_alpha,
+                            chip_lift,
+                            chip_shake,
                         );
                     }
                     if let Some((u, v)) = slot_ui::core_chip(platform, selected) {
                         let lifted_v = v - select_lift;
+                        let tray_seat = selected == 2;
+                        let seat_alpha = if tray_seat { strip } else { 1.0 };
+                        let u = u + if tray_seat { strip_du } else { 0.0 };
                         self.draw_picker_highlight(
                             out,
                             platform,
                             board,
                             u,
                             lifted_v,
-                            lift * breath,
+                            lift * breath * seat_alpha,
                         );
                         self.draw_picker_caret(
                             out,
@@ -14926,7 +14937,7 @@ impl App {
                             board,
                             u,
                             lifted_v,
-                            lift * breath,
+                            lift * breath * seat_alpha,
                         );
                     }
                     let active = picker.active();
@@ -14937,7 +14948,15 @@ impl App {
                             } else {
                                 v
                             };
-                            self.draw_picker_running(out, platform, board, u, run_v, lift);
+                            let tray_seat = position == 2;
+                            self.draw_picker_running(
+                                out,
+                                platform,
+                                board,
+                                u + if tray_seat { strip_du } else { 0.0 },
+                                run_v,
+                                lift * if tray_seat { strip } else { 1.0 },
+                            );
                         }
                     }
                 }
@@ -15070,7 +15089,8 @@ impl App {
         }
 
         let faces = &self.core_legend_faces;
-        let legend_y = if three { 430.0 } else { CORE_LEGEND_Y };
+        // The spare strip no longer takes the band under the board.
+        let legend_y = CORE_LEGEND_Y;
         if faces.len() >= 3 {
             let cancel = faces[0];
             let swap = if three {
