@@ -55,6 +55,7 @@ fn english_about_and_thanks_pages_are_not_chinese() {
         "@bilibili 泡面loading",
         "@Bilibili仲冬临沧的十一月",
         "@bilibili CrazySix",
+        "@QQ 无聊的乌贼",
     ];
     for line in about_lines(&fields(), Language::EnUs)
         .into_iter()

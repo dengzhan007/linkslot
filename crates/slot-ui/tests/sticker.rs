@@ -1,5 +1,6 @@
 use slot_ui::{switch_style as sw, Language,
     about_face, about_lines, thanks_lines, AboutFields, ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR,
+    TESTER,
     ORIGINAL_AUTHOR, ORIGINAL_LICENSE, ORIGINAL_URL, ORIGINAL_VERSION,
 };
 
@@ -24,6 +25,7 @@ fn the_about_page_has_the_requested_credits() {
     assert_eq!(CONTRIBUTOR, "@Bilibili仲冬临沧的十一月");
     let thanks = thanks_lines(Language::ZhCn).join("\n");
     assert!(thanks.contains(CONTRIBUTOR), "{thanks}");
+    assert!(thanks.contains(TESTER), "the tester is missing: {thanks}");
 }
 
 #[test]

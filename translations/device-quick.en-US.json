@@ -26,6 +26,8 @@
     "device.quick.about.test_warning": "Beta · do not redistribute",
     "device.quick.about.thanks_brand": "Thanks for using linkSlot",
     "device.quick.about.thanks_footer": "And everyone who tested, reported or helped.",
+    "device.quick.about.label_testers": "Testers",
+    "device.quick.about.tester_line": "Testers: {name}",
     "device.quick.about.thanks_line": "Thanks: {name}",
     "device.quick.about.thanks_list": "Thanks",
     "device.quick.about.thanks_note": "Thanks to everyone who wrote, tested or reported.",

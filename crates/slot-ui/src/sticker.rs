@@ -14,7 +14,9 @@ pub const ABOUT_H: u32 = OUT_H;
 pub const AUTHOR: &str = "@bilibili 泡面loading";
 pub const CONTRIBUTOR: &str = "@Bilibili仲冬临沧的十一月";
 pub const CRAZY_SIX: &str = "@bilibili CrazySix";
-pub const THANKS: &[&str] = &[CONTRIBUTOR, CRAZY_SIX];
+/// 测试人员：帮我反复装机、跑流程的那批人。
+pub const TESTER: &str = "@QQ 无聊的乌贼";
+pub const THANKS: &[&str] = &[CONTRIBUTOR, CRAZY_SIX, TESTER];
 pub const ORIGINAL_AUTHOR: &str = "BrandonKowalski";
 pub const ORIGINAL_VERSION: &str = "1.9.0";
 pub const ORIGINAL_LICENSE: &str = "GPL-3.0-or-later";
@@ -74,6 +76,7 @@ pub fn thanks_lines(lang: Language) -> Vec<String> {
         slot_i18n::t_args(lang, "device.quick.about.author", &[("author", AUTHOR)]),
         slot_i18n::t_args(lang, "device.quick.about.thanks_line", &[("name", CONTRIBUTOR)]),
         slot_i18n::t_args(lang, "device.quick.about.thanks_line", &[("name", CRAZY_SIX)]),
+        slot_i18n::t_args(lang, "device.quick.about.tester_line", &[("name", TESTER)]),
         slot_i18n::t(lang, "device.quick.about.thanks_footer").to_string(),
     ]
 }
@@ -406,6 +409,20 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     rule(&mut face, 44.0, 268.0, 632.0);
+
+    // Testers get their own labelled line under the contributors.
+    line(
+        &mut face,
+        slot_i18n::t(lang, "device.quick.about.label_testers"),
+        44.0,
+        284.0,
+        632.0,
+        16.0,
+        12.0,
+        sw::ink(),
+    );
+    line(&mut face, TESTER, 44.0, 314.0, 632.0, 16.0, 12.0, sw::ink());
+    rule(&mut face, 44.0, 338.0, 632.0);
 
     line(
         &mut face,

@@ -26,6 +26,8 @@
     "device.quick.about.test_warning": "测试版 · 请勿随意分发",
     "device.quick.about.thanks_brand": "感谢支持 linkSlot",
     "device.quick.about.thanks_footer": "以及所有测试、反馈和帮助过这个项目的朋友。",
+    "device.quick.about.label_testers": "测试人员",
+    "device.quick.about.tester_line": "测试人员：{name}",
     "device.quick.about.thanks_line": "感谢：{name}",
     "device.quick.about.thanks_list": "感谢名单",
     "device.quick.about.thanks_note": "感谢所有参与代码、测试和反馈的人。",
