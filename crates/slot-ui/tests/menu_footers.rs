@@ -107,6 +107,30 @@ fn the_keyboard_footer_is_a_keycap_bar() {
     assert!(caps > 400, "the keyboard footer has no keycap bar ({caps} bright pixels)");
 }
 
+/// The ↕ keycap used to rasterise two private-use glyphs at 8 px; they merged
+/// into one dark smudge, so the hint read as an empty box.  It is drawn now.
+#[test]
+fn the_vertical_dpad_cap_shows_two_separate_arrows() {
+    let face = slot_ui::vertical_arrows_hint_face("选择");
+    let dark_row = |y: u32| {
+        (0..20.min(face.w)).any(|x| {
+            let at = ((y * face.w + x) * 4) as usize;
+            face.rgba[at] < 0x60
+        })
+    };
+    // The 20 px cap is vertically centred in the 24 px hint row.
+    let top = (face.h - 20) / 2;
+    assert!(dark_row(top + 4) && dark_row(top + 6), "the up arrow is missing");
+    assert!(dark_row(top + 14) && dark_row(top + 16), "the down arrow is missing");
+    assert!(
+        !dark_row(top + 10) && !dark_row(top + 11),
+        "the two arrows merged into one shape"
+    );
+    // ...and the cap behind them is still the cream keycap.
+    let at = (((top + 10) * face.w + 2) * 4) as usize;
+    assert!(face.rgba[at] > 0xE0, "the keycap fill is not cream");
+}
+
 #[test]
 fn an_empty_bar_draws_nothing() {
     let mut face = slot_ui::UndoFace {

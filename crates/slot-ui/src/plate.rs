@@ -458,9 +458,6 @@ pub fn arrows_hint_width(label: &str) -> u32 {
 }
 
 
-const UP_CARET: char = '\u{f0d8}';
-const DOWN_CARET: char = '\u{f0d7}';
-
 pub fn vertical_arrows_hint_width(label: &str) -> u32 {
     CAP + CAP_GAP + band_width(label) + EDGE
 }
@@ -489,31 +486,36 @@ pub fn vertical_arrows_hint_face(label: &str) -> UndoFace {
 }
 
 fn vertical_arrows_cap() -> Vec<u8> {
+    // Two solid triangles rather than the font's stack of tiny carets: at the
+    // 20 px cap the glyphs merged into one dark bar and the hint read as an
+    // empty box.
     let mut cap = vec![0u8; (CAP * CAP * 4) as usize];
-    for i in 0..(CAP * CAP) as usize {
-        cap[i * 4..i * 4 + 4].copy_from_slice(&[INK[0], INK[1], INK[2], 255]);
+    for px in cap.chunks_exact_mut(4) {
+        px.copy_from_slice(&[INK[0], INK[1], INK[2], 255]);
     }
-    let Some(font) = crate::icon::symbols_font() else {
-        return cap;
-    };
-    for (glyph, top) in [(UP_CARET, 1), (DOWN_CARET, 11)] {
-        let (m, cov) = font.rasterize(glyph, 8.0);
-        let x0 = (CAP as i32 - m.width as i32) / 2;
-        for gy in 0..m.height {
-            for gx in 0..m.width {
-                let (dx, dy) = (x0 + gx as i32, top + gy as i32);
-                if dx < 0 || dy < 0 || dx >= CAP as i32 || dy >= CAP as i32 {
-                    continue;
-                }
-                let a = cov[gy * m.width + gx] as u32;
-                let at = ((dy as u32 * CAP + dx as u32) * 4) as usize;
-                for k in 0..3 {
-                    cap[at + k] = ((CAP_INK[k] as u32 * a + cap[at + k] as u32 * (255 - a)) / 255) as u8;
-                }
-            }
+    let cx = CAP as i32 / 2;
+    // Two slim triangles with a clear gap: 5 rows tall, 9 px at the base, and
+    // five empty rows between them so it reads as ↕ rather than a diamond.
+    for step in 0..5 {
+        let half = (step + 1).min(4);
+        for dx in -half..=half {
+            cap_ink(&mut cap, cx + dx, 3 + step);
+            cap_ink(&mut cap, cx + dx, CAP as i32 - 3 - step);
         }
     }
     cap
+}
+
+/// Paint one dark triangle pixel into a keycap face.
+fn cap_ink(cap: &mut [u8], x: i32, y: i32) {
+    if x < 0 || y < 0 || x >= CAP as i32 || y >= CAP as i32 {
+        return;
+    }
+    let at = ((y as u32 * CAP + x as u32) * 4) as usize;
+    cap[at] = CAP_INK[0];
+    cap[at + 1] = CAP_INK[1];
+    cap[at + 2] = CAP_INK[2];
+    cap[at + 3] = 255;
 }
 
 pub fn arrows_hint_face(label: &str) -> UndoFace {
