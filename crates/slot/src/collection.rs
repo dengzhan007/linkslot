@@ -17,6 +17,9 @@ use slot_store::cart_meta::{self, CartMeta};
 use slot_store::Platform;
 
 pub const MANIFEST: &str = "linkSlot-collection.json";
+/// 单卷上限：卡多是 FAT32，单个文件最大 4 GiB（再大就是 EFBIG），留出余量后
+/// 按 3.2 GB 分卷。整包不超过它时仍然只写一个 ZIP。
+pub const VOLUME_LIMIT: u64 = 3_200_000_000;
 pub const UPLOAD_TEMP: &str = "Imports/.collection-upload.zip";
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +37,8 @@ pub struct Status {
     pub duplicates: usize,
     pub verified: usize,
     pub bytes: u64,
+    /// 本次导出的所有分卷（单卷时只有一个）；导入相关的任务留空。
+    pub files: Vec<String>,
     pub file: Option<String>,
     pub errors: Vec<String>,
 }
@@ -57,6 +62,11 @@ struct Manifest {
     /// Present for a single-game package.  Platform export leaves it out.
     #[serde(default)]
     metadata: Option<CartMeta>,
+    /// 分卷编号 / 分卷总数；单卷导出不写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parts: Option<u32>,
 }
 
 pub fn platform(raw: &str) -> Option<Platform> {
@@ -70,6 +80,17 @@ pub fn export_platform(
     platform: Platform,
     status: &Arc<Mutex<Status>>,
     cancel: &Arc<AtomicBool>,
+) -> Result<PathBuf, String> {
+    export_platform_with_limit(root, platform, status, cancel, VOLUME_LIMIT)
+}
+
+/// [`export_platform`] with an explicit volume size, so tests can force a split.
+pub fn export_platform_with_limit(
+    root: &Path,
+    platform: Platform,
+    status: &Arc<Mutex<Status>>,
+    cancel: &Arc<AtomicBool>,
+    limit: u64,
 ) -> Result<PathBuf, String> {
     let games_dir = root.join("Games").join(platform.dir_name());
     if !games_dir.is_dir() {
@@ -157,74 +178,172 @@ pub fn export_platform(
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
-    let manifest = Manifest {
-        format: "linkslot-collection".to_string(),
-        version: 2,
-        platform: platform.dir_name().to_string(),
-        created: stamp,
-        games,
-        hashes,
-        metadata: None,
-    };
-    let manifest = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| format!("生成合集清单失败：{error}"))?;
     let exports = root.join("Exports");
     fs::create_dir_all(&exports).map_err(|error| format!("创建 Exports 失败：{error}"))?;
-    let target = exports.join(format!(
-        "linkslot-{}-{stamp}.zip",
+    let stem = format!(
+        "linkslot-{}-{stamp}",
         platform.dir_name().to_ascii_lowercase()
-    ));
-    let temp = target.with_extension("zip.part");
+    );
+
+    // One archive when it fits; numbered volumes otherwise.  A full GBA set is
+    // tens of GiB, and FAT32 refuses a single file over 4 GiB.
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|(_, path)| fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+        .collect();
+    let volumes = split_volumes(&sizes, limit.max(1));
+    let parts = volumes.len() as u32;
+    let platform_name = platform.dir_name().to_string();
     if let Ok(mut status) = status.lock() {
-        status.total = files.len() + 1;
+        status.total = files.len() + volumes.len();
         status.done = 0;
         status.bytes = 0;
-        status.stage = "导出 ROM 与游戏信息".to_string();
+        status.stage = if parts == 1 {
+            "导出 ROM 与游戏信息".to_string()
+        } else {
+            format!("导出 ROM 与游戏信息（共 {parts} 卷）")
+        };
     }
 
+    let mut written: Vec<PathBuf> = Vec::new();
     let result = (|| -> Result<(), String> {
-        let file = fs::File::create(&temp).map_err(|error| format!("创建合集失败：{error}"))?;
-        let mut zip = zip::ZipWriter::new(file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        zip.start_file(MANIFEST, options)
-            .map_err(|error| format!("写入合集清单失败：{error}"))?;
-        zip.write_all(&manifest)
-            .map_err(|error| format!("写入合集清单失败：{error}"))?;
-        bump(status, |status| status.done += 1);
-        for (name, path) in &files {
+        for (index, range) in volumes.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                let _ = fs::remove_file(&temp);
                 return Err("已取消".to_string());
             }
-            let mut source =
-                fs::File::open(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
-            zip.start_file(name.clone(), options)
-                .map_err(|error| format!("写入 {name} 失败：{error}"))?;
-            let size = std::io::copy(&mut source, &mut zip)
-                .map_err(|error| format!("复制 {} 失败：{error}", path.display()))?;
-            bump(status, |status| {
-                status.done += 1;
-                status.bytes += size;
-            });
+            if parts > 1 {
+                if let Ok(mut status) = status.lock() {
+                    status.stage = format!("导出第 {}/{} 卷", index + 1, parts);
+                }
+            }
+            let manifest = Manifest {
+                format: "linkslot-collection".to_string(),
+                version: 2,
+                platform: platform_name.clone(),
+                created: stamp,
+                games: files[range.clone()]
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .filter(|name| name.starts_with("Games/"))
+                    .collect(),
+                hashes: files[range.clone()]
+                    .iter()
+                    .filter_map(|(name, _)| hashes.get(name).map(|hash| (name.clone(), hash.clone())))
+                    .collect(),
+                metadata: None,
+                part: (parts > 1).then_some(index as u32 + 1),
+                parts: (parts > 1).then_some(parts),
+            };
+            let manifest = serde_json::to_vec_pretty(&manifest)
+                .map_err(|error| format!("生成合集清单失败：{error}"))?;
+            let name = if parts == 1 {
+                format!("{stem}.zip")
+            } else {
+                format!("{stem}-{}.zip", index + 1)
+            };
+            let target = exports.join(&name);
+            let temp = target.with_extension("zip.part");
+            let write = write_volume(&temp, &manifest, &files[range.clone()], &sizes[range.clone()], status, cancel);
+            if let Err(error) = write {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
+            fs::rename(&temp, &target).map_err(|error| format!("保存合集失败：{error}"))?;
+            written.push(target);
         }
-        zip.finish()
-            .map_err(|error| format!("完成合集失败：{error}"))?;
-        fs::rename(&temp, &target).map_err(|error| format!("保存合集失败：{error}"))?;
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_file(&temp);
+        // A half-written set is worse than none: drop the volumes from this run.
+        for path in &written {
+            let _ = fs::remove_file(path);
+        }
         return Err(error);
     }
-    let relative = target
-        .strip_prefix(root)
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
+    let relative: Vec<String> = written
+        .iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        })
+        .collect();
     if let Ok(mut status) = status.lock() {
-        status.file = Some(relative);
+        status.file = relative.first().cloned();
+        status.files = relative;
     }
-    Ok(target)
+    Ok(written.pop().unwrap_or_else(|| exports.join(format!("{stem}.zip"))))
+}
+
+/// Greedily group `sizes` into volumes no larger than `limit`, keeping order.
+/// Every volume holds at least one file, so a single oversized entry still
+/// becomes its own volume instead of looping forever.
+fn split_volumes(sizes: &[u64], limit: u64) -> Vec<std::ops::Range<usize>> {
+    if sizes.is_empty() {
+        return Vec::new();
+    }
+    let mut volumes = Vec::new();
+    let mut start = 0usize;
+    let mut run = 0u64;
+    for (index, size) in sizes.iter().enumerate() {
+        if index > start && run.saturating_add(*size) > limit {
+            volumes.push(start..index);
+            start = index;
+            run = 0;
+        }
+        run = run.saturating_add(*size);
+    }
+    volumes.push(start..sizes.len());
+    volumes
+}
+
+/// Write one volume: the manifest, then every file in `range`.
+fn write_volume(
+    temp: &Path,
+    manifest: &[u8],
+    files: &[(String, PathBuf)],
+    sizes: &[u64],
+    status: &Arc<Mutex<Status>>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let file = fs::File::create(temp).map_err(|error| format!("创建合集失败：{error}"))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    zip.start_file(MANIFEST, options)
+        .map_err(|error| format!("写入合集清单失败：{error}"))?;
+    zip.write_all(manifest)
+        .map_err(|error| format!("写入合集清单失败：{error}"))?;
+    bump(status, |status| status.done += 1);
+    for (slot, (name, path)) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".to_string());
+        }
+        let mut source =
+            fs::File::open(path).map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+        zip.start_file(name.clone(), options)
+            .map_err(|error| format!("写入 {name} 失败：{error}"))?;
+        let size = std::io::copy(&mut source, &mut zip).map_err(|error| {
+            format!(
+                "写入 {} 失败：{error}（卡空间不足，或文件系统单文件上限已到）",
+                path.display()
+            )
+        })?;
+        if size != sizes[slot] {
+            // The file changed under us (a save, a re-scan).  Not fatal.
+            eprintln!(
+                "slot: collection: {} was {} bytes, copied {size}",
+                path.display(),
+                sizes[slot]
+            );
+        }
+        bump(status, |status| {
+            status.done += 1;
+            status.bytes += size;
+        });
+    }
+    zip.finish().map_err(|error| format!("完成合集失败：{error}"))?;
+    Ok(())
 }
 
 fn walk(dir: &Path, platform: Platform, out: &mut Vec<PathBuf>) {
@@ -427,6 +546,8 @@ pub fn export_game(
         games: vec![rom_rel],
         hashes,
         metadata: Some(metadata),
+        part: None,
+        parts: None,
     };
     let manifest = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("生成游戏清单失败：{error}"))?;
@@ -1185,6 +1306,49 @@ mod tests {
         let result = import_zip(target.path(), &bad, true, &status, &cancel);
         assert!(result.is_err(), "mismatched hash was accepted");
         assert!(!target.path().join("Games/GBA/Game.gba").exists());
+    }
+
+    #[test]
+    fn a_huge_export_is_split_into_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        for stem in ["One", "Two", "Three", "Four"] {
+            fs::write(root.join(format!("Games/GBA/{stem}.gba")), b"eightbyte").unwrap();
+        }
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Four 9-byte ROMs and a 10-byte volume: one ROM per volume.
+        let last = export_platform_with_limit(root, Platform::Gba, &status, &cancel, 10).unwrap();
+        assert!(last.is_file());
+        let files = status.lock().unwrap().files.clone();
+        assert_eq!(files.len(), 4, "{files:?}");
+        assert!(files[0].ends_with("-1.zip"), "{files:?}");
+        assert!(files[3].ends_with("-4.zip"), "{files:?}");
+
+        // Every volume stands on its own: importing it brings only its game.
+        for (index, relative) in files.iter().enumerate() {
+            let source = root.join(relative);
+            let imported = tempfile::tempdir().unwrap();
+            let target = imported.path();
+            import_zip(target, &source, true, &status, &cancel).unwrap();
+            let games: Vec<String> = ["One", "Two", "Three", "Four"]
+                .into_iter()
+                .filter(|stem| target.join(format!("Games/GBA/{stem}.gba")).is_file())
+                .map(str::to_string)
+                .collect();
+            assert_eq!(games.len(), 1, "volume {index} carried {games:?}");
+        }
+    }
+
+    #[test]
+    fn split_volumes_keeps_order_and_never_drops_a_file() {
+        assert!(split_volumes(&[], 10).is_empty());
+        assert_eq!(split_volumes(&[4, 4], 10), vec![0..2]);
+        assert_eq!(split_volumes(&[8, 8], 10), vec![0..1, 1..2]);
+        // An entry bigger than the limit still gets its own volume.
+        assert_eq!(split_volumes(&[2, 40, 2], 10), vec![0..1, 1..2, 2..3]);
+        assert_eq!(split_volumes(&[1, 2, 3, 4], 4), vec![0..2, 2..3, 3..4]);
     }
 
     #[test]

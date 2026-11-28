@@ -331,6 +331,7 @@ fn status_json(shared: &Shared) -> Response {
             "verified": status.verified,
             "bytes": status.bytes,
             "file": status.file,
+            "files": status.files,
             "errors": status.errors,
         }),
     )

@@ -4426,6 +4426,35 @@
     if (panel) panel.hidden = false;
   }
 
+  // A platform export that outgrows one ZIP lands on the card as numbered
+  // volumes; each is a standalone package, so each gets its own download link.
+  function renderCollectionVolumes(first, volumes) {
+    var host = first.parentNode;
+    if (!host) return;
+    var old = host.querySelectorAll('[data-collection-volume]');
+    for (var i = 0; i < old.length; i += 1) old[i].parentNode.removeChild(old[i]);
+    first.hidden = volumes.length > 1;
+    volumes.forEach(function (path, index) {
+      var link = document.createElement('a');
+      link.className = 'btn ghost small';
+      link.setAttribute('data-collection-volume', '1');
+      link.href = '/api/files/download?path=' + encodePath(path);
+      var name = path.split('/').pop();
+      link.setAttribute('download', name);
+      link.textContent = volumes.length > 1 ? (index + 1) + '/' + volumes.length + ' · ' + name : name;
+      host.insertBefore(link, first);
+      if (index === 0) {
+        first.href = link.href;
+        first.setAttribute('download', name);
+        if (state.gameExportPending) {
+          state.gameExportPending = null;
+          downloadPackage(link.href, name);
+          toast(t('web.collection.download_started'));
+        }
+      }
+    });
+  }
+
   function renderCollectionStatus(data) {
     data = data || {};
     showCollectionPanel();
@@ -4451,17 +4480,13 @@
     }
     if (cancel) cancel.disabled = !data.running;
     if (download) {
-      if (data.file && !data.running && data.kind === 'export') {
+      var volumes = (!data.running && data.kind === 'export') ? (data.files || []) : [];
+      if (!volumes.length && data.file && !data.running && data.kind === 'export') {
+        volumes = [data.file];
+      }
+      if (volumes.length) {
         download.hidden = false;
-        download.href = '/api/files/download?path=' + encodePath(data.file);
-        download.setAttribute('download', data.file.split('/').pop());
-        if (state.gameExportPending) {
-          // One click on 导出游戏包 is enough: the browser gets the ZIP as soon
-          // as the card has finished packing it.
-          state.gameExportPending = null;
-          downloadPackage(download.href, data.file.split('/').pop());
-          toast(t('web.collection.download_started'));
-        }
+        renderCollectionVolumes(download, volumes);
       } else {
         download.hidden = true;
         download.removeAttribute('href');
