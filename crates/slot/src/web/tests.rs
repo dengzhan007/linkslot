@@ -146,6 +146,56 @@ fn adds_a_rom_to_the_chosen_platform() {
 }
 
 #[test]
+fn deletes_a_batch_of_roms_and_reports_the_misses() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    // The fixture ships a couple of GBA games; add one more so the batch has a
+    // survivor to check.
+    for stem in ["BatchA", "BatchB", "BatchKeep"] {
+        // Distinct bodies: the add endpoint refuses duplicate content.
+        let body = format!("{stem}-bytes");
+        let response = post_bytes(
+            &shared,
+            "/api/rom/add",
+            &add_query("GBA", &format!("{stem}.gba")),
+            body.as_bytes(),
+            true,
+        );
+        assert_eq!(response.status, 200, "{}: {}", stem, body_text(&response));
+    }
+    let response = post(
+        &shared,
+        "/api/roms/delete",
+        serde_json::json!({
+            "roms": [
+                "Games/GBA/BatchA.gba",
+                "Games/GBA/BatchB.gba",
+                "Games/GBA/Missing.gba"
+            ]
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let body = response_json(&response);
+    assert_eq!(body["count"], 2, "{body}");
+    assert_eq!(body["failed"].as_array().unwrap().len(), 1, "{body}");
+    assert!(!dir.path().join("Games/GBA/BatchA.gba").exists());
+    assert!(!dir.path().join("Games/GBA/BatchB.gba").exists());
+    assert!(dir.path().join("Games/GBA/BatchKeep.gba").is_file());
+
+    // Escape attempts never reach the filesystem.
+    let response = post(
+        &shared,
+        "/api/roms/delete",
+        serde_json::json!({ "roms": ["Games/GBA/../GBA/BatchKeep.gba"] }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["count"], 0);
+    assert!(dir.path().join("Games/GBA/BatchKeep.gba").is_file());
+}
+
+#[test]
 fn adds_an_arcade_set_to_the_arcade_directory() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

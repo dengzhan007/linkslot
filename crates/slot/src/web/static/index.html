@@ -157,6 +157,7 @@
       <button class="btn ghost" type="button" id="collectionImport" title="导入单个游戏包 ZIP" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入游戏包</button>
       <button class="btn ghost" type="button" id="batchImport" title="选择一个文件夹或多个 ZIP，逐个导入" data-i18n-title="web.roms.batchImportTitle" data-i18n="web.roms.batchImport">批量导入</button>
       <button class="btn ghost" type="button" id="batchExport" title="选择一批 ROM，逐个导出游戏包" data-i18n-title="web.roms.batchExportTitle" data-i18n="web.roms.batchExport">批量导出</button>
+      <button class="btn danger" type="button" id="bulkDelete" title="按平台筛选或搜索后批量删除 ROM" data-i18n-title="web.roms.bulkDeleteTitle" data-i18n="web.roms.bulkDelete">批量删除</button>
       <input id="collectionImportFile" type="file" accept=".zip,application/zip" hidden>
       <input id="batchImportFolder" type="file" webkitdirectory multiple hidden>
       <input id="batchImportZips" type="file" multiple accept=".zip,application/zip" hidden>
@@ -1199,6 +1200,45 @@
   <div class="row-actions">
     <button class="btn ghost" type="button" id="batchImportCancel" data-i18n="web.common.cancel">取消</button>
     <button class="btn primary" type="button" id="batchImportClose" data-i18n="web.common.close" hidden>关闭</button>
+  </div>
+</dialog>
+
+<dialog id="bulkDeleteDialog" class="modal export-plan-dialog" aria-labelledby="bulkDeleteHeading">
+  <div class="dialog-head">
+    <div>
+      <h2 id="bulkDeleteHeading" data-i18n="web.roms.bulkDelete">批量删除</h2>
+      <p class="hint" data-i18n="web.roms.bulkDeleteHint">勾选要删除的游戏。按平台筛选或搜索可以快速找到它们；只删除 ROM 文件，存档、封面和介绍会保留。</p>
+    </div>
+    <button class="icon-btn" type="button" id="closeBulkDelete" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="export-plan-toolbar">
+    <select id="bulkDeletePlatform" class="bulk-delete-select" aria-label="按平台筛选" data-i18n-aria="web.roms.bulkDeletePlatformAria"></select>
+    <input id="bulkDeleteSearch" type="search" class="bulk-delete-search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+  </div>
+  <div class="export-plan-toolbar">
+    <button class="btn ghost small" type="button" id="bulkDeleteSelectAll" data-i18n="web.roms.bulkDeleteSelectAll">全选当前筛选</button>
+    <button class="btn ghost small" type="button" id="bulkDeleteClear" data-i18n="web.roms.bulkDeleteClear">清空</button>
+    <span class="hint" id="bulkDeleteSelected"></span>
+  </div>
+  <div class="export-plan-list" id="bulkDeleteList"></div>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="bulkDeleteCancel" data-i18n="web.common.cancel">取消</button>
+    <button class="btn danger" type="button" id="bulkDeleteConfirm" data-i18n="web.roms.bulkDeleteConfirm">删除所选</button>
+  </div>
+</dialog>
+
+<dialog id="bulkDeleteConfirmDialog" class="modal export-plan-dialog" aria-labelledby="bulkDeleteConfirmHeading">
+  <div class="dialog-head">
+    <div>
+      <h2 id="bulkDeleteConfirmHeading" data-i18n="web.roms.bulkDeleteConfirmTitle">确认删除</h2>
+      <p class="hint" id="bulkDeleteConfirmHint"></p>
+    </div>
+    <button class="icon-btn" type="button" id="bulkDeleteConfirmClose" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="export-plan-list" id="bulkDeleteConfirmList"></div>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="bulkDeleteBack" data-i18n="web.roms.bulkDeleteBack">返回</button>
+    <button class="btn danger" type="button" id="bulkDeleteDo" data-i18n="web.roms.bulkDeleteDo">确认删除</button>
   </div>
 </dialog>
 

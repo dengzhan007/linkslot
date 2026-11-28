@@ -32,6 +32,8 @@ const INTRO_MAX_BYTES: u64 = 1024 * 1024;
 const COVER_MAX_BYTES: usize = 8 * 1024 * 1024;
 const CHEAT_MAX_BYTES: usize = 1024 * 1024;
 const MAX_ROM_PATH_BYTES: usize = 1024;
+/// Upper bound for one batch delete, so a stale tab cannot ask for the world.
+pub(crate) const MAX_BULK_DELETE: usize = 2000;
 
 static COVER_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -1684,6 +1686,69 @@ pub(super) fn delete(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+
+/// `POST /api/roms/delete` — delete a batch of ROMs in one round trip.
+///
+/// Same rule as the single delete: only the ROM file goes, saves / covers /
+/// guides stay.  Every entry reports its own outcome so the dialog can list the
+/// ones that failed (a card pulled mid-way, a stale entry from another tab).
+pub(super) fn delete_many(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let body = http::json_body(request).map_err(|e| Response::error(e.status, e.message))?;
+        let Some(roms) = body.get("roms").and_then(Value::as_array) else {
+            return Err(Response::error(400, "缺少 roms 参数"));
+        };
+        if roms.is_empty() {
+            return Err(Response::error(400, "没有选择要删除的游戏"));
+        }
+        if roms.len() > MAX_BULK_DELETE {
+            return Err(Response::error(
+                400,
+                format!("一次最多删除 {MAX_BULK_DELETE} 个游戏"),
+            ));
+        }
+        let mut deleted: Vec<String> = Vec::new();
+        let mut failed: Vec<Value> = Vec::new();
+        for value in roms {
+            let Some(raw) = value.as_str() else {
+                failed.push(json!({ "rom": "", "error": "参数不合法" }));
+                continue;
+            };
+            match remove_one(&shared.root, raw) {
+                Ok(rom) => deleted.push(rom),
+                Err(error) => failed.push(json!({ "rom": raw, "error": error })),
+            }
+        }
+        if !deleted.is_empty() {
+            shared.touch_library_changed();
+        }
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": failed.is_empty(),
+                "deleted": deleted,
+                "failed": failed,
+                "count": deleted.len(),
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// Delete one ROM: parse, check it is really there and matches its platform.
+fn remove_one(root: &Path, raw: &str) -> Result<String, String> {
+    let rom = parse_rom_value(raw).map_err(|_| "参数不合法".to_string())?;
+    let path = rom.rom(root);
+    if !path.is_file() {
+        return Err("游戏不存在".to_string());
+    }
+    if !rom.platform.accepts(&path) {
+        return Err("扩展名与机种不匹配".to_string());
+    }
+    std::fs::remove_file(&path).map_err(|error| format!("删除失败：{error}"))?;
+    Ok(raw.to_string())
+}
 
 /// `POST /api/rom/rename` — rename the ROM and its conventional sidecars.
 ///

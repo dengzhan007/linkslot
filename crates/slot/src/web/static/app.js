@@ -4827,6 +4827,188 @@
     if (start) start.disabled = !games.length || !isWritable();
   }
 
+  // ------------------------------------------------------- 批量删除
+  // A self-contained picker: its own platform filter and search, its own
+  // selection set, and a second dialog that lists exactly what will go.
+  var bulkDeleteSelection = {};
+
+  function bulkDeleteFiltered() {
+    var platform = $('bulkDeletePlatform') ? $('bulkDeletePlatform').value : '';
+    var query = $('bulkDeleteSearch') ? $('bulkDeleteSearch').value.trim().toLowerCase() : '';
+    return (state.roms || []).filter(function (game) {
+      if (platform && game.platform !== platform) return false;
+      if (!query) return true;
+      return (
+        String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.file || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.rom || '').toLowerCase().indexOf(query) >= 0
+      );
+    });
+  }
+
+  function selectedBulkDeleteRoms() {
+    return Object.keys(bulkDeleteSelection).filter(function (rom) {
+      return bulkDeleteSelection[rom];
+    });
+  }
+
+  function updateBulkDeleteSummary() {
+    var selected = $('bulkDeleteSelected');
+    if (selected) {
+      selected.textContent = t('web.roms.bulkDeleteSelected', {
+        count: selectedBulkDeleteRoms().length,
+        total: bulkDeleteFiltered().length
+      });
+    }
+    var confirm = $('bulkDeleteConfirm');
+    if (confirm) confirm.disabled = selectedBulkDeleteRoms().length === 0;
+  }
+
+  function renderBulkDeleteList() {
+    var container = $('bulkDeleteList');
+    if (!container) return;
+    var list = bulkDeleteFiltered();
+    if (!list.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.roms.bulkDeleteEmpty')) + '</div>';
+      updateBulkDeleteSummary();
+      return;
+    }
+    var html = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var game = list[i];
+      var checked = bulkDeleteSelection[game.rom] ? ' checked' : '';
+      html.push(
+        '<label class="export-plan-row">' +
+          '<input type="checkbox" data-bulk-delete-rom="' + esc(game.rom) + '"' + checked + '>' +
+          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
+        '</label>'
+      );
+    }
+    container.innerHTML = html.join('');
+    updateBulkDeleteSummary();
+  }
+
+  // The filter offers only the platforms that are actually present.
+  function fillBulkDeletePlatforms() {
+    var select = $('bulkDeletePlatform');
+    if (!select) return;
+    var seen = {};
+    (state.roms || []).forEach(function (game) {
+      if (game.platform) seen[game.platform] = true;
+    });
+    var order = ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD', 'Arcade', 'NeoGeo'];
+    var platforms = Object.keys(seen).sort(function (a, b) {
+      var ai = order.indexOf(a);
+      var bi = order.indexOf(b);
+      if (ai < 0) ai = order.length;
+      if (bi < 0) bi = order.length;
+      return ai - bi || a.localeCompare(b);
+    });
+    var html = ['<option value="">' + esc(t('web.roms.bulkDeleteAllPlatforms')) + '</option>'];
+    platforms.forEach(function (platform) {
+      html.push('<option value="' + esc(platform) + '">' + esc(platform) + '</option>');
+    });
+    select.innerHTML = html.join('');
+    select.value = '';
+  }
+
+  function openBulkDelete() {
+    if (!isWritable()) {
+      toast(t('web.collection.readonly_export'), 'warn');
+      return;
+    }
+    if (collectionBusy) {
+      toast(t('web.roms.exportPlanBusy'), 'warn');
+      return;
+    }
+    if (!state.roms) {
+      loadRoms().then(function () {
+        if (state.roms) openBulkDelete();
+      });
+      return;
+    }
+    bulkDeleteSelection = {};
+    fillBulkDeletePlatforms();
+    if ($('bulkDeleteSearch')) $('bulkDeleteSearch').value = '';
+    renderBulkDeleteList();
+    var dialog = $('bulkDeleteDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+  }
+
+  function closeBulkDelete() {
+    var dialog = $('bulkDeleteDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function closeBulkDeleteConfirm() {
+    var dialog = $('bulkDeleteConfirmDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openBulkDeleteConfirm() {
+    var roms = selectedBulkDeleteRoms();
+    if (!roms.length) {
+      toast(t('web.roms.bulkDeleteEmptySelection'), 'warn');
+      return;
+    }
+    var hint = $('bulkDeleteConfirmHint');
+    if (hint) {
+      hint.textContent = t('web.roms.bulkDeleteConfirmHint', { count: roms.length });
+    }
+    var list = $('bulkDeleteConfirmList');
+    if (list) {
+      list.innerHTML = roms
+        .map(function (rom) {
+          var game = (state.roms || []).filter(function (item) {
+            return item.rom === rom;
+          })[0];
+          return (
+            '<div class="export-plan-row">' +
+            '<span class="plan-name">' + esc((game && game.stem) || rom) + '</span>' +
+            '<span class="plan-meta">' + esc(rom) + '</span>' +
+            '</div>'
+          );
+        })
+        .join('');
+    }
+    var dialog = $('bulkDeleteConfirmDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+  }
+
+  function submitBulkDelete() {
+    var roms = selectedBulkDeleteRoms();
+    if (!roms.length) return;
+    var button = $('bulkDeleteDo');
+    if (button) button.disabled = true;
+    apiWrite('/api/roms/delete', { roms: roms })
+      .then(function (data) {
+        var count = (data && data.count) || 0;
+        var failed = (data && data.failed) || [];
+        if (failed.length) {
+          toast(
+            t('web.roms.bulkDeletePartial', { count: count, failed: failed.length }),
+            'warn'
+          );
+          failed.slice(0, 5).forEach(function (row) {
+            showError(new Error(row.error || ''), row.rom || '');
+          });
+        } else {
+          toast(t('web.roms.bulkDeleteDone', { count: count }), 'ok');
+        }
+        bulkDeleteSelection = {};
+        closeBulkDeleteConfirm();
+        closeBulkDelete();
+        return loadRoms();
+      })
+      .catch(function (error) {
+        showError(error, t('web.roms.bulkDeleteFailed'));
+      })
+      .then(function () {
+        if (button) button.disabled = false;
+      });
+  }
+
   function renderExportPlanSelection() {
     var container = $('exportPlanList');
     if (!container) return;
@@ -10307,6 +10489,57 @@
           deleteBackdrop(remove.getAttribute('data-backdrop-delete'));
         }
       });
+    }
+    var bulkDelete = $('bulkDelete');
+    if (bulkDelete) bulkDelete.addEventListener('click', openBulkDelete);
+    var bulkDeleteClose = $('closeBulkDelete');
+    if (bulkDeleteClose) bulkDeleteClose.addEventListener('click', closeBulkDelete);
+    var bulkDeleteCancel = $('bulkDeleteCancel');
+    if (bulkDeleteCancel) bulkDeleteCancel.addEventListener('click', closeBulkDelete);
+    var bulkDeletePlatform = $('bulkDeletePlatform');
+    if (bulkDeletePlatform) {
+      bulkDeletePlatform.addEventListener('change', renderBulkDeleteList);
+    }
+    var bulkDeleteSearch = $('bulkDeleteSearch');
+    if (bulkDeleteSearch) {
+      bulkDeleteSearch.addEventListener('input', renderBulkDeleteList);
+    }
+    var bulkDeleteList = $('bulkDeleteList');
+    if (bulkDeleteList) {
+      bulkDeleteList.addEventListener('change', function (event) {
+        var box = event.target.closest('[data-bulk-delete-rom]');
+        if (!box) return;
+        bulkDeleteSelection[box.getAttribute('data-bulk-delete-rom')] = box.checked;
+        updateBulkDeleteSummary();
+      });
+    }
+    var bulkDeleteSelectAll = $('bulkDeleteSelectAll');
+    if (bulkDeleteSelectAll) {
+      bulkDeleteSelectAll.addEventListener('click', function () {
+        bulkDeleteFiltered().forEach(function (game) {
+          bulkDeleteSelection[game.rom] = true;
+        });
+        renderBulkDeleteList();
+      });
+    }
+    var bulkDeleteClear = $('bulkDeleteClear');
+    if (bulkDeleteClear) {
+      bulkDeleteClear.addEventListener('click', function () {
+        bulkDeleteSelection = {};
+        renderBulkDeleteList();
+      });
+    }
+    var bulkDeleteConfirm = $('bulkDeleteConfirm');
+    if (bulkDeleteConfirm) {
+      bulkDeleteConfirm.addEventListener('click', openBulkDeleteConfirm);
+    }
+    var bulkDeleteDo = $('bulkDeleteDo');
+    if (bulkDeleteDo) bulkDeleteDo.addEventListener('click', submitBulkDelete);
+    var bulkDeleteBack = $('bulkDeleteBack');
+    if (bulkDeleteBack) bulkDeleteBack.addEventListener('click', closeBulkDeleteConfirm);
+    var bulkDeleteConfirmClose = $('bulkDeleteConfirmClose');
+    if (bulkDeleteConfirmClose) {
+      bulkDeleteConfirmClose.addEventListener('click', closeBulkDeleteConfirm);
     }
     var form = $('webSettingsForm');
     if (form) {

@@ -460,6 +460,23 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"exportLogs\""));
         assert!(INDEX_HTML.contains("id=\"exportLogsStatus\""));
         assert!(APP_JS.contains("/api/logs/export"));
+        // Batch delete: a toolbar button, one picker dialog with its own filter
+        // and search, and a second dialog that lists what will go.
+        for needle in [
+            "id=\"bulkDelete\"",
+            "id=\"bulkDeleteDialog\"",
+            "id=\"bulkDeletePlatform\"",
+            "id=\"bulkDeleteSearch\"",
+            "id=\"bulkDeleteList\"",
+            "id=\"bulkDeleteConfirmDialog\"",
+            "id=\"bulkDeleteDo\"",
+        ] {
+            assert!(INDEX_HTML.contains(needle), "the batch delete markup lost {needle}");
+        }
+        assert!(APP_JS.contains("/api/roms/delete"));
+        assert!(APP_JS.contains("function openBulkDeleteConfirm"));
+        assert!(APP_CSS.contains(".bulk-delete-search"));
+
         // The add-game dialog has to offer the arcade machines as well: their
         // sets are plain ZIPs that live in Games/Arcade and Games/NeoGeo.
         for platform in ["Arcade", "NeoGeo"] {
