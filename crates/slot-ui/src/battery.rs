@@ -9,6 +9,10 @@ pub const BOLT_PX: f32 = 18.0;
 pub const GAUGE_W: f32 = 20.0;
 pub const GAUGE_H: f32 = 10.0;
 const _: () = assert!(GAUGE_H < GAUGE_W);
+/// The charging bolt sits just left of the gauge, on the same centre line.
+const BOLT_W: f32 = 12.0;
+const BOLT_H: f32 = 12.0;
+const BOLT_GAP: f32 = 5.0;
 const NUB_W: f32 = 2.0;
 const NUB_H: f32 = 4.0;
 pub const WALL: f32 = 1.2;
@@ -23,7 +27,8 @@ fn ink() -> [f32; 4] {
 /// Width `draw_gauge` occupies, including the charging bolt's slot, the gauge,
 /// the nub, and the percentage when one is printed.
 pub fn gauge_width(percent: Printed) -> f32 {
-    let base = GAUGE_W + NUB_W;
+    // The bolt slot is always reserved: plugging in must not shift the cluster.
+    let base = BOLT_W + BOLT_GAP + GAUGE_W + NUB_W;
     if percent.w > 0 {
         base + GAP + percent.w as f32
     } else {
@@ -36,7 +41,7 @@ pub fn draw_gauge(
     y: f32,
     battery: Option<Battery>,
     percent: Printed,
-    _bolt: Option<TexId>,
+    bolt: Option<TexId>,
     out: &mut Vec<Draw>,
 ) {
     let Some(b) = battery else {
@@ -53,7 +58,18 @@ pub fn draw_gauge(
         });
     };
 
-    let cx = x;
+    // Charging (or full on the charger) gets the bolt in its reserved slot.
+    if let (Some(tex), true) = (bolt, battery.is_some_and(|b| b.on_charger())) {
+        out.push(Draw::Tex {
+            x,
+            y: y + (GAUGE_H - BOLT_H) / 2.0,
+            w: BOLT_W,
+            h: BOLT_H,
+            tex,
+            alpha: 1.0,
+        });
+    }
+    let cx = x + BOLT_W + BOLT_GAP;
 
     // Rounded battery shell: the top/bottom rails are inset by the corner
     // radius, and the side rails by the same amount, leaving the corners
