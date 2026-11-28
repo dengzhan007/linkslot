@@ -661,7 +661,9 @@ fn the_famicom_cart_uses_the_reference_art() {
     assert!(plastic[3] > 250, "the FC shell is not opaque");
     assert!(plastic[0] > 180 && plastic[1] > 100 && plastic[2] < 90);
 
-    // A transparent cover shows label paper, not the key colour or shell.
+    // A custom sticker that does not fill the window shows the cartridge's own
+    // plastic, not a paper border: a printed border would read as a printout,
+    // not as a sticker applied to the cart.
     let (lw2, lh2) = label_size(&cart);
     let clear = cart_face_with(&cart, Some(vec![0u8; (lw2 * lh2 * 4) as usize]));
     let inside = {
@@ -674,7 +676,10 @@ fn the_famicom_cart_uses_the_reference_art() {
         ]
     };
     assert_eq!(inside[3], 255, "the label left a hole: {inside:?}");
-    assert!(inside[0] > 220 && inside[1] > 210 && inside[2] > 180);
+    assert!(
+        (0..3).all(|c| (inside[c] as i32 - plastic[c] as i32).abs() <= 60),
+        "the empty label shows {inside:?} instead of the plastic {plastic:?}"
+    );
 }
 
 #[test]

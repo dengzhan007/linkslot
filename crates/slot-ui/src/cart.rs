@@ -455,6 +455,9 @@ fn labelled_face(
     sticker: Option<CartSticker<'_>>,
     platform: Option<Platform>,
 ) -> CartFace {
+    // Only a game/mod supplied sticker is fitted with `contain`; the generated
+    // sticker and the built-in cover paint the whole window and keep the paper.
+    let art_sticker = matches!(sticker, Some(CartSticker::Art { .. }));
     let label = match sticker {
         Some(CartSticker::Text) => generated_sticker(s, label, true),
         Some(CartSticker::TextOnly) => generated_sticker(s, label, false),
@@ -463,7 +466,7 @@ fn labelled_face(
     };
     if let Some(platform) = platform {
         if reference_art(platform).is_some() {
-            return reference_face(s, platform, CartModel::Famicom, &label, None);
+            return reference_face(s, platform, CartModel::Famicom, &label, None, art_sticker);
         }
     }
     let mut face = shell_face(s, &shell);
@@ -637,6 +640,9 @@ fn reference_face(
     model: CartModel,
     label: &[u8],
     colour: Option<[u8; 3]>,
+    // True for a sticker supplied by a game/mod: a `contain` fit leaves
+    // transparent margins, which show plastic instead of paper.
+    backfill: bool,
 ) -> CartFace {
     let Some(art) = reference_art_model(platform, model) else {
         return CartFace {
@@ -654,8 +660,80 @@ fn reference_face(
         tint_reference_shell(&mut face, colour);
     }
     fill_reference_label(s, &mut face);
+    if backfill {
+        // A sticker whose art does not match the window's aspect leaves bare
+        // margins.  A real sticker sits on the plastic, so back the window with
+        // the cartridge's own colour instead of the paper.
+        back_sticker_margins(s, &mut face);
+    }
     paste_label(s, &mut face, label);
     face
+}
+
+/// Back the label window with the plastic colour sampled just outside it.
+///
+/// The reference art carries a magenta placeholder under the label, and the
+/// paper fill covers it; repainting the window with plastic keeps that covered
+/// while giving a `contain`-fitted sticker the cart-coloured margin a real
+/// sticker would have.
+fn back_sticker_margins(s: &Spec, face: &mut CartFace) {
+    let (lx, ly, lw, lh) = s.label;
+    let plastic = plastic_beside(face, s);
+    for y in 0..lh {
+        for x in 0..lw {
+            let d = (((y + ly) * face.w + x + lx) * 4) as usize;
+            if d + 3 >= face.rgba.len() {
+                continue;
+            }
+            face.rgba[d] = plastic[0];
+            face.rgba[d + 1] = plastic[1];
+            face.rgba[d + 2] = plastic[2];
+        }
+    }
+}
+
+/// Average colour of the plastic just outside the label window: the cart's own
+/// body, after any shell tint, sampled far enough out to miss the label bevel.
+fn plastic_beside(face: &CartFace, s: &Spec) -> [u8; 3] {
+    let (lx, ly, lw, lh) = s.label;
+    let pad = 8u32;
+    let mut acc = [0u32; 3];
+    let mut count = 0u32;
+    let sample = |x: u32, y: u32, acc: &mut [u32; 3], count: &mut u32| {
+        if x >= face.w || y >= face.h {
+            return;
+        }
+        let d = ((y * face.w + x) * 4) as usize;
+        if face.rgba[d + 3] < 200 {
+            return;
+        }
+        for (c, slot) in acc.iter_mut().enumerate() {
+            *slot += face.rgba[d + c] as u32;
+        }
+        *count += 1;
+    };
+    let top = ly.saturating_sub(pad);
+    let bottom = (ly + lh + pad).min(face.h.saturating_sub(1));
+    let left = lx.saturating_sub(pad);
+    let right = (lx + lw + pad).min(face.w.saturating_sub(1));
+    for x in lx..(lx + lw).min(face.w) {
+        sample(x, top, &mut acc, &mut count);
+        sample(x, bottom, &mut acc, &mut count);
+    }
+    for y in ly..(ly + lh).min(face.h) {
+        sample(left, y, &mut acc, &mut count);
+        sample(right, y, &mut acc, &mut count);
+    }
+    if count == 0 {
+        // No plastic found (a clipped face): stay with the old paper-ish grey
+        // rather than painting the window black.
+        return [0x6a, 0x6a, 0x72];
+    }
+    [
+        ((acc[0] + count / 2) / count) as u8,
+        ((acc[1] + count / 2) / count) as u8,
+        ((acc[2] + count / 2) / count) as u8,
+    ]
 }
 
 /// Re-colour the reference plastic while keeping its moulded light and shade.
@@ -768,6 +846,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     let is_fc = matches!(shape, Shape::Fc | Shape::Nes);
     let mut s = spec(shape);
     reference_spec_model(&mut s, cart.platform, cart.model);
+    let art_sticker = art.is_some();
     let label = match art {
         Some(rgba) => rgba,
         None => generated_label(&s, &label_text(cart), cart.platform),
@@ -786,7 +865,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
         } else {
             Some(shell.colour)
         };
-        reference_face(&s, cart.platform, cart.model, &label, tint)
+        reference_face(&s, cart.platform, cart.model, &label, tint, art_sticker)
     } else {
         let shell = shell_for(cart);
         let mut face = shell_face(&s, &shell);
