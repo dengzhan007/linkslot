@@ -374,13 +374,23 @@ fn every_key_has_a_cap_inside_the_screen_and_caps_do_not_overlap() {
     }
 }
 
+const PASSWORD_BAR: &[(slot_ui::HintCap<'static>, &str)] = &[
+    (slot_ui::HintCap::Key("A"), "输入"),
+    (slot_ui::HintCap::Key("B"), "删除"),
+    (slot_ui::HintCap::Key("Y"), "切换布局"),
+    (slot_ui::HintCap::Key("START"), "确定"),
+    (slot_ui::HintCap::Key("X"), "取消"),
+];
+
+const SIMPLE_BAR: &[(slot_ui::HintCap<'static>, &str)] = &[(slot_ui::HintCap::Key("A"), "输入")];
+
 #[test]
 fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
     for layout in 0..LAYOUT_COUNT {
         let f = panel(
             layout,
             "WiFi 密码 · Home",
-            "A 输入   B 删除   Y 切换   START 确定   X 取消",
+            PASSWORD_BAR,
             slot_ui::Language::ZhCn,
         );
         assert_eq!((f.w, f.h), (W, H));
@@ -403,13 +413,23 @@ fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
             }
         }
     }
-    let one = panel(0, "WiFi 密码", "A 输入", slot_ui::Language::ZhCn);
-    let two = panel(1, "WiFi 密码", "A 输入", slot_ui::Language::ZhCn);
+    let one = panel(0, "WiFi 密码", &[(slot_ui::HintCap::Key("A"), "输入")], slot_ui::Language::ZhCn);
+    let two = panel(1, "WiFi 密码", &[(slot_ui::HintCap::Key("A"), "输入")], slot_ui::Language::ZhCn);
     assert_ne!(one.rgba, two.rgba, "the layout argument is ignored");
-    let other_title = panel(0, "输入 WiFi 名称", "A 输入", slot_ui::Language::ZhCn);
+    let other_title = panel(
+        0,
+        "输入 WiFi 名称",
+        &[(slot_ui::HintCap::Key("A"), "输入")],
+        slot_ui::Language::ZhCn,
+    );
     assert_ne!(one.rgba, other_title.rgba, "the title is not drawn");
-    let other_hint = panel(0, "WiFi 密码", "START 确定", slot_ui::Language::ZhCn);
-    assert_ne!(one.rgba, other_hint.rgba, "the hint is not drawn");
+    let other_hint = panel(
+        0,
+        "WiFi 密码",
+        &[(slot_ui::HintCap::Key("START"), "确定")],
+        slot_ui::Language::ZhCn,
+    );
+    assert_ne!(one.rgba, other_hint.rgba, "the bar is not drawn");
 }
 
 #[test]
@@ -469,11 +489,11 @@ fn the_error_line_is_red_and_only_appears_with_an_error() {
 fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
     use slot_ui::keyboard::panel_selected;
 
-    let plain = panel(0, "标题", "提示", slot_ui::Language::ZhCn);
+    let plain = panel(0, "标题", SIMPLE_BAR, slot_ui::Language::ZhCn);
     let picked = panel_selected(
         0,
         "标题",
-        "提示",
+        SIMPLE_BAR,
         Cursor::default(),
         slot_ui::Language::ZhCn,
     );
@@ -499,7 +519,7 @@ fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
         let f = panel_selected(
             layout,
             "标题",
-            "提示",
+            SIMPLE_BAR,
             Cursor {
                 layout,
                 row: 0,

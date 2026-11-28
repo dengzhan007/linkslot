@@ -366,6 +366,7 @@ pub fn title_face(text: &str) -> UndoFace {
 ///
 /// The D-pad hints reuse the project's caret caps so the footer reads like the
 /// rest of the console-flat UI instead of a sentence with arrow characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HintCap<'a> {
     Key(&'a str),
     Arrows,

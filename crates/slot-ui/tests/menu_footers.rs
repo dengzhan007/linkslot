@@ -90,6 +90,23 @@ fn the_hint_bar_shrinks_to_fit_and_stays_inside() {
     );
 }
 
+/// The on-screen keyboard ends in the same bar instead of a dim sentence.
+#[test]
+fn the_keyboard_footer_is_a_keycap_bar() {
+    use slot_ui::{HintCap, Language};
+    let hints: Vec<(HintCap<'static>, &str)> = vec![
+        (HintCap::Key("A"), "输入"),
+        (HintCap::Key("B"), "删除"),
+        (HintCap::Key("Y"), "切换布局"),
+        (HintCap::Key("START"), "确定"),
+        (HintCap::Key("X"), "取消"),
+    ];
+    let face = slot_ui::keyboard::panel(0, "WiFi 密码", &hints, Language::ZhCn);
+    // The keyboard spends its bottom 52 px on the footer (428..480).
+    let caps = bright(&face, 24, 430, 672, 40);
+    assert!(caps > 400, "the keyboard footer has no keycap bar ({caps} bright pixels)");
+}
+
 #[test]
 fn an_empty_bar_draws_nothing() {
     let mut face = slot_ui::UndoFace {

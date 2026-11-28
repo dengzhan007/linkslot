@@ -14,7 +14,7 @@
 use slot_i18n::Language;
 
 use crate::draw::{OUT_H, OUT_W};
-use crate::plate::UndoFace;
+use crate::plate::{draw_hint_bar, HintCap, UndoFace};
 use crate::switch_style as sw;
 use crate::text;
 
@@ -204,7 +204,6 @@ const TITLE_X: f32 = 32.0;
 const TITLE_TOP: f32 = 44.0;
 const TITLE_H: f32 = 38.0;
 const HINT_TOP: f32 = 428.0;
-const HINT_H: f32 = 26.0;
 const SIDE: f32 = 24.0;
 
 /// Pixel rectangle `(x, y, w, h)` of the selected key cap, for the outline the
@@ -237,8 +236,13 @@ fn key_origin(layout: usize, row: usize, col: usize) -> (f32, f32) {
 /// The keyboard face: Switch-style dark panel, rounded key caps, a heading and
 /// the bottom hint.  The selected key is not drawn; the app outlines it.
 /// The input band at [`INPUT_POS`] is deliberately empty.
-pub fn panel(layout: usize, title: &str, hint: &str, lang: Language) -> UndoFace {
-    keyboard_face(layout, title, hint, None, lang)
+pub fn panel(
+    layout: usize,
+    title: &str,
+    hints: &[(HintCap<'_>, &str)],
+    lang: Language,
+) -> UndoFace {
+    keyboard_face(layout, title, hints, None, lang)
 }
 
 /// Like [`panel`], but the key under `cursor` is drawn as a white Switch-style
@@ -246,11 +250,11 @@ pub fn panel(layout: usize, title: &str, hint: &str, lang: Language) -> UndoFace
 pub fn panel_selected(
     layout: usize,
     title: &str,
-    hint: &str,
+    hints: &[(HintCap<'_>, &str)],
     cursor: Cursor,
     lang: Language,
 ) -> UndoFace {
-    keyboard_face(layout, title, hint, Some(cursor.fixed()), lang)
+    keyboard_face(layout, title, hints, Some(cursor.fixed()), lang)
 }
 
 /// The highlighted key cap alone, drawn over a cached base panel.  Moving the
@@ -283,7 +287,7 @@ pub fn selection_face(cursor: Cursor, lang: Language) -> UndoFace {
 fn keyboard_face(
     layout: usize,
     title: &str,
-    hint: &str,
+    hints: &[(HintCap<'_>, &str)],
     selected: Option<Cursor>,
     lang: Language,
 ) -> UndoFace {
@@ -315,17 +319,8 @@ fn keyboard_face(
             draw_key(&mut face, x, y, w, h, display_label(keys[c], lang), function_row, lit);
         }
     }
-    draw_box(
-        &mut face,
-        hint,
-        18.0,
-        13.0,
-        SIDE,
-        HINT_TOP,
-        OUT_W as f32 - 2.0 * SIDE,
-        HINT_H,
-        sw::ink_dim(),
-    );
+    // The same cream keycap bar as every other footer in the menu.
+    draw_hint_bar(&mut face, SIDE, HINT_TOP, OUT_W as f32 - 2.0 * SIDE, hints);
     face
 }
 

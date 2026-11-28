@@ -241,7 +241,7 @@ pub struct Frontend {
     web_shown: Option<(Option<String>, Option<String>)>,
     keyboard_panel_tex: Option<TexId>,
     keyboard_panel_size: (u32, u32),
-    keyboard_panel_shown: Option<(usize, String, String, Language)>,
+    keyboard_panel_shown: Option<(usize, String, crate::app::KeyboardBar, Language)>,
     keyboard_selection_tex: Option<TexId>,
     keyboard_selection_shown: Option<(usize, usize, usize, Language)>,
     keyboard_input_tex: Option<TexId>,
@@ -3325,7 +3325,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             let panel_key = (
                 kb.cursor.layout,
                 kb.title.clone(),
-                kb.hint.clone(),
+                kb.bar_id,
                 lang,
             );
             let selection_key = (kb.cursor.layout, kb.cursor.row, kb.cursor.col, lang);
@@ -3358,6 +3358,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 kb.masked,
                 kb.error.clone(),
                 candidate_key,
+                kb.bar.clone(),
             )
         });
         if let Some((
@@ -3369,6 +3370,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             masked,
             error,
             candidate_key,
+            bar,
         )) = keyboard
         {
             // Build faces only when their cache key actually changed.  The old
@@ -3376,10 +3378,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             // when nothing had moved, which made key input feel laggy on the
             // H700.
             if self.keyboard_panel_shown.as_ref() != Some(&panel_key) {
+                let hints: Vec<_> = bar.iter().map(|(cap, label)| (*cap, label.as_str())).collect();
                 let panel = slot_ui::keyboard::panel(
                     panel_key.0,
                     &panel_key.1,
-                    &panel_key.2,
+                    &hints,
                     panel_key.3,
                 );
                 upload(compositor, &mut self.keyboard_panel_tex, panel);

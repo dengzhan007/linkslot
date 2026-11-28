@@ -1708,13 +1708,61 @@ pub enum KeyboardPurpose {
     GameSearch,
 }
 
+/// Which footer bar the on-screen keyboard shows.  Kept as a small enum so the
+/// frontend's panel cache can key on it instead of the old hint string.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum KeyboardBar {
+    Password,
+    Ssid,
+    Search,
+    SearchGrid,
+}
+
+impl KeyboardBar {
+    fn hints(self, lang: Language) -> Vec<(slot_ui::HintCap<'static>, String)> {
+        let t = |key: &'static str| slot_i18n::t(lang, key).to_string();
+        use slot_ui::HintCap;
+        match self {
+            KeyboardBar::Password => vec![
+                (HintCap::Key("A"), t("device.app.keyboard.input")),
+                (HintCap::Key("B"), t("device.app.keyboard.delete")),
+                (HintCap::Key("Y"), t("device.app.keyboard.layout")),
+                (HintCap::Key("START"), t("device.app.keyboard.confirm")),
+                (HintCap::Key("X"), t("device.app.keyboard.cancel")),
+            ],
+            KeyboardBar::Ssid => vec![
+                (HintCap::Key("A"), t("device.app.keyboard.input")),
+                (HintCap::Key("B"), t("device.app.keyboard.delete")),
+                (HintCap::Key("Y"), t("device.app.keyboard.layout")),
+                (HintCap::Key("START"), t("device.app.keyboard.next")),
+                (HintCap::Key("X"), t("device.app.keyboard.cancel")),
+            ],
+            KeyboardBar::Search => vec![
+                (HintCap::Key("A"), t("device.app.keyboard.input")),
+                (HintCap::Key("SELECT"), t("device.app.keyboard.candidates")),
+                (HintCap::Key("START"), t("device.app.keyboard.search")),
+                (HintCap::Key("X"), t("device.app.keyboard.cancel")),
+            ],
+            KeyboardBar::SearchGrid => vec![
+                (HintCap::Arrows, t("device.app.keyboard.pick")),
+                (HintCap::VerticalArrows, t("device.app.keyboard.pages")),
+                (HintCap::Key("A"), t("device.app.keyboard.choose")),
+                (HintCap::Key("SELECT"), t("device.app.keyboard.back_to_keys")),
+            ],
+        }
+    }
+}
+
 pub struct KeyboardState {
     pub purpose: KeyboardPurpose,
     pub title: String,
     pub masked: bool,
     pub text: String,
     pub cursor: slot_ui::keyboard::Cursor,
-    pub hint: String,
+    /// The footer keycap bar.
+    pub bar: Vec<(slot_ui::HintCap<'static>, String)>,
+    /// Which bar it is, for the frontend's face cache.
+    pub bar_id: KeyboardBar,
     pub error: Option<String>,
     pub composition: String,
     pub candidates: Vec<String>,
@@ -1722,6 +1770,15 @@ pub struct KeyboardState {
     pub candidate_pages: usize,
     pub candidate_selected: usize,
     pub candidate_focus: bool,
+}
+
+impl KeyboardState {
+    /// Switch the footer bar in place (the search screen swaps between typing
+    /// and picking a candidate) without rebuilding the whole keyboard state.
+    pub fn set_bar(&mut self, bar: KeyboardBar, lang: Language) {
+        self.bar_id = bar;
+        self.bar = bar.hints(lang);
+    }
 }
 
 /// The full-screen Wi-Fi menu, shown as an overlay while the quick menu stays
@@ -11131,7 +11188,8 @@ impl App {
             masked: false,
             text: String::new(),
             cursor: slot_ui::keyboard::Cursor::default(),
-            hint: search_keyboard_hint(lang),
+            bar: KeyboardBar::Search.hints(lang),
+            bar_id: KeyboardBar::Search,
             error: None,
             composition: String::new(),
             candidates: Vec::new(),
@@ -11150,7 +11208,8 @@ impl App {
             masked: true,
             text: String::new(),
             cursor: slot_ui::keyboard::Cursor::default(),
-            hint: slot_i18n::t(lang, "device.app.wifi.password_hint").into(),
+            bar: KeyboardBar::Password.hints(lang),
+            bar_id: KeyboardBar::Password,
             error: None,
             composition: String::new(),
             candidates: Vec::new(),
@@ -11169,7 +11228,8 @@ impl App {
             masked: false,
             text: String::new(),
             cursor: slot_ui::keyboard::Cursor::default(),
-            hint: slot_i18n::t(lang, "device.app.wifi.ssid_hint").into(),
+            bar: KeyboardBar::Ssid.hints(lang),
+            bar_id: KeyboardBar::Ssid,
             error: None,
             composition: String::new(),
             candidates: Vec::new(),
@@ -11224,10 +11284,10 @@ impl App {
             Action::GbaDown(Btn::Select) => {
                 if kb.candidate_focus {
                     kb.candidate_focus = false;
-                    kb.hint = search_keyboard_hint(lang);
+                    kb.set_bar(KeyboardBar::Search, lang);
                 } else if !kb.candidates.is_empty() && !kb.composition.is_empty() {
                     kb.candidate_focus = true;
-                    kb.hint = search_candidate_hint(lang);
+                    kb.set_bar(KeyboardBar::SearchGrid, lang);
                 }
             }
             Action::GbaDown(Btn::Up) if kb.candidate_focus => {
@@ -11256,7 +11316,7 @@ impl App {
             }
             Action::GbaDown(Btn::B) if kb.candidate_focus => {
                 kb.candidate_focus = false;
-                kb.hint = search_keyboard_hint(lang);
+                kb.set_bar(KeyboardBar::Search, lang);
             }
             Action::GbaDown(Btn::Up) => kb.cursor = kb.cursor.up(),
             Action::GbaDown(Btn::Down) | Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right) => {
@@ -11319,7 +11379,7 @@ impl App {
         let query = kb.text.trim().to_string();
         if query.is_empty() {
             kb.error = Some(slot_i18n::t(lang, "device.app.search.prompt").into());
-            kb.hint = search_keyboard_hint(lang);
+            kb.set_bar(KeyboardBar::Search, lang);
             self.keyboard = Some(kb);
             return;
         }
@@ -11330,7 +11390,7 @@ impl App {
         let hits = index.hits(&query);
         if hits.is_empty() {
             kb.error = Some(slot_i18n::t(lang, "device.app.search.none").into());
-            kb.hint = search_keyboard_hint(lang);
+            kb.set_bar(KeyboardBar::Search, lang);
             self.keyboard = Some(kb);
             return;
         }
@@ -11388,7 +11448,7 @@ impl App {
                 self.open_game_search();
                 if let Some(kb) = &mut self.keyboard {
                     kb.text = query;
-                    kb.hint = search_keyboard_hint(lang);
+                    kb.set_bar(KeyboardBar::Search, lang);
                 }
             }
             Action::GbaDown(Btn::X) | Action::QuickMenu => {
@@ -21530,13 +21590,7 @@ fn keyboard_push(kb: &mut KeyboardState, c: char, lang: Language) {
     kb.error = None;
 }
 
-fn search_keyboard_hint(lang: Language) -> String {
-    slot_i18n::t(lang, "device.app.search.hint").into()
-}
 
-fn search_candidate_hint(lang: Language) -> String {
-    slot_i18n::t(lang, "device.app.search.grid_hint").into()
-}
 
 fn search_push(kb: &mut KeyboardState, c: char) {
     if kb.composition.chars().count() >= 64 {
@@ -21572,7 +21626,7 @@ fn refresh_search_candidates(
         kb.candidate_pages = 1;
         kb.candidate_selected = 0;
         kb.candidate_focus = false;
-        kb.hint = search_keyboard_hint(lang);
+        kb.set_bar(KeyboardBar::Search, lang);
         return;
     }
     let page = index.candidates(&kb.composition, kb.candidate_page, 8);
@@ -21595,7 +21649,7 @@ fn commit_search_candidate(kb: &mut KeyboardState, lang: Language) {
     kb.candidate_selected = 0;
     kb.candidate_focus = false;
     kb.error = None;
-    kb.hint = search_keyboard_hint(lang);
+    kb.set_bar(KeyboardBar::Search, lang);
 }
 
 fn keep_search_result_visible(results: &mut SearchResults) {
