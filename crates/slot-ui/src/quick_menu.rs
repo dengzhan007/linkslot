@@ -4,7 +4,7 @@ use slot_store::{Device, GbPalette};
 use slot_store::{Platform, ResumeKind};
 
 use crate::draw::{Draw, TexId, OUT_H, OUT_W};
-use crate::plate::{hint_face_sized, hint_face_sized_ink, UndoFace};
+use crate::plate::{hint_face_sized, UndoFace};
 use crate::power_menu::{MENU_H, MENU_PAD, MENU_PX};
 use crate::switch_style;
 use crate::text;
@@ -1585,13 +1585,13 @@ pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
     [
         hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
         hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open_adjust"), LEGEND_PX),
-        hint_face_sized_ink(
+        // Same cream cap + cream label as the other two hints: the old warm
+        // fill (`#2A2420` cap, `#B3A596` label) all but vanished on the
+        // charcoal footer.
+        hint_face_sized(
             "M",
             slot_i18n::t(lang, "device.quick.legend.close"),
             LEGEND_PX,
-            [0x2A, 0x24, 0x20],
-            [0xF2, 0xEC, 0xE2],
-            [0xB3, 0xA5, 0x96],
         ),
     ]
 }

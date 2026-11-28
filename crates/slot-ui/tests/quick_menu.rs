@@ -447,6 +447,62 @@ fn the_values_read_in_both_languages() {
     );
 }
 
+/// The footer hints must all read the same: the old M face painted a near-black
+/// keycap and dim warm-grey text, which vanished on the charcoal ground.
+#[test]
+fn the_close_hint_is_as_legible_as_the_other_footer_hints() {
+    use slot_i18n::Language;
+    use slot_ui::quick_legend_faces;
+
+    let faces = quick_legend_faces(Language::ZhCn);
+    let brightest = |face: &slot_ui::UndoFace, from_x: u32| -> u8 {
+        let mut best = 0u8;
+        for y in 0..face.h {
+            for x in from_x..face.w {
+                let at = ((y * face.w + x) * 4) as usize;
+                let px = &face.rgba[at..at + 4];
+                best = best.max(px[0]).max(px[1]).max(px[2]);
+            }
+        }
+        best
+    };
+
+    // The keycap sits on the left: it must be filled with bright ink (the old
+    // one was #2A2420 on a #1B1B1E ground).
+    let back = &faces[0];
+    let close = &faces[2];
+    assert!(close.w > 0 && close.h > 0, "the close hint was not rasterised");
+    // The cap half must be a filled capsule, not a dark square with a bright
+    // letter: count the bright pixels instead of probing one spot (the middle of
+    // the cap is the dark "M" glyph).
+    let bright_left = (0..close.h)
+        .flat_map(|y| (0..close.w / 2).map(move |x| (x, y)))
+        .filter(|(x, y)| {
+            let at = ((y * close.w + x) * 4) as usize;
+            close.rgba[at] >= 0xC0
+        })
+        .count();
+    assert!(
+        bright_left >= 150,
+        "the close keycap is not filled with bright ink: only {bright_left} bright pixels"
+    );
+    let mid = (((close.h / 2) * close.w) * 4) as usize;
+    assert_eq!(close.rgba[mid + 3], 255, "the close keycap is not opaque");
+
+    // The label type must reach the same brightest ink as the B 返回 hint.
+    let label_from = close.w / 2;
+    assert_eq!(
+        brightest(close, label_from),
+        brightest(back, back.w / 2),
+        "the close label is dimmer than the other hints"
+    );
+    assert!(
+        brightest(close, label_from) >= 0xE0,
+        "the close label is too dim: {}",
+        brightest(close, label_from)
+    );
+}
+
 #[test]
 fn the_values_read_as_the_menu_prints_them() {
     assert_eq!(
