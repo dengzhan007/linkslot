@@ -13195,10 +13195,25 @@ impl App {
                 // The transfer room keeps its card over the shelf; the whole
                 // row drops below it so a tall cart cannot rise into the card.
                 let room_lift = self.transfer_shelf_lift();
-                self.draw_flat_shelf_ground(out);
+                // An uploaded per-machine backdrop (or a wallpaper) goes on top
+                // of the console ground; with nothing uploaded the flat ground
+                // stays exactly as it was.  The cabinet racks (Arcade / NeoGeo)
+                // keep the flat stage: they have no backdrop slot of their own.
+                let cabinet = self.shelves[self.shelf_at].0.cabinet();
+                match self.collection_backdrop(kind).filter(|_| cabinet.is_none()) {
+                    Some(tex) => draw_backdrop(
+                        Some(tex),
+                        None,
+                        accent,
+                        kind,
+                        self.collection_overlay(kind),
+                        out,
+                    ),
+                    None => self.draw_flat_shelf_ground(out),
+                }
                 // 柜子不是卡带架：它没有卡带行，本阶段先画一块占位面板（4b 换成
                 // `slot_ui::cabinet` 的小柜）。
-                if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
+                if let Some(platform) = cabinet {
                     self.draw_cabinet_placeholder(accent, platform, out);
                     StatusBar {
                         clock: self.shelf_clock,
@@ -23471,6 +23486,39 @@ mod arcade_key_tests {
                 .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(80))),
             "the arcade loading bar leaked into a cart insert"
         );
+    }
+
+    #[test]
+    fn an_uploaded_backdrop_reaches_the_shelf() {
+        let mut app = App::new(vec![cart(Platform::Gba, "emerald")]);
+        app.shelves = shelves_of(app.library.clone(), &app.state, &[]);
+        app.shelf_at = 0;
+        let tex = TexId::from_raw(91);
+
+        let full_screen_tex = |app: &App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out.iter().any(|draw| {
+                matches!(draw, Draw::Tex { tex: id, w, h, .. }
+                    if *id == tex && (*w - OUT_W as f32).abs() < 0.01 && (*h - OUT_H as f32).abs() < 0.01)
+            })
+        };
+
+        // Nothing uploaded: the console ground, no full-screen texture.
+        assert!(!full_screen_tex(&app), "the shelf drew a backdrop nobody set");
+
+        // A per-machine backdrop is drawn over the ground.  The shelf at this
+        // index owns the kind, so use that one (index 0 is the recents rack).
+        let kind = app.shelves[app.shelf_at].0.collection_kind();
+        app.set_collection_backdrop(kind, Some(tex));
+        assert!(
+            full_screen_tex(&app),
+            "the uploaded backdrop never reached the shelf"
+        );
+
+        // Removing it falls back to the flat ground again.
+        app.set_collection_backdrop(kind, None);
+        assert!(!full_screen_tex(&app), "the removed backdrop still draws");
     }
 
     #[test]
