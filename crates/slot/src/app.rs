@@ -6818,6 +6818,16 @@ impl App {
     /// 240x160, or a Famicom's 256x224. Everything picture-shaped downstream is
     /// a ratio of this — the picture rect, the source rect, the texture the
     /// compositor sizes — so it is answered in one place.
+    /// The noisy diagnostic lines (`slot: input:`, `slot: toast:`) only go to
+    /// `slot.log` when `Config/log_level.txt` says debug.  The low-volume ones
+    /// (version at boot, a custom shortcut firing, a state being written) stay
+    /// unconditional: they are the ones a bug report needs.
+    pub fn debug_logging(&self) -> bool {
+        self.root.as_deref().is_some_and(|root| {
+            crate::diag::enabled(root, crate::linkcfg::LogLevel::Debug)
+        })
+    }
+
     /// A game is on screen right now.  Per-machine key maps only apply here;
     /// the shelf and the menus always use the fallback map.
     /// The phase as a short word, for the log lines only.
@@ -8321,7 +8331,9 @@ impl App {
         self.last_input_at = self.now();
         // START and SELECT presses are the ones that keep getting mixed up in
         // reports: name them in the log with the phase they landed in.
-        if matches!(action, Action::GbaDown(Btn::Start) | Action::GbaDown(Btn::Select)) {
+        if matches!(action, Action::GbaDown(Btn::Start) | Action::GbaDown(Btn::Select))
+            && self.debug_logging()
+        {
             eprintln!(
                 "slot: input: {action:?} in {} at {:.1} ms",
                 self.phase_name(),
@@ -23796,6 +23808,24 @@ mod arcade_key_tests {
             Phase::Arcade { screen } => screen.index,
             other => panic!("not on the cabinet screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_noisy_diagnostic_lines_follow_the_log_level_file() {
+        use crate::linkcfg::LogLevel;
+
+        let d = tempfile::tempdir().expect("tempdir");
+        let mut app = App::new(Vec::new());
+        // No card root yet: the device sets it before the first key.
+        assert!(!app.debug_logging(), "debug logging was on without a card");
+
+        app.root = Some(d.path().to_path_buf());
+        // The default level is info, so the noisy lines stay quiet...
+        crate::linkcfg::write_log_level(d.path(), LogLevel::Info).expect("write level");
+        assert!(!app.debug_logging(), "info still printed the noisy lines");
+        // ...and debug turns them on.
+        crate::linkcfg::write_log_level(d.path(), LogLevel::Debug).expect("write level");
+        assert!(app.debug_logging(), "debug did not enable the noisy lines");
     }
 
     #[test]

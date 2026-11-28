@@ -2970,7 +2970,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         };
         if self.toast_logged != Some(toast) {
             self.toast_logged = Some(toast);
-            eprintln!("slot: toast: {toast:?} at {:.1} ms", crate::boot_time::ms());
+            if self.session.app().debug_logging() {
+                eprintln!("slot: toast: {toast:?} at {:.1} ms", crate::boot_time::ms());
+            }
         }
         let Some(tex) = self.session.app().hud_toast_face(toast) else {
             return;
