@@ -6293,6 +6293,24 @@ impl App {
         self.video_mode = mode;
     }
 
+    /// The shoulder layout for one machine.  The 「XY 替代 LR」 switch belongs to
+    /// the machines that have no X/Y of their own: on the Super Famicom, the Mega
+    /// Drive and the arcade boards those two buttons are the game's, so turning
+    /// the switch on would swallow them (the reported "ABC 映射消失").
+    pub fn button_layout_for(&self, platform: Platform) -> slot_store::ButtonLayout {
+        let layout = self.state.button_layout;
+        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo);
+        if !has_xy {
+            return layout;
+        }
+        match layout {
+            slot_store::ButtonLayout::XyShoulders | slot_store::ButtonLayout::Both => {
+                slot_store::ButtonLayout::Off
+            }
+            other => other,
+        }
+    }
+
     pub fn source_rect(&self) -> [f32; 4] {
         if self.tate() {
             // The crop table is authored against the landscape canvas; a turned
@@ -23859,6 +23877,37 @@ mod arcade_key_tests {
             Phase::Arcade { screen } => screen.index,
             other => panic!("not on the cabinet screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_xy_shoulder_layout_never_eats_real_x_y_buttons() {
+        use slot_store::{ButtonLayout, Platform};
+
+        let mut app = App::new(Vec::new());
+        app.state.button_layout = ButtonLayout::XyShoulders;
+        // Machines without X/Y keep the shortcut...
+        for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Fc] {
+            assert_eq!(
+                app.button_layout_for(platform),
+                ButtonLayout::XyShoulders,
+                "{platform:?} lost its XY-as-LR switch"
+            );
+        }
+        // ...and the ones that own X/Y ignore it, so the face buttons stay put.
+        for platform in [Platform::Sfc, Platform::Md, Platform::Arcade, Platform::Neogeo] {
+            assert_eq!(
+                app.button_layout_for(platform),
+                ButtonLayout::Off,
+                "{platform:?} had its X/Y swallowed by the shoulder layout"
+            );
+        }
+        // A shoulder swap is still allowed on those machines.
+        app.state.button_layout = ButtonLayout::Both;
+        assert_eq!(
+            app.button_layout_for(Platform::Sfc),
+            ButtonLayout::Off,
+            "the XY half of Both leaked onto the Super Famicom"
+        );
     }
 
     #[test]

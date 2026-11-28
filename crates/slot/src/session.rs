@@ -113,7 +113,11 @@ impl Session {
         let shortcuts = root
             .join("linkSlot/Config/shortcuts.txt")
             .is_file()
-            .then(|| slot_store::read_shortcuts(&root));
+            .then(|| {
+                let keys = slot_store::read_shortcuts(&root);
+                log_custom_shortcuts(&keys);
+                keys
+            });
         let mut app = App::boot(&root);
         app.start_rom_index();
         Session {
@@ -363,7 +367,7 @@ impl Session {
                 }
             }
             let layout = if self.playing() && !self.showing_polaroids() {
-                self.app.button_layout()
+                self.app.button_layout_for(self.app.platform())
             } else { slot_store::ButtonLayout::Off };
             // The map is per cartridge platform: a GBA-only remap must leave
             // the Famicom games on their own buttons.
@@ -387,7 +391,9 @@ impl Session {
         // rebuilt, or a stale synthetic SELECT-down keeps splitting L/R.
         self.app.set_select_held(self.select_down);
         if self.app.take_shortcut_reload() {
-            self.shortcuts = Some(slot_store::read_shortcuts(&self.root));
+            let keys = slot_store::read_shortcuts(&self.root);
+            log_custom_shortcuts(&keys);
+            self.shortcuts = Some(keys);
         }
         if self.app.take_controls_reload() {
             self.controls = slot_store::read_controls(&self.root);
@@ -398,6 +404,11 @@ impl Session {
     /// 当前核心用哪张按键表：只有 FBNeo（街机 / NeoGeo）走六键布局，
     /// 其余核心仍是卡带的同名映射。
     fn pad_layout(&self) -> PadLayout {
+        // The Mega Drive gets its own table: libretro's B/Y/A are MD A/B/C, so
+        // the stock ids make the panel labels lie (A plays C).
+        if self.app.platform() == slot_store::Platform::Md {
+            return PadLayout::Md;
+        }
         match self.app.core() {
             slot_store::Core::Fbneo => PadLayout::Arcade,
             _ => PadLayout::Default,
@@ -1701,6 +1712,50 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 pub(crate) fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SLOT_TRACE").is_some())
+}
+
+/// Name every shortcut that differs from the factory chord.  A single-key
+/// binding on a face button (save state on START, say) is legal but surprising:
+/// it fires during play and the game never sees the key, so it belongs in the log.
+fn log_custom_shortcuts(keys: &slot_store::ShortcutKeys) {
+    let factory = slot_store::ShortcutKeys::default();
+    for shortcut in slot_store::Shortcut::ALL {
+        let Some(binding) = keys.get(shortcut) else {
+            continue;
+        };
+        if Some(binding) == factory.get(shortcut) {
+            continue;
+        }
+        let chord = match binding.modifier {
+            Some(slot_store::Modifier::Select) => format!("select+{}", device_key(binding.button)),
+            Some(slot_store::Modifier::Menu) => format!("menu+{}", device_key(binding.button)),
+            Some(slot_store::Modifier::Button(first)) => {
+                format!("{}+{}", device_key(first), device_key(binding.button))
+            }
+            None => device_key(binding.button).to_string(),
+        };
+        eprintln!("slot: shortcut: {:?} = {chord}", shortcut);
+    }
+}
+
+/// //x/y/l1/... for the shortcut log line.
+fn device_key(device: slot_store::Device) -> &'static str {
+    match device {
+        slot_store::Device::Up => "up",
+        slot_store::Device::Down => "down",
+        slot_store::Device::Left => "left",
+        slot_store::Device::Right => "right",
+        slot_store::Device::A => "a",
+        slot_store::Device::B => "b",
+        slot_store::Device::X => "x",
+        slot_store::Device::Y => "y",
+        slot_store::Device::L1 => "l1",
+        slot_store::Device::R1 => "r1",
+        slot_store::Device::L2 => "l2",
+        slot_store::Device::R2 => "r2",
+        slot_store::Device::Select => "select",
+        slot_store::Device::Start => "start",
+    }
 }
 
 fn launch(step: &str) {
