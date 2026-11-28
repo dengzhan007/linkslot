@@ -457,25 +457,15 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
     face
 }
 
-/// The save-album / utility panel: a heading band, a rounded list area with one
-/// white card for the selected row and the page / key hints at the bottom.
-/// Six rows per page by default; the in-game menu asks for seven so it fits on
-/// one screen.
-/// Hotspot band picker: two large cards, with 5 GHz greyed out when the radio
-/// cannot use it.  Kept beside the transfer menu because both are small
-/// purpose-built overlays rather than generic lists.
-pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoFace {
+/// Hotspot band picker: two big cards, the focused one a cream capsule, the
+/// saved one tagged `当前`, and 5 GHz greyed out when the radio cannot use it.
+pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, 480, sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
     let ink = sw::ink();
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.link_band.hint"),
-        13.0,
-        48.0,
-        72.0,
-        [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
-    );
+    let dim = sw::ink_dim();
+    let cursor = cursor.min(1);
+    let active = active.min(1);
 
     let cards = [
         (
@@ -490,18 +480,24 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         ),
     ];
     for (i, (title, hint, enabled)) in cards.iter().enumerate() {
-        let y = 112.0 + i as f32 * 116.0;
-        let chosen = i == selected.min(1) && *enabled;
-        if chosen {
-            card_at(&mut face, 48.0, y, 624.0, 100.0, true);
-        } else if *enabled {
-            card_at(&mut face, 48.0, y, 624.0, 100.0, false);
+        let y = 104.0 + i as f32 * 112.0;
+        let chosen = i == cursor && *enabled;
+        let current = i == active && *enabled;
+        if !*enabled {
+            // The radio cannot do 5 GHz: a dark card that still reads as one of
+            // the two choices instead of a floating line of text.
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, [0x1c, 0x1d, 0x26, 0xff]);
         } else {
-            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 10.0, [0x1c, 0x1d, 0x26, 0xff]);
+            // Every enabled card is a card; only the focused one is a capsule.
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, sw::surface_border());
+            sw::fill_round(&mut face, 50.0, y + 2.0, 620.0, 96.0, 9.0, sw::surface());
+            if chosen {
+                card_at(&mut face, 48.0, y, 624.0, 100.0, true);
+            }
         }
         let mark = if *enabled { if chosen { "●" } else { "○" } } else { "×" };
         let mark_ink = if !*enabled {
-            sw::ink_dim()
+            dim
         } else if chosen {
             sw::ink_selected()
         } else {
@@ -510,13 +506,13 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         kb::draw_text(
             &mut face,
             mark,
-            22.0,
+            20.0,
             70.0,
-            y + 30.0,
+            y + 26.0,
             [mark_ink[0], mark_ink[1], mark_ink[2]],
         );
         let title_ink = if !*enabled {
-            sw::ink_dim()
+            dim
         } else if chosen {
             sw::ink_selected()
         } else {
@@ -525,9 +521,9 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         kb::draw_text(
             &mut face,
             title,
-            20.0,
-            108.0,
-            y + 24.0,
+            22.0,
+            104.0,
+            y + 22.0,
             [title_ink[0], title_ink[1], title_ink[2]],
         );
         let hint = if !*enabled {
@@ -535,16 +531,42 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         } else {
             hint
         };
-        let hint_ink = if chosen { sw::ink_selected() } else { sw::ink_dim() };
+        let hint_ink = if chosen { sw::ink_selected() } else { dim };
         kb::draw_text(
             &mut face,
             hint,
-            11.0,
-            108.0,
-            y + 58.0,
+            13.0,
+            104.0,
+            y + 56.0,
             [hint_ink[0], hint_ink[1], hint_ink[2]],
         );
+        // Which band is actually in use right now, independent of the cursor.
+        if current {
+            sw::fill_round(&mut face, 548.0, y + 22.0, 92.0, 26.0, 13.0, accent());
+            kb::draw_box(
+                &mut face,
+                slot_i18n::t(lang, "device.app.link_band.current"),
+                15.0,
+                11.0,
+                548.0,
+                y + 22.0,
+                92.0,
+                26.0,
+                [0xff, 0xff, 0xff],
+            );
+        }
     }
+
+    // The page note sits under the cards: directly under the heading it ran
+    // through the 30 px title.
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.link_band.hint"),
+        15.0,
+        48.0,
+        PAGE_Y,
+        [dim[0], dim[1], dim[2]],
+    );
 
     let hint = [
         ("device.app.transfer.hint_nav", 48.0),
@@ -563,7 +585,6 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
     }
     face
 }
-
 
 fn back_icon(face: &mut UndoFace, x: f32, y: f32, colour: [u8; 4]) {
     kb::fill(face, x, y + 7.0, 14.0, 2.0, colour);

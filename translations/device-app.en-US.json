@@ -455,6 +455,7 @@
     "device.app.link_band.five_hint": "Faster and quieter; both handhelds must support 5GHz",
     "device.app.link_band.two_hint": "Works with 2.4G-only peers; slower",
     "device.app.link_band.unsupported": "This radio has no 5GHz support; unavailable",
+    "device.app.link_band.current": "Current",
     "device.app.link_band.hint": "Both handhelds must choose the same band; applies to new links",
     "device.app.wifi.need_detail": "Wi-Fi is not connected. Connect it under \"Network → Wi-Fi\" and try linking again.",
     "device.app.shelf.jump_favorites": "Favorites",

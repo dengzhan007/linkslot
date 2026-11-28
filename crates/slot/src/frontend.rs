@@ -146,7 +146,7 @@ pub struct Frontend {
         usize,
         bool,
         Option<String>,
-        Option<(usize, bool)>,
+        Option<(usize, usize, bool)>,
         Option<(usize, usize)>,
     )>,
     guide_tex: Option<TexId>,
@@ -2649,8 +2649,8 @@ impl Frontend {
             );
             if self.utility_shown.as_ref() != Some(&key) {
                 let face = if self.session.app().link_band_menu_open() {
-                    let (selected, supported) = self.session.app().link_band_state();
-                    slot_ui::navigation::band_menu(selected, supported, lang)
+                    let (cursor, active, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {
                     slot_ui::navigation::transfer_content_menu(
                         index,
@@ -3473,8 +3473,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             );
             if self.utility_shown.as_ref() != Some(&key) {
                 let face = if self.session.app().link_band_menu_open() {
-                    let (selected, supported) = self.session.app().link_band_state();
-                    slot_ui::navigation::band_menu(selected, supported, lang)
+                    let (cursor, active, supported) = self.session.app().link_band_state();
+                    slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {
                     slot_ui::navigation::transfer_content_menu(
                         index,

@@ -19668,12 +19668,15 @@ impl App {
         matches!(self.utility, Some((14, _)))
     }
 
-    pub fn link_band_state(&self) -> (usize, bool) {
-        let selected = match self.utility {
+    /// `(cursor, active, five_supported)`: where the picker's cursor is, which
+    /// band is actually saved, and whether the radio can do 5 GHz.
+    pub fn link_band_state(&self) -> (usize, usize, bool) {
+        let active = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
+        let cursor = match self.utility {
             Some((14, index)) => index.min(1),
-            _ => usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz),
+            _ => active,
         };
-        (selected, self.five_ghz_supported)
+        (cursor, active, self.five_ghz_supported)
     }
 
     fn open_link_band_menu(&mut self) {
