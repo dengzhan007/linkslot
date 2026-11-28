@@ -16137,6 +16137,18 @@ impl App {
         &self.shelf_sync
     }
 
+    /// True while the sync sheet owns the screen.  The sheet prints the game
+    /// title itself, so the shelf must stop drawing its own copy.
+    pub fn sync_sheet_up(&self) -> bool {
+        match &self.shelf_sync {
+            ShelfSync::Running { request, .. } => {
+                request.mode == SyncRequestMode::Cloud || request.ui.is_some()
+            }
+            ShelfSync::Settling { .. } | ShelfSync::Connecting { .. } => true,
+            _ => false,
+        }
+    }
+
     /// The strings the overlay needs, rebuilt from the state machine.  The
     /// frontend compares this value every frame and only re-rasterises text
     /// faces when it changes.
@@ -19260,9 +19272,9 @@ impl App {
         // The project's red header spine and a 1 px divider.
         out.push(Draw::Rect {
             x: 124.0,
-            y: 60.0,
+            y: 54.0,
             w: 3.0,
-            h: 22.0,
+            h: 26.0,
             colour: [
                 accent[0] as f32 / 255.0,
                 accent[1] as f32 / 255.0,
@@ -19285,7 +19297,7 @@ impl App {
         if let Some(face) = faces.title.filter(|f| f.w > 0 && f.h > 0) {
             out.push(Draw::Tex {
                 x: 136.0,
-                y: 54.0,
+                y: 50.0,
                 w: face.w as f32,
                 h: face.h as f32,
                 tex: face.tex,
@@ -19295,11 +19307,11 @@ impl App {
         if let Some(face) = faces.subtitle.filter(|f| f.w > 0 && f.h > 0) {
             out.push(Draw::Tex {
                 x: 137.0,
-                y: 84.0,
+                y: 88.0,
                 w: face.w as f32,
                 h: face.h as f32,
                 tex: face.tex,
-                alpha: 0.68 * open_e,
+                alpha: 0.78 * open_e,
             });
         }
         // The five-stage ring.  Completion closes it into one white circle:
@@ -19456,7 +19468,7 @@ impl App {
         if let Some(face) = faces.banner.filter(|f| f.w > 0 && f.h > 0) {
             out.push(Draw::Tex {
                 x: 360.0 - face.w as f32 / 2.0,
-                y: 314.0 - face.h as f32 / 2.0,
+                y: 321.0 - face.h as f32 / 2.0,
                 w: face.w as f32,
                 h: face.h as f32,
                 tex: face.tex,
@@ -19476,7 +19488,7 @@ impl App {
             if let Some(face) = faces.rail_labels[index].filter(|f| f.w > 0 && f.h > 0) {
                 out.push(Draw::Tex {
                     x: x - face.w as f32 / 2.0,
-                    y: 356.0 - face.h as f32 / 2.0,
+                    y: 358.0 - face.h as f32 / 2.0,
                     w: face.w as f32,
                     h: face.h as f32,
                     tex: face.tex,
@@ -19489,23 +19501,15 @@ impl App {
         if let Some(face) = faces.progress_left.filter(|f| f.w > 0 && f.h > 0) {
             out.push(Draw::Tex {
                 x: 124.0,
-                y: 400.0,
+                y: 396.0,
                 w: face.w as f32,
                 h: face.h as f32,
                 tex: face.tex,
                 alpha: 0.6 * open_e,
             });
         }
-        if let Some(face) = faces.progress_right.filter(|f| f.w > 0 && f.h > 0) {
-            out.push(Draw::Tex {
-                x: 540.0 - face.w as f32,
-                y: 400.0,
-                w: face.w as f32,
-                h: face.h as f32,
-                tex: face.tex,
-                alpha: 0.7 * open_e,
-            });
-        }
+        // The key hint owns the bottom-right corner; a mod's percentage sits to
+        // its left instead of under it (both are one line now).
         let hint = if settled {
             if noop {
                 faces.return_hint
@@ -19514,11 +19518,23 @@ impl App {
             }
         } else {
             faces.cancel_hint
-        };
-        if let Some(face) = hint.filter(|f| f.w > 0 && f.h > 0) {
+        }
+        .filter(|f| f.w > 0 && f.h > 0);
+        let hint_x = hint.map_or(596.0, |f| 596.0 - f.w as f32);
+        if let Some(face) = faces.progress_right.filter(|f| f.w > 0 && f.h > 0) {
             out.push(Draw::Tex {
-                x: 620.0 - 24.0 - face.w as f32,
-                y: 392.0,
+                x: hint_x - 14.0 - face.w as f32,
+                y: 396.0,
+                w: face.w as f32,
+                h: face.h as f32,
+                tex: face.tex,
+                alpha: 0.7 * open_e,
+            });
+        }
+        if let Some(face) = hint {
+            out.push(Draw::Tex {
+                x: hint_x,
+                y: 394.0,
                 w: face.w as f32,
                 h: face.h as f32,
                 tex: face.tex,

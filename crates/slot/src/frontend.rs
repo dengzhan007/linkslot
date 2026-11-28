@@ -44,17 +44,17 @@ const DOZE_TIMEOUT: Duration = Duration::from_secs(180);
 const ALERT_INK: [u8; 3] = [0xf0, 0xb4, 0x3c];
 
 /// The shelf-sync overlay text sizes, in 720x480 pixels.
-const SYNC_TITLE_PX: f32 = 20.0;
+const SYNC_TITLE_PX: f32 = 26.0;
 const SYNC_TITLE_MAX_W: f32 = 420.0;
-const SYNC_SUBTITLE_PX: f32 = 11.0;
+const SYNC_SUBTITLE_PX: f32 = 15.0;
 const SYNC_SUBTITLE_MAX_W: f32 = 420.0;
-const SYNC_BANNER_PX: f32 = 20.0;
+const SYNC_BANNER_PX: f32 = 24.0;
 const SYNC_BANNER_MAX_W: f32 = 460.0;
-const SYNC_RAIL_PX: f32 = 9.0;
+const SYNC_RAIL_PX: f32 = 12.0;
 const SYNC_RAIL_MAX_W: f32 = 60.0;
-const SYNC_FOOTER_PX: f32 = 9.0;
+const SYNC_FOOTER_PX: f32 = 13.0;
 const SYNC_FOOTER_MAX_W: f32 = 400.0;
-const SYNC_PERCENT_PX: f32 = 12.0;
+const SYNC_PERCENT_PX: f32 = 15.0;
 const SYNC_PERCENT_MAX_W: f32 = 56.0;
 
 /// Which language the baked [`UiFaces`] belong to, and which build is in
@@ -2425,6 +2425,9 @@ impl Frontend {
             // Main shelf: the centred game title and platform/playtime line.
             // Keep it above the cart (cart tops sit around y=139) instead of
             // painting over the label.
+            // The sync sheet (a full-screen card) carries the game title in its
+            // own subtitle, so the shelf's centred title must not paint over it.
+            let sync_sheet_up = self.session.app().sync_sheet_up();
             if let Some(title) = self.session.app().shelf_game_title_text() {
                 // The plate under the cartridge already shows platform and
                 // playtime; the centred title carries only the game name.
@@ -2449,7 +2452,7 @@ impl Frontend {
                     };
                     // The notification stack owns the top of the screen; let
                     // the game title return when the rows clear.
-                    if !top_up {
+                    if !top_up && !sync_sheet_up {
                         self.draws.push(Draw::Tex {
                             x: 28.0,
                             y,
