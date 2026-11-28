@@ -820,6 +820,39 @@ fn the_confirm_panel_navigates_and_runs_the_selected_row() {
     assert!(text.contains("up=down\n"), "{text}");
 }
 
+/// Holding one key and tapping another captures a chord for that game button.
+#[test]
+fn holding_one_key_and_tapping_another_captures_a_chord() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A); // enter the mapping page
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+
+    // A opens the capture panel; X is still held when B is tapped.
+    press(&mut a, Btn::A);
+    a.apply(Action::GbaDown(Btn::X));
+    press(&mut a, Btn::B);
+    a.apply(Action::GbaUp(Btn::X));
+
+    // The panel names the pair.
+    let (_, rows, _) = a.utility_text().expect("no capture panel");
+    assert!(
+        rows.iter().any(|row| row.contains("X+B")),
+        "the capture panel does not show the chord: {rows:?}"
+    );
+
+    // M then A writes it.
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.control_chord_text(QuickRow::ControlUp),
+        Some("X+B".to_string()),
+        "the row does not carry the chord"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("up=x+b\n"), "{text}");
+}
+
 /// B in the confirm panel throws the captured key away and still goes back to
 /// the page.
 #[test]

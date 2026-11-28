@@ -164,6 +164,10 @@ pub struct Frontend {
     quick_special_open: bool,
     quick_special_key: Option<(slot_i18n::Language, usize, String)>,
     quick_mods_texs: [Option<TexId>; 2],
+    /// Chords drawn on the mapping rows: one texture pair per row.
+    quick_chord_texs: Vec<[Option<TexId>; 2]>,
+    /// The chord texts those textures were built from.
+    quick_chord_key: Option<(Language, Vec<Option<String>>)>,
     quick_version_texs: [Option<TexId>; 2],
     folder_tex: Option<TexId>,
     folder_shown: Option<crate::app::FolderHeader>,
@@ -392,6 +396,7 @@ impl Frontend {
             shelf_title_tex: None, shelf_title_shown: None,
             quick_special_open: false, quick_special_key: None,
             quick_mods_texs: [None; 2], quick_version_texs: [None; 2],
+            quick_chord_texs: Vec::new(), quick_chord_key: None,
             folder_tex: None, folder_shown: None,
             folder_prev_tex: None, folder_prev_shown: None,
             transfer_header_tex: None, transfer_header_shown: None,
@@ -655,6 +660,46 @@ impl Frontend {
                 alpha: 1.0,
             });
         }
+    }
+
+    /// Chord rows on the mapping page read `A+B`, which is runtime text: build a
+    /// face pair for each row that carries a chord and hand them to the menu.
+    fn sync_quick_chords(&mut self, compositor: &mut Compositor) {
+        let app = self.session.app();
+        if app.quick_menu().is_none() {
+            self.quick_chord_key = None;
+            return;
+        }
+        let lang = app.language();
+        let texts: Vec<Option<String>> = QuickRow::ALL
+            .iter()
+            .map(|row| app.control_chord_text(*row))
+            .collect();
+        let key = (lang, texts.clone());
+        if self.quick_chord_key.as_ref() == Some(&key) {
+            return;
+        }
+        if self.quick_chord_texs.len() != QuickRow::ALL.len() {
+            self.quick_chord_texs = vec![[None, None]; QuickRow::ALL.len()];
+        }
+        let mut faces: Vec<Option<[(TexId, u32, u32); 2]>> = vec![None; QuickRow::ALL.len()];
+        for (index, text) in texts.iter().enumerate() {
+            let Some(text) = text else {
+                continue;
+            };
+            let dim = slot_ui::quick_value_face(text, false);
+            let lit = slot_ui::quick_value_face(text, true);
+            let dim_size = (dim.w, dim.h);
+            let lit_size = (lit.w, lit.h);
+            let dim_tex = upload(compositor, &mut self.quick_chord_texs[index][0], dim);
+            let lit_tex = upload(compositor, &mut self.quick_chord_texs[index][1], lit);
+            faces[index] = Some([
+                (dim_tex, dim_size.0, dim_size.1),
+                (lit_tex, lit_size.0, lit_size.1),
+            ]);
+        }
+        self.session.app_mut().set_quick_chord_values(faces);
+        self.quick_chord_key = Some(key);
     }
 
     fn sync_quick_specials(&mut self, compositor: &mut Compositor) {
@@ -2383,6 +2428,7 @@ impl Frontend {
         let lang = self.session.app().language();
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
+        self.sync_quick_chords(compositor);
         // The canvas the picture is composited into: the Advance's 240x160, or a
         // Famicom's 256x224. It has to be told before the picture/source rects
         // are, because those are ratios of *this* canvas and the pipeline sizes

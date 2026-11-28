@@ -1893,15 +1893,17 @@ enum NoticeKind {
 }
 
 /// 按键映射的一次捕获：从哪一行来、要改哪个键、暂存了哪个按键。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ControlCapture {
     /// 完成后回到这一行所在的映射页。
     row: QuickRow,
     button: GameButton,
     /// 开始时的映射页（`None` = 默认（全部机种））。
     platform: Option<Platform>,
-    /// 用户按下的那个键；`None` = 还没按。
-    picked: Option<slot_store::Device>,
+    /// 用户按下的那个键（带修饰键时就是组合键）；`None` = 还没按。
+    picked: Option<Binding>,
+    /// 捕获这一刻还按着的物理键：按着 A 再点 B 就是 A+B。
+    held: Vec<Btn>,
 }
 
 pub struct App {
@@ -2146,6 +2148,8 @@ pub struct App {
     undo_face: Option<TexId>,
     clock_faces: Option<(TexId, TexId)>,
     quick_menu_faces: Option<QuickMenuFaces>,
+    /// Faces for the chords drawn on the mapping rows.
+    quick_chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
     /// 机种 names for the 按键映射 page's chip: default first, then
     /// `Platform::ALL` in order.
     quick_platform_faces: Vec<(TexId, u32, u32)>,
@@ -2963,6 +2967,7 @@ impl App {
             undo_face: None,
             clock_faces: None,
             quick_menu_faces: None,
+            quick_chord_values: Vec::new(),
             quick_platform_faces: Vec::new(),
             quick_clock_faces: None,
             quick_mods_faces: None,
@@ -4857,6 +4862,24 @@ impl App {
         }
     }
 
+    /// The chord drawn on a mapping row (e.g. `A+B`), when that row carries one.
+    /// Plain bindings still come from the shared value table.
+    pub fn control_chord_text(&self, row: QuickRow) -> Option<String> {
+        let button = Self::control_row(row)?;
+        let binding = match self.controls_platform {
+            Some(platform) => self.controls.game_for(platform, button),
+            None => self.controls.game(button),
+        }?;
+        binding
+            .modifier
+            .is_some()
+            .then(|| Self::binding_label(binding))
+    }
+
+    pub fn set_quick_chord_values(&mut self, faces: Vec<Option<[(TexId, u32, u32); 2]>>) {
+        self.quick_chord_values = faces;
+    }
+
     fn control_value(&self, button: GameButton) -> Option<QuickValue> {
         let binding = match self.controls_platform {
             Some(platform) => self.controls.game_for(platform, button),
@@ -4977,6 +5000,7 @@ impl App {
             button,
             platform: self.controls_platform,
             picked: None,
+            held: Vec::new(),
         });
         self.utility = Some((CONTROL_CAPTURE, 0));
     }
@@ -4988,14 +5012,37 @@ impl App {
         }
         match action {
             Action::GbaDown(btn) => {
-                let Some(picked) = btn_device(btn) else {
+                let Some(device) = btn_device(btn) else {
                     return;
                 };
                 if let Some(capture) = &mut self.control_capture {
-                    capture.picked = Some(picked);
+                    // Hold one key, tap another: that pair is a chord.  SELECT
+                    // keeps its old job as the generic modifier.
+                    let first = capture
+                        .held
+                        .iter()
+                        .copied()
+                        .filter(|held| *held != btn)
+                        .find_map(btn_device);
+                    let modifier = first.map(|first| {
+                        if first == Device::Select {
+                            Modifier::Select
+                        } else {
+                            Modifier::Button(first)
+                        }
+                    });
+                    capture.picked = Some(Binding { modifier, button: device });
+                    if !capture.held.contains(&btn) {
+                        capture.held.push(btn);
+                    }
                 }
                 self.utility = Some((CONTROL_CAPTURE, 0));
                 self.hud.toast(Toast::ControlsPicked, self.now());
+            }
+            Action::GbaUp(btn) => {
+                if let Some(capture) = &mut self.control_capture {
+                    capture.held.retain(|held| *held != btn);
+                }
             }
             Action::QuickMenu => {
                 let some = self
@@ -5015,7 +5062,7 @@ impl App {
     /// 确认面板：上下（左右也行）选「确认设置 / 取消」，A 执行选中项，B 放弃。
     /// 两种都回映射页。
     fn confirm_control_input(&mut self, action: Action) {
-        let Some(capture) = self.control_capture else {
+        let Some(capture) = self.control_capture.clone() else {
             self.back_to_control_page();
             return;
         };
@@ -5032,8 +5079,8 @@ impl App {
             }
             Action::GbaDown(Btn::A) => {
                 if picked == 0 {
-                    if let Some(device) = capture.picked {
-                        self.apply_control_binding(capture.platform, capture.button, device);
+                    if let Some(binding) = capture.picked {
+                        self.apply_control_binding(capture.platform, capture.button, binding);
                     }
                 }
                 self.back_to_control_page();
@@ -5051,12 +5098,12 @@ impl App {
         }
     }
 
-    /// 真正写一个按键：先按平台的现有表播种，再改这一格。
+    /// 真正写一个按键（或组合键）：先按平台的现有表播种，再改这一格。
     fn apply_control_binding(
         &mut self,
         platform: Option<Platform>,
         button: GameButton,
-        device: slot_store::Device,
+        binding: Binding,
     ) {
         let duplicate = GameButton::ALL.into_iter().any(|other| {
             other != button
@@ -5064,13 +5111,12 @@ impl App {
                     Some(platform) => self.controls.game_for(platform, other),
                     None => self.controls.game(other),
                 }
-                .is_some_and(|binding| binding.button == device)
+                .is_some_and(|other_binding| other_binding == binding)
         });
         if let Some(platform) = platform {
             self.controls.seed_platform(platform);
         }
-        self.controls
-            .set_game_for(platform, button, Binding::plain(device));
+        self.controls.set_game_for(platform, button, Some(binding));
         self.controls_reload = true;
         if let Some(root) = &self.root {
             if let Err(error) = slot_store::write_controls(root, &self.controls) {
@@ -8108,15 +8154,19 @@ impl App {
                 )
             }
             CONTROL_CAPTURE => {
-                let Some(capture) = self.control_capture else {
+                let Some(capture) = self.control_capture.as_ref() else {
                     return None;
                 };
                 let name = capture.row.label(lang);
                 let picked = capture
                     .picked
-                    .map(|device| {
-                        slot_i18n::t_args(lang, "device.app.menu.control_picked", &[("key", device.label())])
-                            .to_string()
+                    .map(|binding| {
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.menu.control_picked",
+                            &[("key", Self::binding_label(binding).as_str())],
+                        )
+                        .to_string()
                     })
                     .unwrap_or_else(|| slot_i18n::t(lang, "device.app.menu.control_none").to_string());
                 (
@@ -8130,13 +8180,13 @@ impl App {
                 )
             }
             CONTROL_CONFIRM => {
-                let Some(capture) = self.control_capture else {
+                let Some(capture) = self.control_capture.as_ref() else {
                     return None;
                 };
                 let name = capture.row.label(lang);
                 let key = capture
                     .picked
-                    .map(|device| device.label().to_string())
+                    .map(Self::binding_label)
                     .unwrap_or_default();
                 (
                     slot_i18n::t_args(
@@ -13639,6 +13689,7 @@ impl App {
                     sfc_mask_value: self.sfc_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
+                    chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     faces: self.quick_menu_faces.as_ref(),
                 }

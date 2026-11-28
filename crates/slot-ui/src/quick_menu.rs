@@ -1637,6 +1637,9 @@ pub struct QuickMenu<'a> {
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
+    /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
+    /// indexed by `QuickRow::index()`.
+    pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
     /// Which platform's map the 按键映射 page is showing (`GBA`, `默认`); only
     /// present on that page.
     pub platform_chip: Option<(TexId, u32, u32)>,
@@ -1724,6 +1727,28 @@ impl QuickMenu<'_> {
                 QuickRow::SfcMask => self.sfc_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
+                QuickRow::ControlUp
+                | QuickRow::ControlDown
+                | QuickRow::ControlLeft
+                | QuickRow::ControlRight
+                | QuickRow::ControlA
+                | QuickRow::ControlB
+                | QuickRow::ControlSelect
+                | QuickRow::ControlStart
+                | QuickRow::ControlL
+                | QuickRow::ControlR
+                | QuickRow::ControlTurboA
+                | QuickRow::ControlTurboB => self
+                    .chord_values
+                    .get(row.index())
+                    .copied()
+                    .flatten()
+                    .map(|v| v[state])
+                    .or_else(|| {
+                        self.values[row.index()]
+                            .and_then(|v| faces.values.get(v.index()))
+                            .map(|v| v[state])
+                    }),
                 _ => self.values[row.index()]
                     .and_then(|v| faces.values.get(v.index()))
                     .map(|v| v[state]),
