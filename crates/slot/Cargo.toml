@@ -42,12 +42,12 @@ toml = { workspace = true }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 jpeg-decoder = "0.3"
 encoding_rs = "0.8"
+# H.264-in-MP4 intro videos: OpenH264 decodes them on the device and on the
+# Windows host (the source feature compiles the BSD-licensed C library).
+openh264 = { version = "0.9.9", features = ["source"] }
+mp4 = "0.14.0"
 
 [dev-dependencies]
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-openh264 = { version = "0.9.9", features = ["source"] }
-mp4 = "0.14.0"
 
