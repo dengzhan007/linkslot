@@ -24471,6 +24471,34 @@ mod arcade_key_tests {
         }
     }
 
+    /// 切到柜子这一架时不再显示柜子页，直接进街机主界面。
+    #[test]
+    fn switching_to_a_cabinet_opens_the_arcade_screen() {
+        let mut app = cabinet_app();
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.phase = Phase::Shelf;
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.platform() == Some(Platform::Gba))
+            .expect("the GBA rack");
+        let cabinet = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.is_cabinet())
+            .expect("the arcade cabinet rack");
+
+        app.switch_shelf(1);
+
+        assert_eq!(app.shelf_at, cabinet, "did not land on the cabinet rack");
+        assert!(
+            matches!(app.phase, Phase::Arcade { .. }),
+            "the cabinet shelf page showed instead of the arcade screen: {:?}",
+            app.phase
+        );
+    }
+
     /// 柜子页不再单独显示：从街机界面按 B 退出时落到最近的卡带架。
     #[test]
     fn leaving_the_arcade_lands_on_a_cart_shelf() {
