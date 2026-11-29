@@ -249,11 +249,16 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
         front.w * 0.40,
         (body.h * 0.035).max(4.0),
     );
+    // 4:3 玻璃：面板高度按宽度算，但上限卡在机身高的 40%，给下面的台面 /
+    // 投币门 / JAMMA 条留位置（柜体只有 376 高，4:3 满宽会把这些挤出去）。
+    // 玻璃本身仍由 `crt_rect` 取 4:3，显示面积比原来的宽扁面板大一大截。
+    let screen_w = front.w * 0.94;
+    let screen_h = (screen_w * 3.0 / 4.0).min(body.h * 0.40);
     let screen_panel = Rect::new(
         front.x + front.w * 0.03,
         speaker.bottom() + body.h * 0.018,
-        front.w * 0.94,
-        (body.h * 0.300).max(12.0),
+        screen_w,
+        screen_h,
     );
     let deck = Rect::new(
         body.x,

@@ -282,6 +282,14 @@ pub struct Frontend {
     /// when the card closes, so opening videos repeatedly cannot grow the
     /// compositor's texture vector without bound.
     intro_texs: Vec<TexId>,
+    /// 街机主界面 CRT 里的介绍视频（与弹出介绍页的 `intro_video` 分开）。
+    arcade_video: Option<ArcadeVideoJob>,
+    /// 当前正在播的视频路径；`None` = CRT 用封面。
+    arcade_video_path: Option<PathBuf>,
+    /// `sync_arcade` 里按当前选中卡带算出来的视频路径（视图变了才重算）。
+    arcade_video_wanted: Option<PathBuf>,
+    /// 视频帧纹理；播放时每帧原地更新，CRT 直接画这一张。
+    arcade_video_face: Option<(TexId, u32, u32)>,
     transfer_docket: Option<SyncFace>,
     transfer_docket_key: Option<String>,
     transfer_percent: Option<SyncFace>,
@@ -317,6 +325,15 @@ struct IntroVideoJob {
     /// separate GL texture for all 300 frames of a clip.
     texture: Option<TexId>,
     next_frame: Option<Instant>,
+}
+
+/// 街机主界面 CRT 的介绍视频：解码在后台线程里流式吐帧，前台按
+/// `duration_ms` 节拍原地更新一张纹理；播完自动从头循环。
+struct ArcadeVideoJob {
+    events: Receiver<crate::intro_video::VideoEvent>,
+    next_frame: Option<Instant>,
+    /// 本轮已经收到多少帧；一帧都没收到（解码失败）就不再重试，免得空转。
+    frames: u32,
 }
 
 /// The rasterised shelf-sync strings, re-uploaded only when the app's text
@@ -496,6 +513,10 @@ impl Frontend {
             upgrade_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
+            arcade_video: None,
+            arcade_video_path: None,
+            arcade_video_wanted: None,
+            arcade_video_face: None,
             transfer_docket: None,
             transfer_docket_key: None,
             transfer_percent: None,
@@ -1722,6 +1743,7 @@ impl Frontend {
     fn sync_arcade(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().arcade_view();
         if view.is_none() {
+            self.arcade_video_wanted = None;
             self.release_arcade(compositor);
             self.release_arcade_covers(compositor);
             return;
@@ -1801,8 +1823,9 @@ impl Frontend {
         if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
             faces.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
-        // marquee 灯箱约 270px 宽，用信息卡那一行会被压扁。
-        if let Some(face) = arcade_text_face(&view.title, 250, 24, 16.0, [0x10, 0x14, 0x18]) {
+        // marquee 灯箱约 270px 宽。用去掉括号后缀的短标题（卡带名），
+        // 完整标题（含 "(VERSION 2.1)" 之类）只留给下面的信息卡。
+        if let Some(face) = arcade_text_face(&slot_ui::clean_label(&view.title), 250, 24, 16.0, [0x10, 0x14, 0x18]) {
             faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
@@ -1907,10 +1930,15 @@ impl Frontend {
                 faces.bios = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
-        // The cabinet CRT shows the selected board's own cover, fitted 4:3 with
-        // the tube's letterbox ground baked in.  No art -> the built-in
-        // placeholder keeps the screen alive.
-        if let Some(face) = slot_ui::cabinet::crt_face(
+        // CRT：选中卡带有介绍视频就播视频（帧纹理由 `sync_arcade_video` 贴），
+        // 否则退回封面；都没有就留给柜子的内置 attract 画面。
+        self.arcade_video_wanted = self.session.app().arcade_video_path();
+        let video_live = self.arcade_video_face.is_some()
+            && self.arcade_video_path.is_some()
+            && self.arcade_video_path == self.arcade_video_wanted;
+        if video_live {
+            faces.crt = self.arcade_video_face;
+        } else if let Some(face) = slot_ui::cabinet::crt_face(
             self.session.app().arcade_cover_path().as_deref(),
             ARCADE_CRT_W,
             ARCADE_CRT_H,
@@ -1942,6 +1970,110 @@ impl Frontend {
     fn release_arcade_covers(&mut self, compositor: &mut Compositor) {
         for (_, (id, _, _)) in self.arcade_cover_cache.drain() {
             compositor.delete_texture(id);
+        }
+    }
+
+    /// 街机主界面 CRT 的介绍视频：选中卡带换了就切视频/封面，播完自动循环。
+    fn sync_arcade_video(&mut self, compositor: &mut Compositor) {
+        if self.arcade_video_path != self.arcade_video_wanted {
+            self.stop_arcade_video(compositor);
+            self.arcade_video_path = self.arcade_video_wanted.clone();
+            if let Some(path) = self.arcade_video_wanted.clone() {
+                self.start_arcade_video(path);
+            }
+        }
+        let Some(job) = self.arcade_video.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if job.next_frame.is_some_and(|at| now < at) {
+            return;
+        }
+        let mut finished = false;
+        match job.events.try_recv() {
+            Ok(crate::intro_video::VideoEvent::Frame {
+                rgba,
+                width,
+                height,
+                duration_ms,
+            }) => {
+                job.frames += 1;
+                let duration = std::time::Duration::from_millis(u64::from(duration_ms.max(16)));
+                match self.arcade_video_face {
+                    Some((tex, w, h)) if w == width && h == height => {
+                        compositor.update_texture(tex, width, height, &rgba);
+                    }
+                    Some((tex, _, _)) => {
+                        compositor.delete_texture(tex);
+                        let tex = compositor.create_texture(width, height, &rgba);
+                        self.arcade_video_face = Some((tex, width, height));
+                        self.session
+                            .app_mut()
+                            .set_arcade_crt_face(Some((tex, width, height)));
+                    }
+                    None => {
+                        let tex = compositor.create_texture(width, height, &rgba);
+                        self.arcade_video_face = Some((tex, width, height));
+                        self.session
+                            .app_mut()
+                            .set_arcade_crt_face(Some((tex, width, height)));
+                    }
+                }
+                job.next_frame = Some(now + duration);
+            }
+            Ok(crate::intro_video::VideoEvent::Done) | Err(TryRecvError::Disconnected) => {
+                finished = true;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        if finished {
+            let frames = job.frames;
+            if frames == 0 {
+                // 解码失败：别在原地空转，退回封面。
+                self.arcade_video = None;
+                self.arcade_video_path = None;
+            } else if let Some(path) = self.arcade_video_path.clone() {
+                // attract 里的视频播完从头再来。
+                self.start_arcade_video(path);
+            }
+        }
+    }
+
+    fn start_arcade_video(&mut self, path: PathBuf) {
+        // 两帧队列给解码线程背压：纹理上传跟不上时它等，不会囤几百帧。
+        let (tx, events) = mpsc::sync_channel(2);
+        let demo = path;
+        let spawned = std::thread::Builder::new()
+            .name("slot-arcade-video".into())
+            .spawn(move || {
+                lower_intro_priority();
+                let _ = crate::intro_video::decode_stream(
+                    &demo,
+                    |rgba, width, height, duration_ms| {
+                        tx.send(crate::intro_video::VideoEvent::Frame {
+                            rgba,
+                            width,
+                            height,
+                            duration_ms,
+                        })
+                        .is_ok()
+                    },
+                );
+                let _ = tx.send(crate::intro_video::VideoEvent::Done);
+            });
+        self.arcade_video = spawned.ok().map(|_| ArcadeVideoJob {
+            events,
+            next_frame: None,
+            frames: 0,
+        });
+    }
+
+    /// 停掉视频并删掉帧纹理；封面纹理归 `arcade_texs` 管，视图下次变化时
+    /// `sync_arcade` 会重新贴回去。
+    fn stop_arcade_video(&mut self, compositor: &mut Compositor) {
+        self.arcade_video = None;
+        if let Some((tex, _, _)) = self.arcade_video_face.take() {
+            compositor.delete_texture(tex);
         }
     }
 
@@ -2696,6 +2828,7 @@ impl Frontend {
         self.sync_masks(compositor);
         self.sync_game_intro(compositor);
         self.sync_arcade(compositor);
+        self.sync_arcade_video(compositor);
         self.sync_arcade_play(compositor);
         self.sync_arcade_loading(compositor);
         self.sync_service(compositor);

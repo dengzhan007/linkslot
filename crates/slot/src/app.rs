@@ -4662,6 +4662,22 @@ impl App {
         slot_store::cart_meta::cover_path(root, cart)
     }
 
+    /// 选中卡带的介绍视频（Tianma 的 `media/<game>/video.mp4`，或卡上的
+    /// `Info/<平台>/<stem>.mp4`）。`None` = CRT 退回封面。
+    pub fn arcade_video_path(&self) -> Option<PathBuf> {
+        let Phase::Arcade { screen } = &self.phase else {
+            return None;
+        };
+        let cart = self.arcade_boards.get(screen.index)?;
+        let root = self.root.as_deref()?;
+        slot_store::cart_meta::video_path(root, cart)
+    }
+
+    /// 换掉街机 CRT 的画面（视频帧），`None` = 交回封面/内置 attract。
+    pub fn set_arcade_crt_face(&mut self, face: Option<(TexId, u32, u32)>) {
+        self.arcade_faces.crt = face;
+    }
+
     /// 街机开局那 0.73 s（可能更久：核心还没就绪时相位会一直停着）要用的一行
     /// 载入文案。`None` = 现在不是街机载入。
     pub fn arcade_loading_label(&self) -> Option<String> {
@@ -24458,6 +24474,28 @@ mod arcade_key_tests {
             "B left the arcade: {:?}",
             app.phase
         );
+    }
+
+    /// CRT 视频：卡上 `Info/Arcade/<stem>.mp4` 存在就播，否则退回封面。
+    #[test]
+    fn the_arcade_crt_video_comes_from_the_selected_board() {
+        let card = tempfile::tempdir().expect("tempdir");
+        let root = card.path();
+        std::fs::create_dir_all(root.join("Info/Arcade")).unwrap();
+        std::fs::write(root.join("Info/Arcade/sf2.mp4"), b"fake mp4").unwrap();
+        let mut app = cabinet_app();
+        app.root = Some(root.to_path_buf());
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+        assert_eq!(
+            app.arcade_video_path(),
+            Some(root.join("Info/Arcade/sf2.mp4"))
+        );
+        // 不在街机相位时没有视频。
+        app.phase = Phase::Shelf;
+        assert_eq!(app.arcade_video_path(), None);
     }
 
     #[test]
