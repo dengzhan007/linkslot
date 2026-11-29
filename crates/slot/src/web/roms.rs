@@ -1588,6 +1588,11 @@ pub(super) fn add(shared: &Shared, request: &Request) -> Response {
             .map_err(|e| Response::error(e.status, e.message))?
             .ok_or_else(|| Response::error(400, "缺少文件名"))?;
         let name = rom_file_name(&raw_name, platform)?;
+        // FBNeo reads a set's ROMs from the archive root or from a folder named
+        // after the set.  A variant container (ROMs only under ddonpacha/, …)
+        // cannot boot, so refuse it here with the reason instead of storing a
+        // dead board.  The archive itself is stored untouched.
+        refuse_unreadable_arcade_layout(platform, &name, &request.body)?;
         let dir = shared.root.join("Games").join(platform.dir_name());
         std::fs::create_dir_all(&dir)
             .map_err(|e| Response::error(500, format!("无法创建平台目录：{e}")))?;
@@ -2104,6 +2109,27 @@ fn rom_file_name(raw: &str, platform: slot_store::Platform) -> Result<String, Re
     Ok(base.to_string())
 }
 
+/// Arcade ZIPs are stored untouched, but a variant container the core cannot
+/// read is refused up front with a reason the uploader can act on.
+fn refuse_unreadable_arcade_layout(
+    platform: slot_store::Platform,
+    file_name: &str,
+    body: &[u8],
+) -> Result<(), Response> {
+    use crate::web::arcade_zip::Layout;
+
+    match crate::web::arcade_zip::for_upload(platform, file_name, body) {
+        Some(Layout::Elsewhere) => Err(Response::error(
+            400,
+            format!(
+                "{file_name} 的 ROM 只在别的子目录里：FBNeo 只认 zip 根目录或以 set 名命名的子目录，\
+                 这个合集启动时会报 No romset found。请换成单套 set，或把该 set 的 ROM 放到 zip 根目录"
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn rom_put(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -2118,6 +2144,14 @@ pub(super) fn rom_put(shared: &Shared, request: &Request) -> Response {
         if !entry.cart.platform.accepts(&entry.cart.rom) {
             return Err(Response::error(400, "ROM 扩展名与平台不匹配"));
         }
+        // Replacing an arcade ROM takes the same layout guard as adding one.
+        let file_name = entry
+            .cart
+            .rom
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        refuse_unreadable_arcade_layout(entry.cart.platform, file_name, &request.body)?;
         let digest = crate::rom_id::sha256_hex(&request.body);
         if let Some(existing) = duplicate_rom_by_sha(
             &shared.root,

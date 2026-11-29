@@ -487,7 +487,7 @@
     "web.rom.play_unsupported": "目前支持 GBA / GB / GBC / FC 在浏览器里游玩",
     "web.rom.play_readonly": "设备正在游戏中或同步中，暂不能写回存档",
     "web.addGame.hint_for": "接受 {ext}；上传后会保存到 Games/{dir}/，并立即出现在游戏库里。",
-    "web.addGame.hint_arcade": "合集（.zip）会保存到 Games/{dir}/；街机柜要先安装街机平台包（FBNeo 核心 + BIOS + DAT）才会出现在主界面。",
+    "web.addGame.hint_arcade": "合集（.zip）会保存到 Games/{dir}/；ROM 要在 zip 根目录，或以 set 名命名的子目录里，否则 FBNeo 读不到（导入时会直接提示）。街机柜要先安装街机平台包（FBNeo 核心 + BIOS + DAT）才会出现在主界面。",
     "web.addGame.readonly": "设备正在游戏中或同步中，暂不能添加游戏。",
     "web.addGame.too_large": "ROM 超过 {limit} 上限，已取消。",
     "web.addGame.uploading": "正在添加 {platform} 游戏…",

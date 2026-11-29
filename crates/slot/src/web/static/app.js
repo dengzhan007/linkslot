@@ -6270,6 +6270,9 @@
     FC: ['nes'],
     SFC: ['sfc', 'smc', 'fig'],
     MD: ['md', 'gen', 'smd', 'bin'],
+    // FBNeo sets are ZIPs; the server flattens a multi-set container on import.
+    Arcade: ['zip'],
+    NeoGeo: ['zip'],
   };
 
   function romExtensions(platform) {

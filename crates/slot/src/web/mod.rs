@@ -19,6 +19,7 @@
 
 mod achievements;
 mod api;
+mod arcade_zip;
 mod assets;
 mod files;
 mod gbastation;

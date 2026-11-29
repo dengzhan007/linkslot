@@ -249,6 +249,23 @@ python3 build/fbneo_dat.py \
 同一份 DAT 出两个平台：`arcade` 排除 `sourcefile` 以 `neogeo/` 开头的条目，
 `neogeo` 只保留它们。
 
+**方向 / 人数**：ClrMamePro DAT 里没有 `orientation` / `players`，所以再加上
+`--drivers`（FBNeo 源码包 `.tar.gz` 或解开的源码目录）时，脚本会读驱动表补上
+这两项 —— `BDF_ORIENTATION_VERTICAL` 就是 DAT 里缺的"这是竖板"，`Players`
+就是人数：
+
+```bash
+python3 build/fbneo_dat.py \
+  --dat "..." --platform arcade \
+  --drivers vendor/fbneo-src.tar.gz --out dist/platforms/arcade.dat.json
+```
+
+只写非缺省值（`orientation` 只给竖板写 `vertical`，`players` 只写 2 人以上），
+所以不传 `--drivers` 时输出与旧版完全一致。运行时的 TATE 判定不依赖它：
+FBNeo 加载时用 `RETRO_ENVIRONMENT_SET_ROTATION` 给出每块板的真实转向，
+前端照它转；DAT 只是核心还没加载时的回退，以及机柜信息卡上的"横屏/竖屏 ·
+2P"。
+
 **缺 DAT / 坏 DAT 的兜底**：DAT 只做增强，不做门。
 
 - 没有 DAT、JSON 解析失败、字段类型不对、`sets` 超过 200 000 条 → 当成"没有
@@ -257,6 +274,20 @@ python3 build/fbneo_dat.py \
   集合可能作为普通游戏出现）。包作者应始终随包提供两份 DAT；
 - 某个 set 不在 DAT 里 → 照常出现在书架，标题用文件名；
 - 因此 DAT 可以后补：装好平台包先玩，DAT 到了再刷新一次库就有标题和机板。
+
+### ROM 布局（zip 里怎么放）
+
+- 一个 zip = 一套 set，文件名就是 set 名：`Games/Arcade/<set>.zip`、`Games/NeoGeo/<set>.zip`；
+- FBNeo 只在两个位置找 ROM：**zip 根目录**，或**以 set 名命名的子目录**
+  （`1941j.zip` 里放 `1941j/…`）。两处都没有时——例如一个合集里只有
+  `ddonpacha/`、`ddonpachj/` 而没有 `ddonpach/`——核心会报
+  `No romset found`，板子进错误画面；
+- Web「添加游戏 / 替换 ROM」会先按这个规则检查：读不了的合集直接 400 并说明
+  原因，不会往卡上写一个起不来的板子；能读的 zip **原样保存，不重写**；
+- clone 还需要母版：卡上只有 `1941j.zip` 而没有 `1941.zip` 时，这块板可能
+  缺文件。只带 clone 的合集要把母版一起放进来；
+- 66SLOT 一类整理包常见「一个 zip 里塞多套地区版本」：只要父版 ROM 在 zip
+  根目录就能读（`1941.zip` 就是这种）；只有 clone 目录的合集需要换单套 set。
 
 ### 限制与规则
 

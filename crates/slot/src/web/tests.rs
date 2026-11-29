@@ -145,6 +145,80 @@ fn adds_a_rom_to_the_chosen_platform() {
     assert_eq!(added["platform"], "GBA");
 }
 
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_variant_container_the_core_cannot_read_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    // 66SLOT-style container: ROMs only under folders that are not the set name.
+    let upload = zip_bytes(&[
+        ("ddonpacha/rom.bin", b"asia"),
+        ("ddonpachj/rom.bin", b"japan"),
+    ]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "ddonpach.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("No romset found"),
+        "the error has to say why the set would not boot: {}",
+        body_text(&response)
+    );
+    assert!(
+        !dir.path().join("Games/Arcade/ddonpach.zip").exists(),
+        "a set that cannot boot must not be stored"
+    );
+}
+
+#[test]
+fn an_arcade_set_with_root_roms_is_stored_byte_for_byte() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let upload = zip_bytes(&[("41_01.bin", b"rom")]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "1941.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let stored = std::fs::read(dir.path().join("Games/Arcade/1941.zip")).unwrap();
+    assert_eq!(stored, upload, "an accepted archive is never rewritten");
+}
+
+#[test]
+fn a_folder_named_after_the_set_is_accepted() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let upload = zip_bytes(&[("mslug/201-p1.p1", b"rom")]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("NeoGeo", "mslug.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/NeoGeo/mslug.zip").is_file());
+}
+
 #[test]
 fn deletes_a_batch_of_roms_and_reports_the_misses() {
     let dir = rom_fixture();
