@@ -1672,19 +1672,23 @@
     var list = filteredRoms();
     detachListMore(state.romView);
     state.romView = null;
-    var counts = { '': all.length, GBA: 0, GB: 0, GBC: 0, FC: 0, SFC: 0, MD: 0 };
+    // 计数按筛选项自身的 data-platform 初始化：Arcade / NeoGeo 要装了平台包才
+    // 会出现，写死一份固定机种表会让这两个 chip 永远没有数量。
+    var counts = { '': all.length };
+    var filters = $('romFilters');
+    var buttons = filters ? filters.querySelectorAll('[data-platform]') : [];
+    var b;
+    for (b = 0; b < buttons.length; b += 1) {
+      var platform = buttons[b].getAttribute('data-platform');
+      if (platform) counts[platform] = 0;
+    }
     for (var n = 0; n < all.length; n += 1) {
       if (counts[all[n].platform] !== undefined) counts[all[n].platform] += 1;
     }
-    var filters = $('romFilters');
-    if (filters) {
-      var buttons = filters.querySelectorAll('[data-platform]');
-      for (var b = 0; b < buttons.length; b += 1) {
-        var key = buttons[b].getAttribute('data-platform');
-        buttons[b].classList.toggle('active', key === state.romFilter);
-        buttons[b].textContent =
-          (key || t('web.common.all')) + (counts[key] !== undefined ? ' ' + counts[key] : '');
-      }
+    for (b = 0; b < buttons.length; b += 1) {
+      var key = buttons[b].getAttribute('data-platform');
+      buttons[b].classList.toggle('active', key === state.romFilter);
+      buttons[b].textContent = (key || t('web.common.all')) + ' ' + counts[key || ''];
     }
     if (!all.length) {
       $('romsSummary').textContent = t('web.roms.empty_count');
