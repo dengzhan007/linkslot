@@ -6341,12 +6341,18 @@ impl App {
     /// L1's "fill the height" mode for the 8:7 machines. It keeps the picture's
     /// aspect, so SFC/FC lose the top and bottom bars and only keep side bars;
     /// GB/GBC keep their older crop-and-stretch behaviour instead.
+    ///
+    /// Arcade / NeoGeo always fill: their canvases are not integer multiples of
+    /// the screen (a 384x224 board at 1x left a black frame on all four sides),
+    /// and the cabinet bezel is meant to cover the side margins.
     pub fn picture_fit(&self) -> bool {
-        self.video_mode == VideoMode::Stretch
-            && matches!(
-                self.platform,
-                Platform::Fc | Platform::Sfc | Platform::Md
-            )
+        match self.platform {
+            Platform::Arcade | Platform::Neogeo => true,
+            Platform::Fc | Platform::Sfc | Platform::Md => {
+                self.video_mode == VideoMode::Stretch
+            }
+            _ => false,
+        }
     }
 
     /// Whether the frontend owns L1/R1 outright.
@@ -7003,6 +7009,12 @@ impl App {
         if self.tate() {
             // The mask window is authored for the landscape canvas; a turned
             // picture keeps the whole frame instead of a misplaced bezel.
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        // Arcade / NeoGeo canvases are the game picture; `platform.picture()`
+        // is the PCB sticker size for the cabinet art, so using it here would
+        // shrink the CRT effect to a patch in the middle of the frame.
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
             return [0.0, 0.0, 1.0, 1.0];
         }
         let (fw, fh) = self.frame_size();
