@@ -252,9 +252,6 @@ pub enum ArcadeKey {
     /// ↑/↓：封面网格里换一行。
     Up,
     Down,
-    /// L1/R1：整页翻。
-    PagePrev,
-    PageNext,
     /// X：切换筛选。
     Filter,
     /// Y：切换当前板的收藏。
@@ -429,18 +426,6 @@ impl ArcadeScreen {
                 GRID_COLS as isize
             } else {
                 -(GRID_COLS as isize)
-            },
-        );
-    }
-
-    /// L1/R1：整页翻。
-    pub fn select_page(&mut self, len: usize, next: bool) {
-        self.select_step(
-            len,
-            if next {
-                GRID_PAGE as isize
-            } else {
-                -(GRID_PAGE as isize)
             },
         );
     }
@@ -737,14 +722,6 @@ impl ArcadeScreen {
                     self.select_row(boards, true);
                     ArcadeAction::None
                 }
-                ArcadeKey::PagePrev => {
-                    self.select_page(boards, false);
-                    ArcadeAction::None
-                }
-                ArcadeKey::PageNext => {
-                    self.select_page(boards, true);
-                    ArcadeAction::None
-                }
                 ArcadeKey::Filter => {
                     if self.stage.kind() == ArcadeStage::Main {
                         self.cycle_filter(systems);
@@ -956,16 +933,14 @@ mod tests {
     }
 
     #[test]
-    fn row_and_page_selection_step_four_and_eight() {
+    fn row_selection_steps_four() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
-        screen.select_page(100, true);
-        assert_eq!(screen.index, 8);
         screen.select_row(100, true);
-        assert_eq!(screen.index, 12);
-        screen.select_row(100, false);
+        assert_eq!(screen.index, 4);
+        screen.select_row(100, true);
         assert_eq!(screen.index, 8);
-        screen.select_page(100, false);
-        assert_eq!(screen.index, 0);
+        screen.select_row(100, false);
+        assert_eq!(screen.index, 4);
         assert_eq!(
             screen.stage(),
             ArcadeStage::Main,

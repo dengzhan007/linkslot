@@ -502,7 +502,7 @@
     "device.app.arcade.neogeo": "NeoGeo",
     "device.app.arcade.boards": "{n} 块基板",
     "device.app.arcade.rack": "街机游戏",
-    "device.app.arcade.page": "翻页",
+    "device.app.arcade.switch_machine": "换机种",
     "device.app.arcade.select_boards": "选板",
     "device.app.arcade.insert": "A 插板",
     "device.app.arcade.legend_insert": "插板",

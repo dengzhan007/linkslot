@@ -502,7 +502,7 @@
     "device.app.arcade.neogeo": "NeoGeo",
     "device.app.arcade.boards": "{n} boards",
     "device.app.arcade.rack": "ARCADE GAMES",
-    "device.app.arcade.page": "PAGE",
+    "device.app.arcade.switch_machine": "MACHINE",
     "device.app.arcade.select_boards": "BOARDS",
     "device.app.arcade.insert": "A INSERT",
     "device.app.arcade.legend_insert": "INSERT",

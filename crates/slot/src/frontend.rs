@@ -1068,7 +1068,7 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.page")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
@@ -1522,7 +1522,7 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.page")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them (the info card's button keeps its own "A 插板").
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),

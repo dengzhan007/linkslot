@@ -4096,6 +4096,36 @@ impl App {
         }
     }
 
+    /// L1/R1：在已安装的街机机种之间切换（Arcade ↔ NeoGeo），不离开街机界面。
+    fn switch_arcade_platform(&mut self, step: i32) {
+        let current = match &self.phase {
+            Phase::Arcade { screen } => screen.platform,
+            _ => return,
+        };
+        let machines: Vec<Platform> = [Platform::Arcade, Platform::Neogeo]
+            .into_iter()
+            .filter(|platform| self.hosted.contains(platform))
+            .collect();
+        if machines.len() < 2 {
+            return;
+        }
+        let at = machines.iter().position(|platform| *platform == current).unwrap_or(0);
+        let next = (at as i32 + step).rem_euclid(machines.len() as i32) as usize;
+        let platform = machines[next];
+        if platform == current {
+            return;
+        }
+        // 退出街机回书架时，也落在对应机种的柜子上。
+        if let Some(at) = self
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.cabinet() == Some(platform))
+        {
+            self.shelf_at = at;
+        }
+        self.enter_arcade(platform);
+    }
+
     /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
     /// 不能每帧调：一张 8039 条的 DAT release 也要 13 ms。
     fn reload_arcade_catalog(&mut self, platform: Platform) {
@@ -4156,13 +4186,20 @@ impl App {
             ArcadeStage::Main | ArcadeStage::Docked => {}
         }
         let key = match action {
-            // 封面网格：←/→ 选游戏、↑/↓ 换行、L1/R1 翻页（和书架的翻架键一致）。
+            // 封面网格：←/→ 选游戏、↑/↓ 换行。
             Action::GbaDown(Btn::Left) => ArcadeKey::Left,
             Action::GbaDown(Btn::Right) => ArcadeKey::Right,
             Action::GbaDown(Btn::Up) => ArcadeKey::Up,
             Action::GbaDown(Btn::Down) => ArcadeKey::Down,
-            Action::GbaDown(Btn::L1) | Action::ShelfLeft => ArcadeKey::PagePrev,
-            Action::GbaDown(Btn::R1) | Action::ShelfRight => ArcadeKey::PageNext,
+            // L1/R1：换机种（Arcade ↔ NeoGeo），不离开街机界面。
+            Action::GbaDown(Btn::L1) | Action::ShelfLeft => {
+                self.switch_arcade_platform(-1);
+                return;
+            }
+            Action::GbaDown(Btn::R1) | Action::ShelfRight => {
+                self.switch_arcade_platform(1);
+                return;
+            }
             Action::QuickMenu | Action::GameMenu => {
                 self.pause_arcade_into_menu();
                 return;
@@ -24371,7 +24408,7 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn left_right_move_one_and_the_shoulders_change_the_page() {
+    fn left_right_move_one_and_the_shoulders_switch_machine() {
         let mut app = cabinet_app();
         assert_eq!(board_index(&app), 0);
 
@@ -24387,11 +24424,19 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaDown(Btn::Up));
         assert_eq!(board_index(&app), 0, "↑ did not move a row back");
 
-        // L1/R1 整页翻：3 块板时 +8 环绕到 2，-8 回到 0。
+        // L1/R1 换机种：Arcade → NeoGeo → Arcade。
+        app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+        app.library.push(cart(Platform::Neogeo, "mslug"));
         app.arcade_input(Action::GbaDown(Btn::R1));
-        assert_eq!(board_index(&app), 2, "R1 did not page forward");
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Neogeo),
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
         app.arcade_input(Action::GbaDown(Btn::L1));
-        assert_eq!(board_index(&app), 0, "L1 did not page back");
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Arcade),
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
     }
 
     #[test]
@@ -24675,13 +24720,18 @@ mod arcade_key_tests {
         }
         assert_eq!(app.arcade_boards.len(), 11);
 
-        app.arcade_input(Action::GbaDown(Btn::R1)); // +8 → index 8
+        // 一页 8 张：右键翻过第 8 格时页跟随选中项。
+        for _ in 0..8 {
+            app.arcade_input(Action::GbaDown(Btn::Right));
+        }
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 8);
         assert_eq!(view.titles.len(), 3, "page 2 holds the last three");
         assert_eq!(view.titles[0], "B9");
 
-        app.arcade_input(Action::GbaDown(Btn::L1)); // -8 → index 0
+        for _ in 0..8 {
+            app.arcade_input(Action::GbaDown(Btn::Left));
+        }
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 0);
         assert_eq!(view.titles.len(), 8, "page 1 holds eight");
