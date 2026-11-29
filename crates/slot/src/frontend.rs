@@ -2484,6 +2484,9 @@ impl Frontend {
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
         self.sync_quick_chords(compositor);
+        // A TATE core (FBNeo) names its turn while loading; publish it before the
+        // canvas/picture rects below are derived from it.
+        self.session.sync_core_rotation();
         // The canvas the picture is composited into: the Advance's 240x160, or a
         // Famicom's 256x224. It has to be told before the picture/source rects
         // are, because those are ratios of *this* canvas and the pipeline sizes
@@ -2513,10 +2516,15 @@ impl Frontend {
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
             self.probe_freeze(&frame);
+            // FBNeo hands TATE boards a landscape frame with the game lying on
+            // its side.  Measured against the real core: a board that asks for
+            // rotation 1 (1941, Daioh, DoDonPachi) comes upright after the
+            // **counter-clockwise** turn; a mirrored board (rotation 3, e.g.
+            // Contra) needs the clockwise one, which is the manual 翻转 switch.
             let turned = if self.session.app().tate_flip() {
-                slot_gfx::rotate_ccw(&frame, w, h, &mut self.tate_frame)
-            } else {
                 slot_gfx::rotate_cw(&frame, w, h, &mut self.tate_frame)
+            } else {
+                slot_gfx::rotate_ccw(&frame, w, h, &mut self.tate_frame)
             };
             if self.session.app().tate() && turned {
                 // Vertical arcade board: turn the sideways frame into a portrait

@@ -2252,6 +2252,11 @@ pub struct App {
     /// 小牌的计时起点：真正进 `Playing` 的那一刻。
     arcade_play_at: Millis,
     arcade_return: Option<Platform>,
+    /// 核心加载时报告的画面旋转（libretro 0..=3）；`None` = 核心没提。
+    ///
+    /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
+    /// 方向信号；DAT 只作为核心还没加载时的回退。
+    core_rotation: Option<u32>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
@@ -3042,6 +3047,7 @@ impl App {
             arcade_play: None,
             arcade_play_at: 0,
             arcade_return: None,
+            core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
@@ -5453,11 +5459,21 @@ impl App {
                     QuickValue::Follow
                 })
             }
-            QuickRow::TateFlip => Some(if self.state.tate_flip {
-                QuickValue::TateFlipped
-            } else {
-                QuickValue::TateCw
-            }),
+            // 竖屏方向 shows the turn the picture is actually taking: a flipped
+            // TATE board (core rotation 3) inverts the manual switch, so reading
+            // the raw setting here would label the screen wrong.
+            QuickRow::TateFlip => {
+                let flipped = if self.tate() {
+                    self.tate_flip()
+                } else {
+                    self.state.tate_flip
+                };
+                Some(if flipped {
+                    QuickValue::TateFlipped
+                } else {
+                    QuickValue::TateCw
+                })
+            }
             QuickRow::ControlPlatformDefault => None,
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
@@ -6920,17 +6936,51 @@ impl App {
     /// The picture is a TATE (vertical) arcade board shown upright: the frame is
     /// turned into portrait and letterboxed, so the player does not have to turn
     /// the handheld.
+    ///
+    /// The core is the authority: FBNeo asks for rotation 1 or 3 for every
+    /// vertical board at load, including the ones the DAT cannot describe
+    /// (the shipped DAT carries no orientation at all).  The DAT's `vertical`
+    /// flag only covers the window between starting a board and the core
+    /// answering, and boards/carts the core never says anything about.
     pub fn tate(&self) -> bool {
         if !matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. }) {
             return false;
         }
-        self.arcade_return.is_some()
-            && self.arcade_play.as_ref().is_some_and(|play| play.vertical)
+        if self.arcade_return.is_none() {
+            return false;
+        }
+        match self.core_rotation {
+            Some(1) | Some(3) => true,
+            // The core answered "no turn" (0) or "180°" (2): its word wins over
+            // a stale DAT row.
+            Some(_) => false,
+            None => self.arcade_play.as_ref().is_some_and(|play| play.vertical),
+        }
     }
 
-    /// 竖屏街机板：`false` 正转，`true` 反过来转（画面上下颠倒时用）。
+    /// 竖屏街机板：`false` 用逆时针把侧躺的画面转正（FBNeo 竖板默认方向，
+    /// rotation 1），`true` 反过来转（rotation 3 的镜像竖板；也是手动开关）。
+    ///
+    /// 方向跟着核心走：rotation 3 是 FBNeo 对镜像竖板（`BDF_ORIENTATION_FLIPPED`）
+    /// 的请求，要反过来转；用户设置 `tate_flip` 仍可手动再翻一次，用来纠正
+    /// 核心/DAT 之外的情况。
     pub fn tate_flip(&self) -> bool {
-        self.state.tate_flip
+        match self.core_rotation {
+            Some(1) | Some(2) => self.state.tate_flip,
+            Some(3) => !self.state.tate_flip,
+            _ => self.state.tate_flip,
+        }
+    }
+
+    /// The rotation the core reported at load, if it reported one.
+    pub fn core_rotation(&self) -> Option<u32> {
+        self.core_rotation
+    }
+
+    /// Hand the core's rotation request to the geometry.  Called by the session
+    /// once per frame; `None` means "the core never asked".
+    pub fn set_core_rotation(&mut self, rotation: Option<u32>) {
+        self.core_rotation = rotation;
     }
 
     pub fn frame_size(&self) -> (u32, u32) {
@@ -23986,6 +24036,123 @@ mod arcade_key_tests {
             [0.0, 0.0, 1.0, 1.0],
             "the landscape crop table sliced the turned picture"
         );
+    }
+
+    /// Start the board at `index` straight from the cabinet: FREE PLAY, attract,
+    /// START.  Leaves the app in `Inserting` with `arcade_return` set.
+    fn launch_board(app: &mut App, index: usize) {
+        if let Phase::Arcade { screen } = &mut app.phase {
+            screen.index = index;
+            screen.free_play = true;
+            screen.stage = crate::arcade::Stage::Attract {
+                credits: 0,
+                coin_t: 0.0,
+                blink: 0.0,
+            };
+        }
+        app.arcade_input(Action::GbaDown(Btn::Start));
+        assert!(
+            matches!(app.phase, Phase::Inserting { .. }),
+            "START did not launch the board"
+        );
+    }
+
+    /// A catalog where every board is horizontal: the shipped platform pack's
+    /// DAT really carries no orientation, so this is the production case.
+    fn horizontal_catalog() -> slot_store::arcade_dat::Catalog {
+        use slot_store::arcade_dat::{Catalog, Entry, Orientation};
+
+        let entry = |set: &str| Entry {
+            set: set.to_string(),
+            title: set.to_uppercase(),
+            system: "CPS2".to_string(),
+            year: "1993".to_string(),
+            players: 2,
+            orientation: Orientation::Horizontal,
+            parent: String::new(),
+            is_bios: false,
+        };
+        Catalog::from_entries(
+            Platform::Arcade,
+            vec![entry("sf2"), entry("dino"), entry("ffight")],
+        )
+    }
+
+    #[test]
+    fn the_core_rotation_turns_a_board_the_dat_calls_horizontal() {
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.arcade_catalog = Some(horizontal_catalog());
+        launch_board(&mut app, 0);
+
+        // The core has not answered yet: the DAT says horizontal, so no TATE.
+        assert_eq!(app.core_rotation(), None);
+        assert!(!app.tate());
+
+        // FBNeo asks for a TATE turn at load.  This is the only signal the
+        // shipped pack can give: its DAT has no orientation field at all.
+        app.set_core_rotation(Some(1));
+        assert!(app.tate(), "the core's TATE request was ignored");
+        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
+        assert!(
+            !app.tate_flip(),
+            "rotation 1 is the forward turn, not the mirrored one"
+        );
+
+        // A mirrored board asks for 3, which is the other turn.
+        app.set_core_rotation(Some(3));
+        assert!(app.tate());
+        assert!(
+            app.tate_flip(),
+            "rotation 3 must turn the picture the other way"
+        );
+        app.state.tate_flip = true;
+        assert!(
+            !app.tate_flip(),
+            "the manual 竖屏方向 switch still has the last word"
+        );
+
+        // A core that explicitly says "no turn" overrules a stale DAT row.
+        app.set_core_rotation(Some(0));
+        assert!(!app.tate(), "rotation 0 must win over the DAT");
+        assert_eq!(app.frame_size(), (384, 224));
+    }
+
+    #[test]
+    fn a_core_that_never_asked_leaves_the_dat_in_charge() {
+        use slot_store::arcade_dat::{Catalog, Entry, Orientation};
+
+        let entry = |set: &str, orientation| Entry {
+            set: set.to_string(),
+            title: set.to_uppercase(),
+            system: "CPS2".to_string(),
+            year: "1993".to_string(),
+            players: 2,
+            orientation,
+            parent: String::new(),
+            is_bios: false,
+        };
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.arcade_catalog = Some(Catalog::from_entries(
+            Platform::Arcade,
+            vec![
+                entry("sf2", Orientation::Horizontal),
+                entry("dino", Orientation::Vertical),
+                entry("ffight", Orientation::Horizontal),
+            ],
+        ));
+        launch_board(&mut app, 1);
+
+        // A core without rotation support (or one that never asks) keeps the
+        // DAT's answer alive.
+        assert_eq!(app.core_rotation(), None);
+        assert!(app.tate(), "a vertical DAT row must still turn the picture");
+
+        // But once such a core says "no turn", the DAT is ignored.
+        app.set_core_rotation(Some(0));
+        assert!(!app.tate());
     }
 
     #[test]

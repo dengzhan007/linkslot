@@ -113,6 +113,12 @@ pub trait RetroCore: Send {
     fn dip_layout(&self) -> Option<String> {
         None
     }
+    /// The rotation the core asked the frontend for at load (libretro 0..=3),
+    /// or `None` when it never asked.  FBNeo requests 1/3 for TATE boards;
+    /// linkSlot applies that turn itself instead of handing it to the core.
+    fn rotation(&self) -> Option<u32> {
+        None
+    }
     fn set_frame_skip(&mut self, _skip: bool) {}
     /// Fixed canvas the frontend scales this core's frames from. Cores that
     /// need another size (e.g. a 256x224 Famicom canvas) override it; the

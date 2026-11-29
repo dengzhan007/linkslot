@@ -44,6 +44,39 @@ fn spawn_into(mut sink: StubSink, sav: Option<Vec<u8>>) -> EmuHandle {
     emu
 }
 
+/// Like [`spawn`], but the mock asks the frontend for `rotation` at load.
+fn spawn_rotated(rotation: u32) -> EmuHandle {
+    let mut sink = StubSink::new();
+    sink.open(32_768).expect("the stub refused to open");
+    drain(sink.clone());
+    let emu = EmuHandle::spawn(
+        Box::new(MockCore::new().with_rotation(rotation)),
+        PathBuf::from("mock"),
+        sink.ring(),
+        None,
+        None,
+    );
+    emu.set_speed(Speed::Normal);
+    assert!(
+        wait_for(|| emu.state() != CoreState::Loading),
+        "the core never finished loading"
+    );
+    assert_eq!(emu.state(), CoreState::Ready);
+    emu
+}
+
+#[test]
+fn the_rotation_the_core_asks_for_reaches_the_handle() {
+    assert_eq!(
+        spawn().rotation(),
+        None,
+        "a core that never asked must stay distinguishable from one that asked for 0"
+    );
+    assert_eq!(spawn_rotated(1).rotation(), Some(1));
+    assert_eq!(spawn_rotated(3).rotation(), Some(3));
+    assert_eq!(spawn_rotated(0).rotation(), Some(0));
+}
+
 fn wait_for(cond: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

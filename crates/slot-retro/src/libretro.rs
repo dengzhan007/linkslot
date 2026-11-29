@@ -52,6 +52,10 @@ struct Host {
     /// The layout the core asked about (its own defaults), so the UI can list
     /// the same switches next time.
     dip_layout: Option<String>,
+    /// The rotation the core asked the frontend for (libretro 0..=3), if it
+    /// asked at all.  FBNeo uses 1/3 for TATE boards; either way linkSlot does
+    /// its own turn, so this is captured for the picture geometry only.
+    rotation: Option<u32>,
     memory_regions: Vec<MemoryRegion>,
 }
 
@@ -102,6 +106,19 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd {
+        SET_ROTATION => {
+            if data.is_null() {
+                return false;
+            }
+            let wanted = *(data as *const c_uint);
+            // Answer `false`: linkSlot turns the picture itself (TATE) and keeps
+            // the core's geometry unrotated, so the core must not believe the
+            // frontend already applied the libretro rotation.  The value is
+            // still recorded — it is the only per-board orientation signal the
+            // frontend gets, and the DAT cannot supply it.
+            with_host(|h| h.rotation = Some(wanted));
+            false
+        }
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -612,6 +629,7 @@ impl LibretroCore {
             declared: std::collections::HashMap::new(),
             dips: None,
             dip_layout: None,
+            rotation: None,
             memory_regions: Vec::new(),
         });
         unsafe {
@@ -700,6 +718,13 @@ impl LibretroCore {
     pub fn dip_layout(&self) -> Option<String> {
         self.host.dip_layout.clone()
     }
+
+    /// The rotation the core asked the frontend for while loading (libretro
+    /// 0..=3), if it asked at all.  1 and 3 are the TATE turns FBNeo requests
+    /// for vertical boards; the app decides how to show them.
+    pub fn rotation(&self) -> Option<u32> {
+        self.host.rotation
+    }
 }
 
 impl RetroCore for LibretroCore {
@@ -717,6 +742,10 @@ impl RetroCore for LibretroCore {
 
     fn dip_layout(&self) -> Option<String> {
         LibretroCore::dip_layout(self)
+    }
+
+    fn rotation(&self) -> Option<u32> {
+        LibretroCore::rotation(self)
     }
 
     fn set_option(&mut self, key: &str, value: &str) {
@@ -967,6 +996,7 @@ mod tests {
             declared: HashMap::new(),
             dips: None,
             dip_layout: None,
+            rotation: None,
             memory_regions: Vec::new(),
         })
     }
@@ -1968,6 +1998,41 @@ mod tests {
         let _active = Active::bind(&mut host);
 
         assert!(!unsafe { environment(GET_CAN_DUPE, ptr::null_mut()) });
+    }
+
+    #[test]
+    fn a_tate_request_is_recorded_but_the_core_is_told_to_keep_its_geometry() {
+        assert_eq!(SET_ROTATION, 1);
+        let mut host = host_with(HashMap::new(), false);
+        let asked = 1u32;
+        {
+            let _active = Active::bind(&mut host);
+            let ok = unsafe { environment(SET_ROTATION, &asked as *const u32 as *mut c_void) };
+            assert!(
+                !ok,
+                "linkSlot turns the picture itself; a core told `true` would think it is already upright"
+            );
+        }
+        assert_eq!(
+            host.rotation,
+            Some(1),
+            "the request is the only per-board orientation signal the frontend gets"
+        );
+
+        // A flipped TATE board asks for 3 and must be recorded as such.
+        let asked = 3u32;
+        {
+            let _active = Active::bind(&mut host);
+            assert!(!unsafe { environment(SET_ROTATION, &asked as *const u32 as *mut c_void) });
+        }
+        assert_eq!(host.rotation, Some(3));
+
+        // Null is a core bug, not a rotation of zero.
+        {
+            let _active = Active::bind(&mut host);
+            assert!(!unsafe { environment(SET_ROTATION, ptr::null_mut()) });
+        }
+        assert_eq!(host.rotation, Some(3));
     }
 
     #[test]

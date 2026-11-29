@@ -215,6 +215,21 @@ impl Session {
         self.emu.as_ref()
     }
 
+    /// Publish the core's rotation request to the app, which owns the picture
+    /// geometry.  The worker learns it while loading, so this runs every frame
+    /// and only writes when the answer changes (one atomic load otherwise).
+    ///
+    /// `None` is "the core never asked": the app then keeps the DAT's flag as a
+    /// fallback.  With no emulator at all (shelf, menus, between games) the
+    /// rotation is cleared, so a finished TATE board cannot leak its geometry
+    /// into the next cartridge.
+    pub fn sync_core_rotation(&mut self) {
+        let rotation = self.emu.as_ref().and_then(EmuHandle::rotation);
+        if self.app.core_rotation() != rotation {
+            self.app.set_core_rotation(rotation);
+        }
+    }
+
     pub fn set_driven(&mut self, driven: bool) {
         self.driven = driven;
         if let Some(emu) = &self.emu {
