@@ -18,7 +18,7 @@ pub const MAX_SYSTEMS: usize = 5;
 pub const WINDOW: usize = 3;
 
 /// 封面网格的列数 / 行数 / 每页卡片数。
-pub const GRID_COLS: usize = 4;
+pub const GRID_COLS: usize = 3;
 pub const GRID_ROWS: usize = 2;
 pub const GRID_PAGE: usize = GRID_COLS * GRID_ROWS;
 
@@ -853,28 +853,28 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_window_keeps_one_page_of_eight() {
+    fn the_grid_window_keeps_one_page_of_six() {
         assert_eq!(grid_window(0, 0), 0..0, "empty list");
         assert_eq!(grid_window(0, 5), 0..5, "short first page");
-        assert_eq!(grid_window(7, 20), 0..8);
-        assert_eq!(grid_window(8, 20), 8..16, "the cursor moved to page 2");
-        assert_eq!(grid_window(19, 20), 16..20, "last page is short");
-        assert_eq!(grid_window(99, 20), 16..20, "out-of-range cursor");
+        assert_eq!(grid_window(5, 20), 0..6);
+        assert_eq!(grid_window(6, 20), 6..12, "the cursor moved to page 2");
+        assert_eq!(grid_window(19, 20), 18..20, "last page is short");
+        assert_eq!(grid_window(99, 20), 18..20, "out-of-range cursor");
     }
 
     #[test]
     fn row_selection_steps_four() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         screen.select_row(100, true);
-        assert_eq!(screen.index, 4);
+        assert_eq!(screen.index, 3);
         screen.select_row(100, true);
-        assert_eq!(screen.index, 8);
+        assert_eq!(screen.index, 6);
         screen.select_row(100, false);
-        assert_eq!(screen.index, 4);
+        assert_eq!(screen.index, 3);
         assert_eq!(
             screen.stage(),
             ArcadeStage::Main,
-            "Main 里换选中项只排落槽，不换相位"
+            "Main 里换选中项只移动高亮，不换相位"
         );
     }
 
@@ -1232,15 +1232,15 @@ mod tests {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         assert_eq!(screen.stage(), ArcadeStage::Main);
 
-        screen.select_next(3);
+        screen.select_next(5);
         assert_eq!(screen.stage(), ArcadeStage::Main, "选板不自动插卡");
         for _ in 0..60 {
             screen.tick(1.0 / 60.0);
         }
         assert_eq!(screen.stage(), ArcadeStage::Main, "等多久都不会自己插");
-        screen.select_row(3, true);
+        screen.select_row(5, true);
         assert_eq!(screen.stage(), ArcadeStage::Main);
-        assert_eq!(screen.index, 2, "↓ 从 1 跨 4 格回绕到 2");
+        assert_eq!(screen.index, 4, "↓ 从 1 跨 3 格到 4");
     }
 
     /// attract 里 B 先拔卡，拔完回空槽；空槽里 B 不再退出街机。

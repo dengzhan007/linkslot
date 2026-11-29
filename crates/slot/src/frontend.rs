@@ -1759,7 +1759,7 @@ impl Frontend {
                 faces.filters_lit.push((index, tex, w, h));
             }
         }
-        // 封面网格：一页最多 8 张卡，标题 + 封面贴图。封面按路径缓存，
+        // 封面网格：一页最多 6 张卡，标题 + 封面贴图。封面按路径缓存，
         // 页内换选中项时不再重解码 PNG。
         let mut wanted: HashSet<PathBuf> = HashSet::new();
         for (slot, title) in view.titles.iter().enumerate() {
@@ -1767,7 +1767,7 @@ impl Frontend {
                 slot,
                 ..Default::default()
             };
-            if let Some(face) = arcade_text_face(title, 76, 10, 8.5, ink) {
+            if let Some(face) = arcade_text_face(title, 110, 10, 8.5, ink) {
                 card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
             if let Some(path) = view.covers.get(slot).and_then(|path| path.as_deref()) {
@@ -1775,9 +1775,9 @@ impl Frontend {
                 let hit = if let Some(hit) = self.arcade_cover_cache.get(path) {
                     Some(*hit)
                 } else {
-                    slot_ui::cover(path, 84, 81).map(|rgba| {
-                        let id = compositor.create_texture(84, 81, &rgba);
-                        let entry = (id, 84, 81);
+                    slot_ui::cover(path, 112, 88).map(|rgba| {
+                        let id = compositor.create_texture(112, 88, &rgba);
+                        let entry = (id, 112, 88);
                         self.arcade_cover_cache.insert(path.to_path_buf(), entry);
                         entry
                     })

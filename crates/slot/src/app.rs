@@ -19704,7 +19704,7 @@ impl App {
                 alpha: 0.9,
             });
         }
-        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 202.0);
+        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 210.0);
         let len = self.arcade_boards.len();
         let page = crate::arcade::grid_window(screen.index, len);
         let stage = screen.stage();
@@ -19745,7 +19745,7 @@ impl App {
         }
         // 落槽 / 升出的卡带：画在信息卡之前（下层），卡片上沿自然裁掉
         // 进入槽内的部分；金手指先消失，最后只剩顶边。
-        let card = slot_ui::cabinet::Rect::new(348.0, 296.0, 364.0, 132.0);
+        let card = slot_ui::cabinet::Rect::new(348.0, 304.0, 364.0, 124.0);
         let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
         let seat_x = selected_rect.map(|from| card.x + (card.w - from.w) / 2.0);
         if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
@@ -23800,7 +23800,7 @@ mod arcade_launch_tests {
         // 咬合条 = 卡带顶边（13px 高），不是架位上 PCB 的金手指。
         let seated_lip = |draw: &Draw| {
             matches!(draw, Draw::Rect { y, h, .. }
-                if (*y - 283.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
+                if (*y - 291.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
         };
 
         // 咬合：槽口 + 绿 LED + 咬合条（就绪态 = attract）。
@@ -23812,7 +23812,7 @@ mod arcade_launch_tests {
         let mut out = Vec::new();
         docked.draw_arcade(&mut out);
         assert!(
-            out.iter().any(|draw| is_rect(draw, 356.0, 296.0, 348.0, 20.0)),
+            out.iter().any(|draw| is_rect(draw, 356.0, 304.0, 348.0, 20.0)),
             "信息卡顶部没有槽口"
         );
         assert!(out.iter().any(led_green), "咬合时 LED 应是绿色");
@@ -23826,7 +23826,7 @@ mod arcade_launch_tests {
         let mut out = Vec::new();
         empty.draw_arcade(&mut out);
         assert!(
-            out.iter().any(|draw| is_rect(draw, 356.0, 296.0, 348.0, 20.0)),
+            out.iter().any(|draw| is_rect(draw, 356.0, 304.0, 348.0, 20.0)),
             "空槽时槽口也该在"
         );
         assert!(out.iter().any(led_dim), "空槽时 LED 应是灰色");
@@ -24365,9 +24365,11 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaDown(Btn::Left));
         assert_eq!(board_index(&app), 0, "← did not move the selection back");
 
-        // ↑/↓ 换行：3 块板时 +4 会环绕到 1。
+        // ↑/↓ 换行：一次跨 GRID_COLS（3）格；5 块板时 0 + 3 = 3。
+        app.arcade_boards.push(cart(Platform::Arcade, "extra1"));
+        app.arcade_boards.push(cart(Platform::Arcade, "extra2"));
         app.arcade_input(Action::GbaDown(Btn::Down));
-        assert_eq!(board_index(&app), 1, "↓ did not move a row");
+        assert_eq!(board_index(&app), 3, "↓ did not move a row");
         app.arcade_input(Action::GbaDown(Btn::Up));
         assert_eq!(board_index(&app), 0, "↑ did not move a row back");
 
@@ -24717,28 +24719,28 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn the_grid_pages_eight_at_a_time() {
+    fn the_grid_pages_six_at_a_time() {
         let mut app = cabinet_app();
         for n in 4..=11 {
             app.arcade_boards.push(cart(Platform::Arcade, &format!("b{n}")));
         }
         assert_eq!(app.arcade_boards.len(), 11);
 
-        // 一页 8 张：右键翻过第 8 格时页跟随选中项。
-        for _ in 0..8 {
+        // 一页 6 张：右键翻过第 6 格时页跟随选中项。
+        for _ in 0..6 {
             app.arcade_input(Action::GbaDown(Btn::Right));
         }
         let view = app.arcade_view().expect("no arcade view");
-        assert_eq!(view.index, 8);
-        assert_eq!(view.titles.len(), 3, "page 2 holds the last three");
-        assert_eq!(view.titles[0], "B9");
+        assert_eq!(view.index, 6);
+        assert_eq!(view.titles.len(), 5, "page 2 holds the last five");
+        assert_eq!(view.titles[0], "B7");
 
-        for _ in 0..8 {
+        for _ in 0..6 {
             app.arcade_input(Action::GbaDown(Btn::Left));
         }
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 0);
-        assert_eq!(view.titles.len(), 8, "page 1 holds eight");
+        assert_eq!(view.titles.len(), 6, "page 1 holds six");
     }
 
     #[test]
