@@ -44,7 +44,9 @@ pub struct Session {
     peer_game: Option<crate::cable::GameStart>,
     /// The last same-cart/different-core pair already warned about.
     core_noted: Option<(Digest, u8, u8)>,
-    announced: Option<Digest>,
+    /// The last game identity this side sent.  The core is part of it: a
+    /// joiner that switches cores for the same cart must re-announce.
+    announced: Option<(Digest, u8)>,
     /// Keepalive: when anything was last heard, and when we last pinged.
     last_heard: Instant,
     pinged: Instant,
@@ -1315,9 +1317,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
     /// The peer started a game this side is not in: offer to switch, or say
     /// why we cannot.
-    /// Same platform and ROM but a different core: the pair cannot attach
-    /// because the host's state blob is core-specific. Tell the player which
-    /// core the peer uses and which one this side is on, once per pair.
+    /// Same platform and ROM but a different core: the host's state blob is
+    /// core-specific, so the joiner adopts the host's core when this device
+    /// has it. A peer that cannot switch is refused instead of stalling.
     fn note_core_mismatch(&mut self, peer: &crate::cable::GameStart) -> bool {
         let Some(own) = self.current_game() else {
             return false;
@@ -1326,9 +1328,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return false;
         }
         let key = (peer.rom, own.core, peer.core);
-        if self.core_noted == Some(key) {
-            return true;
-        }
+        let first = self.core_noted != Some(key);
         self.core_noted = Some(key);
         let Some(own_core) = core_from_index(own.core) else {
             return true;
@@ -1336,11 +1336,47 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         let Some(peer_core) = core_from_index(peer.core) else {
             return true;
         };
+        if self.app.link_client_id() == Some(0) {
+            // The host keeps its own core and game: the joiner is the one that
+            // adopts it, then re-announces.  Just note it once and wait.
+            if first {
+                crate::link_log::warn(format!(
+                    "link: joiner is on another core (own={} peer={}); waiting for its switch",
+                    own_core.id(),
+                    peer_core.id()
+                ));
+            }
+            return true;
+        }
+        if !first {
+            return true;
+        }
+        let platform = Platform::ALL
+            .into_iter()
+            .find(|candidate| candidate.index() as u8 == peer.platform);
+        let peer_core_here = platform
+            .is_some_and(|platform| peer_core.runs(platform) && peer_core.is_available(&self.root));
+        if peer_core_here {
+            if let Some(stem) =
+                self.app
+                    .find_follow_cart_named(peer.platform, peer.core, peer.rom, &peer.name)
+            {
+                crate::link_log::debug(format!(
+                    "link: same cart, different core (own={} peer={}); offering the switch",
+                    own_core.id(),
+                    peer_core.id()
+                ));
+                self.app.ask_follow(&peer.name, &stem, peer.core);
+                return true;
+            }
+        }
         crate::link_log::warn(format!(
             "link: same cart, different core (own={} peer={})",
             own_core.id(),
             peer_core.id()
         ));
+        self.refused_rom = Some(peer.rom);
+        self.refuse_follow(crate::cable::FollowRefusal::Busy);
         self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
         true
     }
@@ -1355,6 +1391,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         // A switch already agreed to is in flight: asking again would flash a
         // second question under the insert.
         if self.following == Some(peer.rom) {
+            return;
+        }
+        if self.app.link_client_id() == Some(0) {
+            // The host owns the core choice.  A joiner that arrives on another
+            // core is offered the switch on its side; the host keeps playing
+            // and attaches once that side re-announces with the host's core.
             return;
         }
         if self.current_game().is_some_and(|own| own.agrees(&peer)) {
@@ -1428,11 +1470,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         let Some(wire) = self.link_wire.as_mut() else {
             return;
         };
-        if self.announced == Some(game.rom) {
+        if self.announced == Some((game.rom, game.core)) {
             return;
         }
         wire.send(NETPACKET_RELIABLE, &crate::cable::game_start_packet(game));
-        self.announced = Some(game.rom);
+        self.announced = Some((game.rom, game.core));
         crate::link_log::debug(format!(
             "link: announced game {:?} platform={} core={} rom={}",
             game.name, game.platform, game.core, crate::rom_id::digest_hex(&game.rom)
