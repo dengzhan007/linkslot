@@ -19731,29 +19731,29 @@ impl App {
         let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
         let seat_x = selected_rect.map(|from| card.x + (card.w - from.w) / 2.0);
         if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
+            // 落槽：架位 → 槽口；退卡：槽口 → 架位。两个方向别用同一个插值
+            // （否则取消时卡带会反向"插进去"）。
             let fly = match screen.stage {
                 crate::arcade::Stage::Dock { t } => {
                     let p = (t / crate::arcade::DOCK_SECS).clamp(0.0, 1.0);
-                    Some(slot_ui::ease(p))
+                    let eased = slot_ui::ease(p);
+                    Some((
+                        from.x + (seat_x - from.x) * eased,
+                        from.y + (seat_y - from.y) * eased,
+                    ))
                 }
-                crate::arcade::Stage::Undock { t, swap } => {
-                    let span = if swap {
-                        crate::arcade::UNDOCK_SWAP_SECS
-                    } else {
-                        crate::arcade::UNDOCK_SECS
-                    };
-                    let p = (t / span).clamp(0.0, 1.0);
-                    Some(slot_ui::ease(p))
+                crate::arcade::Stage::Undock { t } => {
+                    let p = (t / crate::arcade::UNDOCK_SECS).clamp(0.0, 1.0);
+                    let eased = slot_ui::ease(p);
+                    Some((
+                        seat_x + (from.x - seat_x) * eased,
+                        seat_y + (from.y - seat_y) * eased,
+                    ))
                 }
                 _ => None,
             };
-            if let Some(eased) = fly {
-                let rect = slot_ui::cabinet::Rect::new(
-                    from.x + (seat_x - from.x) * eased,
-                    seat_y - (seat_y - from.y) * eased,
-                    from.w,
-                    from.h,
-                );
+            if let Some((x, y)) = fly {
+                let rect = slot_ui::cabinet::Rect::new(x, y, from.w, from.h);
                 slot_ui::cabinet::draw_grid_card(
                     out,
                     rect,
@@ -19803,7 +19803,7 @@ impl App {
         // 内容淡入/淡出：落槽 280–340ms 淡入，退卡前 80ms 淡出。
         let content_alpha = match screen.stage {
             crate::arcade::Stage::Dock { t } => ((t - 0.28) / 0.06).clamp(0.0, 1.0),
-            crate::arcade::Stage::Undock { t, .. } => (1.0 - t / 0.08).clamp(0.0, 1.0),
+            crate::arcade::Stage::Undock { t } => (1.0 - t / 0.08).clamp(0.0, 1.0),
             _ => 1.0,
         };
         if cart_out {

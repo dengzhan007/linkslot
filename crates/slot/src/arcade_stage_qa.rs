@@ -119,13 +119,13 @@ fn shelf_actions_are_ignored_while_the_cart_moves() {
     screen.cycle_filter(&systems);
     assert_eq!(screen.filter, filter_before, "落槽期不该换筛选");
 
-    // 落定后：换板先退卡，再落新卡。
+    // 落定后：换板直接落新卡（不再先升出）。
     tick_for(&mut screen, DOCK_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Docked);
     screen.select_next(3);
-    assert_eq!(screen.stage(), ArcadeStage::Undock, "Docked 里换板先退卡");
+    assert_eq!(screen.stage(), ArcadeStage::Dock, "Docked 里换板直接落新卡");
     assert_ne!(screen.index, 1);
-    tick_for(&mut screen, UNDOCK_SECS + DOCK_SECS + 0.002);
+    tick_for(&mut screen, DOCK_SECS + 0.002);
     assert_eq!(screen.stage(), ArcadeStage::Docked, "换板后应重新落定");
 
     // Attract 下：`key()` 整体 no-op（键由 app 直接分派 coin/start/back），而且

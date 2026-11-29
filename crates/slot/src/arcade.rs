@@ -31,9 +31,6 @@ pub const DOCK_SECS: f32 = 0.340;
 /// 取消时卡带升出槽口、回到架位的时长（秒）。
 pub const UNDOCK_SECS: f32 = 0.200;
 
-/// 换板时旧卡先升出的短版本（秒）。
-pub const UNDOCK_SWAP_SECS: f32 = 0.120;
-
 /// 选中稳定多久后才让卡带落槽（秒）：快速翻板时不触发。
 pub const DOCK_DELAY: f32 = 0.150;
 
@@ -74,8 +71,8 @@ pub enum Stage {
     Dock { t: f32 },
     /// 卡带咬合在卡槽里，信息卡点亮。
     Docked,
-    /// 卡带升出卡槽（`t` 秒）；`swap` 表示随后由下一块板落槽。
-    Undock { t: f32, swap: bool },
+    /// 卡带升出卡槽（`t` 秒，0..[`UNDOCK_SECS`]）。
+    Undock { t: f32 },
     /// 卡槽通电：CRT 消磁闪白（`t` 秒，0..[`INSERT_SECS`]）。
     Inserting { t: f32 },
     /// 机台待机：CRT 显示 attract，等投币 / START。
@@ -458,7 +455,9 @@ impl ArcadeScreen {
                 self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
                 match self.stage.kind() {
                     ArcadeStage::Main => self.schedule_dock(),
-                    _ => self.stage = Stage::Undock { t: 0.0, swap: true },
+                    // 换板时**直接让新卡落槽**：旧卡不再先升出（否则画面上会
+                    // 先看到"退出来"、再"插进去"，像是同一次插入重播了两遍）。
+                    _ => self.stage = Stage::Dock { t: 0.0 },
                 }
             }
             _ => {}
@@ -543,15 +542,10 @@ impl ArcadeScreen {
                 }
             }
             Stage::Docked => {}
-            Stage::Undock { t, swap } => {
-                let span = if *swap { UNDOCK_SWAP_SECS } else { UNDOCK_SECS };
+            Stage::Undock { t } => {
                 *t += dt;
-                if *t >= span {
-                    self.stage = if *swap {
-                        Stage::Dock { t: 0.0 }
-                    } else {
-                        Stage::Main
-                    };
+                if *t >= UNDOCK_SECS {
+                    self.stage = Stage::Main;
                 }
             }
             Stage::Inserting { t } => {
@@ -629,10 +623,7 @@ impl ArcadeScreen {
     pub fn back(&mut self) -> bool {
         match self.stage {
             Stage::Docked => {
-                self.stage = Stage::Undock {
-                    t: 0.0,
-                    swap: false,
-                };
+                self.stage = Stage::Undock { t: 0.0 };
                 true
             }
             Stage::Attract { .. } => {
@@ -1387,16 +1378,13 @@ mod tests {
         );
     }
 
-    /// Docked 里换板：旧卡短升出，新卡随后落槽。
+    /// Docked 里换板：旧卡直接让位，新卡从网格里落进卡槽（不再先升出）。
     #[test]
-    fn changing_the_board_in_the_dock_swaps_the_cart() {
+    fn changing_the_board_docks_the_new_one() {
         let mut screen = docked();
         screen.select_next(3);
-        assert_eq!(screen.stage(), ArcadeStage::Undock);
-        for _ in 0..10 {
-            screen.tick(0.02); // 0.2s ≥ 短版 0.12s
-        }
-        assert_eq!(screen.stage(), ArcadeStage::Dock, "短升出后直接落新卡");
+        assert_eq!(screen.stage(), ArcadeStage::Dock, "换板应直接落新卡");
+        assert_eq!(screen.index, 1);
         for _ in 0..30 {
             screen.tick(1.0 / 60.0);
         }
