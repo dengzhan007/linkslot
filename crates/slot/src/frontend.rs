@@ -1549,8 +1549,9 @@ impl Frontend {
                 // not repeat them; A is insert, START is the service door here.
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
-                // X 筛选 is not hinted: the filter chips are already on screen,
-                // and the six-hint row collided with FREE PLAY.
+                // 筛选 chips 在屏幕上，但没有按键提示玩家不知道能切——把 X 写回
+                // 底栏（和上面那份底栏保持一致）。
+                ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
                 ("START", slot_i18n::t(lang, "device.app.arcade.legend_service")),
             ],
         );
