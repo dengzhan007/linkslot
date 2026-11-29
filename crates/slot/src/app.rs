@@ -19768,6 +19768,36 @@ impl App {
             if cart_out && selected {
                 // 卡带已经离开这一格：留一个空位轮廓。
                 slot_ui::cabinet::draw_empty_slot(out, *rect);
+            } else if selected {
+                // 选中框：先铺一圈呼吸的外发光，再把卡片向外撑 2px，配上
+                // `draw_grid_card` 里的双线描边和四角刻度——足够显眼。
+                // Warm 主题的 accent 是暗黄铜，直接画框会糊在深灰里，提亮后再用。
+                let selection = [
+                    (accent_f[0] * 1.7 + 0.12).min(1.0),
+                    (accent_f[1] * 1.7 + 0.12).min(1.0),
+                    (accent_f[2] * 1.7 + 0.12).min(1.0),
+                    1.0,
+                ];
+                let pulse = 0.34
+                    + 0.14
+                        * ((self.now() as f32 / 700.0) * std::f32::consts::TAU).sin();
+                out.push(Draw::Rect {
+                    x: rect.x - 4.0,
+                    y: rect.y - 4.0,
+                    w: rect.w + 8.0,
+                    h: rect.h + 8.0,
+                    colour: [selection[0], selection[1], selection[2], pulse.max(0.12)],
+                });
+                slot_ui::cabinet::draw_grid_card(
+                    out,
+                    rect.inset(-2.0),
+                    cover,
+                    title,
+                    true,
+                    selection,
+                    surface,
+                    border,
+                );
             } else {
                 slot_ui::cabinet::draw_grid_card(
                     out, *rect, cover, title, selected, accent_f, surface, border,

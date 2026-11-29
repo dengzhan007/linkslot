@@ -937,13 +937,6 @@ pub fn draw_grid_card(
     }
     let body = if selected { rect.inset(1.0) } else { rect };
     fill_in(out, rect, body, surface);
-    frame_in(
-        out,
-        rect,
-        body,
-        if selected { 2.0 } else { 1.0 },
-        if selected { accent } else { border },
-    );
     let fingers_h = 3.0;
     let title_h = (rect.h * 0.11).clamp(8.0, 12.0);
     let cover_h = (rect.h - title_h - fingers_h).max(1.0);
@@ -953,7 +946,16 @@ pub fn draw_grid_card(
         None => fill_in(out, rect, cover_rect, [0.10, 0.11, 0.13, 1.0]),
     }
     let title_rect = Rect::new(rect.x + 1.0, rect.y + cover_h, rect.w - 2.0, title_h);
-    fill_in(out, rect, title_rect, [0.09, 0.095, 0.11, 1.0]);
+    fill_in(
+        out,
+        rect,
+        title_rect,
+        if selected {
+            [0.05, 0.055, 0.07, 1.0]
+        } else {
+            [0.09, 0.095, 0.11, 1.0]
+        },
+    );
     if let Some(tex) = title {
         tex_in(out, rect, title_rect.inset_each(2.0, 0.0, 2.0, 0.0), tex, 1.0);
     }
@@ -964,6 +966,22 @@ pub fn draw_grid_card(
         Rect::new(rect.x + 1.0, rect.bottom() - fingers_h, (rect.w - 2.0).max(1.0), fingers_h),
         [0.60, 0.50, 0.26, 1.0],
     );
+    // 描边画在封面**之后**，才不会被封面盖掉；选中的卡片是"外粗内细"的双线 +
+    // 四角白刻度，和未选中的 1px 暗框一眼就能分开。
+    if selected {
+        frame_in(out, rect, rect, 2.0, accent);
+        frame_in(out, rect, rect.inset(2.0), 1.0, [1.0, 1.0, 1.0, 0.85]);
+        for (x, y) in [
+            (rect.x, rect.y),
+            (rect.right() - 7.0, rect.y),
+            (rect.x, rect.bottom() - 2.0),
+            (rect.right() - 7.0, rect.bottom() - 2.0),
+        ] {
+            fill_in(out, rect, Rect::new(x, y, 7.0, 2.0), [1.0, 1.0, 1.0, 0.95]);
+        }
+    } else {
+        frame_in(out, rect, body, 1.0, border);
+    }
 }
 
 /// 咬合条：槽口外露出的卡带顶边（PCB 条 + 奶油标签 + 金手指反光线）。
