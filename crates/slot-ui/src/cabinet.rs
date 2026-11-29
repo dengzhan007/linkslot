@@ -801,6 +801,108 @@ pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate
     Some(crate::cart::CartFace { rgba, w, h })
 }
 
+/// 没有封面图的街机板：烘一张「默认封面」——深色底 + 机种色描边 + JAMMA PCB
+/// 剪影（两颗芯片、丝印标签、金手指）。和 CRT 的 attract 占位同一套画法，
+/// 只是烘成 95×95 的贴图，页内所有没有封面的卡带共用一张。
+pub fn default_cover(w: u32, h: u32, base: [u8; 3], on_dark: [u8; 3]) -> Vec<u8> {
+    let (w, h) = (w.max(8), h.max(8));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    // 竖向渐变底：上浅下深，和网格卡面的深灰拉开一点点层次。
+    for y in 0..h {
+        let t = y as f32 / h as f32;
+        let top = [0x17, 0x1a, 0x21];
+        let bottom = [0x0c, 0x0e, 0x12];
+        for x in 0..w {
+            let at = ((y * w + x) * 4) as usize;
+            for c in 0..3 {
+                let v = top[c] as f32 * (1.0 - t) + bottom[c] as f32 * t;
+                rgba[at + c] = v as u8;
+            }
+            rgba[at + 3] = 255;
+        }
+    }
+    let sx = w as f32 / 95.0;
+    let sy = h as f32 / 95.0;
+    let mut put = |x: f32, y: f32, cw: f32, ch: f32, colour: [f32; 4]| {
+        let x0 = (x * sx).round().max(0.0) as i64;
+        let y0 = (y * sy).round().max(0.0) as i64;
+        let x1 = ((x + cw) * sx).round().min(w as f32) as i64;
+        let y1 = ((y + ch) * sy).round().min(h as f32) as i64;
+        for py in y0.max(0)..y1.max(0) {
+            for px in x0.max(0)..x1.max(0) {
+                let at = ((py as u32 * w + px as u32) * 4) as usize;
+                let a = colour[3];
+                for c in 0..3 {
+                    let src = colour[c] * 255.0;
+                    let dst = rgba[at + c] as f32;
+                    rgba[at + c] = (dst * (1.0 - a) + src * a).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    };
+    let tint = |mix: f32| {
+        [
+            base[0] as f32 / 255.0 * mix,
+            base[1] as f32 / 255.0 * mix,
+            base[2] as f32 / 255.0 * mix,
+        ]
+    };
+    let bright = [
+        on_dark[0] as f32 / 255.0,
+        on_dark[1] as f32 / 255.0,
+        on_dark[2] as f32 / 255.0,
+    ];
+    // 顶部机种色光带 + 一圈细描边。
+    put(0.0, 0.0, 95.0, 2.0, [tint(0.55)[0], tint(0.55)[1], tint(0.55)[2], 1.0]);
+    put(0.0, 94.0, 95.0, 1.0, [tint(0.35)[0], tint(0.35)[1], tint(0.35)[2], 1.0]);
+    // PCB 板身 + 板边。
+    let [board0, board1, board2] = tint(0.26);
+    put(9.0, 22.0, 77.0, 54.0, [board0, board1, board2, 1.0]);
+    put(9.0, 22.0, 77.0, 1.0, [bright[0], bright[1], bright[2], 0.55]);
+    put(9.0, 75.0, 77.0, 1.0, [bright[0], bright[1], bright[2], 0.45]);
+    // 走线。
+    for line in 0..3 {
+        let y = 28.0 + line as f32 * 3.0;
+        let [r, g, b] = tint(0.45);
+        put(14.0, y, 26.0, 1.0, [r, g, b, 0.8]);
+    }
+    // 两颗芯片 + 芯片脚（金手指色的小竖线）。
+    for chip in 0..2 {
+        let cx = 17.0 + chip as f32 * 38.0;
+        put(cx, 30.0, 24.0, 15.0, [0.035, 0.042, 0.052, 1.0]);
+        for pin in 0..5 {
+            let px = cx + 2.0 + pin as f32 * 4.5;
+            put(px, 28.0, 1.0, 2.0, [0.55, 0.45, 0.22, 0.9]);
+            put(px, 45.0, 1.0, 2.0, [0.55, 0.45, 0.22, 0.9]);
+        }
+    }
+    // 丝印标签：奶油底 + 两行"字"。
+    put(20.0, 51.0, 55.0, 11.0, [0.84, 0.83, 0.80, 1.0]);
+    put(20.0, 51.0, 55.0, 1.0, [0.25, 0.24, 0.22, 0.8]);
+    put(20.0, 61.0, 55.0, 1.0, [0.25, 0.24, 0.22, 0.8]);
+    put(24.0, 54.0, 30.0, 1.0, [0.22, 0.22, 0.22, 0.85]);
+    put(24.0, 57.0, 21.0, 1.0, [0.30, 0.30, 0.30, 0.8]);
+    // 金手指：一条铜色带 + 深色分隔。
+    put(14.0, 66.0, 67.0, 5.0, [0.60, 0.50, 0.26, 1.0]);
+    for gap in 0..9 {
+        put(16.0 + gap as f32 * 7.4, 66.0, 1.0, 5.0, [0.09, 0.09, 0.10, 1.0]);
+    }
+    // 过孔 + 板角高光。
+    for (x, y) in [(12.0, 25.0), (83.0, 25.0), (12.0, 72.0), (83.0, 72.0)] {
+        put(x, y, 2.0, 2.0, [bright[0], bright[1], bright[2], 0.9]);
+    }
+    // 扫描线：每三行压暗一点，和 CRT 的质感一致。
+    for y in (0..h).step_by(3) {
+        for x in 0..w {
+            let at = ((y * w + x) * 4) as usize;
+            for c in 0..3 {
+                rgba[at + c] = (rgba[at + c] as f32 * 0.90) as u8;
+            }
+        }
+    }
+    rgba
+}
+
 /// 一块 JAMMA PCB：板身 + 顶部系统色条 + 金手指 + 两颗芯片 + 丝印框。
 /// 卡槽口高度（信息卡顶部）。
 pub const SLOT_MOUTH_H: f32 = 20.0;

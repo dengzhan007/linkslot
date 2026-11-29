@@ -2649,6 +2649,8 @@ pub(crate) fn reconcile_shelf_at(shelves: &[(Rack, Shelf)], at: usize) -> usize 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ArcadeView {
     pub header: String,
+    /// 当前柜子的机种（默认封面按它取机种色）。
+    pub platform: Platform,
     /// 筛选 chip：`[0]` 是"全部"，其余是机板名。
     pub filters: Vec<String>,
     /// 当前筛选项（`filters` 的下标）。
@@ -4622,6 +4624,7 @@ impl App {
             .collect();
         Some(ArcadeView {
             header,
+            platform,
             filters,
             filter_index,
             titles,

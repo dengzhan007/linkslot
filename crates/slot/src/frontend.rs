@@ -290,6 +290,8 @@ pub struct Frontend {
     arcade_video_wanted: Option<PathBuf>,
     /// 视频帧纹理；播放时每帧原地更新，CRT 直接画这一张。
     arcade_video_face: Option<(TexId, u32, u32)>,
+    /// 没有封面的街机板共用的默认封面（按机种烘一张）。
+    arcade_default_cover: Option<(slot_store::Platform, (TexId, u32, u32))>,
     transfer_docket: Option<SyncFace>,
     transfer_docket_key: Option<String>,
     transfer_percent: Option<SyncFace>,
@@ -517,6 +519,7 @@ impl Frontend {
             arcade_video_path: None,
             arcade_video_wanted: None,
             arcade_video_face: None,
+            arcade_default_cover: None,
             transfer_docket: None,
             transfer_docket_key: None,
             transfer_percent: None,
@@ -1805,6 +1808,9 @@ impl Frontend {
                     })
                 };
                 card.cover = hit;
+            } else {
+                // 没有封面：用机种色的默认 PCB 封面（同一机种只烘一张）。
+                card.cover = Some(self.arcade_default_cover_tex(compositor, view.platform));
             }
             faces.grid.push(card);
         }
@@ -1961,8 +1967,34 @@ impl Frontend {
         for texture in self.arcade_texs.drain(..) {
             compositor.delete_texture(texture);
         }
+        if let Some((_, (tex, _, _))) = self.arcade_default_cover.take() {
+            compositor.delete_texture(tex);
+        }
         self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
         self.arcade_shown = None;
+    }
+
+    /// 没有封面的卡带用机种色烘一张默认封面（同一机种只烘一次）。
+    fn arcade_default_cover_tex(
+        &mut self,
+        compositor: &mut Compositor,
+        platform: slot_store::Platform,
+    ) -> (TexId, u32, u32) {
+        if let Some((cached, face)) = self.arcade_default_cover {
+            if cached == platform {
+                return face;
+            }
+        }
+        if let Some((_, (tex, _, _))) = self.arcade_default_cover.take() {
+            compositor.delete_texture(tex);
+        }
+        let style = slot_ui::collection_style::platform(platform);
+        let (w, h) = (95u32, 95u32);
+        let rgba = slot_ui::cabinet::default_cover(w, h, style.base, style.on_dark);
+        let tex = compositor.create_texture(w, h, &rgba);
+        let face = (tex, w, h);
+        self.arcade_default_cover = Some((platform, face));
+        face
     }
 
     /// 离开街机界面：封面网格的缓存纹理也要一起删（翻页时只删旧页，见
