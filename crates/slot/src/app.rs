@@ -2666,8 +2666,6 @@ pub struct ArcadeView {
     /// 当前阶段（**无载荷**的拷贝枚举：`t`/`coin_t`/`blink` 这类每帧量不能进来，
     /// 否则"视图变了才重建纹理"会变成每帧重建）。
     pub stage: crate::arcade::ArcadeStage,
-    /// 卡带是否已经在卡槽里（`Main` 之外都算；`Undock` 期间内容还在淡出）。
-    pub docked: bool,
     pub credits: u8,
     pub free_play: bool,
     /// 封面网格当前这一页的板名（页内顺序）；`covers` 是同一批板的封面路径。
@@ -2719,8 +2717,6 @@ pub struct ArcadeFaces {
     pub bios: Option<(TexId, u32, u32)>,
     /// 屏幕几何（`304×224 · 2x`），画在 CRT 下方。
     pub geometry: Option<(TexId, u32, u32)>,
-    /// `A 启动` 按钮上的字。
-    pub launch: Option<(TexId, u32, u32)>,
     /// 槽口左侧的丝印（`JAMMA SLOT`）。
     pub slot: Option<(TexId, u32, u32)>,
     /// 咬合条上的小标签（板名）。
@@ -4094,10 +4090,6 @@ impl App {
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
-        // 进界面后第一块板自己落槽，空槽只作为"取消之后"的状态出现。
-        if let Phase::Arcade { screen } = &mut self.phase {
-            screen.schedule_dock();
-        }
     }
 
     /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
@@ -4168,7 +4160,7 @@ impl App {
                 }
                 return;
             }
-            ArcadeStage::Main | ArcadeStage::Docked => {}
+            ArcadeStage::Main => {}
         }
         let key = match action {
             // 封面网格：←/→ 选游戏、↑/↓ 换行。
@@ -4683,7 +4675,6 @@ impl App {
             geometry,
             vertical,
             stage: screen.stage(),
-            docked: !matches!(screen.stage, crate::arcade::Stage::Main),
             credits: match screen.stage {
                 crate::arcade::Stage::Attract { credits, .. } => credits,
                 _ => 0,
@@ -19733,7 +19724,6 @@ impl App {
             }
             crate::arcade::Stage::Main
             | crate::arcade::Stage::Dock { .. }
-            | crate::arcade::Stage::Docked
             | crate::arcade::Stage::Undock { .. } => {}
         }
 
@@ -19850,9 +19840,7 @@ impl App {
         // 落定后槽口外只露卡带顶边（标签 + 金手指反光线）。
         if matches!(
             stage,
-            crate::arcade::ArcadeStage::Docked
-                | crate::arcade::ArcadeStage::Inserting
-                | crate::arcade::ArcadeStage::Attract
+            crate::arcade::ArcadeStage::Inserting | crate::arcade::ArcadeStage::Attract
         ) {
             if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
                 slot_ui::cabinet::draw_seated_cart(
@@ -19904,39 +19892,6 @@ impl App {
                     }
                 }
             }
-            // `A 启动`：只在咬合稳定后显示。
-            if stage == crate::arcade::ArcadeStage::Docked {
-                if let Some((tex, w, h)) = self.arcade_faces.launch {
-                    let button = slot_ui::cabinet::Rect::new(
-                        card.right() - (w as f32) - 26.0,
-                        card.bottom() - (h as f32) - 14.0,
-                        w as f32 + 16.0,
-                        h as f32 + 12.0,
-                    );
-                    out.push(Draw::Rect {
-                        x: button.x,
-                        y: button.y,
-                        w: button.w,
-                        h: button.h,
-                        colour: accent_f,
-                    });
-                    out.push(Draw::Rect {
-                        x: button.x + 2.0,
-                        y: button.y + 2.0,
-                        w: button.w - 4.0,
-                        h: button.h - 4.0,
-                        colour: [0.05, 0.055, 0.07, 1.0],
-                    });
-                    out.push(Draw::Tex {
-                        x: button.x + 8.0,
-                        y: button.y + 6.0,
-                        w: w as f32,
-                        h: h as f32,
-                        tex,
-                        alpha: 1.0,
-                    });
-                }
-            }
         } else {
             // 空槽：NO CARTRIDGE + 两句提示。
             let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 10.0;
@@ -19963,9 +19918,7 @@ impl App {
         {
             // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
             let legend = match stage {
-                crate::arcade::ArcadeStage::Main | crate::arcade::ArcadeStage::Docked => {
-                    Some(&self.arcade_legend)
-                }
+                crate::arcade::ArcadeStage::Main => Some(&self.arcade_legend),
                 crate::arcade::ArcadeStage::Attract => Some(&self.arcade_attract_legend),
                 crate::arcade::ArcadeStage::Dock
                 | crate::arcade::ArcadeStage::Undock
@@ -23885,8 +23838,12 @@ mod arcade_launch_tests {
                 if (*y - 283.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
         };
 
-        // 咬合：槽口 + 绿 LED + 咬合条。
-        let docked = slot_app(crate::arcade::Stage::Docked);
+        // 咬合：槽口 + 绿 LED + 咬合条（就绪态 = attract）。
+        let docked = slot_app(crate::arcade::Stage::Attract {
+            credits: 0,
+            coin_t: 0.0,
+            blink: 0.0,
+        });
         let mut out = Vec::new();
         docked.draw_arcade(&mut out);
         assert!(

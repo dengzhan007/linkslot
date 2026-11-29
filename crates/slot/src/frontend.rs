@@ -1524,7 +1524,7 @@ impl Frontend {
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
                 // The legend keycap already says A / START, so the labels must
-                // not repeat them (the info card's button keeps its own "A 插板").
+                // not repeat them; A is insert, START is the service door here.
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
                 // X 筛选 is not hinted: the filter chips are already on screen,
@@ -1823,16 +1823,6 @@ impl Frontend {
             if let Some(face) = arcade_text_face(geometry, 200, 12, 11.0, [0x5f, 0x5b, 0x55]) {
                 faces.geometry = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
-        }
-        // `A 启动` 按钮（卡带咬合后出现）。
-        if let Some(face) = arcade_text_face(
-            slot_i18n::t(lang, "device.app.arcade.launch"),
-            90,
-            14,
-            12.0,
-            ink,
-        ) {
-            faces.launch = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         // 槽口丝印。
         if let Some(face) = arcade_text_face(

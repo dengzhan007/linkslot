@@ -1,18 +1,20 @@
-//! Phase 5a「落槽 / 通电 / 投币 / attract」逻辑层的**独立验收**（QA）。
+//! Phase 5a「插卡 / 通电 / 投币 / attract」逻辑层的**独立验收**（QA）。
 //!
 //! 只放测试代码，由 `lib.rs` 的 `#[cfg(test)] mod arcade_stage_qa;` 挂进来。
 //!
 //! 契约（lead 定稿）与本文件的对应：
 //! - 时间模型是 **dt 累加**：`tick(dt)` 内部 `dt.clamp(0.0, MAX_TICK)`；
-//! - 落槽 `DOCK_SECS = 0.340s`（Dock → Docked）；通电 `INSERT_SECS = 0.180s`
-//!   （Docked + A → Inserting → Attract）；
+//! - 插卡 `DOCK_SECS = 0.340s`（`insert` → Dock → Inserting），清磁
+//!   `INSERT_SECS = 0.180s`（Inserting → Attract）；落槽后**自动**通电，
+//!   停在 attract（就绪），用户接着按 START；
+//! - **默认不插卡**：选板只移动高亮，只有 A（`insert`）才把卡带送进卡槽；
 //! - 投币限流 0.240s；`credits` 上限 9；FREE PLAY 默认开；
 //! - **第 10 枚：`credits == 9` 时 `coin()` 返回 `false` 且不改任何状态**（不重置 `coin_t`）；
 //! - **限流窗口内（`coin_t > 0`）`coin()` 返回 `false` 且不改状态**；
 //! - 门控：`Dock`/`Undock`/`Inserting` 期间所有输入无效（`accepts_input()` 与
-//!   `is_busy()` 必须互反）；`Docked` 是稳定态，接受输入；
-//! - `insert(boards)`：`Main` 且有板 → `Dock`；`Docked` → `Inserting`；其余 `false`；
-//! - `back()`：`Docked` → `Undock`（退卡）；`Attract` → `Main`；`Main` 返回 `false`。
+//!   `is_busy()` 必须互反）；`Main`/`Attract` 是稳定态，接受输入；
+//! - `insert(boards)`：`Main` 且有板 → `Dock`；其余 `false`；
+//! - `back()`：`Attract` → `Undock`（拔卡）；`Main` 返回 `false`。
 //!
 //! **边界不咬浮点等号**：f32 下 `0.179 + 0.001` 可能落在 `0.17999999`，所以动画用
 //! `X - 0.001` + `0.002`、限流用 `0.239` + `0.002`，两侧各留 1ms 余量；生产代码不加 epsilon。
@@ -26,7 +28,7 @@ use crate::arcade::{
     MAX_CREDITS, MAX_TICK, UNDOCK_SECS,
 };
 
-/// 有板时传给 `insert` 的数量（`> 0` 即允许落槽 / 通电）。
+/// 有板时传给 `insert` 的数量（`> 0` 即允许插卡）。
 const BOARDS: usize = 2;
 
 fn new_screen() -> ArcadeScreen {
@@ -43,19 +45,22 @@ fn tick_for(screen: &mut ArcadeScreen, secs: f32) {
     }
 }
 
-/// 走完落槽 + 通电，停在 `Attract`。
+/// 插卡后走完落槽 + 清磁，停在 `Attract`（就绪）。
 fn to_attract(screen: &mut ArcadeScreen) {
     assert!(screen.insert(BOARDS), "有板时 insert(2) 应返回 true");
     tick_for(screen, DOCK_SECS + 0.001);
-    assert_eq!(screen.stage(), ArcadeStage::Docked, "落槽后应停在 Docked");
-    assert!(screen.insert(BOARDS), "Docked 里 A 通电");
+    assert_eq!(
+        screen.stage(),
+        ArcadeStage::Inserting,
+        "落槽后应自动通电（不再停在 Docked）"
+    );
     tick_for(screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract, "通电后应进入 attract");
 }
 
-// ---------------------------------------------------------------- ① 落槽：闸门 + 计时
+// ---------------------------------------------------------------- ① 插卡：闸门 + 计时
 
-/// 落槽未满 `DOCK_SECS` 时仍在 `Dock`，且这段时间所有输入被闸门挡住。
+/// 插卡未满 `DOCK_SECS` 时仍在 `Dock`，且这段时间所有输入被闸门挡住。
 #[test]
 fn the_dock_animation_gates_input_until_it_finishes() {
     let mut screen = new_screen();
@@ -65,24 +70,29 @@ fn the_dock_animation_gates_input_until_it_finishes() {
 
     assert!(screen.insert(BOARDS));
     assert_eq!(screen.stage(), ArcadeStage::Dock);
-    assert!(!screen.accepts_input(), "落槽期必须拒绝输入");
-    assert!(screen.is_busy(), "落槽期必须 busy");
+    assert!(!screen.accepts_input(), "插卡期必须拒绝输入");
+    assert!(screen.is_busy(), "插卡期必须 busy");
 
     tick_for(&mut screen, DOCK_SECS - 0.001);
     assert_eq!(
         screen.stage(),
         ArcadeStage::Dock,
-        "0.339s 就完成了落槽（动画被跳过）"
+        "0.339s 就完成了插卡（动画被跳过）"
     );
-    assert!(!screen.accepts_input(), "落槽未完成时仍应拒绝输入");
+    assert!(!screen.accepts_input(), "插卡未完成时仍应拒绝输入");
 
+    // 落槽后**自动**通电：仍 busy，但阶段已经是 Inserting。
     screen.tick(0.002);
-    assert_eq!(screen.stage(), ArcadeStage::Docked);
-    assert!(screen.accepts_input(), "Docked 下应当接受输入");
-    assert!(!screen.is_busy(), "Docked 下不该是 busy");
+    assert_eq!(screen.stage(), ArcadeStage::Inserting);
+    assert!(!screen.accepts_input(), "通电期间仍应拒绝输入");
+
+    tick_for(&mut screen, INSERT_SECS + 0.001);
+    assert_eq!(screen.stage(), ArcadeStage::Attract);
+    assert!(screen.accepts_input(), "attract 下应当接受输入");
+    assert!(!screen.is_busy(), "attract 下不该是 busy");
 }
 
-/// `dt` 必须被钳到 `MAX_TICK`：一帧掉到 1s 也不能把落槽动画一帧跳过。
+/// `dt` 必须被钳到 `MAX_TICK`：一帧掉到 1s 也不能把插卡动画一帧跳过。
 #[test]
 fn a_huge_frame_cannot_skip_the_dock_animation() {
     let mut screen = new_screen();
@@ -94,15 +104,15 @@ fn a_huge_frame_cannot_skip_the_dock_animation() {
         assert_eq!(
             screen.stage(),
             ArcadeStage::Dock,
-            "第 {} 帧后落槽就完成了（dt 没有被钳到 MAX_TICK）",
+            "第 {} 帧后插卡就完成了（dt 没有被钳到 MAX_TICK）",
             frame + 1
         );
     }
-    screen.tick(1.0); // 累计 0.35 ≥ 0.34
-    assert_eq!(screen.stage(), ArcadeStage::Docked);
+    screen.tick(1.0); // 累计 0.35 ≥ 0.34 → 自动通电
+    assert_eq!(screen.stage(), ArcadeStage::Inserting);
 }
 
-/// 落槽期间货架相关的操作必须完全无效；落定后（Docked）恢复，Attract 里再次停用。
+/// 插卡期间货架相关的操作必须完全无效；就绪（attract）后货架操作也一律无效。
 #[test]
 fn shelf_actions_are_ignored_while_the_cart_moves() {
     let mut screen = new_screen();
@@ -113,24 +123,17 @@ fn shelf_actions_are_ignored_while_the_cart_moves() {
     assert!(screen.insert(BOARDS));
     assert_eq!(screen.stage(), ArcadeStage::Dock);
     screen.select_next(3);
-    assert_eq!(screen.index, 1, "落槽期 select_next 不该改选中项");
+    assert_eq!(screen.index, 1, "插卡期 select_next 不该改选中项");
     screen.select_prev(3);
-    assert_eq!(screen.index, 1, "落槽期 select_prev 不该改选中项");
+    assert_eq!(screen.index, 1, "插卡期 select_prev 不该改选中项");
     screen.cycle_filter(&systems);
-    assert_eq!(screen.filter, filter_before, "落槽期不该换筛选");
+    assert_eq!(screen.filter, filter_before, "插卡期不该换筛选");
 
-    // 落定后：换板直接落新卡（不再先升出）。
     tick_for(&mut screen, DOCK_SECS + 0.001);
-    assert_eq!(screen.stage(), ArcadeStage::Docked);
+    assert_eq!(screen.stage(), ArcadeStage::Inserting);
     screen.select_next(3);
-    assert_eq!(screen.stage(), ArcadeStage::Dock, "Docked 里换板直接落新卡");
-    assert_ne!(screen.index, 1);
-    tick_for(&mut screen, DOCK_SECS + 0.002);
-    assert_eq!(screen.stage(), ArcadeStage::Docked, "换板后应重新落定");
+    assert_eq!(screen.index, 1, "通电期不该改选中项");
 
-    // Attract 下：`key()` 整体 no-op（键由 app 直接分派 coin/start/back），而且
-    // 货架操作也一律 no-op —— 机台已在跑还翻板没有意义。
-    assert!(screen.insert(BOARDS));
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
     let before = screen.index;
@@ -229,7 +232,7 @@ fn free_play_counts_coins_but_never_spends_them() {
 
 // ---------------------------------------------------------------- ④ back / insert 的守卫
 
-/// `back()`：`Docked` 里退卡、`Attract` 里回 `Main` 并清币；其它阶段返回 `false`。
+/// `back()`：`Attract` 里拔卡回 `Main` 并清币；其它阶段返回 `false`。
 #[test]
 fn back_ejects_the_cart_then_returns_from_attract() {
     let mut screen = new_screen();
@@ -245,30 +248,25 @@ fn back_ejects_the_cart_then_returns_from_attract() {
     );
 
     tick_for(&mut screen, DOCK_SECS + 0.001);
-    assert_eq!(screen.stage(), ArcadeStage::Docked);
-    assert!(screen.back(), "Docked 下 back() 是退卡");
-    assert_eq!(screen.stage(), ArcadeStage::Undock);
-    assert!(!screen.back(), "退卡中 back() 应当返回 false");
-    tick_for(&mut screen, UNDOCK_SECS + 0.001);
-    assert_eq!(screen.stage(), ArcadeStage::Main);
+    assert!(!screen.back(), "通电中 back() 应当返回 false");
+    assert_eq!(screen.stage(), ArcadeStage::Inserting);
 
-    // 再落一次、通电到 attract，再 back 回 Main 并清币。
-    assert!(screen.insert(BOARDS));
-    tick_for(&mut screen, DOCK_SECS + 0.001);
-    assert!(screen.insert(BOARDS));
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
     assert!(screen.coin());
     assert_eq!(screen.credits(), 1);
 
     assert!(screen.back(), "Attract 下 back() 应当返回 true");
-    assert_eq!(screen.stage(), ArcadeStage::Main, "back() 后应回 Main");
-    assert_eq!(screen.credits(), 0, "back() 回 Main 后 credits 没有清零");
+    assert_eq!(screen.stage(), ArcadeStage::Undock, "back() 先拔卡");
+    assert_eq!(screen.credits(), 0, "离开 attract 后 credits 归 0");
+    assert!(!screen.back(), "拔卡中 back() 应当返回 false");
+    tick_for(&mut screen, UNDOCK_SECS + 0.001);
+    assert_eq!(screen.stage(), ArcadeStage::Main);
 }
 
-/// `insert(boards)`：`Main` 且有板 → 落槽；`Docked` → 通电；其它情况 `false` 且不改状态。
+/// `insert(boards)`：`Main` 且有板 → 落槽；其它情况 `false` 且不改状态。
 #[test]
-fn insert_docks_from_main_and_powers_on_from_docked() {
+fn insert_docks_from_main_only() {
     let mut screen = new_screen();
     assert!(screen.insert(BOARDS));
     assert_eq!(screen.stage(), ArcadeStage::Dock);
@@ -280,14 +278,12 @@ fn insert_docks_from_main_and_powers_on_from_docked() {
     );
 
     tick_for(&mut screen, DOCK_SECS + 0.001);
-    assert_eq!(screen.stage(), ArcadeStage::Docked);
-    assert!(screen.insert(BOARDS), "Docked 里 A 通电");
     assert_eq!(screen.stage(), ArcadeStage::Inserting);
     assert!(!screen.insert(BOARDS), "通电中不能再插一次");
 
     tick_for(&mut screen, INSERT_SECS + 0.001);
     assert_eq!(screen.stage(), ArcadeStage::Attract);
-    assert!(!screen.insert(BOARDS), "Attract 下不该重新触插板");
+    assert!(!screen.insert(BOARDS), "Attract 下不该重新触插卡");
     assert_eq!(
         screen.stage(),
         ArcadeStage::Attract,
@@ -296,13 +292,13 @@ fn insert_docks_from_main_and_powers_on_from_docked() {
 
     // 空板：`insert(0)` 必须是 false，且停在 Main。
     let mut empty = new_screen();
-    assert!(!empty.insert(0), "没有板子时不该允许插板");
+    assert!(!empty.insert(0), "没有板子时不该允许插卡");
     assert_eq!(
         empty.stage(),
         ArcadeStage::Main,
         "被拒的 insert(0) 不该改状态"
     );
-    assert!(empty.insert(BOARDS), "同一屏在有板时仍应能插板");
+    assert!(empty.insert(BOARDS), "同一屏在有板时仍应能插卡");
 }
 
 // ---------------------------------------------------------------- ⑤ 闸门（两套必须互反）
@@ -332,15 +328,11 @@ fn accepts_input_and_busy_are_exact_inverses() {
     assert!(screen.insert(BOARDS));
     check(&screen, true, ArcadeStage::Dock);
     tick_for(&mut screen, DOCK_SECS + 0.001);
-    check(&screen, false, ArcadeStage::Docked);
+    check(&screen, true, ArcadeStage::Inserting);
+    tick_for(&mut screen, INSERT_SECS + 0.001);
+    check(&screen, false, ArcadeStage::Attract);
     assert!(screen.back());
     check(&screen, true, ArcadeStage::Undock);
     tick_for(&mut screen, UNDOCK_SECS + 0.001);
     check(&screen, false, ArcadeStage::Main);
-    assert!(screen.insert(BOARDS));
-    tick_for(&mut screen, DOCK_SECS + 0.001);
-    assert!(screen.insert(BOARDS));
-    check(&screen, true, ArcadeStage::Inserting);
-    tick_for(&mut screen, INSERT_SECS + 0.001);
-    check(&screen, false, ArcadeStage::Attract);
 }
