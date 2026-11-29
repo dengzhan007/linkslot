@@ -252,8 +252,6 @@ pub enum ArcadeKey {
     Down,
     /// X：切换筛选。
     Filter,
-    /// Y：切换当前板的收藏。
-    Favorite,
     /// B：返回书架。
     Back,
     /// A / START / MENU：本阶段无动作。
@@ -261,14 +259,12 @@ pub enum ArcadeKey {
     Service,
 }
 
-/// 一次按键产生的语义结果。`app.rs` 据此改 `Phase` 或调收藏 API。
+/// 一次按键产生的语义结果。`app.rs` 据此改 `Phase`。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ArcadeAction {
     None,
     /// A：把选中的卡带插进卡槽。
     Insert,
-    /// Y：收藏当前板。
-    Favorite,
 }
 
 /// NeoGeo 的 BIOS 状态（Arcade 永远不需要）。
@@ -672,7 +668,6 @@ impl ArcadeScreen {
                     }
                     ArcadeAction::None
                 }
-                ArcadeKey::Favorite => ArcadeAction::Favorite,
                 // B 不再退出街机（换机种走 L1/R1），空槽里只吞掉按键。
                 ArcadeKey::Back => ArcadeAction::None,
                 ArcadeKey::Insert => ArcadeAction::Insert,
@@ -905,7 +900,6 @@ mod tests {
         assert_eq!(screen.index, 0);
         assert_eq!(screen.key(ArcadeKey::Right, 3, &systems), ArcadeAction::None);
         assert_eq!(screen.index, 1);
-        assert_eq!(screen.key(ArcadeKey::Favorite, 3, &systems), ArcadeAction::Favorite);
         assert_eq!(
             screen.key(ArcadeKey::Back, 3, &systems),
             ArcadeAction::None,

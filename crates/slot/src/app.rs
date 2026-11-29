@@ -4183,7 +4183,6 @@ impl App {
                 return;
             }
             Action::GbaUp(Btn::X) => ArcadeKey::Filter,
-            Action::GbaUp(Btn::Y) | Action::FfStart => ArcadeKey::Favorite,
             Action::GbaUp(Btn::B) => ArcadeKey::Back,
             Action::GbaUp(Btn::A) | Action::Insert => ArcadeKey::Insert,
             // Main 下 START 开门；Attract 的 START 走 `arcade_start()`（已在上面的
@@ -4202,7 +4201,6 @@ impl App {
         };
         let outcome = screen.key(key, boards, &systems);
         match outcome {
-            ArcadeAction::Favorite => self.toggle_arcade_favorite(),
             ArcadeAction::Insert => {
                 // A：把选中的板插进 JAMMA 槽，进入消磁/attract（5b 才启动核心）。
                 let Phase::Arcade { screen } = &mut self.phase else {
@@ -4289,27 +4287,6 @@ impl App {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.back();
         }
-    }
-
-    /// 收藏主界面当前选中的板（与卡带架共用同一份收藏记录）。
-    fn toggle_arcade_favorite(&mut self) {
-        let Phase::Arcade { screen } = &self.phase else {
-            return;
-        };
-        let Some(cart) = self.arcade_boards.get(screen.index) else {
-            return;
-        };
-        let platform = cart.platform;
-        let stem = cart.stem.clone();
-        let on = self.state.toggle_favorite(platform, &stem);
-        self.restock_favorites();
-        self.persist();
-        let said = if on {
-            Toast::FavoriteOn
-        } else {
-            Toast::FavoriteOff
-        };
-        self.hud.toast(said, self.now());
     }
 
     /// 服务门要显示的文字（`frontend` 光栅化）。只算字符串，不碰 `Draw`。
