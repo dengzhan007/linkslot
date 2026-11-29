@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.9（2026-11-29 构建）
+- **MD 按键按面板标签重排**：genesis_plus_gx 的 libretro id 与面板标签并不一致（retro Y = MD A、retro B = MD B、retro A = MD C、retro L = MD X、retro X = MD Y、retro R = MD Z），原来的 id 表会让「按 A 出 C、按 Y 出 A」。新增 `PadLayout::Md`：A/B/X/Y 直接对应 MD A/B/X/Y，L1 → MD C，R1 → MD Z，方向与 START/SELECT 不变。六键手柄在加载前已对两个端口设置并打日志，三键不再由 App 选择。
+- **XY 当 L/R 不再吞掉 X/Y**：`ButtonLayout::XyShoulders` / `Both` 原本对所有机种把 X/Y 改写为 L/R，SFC、MD 与街机这些本来就拥有 X/Y 的机种面键被吃掉；现在这些平台只应用「肩键互换」那一半，XY 那半忽略，GBA/GB/GBC/FC 仍按设置生效。
+- **组合键绑定**：映射捕获现在会识别「按住一个键再按另一个」——按 A 打开面板、按住 X 再点 B，这一行就绑定 `X+B`；SELECT 仍作为通用修饰符，所以 `SELECT+B` 与 `select+b` 是同一种写法。捕获面板显示「已选：X+B」，确认后写进 `controls.txt`，映射行也直接显示 `A+B` 这样的组合。
+- **页脚键帽栏收尾**：热点频段、关于 / 感谢名单、卡带传输内容选择与字母/数字盘、金手指 / 相册 / 即时存档共享面板、成就页全部改用 `draw_hint_bar`；空的列表面板也显示 `[B] 返回`，关于页原来的灰色药丸换成真正的键帽。
+- **诊断日志**：启动时打一行 `slot: version: linkslot <version> (<commit>)`（卡的 `version.json` 只说明拷了哪个包，不说明跑的是哪个二进制）；START/SELECT 按下（`slot: input: GbaDown(Start) in playing at …`）与 toast 变化（`slot: toast: StateSaved at …`）默认只在日志级别为 debug 时输出，`version` / `shortcut` / `save` 三行无条件保留，便于下一次排查「按 START 弹出即时存档已保存」。
 ## v1.1.8（2026-11-28 构建）
 - **菜单页脚统一成键帽栏**：Wi‑Fi 连接、同步存储、扩展、扩展选择弹窗、同步冲突、关于 · 感谢页、屏幕键盘都改成和卡带架 / 快捷菜单 / 街机一致的奶油键帽栏（居中、按宽度自动缩字、到面板边缘裁切），不再是灰底一行小字；`M 关闭` 也从暗底暗字改为同一套奶油键帽，并新增「输入 / 删除 / 切换布局 / 确定 / 取消」「候选 / 搜索 / 选字 / 翻页 / 返回键盘」等键盘页脚文案。
 - **↕ 键帽改为几何绘制**：之前用 8px 私有区字形光栅化，粗体键帽字体里没有这两个字形，覆盖率算出来是空的，键帽只剩一个白方块；现在直接画上下两组三角（各 5 行、中间空 5 行），20px 下与 ◀▶ 并排也能读。
