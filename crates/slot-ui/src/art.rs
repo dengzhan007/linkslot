@@ -24,6 +24,59 @@ pub fn cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Like [`cover`], but fills with the image's **opaque content** only.
+///
+/// Cart-label art often ships as a cut-out with a transparent margin; filling
+/// the raw image centers that margin in the card, which reads as empty gaps at
+/// the left and right of the label. Trimming the alpha bounds first makes the
+/// artwork fill the card edge to edge.
+pub fn cover_trimmed(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
+    let (src, sw, sh) = decode(path)?;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let (bx, by, bw, bh) = opaque_bounds(&src, sw, sh);
+    if bw == 0 || bh == 0 {
+        return None;
+    }
+    let scale = (w as f32 / bw as f32).max(h as f32 / bh as f32);
+    let ox = bx as f32 + (bw as f32 - w as f32 / scale) / 2.0;
+    let oy = by as f32 + (bh as f32 - h as f32 / scale) / 2.0;
+
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let y0 = oy + y as f32 / scale;
+        let y1 = oy + (y + 1) as f32 / scale;
+        for x in 0..w {
+            let x0 = ox + x as f32 / scale;
+            let x1 = ox + (x + 1) as f32 / scale;
+            let px = box_average(&src, sw, sh, x0, y0, x1, y1);
+            out[((y * w + x) * 4) as usize..][..4].copy_from_slice(&px);
+        }
+    }
+    Some(out)
+}
+
+/// The bounding box of pixels that are not (almost) transparent.
+fn opaque_bounds(src: &[u8], sw: u32, sh: u32) -> (u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (sw, sh, 0, 0);
+    for y in 0..sh {
+        for x in 0..sw {
+            let alpha = src[((y * sw + x) * 4 + 3) as usize];
+            if alpha > 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return (0, 0, 0, 0);
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
 /// Fit an image inside `w x h` without cropping. The spare sides or top and
 /// bottom stay transparent, so a 1:1 cover on a wide label keeps its shape
 /// instead of being stretched or cropped.

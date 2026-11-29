@@ -22,6 +22,12 @@ pub const GRID_COLS: usize = 3;
 pub const GRID_ROWS: usize = 2;
 pub const GRID_PAGE: usize = GRID_COLS * GRID_ROWS;
 
+/// 网格里一张**卡带**的绘制宽度（高度跟着格子走）。
+///
+/// 封面是高宽相等的方图：卡片宽 97 去掉左右各 1px 的边框、再留 12px 标题条
+/// 和 3px 金手指，剩下的封面区正好接近 95×95，封面不会左右留缝、也不会被拉宽。
+pub const GRID_CARD_W: f32 = 97.0;
+
 /// 插板动画时长（秒）：从卡槽到 attract 的消磁闪白。
 pub const INSERT_SECS: f32 = 0.180;
 

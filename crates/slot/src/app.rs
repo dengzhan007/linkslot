@@ -19704,7 +19704,7 @@ impl App {
                 alpha: 0.9,
             });
         }
-        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 210.0);
+        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 226.0);
         let len = self.arcade_boards.len();
         let page = crate::arcade::grid_window(screen.index, len);
         let stage = screen.stage();
@@ -19716,7 +19716,22 @@ impl App {
             len,
             crate::arcade::GRID_COLS,
             crate::arcade::GRID_ROWS,
-        );
+        )
+        .into_iter()
+        .map(|(board, cell)| {
+            // 竖着放的卡带：格子横向居中，卡片比格子窄，封面才能保持方形。
+            let card_w = crate::arcade::GRID_CARD_W;
+            (
+                board,
+                slot_ui::cabinet::Rect::new(
+                    cell.x + (cell.w - card_w) / 2.0,
+                    cell.y,
+                    card_w,
+                    cell.h,
+                ),
+            )
+        })
+        .collect();
         let selected_rect = cards
             .iter()
             .find(|(board, _)| *board == screen.index)
@@ -19745,7 +19760,7 @@ impl App {
         }
         // 落槽 / 升出的卡带：画在信息卡之前（下层），卡片上沿自然裁掉
         // 进入槽内的部分；金手指先消失，最后只剩顶边。
-        let card = slot_ui::cabinet::Rect::new(348.0, 304.0, 364.0, 124.0);
+        let card = slot_ui::cabinet::Rect::new(348.0, 320.0, 364.0, 108.0);
         let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
         let seat_x = selected_rect.map(|from| card.x + (card.w - from.w) / 2.0);
         if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
@@ -23800,7 +23815,7 @@ mod arcade_launch_tests {
         // 咬合条 = 卡带顶边（13px 高），不是架位上 PCB 的金手指。
         let seated_lip = |draw: &Draw| {
             matches!(draw, Draw::Rect { y, h, .. }
-                if (*y - 291.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
+                if (*y - 307.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
         };
 
         // 咬合：槽口 + 绿 LED + 咬合条（就绪态 = attract）。
@@ -23812,7 +23827,7 @@ mod arcade_launch_tests {
         let mut out = Vec::new();
         docked.draw_arcade(&mut out);
         assert!(
-            out.iter().any(|draw| is_rect(draw, 356.0, 304.0, 348.0, 20.0)),
+            out.iter().any(|draw| is_rect(draw, 356.0, 320.0, 348.0, 20.0)),
             "信息卡顶部没有槽口"
         );
         assert!(out.iter().any(led_green), "咬合时 LED 应是绿色");
@@ -23826,7 +23841,7 @@ mod arcade_launch_tests {
         let mut out = Vec::new();
         empty.draw_arcade(&mut out);
         assert!(
-            out.iter().any(|draw| is_rect(draw, 356.0, 304.0, 348.0, 20.0)),
+            out.iter().any(|draw| is_rect(draw, 356.0, 320.0, 348.0, 20.0)),
             "空槽时槽口也该在"
         );
         assert!(out.iter().any(led_dim), "空槽时 LED 应是灰色");

@@ -1767,7 +1767,7 @@ impl Frontend {
                 slot,
                 ..Default::default()
             };
-            if let Some(face) = arcade_text_face(title, 110, 10, 8.5, ink) {
+            if let Some(face) = arcade_text_face(title, 93, 10, 8.5, ink) {
                 card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
             if let Some(path) = view.covers.get(slot).and_then(|path| path.as_deref()) {
@@ -1775,9 +1775,9 @@ impl Frontend {
                 let hit = if let Some(hit) = self.arcade_cover_cache.get(path) {
                     Some(*hit)
                 } else {
-                    slot_ui::cover(path, 112, 88).map(|rgba| {
-                        let id = compositor.create_texture(112, 88, &rgba);
-                        let entry = (id, 112, 88);
+                    slot_ui::cover_trimmed(path, 95, 95).map(|rgba| {
+                        let id = compositor.create_texture(95, 95, &rgba);
+                        let entry = (id, 95, 95);
                         self.arcade_cover_cache.insert(path.to_path_buf(), entry);
                         entry
                     })

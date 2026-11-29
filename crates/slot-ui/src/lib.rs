@@ -1,5 +1,5 @@
 mod art;
-pub use art::{contain, cover, decode, decode_bytes};
+pub use art::{contain, cover, cover_trimmed, decode, decode_bytes};
 mod backdrop;
 pub mod cabinet;
 #[cfg(test)] mod cabinet_qa;
