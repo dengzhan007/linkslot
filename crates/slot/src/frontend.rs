@@ -288,6 +288,8 @@ pub struct Frontend {
     arcade_video_path: Option<PathBuf>,
     /// `sync_arcade` 里按当前选中卡带算出来的视频路径（视图变了才重算）。
     arcade_video_wanted: Option<PathBuf>,
+    /// 上一次重查视频文件的时间（Web 上传不会改视图，得每秒自己看一眼）。
+    arcade_video_checked: Option<Instant>,
     /// 视频帧纹理；播放时每帧原地更新，CRT 直接画这一张。
     arcade_video_face: Option<(TexId, u32, u32)>,
     /// 没有封面的街机板共用的默认封面（按机种烘一张）。
@@ -328,6 +330,11 @@ struct IntroVideoJob {
     texture: Option<TexId>,
     next_frame: Option<Instant>,
 }
+
+/// 街机 CRT 玻璃贴图尺寸（4:3）：封面和视频帧都烘成这个尺寸，玻璃是 4:3，
+/// 上屏时不会被拉扁。
+const ARCADE_CRT_W: u32 = 320;
+const ARCADE_CRT_H: u32 = 240;
 
 /// 街机主界面 CRT 的介绍视频：解码在后台线程里流式吐帧，前台按
 /// `duration_ms` 节拍原地更新一张纹理；播完自动从头循环。
@@ -518,6 +525,7 @@ impl Frontend {
             arcade_video: None,
             arcade_video_path: None,
             arcade_video_wanted: None,
+            arcade_video_checked: None,
             arcade_video_face: None,
             arcade_default_cover: None,
             transfer_docket: None,
@@ -1766,8 +1774,7 @@ impl Frontend {
         let dim = slot_ui::switch_style::ink_dim();
 
         // 4:3, twice the cabinet preview's glass so the cover stays sharp.
-        const ARCADE_CRT_W: u32 = 320;
-        const ARCADE_CRT_H: u32 = 240;
+        // （尺寸在模块级 `ARCADE_CRT_W/H`，视频帧也按它烘。）
         let mut faces = crate::app::ArcadeFaces::default();
         if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
             faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
@@ -2008,6 +2015,16 @@ impl Frontend {
 
     /// 街机主界面 CRT 的介绍视频：选中卡带换了就切视频/封面，播完自动循环。
     fn sync_arcade_video(&mut self, compositor: &mut Compositor) {
+        // 视频文件可能是运行中从 Web 上传的（上传不会改 `ArcadeView`），所以
+        // 每秒按当前选中板重查一次路径，不能只靠视图变化。
+        let now = Instant::now();
+        let stale = self.arcade_video_checked.map_or(true, |at| {
+            now.duration_since(at) >= std::time::Duration::from_secs(1)
+        });
+        if stale {
+            self.arcade_video_wanted = self.session.app().arcade_video_path();
+            self.arcade_video_checked = Some(now);
+        }
         if self.arcade_video_path != self.arcade_video_wanted {
             self.stop_arcade_video(compositor);
             self.arcade_video_path = self.arcade_video_wanted.clone();
@@ -2018,7 +2035,6 @@ impl Frontend {
         let Some(job) = self.arcade_video.as_mut() else {
             return;
         };
-        let now = Instant::now();
         if job.next_frame.is_some_and(|at| now < at) {
             return;
         }
@@ -2032,24 +2048,33 @@ impl Frontend {
             }) => {
                 job.frames += 1;
                 let duration = std::time::Duration::from_millis(u64::from(duration_ms.max(16)));
+                // 任意尺寸的视频都按 4:3 contain 进玻璃（留黑边 + 扫描线），
+                // 不拉伸；和封面走同一套 `crt_ground`。
+                let frame = slot_ui::cabinet::crt_video_frame(
+                    &rgba,
+                    width,
+                    height,
+                    ARCADE_CRT_W,
+                    ARCADE_CRT_H,
+                );
                 match self.arcade_video_face {
-                    Some((tex, w, h)) if w == width && h == height => {
-                        compositor.update_texture(tex, width, height, &rgba);
+                    Some((tex, w, h)) if w == ARCADE_CRT_W && h == ARCADE_CRT_H => {
+                        compositor.update_texture(tex, ARCADE_CRT_W, ARCADE_CRT_H, &frame);
                     }
                     Some((tex, _, _)) => {
                         compositor.delete_texture(tex);
-                        let tex = compositor.create_texture(width, height, &rgba);
-                        self.arcade_video_face = Some((tex, width, height));
+                        let tex = compositor.create_texture(ARCADE_CRT_W, ARCADE_CRT_H, &frame);
+                        self.arcade_video_face = Some((tex, ARCADE_CRT_W, ARCADE_CRT_H));
                         self.session
                             .app_mut()
-                            .set_arcade_crt_face(Some((tex, width, height)));
+                            .set_arcade_crt_face(Some((tex, ARCADE_CRT_W, ARCADE_CRT_H)));
                     }
                     None => {
-                        let tex = compositor.create_texture(width, height, &rgba);
-                        self.arcade_video_face = Some((tex, width, height));
+                        let tex = compositor.create_texture(ARCADE_CRT_W, ARCADE_CRT_H, &frame);
+                        self.arcade_video_face = Some((tex, ARCADE_CRT_W, ARCADE_CRT_H));
                         self.session
                             .app_mut()
-                            .set_arcade_crt_face(Some((tex, width, height)));
+                            .set_arcade_crt_face(Some((tex, ARCADE_CRT_W, ARCADE_CRT_H)));
                     }
                 }
                 job.next_frame = Some(now + duration);

@@ -765,6 +765,23 @@ pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate
     let path = cover?;
     let (w, h) = (w.max(16), h.max(12));
     let art = crate::art::contain(path, w, h)?;
+    Some(crate::cart::CartFace {
+        rgba: crt_ground(&art, w, h),
+        w,
+        h,
+    })
+}
+
+/// 把一帧视频 contain 进 `w x h` 的 CRT 玻璃：留黑边 + 扫描线，和封面一样。
+/// 视频不拉伸，比例不对时上下/左右留 CRT 底色。
+pub fn crt_video_frame(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.max(16), h.max(12));
+    let art = crate::art::contain_rgba(src, sw.max(1), sh.max(1), w, h);
+    crt_ground(&art, w, h)
+}
+
+/// CRT 玻璃底色 + 扫描线：`art` 是已经 contain 好的 `w x h` RGBA（留白处透明）。
+fn crt_ground(art: &[u8], w: u32, h: u32) -> Vec<u8> {
     // CRT ground: the glass colour the cabinet uses, so the letterbox margins
     // read as the tube rather than as a white border.
     let glass = [0x06u8, 0x07, 0x09];
@@ -785,7 +802,7 @@ pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate
             }
         }
     }
-    Some(crate::cart::CartFace { rgba, w, h })
+    rgba
 }
 
 /// 没有封面图的街机板：烘一张「默认封面」——深色底 + 机种色描边 + JAMMA PCB
