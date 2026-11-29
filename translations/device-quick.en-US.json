@@ -61,7 +61,6 @@
     "device.quick.help.brightness": "SELECT + up / down: brighter / dimmer",
     "device.quick.help.cheats": "Cheats: up/down selects, A toggles, left/right pages, B returns",
     "device.quick.help.cheats_default": "Cheats start off; re-enable each session; gpSP allows 20 at once",
-    "device.toast.start_pauses": "START: pause / resume in most games",
     "device.quick.help.chord": "SELECT chords: hold SELECT, then press the other key within 0.6 s",
     "device.quick.help.colour": "SELECT + Y: toggles colour correction",
     "device.quick.help.fast_forward": "Hold R2 to fast-forward; double-tap locks, tap again to release",

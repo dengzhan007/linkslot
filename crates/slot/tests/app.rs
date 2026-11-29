@@ -2273,37 +2273,19 @@ fn pad(s: &Session) -> u16 {
 /// START belongs to the game while one runs: it must reach the pad and it must
 /// not put the arcade-only 「设备运行中不能开门」 toast on screen.
 #[test]
-fn start_in_a_running_game_reaches_the_pad_and_teaches_itself() {
+fn start_in_a_running_game_reaches_the_pad_and_says_nothing() {
     let d = common::tmp_root_with_md_carts(&["Sonic"]);
     let mut s = session_playing(d.path());
 
-    // START is the game's pause key in most titles: the first presses explain
-    // that instead of leaving a frozen picture that looks like broken keys.
     s.feed([RawEvent::Down(Btn::Start)], 100);
     assert_ne!(
         pad(&s) & ButtonMask::START,
         0,
         "START did not reach the core"
     );
-    assert_eq!(
-        s.app().toast(),
-        Some(slot_ui::Toast::StartPauses),
-        "START did not explain itself"
-    );
+    assert_eq!(s.app().toast(), None, "START raised a toast in game");
     s.feed([RawEvent::Up(Btn::Start)], 120);
     assert_eq!(pad(&s) & ButtonMask::START, 0, "START stayed held");
-
-    // The second press still hints...
-    s.feed([RawEvent::Down(Btn::Start)], 3_000);
-    assert_eq!(s.app().toast(), Some(slot_ui::Toast::StartPauses));
-    s.feed([RawEvent::Up(Btn::Start)], 3_100);
-
-    // ...and after that it stays quiet (the help page still carries the line).
-    // Let the second hint fade first.
-    s.update(3.0);
-    s.feed([RawEvent::Down(Btn::Start)], 6_000);
-    assert_eq!(s.app().toast(), None, "the hint never stopped");
-    s.feed([RawEvent::Up(Btn::Start)], 6_100);
 }
 
 #[test]

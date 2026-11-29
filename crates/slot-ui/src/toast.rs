@@ -54,8 +54,6 @@ pub enum Toast {
     ControlsReset,
     /// The key pressed in the mapping capture panel was taken.
     ControlsPicked,
-    /// START is the pause key in most games: say so the first couple of times.
-    StartPauses,
     /// The joiner's clock was set from the host's on connect.
     ClockSynced,
     /// The joiner accepted an invite and is switching carts.
@@ -86,7 +84,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 51] = [
+    const FIXED: [Toast; 50] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -119,7 +117,6 @@ impl Toast {
         Toast::ShortcutsReset,
         Toast::ControlsReset,
         Toast::ControlsPicked,
-        Toast::StartPauses,
         Toast::ClockSynced,
         Toast::Following,
         Toast::HostRestarted,
@@ -244,7 +241,6 @@ impl Toast {
             Toast::ShortcutsReset => slot_i18n::t(lang, "device.toast.shortcuts_reset"),
             Toast::ControlsReset => slot_i18n::t(lang, "device.toast.controls_reset"),
             Toast::ControlsPicked => slot_i18n::t(lang, "device.app.toast.controls_picked"),
-            Toast::StartPauses => slot_i18n::t(lang, "device.toast.start_pauses"),
             Toast::ClockSynced => slot_i18n::t(lang, "device.toast.clock_synced"),
             Toast::Following => slot_i18n::t(lang, "device.toast.following"),
             Toast::HostRestarted => slot_i18n::t(lang, "device.toast.host_restarted"),
