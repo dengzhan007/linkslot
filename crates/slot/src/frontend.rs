@@ -143,6 +143,13 @@ pub struct Frontend {
     /// The last HUD toast that was painted; a change logs `slot: toast: …` so a
     /// report of "it says saved but nothing was written" names the toast.
     toast_logged: Option<slot_ui::Toast>,
+    /// Picture-freeze probe: the last sampled frame signature and how many frames
+    /// have repeated it.  A game that is paused stops changing the picture, but so
+    /// do title screens and menus, so this only *measures* before anything claims
+    /// a pause.
+    freeze_signature: u64,
+    freeze_frames: u32,
+    freeze_logged: bool,
     utility_shown: Option<(
         String,
         Vec<String>,
@@ -388,7 +395,8 @@ impl Frontend {
             .set_power(Power::new(platform, DOZE_TIMEOUT));
         let lang = session.app().language();
         Frontend {
-            utility_tex: None, toast_logged: None, utility_shown: None,
+            utility_tex: None, toast_logged: None,
+            freeze_signature: 0, freeze_frames: 0, freeze_logged: false, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             hold_tex: None,
@@ -664,6 +672,53 @@ impl Frontend {
 
     /// Chord rows on the mapping page read `A+B`, which is runtime text: build a
     /// face pair for each row that carries a chord and hand them to the menu.
+    /// Count frames whose picture has not changed, for the debug log only.
+    ///
+    /// A paused game repeats its picture, but so do title screens, menus and
+    /// dialogue boxes: this measures how often that happens and for how long, so a
+    /// real "the game looks paused" hint can be designed from data instead of
+    /// guesswork.
+    fn probe_freeze(&mut self, frame: &[u8]) {
+        if !self.session.app().debug_logging() {
+            return;
+        }
+        let signature = frame_signature(frame);
+        if signature == self.freeze_signature {
+            self.freeze_frames = self.freeze_frames.saturating_add(1);
+            if self.freeze_frames == 120 && !self.freeze_logged {
+                self.freeze_logged = true;
+                let cart = self
+                    .session
+                    .app()
+                    .seated_cart()
+                    .map(|cart| cart.stem.as_str())
+                    .unwrap_or("");
+                eprintln!(
+                    "slot: freeze: {} frames identical in {} at {:.1} ms",
+                    self.freeze_frames,
+                    cart,
+                    crate::boot_time::ms()
+                );
+            }
+        } else {
+            if self.freeze_logged {
+                eprintln!(
+                    "slot: freeze: over after {} frames in {} at {:.1} ms",
+                    self.freeze_frames,
+                    self.session
+                        .app()
+                        .seated_cart()
+                        .map(|cart| cart.stem.as_str())
+                        .unwrap_or(""),
+                    crate::boot_time::ms()
+                );
+            }
+            self.freeze_signature = signature;
+            self.freeze_frames = 0;
+            self.freeze_logged = false;
+        }
+    }
+
     fn sync_quick_chords(&mut self, compositor: &mut Compositor) {
         let app = self.session.app();
         if app.quick_menu().is_none() {
@@ -2457,6 +2512,7 @@ impl Frontend {
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
+            self.probe_freeze(&frame);
             let turned = if self.session.app().tate_flip() {
                 slot_gfx::rotate_ccw(&frame, w, h, &mut self.tate_frame)
             } else {
@@ -4501,6 +4557,18 @@ fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
             }
         }
     }
+}
+
+/// A cheap fingerprint of a frame: every 64th pixel of its first three bytes.
+fn frame_signature(frame: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for px in frame.chunks_exact(4 * 64) {
+        for byte in &px[..3] {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
 }
 
 fn sync_quick_clock(app: &mut App, compositor: &mut Compositor, state: &mut QuickClock) {
