@@ -4096,34 +4096,15 @@ impl App {
         }
     }
 
-    /// L1/R1：在已安装的街机机种之间切换（Arcade ↔ NeoGeo），不离开街机界面。
-    fn switch_arcade_platform(&mut self, step: i32) {
-        let current = match &self.phase {
-            Phase::Arcade { screen } => screen.platform,
-            _ => return,
-        };
-        let machines: Vec<Platform> = [Platform::Arcade, Platform::Neogeo]
-            .into_iter()
-            .filter(|platform| self.hosted.contains(platform))
-            .collect();
-        if machines.len() < 2 {
+    /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
+    /// 这样街机界面里的 L1/R1 和其他机种的手感完全一样。
+    fn switch_arcade_machine(&mut self, by: i32) {
+        // 没有别的可选机种时留在柜子里，不要白白退出街机。
+        if self.next_shelf(by).is_none() {
             return;
         }
-        let at = machines.iter().position(|platform| *platform == current).unwrap_or(0);
-        let next = (at as i32 + step).rem_euclid(machines.len() as i32) as usize;
-        let platform = machines[next];
-        if platform == current {
-            return;
-        }
-        // 退出街机回书架时，也落在对应机种的柜子上。
-        if let Some(at) = self
-            .shelves
-            .iter()
-            .position(|(rack, _)| rack.cabinet() == Some(platform))
-        {
-            self.shelf_at = at;
-        }
-        self.enter_arcade(platform);
+        self.exit_arcade();
+        self.switch_shelf(by);
     }
 
     /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
@@ -4191,13 +4172,13 @@ impl App {
             Action::GbaDown(Btn::Right) => ArcadeKey::Right,
             Action::GbaDown(Btn::Up) => ArcadeKey::Up,
             Action::GbaDown(Btn::Down) => ArcadeKey::Down,
-            // L1/R1：换机种（Arcade ↔ NeoGeo），不离开街机界面。
+            // L1/R1：换机种（和书架一致：退出柜子，切到相邻机种）。
             Action::GbaDown(Btn::L1) | Action::ShelfLeft => {
-                self.switch_arcade_platform(-1);
+                self.switch_arcade_machine(-1);
                 return;
             }
             Action::GbaDown(Btn::R1) | Action::ShelfRight => {
-                self.switch_arcade_platform(1);
+                self.switch_arcade_machine(1);
                 return;
             }
             Action::QuickMenu | Action::GameMenu => {
@@ -24424,19 +24405,31 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaDown(Btn::Up));
         assert_eq!(board_index(&app), 0, "↑ did not move a row back");
 
-        // L1/R1 换机种：Arcade → NeoGeo → Arcade。
+        // L1/R1：和书架一致——退出柜子，切到相邻机种。
+        let mut app = cabinet_app();
         app.hosted = vec![Platform::Arcade, Platform::Neogeo];
         app.library.push(cart(Platform::Neogeo, "mslug"));
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.cabinet() == Some(Platform::Arcade))
+            .expect("the arcade cabinet rack");
+        let before = app.shelf_at;
         app.arcade_input(Action::GbaDown(Btn::R1));
-        match &app.phase {
-            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Neogeo),
-            other => panic!("not on the cabinet screen: {other:?}"),
-        }
+        assert!(
+            matches!(app.phase, Phase::Shelf),
+            "R1 did not leave the cabinet: {:?}",
+            app.phase
+        );
+        assert_ne!(app.shelf_at, before, "R1 did not switch the machine");
+
+        // 回街机再按 L1：方向相反。
+        app.enter_arcade(Platform::Arcade);
+        let before = app.shelf_at;
         app.arcade_input(Action::GbaDown(Btn::L1));
-        match &app.phase {
-            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Arcade),
-            other => panic!("not on the cabinet screen: {other:?}"),
-        }
+        assert!(matches!(app.phase, Phase::Shelf), "L1 did not leave the cabinet");
+        assert_ne!(app.shelf_at, before, "L1 did not switch the machine");
     }
 
     #[test]
