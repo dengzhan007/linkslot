@@ -17,8 +17,20 @@ pub const MAX_SYSTEMS: usize = 5;
 /// 一屏同时可见的 PCB 块数。
 pub const WINDOW: usize = 3;
 
-/// 插板动画时长（秒）：PCB 从右侧架位滑进 JAMMA 槽 + CRT 消磁。
+/// 插板动画时长（秒）：从卡槽到 attract 的消磁闪白。
 pub const INSERT_SECS: f32 = 0.180;
+
+/// 卡带落槽动画时长（秒）：从 PCB 架位落到卡槽，金手指先入。
+pub const DOCK_SECS: f32 = 0.340;
+
+/// 取消时卡带升出槽口、回到架位的时长（秒）。
+pub const UNDOCK_SECS: f32 = 0.200;
+
+/// 换板时旧卡先升出的短版本（秒）。
+pub const UNDOCK_SWAP_SECS: f32 = 0.120;
+
+/// 选中稳定多久后才让卡带落槽（秒）：快速翻板时不触发。
+pub const DOCK_DELAY: f32 = 0.150;
 
 /// 投币动画时长（秒）：token 从投币口上方落进机器。
 pub const COIN_SECS: f32 = 0.240;
@@ -38,6 +50,12 @@ pub const MAX_TICK: f32 = 0.05;
 pub enum ArcadeStage {
     #[default]
     Main,
+    /// 卡带正在从架位落到卡槽。
+    Dock,
+    /// 卡带已咬合在卡槽里（稳定态）。
+    Docked,
+    /// 卡带正在升出卡槽。
+    Undock,
     Inserting,
     Attract,
 }
@@ -45,9 +63,15 @@ pub enum ArcadeStage {
 /// 街机主界面的阶段。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
-    /// 浏览 PCB 架。
+    /// 浏览 PCB 架（卡槽是空的）。
     Main,
-    /// 插板动画中（`t` 秒，0..[`INSERT_SECS`]）。
+    /// 卡带落槽动画中（`t` 秒，0..[`DOCK_SECS`]）。
+    Dock { t: f32 },
+    /// 卡带咬合在卡槽里，信息卡点亮。
+    Docked,
+    /// 卡带升出卡槽（`t` 秒）；`swap` 表示随后由下一块板落槽。
+    Undock { t: f32, swap: bool },
+    /// 卡槽通电：CRT 消磁闪白（`t` 秒，0..[`INSERT_SECS`]）。
     Inserting { t: f32 },
     /// 机台待机：CRT 显示 attract，等投币 / START。
     Attract {
@@ -63,6 +87,9 @@ impl Stage {
     pub fn kind(&self) -> ArcadeStage {
         match self {
             Stage::Main => ArcadeStage::Main,
+            Stage::Dock { .. } => ArcadeStage::Dock,
+            Stage::Docked => ArcadeStage::Docked,
+            Stage::Undock { .. } => ArcadeStage::Undock,
             Stage::Inserting { .. } => ArcadeStage::Inserting,
             Stage::Attract { .. } => ArcadeStage::Attract,
         }
@@ -292,6 +319,10 @@ pub struct ArcadeScreen {
     /// 当前选中的板，是该平台 + 当前筛选后的下标。
     pub index: usize,
     pub stage: Stage,
+    /// 待落槽的倒计时（秒）；`> 0` 时 `tick` 到点后进 `Dock`。
+    dock_after: f32,
+    /// 选中项变了、等稳定后落槽。
+    dock_pending: bool,
     /// FREE PLAY（默认开）：不投币也能 START；投币仍可听声音。
     pub free_play: bool,
     /// 上一次 START 因为核心缺失失败；CRT 上会挂一行红字。
@@ -306,8 +337,19 @@ impl ArcadeScreen {
             filter: ArcadeFilter::All,
             index: 0,
             stage: Stage::Main,
+            dock_after: 0.0,
+            dock_pending: false,
             free_play: true,
             core_missing: false,
+        }
+    }
+
+    /// 让当前选中的板在 [`DOCK_DELAY`] 后落槽。进入街机时调一次，第一块板
+    /// 就会自己滑进来；浏览/取消后由 `select_*` 重新触发。
+    pub fn schedule_dock(&mut self) {
+        if self.stage.kind() == ArcadeStage::Main {
+            self.dock_pending = true;
+            self.dock_after = DOCK_DELAY;
         }
     }
 
@@ -349,33 +391,48 @@ impl ArcadeScreen {
             .collect()
     }
 
-    /// 循环下一块；空列表保持 0。**只有 `Main` 能换板**（插板中与 attract 里
-    /// 机台状态已定，翻板没有意义，也免得 attract 时选中项被误改）。
+    /// 循环下一块；空列表保持 0。
+    ///
+    /// - `Main`：移动高亮并开始 [`DOCK_DELAY`] 倒计时（稳定后自动落槽）；
+    /// - `Docked`：旧卡升出（短版），随后新卡落槽；
+    /// - 动画阶段（`Dock`/`Undock`/`Inserting`）不响应。
     pub fn select_next(&mut self, len: usize) {
-        if self.stage.kind() != ArcadeStage::Main {
-            return;
-        }
-        if len == 0 {
-            self.index = 0;
-        } else {
-            self.index = (self.index + 1) % len;
-        }
+        self.select_step(len, 1);
     }
 
     pub fn select_prev(&mut self, len: usize) {
-        if self.stage.kind() != ArcadeStage::Main {
-            return;
-        }
-        if len == 0 {
-            self.index = 0;
-        } else {
-            self.index = (self.index + len - 1) % len;
+        self.select_step(len, -1);
+    }
+
+    fn select_step(&mut self, len: usize, step: isize) {
+        match self.stage.kind() {
+            ArcadeStage::Main => {
+                if len == 0 {
+                    self.index = 0;
+                    return;
+                }
+                self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
+                self.schedule_dock();
+            }
+            ArcadeStage::Docked => {
+                if len == 0 {
+                    self.index = 0;
+                    return;
+                }
+                self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
+                self.stage = Stage::Undock { t: 0.0, swap: true };
+            }
+            _ => {}
         }
     }
 
     /// 夹到 `0..len`；列表变短后（换筛选、库刷新）不会越界。
     pub fn set_index(&mut self, index: usize, len: usize) {
         self.index = if len == 0 { 0 } else { index.min(len - 1) };
+        if len == 0 {
+            self.dock_pending = false;
+            self.dock_after = 0.0;
+        }
     }
 
     /// `全部 → 各机板 → 全部`；切换后回到第一块。
@@ -401,23 +458,63 @@ impl ArcadeScreen {
         };
         self.filter = next;
         self.index = 0;
+        // 换了筛选等于换了列表，等新列表稳定后再落槽。
+        self.schedule_dock();
     }
 
-    /// A：把选中的板插进 JAMMA 槽。只有 Main 且列表非空时成立。
+    /// A：卡槽通电 / 强制落槽。
+    ///
+    /// - `Docked` → `Inserting`（消磁闪白，随后 attract）；
+    /// - `Main` 且列表非空 → 直接开始落槽（调用方想跳过 [`DOCK_DELAY`] 时用）；
+    /// - 动画阶段 / 空列表 → `false`。
     pub fn insert(&mut self, boards: usize) -> bool {
-        if self.stage.kind() != ArcadeStage::Main || boards == 0 {
-            return false;
+        match self.stage.kind() {
+            ArcadeStage::Docked => {
+                self.core_missing = false;
+                self.stage = Stage::Inserting { t: 0.0 };
+                true
+            }
+            ArcadeStage::Main if boards > 0 => {
+                self.core_missing = false;
+                self.dock_pending = false;
+                self.stage = Stage::Dock { t: 0.0 };
+                true
+            }
+            _ => false,
         }
-        self.core_missing = false;
-        self.stage = Stage::Inserting { t: 0.0 };
-        true
     }
 
     /// 推进动画。`dt` 是秒，且夹在 [`MAX_TICK`] 以内。
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, MAX_TICK);
         match &mut self.stage {
-            Stage::Main => {}
+            Stage::Main => {
+                if self.dock_pending {
+                    self.dock_after -= dt;
+                    if self.dock_after <= 0.0 {
+                        self.dock_pending = false;
+                        self.stage = Stage::Dock { t: 0.0 };
+                    }
+                }
+            }
+            Stage::Dock { t } => {
+                *t += dt;
+                if *t >= DOCK_SECS {
+                    self.stage = Stage::Docked;
+                }
+            }
+            Stage::Docked => {}
+            Stage::Undock { t, swap } => {
+                let span = if *swap { UNDOCK_SWAP_SECS } else { UNDOCK_SECS };
+                *t += dt;
+                if *t >= span {
+                    self.stage = if *swap {
+                        Stage::Dock { t: 0.0 }
+                    } else {
+                        Stage::Main
+                    };
+                }
+            }
             Stage::Inserting { t } => {
                 *t += dt;
                 if *t >= INSERT_SECS {
@@ -485,9 +582,20 @@ impl ArcadeScreen {
         }
     }
 
-    /// B：从 attract 回到 PCB 架（插板动画期间不允许）。
+    /// B：卡槽 → 架上；attract → 架上。
+    ///
+    /// `Docked` 里按 B 是"取消插入"（卡带升出、回架位），停在 `Main` 空槽；
+    /// `Attract` 里按 B 是回 PCB 架。`Main` 里的 B 由 `app` 处理成退出街机
+    /// （返回 `ArcadeAction::Back`），不在这里。
     pub fn back(&mut self) -> bool {
         match self.stage {
+            Stage::Docked => {
+                self.stage = Stage::Undock {
+                    t: 0.0,
+                    swap: false,
+                };
+                true
+            }
             Stage::Attract { .. } => {
                 self.core_missing = false;
                 self.stage = Stage::Main;
@@ -556,12 +664,15 @@ impl ArcadeScreen {
         self.boards(catalog, carts).get(self.index).copied()
     }
 
-    /// 插板动画期间不接受任何输入（选中、筛选、投币、返回全部 no-op）。
+    /// 插板 / 落槽 / 升出动画期间不接受任何输入。
     ///
     /// 写在状态机里而不是只写在 `app` 里：这是 `ArcadeScreen` 自己的不变量，
-    /// 谁调用都该成立。
+    /// 谁调用都该成立。`Docked` 是稳定态，接受输入。
     pub fn is_busy(&self) -> bool {
-        matches!(self.stage, Stage::Inserting { .. })
+        matches!(
+            self.stage,
+            Stage::Dock { .. } | Stage::Undock { .. } | Stage::Inserting { .. }
+        )
     }
 
     /// 一块按键，返回语义动作；**只在这个结构上改状态**，不碰 `Phase`。
@@ -569,34 +680,54 @@ impl ArcadeScreen {
     /// `boards` 是当前筛选下的板数（`boards().len()`），`systems` 来自
     /// [`ArcadeScreen::systems`]，两者都由调用方先算好——这样这里可以脱离卡片
     /// 与 `Draw` 单测。
+    ///
+    /// `Main` 与 `Docked` 都走这张表；`Dock`/`Undock`/`Inserting`/`Attract`
+    /// 的键由 `app` 直接分派到 `insert/coin/start/back`，不经这里。
     pub fn key(
         &mut self,
         key: ArcadeKey,
         boards: usize,
         systems: &[String],
     ) -> ArcadeAction {
-        // 只有 Main 会走这张表；Inserting / Attract 的键由 `app` 直接分派到
-        // `insert/coin/start/back`，不经这里。
-        if self.stage.kind() != ArcadeStage::Main {
-            return ArcadeAction::None;
-        }
-        match key {
-            ArcadeKey::Left => {
-                self.select_prev(boards);
-                ArcadeAction::None
-            }
-            ArcadeKey::Right => {
-                self.select_next(boards);
-                ArcadeAction::None
-            }
-            ArcadeKey::Filter => {
-                self.cycle_filter(systems);
-                ArcadeAction::None
-            }
-            ArcadeKey::Favorite => ArcadeAction::Favorite,
-            ArcadeKey::Back => ArcadeAction::Back,
-            ArcadeKey::Insert => ArcadeAction::Insert,
-            ArcadeKey::Service => ArcadeAction::None,
+        match self.stage.kind() {
+            ArcadeStage::Main => match key {
+                ArcadeKey::Left => {
+                    self.select_prev(boards);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Right => {
+                    self.select_next(boards);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Filter => {
+                    self.cycle_filter(systems);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Favorite => ArcadeAction::Favorite,
+                ArcadeKey::Back => ArcadeAction::Back,
+                // 空槽里按 A 就是"插板"：跳过 150ms 防抖，立刻让选中的卡带落槽。
+                ArcadeKey::Insert => ArcadeAction::Insert,
+                ArcadeKey::Service => ArcadeAction::None,
+            },
+            ArcadeStage::Docked => match key {
+                ArcadeKey::Left => {
+                    self.select_prev(boards);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Right => {
+                    self.select_next(boards);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Back => {
+                    // 第一次 B：卡带退回架上；第二次 B 才退出街机。
+                    self.back();
+                    ArcadeAction::None
+                }
+                ArcadeKey::Insert => ArcadeAction::Insert,
+                ArcadeKey::Favorite => ArcadeAction::Favorite,
+                ArcadeKey::Filter | ArcadeKey::Service => ArcadeAction::None,
+            },
+            _ => ArcadeAction::None,
         }
     }
 }
@@ -799,7 +930,11 @@ mod tests {
         assert_eq!(screen.index, 1);
         assert_eq!(screen.key(ArcadeKey::Favorite, 3, &systems), ArcadeAction::Favorite);
         assert_eq!(screen.key(ArcadeKey::Back, 3, &systems), ArcadeAction::Back);
-        assert_eq!(screen.key(ArcadeKey::Insert, 3, &systems), ArcadeAction::Insert);
+        assert_eq!(
+            screen.key(ArcadeKey::Insert, 3, &systems),
+            ArcadeAction::Insert,
+            "空槽里 A 是插板"
+        );
         assert_eq!(
             screen.key(ArcadeKey::Service, 3, &systems),
             ArcadeAction::None,
@@ -1024,13 +1159,26 @@ mod tests {
 
     // ---------------------------------------------------------------- 阶段机（5a）
 
-    /// 走完插板动画：`insert` → 按 60fps 的节奏 `tick` 到 attract。
+    /// 把卡带从架位送进卡槽：`insert`（Main）→ 按 60fps 推到 `Docked`。
+    fn docked() -> ArcadeScreen {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        assert!(screen.insert(1), "Main + 有板 → 开始落槽");
+        for _ in 0..40 {
+            screen.tick(1.0 / 60.0);
+            if screen.stage() == ArcadeStage::Docked {
+                return screen;
+            }
+        }
+        panic!("40 帧（≈0.67s）还没落槽");
+    }
+
+    /// 走完通电动画：`Docked` 里按 A → 按 60fps 的节奏 `tick` 到 attract。
     ///
     /// 注意 `tick` 会夹 `dt` 上限（[`MAX_TICK`]），所以不能一次 `tick(0.19)`
     /// 就跳过去——那正是"掉帧不能一帧跑完动画"的保证。
     fn attracted() -> ArcadeScreen {
-        let mut screen = ArcadeScreen::new(Platform::Arcade);
-        assert!(screen.insert(1));
+        let mut screen = docked();
+        assert!(screen.insert(1), "Docked 里 A 通电");
         for _ in 0..12 {
             screen.tick(1.0 / 60.0);
             if screen.stage() == ArcadeStage::Attract {
@@ -1041,24 +1189,30 @@ mod tests {
     }
 
     #[test]
-    fn inserting_takes_180ms_and_then_attracts() {
+    fn docking_then_powering_on_takes_the_documented_time() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
-        assert!(screen.insert(3), "Main + 有板 → 可以插");
-        assert_eq!(screen.stage(), ArcadeStage::Inserting);
+        assert!(screen.insert(3), "Main + 有板 → 开始落槽");
+        assert_eq!(screen.stage(), ArcadeStage::Dock);
 
         // dt 被夹到 MAX_TICK：一帧 0.1s 只推进 0.05s。
         screen.tick(0.1);
-        assert_eq!(screen.stage(), ArcadeStage::Inserting, "50ms 还不够");
         match screen.stage {
-            Stage::Inserting { t } => assert!((t - MAX_TICK).abs() < 1e-6, "dt 没夹上限：{t}"),
-            _ => panic!("still inserting"),
+            Stage::Dock { t } => assert!((t - MAX_TICK).abs() < 1e-6, "dt 没夹上限：{t}"),
+            other => panic!("still docking: {other:?}"),
         }
 
-        // 再推 3 帧（共 200ms ≥ 180ms）→ attract。
-        screen.tick(0.05);
-        screen.tick(0.05);
-        assert_eq!(screen.stage(), ArcadeStage::Inserting, "150ms 仍在插板");
-        screen.tick(0.05);
+        // 落槽 0.34s：推满后进 Docked。
+        for _ in 0..20 {
+            screen.tick(0.05);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Docked);
+
+        // Docked 里 A 才通电：Inserting 0.18s → attract。
+        assert!(screen.insert(3));
+        assert_eq!(screen.stage(), ArcadeStage::Inserting);
+        for _ in 0..4 {
+            screen.tick(0.05);
+        }
         assert_eq!(screen.stage(), ArcadeStage::Attract, "200ms 之后进 attract");
         match screen.stage {
             Stage::Attract {
@@ -1083,32 +1237,96 @@ mod tests {
         screen.insert(1);
         screen.tick(5.0);
         match screen.stage {
-            Stage::Inserting { t } => assert!(t <= MAX_TICK + 1e-6, "dt 没夹上限：{t}"),
+            Stage::Dock { t } => assert!(t <= MAX_TICK + 1e-6, "dt 没夹上限：{t}"),
             _ => panic!("一帧不该跑完整个动画"),
         }
     }
 
     #[test]
-    fn no_input_is_accepted_while_inserting() {
+    fn no_input_is_accepted_while_the_cart_moves() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         screen.index = 1;
         let systems = vec!["CPS-1".to_string()];
         screen.insert(3);
+        assert_eq!(screen.stage(), ArcadeStage::Dock);
 
-        assert!(!screen.coin(), "插板时不能投币");
-        assert!(!screen.start(), "插板时不能开始");
-        assert!(!screen.back(), "插板时不能返回");
+        assert!(!screen.coin(), "落槽时不能投币");
+        assert!(!screen.start(), "落槽时不能开始");
+        assert!(!screen.back(), "落槽时不能返回");
         screen.select_next(3);
-        assert_eq!(screen.index, 1, "插板时不能换板");
+        assert_eq!(screen.index, 1, "落槽时不能换板");
         screen.cycle_filter(&systems);
-        assert_eq!(screen.filter, ArcadeFilter::All, "插板时不能换筛选");
+        assert_eq!(screen.filter, ArcadeFilter::All, "落槽时不能换筛选");
         assert_eq!(
             screen.key(ArcadeKey::Filter, 3, &systems),
             ArcadeAction::None,
-            "插板时按键表整体失效"
+            "落槽时按键表整体失效"
         );
         assert_eq!(screen.index, 1);
-        assert_eq!(screen.stage(), ArcadeStage::Inserting);
+        assert_eq!(screen.stage(), ArcadeStage::Dock);
+    }
+
+    /// 选板防抖：不稳定的选中不会触发落槽。
+    #[test]
+    fn a_stable_selection_drops_the_cart_into_the_slot() {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        assert_eq!(screen.stage(), ArcadeStage::Main);
+
+        screen.select_next(3);
+        assert_eq!(screen.stage(), ArcadeStage::Main, "倒计时还没走完");
+        for _ in 0..6 {
+            screen.tick(1.0 / 60.0); // 100ms < 150ms
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Main);
+        for _ in 0..4 {
+            screen.tick(1.0 / 60.0); // 再过 67ms，累计 167ms ≥ 150ms
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Dock, "150ms 后自动落槽");
+
+        for _ in 0..30 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Docked);
+        assert_eq!(screen.index, 1);
+    }
+
+    /// Docked 里 B 先退卡，退完回空槽；下一次 B 才由 `app` 处理成退出。
+    #[test]
+    fn b_returns_the_cart_then_exits_on_the_next_press() {
+        let mut screen = docked();
+        assert!(screen.back(), "Docked 里 B 是退卡");
+        assert_eq!(screen.stage(), ArcadeStage::Undock);
+        assert_eq!(
+            screen.key(ArcadeKey::Back, 3, &[]),
+            ArcadeAction::None,
+            "退卡动画中按键表失效"
+        );
+        for _ in 0..16 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Main);
+        assert_eq!(
+            screen.key(ArcadeKey::Back, 3, &[]),
+            ArcadeAction::Back,
+            "空槽里 B 才退出街机"
+        );
+    }
+
+    /// Docked 里换板：旧卡短升出，新卡随后落槽。
+    #[test]
+    fn changing_the_board_in_the_dock_swaps_the_cart() {
+        let mut screen = docked();
+        screen.select_next(3);
+        assert_eq!(screen.stage(), ArcadeStage::Undock);
+        for _ in 0..10 {
+            screen.tick(0.02); // 0.2s ≥ 短版 0.12s
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Dock, "短升出后直接落新卡");
+        for _ in 0..30 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Docked);
+        assert_eq!(screen.index, 1);
     }
 
     /// 投一枚币并把限流窗口走完（`coin()` 只有在 `coin_t <= 0` 时才接受）。
@@ -1187,7 +1405,12 @@ mod tests {
         coin_after_window(&mut screen);
         assert!(screen.back());
         assert_eq!(screen.stage(), ArcadeStage::Main);
-        // 再插板一次：credits 从 0 起，不带上一轮的币与 token。
+        // 再插一次：credits 从 0 起，不带上一轮的币与 token。
+        assert!(screen.insert(3));
+        for _ in 0..40 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Docked);
         assert!(screen.insert(3));
         for _ in 0..12 {
             screen.tick(1.0 / 60.0);
@@ -1212,9 +1435,20 @@ mod tests {
         assert_eq!(screen.credits(), 0);
         assert!(screen.free_play(), "默认 FREE PLAY");
 
-        screen.insert(2);
-        assert!(!screen.accepts_input(), "插板期间不收输入");
+        // 落槽动画期间不收输入，落定后（Docked）收。
+        assert!(screen.insert(2));
+        assert_eq!(screen.stage(), ArcadeStage::Dock);
+        assert!(!screen.accepts_input(), "落槽期间不收输入");
         assert!(screen.is_busy(), "两套闸门必须同向");
+        for _ in 0..40 {
+            screen.tick(1.0 / 60.0);
+        }
+        assert_eq!(screen.stage(), ArcadeStage::Docked);
+        assert!(screen.accepts_input(), "Docked 收输入");
+
+        // A 通电 → Inserting → attract。
+        assert!(screen.insert(2));
+        assert!(!screen.accepts_input(), "通电期间不收输入");
         for _ in 0..12 {
             screen.tick(1.0 / 60.0);
         }

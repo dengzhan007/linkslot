@@ -797,6 +797,142 @@ pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate
 }
 
 /// 一块 JAMMA PCB：板身 + 顶部系统色条 + 金手指 + 两颗芯片 + 丝印框。
+/// 卡槽口高度（信息卡顶部）。
+pub const SLOT_MOUTH_H: f32 = 20.0;
+
+/// 卡带落定后露在槽口外的顶边高度。
+pub const SEAT_LIP: f32 = 13.0;
+
+/// 插槽卡的槽口指示灯。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotLed {
+    /// 空槽。
+    Empty,
+    /// 卡带正在落槽。
+    Busy,
+    /// 卡带已咬合。
+    Seated,
+}
+
+/// 把信息卡画成 JAMMA 插槽卡：卡面、槽口、导轨、锁扣、LED 与左侧 accent 条。
+/// 返回槽口矩形，供上层把丝印/咬合条放进去。
+pub fn draw_slot_card(
+    out: &mut Vec<Draw>,
+    rect: Rect,
+    led: SlotLed,
+    accent: [f32; 4],
+    surface: [f32; 4],
+    border: [f32; 4],
+) -> Rect {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return rect;
+    }
+    fill_in(out, rect, rect, surface);
+    frame_in(out, rect, rect, 1.0, border);
+    let mouth = Rect::new(rect.x + 8.0, rect.y, (rect.w - 16.0).max(1.0), SLOT_MOUTH_H);
+    fill_in(out, rect, mouth, [0.015, 0.015, 0.02, 1.0]);
+    // 槽口上沿一圈高光、下沿一条内阴影。
+    fill_in(out, rect, Rect::new(mouth.x, mouth.y, mouth.w, 1.0), [0.34, 0.35, 0.38, 0.9]);
+    fill_in(
+        out,
+        rect,
+        Rect::new(mouth.x, mouth.bottom() - 1.0, mouth.w, 1.0),
+        [0.0, 0.0, 0.0, 0.9],
+    );
+    // 左右金属导轨。
+    for x in [mouth.x, mouth.right() - 8.0] {
+        fill_in(out, rect, Rect::new(x, mouth.y, 8.0, mouth.h), [0.33, 0.35, 0.38, 1.0]);
+        fill_in(
+            out,
+            rect,
+            Rect::new(x + 1.0, mouth.y + 1.0, 6.0, 1.0),
+            [0.47, 0.49, 0.52, 1.0],
+        );
+    }
+    // 右侧锁扣。
+    fill_in(
+        out,
+        rect,
+        Rect::new(mouth.right() - 28.0, mouth.y + 3.0, 10.0, 7.0),
+        [0.38, 0.40, 0.43, 1.0],
+    );
+    // LED：灰=空 / 琥珀=落槽中 / 绿=咬合。外圈用低透明描边当辉光。
+    let (glow, core) = match led {
+        SlotLed::Empty => ([0.22, 0.22, 0.24, 0.6], [0.28, 0.28, 0.30, 1.0]),
+        SlotLed::Busy => ([0.55, 0.36, 0.10, 0.5], [0.88, 0.64, 0.23, 1.0]),
+        SlotLed::Seated => ([0.18, 0.50, 0.28, 0.5], [0.35, 0.85, 0.53, 1.0]),
+    };
+    fill_in(
+        out,
+        rect,
+        Rect::new(mouth.right() - 18.0, mouth.y + 3.0, 8.0, 8.0),
+        glow,
+    );
+    fill_in(
+        out,
+        rect,
+        Rect::new(mouth.right() - 16.0, mouth.y + 5.0, 4.0, 4.0),
+        core,
+    );
+    // 左侧 accent 条：槽口以下，内容区旁边。
+    fill_in(
+        out,
+        rect,
+        Rect::new(rect.x, rect.y + mouth.h + 8.0, 3.0, (rect.h - mouth.h - 16.0).max(1.0)),
+        accent,
+    );
+    mouth
+}
+
+/// 咬合条：槽口外露出的卡带顶边（PCB 条 + 奶油标签 + 金手指反光线）。
+pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
+    if seat.w <= 0.0 || seat.h <= 0.0 {
+        return;
+    }
+    fill_in(out, seat, seat, [0.078, 0.090, 0.082, 1.0]);
+    frame_in(out, seat, seat, 1.0, [0.42, 0.43, 0.40, 1.0]);
+    // 槽口里金手指的反光线（卡带底沿）。
+    fill_in(
+        out,
+        seat,
+        Rect::new(seat.x + 1.0, seat.bottom() - 4.0, (seat.w - 2.0).max(1.0), 2.0),
+        [0.60, 0.50, 0.26, 1.0],
+    );
+    if let Some(tex) = label {
+        let tab = Rect::new(
+            seat.x + seat.w * 0.30,
+            seat.y + 1.0,
+            (seat.w * 0.40).max(1.0),
+            (seat.h - 3.0).max(1.0),
+        );
+        fill_in(out, seat, tab, [0.871, 0.863, 0.839, 1.0]);
+        frame_in(out, seat, tab, 1.0, [0.30, 0.29, 0.27, 1.0]);
+        tex_in(out, seat, tab.inset_each(2.0, 0.0, 2.0, 0.0), tex, 1.0);
+    }
+}
+
+/// 架位上的空槽（卡带被抽走后的轮廓）。
+pub fn draw_empty_slot(out: &mut Vec<Draw>, rect: Rect) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    fill_in(out, rect, rect, [0.055, 0.055, 0.065, 1.0]);
+    frame_in(out, rect, rect, 1.0, [0.18, 0.18, 0.20, 1.0]);
+    for index in 0..5 {
+        fill_in(
+            out,
+            rect,
+            Rect::new(
+                rect.x + rect.w * (0.10 + 0.17 * index as f32),
+                rect.bottom() - 16.0,
+                (rect.w * 0.06).max(1.0),
+                6.0,
+            ),
+            [0.10, 0.10, 0.12, 1.0],
+        );
+    }
+}
+
 pub fn draw_pcb(
     out: &mut Vec<Draw>,
     rect: Rect,

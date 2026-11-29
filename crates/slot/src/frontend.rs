@@ -1064,7 +1064,7 @@ impl Frontend {
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.legend_insert")),
+                ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
                 ("START", slot_i18n::t(lang, "device.app.arcade.service")),
@@ -1520,7 +1520,7 @@ impl Frontend {
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them (the info card's button keeps its own "A 插板").
-                ("A", slot_i18n::t(lang, "device.app.arcade.legend_insert")),
+                ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.common.favorite")),
                 // X 筛选 is not hinted: the filter chips are already on screen,
                 // and the six-hint row collided with FREE PLAY.
@@ -1794,14 +1794,57 @@ impl Frontend {
                 faces.geometry = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
+        // `A 启动` 按钮（卡带咬合后出现）。
         if let Some(face) = arcade_text_face(
-            slot_i18n::t(lang, "device.app.arcade.insert"),
+            slot_i18n::t(lang, "device.app.arcade.launch"),
             90,
             14,
             12.0,
             ink,
         ) {
-            faces.insert = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            faces.launch = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // 槽口丝印。
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.slot"),
+            70,
+            9,
+            7.0,
+            [0x55, 0x58, 0x60],
+        ) {
+            faces.slot = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // 咬合条上的小标签：板名，压小到槽口顶边里。
+        if let Some(face) = arcade_text_face(&view.title, 60, 9, 7.0, [0x22, 0x1e, 0x16]) {
+            faces.seat_label = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // 空槽提示：NO CARTRIDGE + 自动落槽 / B 取消两行说明。
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.no_cartridge"),
+            220,
+            16,
+            13.0,
+            dim,
+        ) {
+            faces.no_cartridge = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.dock_hint"),
+            330,
+            16,
+            11.0,
+            dim,
+        ) {
+            faces.dock_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        if let Some(face) = arcade_text_face(
+            slot_i18n::t(lang, "device.app.arcade.dock_cancel"),
+            330,
+            16,
+            10.0,
+            dim,
+        ) {
+            faces.dock_cancel = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(face) = arcade_text_face(
             slot_i18n::t(lang, "device.app.arcade.rack"),

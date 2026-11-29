@@ -2666,6 +2666,8 @@ pub struct ArcadeView {
     /// 当前阶段（**无载荷**的拷贝枚举：`t`/`coin_t`/`blink` 这类每帧量不能进来，
     /// 否则"视图变了才重建纹理"会变成每帧重建）。
     pub stage: crate::arcade::ArcadeStage,
+    /// 卡带是否已经在卡槽里（`Main` 之外都算；`Undock` 期间内容还在淡出）。
+    pub docked: bool,
     pub credits: u8,
     pub free_play: bool,
     /// 可见窗口里每块板的名字（窗口顺序，槽位 0 是最左边那块）；选中槽位
@@ -2711,8 +2713,16 @@ pub struct ArcadeFaces {
     pub bios: Option<(TexId, u32, u32)>,
     /// 屏幕几何（`304×224 · 2x`），画在 CRT 下方。
     pub geometry: Option<(TexId, u32, u32)>,
-    /// `A 插板` 按钮上的字。
-    pub insert: Option<(TexId, u32, u32)>,
+    /// `A 启动` 按钮上的字。
+    pub launch: Option<(TexId, u32, u32)>,
+    /// 槽口左侧的丝印（`JAMMA SLOT`）。
+    pub slot: Option<(TexId, u32, u32)>,
+    /// 咬合条上的小标签（板名）。
+    pub seat_label: Option<(TexId, u32, u32)>,
+    /// 空槽的三行提示：`NO CARTRIDGE` / 自动落槽说明 / B 取消说明。
+    pub no_cartridge: Option<(TexId, u32, u32)>,
+    pub dock_hint: Option<(TexId, u32, u32)>,
+    pub dock_cancel: Option<(TexId, u32, u32)>,
     /// 右侧 `JAMMA PCB 架` 标题。
     pub rack: Option<(TexId, u32, u32)>,
     /// CRT attract picture = the selected board's own cover, already fitted to
@@ -4074,6 +4084,10 @@ impl App {
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
+        // 进界面后第一块板自己落槽，空槽只作为"取消之后"的状态出现。
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.schedule_dock();
+        }
     }
 
     /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
@@ -4119,8 +4133,8 @@ impl App {
             _ => return,
         };
         match stage {
-            // 插板动画期间所有键都吞掉（状态机自己也拒绝，这里是双保险）。
-            ArcadeStage::Inserting => return,
+            // 落槽 / 退卡 / 通电动画期间所有键都吞掉（状态机自己也拒绝，这里是双保险）。
+            ArcadeStage::Dock | ArcadeStage::Undock | ArcadeStage::Inserting => return,
             ArcadeStage::Attract => {
                 match action {
                     Action::GbaDown(Btn::Select) => self.arcade_coin(),
@@ -4133,7 +4147,7 @@ impl App {
                 }
                 return;
             }
-            ArcadeStage::Main => {}
+            ArcadeStage::Main | ArcadeStage::Docked => {}
         }
         let key = match action {
             // Boards switch on the shoulders, like every rack on the shelf.
@@ -4603,6 +4617,7 @@ impl App {
             geometry,
             vertical,
             stage: screen.stage(),
+            docked: !matches!(screen.stage, crate::arcade::Stage::Main),
             credits: match screen.stage {
                 crate::arcade::Stage::Attract { credits, .. } => credits,
                 _ => 0,
@@ -19625,7 +19640,10 @@ impl App {
                     });
                 }
             }
-            crate::arcade::Stage::Main => {}
+            crate::arcade::Stage::Main
+            | crate::arcade::Stage::Dock { .. }
+            | crate::arcade::Stage::Docked
+            | crate::arcade::Stage::Undock { .. } => {}
         }
 
         // 右侧：JAMMA PCB 架。
@@ -19642,16 +19660,14 @@ impl App {
         let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 202.0);
         let len = self.arcade_boards.len();
         let window = crate::arcade::visible_window(screen.index, len);
-        // 只有选中那一格贴标题（`titles` 按槽位给，不是按板下标）。
-        let selected_slot = screen.index.saturating_sub(window.start);
+        let stage = screen.stage();
+        // 卡带是否已经离开架位（在槽里 / 正在下落 / 正在升出 / 通电 / 待机）。
+        let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
         let title = self.arcade_faces.board_title.map(|(tex, _, _)| tex);
-        let titles: Vec<Option<TexId>> = (0..window.len())
-            .map(|slot| if slot == selected_slot { title } else { None })
-            .collect();
         // 非选中槽位的灰字小贴纸（`board_names` 与窗口同序）。
         let names: Vec<Option<TexId>> = (0..window.len())
             .map(|slot| {
-                if slot == selected_slot {
+                if window.start + slot == screen.index {
                     return None;
                 }
                 self.arcade_faces
@@ -19661,163 +19677,222 @@ impl App {
                     .map(|(_, tex, _, _)| *tex)
             })
             .collect();
-        let stage = screen.stage();
-        let inserting_t = match screen.stage {
-            crate::arcade::Stage::Inserting { t } => Some(t),
-            _ => None,
-        };
-        match inserting_t {
-            // 插板动画：选中的 PCB 从右侧架位滑进 JAMMA 槽（其余两块原位不动）。
-            Some(t) => {
-                let p = (t / crate::arcade::INSERT_SECS).clamp(0.0, 1.0);
-                let eased = slot_ui::ease(p);
-                for (slot, (board, rect)) in
-                    slot_ui::cabinet::board_rects(area, window.clone(), len).into_iter().enumerate()
-                {
-                    let selected = board == screen.index;
-                    let rect = if selected {
-                        slot_ui::cabinet::Rect::new(rect.x + (1.0 - eased) * 220.0, rect.y, rect.w, rect.h)
-                    } else {
-                        rect
-                    };
-                    let title = if selected { title } else { None };
-                    let name = if selected { None } else { names.get(slot).copied().flatten() };
-                    slot_ui::cabinet::draw_pcb(out, rect, selected, accent_f, title, name, None);
+        let slots: Vec<(usize, slot_ui::cabinet::Rect)> =
+            slot_ui::cabinet::board_rects(area, window.clone(), len);
+        let selected_rect = slots
+            .iter()
+            .find(|(board, _)| *board == screen.index)
+            .map(|(_, rect)| *rect);
+        if cart_out {
+            // 卡带离开了架位：选中格画空槽，其余两块原位。
+            for (slot, (board, rect)) in slots.iter().enumerate() {
+                if *board == screen.index {
+                    slot_ui::cabinet::draw_empty_slot(out, *rect);
+                } else {
+                    slot_ui::cabinet::draw_pcb(
+                        out,
+                        *rect,
+                        false,
+                        accent_f,
+                        None,
+                        names.get(slot).copied().flatten(),
+                        None,
+                    );
                 }
             }
-            // 浏览 / attract：静态 PCB 架。
-            None => {
-                slot_ui::cabinet::draw_boards(
-                    out,
-                    area,
-                    window.clone(),
-                    screen.index,
-                    len,
-                    accent_f,
-                    slot_ui::cabinet::BoardLabels {
-                        titles: &titles,
-                        names: &names,
-                    },
+        } else {
+            // 浏览：静态 PCB 架（选中块在架上）。
+            let selected_slot = screen.index.saturating_sub(window.start);
+            let titles: Vec<Option<TexId>> = (0..window.len())
+                .map(|slot| if slot == selected_slot { title } else { None })
+                .collect();
+            slot_ui::cabinet::draw_boards(
+                out,
+                area,
+                window.clone(),
+                screen.index,
+                len,
+                accent_f,
+                slot_ui::cabinet::BoardLabels {
+                    titles: &titles,
+                    names: &names,
+                },
+            );
+        }
+        // 落槽 / 升出的卡带：画在信息卡之前（下层），卡片上沿自然裁掉
+        // 进入槽内的部分；金手指先消失，最后只剩顶边。
+        let card = slot_ui::cabinet::Rect::new(348.0, 296.0, 364.0, 132.0);
+        let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
+        let seat_x = selected_rect.map(|from| card.x + (card.w - from.w) / 2.0);
+        if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
+            let fly = match screen.stage {
+                crate::arcade::Stage::Dock { t } => {
+                    let p = (t / crate::arcade::DOCK_SECS).clamp(0.0, 1.0);
+                    Some(slot_ui::ease(p))
+                }
+                crate::arcade::Stage::Undock { t, swap } => {
+                    let span = if swap {
+                        crate::arcade::UNDOCK_SWAP_SECS
+                    } else {
+                        crate::arcade::UNDOCK_SECS
+                    };
+                    let p = (t / span).clamp(0.0, 1.0);
+                    Some(slot_ui::ease(p))
+                }
+                _ => None,
+            };
+            if let Some(eased) = fly {
+                let rect = slot_ui::cabinet::Rect::new(
+                    from.x + (seat_x - from.x) * eased,
+                    seat_y - (seat_y - from.y) * eased,
+                    from.w,
+                    from.h,
                 );
+                slot_ui::cabinet::draw_pcb(out, rect, true, accent_f, title, None, None);
             }
         }
 
-        // 信息卡：大标题 / 机板·年份·人数·方向 / SET 行 / `A 插板` 按钮 / BIOS 红字。
-        let card = slot_ui::cabinet::Rect::new(348.0, 296.0, 364.0, 132.0);
-        out.push(Draw::Rect {
-            x: card.x,
-            y: card.y,
-            w: card.w,
-            h: card.h,
-            colour: surface,
-        });
-        for (x, y, w, h) in [
-            (card.x, card.y, card.w, 1.0),
-            (card.x, card.bottom() - 1.0, card.w, 1.0),
-            (card.x, card.y, 1.0, card.h),
-            (card.right() - 1.0, card.y, 1.0, card.h),
-        ] {
-            out.push(Draw::Rect {
-                x,
-                y,
-                w,
-                h,
-                colour: border,
+        // 信息卡 = JAMMA 插槽卡。
+        let led = match stage {
+            crate::arcade::ArcadeStage::Main => slot_ui::cabinet::SlotLed::Empty,
+            crate::arcade::ArcadeStage::Dock => slot_ui::cabinet::SlotLed::Busy,
+            crate::arcade::ArcadeStage::Undock => slot_ui::cabinet::SlotLed::Empty,
+            _ => slot_ui::cabinet::SlotLed::Seated,
+        };
+        let mouth = slot_ui::cabinet::draw_slot_card(out, card, led, accent_f, surface, border);
+        if let Some((tex, w, h)) = self.arcade_faces.slot {
+            out.push(Draw::Tex {
+                x: mouth.x + 14.0,
+                y: mouth.y + (mouth.h - h as f32) / 2.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.9,
             });
         }
-        out.push(Draw::Rect {
-            x: card.x,
-            y: card.y + 12.0,
-            w: 3.0,
-            h: card.h - 24.0,
-            colour: accent_f,
-        });
-        let mut y = card.y + 10.0;
-        for face in [self.arcade_faces.title, self.arcade_faces.meta] {
-            if let Some((tex, w, h)) = face {
-                out.push(Draw::Tex {
-                    x: card.x + 12.0,
-                    y,
-                    w: w as f32,
-                    h: h as f32,
-                    tex,
-                    alpha: 1.0,
-                });
-                y += h as f32 + 6.0;
+        // 落定后槽口外只露卡带顶边（标签 + 金手指反光线）。
+        if matches!(
+            stage,
+            crate::arcade::ArcadeStage::Docked
+                | crate::arcade::ArcadeStage::Inserting
+                | crate::arcade::ArcadeStage::Attract
+        ) {
+            if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
+                slot_ui::cabinet::draw_seated_cart(
+                    out,
+                    slot_ui::cabinet::Rect::new(seat_x, seat_y, from.w, slot_ui::cabinet::SEAT_LIP),
+                    self.arcade_faces.seat_label.map(|(tex, _, _)| tex),
+                );
             }
         }
-        if let Some((tex, w, h)) = self.arcade_faces.geometry {
-            out.push(Draw::Tex {
-                x: card.x + 12.0,
-                y,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 0.85,
-            });
-            y += h as f32 + 4.0;
+        // 内容淡入/淡出：落槽 280–340ms 淡入，退卡前 80ms 淡出。
+        let content_alpha = match screen.stage {
+            crate::arcade::Stage::Dock { t } => ((t - 0.28) / 0.06).clamp(0.0, 1.0),
+            crate::arcade::Stage::Undock { t, .. } => (1.0 - t / 0.08).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        if cart_out {
+            // 已插入：标题 / 机板·年份·人数·方向 / SET / BIOS 红字。
+            if content_alpha > 0.01 {
+                let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 8.0;
+                for face in [self.arcade_faces.title, self.arcade_faces.meta] {
+                    if let Some((tex, w, h)) = face {
+                        out.push(Draw::Tex {
+                            x: card.x + 12.0,
+                            y,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: content_alpha,
+                        });
+                        y += h as f32 + 6.0;
+                    }
+                }
+                for (face, step) in [
+                    (self.arcade_faces.geometry, 4.0),
+                    (self.arcade_faces.set, 6.0),
+                    (self.arcade_faces.bios, 4.0),
+                    (self.arcade_faces.core_missing, 4.0),
+                ] {
+                    if let Some((tex, w, h)) = face {
+                        out.push(Draw::Tex {
+                            x: card.x + 12.0,
+                            y,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: content_alpha,
+                        });
+                        y += h as f32 + step;
+                    }
+                }
+            }
+            // `A 启动`：只在咬合稳定后显示。
+            if stage == crate::arcade::ArcadeStage::Docked {
+                if let Some((tex, w, h)) = self.arcade_faces.launch {
+                    let button = slot_ui::cabinet::Rect::new(
+                        card.right() - (w as f32) - 26.0,
+                        card.bottom() - (h as f32) - 14.0,
+                        w as f32 + 16.0,
+                        h as f32 + 12.0,
+                    );
+                    out.push(Draw::Rect {
+                        x: button.x,
+                        y: button.y,
+                        w: button.w,
+                        h: button.h,
+                        colour: accent_f,
+                    });
+                    out.push(Draw::Rect {
+                        x: button.x + 2.0,
+                        y: button.y + 2.0,
+                        w: button.w - 4.0,
+                        h: button.h - 4.0,
+                        colour: [0.05, 0.055, 0.07, 1.0],
+                    });
+                    out.push(Draw::Tex {
+                        x: button.x + 8.0,
+                        y: button.y + 6.0,
+                        w: w as f32,
+                        h: h as f32,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
+        } else {
+            // 空槽：NO CARTRIDGE + 两句提示。
+            let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 10.0;
+            for (face, alpha) in [
+                (self.arcade_faces.no_cartridge, 0.85),
+                (self.arcade_faces.dock_hint, 0.7),
+                (self.arcade_faces.dock_cancel, 0.55),
+            ] {
+                if let Some((tex, w, h)) = face {
+                    out.push(Draw::Tex {
+                        x: card.x + 12.0,
+                        y,
+                        w: w as f32,
+                        h: h as f32,
+                        tex,
+                        alpha,
+                    });
+                    y += h as f32 + 6.0;
+                }
+            }
         }
-        if let Some((tex, w, h)) = self.arcade_faces.set {
-            out.push(Draw::Tex {
-                x: card.x + 12.0,
-                y,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 0.85,
-            });
-            y += h as f32 + 6.0;
-        }
-        if let Some((tex, w, h)) = self.arcade_faces.bios {
-            out.push(Draw::Tex {
-                x: card.x + 12.0,
-                y,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
-            });
-            y += h as f32 + 4.0;
-        }
-        if let Some((tex, w, h)) = self.arcade_faces.core_missing {
-            out.push(Draw::Tex {
-                x: card.x + 12.0,
-                y,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
-            });
-        }
-        // `A 插板` 按钮：双层矩形做圆角感（外圈 accent、内芯深色）。
-        if let Some((tex, w, h)) = self.arcade_faces.insert {
-            let button = slot_ui::cabinet::Rect::new(
-                card.right() - (w as f32) - 26.0,
-                card.bottom() - (h as f32) - 14.0,
-                w as f32 + 16.0,
-                h as f32 + 12.0,
-            );
+        // 落槽 / 升出中的卡带下沿会滑到信息卡底部以下（卡带 202 高，卡片只
+        // 有 132 高）；用底色盖掉，免得卡带从卡片下方露出来。底栏在这之后画。
+        if matches!(
+            stage,
+            crate::arcade::ArcadeStage::Dock | crate::arcade::ArcadeStage::Undock
+        ) {
             out.push(Draw::Rect {
-                x: button.x,
-                y: button.y,
-                w: button.w,
-                h: button.h,
-                colour: accent_f,
-            });
-            out.push(Draw::Rect {
-                x: button.x + 2.0,
-                y: button.y + 2.0,
-                w: button.w - 4.0,
-                h: button.h - 4.0,
-                colour: [0.05, 0.055, 0.07, 1.0],
-            });
-            out.push(Draw::Tex {
-                x: button.x + 8.0,
-                y: button.y + 6.0,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
+                x: card.x,
+                y: card.bottom(),
+                w: card.w,
+                h: (OUT_H as f32 - card.bottom()).max(0.0),
+                colour: bg,
             });
         }
 
@@ -19825,9 +19900,13 @@ impl App {
         {
             // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
             let legend = match stage {
-                crate::arcade::ArcadeStage::Main => Some(&self.arcade_legend),
+                crate::arcade::ArcadeStage::Main | crate::arcade::ArcadeStage::Docked => {
+                    Some(&self.arcade_legend)
+                }
                 crate::arcade::ArcadeStage::Attract => Some(&self.arcade_attract_legend),
-                crate::arcade::ArcadeStage::Inserting => None,
+                crate::arcade::ArcadeStage::Dock
+                | crate::arcade::ArcadeStage::Undock
+                | crate::arcade::ArcadeStage::Inserting => None,
             };
             if let Some(legend) = legend {
                 draw_shelf_legend(&legend.0, &legend.1, out);
@@ -23708,6 +23787,68 @@ mod arcade_launch_tests {
         }
         assert_eq!(app.shelf_at, shelf_before, "书架光标不该动");
         assert_eq!(app.arcade_return, None);
+    }
+
+    /// 信息卡必须是"插槽卡"：顶部有槽口，咬合时 LED 绿、槽口里有卡带顶边 +
+    /// 金手指反光线；空槽时 LED 灰、没有卡带顶边。
+    #[test]
+    fn the_info_card_draws_a_slot_with_a_seated_cart() {
+        fn slot_app(stage: crate::arcade::Stage) -> App {
+            let mut app = App::new(vec![cart(Platform::Arcade, "dino")]);
+            app.arcade_boards = vec![cart(Platform::Arcade, "dino")];
+            let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+            screen.stage = stage;
+            app.phase = Phase::Arcade { screen };
+            app
+        }
+        let is_rect = |draw: &Draw, x: f32, y: f32, w: f32, h: f32| {
+            matches!(draw, Draw::Rect { x: rx, y: ry, w: rw, h: rh, .. }
+                if (*rx - x).abs() < 0.5
+                    && (*ry - y).abs() < 0.5
+                    && (*rw - w).abs() < 0.5
+                    && (*rh - h).abs() < 0.5)
+        };
+        let led_green = |draw: &Draw| {
+            matches!(draw, Draw::Rect { w, h, colour, .. }
+                if *w <= 5.0 && *h <= 5.0 && colour[0] < 0.45 && colour[1] > 0.75 && colour[2] > 0.4)
+        };
+        let led_dim = |draw: &Draw| {
+            matches!(draw, Draw::Rect { w, h, colour, .. }
+                if *w <= 5.0 && *h <= 5.0 && colour[2] >= colour[0] && colour[0] < 0.35 && colour[1] < 0.35)
+        };
+        // 咬合条 = 卡带顶边（13px 高），不是架位上 PCB 的金手指。
+        let seated_lip = |draw: &Draw| {
+            matches!(draw, Draw::Rect { y, h, .. }
+                if (*y - 283.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
+        };
+
+        // 咬合：槽口 + 绿 LED + 咬合条。
+        let docked = slot_app(crate::arcade::Stage::Docked);
+        let mut out = Vec::new();
+        docked.draw_arcade(&mut out);
+        assert!(
+            out.iter().any(|draw| is_rect(draw, 356.0, 296.0, 348.0, 20.0)),
+            "信息卡顶部没有槽口"
+        );
+        assert!(out.iter().any(led_green), "咬合时 LED 应是绿色");
+        assert!(
+            out.iter().any(seated_lip),
+            "槽口里没有卡带顶边（咬合条）"
+        );
+
+        // 空槽：灰 LED、没有咬合条。
+        let empty = slot_app(crate::arcade::Stage::Main);
+        let mut out = Vec::new();
+        empty.draw_arcade(&mut out);
+        assert!(
+            out.iter().any(|draw| is_rect(draw, 356.0, 296.0, 348.0, 20.0)),
+            "空槽时槽口也该在"
+        );
+        assert!(out.iter().any(led_dim), "空槽时 LED 应是灰色");
+        assert!(
+            !out.iter().any(seated_lip),
+            "空槽里不该有卡带顶边（咬合条）"
+        );
     }
 }
 

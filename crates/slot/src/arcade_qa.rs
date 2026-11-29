@@ -567,6 +567,7 @@ fn only_left_and_right_move_the_selection() {
     for (key, expected) in [
         (ArcadeKey::Favorite, ArcadeAction::Favorite),
         (ArcadeKey::Back, ArcadeAction::Back),
+        // 空槽里 A 是"插板"（跳过防抖立即落槽）；落槽后 A 才是通电。
         (ArcadeKey::Insert, ArcadeAction::Insert),
         (ArcadeKey::Service, ArcadeAction::None),
     ] {
