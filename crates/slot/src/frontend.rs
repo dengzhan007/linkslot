@@ -331,10 +331,10 @@ struct IntroVideoJob {
     next_frame: Option<Instant>,
 }
 
-/// 街机 CRT 玻璃贴图尺寸（4:3）：封面和视频帧都烘成这个尺寸，玻璃是 4:3，
-/// 上屏时不会被拉扁。
+/// 街机 CRT 玻璃贴图尺寸（5:4）：封面和视频帧都烘成这个尺寸，玻璃是 5:4，
+/// 上屏时铺满、不拉伸变形。
 const ARCADE_CRT_W: u32 = 320;
-const ARCADE_CRT_H: u32 = 240;
+const ARCADE_CRT_H: u32 = 256;
 
 /// 街机主界面 CRT 的介绍视频：解码在后台线程里流式吐帧，前台按
 /// `duration_ms` 节拍原地更新一张纹理；播完自动从头循环。

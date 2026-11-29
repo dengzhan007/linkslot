@@ -128,7 +128,7 @@ pub fn board_rects(area: Rect, window: Range<usize>, len: usize) -> Vec<(usize, 
 
 /// 面板里最大的 4:3 内接矩形（居中）。
 pub fn crt_rect(panel: Rect) -> Rect {
-    const ASPECT: f32 = 4.0 / 3.0;
+    const ASPECT: f32 = 5.0 / 4.0;
     let inner = panel.inset(4.0);
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return inner;
@@ -764,7 +764,8 @@ pub fn draw_cabinet_preview(
 pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate::cart::CartFace> {
     let path = cover?;
     let (w, h) = (w.max(16), h.max(12));
-    let art = crate::art::contain(path, w, h)?;
+    // 封面填满整块玻璃：裁掉透明边距后按 5:4 拉伸，上下/左右都不留黑边。
+    let art = crate::art::stretch_trimmed(path, w, h)?;
     Some(crate::cart::CartFace {
         rgba: crt_ground(&art, w, h),
         w,
@@ -772,11 +773,10 @@ pub fn crt_face(cover: Option<&std::path::Path>, w: u32, h: u32) -> Option<crate
     })
 }
 
-/// 把一帧视频 contain 进 `w x h` 的 CRT 玻璃：留黑边 + 扫描线，和封面一样。
-/// 视频不拉伸，比例不对时上下/左右留 CRT 底色。
+/// 把一帧视频拉伸进 `w x h` 的 CRT 玻璃：不留黑边，和封面一样铺满。
 pub fn crt_video_frame(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> {
     let (w, h) = (w.max(16), h.max(12));
-    let art = crate::art::contain_rgba(src, sw.max(1), sh.max(1), w, h);
+    let art = crate::art::stretch_rgba(src, sw, sh, w, h);
     crt_ground(&art, w, h)
 }
 
