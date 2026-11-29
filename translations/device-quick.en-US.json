@@ -86,7 +86,7 @@
     "device.quick.help.state_shortcuts": "SELECT + R1 saves a state; SELECT + L1 loads the newest",
     "device.quick.help.swap_shoulders": "Swap shoulders: the L1/R1 and L2/R2 above all swap",
     "device.quick.help.sync_conflict": "Syncing: B cancels; on a conflict pick a side, A confirms",
-    "device.quick.help.turbo": "X / Y: A / B turbo on FC / GBA (enable first); on SFC they are the real X / Y",
+    "device.quick.help.turbo": "X / Y: A / B turbo on FC / GBA (enable first; this turns off XY as L/R)",
     "device.quick.help.volume": "Volume up / down adjusts; pressing both mutes",
     "device.quick.help.xy_shoulders": "XY as L/R: X=L, Y=R; turbo turns off",
     "device.quick.label.about": "About",

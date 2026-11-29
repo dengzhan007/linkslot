@@ -12427,7 +12427,17 @@ impl App {
                     s.turbo = false;
                 }
             }
-            QuickRow::Turbo => s.turbo = !s.button_layout.uses_xy() && !s.turbo,
+            QuickRow::Turbo => {
+                if s.button_layout.uses_xy() {
+                    // 连发和「XY 替代 LR」互斥：以前这一行在替代布局下会把
+                    // 开关静默写回 false（左右怎么按都没反应）。用户明确来
+                    // 开连发时，就让出替代布局，保证这一行永远切得动。
+                    s.button_layout = slot_store::ButtonLayout::Off;
+                    s.turbo = true;
+                } else {
+                    s.turbo = !s.turbo;
+                }
+            }
             QuickRow::Rewind => s.rewind = !s.rewind,
             QuickRow::GbPalettes => {
                 if !s.gb_palettes {
@@ -24673,5 +24683,46 @@ mod arcade_key_tests {
             "a cabinet with no pack came back: {:?}",
             app.phase
         );
+    }
+}
+
+#[cfg(test)]
+mod turbo_row_tests {
+    use super::*;
+
+    /// 用户反馈：按键页的「连发按键（GBA）」在左右切换时没有反应。
+    /// 根因是「XY 替代 LR」会把连发遮成 off，旧的开关逻辑又拒绝写 true。
+    #[test]
+    fn the_turbo_row_still_switches_when_xy_takes_the_shoulders() {
+        let mut app = App::new(Vec::new());
+        app.state.button_layout = slot_store::ButtonLayout::XyShoulders;
+        app.state.turbo = false;
+        assert!(!app.turbo(), "the XY layout masks turbo");
+
+        // 左右切一次：让出 XY 替代布局，打开连发。
+        app.change_setting(QuickRow::Turbo, true);
+        assert_eq!(
+            app.state.button_layout,
+            slot_store::ButtonLayout::Off,
+            "turbo did not clear the XY layout"
+        );
+        assert!(app.state.turbo);
+        assert!(app.turbo(), "the row still reads OFF after enabling");
+
+        // 再切一次：关闭。
+        app.change_setting(QuickRow::Turbo, true);
+        assert!(!app.state.turbo);
+        assert!(!app.turbo());
+    }
+
+    /// 反方向也要成立：打开 XY 替代 LR 时连发自动关闭。
+    #[test]
+    fn the_xy_layout_still_turns_turbo_off() {
+        let mut app = App::new(Vec::new());
+        app.state.turbo = true;
+        app.change_setting(QuickRow::ControlPreset, true); // Off → SwapShoulders
+        app.change_setting(QuickRow::ControlPreset, true); // → XyShoulders
+        assert_eq!(app.state.button_layout, slot_store::ButtonLayout::XyShoulders);
+        assert!(!app.state.turbo, "XY替代LR 应当自动关掉连发");
     }
 }
