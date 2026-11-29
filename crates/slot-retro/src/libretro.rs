@@ -560,32 +560,18 @@ impl LibretroCore {
 
     /// Ask the core for six-button pads on both ports (the Mega Drive).
     ///
-    /// Call it before [`RetroCore::load`]: the device is applied when the ROM
-    /// loads, so the first frame already uses the six-button pad.  Without it
-    /// genesis_plus_gx falls back to a 3-button pad for ROMs whose header does
-    /// not advertise the 6-button one, and the extra buttons do nothing.
+    /// Call it before [`RetroCore::load`].  Genesis Plus GX takes the pad from
+    /// the ROM header ("J" = 3-button, "6" = six-button), and its
+    /// `retro_set_controller_port_device` path is unreliable with this build:
+    /// asking for the six-button device actually made the core present a
+    /// three-button pad and X/Y/Z stopped reaching the game, while the same ROM
+    /// with no call kept working six-button pad.  So this flag only makes
+    /// [`load`] rewrite the in-memory ROM header to advertise the six-button
+    /// pad; no controller-port device is forced.
     pub fn set_six_button_pads(&mut self, on: bool) {
         self.six_button = on;
-        if self.loaded {
-            self.apply_port_devices();
-        }
-    }
-
-    fn apply_port_devices(&mut self) {
-        let device = if self.six_button {
-            DEVICE_MDPAD_6B
-        } else {
-            DEVICE_JOYPAD
-        };
-        unsafe {
-            (self.api.set_controller_port_device)(0, device);
-            if self.six_button {
-                // Player two reads port 2; the cable link feeds it.
-                (self.api.set_controller_port_device)(1, device);
-            }
-        }
-        if self.six_button {
-            eprintln!("slot: input: six-button pad on both ports");
+        if on {
+            eprintln!("slot: input: six-button pad (ROM header)");
         }
     }
 
@@ -784,13 +770,11 @@ impl RetroCore for LibretroCore {
         self.host.memory_regions.clear();
         self.unload();
         self.state_size = None;
-        // Select the six-button pad before the ROM loads: Genesis Plus GX copies
-        // `config.input[].padtype` into its live input table while
-        // `retro_load_game` runs, so a device set afterwards only updates the
-        // config and the game keeps the three-button pad (X/Y/Z go dead).
-        if self.six_button {
-            self.apply_port_devices();
-        }
+        // The pad comes from the ROM header: advertise the six-button code in
+        // the copy the core reads (the file on disk is untouched).  Forcing the
+        // device through `retro_set_controller_port_device` is deliberately
+        // avoided — on this core it turned a working six-button pad into a
+        // three-button one, so X/Y/Z went dead.
         let mut bytes = std::fs::read(rom)?;
         if self.six_button {
             advertise_md_six_button(&mut bytes);
@@ -822,7 +806,6 @@ impl RetroCore for LibretroCore {
             fps: av.timing.fps,
             sample_rate: av.timing.sample_rate,
         };
-        self.apply_port_devices();
         Ok(())
     }
 

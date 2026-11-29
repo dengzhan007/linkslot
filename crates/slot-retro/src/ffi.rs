@@ -31,10 +31,6 @@ pub const RUMBLE_WEAK: c_uint = 1;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
-/// `RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)`: the Mega Drive's
-/// six-button pad.  genesis_plus_gx only emulates the extra X/Y/Z buttons and
-/// MODE when the port is set to this subclass.
-pub const DEVICE_MDPAD_6B: c_uint = (DEVICE_JOYPAD << 8) | 1;
 pub const MEMORY_SAVE_RAM: c_uint = 0;
 pub const MEMORY_RTC: c_uint = 1;
 /// 主机工作内存：NES 2 KB、GBA EWRAM/IWRAM、SFC WRAM 等。
@@ -169,7 +165,6 @@ pub struct Api {
     pub set_audio_sample_batch: unsafe extern "C" fn(AudioBatchFn),
     pub set_input_poll: unsafe extern "C" fn(InputPollFn),
     pub set_input_state: unsafe extern "C" fn(InputStateFn),
-    pub set_controller_port_device: unsafe extern "C" fn(c_uint, c_uint),
     pub load_game: unsafe extern "C" fn(*const GameInfo) -> bool,
     pub unload_game: unsafe extern "C" fn(),
     pub run: unsafe extern "C" fn(),
@@ -201,7 +196,6 @@ impl Api {
             set_audio_sample_batch: get!("retro_set_audio_sample_batch"),
             set_input_poll: get!("retro_set_input_poll"),
             set_input_state: get!("retro_set_input_state"),
-            set_controller_port_device: get!("retro_set_controller_port_device"),
             load_game: get!("retro_load_game"),
             unload_game: get!("retro_unload_game"),
             run: get!("retro_run"),
