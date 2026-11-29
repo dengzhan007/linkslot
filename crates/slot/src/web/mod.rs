@@ -27,6 +27,7 @@ mod http;
 mod i18n;
 mod logs;
 mod backdrops;
+mod bezels;
 mod mod_docs;
 mod mods;
 mod modui;

@@ -2131,6 +2131,86 @@ fn backdrop_upload_is_scoped_and_can_be_deleted() {
     assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
 }
 
+fn tiny_png() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGMUkdP4z4AHMOGTHD4KAGhbAWkfkDthAAAAAElFTkSuQmCC")
+        .unwrap()
+}
+
+fn png_4x3() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAYAAAD+Bd/7AAAAFUlEQVR4nGP8z8DQwIAHMOGTHCwKACq0AYu5g3q4AAAAAElFTkSuQmCC")
+        .unwrap()
+}
+
+fn png_16x9() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAYAAAA7KqwyAAAAGklEQVR4nGNkYPjfwEABYKJE86gBEDAMAhEAfUEBkeh8HyQAAAAASUVORK5CYII=")
+        .unwrap()
+}
+
+#[test]
+fn every_backdrop_can_be_restored_to_the_default() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let png = tiny_png();
+    for platform in ["GBA", "GB"] {
+        let saved = put(
+            &shared,
+            "/api/backdrops",
+            &format!("platform={platform}"),
+            &png,
+            true,
+        );
+        assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    }
+    let reset = post(&shared, "/api/backdrops/reset", serde_json::json!({}), true);
+    assert_eq!(reset.status, 200, "{}", body_text(&reset));
+    assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
+    assert!(!dir.path().join("linkSlot/Backdrops/gb.png").exists());
+    let list = body_json(&get(&shared, "/api/backdrops", ""));
+    assert!(list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["configured"] == false));
+}
+
+#[test]
+fn a_screen_overlay_can_be_uploaded_and_removed() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = put(&shared, "/api/bezel", "", &png_4x3(), true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Bezel/8x6.png").is_file());
+    let info = body_json(&get(&shared, "/api/bezel", ""));
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["width"], 8);
+    assert_eq!(info["height"], 6);
+    let removed = post(&shared, "/api/bezel/delete", serde_json::json!({}), true);
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("linkSlot/Bezel/8x6.png").exists());
+    assert_eq!(body_json(&get(&shared, "/api/bezel", ""))["configured"], false);
+}
+
+#[test]
+fn a_non_4x3_screen_overlay_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let refused = put(&shared, "/api/bezel", "", &png_16x9(), true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(!dir.path().join("linkSlot/Bezel").exists());
+}
+
+#[test]
+fn a_non_png_screen_overlay_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let refused = put(&shared, "/api/bezel", "", b"GIF89a not a png", true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(!dir.path().join("linkSlot/Bezel").exists());
+}
+
 #[test]
 fn a_user_crypto_key_is_persisted_and_used_by_default() {
     let dir = rom_fixture();

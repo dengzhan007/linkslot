@@ -492,6 +492,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">机种背景</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
@@ -537,13 +538,37 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
+      </div>
+    </div>
+
+    <div id="settingsBackdrops" data-settings-panel="backdrops" role="tabpanel" hidden>
+      <div class="grid cols-2">
         <section class="card settings-wide">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
         </p>
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
+        <div class="actions">
+          <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
+        </div>
+        <p class="hint" data-i18n="web.settings.backdropsResetHint">
+          删除所有机种的自定义背景图，卡带架回到内置背景。
+        </p>
         <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
+      </section>
+        <section class="card settings-wide">
+        <h2 data-i18n="web.settings.bezelTitle">屏幕遮罩</h2>
+        <p class="hint" data-i18n="web.settings.bezelHint">
+          上传一张 4:3 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 720×540 或 960×720；上传后重启掌机生效。
+        </p>
+        <div id="bezelStatus" class="hint" role="status"></div>
+        <img id="bezelPreview" class="backdrop-thumb" alt="" hidden>
+        <div class="actions">
+          <button class="btn" type="button" id="bezelUpload" data-i18n="web.settings.bezelUpload">上传遮罩</button>
+          <button class="btn danger" type="button" id="bezelReset" data-i18n="web.settings.bezelReset" hidden>恢复默认遮罩</button>
+        </div>
+        <input id="bezelInput" type="file" accept="image/png" hidden>
       </section>
       </div>
     </div>

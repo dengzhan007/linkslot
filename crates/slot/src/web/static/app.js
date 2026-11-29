@@ -15,7 +15,7 @@
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
-  var SETTINGS_TABS = ['general', 'network', 'maintenance', 'about'];
+  var SETTINGS_TABS = ['general', 'backdrops', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
@@ -633,8 +633,10 @@
     }
     if (wanted === 'general') {
       loadWebSettings();
-      loadBackdrops();
       loadClock();
+    } else if (wanted === 'backdrops') {
+      loadBackdrops();
+      loadBezel();
     } else if (wanted === 'network') {
       loadNetworkStatus();
     } else if (wanted === 'maintenance') {
@@ -10248,6 +10250,78 @@
       });
   }
 
+  function resetBackdrops() {
+    if (!window.confirm(t('web.settings.backdropsResetConfirm'))) {
+      return;
+    }
+    apiWrite('/api/backdrops/reset', {})
+      .then(function () {
+        toast(t('web.settings.backdropsResetDone'), 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsResetFailed', { message: '' }));
+      });
+  }
+
+  function loadBezel() {
+    var status = $('bezelStatus');
+    if (!status) return Promise.resolve();
+    return api('/api/bezel')
+      .then(renderBezel)
+      .catch(function (error) {
+        status.textContent = t('web.settings.bezelFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function renderBezel(data) {
+    var status = $('bezelStatus');
+    var reset = $('bezelReset');
+    var preview = $('bezelPreview');
+    if (!status) return;
+    var configured = !!(data && data.configured);
+    status.textContent = configured
+      ? t('web.settings.bezelSet', { width: data.width, height: data.height })
+      : t('web.settings.bezelDefault');
+    if (reset) reset.hidden = !configured;
+    if (preview) {
+      preview.hidden = !configured;
+      if (configured && data.path) {
+        preview.src = '/api/files/view?path=' + encodePath(data.path) + '&v=' + Date.now();
+      } else {
+        preview.removeAttribute('src');
+      }
+    }
+  }
+
+  function uploadBezel(file) {
+    if (!file) return;
+    putBinary('/api/bezel', file, 'image/png')
+      .then(function () {
+        toast(t('web.settings.bezelUploaded'), 'ok');
+        return loadBezel();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.bezelFailed', { message: '' }));
+      });
+  }
+
+  function resetBezel() {
+    if (!window.confirm(t('web.settings.bezelDeleteConfirm'))) {
+      return;
+    }
+    apiWrite('/api/bezel/delete', {})
+      .then(function () {
+        toast(t('web.settings.bezelDeleted'), 'ok');
+        return loadBezel();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.bezelFailed', { message: '' }));
+      });
+  }
+
   function loadCryptoKeyStatus() {
     var status = $('webCryptoStatus');
     if (!status) return Promise.resolve();
@@ -10493,6 +10567,25 @@
         }
       });
     }
+    var backdropReset = $('backdropReset');
+    if (backdropReset) backdropReset.addEventListener('click', resetBackdrops);
+    var bezelUpload = $('bezelUpload');
+    if (bezelUpload) {
+      bezelUpload.addEventListener('click', function () {
+        var input = $('bezelInput');
+        if (input) input.click();
+      });
+    }
+    var bezelInput = $('bezelInput');
+    if (bezelInput) {
+      bezelInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        uploadBezel(file);
+      });
+    }
+    var bezelReset = $('bezelReset');
+    if (bezelReset) bezelReset.addEventListener('click', resetBezel);
     var bulkDelete = $('bulkDelete');
     if (bulkDelete) bulkDelete.addEventListener('click', openBulkDelete);
     var bulkDeleteClose = $('closeBulkDelete');
