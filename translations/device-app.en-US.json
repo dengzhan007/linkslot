@@ -511,7 +511,6 @@
     "device.app.arcade.slot": "SLOT",
     "device.app.arcade.no_cartridge": "NO CARTRIDGE",
     "device.app.arcade.dock_hint": "←/→ picks a game · A inserts",
-    "device.app.arcade.dock_cancel": "B returns to the shelf",
     "device.app.arcade.enter": "ENTER",
     "device.app.arcade.service": "SERVICE",
     "device.app.arcade.free_play": "FREE PLAY",

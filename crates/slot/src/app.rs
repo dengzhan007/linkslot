@@ -2724,7 +2724,6 @@ pub struct ArcadeFaces {
     /// 空槽的三行提示：`NO CARTRIDGE` / 自动落槽说明 / B 取消说明。
     pub no_cartridge: Option<(TexId, u32, u32)>,
     pub dock_hint: Option<(TexId, u32, u32)>,
-    pub dock_cancel: Option<(TexId, u32, u32)>,
     /// 右侧 `JAMMA PCB 架` 标题。
     pub rack: Option<(TexId, u32, u32)>,
     /// CRT attract picture = the selected board's own cover, already fitted to
@@ -4201,7 +4200,6 @@ impl App {
         };
         let outcome = screen.key(key, boards, &systems);
         match outcome {
-            ArcadeAction::Back => self.exit_arcade(),
             ArcadeAction::Favorite => self.toggle_arcade_favorite(),
             ArcadeAction::Insert => {
                 // A：把选中的板插进 JAMMA 槽，进入消磁/attract（5b 才启动核心）。
@@ -4310,43 +4308,6 @@ impl App {
             Toast::FavoriteOff
         };
         self.hud.toast(said, self.now());
-    }
-
-    /// 主界面退出（B）：只回书架，不动书架的光标与选中项。
-    fn exit_arcade(&mut self) {
-        if !matches!(self.phase, Phase::Arcade { .. }) {
-            return;
-        }
-        // 柜子不再单独占一页：回书架时落到最近的卡带架；整张卡只有街机游戏
-        // 时没有别处可去，就留在街机界面。
-        if self
-            .shelves
-            .get(self.shelf_at)
-            .is_some_and(|(rack, _)| rack.is_cabinet())
-        {
-            let Some(at) = self.nearest_cart_shelf() else {
-                return;
-            };
-            self.show_shelf(at);
-        }
-        self.phase = Phase::Shelf;
-    }
-
-    /// 离当前柜子最近的、有卡的卡带架（跳过柜子和空架）。
-    fn nearest_cart_shelf(&self) -> Option<usize> {
-        let len = self.shelves.len();
-        if len == 0 {
-            return None;
-        }
-        for step in 1..=len {
-            for at in [(self.shelf_at + step) % len, (self.shelf_at + len - step) % len] {
-                if self.shelves[at].0.is_cabinet() || self.shelves[at].1.carts.is_empty() {
-                    continue;
-                }
-                return Some(at);
-            }
-        }
-        None
     }
 
     /// 服务门要显示的文字（`frontend` 光栅化）。只算字符串，不碰 `Draw`。
@@ -6817,12 +6778,17 @@ impl App {
         // The cart's *own* shelf, not the one on screen: the joiner may be
         // looking at another platform (or the shelf) when the invite arrives.
         let platform = self.cart_platform(stem).ok_or(FollowRefusal::MissingRom)?;
-        // The host's game is played on the host's core: mGBA carries the
-        // cable, gpSP the wireless adapter, and armGBA either over netpacket.
-        // The joiner adopts that choice for this cart before the core opens.
-        let want = [Core::Mgba, Core::Gpsp, Core::Armgba]
+        // The host's game runs on the host's core on every machine, not only
+        // on the Advance: mGBA/gpSP/armGBA carry the GBA link, and the
+        // Famicom's fceumm/Nestopia (like the SFC and MD cores) write
+        // core-specific save states.  Adopt exactly the peer's core for this
+        // cart before the core opens.
+        let want = Core::EVERY
             .into_iter()
-            .find(|candidate| candidate.index() as u8 == core);
+            .find(|candidate| candidate.index() as u8 == core && candidate.runs(platform));
+        if want.is_none() {
+            return Err(FollowRefusal::Busy);
+        }
         match self.phase {
             Phase::Playing { .. } | Phase::Inserting { .. } => {
                 self.insert_after_eject = Some((stem.to_string(), want));
@@ -19898,7 +19864,6 @@ impl App {
             for (face, alpha) in [
                 (self.arcade_faces.no_cartridge, 0.85),
                 (self.arcade_faces.dock_hint, 0.7),
-                (self.arcade_faces.dock_cancel, 0.55),
             ] {
                 if let Some((tex, w, h)) = face {
                     out.push(Draw::Tex {
@@ -24456,9 +24421,9 @@ mod arcade_key_tests {
         );
     }
 
-    /// 柜子页不再单独显示：从街机界面按 B 退出时落到最近的卡带架。
+    /// 空槽里 B 不再退出街机：换机种走 L1/R1（柜子页已经不再单独显示）。
     #[test]
-    fn leaving_the_arcade_lands_on_a_cart_shelf() {
+    fn b_does_nothing_on_the_empty_arcade_screen() {
         let mut app = cabinet_app();
         app.hosted = vec![Platform::Arcade];
         app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
@@ -24472,13 +24437,9 @@ mod arcade_key_tests {
         };
         app.arcade_input(Action::GbaUp(Btn::B));
         assert!(
-            matches!(app.phase, Phase::Shelf),
-            "B did not leave the cabinet: {:?}",
+            matches!(app.phase, Phase::Arcade { .. }),
+            "B left the arcade: {:?}",
             app.phase
-        );
-        assert!(
-            !app.shelves[app.shelf_at].0.is_cabinet(),
-            "leaving the arcade landed on the cabinet page"
         );
     }
 

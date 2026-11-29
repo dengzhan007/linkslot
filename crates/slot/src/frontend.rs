@@ -1067,7 +1067,6 @@ impl Frontend {
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
@@ -1521,7 +1520,6 @@ impl Frontend {
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them; A is insert, START is the service door here.
@@ -1856,15 +1854,6 @@ impl Frontend {
             dim,
         ) {
             faces.dock_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
-        if let Some(face) = arcade_text_face(
-            slot_i18n::t(lang, "device.app.arcade.dock_cancel"),
-            330,
-            16,
-            10.0,
-            dim,
-        ) {
-            faces.dock_cancel = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(face) = arcade_text_face(
             slot_i18n::t(lang, "device.app.arcade.rack"),

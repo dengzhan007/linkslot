@@ -259,12 +259,10 @@ pub enum ArcadeKey {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ArcadeAction {
     None,
-    /// A：本阶段 no-op，但保留语义位给 Phase 5 的"插板"。
+    /// A：把选中的卡带插进卡槽。
     Insert,
     /// Y：收藏当前板。
     Favorite,
-    /// B：回书架。
-    Back,
 }
 
 /// NeoGeo 的 BIOS 状态（Arcade 永远不需要）。
@@ -669,8 +667,8 @@ impl ArcadeScreen {
                     ArcadeAction::None
                 }
                 ArcadeKey::Favorite => ArcadeAction::Favorite,
-                // 空槽里 B 退出街机；A 插卡。
-                ArcadeKey::Back => ArcadeAction::Back,
+                // B 不再退出街机（换机种走 L1/R1），空槽里只吞掉按键。
+                ArcadeKey::Back => ArcadeAction::None,
                 ArcadeKey::Insert => ArcadeAction::Insert,
                 ArcadeKey::Service => ArcadeAction::None,
             },
@@ -902,7 +900,11 @@ mod tests {
         assert_eq!(screen.key(ArcadeKey::Right, 3, &systems), ArcadeAction::None);
         assert_eq!(screen.index, 1);
         assert_eq!(screen.key(ArcadeKey::Favorite, 3, &systems), ArcadeAction::Favorite);
-        assert_eq!(screen.key(ArcadeKey::Back, 3, &systems), ArcadeAction::Back);
+        assert_eq!(
+            screen.key(ArcadeKey::Back, 3, &systems),
+            ArcadeAction::None,
+            "B 不再退出街机"
+        );
         assert_eq!(
             screen.key(ArcadeKey::Insert, 3, &systems),
             ArcadeAction::Insert,
@@ -1241,16 +1243,16 @@ mod tests {
         assert_eq!(screen.index, 2, "↓ 从 1 跨 4 格回绕到 2");
     }
 
-    /// attract 里 B 先拔卡，拔完回空槽；下一次 B 才由 `app` 处理成退出。
+    /// attract 里 B 先拔卡，拔完回空槽；空槽里 B 不再退出街机。
     #[test]
-    fn b_ejects_the_cart_then_exits_on_the_next_press() {
+    fn b_ejects_the_cart() {
         let mut screen = attracted();
         assert!(screen.back(), "attract 里 B 是拔卡");
         assert_eq!(screen.stage(), ArcadeStage::Undock);
         assert_eq!(
             screen.key(ArcadeKey::Back, 3, &[]),
             ArcadeAction::None,
-            "退卡动画中按键表失效"
+            "拔卡动画中按键表失效"
         );
         for _ in 0..16 {
             screen.tick(1.0 / 60.0);
@@ -1258,8 +1260,8 @@ mod tests {
         assert_eq!(screen.stage(), ArcadeStage::Main);
         assert_eq!(
             screen.key(ArcadeKey::Back, 3, &[]),
-            ArcadeAction::Back,
-            "空槽里 B 才退出街机"
+            ArcadeAction::None,
+            "空槽里 B 不再退出街机（换机种走 L1/R1）"
         );
     }
 
