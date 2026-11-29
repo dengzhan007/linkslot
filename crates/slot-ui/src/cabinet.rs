@@ -247,16 +247,16 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
         front.x + front.w * 0.30,
         marquee.bottom() + body.h * 0.02,
         front.w * 0.40,
-        (body.h * 0.035).max(4.0),
+        0.0,
     );
-    // 4:3 玻璃：面板高度按宽度算，但上限卡在机身高的 40%，给下面的台面 /
-    // 投币门 / JAMMA 条留位置（柜体只有 376 高，4:3 满宽会把这些挤出去）。
-    // 玻璃本身仍由 `crt_rect` 取 4:3，显示面积比原来的宽扁面板大一大截。
+    // 4:3 玻璃：面板高度按宽度算，但上限卡在机身高的 44%，给下面的台面 /
+    // 投币门 / JAMMA 条留位置。喇叭格栅已经去掉，屏幕直接从 marquee 下面
+    // 开始，玻璃比原来高一截，画面按 4:3 等比放大。
     let screen_w = front.w * 0.94;
-    let screen_h = (screen_w * 3.0 / 4.0).min(body.h * 0.40);
+    let screen_h = (screen_w * 3.0 / 4.0).min(body.h * 0.44);
     let screen_panel = Rect::new(
         front.x + front.w * 0.03,
-        speaker.bottom() + body.h * 0.018,
+        marquee.bottom() + body.h * 0.030,
         screen_w,
         screen_h,
     );
@@ -584,19 +584,6 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     }
     if let Some(tex) = skin.marquee {
         tex_in(out, rect, p.marquee.inset(px(3.0)), tex, 1.0);
-    }
-
-    // --- 喇叭格栅：灯箱下面三条横槽
-    frame_in(out, rect, p.speaker, px(1.0), shade(st.plastic, 2.0));
-    let slat = (p.speaker.h - px(2.0)) / 3.0;
-    for i in 0..3u32 {
-        let top = p.speaker.y + px(1.0) + i as f32 * slat;
-        fill_in(
-            out,
-            rect,
-            Rect::new(p.speaker.x + px(2.0), top + slat * 0.25, p.speaker.w - px(4.0), (slat * 0.5).max(1.0)),
-            shade(st.plastic, 0.30),
-        );
     }
 
     // --- 显像管：黑框 + 1px 内框 + 四角螺丝 + 4:3 玻璃
