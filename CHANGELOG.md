@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.1.10（2026-11-29 构建）
+- **START 归还游戏本体**：游戏运行中按 START 不再顺便弹出街机专属的「设备运行中不能开门」，现在它就是手柄的 START——按下进核心、松开清位，别的机种也不会再看到那条街机提示。「不能开门」改到真正该出现的地方：机柜界面用服务键开门时，如果当前不在主界面才提示。
+- **「按 START 弹即时存档已保存」排查结论**：用 1.1.9 新加的诊断日志复现不了——日志里九次 `playing` 状态的 START 都没有伴随 `slot: save:`、`slot: shortcut:` 或 `slot: toast: StateSaved`，那个窗口里唯一画出的 toast 是 `slot: toast: ServiceBusy`。也就是说这条提示来自上面那条被误用的街机 toast，不是存档真的写了；本版把误用去掉后提示随之消失。若之后仍出现，`slot: save: … -> <目录>` 与 `slot: shortcut: …` 会直接指出是谁写的、写到了哪里。
 ## v1.1.9（2026-11-29 构建）
 - **MD 按键按面板标签重排**：genesis_plus_gx 的 libretro id 与面板标签并不一致（retro Y = MD A、retro B = MD B、retro A = MD C、retro L = MD X、retro X = MD Y、retro R = MD Z），原来的 id 表会让「按 A 出 C、按 Y 出 A」。新增 `PadLayout::Md`：A/B/X/Y 直接对应 MD A/B/X/Y，L1 → MD C，R1 → MD Z，方向与 START/SELECT 不变。六键手柄在加载前已对两个端口设置并打日志，三键不再由 App 选择。
 - **XY 当 L/R 不再吞掉 X/Y**：`ButtonLayout::XyShoulders` / `Both` 原本对所有机种把 X/Y 改写为 L/R，SFC、MD 与街机这些本来就拥有 X/Y 的机种面键被吃掉；现在这些平台只应用「肩键互换」那一半，XY 那半忽略，GBA/GB/GBC/FC 仍按设置生效。
