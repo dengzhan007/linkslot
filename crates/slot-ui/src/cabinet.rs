@@ -884,6 +884,83 @@ pub fn draw_slot_card(
     mouth
 }
 
+/// 封面网格的一页：`cols` 列 × `rows` 行（行高固定，最后一页不满也按同样大小排）。
+pub fn grid_rects(
+    area: Rect,
+    window: Range<usize>,
+    len: usize,
+    cols: usize,
+    rows: usize,
+) -> Vec<(usize, Rect)> {
+    if len == 0 || area.w <= 0.0 || area.h <= 0.0 || cols == 0 {
+        return Vec::new();
+    }
+    let start = window.start.min(len);
+    let end = window.end.min(len);
+    let count = end.saturating_sub(start);
+    if count == 0 {
+        return Vec::new();
+    }
+    let rows = rows.max(1);
+    let gap = 6.0;
+    let card_w = ((area.w - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
+    let card_h = ((area.h - gap * (rows as f32 - 1.0)) / rows as f32).max(1.0);
+    (0..count)
+        .map(|slot| {
+            let col = slot % cols;
+            let row = slot / cols;
+            let x = area.x + col as f32 * (card_w + gap);
+            let y = area.y + row as f32 * (card_h + gap);
+            (start + slot, Rect::new(x, y, card_w, card_h))
+        })
+        .collect()
+}
+
+/// 封面网格里的一张卡：封面 + 底部标题条 + 金手指边；选中时 accent 外框。
+pub fn draw_grid_card(
+    out: &mut Vec<Draw>,
+    rect: Rect,
+    cover: Option<TexId>,
+    title: Option<TexId>,
+    selected: bool,
+    accent: [f32; 4],
+    surface: [f32; 4],
+    border: [f32; 4],
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let body = if selected { rect.inset(1.0) } else { rect };
+    fill_in(out, rect, body, surface);
+    frame_in(
+        out,
+        rect,
+        body,
+        if selected { 2.0 } else { 1.0 },
+        if selected { accent } else { border },
+    );
+    let fingers_h = 3.0;
+    let title_h = (rect.h * 0.11).clamp(8.0, 12.0);
+    let cover_h = (rect.h - title_h - fingers_h).max(1.0);
+    let cover_rect = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, cover_h);
+    match cover {
+        Some(tex) => tex_in(out, rect, cover_rect, tex, 1.0),
+        None => fill_in(out, rect, cover_rect, [0.10, 0.11, 0.13, 1.0]),
+    }
+    let title_rect = Rect::new(rect.x + 1.0, rect.y + cover_h, rect.w - 2.0, title_h);
+    fill_in(out, rect, title_rect, [0.09, 0.095, 0.11, 1.0]);
+    if let Some(tex) = title {
+        tex_in(out, rect, title_rect.inset_each(2.0, 0.0, 2.0, 0.0), tex, 1.0);
+    }
+    // 卡带底边的金手指：落槽时这一条先进入槽口。
+    fill_in(
+        out,
+        rect,
+        Rect::new(rect.x + 1.0, rect.bottom() - fingers_h, (rect.w - 2.0).max(1.0), fingers_h),
+        [0.60, 0.50, 0.26, 1.0],
+    );
+}
+
 /// 咬合条：槽口外露出的卡带顶边（PCB 条 + 奶油标签 + 金手指反光线）。
 pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     if seat.w <= 0.0 || seat.h <= 0.0 {
@@ -900,9 +977,9 @@ pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     );
     if let Some(tex) = label {
         let tab = Rect::new(
-            seat.x + seat.w * 0.30,
+            seat.x + seat.w * 0.15,
             seat.y + 1.0,
-            (seat.w * 0.40).max(1.0),
+            (seat.w * 0.70).max(1.0),
             (seat.h - 3.0).max(1.0),
         );
         fill_in(out, seat, tab, [0.871, 0.863, 0.839, 1.0]);

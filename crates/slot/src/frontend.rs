@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -301,6 +302,9 @@ pub struct Frontend {
     arcade_loading_tex: Option<TexId>,
     arcade_loading_shown: Option<String>,
     arcade_texs: Vec<TexId>,
+    /// 封面网格的封面纹理缓存（路径 → 纹理 + 尺寸）。页内换选中项时不重解码，
+    /// 翻页后把不在新页里的删掉。
+    arcade_cover_cache: HashMap<PathBuf, (TexId, u32, u32)>,
     /// 服务门的文字纹理（同样按视图签名重建）。
     service_shown: Option<crate::app::ServiceView>,
     service_texs: Vec<TexId>,
@@ -507,6 +511,7 @@ impl Frontend {
             arcade_loading_tex: None,
             arcade_loading_shown: None,
             arcade_texs: Vec::new(),
+            arcade_cover_cache: HashMap::new(),
             service_shown: None,
             service_texs: Vec::new(),
         }
@@ -1063,7 +1068,7 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.page")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
@@ -1517,7 +1522,7 @@ impl Frontend {
             compositor,
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
+                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.page")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them (the info card's button keeps its own "A 插板").
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
@@ -1720,6 +1725,7 @@ impl Frontend {
         let view = self.session.app().arcade_view();
         if view.is_none() {
             self.release_arcade(compositor);
+            self.release_arcade_covers(compositor);
             return;
         }
         if self.arcade_shown == view {
@@ -1755,15 +1761,43 @@ impl Frontend {
                 faces.filters_lit.push((index, tex, w, h));
             }
         }
-        // 非选中板的灰字小贴纸（窗口顺序；选中槽位留给 `board_title`）。
-        let window = crate::arcade::visible_window(view.index, view.count);
-        for (slot, name) in view.titles.iter().enumerate() {
-            if window.start + slot == view.index {
-                continue;
+        // 封面网格：一页最多 8 张卡，标题 + 封面贴图。封面按路径缓存，
+        // 页内换选中项时不再重解码 PNG。
+        let mut wanted: HashSet<PathBuf> = HashSet::new();
+        for (slot, title) in view.titles.iter().enumerate() {
+            let mut card = crate::app::ArcadeGridCard {
+                slot,
+                ..Default::default()
+            };
+            if let Some(face) = arcade_text_face(title, 76, 10, 8.5, ink) {
+                card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
-            if let Some(face) = arcade_text_face(name, 84, 12, 9.0, dim) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
-                faces.board_names.push((slot, tex, w, h));
+            if let Some(path) = view.covers.get(slot).and_then(|path| path.as_deref()) {
+                wanted.insert(path.to_path_buf());
+                let hit = if let Some(hit) = self.arcade_cover_cache.get(path) {
+                    Some(*hit)
+                } else {
+                    slot_ui::cover(path, 84, 81).map(|rgba| {
+                        let id = compositor.create_texture(84, 81, &rgba);
+                        let entry = (id, 84, 81);
+                        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
+                        entry
+                    })
+                };
+                card.cover = hit;
+            }
+            faces.grid.push(card);
+        }
+        // 只保留当前页的封面，翻页后旧页的纹理立刻释放。
+        let stale: Vec<PathBuf> = self
+            .arcade_cover_cache
+            .keys()
+            .filter(|path| !wanted.contains(*path))
+            .cloned()
+            .collect();
+        for path in stale {
+            if let Some((id, _, _)) = self.arcade_cover_cache.remove(&path) {
+                compositor.delete_texture(id);
             }
         }
         if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
@@ -1772,10 +1806,6 @@ impl Frontend {
         // marquee 灯箱约 270px 宽，用信息卡那一行会被压扁。
         if let Some(face) = arcade_text_face(&view.title, 250, 24, 16.0, [0x10, 0x14, 0x18]) {
             faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
-        // 插在 PCB 标签窗里的小字：标签约 97px 宽，同样不能用信息卡那一行。
-        if let Some(face) = arcade_text_face(&view.title, 86, 16, 10.0, [0x22, 0x1e, 0x16]) {
-            faces.board_title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
             if let Some(face) = arcade_text_face(meta, 340, 16, 13.0, dim) {
@@ -1926,6 +1956,14 @@ impl Frontend {
         }
         self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
         self.arcade_shown = None;
+    }
+
+    /// 离开街机界面：封面网格的缓存纹理也要一起删（翻页时只删旧页，见
+    /// `sync_arcade`）。
+    fn release_arcade_covers(&mut self, compositor: &mut Compositor) {
+        for (_, (id, _, _)) in self.arcade_cover_cache.drain() {
+            compositor.delete_texture(id);
+        }
     }
 
     /// 服务门的文字纹理：视图不变就复用，变了才重建（同 `sync_arcade`）。

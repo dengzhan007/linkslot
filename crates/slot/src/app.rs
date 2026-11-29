@@ -2670,9 +2670,9 @@ pub struct ArcadeView {
     pub docked: bool,
     pub credits: u8,
     pub free_play: bool,
-    /// 可见窗口里每块板的名字（窗口顺序，槽位 0 是最左边那块）；选中槽位
-    /// 用 `board_title` 的大字贴纸，其余槽位用这里的灰字小贴纸。
+    /// 封面网格当前这一页的板名（页内顺序）；`covers` 是同一批板的封面路径。
     pub titles: Vec<String>,
+    pub covers: Vec<Option<PathBuf>>,
     pub index: usize,
     pub count: usize,
 }
@@ -2688,6 +2688,14 @@ pub struct ArcadePlay {
     pub vertical: bool,
 }
 
+/// 封面网格里的一张卡片：封面贴图 + 标题贴图（`slot` 是页内槽位）。
+#[derive(Clone, Default)]
+pub struct ArcadeGridCard {
+    pub slot: usize,
+    pub cover: Option<(TexId, u32, u32)>,
+    pub title: Option<(TexId, u32, u32)>,
+}
+
 /// 主界面的文字纹理。由 `frontend::sync_arcade` 在 `ArcadeView` 变化时重建。
 #[derive(Clone, Default)]
 pub struct ArcadeFaces {
@@ -2699,10 +2707,8 @@ pub struct ArcadeFaces {
     pub title: Option<(TexId, u32, u32)>,
     /// marquee 上的大字：按 270x34 的灯箱宽度排，不是信息卡那一行。
     pub marquee: Option<(TexId, u32, u32)>,
-    /// 选中 PCB 的贴纸标题：字号按板上的标签窗，不是信息卡那一行。
-    pub board_title: Option<(TexId, u32, u32)>,
-    /// 其余可见板的小名字（槽位下标 → 纹理），贴在灰底小贴纸上。
-    pub board_names: Vec<(usize, TexId, u32, u32)>,
+    /// 封面网格这一页的卡片（页内槽位 → 封面 + 标题）。
+    pub grid: Vec<ArcadeGridCard>,
     /// 游戏中左下小牌的两行字（机台相位不在时也要有）。
     pub plaque_title: Option<(TexId, u32, u32)>,
     pub plaque_meta: Option<(TexId, u32, u32)>,
@@ -4150,10 +4156,13 @@ impl App {
             ArcadeStage::Main | ArcadeStage::Docked => {}
         }
         let key = match action {
-            // Boards switch on the shoulders, like every rack on the shelf.
-            // Left/Right are not board keys any more.
-            Action::GbaDown(Btn::L1) | Action::ShelfLeft => ArcadeKey::Left,
-            Action::GbaDown(Btn::R1) | Action::ShelfRight => ArcadeKey::Right,
+            // 封面网格：←/→ 选游戏、↑/↓ 换行、L1/R1 翻页（和书架的翻架键一致）。
+            Action::GbaDown(Btn::Left) => ArcadeKey::Left,
+            Action::GbaDown(Btn::Right) => ArcadeKey::Right,
+            Action::GbaDown(Btn::Up) => ArcadeKey::Up,
+            Action::GbaDown(Btn::Down) => ArcadeKey::Down,
+            Action::GbaDown(Btn::L1) | Action::ShelfLeft => ArcadeKey::PagePrev,
+            Action::GbaDown(Btn::R1) | Action::ShelfRight => ArcadeKey::PageNext,
             Action::QuickMenu | Action::GameMenu => {
                 self.pause_arcade_into_menu();
                 return;
@@ -4599,14 +4608,19 @@ impl App {
             Platform::Neogeo => Some("304×224 · 2x".to_string()),
             _ => None,
         };
-        let window_titles: Vec<String> = crate::arcade::visible_window(screen.index, count)
-            .filter_map(|at| boards.get(at).map(|cart| cart.title.clone()))
+        let page = crate::arcade::grid_window(screen.index, count);
+        let page_boards: Vec<&Cart> = page.clone().filter_map(|at| boards.get(at)).collect();
+        let titles: Vec<String> = page_boards.iter().map(|cart| cart.title.clone()).collect();
+        let covers: Vec<Option<PathBuf>> = page_boards
+            .iter()
+            .map(|cart| self.arcade_cover_for(cart))
             .collect();
         Some(ArcadeView {
             header,
             filters,
             filter_index,
-            titles: window_titles,
+            titles,
+            covers,
             title: current
                 .map(|cart| cart.title.clone())
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string()),
@@ -4635,6 +4649,11 @@ impl App {
             return None;
         };
         let cart = self.arcade_boards.get(screen.index)?;
+        self.arcade_cover_for(cart)
+    }
+
+    /// 封面网格里某一块板的封面路径（`None` = 用占位）。
+    fn arcade_cover_for(&self, cart: &Cart) -> Option<PathBuf> {
         let root = self.root.as_deref()?;
         slot_store::cart_meta::cover_path(root, cart)
     }
@@ -19656,7 +19675,7 @@ impl App {
             | crate::arcade::Stage::Undock { .. } => {}
         }
 
-        // 右侧：JAMMA PCB 架。
+        // 右侧：封面网格（柜子作背景，选中的游戏直接落进下方卡槽）。
         if let Some((tex, w, h)) = self.arcade_faces.rack {
             out.push(Draw::Tex {
                 x: 348.0,
@@ -19669,65 +19688,42 @@ impl App {
         }
         let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 202.0);
         let len = self.arcade_boards.len();
-        let window = crate::arcade::visible_window(screen.index, len);
+        let page = crate::arcade::grid_window(screen.index, len);
         let stage = screen.stage();
-        // 卡带是否已经离开架位（在槽里 / 正在下落 / 正在升出 / 通电 / 待机）。
+        // 卡带是否已经离开网格（在槽里 / 正在下落 / 正在升出 / 通电 / 待机）。
         let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
-        let title = self.arcade_faces.board_title.map(|(tex, _, _)| tex);
-        // 非选中槽位的灰字小贴纸（`board_names` 与窗口同序）。
-        let names: Vec<Option<TexId>> = (0..window.len())
-            .map(|slot| {
-                if window.start + slot == screen.index {
-                    return None;
-                }
-                self.arcade_faces
-                    .board_names
-                    .iter()
-                    .find(|(at, _, _, _)| *at == slot)
-                    .map(|(_, tex, _, _)| *tex)
-            })
-            .collect();
-        let slots: Vec<(usize, slot_ui::cabinet::Rect)> =
-            slot_ui::cabinet::board_rects(area, window.clone(), len);
-        let selected_rect = slots
+        let cards: Vec<(usize, slot_ui::cabinet::Rect)> = slot_ui::cabinet::grid_rects(
+            area,
+            page.clone(),
+            len,
+            crate::arcade::GRID_COLS,
+            crate::arcade::GRID_ROWS,
+        );
+        let selected_rect = cards
             .iter()
             .find(|(board, _)| *board == screen.index)
             .map(|(_, rect)| *rect);
-        if cart_out {
-            // 卡带离开了架位：选中格画空槽，其余两块原位。
-            for (slot, (board, rect)) in slots.iter().enumerate() {
-                if *board == screen.index {
-                    slot_ui::cabinet::draw_empty_slot(out, *rect);
-                } else {
-                    slot_ui::cabinet::draw_pcb(
-                        out,
-                        *rect,
-                        false,
-                        accent_f,
-                        None,
-                        names.get(slot).copied().flatten(),
-                        None,
-                    );
-                }
+        let selected_slot = screen.index.saturating_sub(page.start);
+        let selected_face = self
+            .arcade_faces
+            .grid
+            .iter()
+            .find(|card| card.slot == selected_slot);
+        let selected_cover = selected_face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
+        let selected_title = selected_face.and_then(|card| card.title).map(|(tex, _, _)| tex);
+        for (slot, (board, rect)) in cards.iter().enumerate() {
+            let face = self.arcade_faces.grid.iter().find(|card| card.slot == slot);
+            let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
+            let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
+            let selected = *board == screen.index;
+            if cart_out && selected {
+                // 卡带已经离开这一格：留一个空位轮廓。
+                slot_ui::cabinet::draw_empty_slot(out, *rect);
+            } else {
+                slot_ui::cabinet::draw_grid_card(
+                    out, *rect, cover, title, selected, accent_f, surface, border,
+                );
             }
-        } else {
-            // 浏览：静态 PCB 架（选中块在架上）。
-            let selected_slot = screen.index.saturating_sub(window.start);
-            let titles: Vec<Option<TexId>> = (0..window.len())
-                .map(|slot| if slot == selected_slot { title } else { None })
-                .collect();
-            slot_ui::cabinet::draw_boards(
-                out,
-                area,
-                window.clone(),
-                screen.index,
-                len,
-                accent_f,
-                slot_ui::cabinet::BoardLabels {
-                    titles: &titles,
-                    names: &names,
-                },
-            );
         }
         // 落槽 / 升出的卡带：画在信息卡之前（下层），卡片上沿自然裁掉
         // 进入槽内的部分；金手指先消失，最后只剩顶边。
@@ -19758,7 +19754,16 @@ impl App {
                     from.w,
                     from.h,
                 );
-                slot_ui::cabinet::draw_pcb(out, rect, true, accent_f, title, None, None);
+                slot_ui::cabinet::draw_grid_card(
+                    out,
+                    rect,
+                    selected_cover,
+                    selected_title,
+                    true,
+                    accent_f,
+                    surface,
+                    border,
+                );
             }
         }
 
@@ -19890,20 +19895,6 @@ impl App {
                     y += h as f32 + 6.0;
                 }
             }
-        }
-        // 落槽 / 升出中的卡带下沿会滑到信息卡底部以下（卡带 202 高，卡片只
-        // 有 132 高）；用底色盖掉，免得卡带从卡片下方露出来。底栏在这之后画。
-        if matches!(
-            stage,
-            crate::arcade::ArcadeStage::Dock | crate::arcade::ArcadeStage::Undock
-        ) {
-            out.push(Draw::Rect {
-                x: card.x,
-                y: card.bottom(),
-                w: card.w,
-                h: (OUT_H as f32 - card.bottom()).max(0.0),
-                colour: bg,
-            });
         }
 
         if self.core_picker_shown().is_none() && self.game_menu.is_none() && self.utility.is_none()
@@ -24173,7 +24164,7 @@ mod arcade_key_tests {
         assert!(!app.tate());
 
         // Move to the vertical board and start it.
-        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaDown(Btn::Right));
         let view = app.arcade_view().expect("no arcade view");
         assert!(view.vertical, "the DAT says dino is vertical");
         if let Phase::Arcade { screen } = &mut app.phase {
@@ -24380,25 +24371,33 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn the_shoulders_switch_boards_and_left_right_no_longer_do() {
+    fn left_right_move_one_and_the_shoulders_change_the_page() {
         let mut app = cabinet_app();
         assert_eq!(board_index(&app), 0);
 
-        app.arcade_input(Action::GbaDown(Btn::L1));
-        assert_eq!(board_index(&app), 2, "L1 did not step back a board");
-        app.arcade_input(Action::GbaDown(Btn::R1));
-        assert_eq!(board_index(&app), 0, "R1 did not step forward a board");
-
+        // ←/→ 选游戏，一次一格。
         app.arcade_input(Action::GbaDown(Btn::Right));
-        assert_eq!(board_index(&app), 0, "right still moves the board cursor");
+        assert_eq!(board_index(&app), 1, "→ did not move the selection");
         app.arcade_input(Action::GbaDown(Btn::Left));
-        assert_eq!(board_index(&app), 0, "left still moves the board cursor");
+        assert_eq!(board_index(&app), 0, "← did not move the selection back");
+
+        // ↑/↓ 换行：3 块板时 +4 会环绕到 1。
+        app.arcade_input(Action::GbaDown(Btn::Down));
+        assert_eq!(board_index(&app), 1, "↓ did not move a row");
+        app.arcade_input(Action::GbaDown(Btn::Up));
+        assert_eq!(board_index(&app), 0, "↑ did not move a row back");
+
+        // L1/R1 整页翻：3 块板时 +8 环绕到 2，-8 回到 0。
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(board_index(&app), 2, "R1 did not page forward");
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        assert_eq!(board_index(&app), 0, "L1 did not page back");
     }
 
     #[test]
     fn m_opens_the_menu_over_the_cabinet_and_returns_to_it() {
         let mut app = cabinet_app();
-        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaDown(Btn::Right));
         assert_eq!(board_index(&app), 1);
 
         app.arcade_input(Action::QuickMenu);
@@ -24464,7 +24463,7 @@ mod arcade_key_tests {
         // The first board (sf2) has no artwork: the placeholder stays.
         assert_eq!(app.arcade_cover_path(), None);
         // Moving to dino picks up its label art.
-        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaDown(Btn::Right));
         assert_eq!(board_index(&app), 1);
         assert_eq!(app.arcade_cover_path(), Some(cover));
         // Without a card there is nothing to read.
@@ -24652,21 +24651,40 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn the_view_names_every_visible_board() {
+    fn the_grid_names_the_current_page() {
         let mut app = cabinet_app();
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.titles, ["SF2", "DINO", "FFIGHT"]);
         assert_eq!(view.index, 0);
 
-        // The window follows the cursor, so mid-list starts still name three.
-        app.arcade_boards
-            .push(cart(Platform::Arcade, "1944"));
-        app.arcade_input(Action::GbaDown(Btn::R1));
-        app.arcade_input(Action::GbaDown(Btn::R1));
+        // Four boards still fit on the first page of eight.
+        app.arcade_boards.push(cart(Platform::Arcade, "1944"));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        app.arcade_input(Action::GbaDown(Btn::Right));
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 2);
-        assert_eq!(view.titles, ["DINO", "FFIGHT", "1944"]);
+        assert_eq!(view.titles, ["SF2", "DINO", "FFIGHT", "1944"]);
         assert_eq!(view.count, 4);
+    }
+
+    #[test]
+    fn the_grid_pages_eight_at_a_time() {
+        let mut app = cabinet_app();
+        for n in 4..=11 {
+            app.arcade_boards.push(cart(Platform::Arcade, &format!("b{n}")));
+        }
+        assert_eq!(app.arcade_boards.len(), 11);
+
+        app.arcade_input(Action::GbaDown(Btn::R1)); // +8 → index 8
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.index, 8);
+        assert_eq!(view.titles.len(), 3, "page 2 holds the last three");
+        assert_eq!(view.titles[0], "B9");
+
+        app.arcade_input(Action::GbaDown(Btn::L1)); // -8 → index 0
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.index, 0);
+        assert_eq!(view.titles.len(), 8, "page 1 holds eight");
     }
 
     #[test]

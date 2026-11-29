@@ -17,6 +17,11 @@ pub const MAX_SYSTEMS: usize = 5;
 /// 一屏同时可见的 PCB 块数。
 pub const WINDOW: usize = 3;
 
+/// 封面网格的列数 / 行数 / 每页卡片数。
+pub const GRID_COLS: usize = 4;
+pub const GRID_ROWS: usize = 2;
+pub const GRID_PAGE: usize = GRID_COLS * GRID_ROWS;
+
 /// 插板动画时长（秒）：从卡槽到 attract 的消磁闪白。
 pub const INSERT_SECS: f32 = 0.180;
 
@@ -247,6 +252,12 @@ pub fn arcade_pad(btn: Btn) -> Option<u16> {
 pub enum ArcadeKey {
     Left,
     Right,
+    /// ↑/↓：封面网格里换一行。
+    Up,
+    Down,
+    /// L1/R1：整页翻。
+    PagePrev,
+    PageNext,
     /// X：切换筛选。
     Filter,
     /// Y：切换当前板的收藏。
@@ -306,6 +317,15 @@ pub fn visible_window(index: usize, len: usize) -> Range<usize> {
     }
     let start = index.saturating_sub(1).min(len.saturating_sub(WINDOW));
     start..(start + WINDOW).min(len)
+}
+
+/// 封面网格的一页：当前选中项所在的那一页，最后一页可以不满。
+pub fn grid_window(index: usize, len: usize) -> Range<usize> {
+    if len == 0 {
+        return 0..0;
+    }
+    let start = (index.min(len - 1) / GRID_PAGE) * GRID_PAGE;
+    start..(start + GRID_PAGE).min(len)
 }
 
 /// 主界面状态机。
@@ -404,23 +424,42 @@ impl ArcadeScreen {
         self.select_step(len, -1);
     }
 
+    /// ↑/↓：在封面网格里换一行（一次跨 [`GRID_COLS`] 格）。
+    pub fn select_row(&mut self, len: usize, down: bool) {
+        self.select_step(
+            len,
+            if down {
+                GRID_COLS as isize
+            } else {
+                -(GRID_COLS as isize)
+            },
+        );
+    }
+
+    /// L1/R1：整页翻。
+    pub fn select_page(&mut self, len: usize, next: bool) {
+        self.select_step(
+            len,
+            if next {
+                GRID_PAGE as isize
+            } else {
+                -(GRID_PAGE as isize)
+            },
+        );
+    }
+
     fn select_step(&mut self, len: usize, step: isize) {
         match self.stage.kind() {
-            ArcadeStage::Main => {
+            ArcadeStage::Main | ArcadeStage::Docked => {
                 if len == 0 {
                     self.index = 0;
                     return;
                 }
                 self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
-                self.schedule_dock();
-            }
-            ArcadeStage::Docked => {
-                if len == 0 {
-                    self.index = 0;
-                    return;
+                match self.stage.kind() {
+                    ArcadeStage::Main => self.schedule_dock(),
+                    _ => self.stage = Stage::Undock { t: 0.0, swap: true },
                 }
-                self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
-                self.stage = Stage::Undock { t: 0.0, swap: true };
             }
             _ => {}
         }
@@ -690,42 +729,50 @@ impl ArcadeScreen {
         systems: &[String],
     ) -> ArcadeAction {
         match self.stage.kind() {
-            ArcadeStage::Main => match key {
+            ArcadeStage::Main | ArcadeStage::Docked => match key {
                 ArcadeKey::Left => {
                     self.select_prev(boards);
                     ArcadeAction::None
                 }
                 ArcadeKey::Right => {
                     self.select_next(boards);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Up => {
+                    self.select_row(boards, false);
+                    ArcadeAction::None
+                }
+                ArcadeKey::Down => {
+                    self.select_row(boards, true);
+                    ArcadeAction::None
+                }
+                ArcadeKey::PagePrev => {
+                    self.select_page(boards, false);
+                    ArcadeAction::None
+                }
+                ArcadeKey::PageNext => {
+                    self.select_page(boards, true);
                     ArcadeAction::None
                 }
                 ArcadeKey::Filter => {
-                    self.cycle_filter(systems);
+                    if self.stage.kind() == ArcadeStage::Main {
+                        self.cycle_filter(systems);
+                    }
                     ArcadeAction::None
                 }
                 ArcadeKey::Favorite => ArcadeAction::Favorite,
-                ArcadeKey::Back => ArcadeAction::Back,
-                // 空槽里按 A 就是"插板"：跳过 150ms 防抖，立刻让选中的卡带落槽。
+                // 空槽里 B 退出街机；卡槽里 B 先退卡（由 `self.back()` 处理）。
+                ArcadeKey::Back => {
+                    if self.stage.kind() == ArcadeStage::Main {
+                        ArcadeAction::Back
+                    } else {
+                        self.back();
+                        ArcadeAction::None
+                    }
+                }
+                // 空槽里 A 是"插板"（跳过防抖立即落槽）；卡槽里 A 是通电。
                 ArcadeKey::Insert => ArcadeAction::Insert,
                 ArcadeKey::Service => ArcadeAction::None,
-            },
-            ArcadeStage::Docked => match key {
-                ArcadeKey::Left => {
-                    self.select_prev(boards);
-                    ArcadeAction::None
-                }
-                ArcadeKey::Right => {
-                    self.select_next(boards);
-                    ArcadeAction::None
-                }
-                ArcadeKey::Back => {
-                    // 第一次 B：卡带退回架上；第二次 B 才退出街机。
-                    self.back();
-                    ArcadeAction::None
-                }
-                ArcadeKey::Insert => ArcadeAction::Insert,
-                ArcadeKey::Favorite => ArcadeAction::Favorite,
-                ArcadeKey::Filter | ArcadeKey::Service => ArcadeAction::None,
             },
             _ => ArcadeAction::None,
         }
@@ -905,6 +952,34 @@ mod tests {
         std::fs::remove_file(root.join("BIOS/fbneo/neogeo.zip")).unwrap();
         std::fs::write(root.join("BIOS/neogeo.zip"), b"PK\x03\x04 bios").unwrap();
         assert_eq!(bios_state(root, Platform::Neogeo), BiosState::Present);
+    }
+
+    #[test]
+    fn the_grid_window_keeps_one_page_of_eight() {
+        assert_eq!(grid_window(0, 0), 0..0, "empty list");
+        assert_eq!(grid_window(0, 5), 0..5, "short first page");
+        assert_eq!(grid_window(7, 20), 0..8);
+        assert_eq!(grid_window(8, 20), 8..16, "the cursor moved to page 2");
+        assert_eq!(grid_window(19, 20), 16..20, "last page is short");
+        assert_eq!(grid_window(99, 20), 16..20, "out-of-range cursor");
+    }
+
+    #[test]
+    fn row_and_page_selection_step_four_and_eight() {
+        let mut screen = ArcadeScreen::new(Platform::Arcade);
+        screen.select_page(100, true);
+        assert_eq!(screen.index, 8);
+        screen.select_row(100, true);
+        assert_eq!(screen.index, 12);
+        screen.select_row(100, false);
+        assert_eq!(screen.index, 8);
+        screen.select_page(100, false);
+        assert_eq!(screen.index, 0);
+        assert_eq!(
+            screen.stage(),
+            ArcadeStage::Main,
+            "Main 里换选中项只排落槽，不换相位"
+        );
     }
 
     #[test]
