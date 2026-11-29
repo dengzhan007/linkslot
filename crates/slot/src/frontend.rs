@@ -1064,7 +1064,7 @@ impl Frontend {
             &[
                 ("B", slot_i18n::t(lang, "device.app.common.back")),
                 ("L1/R1", slot_i18n::t(lang, "device.app.arcade.select_boards")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.insert")),
+                ("A", slot_i18n::t(lang, "device.app.arcade.legend_insert")),
                 ("Y", slot_i18n::t(lang, "device.app.shelf.favorites")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
                 ("START", slot_i18n::t(lang, "device.app.arcade.service")),
