@@ -2270,6 +2270,24 @@ fn pad(s: &Session) -> u16 {
     s.emu().expect("no core in the slot").input().0
 }
 
+/// START belongs to the game while one runs: it must reach the pad and it must
+/// not put the arcade-only 「设备运行中不能开门」 toast on screen.
+#[test]
+fn start_in_a_running_game_reaches_the_pad_and_says_nothing() {
+    let d = common::tmp_root_with_md_carts(&["Sonic"]);
+    let mut s = session_playing(d.path());
+
+    s.feed([RawEvent::Down(Btn::Start)], 100);
+    assert_ne!(
+        pad(&s) & ButtonMask::START,
+        0,
+        "START did not reach the core"
+    );
+    assert_eq!(s.app().toast(), None, "START raised a toast in game");
+    s.feed([RawEvent::Up(Btn::Start)], 120);
+    assert_eq!(pad(&s) & ButtonMask::START, 0, "START stayed held");
+}
+
 #[test]
 fn md_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);

@@ -4388,16 +4388,18 @@ impl App {
 
     /// 开门（`Main` + START）。记录从 `Config/arcade.ini` 读；FREE PLAY 也从那里来。
     fn open_service(&mut self) {
-        let Phase::Arcade { screen } = &self.phase else {
-            return;
+        let (stage, platform, index) = match &self.phase {
+            Phase::Arcade { screen } => (screen.stage(), screen.platform, screen.index),
+            _ => return,
         };
-        if !crate::service::door_opens(screen.stage()) {
+        if !crate::service::door_opens(stage) {
+            // START is the cabinet's service key too: say why nothing opened.
+            self.hud.toast(Toast::ServiceBusy, self.now());
             return;
         }
-        let platform = screen.platform;
         let set = self
             .arcade_boards
-            .get(screen.index)
+            .get(index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
         let records = match self.root.as_deref() {
@@ -8747,10 +8749,10 @@ impl App {
             Phase::Service { .. } => self.service_input(action),
             Phase::Inserting { .. } if action == Action::Eject => self.eject(),
             Phase::Playing { .. } => match action {
-                // 设备运行中不能开门：只给一条 toast，按键吞掉。
-                Action::GbaDown(Btn::Start) => {
-                    self.hud.toast(Toast::ServiceBusy, self.now());
-                }
+                // START belongs to the game while one runs: the cabinet's service
+                // door is only on the cabinet screen.  It used to answer with the
+                // arcade-only 「设备运行中不能开门」 toast, which read as a mystery
+                // popup in a card game.
                 Action::GbaDown(Btn::L1) if self.shoulders_change_picture() => {
                     self.set_picture(VideoMode::Stretch)
                 }
