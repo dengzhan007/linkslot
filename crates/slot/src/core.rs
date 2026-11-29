@@ -177,8 +177,8 @@ fn open_named(
 /// Whether this machine's core has to be told its pads carry six buttons.
 ///
 /// Only the Mega Drive: genesis_plus_gx emulates a 3-button pad unless the ROM
-/// header advertises the 6-button one, and then X/Y/Z — two of them on the face
-/// buttons, X/Z on the shoulders — silently do nothing.
+/// header advertises the 6-button one, and then C/Z — the two extra buttons on
+/// the shoulders — silently do nothing.
 pub fn six_button_pads(platform: Platform) -> bool {
     platform == Platform::Md
 }

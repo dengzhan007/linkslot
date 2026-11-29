@@ -294,7 +294,7 @@ impl Session {
             if let RawEvent::Up(Btn::Select) = ev {
                 self.app.set_select_held(false);
             }
-            // The MD six-button X/Z and the SFC's own L/R reach the game as
+            // The MD six-button C/Z and the SFC's own L/R reach the game as
             // plain shoulders; SELECT+L2/R2 is the picture chord on both. Claim
             // it before the shortcut table: SELECT+L2/R2 are the GB palette
             // shortcuts, and SELECT+L1/R1 must stay the load/save-state pair.
@@ -1042,7 +1042,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         };
         emu.set_volume(self.app.output_volume());
         // The Super Famicom has real X/Y buttons, so they go to the core like
-        // the Mega Drive's six-button X/Z instead of becoming turbo A/B.  Only
+        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  Only
         // the Famicom (and the Game Boys) still use X/Y as the turbo keys.
         let direct_xy = matches!(platform, Platform::Md | Platform::Sfc);
         emu.set_direct_xy(direct_xy);

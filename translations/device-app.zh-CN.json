@@ -65,7 +65,7 @@
     "device.app.help.game_menu": "游戏菜单：M",
     "device.app.help.gb_video": "GB / GBC 显示：L1 拉伸；R1 原始比例",
     "device.app.help.link": "联机菜单：SELECT + M",
-    "device.app.help.md_video": "MD 显示：按住 SELECT 再按 L2 铺满高度 / R2 原始比例；普通 L1/R1 是 MD 的 X/Z，SELECT+L1/R1 是即时读/存档",
+    "device.app.help.md_video": "MD 显示：按住 SELECT 再按 L2 铺满高度 / R2 原始比例；普通 L1/R1 是 MD 的 C/Z，SELECT+L1/R1 是即时读/存档",
     "device.app.help.palette_back": "上一个 GB 调色板：{keys}",
     "device.app.help.palette_next": "下一个 GB 调色板：{keys}",
     "device.app.help.rewind": "倒带（按住）：{keys}",
