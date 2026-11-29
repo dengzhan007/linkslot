@@ -499,6 +499,34 @@ fn cdir(path: &Path) -> Result<CString, CoreError> {
         .map_err(|_| CoreError::Load(format!("{} contains a nul", path.display())))
 }
 
+/// Tell the core, in the copy of the ROM it is handed, that the cartridge
+/// carries a six-button pad.
+///
+/// Genesis Plus GX picks the default Mega Drive pad from the ROM header's
+/// peripherals list (offset `0x190`, codes `"J"` = 3-button, `"6"` = six-button)
+/// whenever the frontend did not force a device.  A header that only advertises
+/// `"J"` therefore leaves the game on a three-button pad and X/Y/Z never reach
+/// it, no matter what `set_controller_port_device` asked for.  The code is added
+/// to the in-memory copy only; the file on disk is untouched.
+fn advertise_md_six_button(rom: &mut [u8]) {
+    const CONSOLE: usize = 0x100;
+    const PERIPHERALS: usize = 0x190;
+    const PERIPHERALS_LEN: usize = 14;
+    if rom.len() < PERIPHERALS + PERIPHERALS_LEN {
+        return;
+    }
+    if &rom[CONSOLE..CONSOLE + 4] != b"SEGA" {
+        return;
+    }
+    let field = &mut rom[PERIPHERALS..PERIPHERALS + PERIPHERALS_LEN];
+    if field.contains(&b'6') {
+        return;
+    }
+    if let Some(slot) = field.iter_mut().find(|byte| **byte == b' ' || **byte == 0) {
+        *slot = b'6';
+    }
+}
+
 impl LibretroCore {
     pub fn open(dylib: &Path) -> Result<Self, CoreError> {
         let dir = dylib.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -756,7 +784,18 @@ impl RetroCore for LibretroCore {
         self.host.memory_regions.clear();
         self.unload();
         self.state_size = None;
-        self.rom = std::fs::read(rom)?;
+        // Select the six-button pad before the ROM loads: Genesis Plus GX copies
+        // `config.input[].padtype` into its live input table while
+        // `retro_load_game` runs, so a device set afterwards only updates the
+        // config and the game keeps the three-button pad (X/Y/Z go dead).
+        if self.six_button {
+            self.apply_port_devices();
+        }
+        let mut bytes = std::fs::read(rom)?;
+        if self.six_button {
+            advertise_md_six_button(&mut bytes);
+        }
+        self.rom = bytes;
         self.rom_path = Some(
             CString::new(rom.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
@@ -2122,5 +2161,45 @@ mod mapping_tests {
         let masked = region(0x0200_0000, 0x0F00_0000, 0, 0x40_000);
         assert_eq!(region_mapped_address(&masked, 0x0200_0004), Some(4));
         assert_eq!(region_mapped_address(&masked, 0x0300_0000), None);
+    }
+}
+
+#[cfg(test)]
+mod md_header_tests {
+    use super::advertise_md_six_button;
+
+    fn header(peripherals: &[u8; 14]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x400];
+        rom[0x100..0x104].copy_from_slice(b"SEGA");
+        rom[0x190..0x19E].copy_from_slice(peripherals);
+        rom
+    }
+
+    #[test]
+    fn a_three_button_header_gets_the_six_button_code() {
+        let mut rom = header(b"J             ");
+        advertise_md_six_button(&mut rom);
+        assert!(
+            rom[0x190..0x19E].contains(&b'6'),
+            "the header has to advertise the six-button pad: {:?}",
+            &rom[0x190..0x19E]
+        );
+        assert_eq!(&rom[0x190..0x191], b"J", "the 3-button code must stay");
+    }
+
+    #[test]
+    fn a_header_that_already_advertises_six_is_left_alone() {
+        let mut rom = header(b"J6            ");
+        advertise_md_six_button(&mut rom);
+        assert_eq!(&rom[0x190..0x19E], b"J6            ");
+    }
+
+    #[test]
+    fn non_sega_data_is_not_touched() {
+        let mut rom = vec![0u8; 0x400];
+        rom[0x190..0x19E].fill(b' ');
+        let before = rom.clone();
+        advertise_md_six_button(&mut rom);
+        assert_eq!(rom, before);
     }
 }
