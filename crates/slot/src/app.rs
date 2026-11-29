@@ -339,6 +339,9 @@ const SHORTCUT_CAPTURE: u8 = 8;
 /// the shortcut keys and 11..14 the help pages, so this one takes 15.
 const TRANSFER_CONTENT: u8 = 15;
 const SHORTCUT_CLEAR: u8 = 9;
+/// How many START presses per cart get the 「START 是暂停键」 hint.
+const START_HINTS: u8 = 2;
+
 /// 按键映射：等待按键。
 const CONTROL_CAPTURE: u8 = 16;
 /// 按键映射：确认这个键。
@@ -2150,6 +2153,10 @@ pub struct App {
     quick_menu_faces: Option<QuickMenuFaces>,
     /// Faces for the chords drawn on the mapping rows.
     quick_chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
+    /// START is the pause key in most games and the frozen picture says nothing:
+    /// teach it for the first couple of presses of each cart.
+    start_hint_cart: Option<String>,
+    start_hints_left: u8,
     /// 机种 names for the 按键映射 page's chip: default first, then
     /// `Platform::ALL` in order.
     quick_platform_faces: Vec<(TexId, u32, u32)>,
@@ -2968,6 +2975,9 @@ impl App {
             clock_faces: None,
             quick_menu_faces: None,
             quick_chord_values: Vec::new(),
+            start_hint_cart: None,
+            start_hints_left: START_HINTS,
+
             quick_platform_faces: Vec::new(),
             quick_clock_faces: None,
             quick_mods_faces: None,
@@ -6884,6 +6894,25 @@ impl App {
     /// 240x160, or a Famicom's 256x224. Everything picture-shaped downstream is
     /// a ratio of this — the picture rect, the source rect, the texture the
     /// compositor sizes — so it is answered in one place.
+    /// Whether this START press should explain itself.  True for the first
+    /// couple of presses of each cart on a console handheld; the cabinet's
+    /// boards keep their own legend.
+    fn start_pause_hint(&mut self) -> bool {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            return false;
+        }
+        let cart = self.seated_cart().map(|cart| cart.stem.clone());
+        if cart != self.start_hint_cart {
+            self.start_hint_cart = cart;
+            self.start_hints_left = START_HINTS;
+        }
+        if self.start_hints_left == 0 {
+            return false;
+        }
+        self.start_hints_left -= 1;
+        true
+    }
+
     /// The noisy diagnostic lines (`slot: input:`, `slot: toast:`) only go to
     /// `slot.log` when `Config/log_level.txt` says debug.  The low-volume ones
     /// (version at boot, a custom shortcut firing, a state being written) stay
@@ -7599,6 +7628,7 @@ impl App {
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
+        rows.push(slot_i18n::t(lang, "device.app.help.start_pause").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.chord").to_string());
         rows
@@ -8752,7 +8782,13 @@ impl App {
                 // START belongs to the game while one runs: the cabinet's service
                 // door is only on the cabinet screen.  It used to answer with the
                 // arcade-only 「设备运行中不能开门」 toast, which read as a mystery
-                // popup in a card game.
+                // popup in a card game.  It now explains itself instead: in most
+                // games START pauses, and a frozen picture reads as broken keys.
+                Action::GbaDown(Btn::Start) => {
+                    if self.start_pause_hint() {
+                        self.hud.toast(Toast::StartPauses, self.now());
+                    }
+                }
                 Action::GbaDown(Btn::L1) if self.shoulders_change_picture() => {
                     self.set_picture(VideoMode::Stretch)
                 }

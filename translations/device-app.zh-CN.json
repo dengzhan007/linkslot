@@ -58,6 +58,7 @@
     "device.app.help.brightness_down": "降低亮度：{keys}",
     "device.app.help.brightness_up": "提高亮度：{keys}",
     "device.app.help.cheats": "金手指：M → 金手指",
+    "device.app.help.start_pause": "START 在多数游戏里是暂停/继续：画面不动、方向键没反应时，多半是按了暂停",
     "device.app.help.chord": "SELECT 组合：按住后在 0.6 秒内按另一键",
     "device.app.help.colour": "色彩校正开关：{keys}",
     "device.app.help.exit": "保存并退出：按住 M 约一秒",

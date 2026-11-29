@@ -61,6 +61,7 @@
     "device.quick.help.brightness": "SELECT + 上 / 下：提高 / 降低亮度",
     "device.quick.help.cheats": "金手指：上下选择，A 开关，左右翻页，B 返回",
     "device.quick.help.cheats_default": "金手指默认关闭；重进游戏需开启；gpSP最多20项",
+    "device.toast.start_pauses": "START：多数游戏里是暂停 / 继续",
     "device.quick.help.chord": "SELECT 组合：按住后在0.6秒内按另一键",
     "device.quick.help.colour": "SELECT + Y：开关色彩校正",
     "device.quick.help.fast_forward": "按住 R2 快进；双击锁定，再按解除",

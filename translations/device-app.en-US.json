@@ -58,6 +58,7 @@
     "device.app.help.brightness_down": "Dimmer: {keys}",
     "device.app.help.brightness_up": "Brighter: {keys}",
     "device.app.help.cheats": "Cheats: M → Cheats",
+    "device.app.help.start_pause": "START is pause/resume in most games: if the picture is still and the D-pad does nothing, the game is paused",
     "device.app.help.chord": "SELECT chords: hold SELECT, then press the other key within 0.6 s",
     "device.app.help.colour": "Toggle colour correction: {keys}",
     "device.app.help.exit": "Save and exit: hold M for about a second",
