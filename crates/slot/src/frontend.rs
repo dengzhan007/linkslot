@@ -4440,7 +4440,7 @@ impl UiFaces {
                 .collect(),
             quick_titles: std::array::from_fn(|index| quick_title_face(index, lang)),
             quick_page_metas: std::array::from_fn(|index| {
-                quick_page_meta_face(QuickRow::page_len_at(index))
+                quick_page_meta_face(index, QuickRow::QUICK_PAGES)
             }),
             quick_platform_chips: QuickRow::CONTROL_PLATFORMS
                 .iter()

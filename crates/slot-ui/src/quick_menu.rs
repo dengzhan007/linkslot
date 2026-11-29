@@ -522,14 +522,6 @@ impl QuickRow {
         slot_i18n::t(lang, Self::PAGE_KEYS[index])
     }
 
-    /// Number of rows on page `index`; the header prints this as `SETTINGS / 06`.
-    pub fn page_len_at(index: usize) -> usize {
-        QuickRow::ALL
-            .iter()
-            .find(|row| row.page_index() == index)
-            .map_or(0, |row| row.page().len())
-    }
-
     pub fn index(self) -> usize {
         self as usize
     }
@@ -1470,10 +1462,13 @@ pub fn quick_title_face(index: usize, lang: Language) -> UndoFace {
     )
 }
 
-/// Right-aligned page coordinate, e.g. `SETTINGS / 06`.
-pub fn quick_page_meta_face(count: usize) -> UndoFace {
+/// Right-aligned page coordinate, e.g. `03 / 12` (current page / total pages).
+/// The page name already sits on the left of the header, so the right side is
+/// just a language-neutral position marker.
+pub fn quick_page_meta_face(page: usize, total: usize) -> UndoFace {
+    let total = total.max(1);
     quick_text_face_at(
-        &format!("SETTINGS / {:02}", count),
+        &format!("{:02} / {:02}", page.min(total - 1) + 1, total),
         [0x74, 0x74, 0x7C],
         14.0,
         12.0,
@@ -1619,7 +1614,7 @@ pub struct QuickMenuFaces {
     pub icons: Vec<[(TexId, u32, u32); 2]>,
     /// One title per page, indexed by `QuickRow::page_index`.
     pub titles: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
-    /// Per-page `SETTINGS / NN` coordinate.
+    /// Per-page `03 / 12` coordinate.
     pub page_metas: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
     /// 01–07 row index faces.
     pub numbers: Vec<(TexId, u32, u32)>,
