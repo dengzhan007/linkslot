@@ -128,7 +128,7 @@ pub fn board_rects(area: Rect, window: Range<usize>, len: usize) -> Vec<(usize, 
 
 /// 面板里最大的 4:3 内接矩形（居中）。
 pub fn crt_rect(panel: Rect) -> Rect {
-    const ASPECT: f32 = 5.0 / 4.0;
+    const ASPECT: f32 = 4.0 / 3.0;
     let inner = panel.inset(4.0);
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return inner;
@@ -241,7 +241,7 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
         front.x + front.w * 0.06,
         body.y + body.h * 0.035,
         front.w * 0.88,
-        (body.h * 0.125).max(8.0),
+        (body.h * 0.100).max(8.0),
     );
     let speaker = Rect::new(
         front.x + front.w * 0.30,
@@ -249,14 +249,14 @@ pub fn preview_parts(rect: Rect) -> PreviewParts {
         front.w * 0.40,
         0.0,
     );
-    // 4:3 玻璃：面板高度按宽度算，但上限卡在机身高的 44%，给下面的台面 /
-    // 投币门 / JAMMA 条留位置。喇叭格栅已经去掉，屏幕直接从 marquee 下面
-    // 开始，玻璃比原来高一截，画面按 4:3 等比放大。
+    // 4:3 玻璃：marquee 收窄一点、屏幕直接从它下面开始，面板高度按宽度算，
+    // 上限 47% 机身（给台面/投币门/JAMMA 条留位置）。玻璃比原来高一截，
+    // 4:3 的封面/视频正好铺满。
     let screen_w = front.w * 0.94;
-    let screen_h = (screen_w * 3.0 / 4.0).min(body.h * 0.44);
+    let screen_h = (screen_w * 3.0 / 4.0).min(body.h * 0.47);
     let screen_panel = Rect::new(
         front.x + front.w * 0.03,
-        marquee.bottom() + body.h * 0.030,
+        marquee.bottom() + body.h * 0.020,
         screen_w,
         screen_h,
     );
