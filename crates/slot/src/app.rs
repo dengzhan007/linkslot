@@ -3924,6 +3924,10 @@ impl App {
         self.slot_letter = None;
         self.shelf_named = None;
         self.name_pending = true;
+        // 柜子不再单独占一页：切到柜子就直接进街机主界面。
+        if let Some(platform) = self.shelves[to].0.cabinet() {
+            self.enter_arcade(platform);
+        }
     }
 
     fn jump_letter(&mut self, dir: i32) {
@@ -4099,12 +4103,12 @@ impl App {
     /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
     /// 这样街机界面里的 L1/R1 和其他机种的手感完全一样。
     fn switch_arcade_machine(&mut self, by: i32) {
-        // 没有别的可选机种时留在柜子里，不要白白退出街机。
-        if self.next_shelf(by).is_none() {
+        let Some(to) = self.next_shelf(by) else {
             return;
-        }
-        self.exit_arcade();
-        self.switch_shelf(by);
+        };
+        // 先离开街机相位；`show_shelf` 遇到柜子会直接进入另一个街机机种。
+        self.phase = Phase::Shelf;
+        self.show_shelf(to);
     }
 
     /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
@@ -4318,9 +4322,39 @@ impl App {
 
     /// 主界面退出（B）：只回书架，不动书架的光标与选中项。
     fn exit_arcade(&mut self) {
-        if matches!(self.phase, Phase::Arcade { .. }) {
-            self.phase = Phase::Shelf;
+        if !matches!(self.phase, Phase::Arcade { .. }) {
+            return;
         }
+        // 柜子不再单独占一页：回书架时落到最近的卡带架；整张卡只有街机游戏
+        // 时没有别处可去，就留在街机界面。
+        if self
+            .shelves
+            .get(self.shelf_at)
+            .is_some_and(|(rack, _)| rack.is_cabinet())
+        {
+            let Some(at) = self.nearest_cart_shelf() else {
+                return;
+            };
+            self.show_shelf(at);
+        }
+        self.phase = Phase::Shelf;
+    }
+
+    /// 离当前柜子最近的、有卡的卡带架（跳过柜子和空架）。
+    fn nearest_cart_shelf(&self) -> Option<usize> {
+        let len = self.shelves.len();
+        if len == 0 {
+            return None;
+        }
+        for step in 1..=len {
+            for at in [(self.shelf_at + step) % len, (self.shelf_at + len - step) % len] {
+                if self.shelves[at].0.is_cabinet() || self.shelves[at].1.carts.is_empty() {
+                    continue;
+                }
+                return Some(at);
+            }
+        }
+        None
     }
 
     /// 服务门要显示的文字（`frontend` 光栅化）。只算字符串，不碰 `Draw`。
@@ -12766,6 +12800,16 @@ impl App {
         // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
+        }
+        // 柜子不再单独占一页：停在柜子上就直接进街机主界面（快速菜单暂停时除外）。
+        if self.arcade_paused.is_none() && matches!(self.phase, Phase::Shelf) {
+            if let Some(platform) = self
+                .shelves
+                .get(self.shelf_at)
+                .and_then(|(rack, _)| rack.cabinet())
+            {
+                self.enter_arcade(platform);
+            }
         }
         self.achievement_tick();
         self.notice_tick();
@@ -24405,7 +24449,7 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaDown(Btn::Up));
         assert_eq!(board_index(&app), 0, "↑ did not move a row back");
 
-        // L1/R1：和书架一致——退出柜子，切到相邻机种。
+        // L1/R1：和书架一致——切到相邻机种；相邻是另一台柜子时直接进那台街机。
         let mut app = cabinet_app();
         app.hosted = vec![Platform::Arcade, Platform::Neogeo];
         app.library.push(cart(Platform::Neogeo, "mslug"));
@@ -24415,21 +24459,42 @@ mod arcade_key_tests {
             .iter()
             .position(|(rack, _)| rack.cabinet() == Some(Platform::Arcade))
             .expect("the arcade cabinet rack");
-        let before = app.shelf_at;
         app.arcade_input(Action::GbaDown(Btn::R1));
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Neogeo),
+            other => panic!("R1 did not switch to the other cabinet: {other:?}"),
+        }
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(screen.platform, Platform::Arcade),
+            other => panic!("L1 did not switch back: {other:?}"),
+        }
+    }
+
+    /// 柜子页不再单独显示：从街机界面按 B 退出时落到最近的卡带架。
+    #[test]
+    fn leaving_the_arcade_lands_on_a_cart_shelf() {
+        let mut app = cabinet_app();
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.cabinet() == Some(Platform::Arcade))
+            .expect("the arcade cabinet rack");
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+        app.arcade_input(Action::GbaUp(Btn::B));
         assert!(
             matches!(app.phase, Phase::Shelf),
-            "R1 did not leave the cabinet: {:?}",
+            "B did not leave the cabinet: {:?}",
             app.phase
         );
-        assert_ne!(app.shelf_at, before, "R1 did not switch the machine");
-
-        // 回街机再按 L1：方向相反。
-        app.enter_arcade(Platform::Arcade);
-        let before = app.shelf_at;
-        app.arcade_input(Action::GbaDown(Btn::L1));
-        assert!(matches!(app.phase, Phase::Shelf), "L1 did not leave the cabinet");
-        assert_ne!(app.shelf_at, before, "L1 did not switch the machine");
+        assert!(
+            !app.shelves[app.shelf_at].0.is_cabinet(),
+            "leaving the arcade landed on the cabinet page"
+        );
     }
 
     #[test]
