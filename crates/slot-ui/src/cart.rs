@@ -1475,6 +1475,64 @@ fn line_height_offset(px: f32) -> f32 {
     text::line_height(px) * 0.78
 }
 
+/// 街机默认封面：沿用卡带默认标签的版式（暖纸底、左上机种码、右上 NO COVER、
+/// 居中标题、底部说明），按封面卡的尺寸烘一张。网格里没有封面的板子共用这一套
+/// 样子，只是内容换成了街机的（标题 / JAMMA PCB）。
+pub fn arcade_default_cover(title: &str, platform: Platform, w: u32, h: u32) -> Vec<u8> {
+    let (lw, lh) = (w.max(16), h.max(12));
+    let mut rgba = vec![0u8; (lw * lh * 4) as usize];
+    paint_warm_cover(&mut rgba, lw, lh, platform);
+    let Some(font) = text::label_font() else {
+        return rgba;
+    };
+    let cream = [0xff, 0xf4, 0xd9];
+    let muted = [0xd8, 0xcb, 0xb4];
+    // 左上：机种码；右上：NO COVER（和卡带默认标签同一个位置）。
+    let code = platform_code(platform);
+    let code_layout = text::fit(font, code, lw as f32 * 0.30, 1, 6.0, 5.0);
+    paint_text(&mut rgba, lw, lh, &code_layout, cream, 12.0, 16.0);
+    let no_cover = text::fit(font, "NO COVER", lw as f32 * 0.36, 1, 5.0, 3.0);
+    let no_cover_w = no_cover
+        .lines
+        .first()
+        .map_or(0.0, |line| text::line_width(font, line, no_cover.px, no_cover.tracking));
+    paint_text(
+        &mut rgba,
+        lw,
+        lh,
+        &no_cover,
+        muted,
+        (lw as f32 - 10.0 - no_cover_w).max(8.0),
+        16.0,
+    );
+    // 居中：游戏标题（最多两行，长标题自动缩）。
+    let title = text::fit_box(
+        font,
+        title,
+        lw as f32 * 0.86,
+        lh as f32 * 0.46,
+        2,
+        11.0,
+        8.0,
+    );
+    let line_h = text::line_height(title.px);
+    let block_h = line_h * title.lines.len() as f32;
+    let top = ((lh as f32 - block_h) * 0.5 - 2.0).max(24.0);
+    paint_text(
+        &mut rgba,
+        lw,
+        lh,
+        &title,
+        cream,
+        12.0,
+        top + line_height_offset(title.px),
+    );
+    // 底部：这块板子是 JAMMA PCB（对应卡带默认标签的 GAME TITLE 位置）。
+    let sub = text::fit(font, "JAMMA PCB", lw as f32 * 0.86, 1, 5.0, 4.0);
+    paint_text(&mut rgba, lw, lh, &sub, muted, 12.0, lh as f32 - 9.0);
+    rgba
+}
+
 fn platform_code(platform: Platform) -> &'static str {
     match platform {
         Platform::Gba => "GBA",
