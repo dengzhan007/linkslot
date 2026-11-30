@@ -10,6 +10,20 @@ fn dylib_for(core: Core) -> std::path::PathBuf {
         .join(slot::core::dylib_name(core))
 }
 
+/// The FC core may have been built into the workspace target for the desktop
+/// tests instead of copied to `vendor/`.  Prefer the vendored binary, then the
+/// debug build.
+fn fc_dylib_for_test() -> Option<std::path::PathBuf> {
+    let vendored = dylib_for(Core::Nes);
+    if vendored.exists() {
+        return Some(vendored);
+    }
+    let debug = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .join(slot::core::dylib_name(Core::Nes));
+    debug.exists().then_some(debug)
+}
+
 fn every_serial_mode() -> Vec<&'static str> {
     let carts = [
         ("BPEE", "POKEMON EMER"),
@@ -109,6 +123,42 @@ fn both_cores_declare_a_colour_correction_option() {
             which.as_str()
         );
     }
+}
+
+#[test]
+fn a_famicom_four_player_room_asks_for_four_pads() {
+    let _g = common::core_lock();
+    let Some(path) = fc_dylib_for_test() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let mut core = LibretroCore::open(&path).expect("open fceumm");
+    assert!(!core.four_player(), "fceumm started in a four-pad room");
+    slot::core::apply_link_options(
+        &mut core,
+        Core::Nes,
+        slot::core::LinkSetup::FcFourPlayer,
+    );
+    assert!(core.four_player(), "the Famicom four-pad flag was not set");
+}
+
+#[test]
+fn only_fceumm_gets_the_famicom_four_pad_flag() {
+    let _g = common::core_lock();
+    let Some(path) = fc_dylib_for_test() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let mut core = LibretroCore::open(&path).expect("open fceumm");
+    slot::core::apply_link_options(
+        &mut core,
+        Core::Nestopia,
+        slot::core::LinkSetup::FcFourPlayer,
+    );
+    assert!(
+        !core.four_player(),
+        "Nestopia was promised a Famicom four-pad path"
+    );
 }
 
 #[test]
