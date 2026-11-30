@@ -7,7 +7,7 @@ use glutin::context::{
 use glutin::display::{Display, GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use raw_window_handle::HasWindowHandle;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::{c_void, CString};
 use std::num::NonZeroU32;
 use winit::event_loop::ActiveEventLoop;
@@ -96,6 +96,27 @@ impl HostSurface {
     /// last frame even after the game and its link peers have moved on;
     /// briefly changing visibility makes the compositor pick up the new one.
     pub fn nudge_present(&self) {
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hwnd: isize, command: i32) -> i32;
+                fn SetForegroundWindow(hwnd: isize) -> i32;
+            }
+            const SW_HIDE: i32 = 0;
+            const SW_SHOW: i32 = 5;
+            if let Ok(handle) = self.window.window_handle() {
+                if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                    let hwnd = win.hwnd.get();
+                    unsafe {
+                        ShowWindow(hwnd, SW_HIDE);
+                        ShowWindow(hwnd, SW_SHOW);
+                        SetForegroundWindow(hwnd);
+                    }
+                    return;
+                }
+            }
+        }
         self.window.set_visible(false);
         self.window.set_visible(true);
         self.window.focus_window();
