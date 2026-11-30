@@ -321,6 +321,13 @@ impl RoomClient {
             if let Some((frame, pads)) = cable::decode_pads(&buf) {
                 if frame >= self.cable.frame() {
                     self.pads.insert(frame, pads);
+                } else {
+                    crate::link_log::debug(format!(
+                        "room: client seat={} dropped old pads frame={} current={}",
+                        self.seat,
+                        frame,
+                        self.cable.frame()
+                    ));
                 }
                 continue;
             }
@@ -345,6 +352,11 @@ impl RoomClient {
         // the host's hello says this is the same game.
         if !self.cable.primed() && self.cable.may_run() {
             if let Some(state) = self.cable.take_state() {
+                crate::link_log::debug(format!(
+                    "room: client seat={} applying state bytes={}",
+                    self.seat,
+                    state.len()
+                ));
                 let Some((cart_state, sav)) = cable::decode_single_payload(&state) else {
                     self.failed = true;
                     return ClientStep::Failed;
@@ -362,6 +374,11 @@ impl RoomClient {
                 self.cable.prime();
                 self.transport
                     .send(NETPACKET_RELIABLE, &cable::ready_packet());
+                crate::link_log::debug(format!(
+                    "room: client seat={} state applied frame={}",
+                    self.seat,
+                    self.cable.frame()
+                ));
             }
         }
         if !self.cable.primed() {

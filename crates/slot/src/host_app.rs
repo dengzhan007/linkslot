@@ -47,6 +47,15 @@ impl ApplicationHandler for Slot {
         self.gfx = Some((surface, compositor));
     }
 
+    fn about_to_wait(&mut self, _events: &ActiveEventLoop) {
+        // The game loop is driven by RedrawRequested, which Windows can stop
+        // delivering for an occluded window.  Keep one request alive so the
+        // next focus/occlusion change repaints the current frame.
+        if let Some((surface, _)) = &self.gfx {
+            surface.request_redraw();
+        }
+    }
+
     fn window_event(&mut self, events: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.input.on_window_event(&event);
         let Some((surface, compositor)) = self.gfx.as_mut() else {
@@ -55,6 +64,13 @@ impl ApplicationHandler for Slot {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => surface.resize(size),
+            // An occluded window stops receiving RedrawRequested while the
+            // game keeps running (a link peer is a good example).  Ask for a
+            // fresh frame as soon as it comes back instead of leaving the
+            // last pre-link picture on screen.
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                surface.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 let began = Instant::now();
                 self.frontend.render(compositor, surface.window_size());

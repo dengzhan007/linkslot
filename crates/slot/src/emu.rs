@@ -1141,8 +1141,15 @@ impl Worker {
                     if let Some(runtime) = room.as_mut() {
                         match runtime {
                             RoomRuntime::Host(room) => match room.step(&mut *core, input) {
-                                HostStep::Ran { .. } => {
-                                    self.shared.linked.fetch_add(1, Ordering::Relaxed);
+                                HostStep::Ran { frame, pads } => {
+                                    let linked =
+                                        self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if linked % 60 == 0 {
+                                        crate::link_log::debug(format!(
+                                            "room: host frame={frame} linked={linked} pads={:?}",
+                                            pads.map(|pad| pad.0)
+                                        ));
+                                    }
                                 }
                                 HostStep::Waiting => {
                                     stalled = true;
@@ -1160,8 +1167,16 @@ impl Worker {
                                 }
                             },
                             RoomRuntime::Client(room) => match room.step(&mut *core, input) {
-                                ClientStep::Ran { .. } => {
-                                    self.shared.linked.fetch_add(1, Ordering::Relaxed);
+                                ClientStep::Ran { frame, pads } => {
+                                    let linked =
+                                        self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if linked % 60 == 0 {
+                                        crate::link_log::debug(format!(
+                                            "room: client seat={} frame={frame} linked={linked} pads={:?}",
+                                            room.seat(),
+                                            pads.map(|pad| pad.0)
+                                        ));
+                                    }
                                 }
                                 ClientStep::Waiting => {
                                     stalled = true;
