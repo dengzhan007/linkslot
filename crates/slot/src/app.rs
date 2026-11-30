@@ -8113,6 +8113,12 @@ impl App {
         );
     }
 
+    /// A roster announces the cart name truncated to 32 bytes, so a joiner
+    /// cannot compare it byte-for-byte with its own full stem.
+    fn same_announced_cart(own: &str, name: &str) -> bool {
+        own == name || own.starts_with(name) || name.starts_with(own)
+    }
+
     /// The four-card room page, when this is a four-pad room.
     pub fn room_panel_view(&self) -> Option<slot_ui::room_panel::RoomPanelView> {
         if !self.room_panel_open()
@@ -8205,7 +8211,10 @@ impl App {
                         .or(peer.game_name.as_deref());
                     let agrees = peer.game.as_ref().is_some_and(|game| {
                         identity.as_ref().is_some_and(|own| own.agrees(game))
-                    }) || (peer.game.is_none() && own == game_name);
+                    }) || (peer.game.is_none()
+                        && own
+                            .zip(game_name)
+                            .is_some_and(|(own, name)| Self::same_announced_cart(own, name)));
                     let (status, state) = if peer.ready {
                         (
                             slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
