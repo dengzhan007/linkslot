@@ -244,9 +244,10 @@ if ($python) {
         --version $version --commit $hash --upstream 'slot-1.6.0' --build-date $buildDate
     if ($LASTEXITCODE -ne 0) { Warn 'version.json 生成失败' }
     if ($Zip) {
-        $zip = Join-Path $root "artifacts\linkslot-v$version-windows.zip"
-        & $python 'build/package.py' --dir $outDir --out $zip
-        if ($LASTEXITCODE -ne 0) { Warn 'zip 打包失败' } else { Say "已打包 $zip" }
+        # 注意：PowerShell 变量名不区分大小写，局部名不能叫 $zip（会撞上 -Zip 开关）。
+        $zipPath = Join-Path $root "artifacts\linkslot-v$version-windows.zip"
+        & $python 'build/package.py' --dir $outDir --out $zipPath
+        if ($LASTEXITCODE -ne 0) { Warn 'zip 打包失败' } else { Say "已打包 $zipPath" }
     }
 } else {
     Warn '跳过 version.json 与 zip（无 python）'
