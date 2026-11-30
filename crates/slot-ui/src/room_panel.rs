@@ -56,7 +56,9 @@ pub struct RoomPanelView {
 /// even before the names are read.  P1 keeps the device accent red.
 pub fn seat_colour(seat: u8) -> [u8; 3] {
     match seat {
-        1 => sw::accent(),
+        // Fixed seat identity, not the theme accent: P1 must stay the same
+        // red on every link page and in both themes.
+        1 => [0xC4, 0x3B, 0x32],
         2 => [0x41, 0x8F, 0xD6],
         3 => [0x45, 0xB0, 0x72],
         4 => [0xC9, 0x9A, 0x3B],
