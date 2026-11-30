@@ -1610,6 +1610,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             self.room_wires = keep;
             self.room_join_at = None;
+            crate::link_log::warn(format!(
+                "room: host start ready={} kept={} wires={}",
+                ready.len(),
+                self.room_wires.len(),
+                self.room_wires.len()
+            ));
             if let Some(emu) = &self.emu {
                 emu.begin_room_host(ready, self.link_pairing());
                 self.room_attached = true;
@@ -1618,6 +1624,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 // armed, so it does not need the 2P handshake pause: that pause
                 // would also stop the state/READY exchange it is waiting for.
                 self.link_handshake = None;
+            } else {
+                crate::link_log::warn("room: host start had no emulator");
             }
         } else {
             let Some(host_game) = self.app.peer_game().cloned() else {
@@ -1627,6 +1635,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 return;
             }
             let (seat, wire) = self.room_wires.remove(0);
+            crate::link_log::warn(format!(
+                "room: joiner start seat={seat} host_game={:?} own={}",
+                host_game.name,
+                own.name
+            ));
             if let Some(emu) = &self.emu {
                 self.app.close_room_panel();
                 emu.enable_four_player(true);

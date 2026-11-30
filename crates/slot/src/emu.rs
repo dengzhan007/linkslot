@@ -875,6 +875,7 @@ impl Worker {
         let mut transport: Option<Box<dyn LinkChannel>> = None;
         let mut cable: Option<Cable> = None;
         let mut room: Option<RoomRuntime> = None;
+        let mut room_armed = false;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_tx = 0u32;
@@ -1129,6 +1130,14 @@ impl Worker {
                     turbo_frame = turbo_frame.wrapping_add(1);
                     core.set_frame_skip(!last);
                     let frame_began = Instant::now();
+                    let armed_now = room.as_ref().is_some_and(|runtime| runtime.armed());
+                    if armed_now != room_armed {
+                        room_armed = armed_now;
+                        crate::link_log::warn(format!(
+                            "room: armed={armed_now} linked={}",
+                            self.shared.linked.load(Ordering::Relaxed)
+                        ));
+                    }
                     if let Some(runtime) = room.as_mut() {
                         match runtime {
                             RoomRuntime::Host(room) => match room.step(&mut *core, input) {
@@ -1589,20 +1598,31 @@ impl Worker {
                 let payload = match core.serialize() {
                     Ok(state) => cable::single_payload(&state, core.save_ram().as_deref()),
                     Err(error) => {
-                        eprintln!("slot: room: the core would not serialize: {error}");
+                        crate::link_log::warn(format!(
+                            "room: the core would not serialize: {error}"
+                        ));
                         self.shared.link_lost.store(true, Ordering::Relaxed);
                         return;
                     }
                 };
-                eprintln!(
-                    "slot: room: host with {} joiners, {} bytes of state",
+                crate::link_log::warn(format!(
+                    "room: host opening with {} joiners, {} bytes of state",
                     joiners.len(),
                     payload.len()
-                );
+                ));
                 match RoomHost::new(pairing, joiners, &payload) {
-                    Ok(host) => *room = Some(RoomRuntime::Host(host)),
+                    Ok(host) => {
+                        crate::link_log::warn(format!(
+                            "room: host runtime open seats={} state={}",
+                            host.seat_count(),
+                            payload.len()
+                        ));
+                        *room = Some(RoomRuntime::Host(host));
+                    }
                     Err(error) => {
-                        eprintln!("slot: room: could not open the host room: {error:?}");
+                        crate::link_log::warn(format!(
+                            "room: could not open the host room: {error:?}"
+                        ));
                         self.shared.link_lost.store(true, Ordering::Relaxed);
                     }
                 }
@@ -1621,11 +1641,18 @@ impl Worker {
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 *cable = None;
                 *transport = None;
-                eprintln!("slot: room: joiner seat={seat} capacity={capacity}");
+                crate::link_log::warn(format!(
+                    "room: joiner opening seat={seat} capacity={capacity}"
+                ));
                 match RoomClient::new(seat, capacity, pairing, wire) {
-                    Ok(client) => *room = Some(RoomRuntime::Client(client)),
+                    Ok(client) => {
+                        crate::link_log::warn(format!("room: joiner runtime open seat={seat}"));
+                        *room = Some(RoomRuntime::Client(client));
+                    }
                     Err(error) => {
-                        eprintln!("slot: room: could not open the joiner room: {error:?}");
+                        crate::link_log::warn(format!(
+                            "room: could not open the joiner room: {error:?}"
+                        ));
                         self.shared.link_lost.store(true, Ordering::Relaxed);
                     }
                 }

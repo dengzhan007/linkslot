@@ -85,7 +85,7 @@
     "device.app.link.disconnect": "断开联机",
     "device.app.link.dropped_detail": "对方已断开连接 · 可继续游戏",
     "device.app.link.dropped_title": "联机已断开",
-    "device.app.link.capacity": "2/4 人",
+    "device.app.link.capacity": "切换 2/4 人",
     "device.app.link.capacity_four": "4 人",
     "device.app.link.capacity_two": "2 人",
     "device.app.link.core_mismatch_title": "核心不一致",
