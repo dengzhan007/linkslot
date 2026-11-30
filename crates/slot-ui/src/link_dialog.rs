@@ -12,7 +12,7 @@ use slot_gfx::{OUT_H, OUT_W};
 const DIALOG_W: f32 = 560.0;
 const DIALOG_H: f32 = 260.0;
 
-fn face(title: &str, heading: &str, body: &str, hint: &str) -> UndoFace {
+fn face(title: &str, heading: &str, body: &str, confirm: &str, cancel: &str) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
     kb::fill(
         &mut face,
@@ -77,18 +77,65 @@ fn face(title: &str, heading: &str, body: &str, hint: &str) -> UndoFace {
         3,
         sw::ink_dim(),
     );
-    kb::draw_box(
+    let button_y = y + 196.0;
+    let button_w = 226.0;
+    let primary_x = x + 48.0;
+    let secondary_x = x + DIALOG_W - 48.0 - button_w;
+    // Same filled pill as the room/link actions: the destructive choice is
+    // the only accent block, the safe choice is a neutral outlined pill.
+    sw::fill_round(
         &mut face,
-        hint,
+        primary_x,
+        button_y,
+        button_w,
+        40.0,
+        20.0,
+        rgba(sw::accent()),
+    );
+    draw_centred(&mut face, confirm, 16.0, primary_x + button_w / 2.0, button_y + 10.0, sw::ink());
+    sw::fill_round(
+        &mut face,
+        secondary_x,
+        button_y,
+        button_w,
+        40.0,
+        20.0,
+        sw::surface_border(),
+    );
+    sw::fill_round(
+        &mut face,
+        secondary_x + 1.0,
+        button_y + 1.0,
+        button_w - 2.0,
+        38.0,
+        19.0,
+        sw::surface(),
+    );
+    draw_centred(
+        &mut face,
+        cancel,
         16.0,
-        11.0,
-        x + 40.0,
-        y + 206.0,
-        DIALOG_W - 80.0,
-        30.0,
+        secondary_x + button_w / 2.0,
+        button_y + 10.0,
         sw::ink_dim(),
     );
     face
+}
+
+fn text_width(s: &str, px: f32) -> f32 {
+    let Some(font) = crate::text::label_font() else {
+        return 0.0;
+    };
+    crate::text::line_width(font, s, px, crate::text::tracking(px))
+}
+
+fn draw_centred(face: &mut UndoFace, text: &str, px: f32, cx: f32, top: f32, colour: [u8; 3]) {
+    let x = cx - text_width(text, px) / 2.0;
+    kb::draw_text(face, text, px, x.round(), top, colour);
+}
+
+fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
+    [r, g, b, 0xFF]
 }
 
 /// Confirm ending a live link from a long M press.
@@ -97,7 +144,8 @@ pub fn end_link(lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.app.link.ending_title"),
         slot_i18n::t(lang, "device.app.link.ending_question"),
         slot_i18n::t(lang, "device.app.link.ending_body"),
-        slot_i18n::t(lang, "device.app.link.ending_hint"),
+        slot_i18n::t(lang, "device.app.link.ending_confirm"),
+        slot_i18n::t(lang, "device.app.link.ending_cancel"),
     )
 }
 
@@ -107,7 +155,8 @@ pub fn cart_delete(lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.app.confirm.delete_again_title"),
         slot_i18n::t(lang, "device.app.confirm.delete_again_heading"),
         slot_i18n::t(lang, "device.app.confirm.delete_again_body"),
-        slot_i18n::t(lang, "device.app.confirm.delete_again_hint"),
+        slot_i18n::t(lang, "device.app.confirm.delete_again_confirm"),
+        slot_i18n::t(lang, "device.app.confirm.delete_again_cancel"),
     )
 }
 
