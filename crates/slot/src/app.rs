@@ -8003,6 +8003,12 @@ impl App {
         }
     }
 
+    /// A joiner reached a room that had already started.
+    pub fn room_late_join(&mut self) {
+        self.close_room_panel();
+        self.hud.toast(Toast::LinkEnded, self.now());
+    }
+
     /// Show the four-card room page unless another menu is already open.
     pub fn show_room_panel(&mut self) {
         if self.link_active()
@@ -22637,6 +22643,15 @@ impl App {
                     }
                     Some(RoomProgress::Peer(seat, mut link)) => {
                         crate::link_log::debug(format!("room peer seat={seat}"));
+                        if self.room_started {
+                            link.send(
+                                NETPACKET_RELIABLE,
+                                &crate::cable::seat_packet(seat, LinkCapacity::Four.count()),
+                            );
+                            link.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+                            self.starting = Some(starting);
+                            return;
+                        }
                         if !self.link_active() {
                             self.set_link_capacity(LinkCapacity::Four);
                             self.begin_link(0);

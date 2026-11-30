@@ -166,6 +166,9 @@ struct Shared {
     resume_refused: AtomicBool,
     sav_refused: AtomicBool,
     link_lost: AtomicBool,
+    /// A room seat left after its grace period; stored as seat + 1 so 0 means
+    /// "nothing".
+    room_seat_lost: AtomicU8,
     /// One end lost frame lockstep and asked both ends to re-arm the cable.
     link_resync: AtomicBool,
     linked: AtomicU64,
@@ -287,6 +290,7 @@ impl EmuHandle {
             resume_refused: AtomicBool::new(false),
             sav_refused: AtomicBool::new(false),
             link_lost: AtomicBool::new(false),
+            room_seat_lost: AtomicU8::new(0),
             link_resync: AtomicBool::new(false),
             linked: AtomicU64::new(0),
             peer_ended: AtomicBool::new(false),
@@ -366,6 +370,12 @@ impl EmuHandle {
 
     pub fn link_lost(&self) -> bool {
         self.shared.link_lost.load(Ordering::Relaxed)
+    }
+
+    /// The room host removed a seat after its grace period.
+    pub fn take_room_seat_lost(&self) -> Option<u8> {
+        let value = self.shared.room_seat_lost.swap(0, Ordering::Relaxed);
+        (value > 0).then(|| value - 1)
     }
 
     /// Take the "both ends must re-arm the cable" flag, if it was set.
@@ -1133,7 +1143,10 @@ impl Worker {
                                     crate::link_log::warn(format!(
                                         "room: host seat {seat} was lost"
                                     ));
-                                    self.shared.link_lost.store(true, Ordering::Relaxed);
+                                    self.shared.room_seat_lost.store(seat + 1, Ordering::Relaxed);
+                                    if room.seat_count() == 0 {
+                                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                                    }
                                     break;
                                 }
                             },
@@ -1507,6 +1520,7 @@ impl Worker {
             Cmd::BeginLink(client_id, t) => {
                 *room = None;
                 self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 link.clear();
@@ -1525,6 +1539,7 @@ impl Worker {
                     }
                 ));
                 self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
@@ -1564,6 +1579,7 @@ impl Worker {
             }
             Cmd::BeginRoomHost(joiners, pairing) => {
                 self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
@@ -1598,6 +1614,7 @@ impl Worker {
                 transport: wire,
             } => {
                 self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
@@ -1620,6 +1637,7 @@ impl Worker {
             }
             Cmd::EndLink => {
                 self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);

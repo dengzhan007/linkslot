@@ -215,6 +215,29 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
 }
 
 #[test]
+fn a_room_end_sends_a_late_joiner_back_to_the_game() {
+    let mut join = Pass::boot(fc_root("Mario").path());
+    join.playing();
+    join.session
+        .app_mut()
+        .set_link_capacity(LinkCapacity::Four);
+    join.session.app_mut().begin_link(1);
+    let (mut host_wire, join_wire) = wire_pair();
+    join.session.app_mut().accept_room_wire(1, join_wire);
+    host_wire.send(NETPACKET_RELIABLE, &slot::cable::room_end_packet());
+    join.step();
+
+    assert!(
+        !join.session.app().link_active(),
+        "the late joiner stayed in the room after ROOM_END"
+    );
+    assert!(
+        !join.session.app().room_panel_open(),
+        "the late joiner kept the room page open"
+    );
+}
+
+#[test]
 fn a_delayed_seat_still_joins_the_room() {
     let _g = common::core_lock();
     let old_core = std::env::var_os("SLOT_CORE");

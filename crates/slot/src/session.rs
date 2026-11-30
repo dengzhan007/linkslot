@@ -1438,6 +1438,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
         if self.room_attached {
             if let Some(emu) = &self.emu {
+                if let Some(seat) = emu.take_room_seat_lost() {
+                    crate::link_log::warn(format!("room: seat {seat} left after the grace"));
+                    self.app.room_peer_lost(seat);
+                }
                 if emu.link_lost() || emu.peer_ended() {
                     crate::link_log::warn("room: the shared cable ended");
                     self.end_room();
@@ -1472,6 +1476,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             } else if let Some(entries) = crate::cable::decode_roster(&frame) {
                 self.app.apply_room_roster(&entries);
             } else if crate::cable::is_room_end(&frame) {
+                if self.app.link_client_id() != Some(0) {
+                    self.app.room_late_join();
+                    self.end_room();
+                    return;
+                }
                 self.app.room_peer_lost(seat);
             }
         }

@@ -12,6 +12,7 @@
 //! packet lands.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use slot_retro::{ButtonMask, LinkChannel, RetroCore, NETPACKET_RELIABLE};
 
@@ -52,11 +53,17 @@ pub enum ClientStep {
     Failed,
 }
 
+/// How long a closed joiner seat is held before it is removed.  The core pauses
+/// while the seat is held, so a brief network hiccup does not cut a four-player
+/// round short.
+const LOST_GRACE: Duration = Duration::from_secs(2);
+
 struct HostSeat {
     seat: u8,
     cable: Cable,
     transport: Box<dyn LinkChannel>,
     closed: bool,
+    lost_at: Option<Instant>,
 }
 
 pub struct RoomHost {
@@ -99,6 +106,7 @@ impl RoomHost {
                 cable,
                 transport,
                 closed: false,
+                lost_at: None,
             });
         }
 
@@ -154,9 +162,10 @@ impl RoomHost {
             .and_then(|local| local.cable.peer_hello())
     }
 
-    /// Read every joiner wire.  Returns a lost seat once, when its wire closes.
+    /// Read every joiner wire.  A closed wire is held for [`LOST_GRACE`], then
+    /// removed; the return value names the seat that just left (if any).
     pub fn pump(&mut self) -> Option<u8> {
-        let mut lost = None;
+        let now = Instant::now();
         for seat in &mut self.seats {
             while let Some(frame) = seat.transport.try_recv() {
                 if cable::is_control(&frame) {
@@ -166,8 +175,25 @@ impl RoomHost {
             }
             if !seat.closed && seat.transport.is_closed() {
                 seat.closed = true;
-                lost.get_or_insert(seat.seat);
+                seat.lost_at = Some(now);
             }
+        }
+        let mut lost = None;
+        let mut keep = Vec::with_capacity(self.seats.len());
+        for seat in self.seats.drain(..) {
+            let gone = seat
+                .lost_at
+                .is_some_and(|at| at.elapsed() >= LOST_GRACE);
+            if gone {
+                lost.get_or_insert(seat.seat);
+            } else {
+                keep.push(seat);
+            }
+        }
+        self.seats = keep;
+        if let Some(seat) = lost {
+            let packet = cable::seat_lost_packet(seat);
+            self.send_all(&packet);
         }
         lost
     }
@@ -401,8 +427,45 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_closed_seat_is_held_for_the_grace_then_removed() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(hello),
+            vec![
+                (1, Box::new(ClosedWire)),
+                (2, Box::new(LoopbackWire)),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(host.seat_count(), 2);
+        assert_eq!(host.pump(), None, "the seat was dropped before the grace");
+        std::thread::sleep(LOST_GRACE + Duration::from_millis(20));
+        assert_eq!(host.pump(), Some(1), "the closed seat was not removed");
+        assert_eq!(host.seat_count(), 1);
+    }
+
     #[derive(Default)]
     struct LoopbackWire;
+
+    struct ClosedWire;
+
+    impl LinkChannel for ClosedWire {
+        fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+        fn is_closed(&self) -> bool {
+            true
+        }
+    }
 
     impl LinkChannel for LoopbackWire {
         fn send(&mut self, _flags: i32, _buf: &[u8]) {}
