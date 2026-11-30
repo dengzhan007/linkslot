@@ -18,6 +18,7 @@ mod icon;
 pub mod keyboard;
 mod link_art;
 pub mod room_panel;
+pub mod link_status;
 pub mod link_dialog;
 mod menu_icon;
 pub mod mod_choice;

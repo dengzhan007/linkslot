@@ -8117,6 +8117,158 @@ impl App {
         own == name || own.starts_with(name) || name.starts_with(own)
     }
 
+    fn truncate_chars(text: &str, limit: usize) -> String {
+        if text.chars().count() <= limit {
+            return text.to_string();
+        }
+        let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+
+    /// The live 2P/4P status page shown by the link admin screen.
+    pub fn link_status_view(&self) -> Option<slot_ui::link_status::LinkStatusView> {
+        if self.link.is_none()
+            || self.link_client_id().is_none()
+            || !self.single_machine_link()
+            || !matches!(self.utility, Some((3, _)))
+        {
+            return None;
+        }
+        let host = self.link_client_id() == Some(0);
+        let own_seat: u8 = if host {
+            1
+        } else {
+            self.link_client_id().unwrap_or(1).clamp(1, 3) as u8 + 1
+        };
+        let four = self.link_capacity.is_four() && self.room_started;
+        let mode = if four {
+            slot_ui::link_status::LinkStatusMode::Four
+        } else {
+            slot_ui::link_status::LinkStatusMode::Pair
+        };
+        let cart = self
+            .seated_cart()
+            .map(|cart| cart.stem.clone())
+            .or_else(|| {
+                self.link
+                    .as_ref()
+                    .and_then(|session| session.peer_game.as_ref())
+                    .map(|game| game.name.clone())
+            })
+            .unwrap_or_else(|| "同一张卡".into());
+        let peer_name = self.link_peer().unwrap_or("对方");
+        let seats = if four {
+            let peers = self.room_peers();
+            (1..=4u8)
+                .map(|seat| {
+                    let own = seat == own_seat;
+                    let name = if seat == 1 {
+                        if host {
+                            "本机 P1".to_string()
+                        } else {
+                            peer_name.to_string()
+                        }
+                    } else if own {
+                        format!("本机 P{seat}")
+                    } else {
+                        peers
+                            .iter()
+                            .find(|peer| peer.seat + 1 == seat)
+                            .and_then(|peer| peer.name.clone())
+                            .unwrap_or_else(|| format!("副机 P{seat}"))
+                    };
+                    let connected = own || seat == 1 || peers.iter().any(|peer| peer.seat + 1 == seat);
+                    slot_ui::link_status::LinkStatusSeat {
+                        seat,
+                        name,
+                        role: if seat == 1 {
+                            if host { "主机 · 已连接" } else { "主机 · 已连接" }
+                        } else if connected {
+                            "副机 · 已连接"
+                        } else {
+                            "副机 · 等待中"
+                        }
+                        .to_string(),
+                        own,
+                        connected,
+                        game: "同一张卡".into(),
+                        sync: if connected { "锁步 · 已锁定" } else { "等待加入" }.into(),
+                    }
+                })
+                .collect()
+        } else {
+            let p1 = if host { "本机 P1" } else { peer_name };
+            let p2 = if host { peer_name } else { "本机 P2" };
+            vec![
+                slot_ui::link_status::LinkStatusSeat {
+                    seat: 1,
+                    name: p1.to_string(),
+                    role: "主机 · 已连接".into(),
+                    own: host,
+                    connected: true,
+                    game: "同一张卡".into(),
+                    sync: "锁步 · 已锁定".into(),
+                },
+                slot_ui::link_status::LinkStatusSeat {
+                    seat: 2,
+                    name: p2.to_string(),
+                    role: "副机 · 已连接".into(),
+                    own: !host,
+                    connected: true,
+                    game: "同一张卡".into(),
+                    sync: "锁步 · 已锁定".into(),
+                },
+            ]
+        };
+        let count = if four { 4 } else { 2 };
+        let connected_count = seats.iter().filter(|seat| seat.connected).count();
+        let info = if four {
+            vec![
+                ("副机".into(), "3 台".into()),
+                ("连接".into(), "直连".into()),
+                ("同步".into(), "锁步".into()),
+                ("方式".into(), self.network_label()),
+            ]
+        } else {
+            vec![
+                ("对方".into(), peer_name.to_string()),
+                ("游戏".into(), Self::truncate_chars(&cart, 18)),
+                ("连接".into(), "直连".into()),
+                ("同步".into(), "锁步".into()),
+            ]
+        };
+        let title = if four { "四人联机" } else { "双人联机" };
+        let role = if host {
+            "主机 P1".to_string()
+        } else {
+            format!("副机 P{own_seat}")
+        };
+        Some(slot_ui::link_status::LinkStatusView {
+            mode,
+            title: title.into(),
+            subtitle: format!("{role} · 同一张卡 · 已连接 {connected_count}/{count}"),
+            badge: format!("{connected_count} / {count}"),
+            badge_warm: connected_count < count,
+            seats,
+            info,
+            status: if connected_count < count {
+                "有玩家断开，等待重连…".into()
+            } else if host {
+                if four {
+                    "四端锁步运行中，画面由主机同步".into()
+                } else {
+                    "双人锁步运行中，画面由主机同步".into()
+                }
+            } else {
+                "画面已跟随主机，锁步运行中".into()
+            },
+            action: "A  断开联机".into(),
+            hint: "B  返回游戏".into(),
+            footer: format!("当前连接：{}", self.network_label()),
+        })
+    }
+
     /// The four-card room page, when this is a four-pad room.
     pub fn room_panel_view(&self) -> Option<slot_ui::room_panel::RoomPanelView> {
         if !self.room_panel_open()
@@ -9083,7 +9235,14 @@ impl App {
                     self.hud.toast(Toast::CheatsNoAchievements, self.now());
                 }
             }
-            3 => self.link_admin_press(index),
+            3 => {
+                if self.link_status_view().is_some() {
+                    self.utility = None;
+                    self.link_popup = Some(LinkPopup::EndLink);
+                } else {
+                    self.link_admin_press(index);
+                }
+            }
             14 => {
                 let band = if index == 0 {
                     linkcfg::LinkBand::FiveGhz
@@ -18267,7 +18426,15 @@ impl App {
         self.disable_cheats_for_link();
         self.utility = None;
         if self.link_active() {
+            if self.link_capacity.is_four() && !self.room_started {
+                self.show_room_panel();
+                return;
+            }
             self.open_link_admin();
+            return;
+        }
+        if self.link_client_id().is_some() && self.single_machine_link() {
+            self.utility = Some((3, 0));
             return;
         }
         self.open_game_menu();
@@ -18389,13 +18556,19 @@ impl App {
         let Some(client_id) = self.link_client_id() else {
             return self.open_game_menu();
         };
-        let now = self.now();
-        self.game_menu = Some(GameMenu::Linked {
-            role: LinkRow::from_client_id(client_id),
-            worked: now,
-            since: now,
-            opened: true,
-        });
+        if self.single_machine_link() {
+            // The live status page replaces the old one-line "已连接" card.
+            self.utility = Some((3, 0));
+            self.game_menu = None;
+        } else {
+            let now = self.now();
+            self.game_menu = Some(GameMenu::Linked {
+                role: LinkRow::from_client_id(client_id),
+                worked: now,
+                since: now,
+                opened: true,
+            });
+        }
     }
 
     /// SELECT+M is the link shortcut; cheats cannot stay on while linked.
@@ -24285,6 +24458,37 @@ mod notice_tests {
 
     fn app() -> App {
         App::new(Vec::new())
+    }
+
+    fn linked_app(client_id: u16) -> App {
+        let mut app = app();
+        app.platform = Platform::Fc;
+        app.core = Core::Nes;
+        app.link_capacity = LinkCapacity::Two;
+        app.utility = Some((3, 0));
+        app.link = Some(LinkSession {
+            client_id,
+            lost_at: None,
+            peer: Some("客厅机".into()),
+            peer_game: None,
+            game: None,
+            paired: true,
+            capacity: LinkCapacity::Two,
+            peers: Vec::new(),
+        });
+        app
+    }
+
+    #[test]
+    fn the_pair_status_page_names_both_seats() {
+        let host = linked_app(0).link_status_view().expect("host status");
+        assert_eq!(host.seats.len(), 2);
+        assert_eq!(host.seats[0].name, "本机 P1");
+        assert_eq!(host.seats[1].name, "客厅机");
+
+        let joiner = linked_app(1).link_status_view().expect("joiner status");
+        assert_eq!(joiner.seats[0].name, "客厅机");
+        assert_eq!(joiner.seats[1].name, "本机 P2");
     }
 
     #[test]

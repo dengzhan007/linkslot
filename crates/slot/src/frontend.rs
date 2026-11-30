@@ -160,6 +160,7 @@ pub struct Frontend {
         Option<(usize, usize, bool)>,
         Option<(usize, usize)>,
         Option<slot_ui::room_panel::RoomPanelView>,
+        Option<slot_ui::link_status::LinkStatusView>,
     )>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
@@ -3199,6 +3200,7 @@ impl Frontend {
         }
         if let Some(content) = self.session.app().utility_text() {
             let room_panel = self.session.app().room_panel_view();
+            let link_status = self.session.app().link_status_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -3225,9 +3227,12 @@ impl Frontend {
                 band_state,
                 content_menu,
                 room_panel.clone(),
+                link_status.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if let Some(room) = &room_panel {
+                let face = if let Some(status) = &link_status {
+                    slot_ui::link_status::link_status(status)
+                } else if let Some(room) = &room_panel {
                     slot_ui::room_panel::room_panel(room)
                 } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
@@ -4037,6 +4042,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.draw_guide(compositor);
         if let Some(content) = self.session.app().utility_text() {
             let room_panel = self.session.app().room_panel_view();
+            let link_status = self.session.app().link_status_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -4063,9 +4069,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 band_state,
                 content_menu,
                 room_panel.clone(),
+                link_status.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if let Some(room) = &room_panel {
+                let face = if let Some(status) = &link_status {
+                    slot_ui::link_status::link_status(status)
+                } else if let Some(room) = &room_panel {
                     slot_ui::room_panel::room_panel(room)
                 } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
