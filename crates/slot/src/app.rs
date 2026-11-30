@@ -2286,6 +2286,8 @@ pub struct App {
     arcade_intro: Option<(Platform, usize, Vec<String>)>,
     /// 长按 B 的按下时刻（进简介框用）。
     arcade_b_held: Option<u64>,
+    /// 上一次写进 `state.ini` 的街机选中项（变了才持久化）。
+    arcade_remembered: Option<(Platform, usize)>,
     /// 服务门的文字纹理（视图变化时重建）。
     service_faces: ServiceFaces,
     /// 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
@@ -3098,6 +3100,7 @@ impl App {
             arcade_faces: ArcadeFaces::default(),
             arcade_intro: None,
             arcade_b_held: None,
+            arcade_remembered: None,
             service_faces: ServiceFaces::default(),
             service_legend: (Vec::new(), Vec::new()),
             transfer_legend: (Vec::new(), Vec::new()),
@@ -3266,6 +3269,25 @@ impl App {
         // Keep the state file's folder request across that write; the restore
         // below is what decides whether it can still be honoured.
         let wanted_folder_mode = self.state.folder_mode;
+        // 上次停在街机界面：直接回柜子（含选中的板和筛选），不再先闪一下书架。
+        if let Some(at) = self.arcade_shelf_at() {
+            self.shelf_at = at;
+            if let Some(platform) = self.shelves[at].0.cabinet() {
+                self.enter_arcade(platform);
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    if let Some(recent) = self.state.shelf_cart.as_ref() {
+                        if let Some(index) = self.arcade_boards.iter().position(|cart| {
+                            cart.platform == recent.platform && cart.stem == recent.stem
+                        }) {
+                            screen.index = index;
+                        }
+                    }
+                }
+                // 柜子界面不用书架的文件夹视图；`state.folder_mode` 原样留着，
+                // 下次回到卡带架时再按需恢复。
+                return;
+            }
+        }
         let seated = if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
@@ -3308,6 +3330,36 @@ impl App {
             .iter()
             .position(|c| c.platform == cart.platform && c.stem == cart.stem)?;
         Some((at, i))
+    }
+
+    /// 上次停在街机界面时，对应柜子在书架里的下标（开机直接回街机用）。
+    fn arcade_shelf_at(&self) -> Option<usize> {
+        let key = self.state.shelf.as_deref()?;
+        let at = self.shelves.iter().position(|(rack, _)| rack.key() == key)?;
+        self.shelves[at].0.cabinet().map(|_| at)
+    }
+
+    /// 街机界面记进 `state.ini`：机种 + 选中的板（开机直接回到这里）。
+    fn remember_arcade(&mut self) {
+        let (platform, index) = match &self.phase {
+            Phase::Arcade { screen } => (screen.platform, screen.index),
+            _ => return,
+        };
+        let Some(cart) = self.arcade_boards.get(index) else {
+            return;
+        };
+        let Some((rack, _)) = self.shelves.get(self.shelf_at) else {
+            return;
+        };
+        if rack.cabinet() != Some(platform) {
+            return;
+        }
+        self.state.shelf = Some(rack.key());
+        self.state.shelf_cart = Some(Recent {
+            platform,
+            stem: cart.stem.clone(),
+        });
+        self.persist();
     }
 
     fn remember_shelf(&mut self) {
@@ -12895,6 +12947,14 @@ impl App {
         }
         // 简介卡的内容跟着选中板走。
         self.sync_arcade_intro();
+        // 街机界面记住机种/板：下次开机直接回到这里。
+        if let Phase::Arcade { screen } = &self.phase {
+            let key = (screen.platform, screen.index);
+            if self.arcade_remembered != Some(key) {
+                self.arcade_remembered = Some(key);
+                self.remember_arcade();
+            }
+        }
         // 长按 B 到时间就切进简介框；松手不再触发（press / release 分离）。
         if let Some(at) = self.arcade_b_held {
             let now = self.now();
