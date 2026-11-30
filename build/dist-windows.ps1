@@ -1,4 +1,4 @@
-# Windows 桌面版出包（P2-07 的桌面分支）。
+﻿# Windows 桌面版出包（P2-07 的桌面分支）。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
@@ -49,19 +49,21 @@ if (-not $version) { throw '无法从 Cargo.toml 读取 workspace 版本' }
 
 # ---------- 构建身份 ----------
 # build.rs 会自己问 git，但这台机器 PATH 上先命中 msys2 git，受限环境里它起不来；
-# 与 build/dist.sh 一样，把值显式传进去，保证关于页与 version.json 里的信息一致。
+# 与 build/dist.sh 一样允许外部显式传值（`SLOT_GIT_HASH` / `SLOT_GIT_DIRTY` /
+# `SLOT_BUILD_DATE`），这样从固定 release 提交出包时身份与包内 version.json 一致。
 $gitExe = (Get-Command git -ErrorAction SilentlyContinue).Source
-$hash = 'unknown'
-$dirty = '0'
-if ($gitExe) {
+$hash = if ($env:SLOT_GIT_HASH) { $env:SLOT_GIT_HASH } elseif ($gitExe) {
     $h = & $gitExe rev-parse --short=7 HEAD 2>$null
-    if ($LASTEXITCODE -eq 0 -and $h) { $hash = $h.Trim() }
-    $st = & $gitExe status --porcelain --untracked-files=no 2>$null
-    if ($LASTEXITCODE -eq 0 -and ($st | Where-Object { $_ })) { $dirty = '1' }
+    if ($LASTEXITCODE -eq 0 -and $h) { $h.Trim() } else { 'unknown' }
 } else {
     Warn '找不到 git，构建身份记为 unknown'
+    'unknown'
 }
-$buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+$dirty = if ($env:SLOT_GIT_DIRTY) { $env:SLOT_GIT_DIRTY } elseif ($gitExe) {
+    $st = & $gitExe status --porcelain --untracked-files=no 2>$null
+    if ($LASTEXITCODE -eq 0 -and ($st | Where-Object { $_ })) { '1' } else { '0' }
+} else { '0' }
+$buildDate = if ($env:SLOT_BUILD_DATE) { $env:SLOT_BUILD_DATE } else { (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') }
 $env:SLOT_BUILD_DATE = $buildDate
 $env:SLOT_GIT_HASH = $hash
 $env:SLOT_GIT_DIRTY = $dirty
