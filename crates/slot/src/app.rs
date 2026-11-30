@@ -2267,8 +2267,6 @@ pub struct App {
     arcade_systems: Vec<String>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
-    /// 从主界面 START 进入游戏时记住来源平台：退出要回主界面而不是书架，
-    /// 且不能污染卡带续玩指针（见 `record_cart`）。
     /// The cabinet screen, parked while the quick menu is open over it.  M on
     /// the arcade screen used to be swallowed; closing the menu now returns to
     /// the cabinet instead of dropping to the shelf.
@@ -2277,7 +2275,13 @@ pub struct App {
     arcade_play: Option<ArcadePlay>,
     /// 小牌的计时起点：真正进 `Playing` 的那一刻。
     arcade_play_at: Millis,
-    arcade_return: Option<Platform>,
+    /// 从主界面 START 开局时**存下的那张主界面**（机种 + 筛选 + 光标）：
+    /// `Some` 表示这局是机台开的——退出要回主界面而不是书架，且回到出发那块板
+    /// （不是光标回第 1 块的全新机台）；同时不能污染卡带续玩指针
+    /// （见 `record_cart`）。
+    arcade_return: Option<crate::arcade::ArcadeScreen>,
+    /// 开服务门时存下的那张主界面：关门回到同一块板、同一筛选。
+    arcade_door: Option<crate::arcade::ArcadeScreen>,
     /// 核心加载时报告的画面旋转（libretro 0..=3）；`None` = 核心没提。
     ///
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
@@ -3110,6 +3114,7 @@ impl App {
             arcade_play: None,
             arcade_play_at: 0,
             arcade_return: None,
+            arcade_door: None,
             core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_intro_legend: (Vec::new(), Vec::new()),
@@ -4127,6 +4132,7 @@ impl App {
             Phase::Service { state } => {
                 if !self.hosted.contains(&state.platform) {
                     self.phase = Phase::Shelf;
+                    self.arcade_door = None;
                     self.hud.toast(Toast::PacksChanged, self.now());
                 }
             }
@@ -4191,6 +4197,9 @@ impl App {
         if let Some(root) = self.root.clone() {
             screen.free_play = crate::service::read_records(&root).free_play;
         }
+        // 从货架进柜是**全新机台**：上一局留下的快照（退出 / 服务门）不该带进来。
+        self.arcade_return = None;
+        self.arcade_door = None;
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
@@ -4239,6 +4248,46 @@ impl App {
         let len = self.arcade_boards.len();
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.set_index(screen.index, len);
+        }
+    }
+
+    /// 回到机台那一屏之后要做的事：把快照里的选中项**按 set 名**落回最新的板列表。
+    ///
+    /// 快照的下标属于开局那一刻的列表；游戏期间库可能变了（卡带传输收到新板、
+    /// Web 端加了 ROM），直接用旧下标会指到别的板上——所以与开机续玩（`start`）、
+    /// 换库后复位光标（`resync_after_library_change`）一样，按 `stem` 找回。
+    /// 找不到（板被删了 / 不在当前筛选里）就留在 `refresh_arcade_boards` 夹紧后
+    /// 的位置。阶段不动：`ArcadeScreen::parked()` 拍的时候就是 `Main`，要回
+    /// attract 的调用方自己改。
+    ///
+    /// 只重算板列表、**不重读 DAT**：筛选条（`arcade_systems`）与快照里的筛选是
+    /// 进柜时配好的一对，退回来不该变；重读一次 8039 条的 DAT 要 13 ms，而真读
+    /// 挂了会把带筛选的光标落进一片空列表里。装包 / 卸包走 `resync_after_library_change`。
+    /// 连 DAT 都没有时（只可能是异常状态）整段跳过：重算只会把缓存清空。
+    fn reseat_arcade(&mut self) {
+        // 平台包在游戏里被卸掉：别把用户留在一台不存在的机台上。
+        self.leave_arcade_if_unhosted();
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        // 没有 DAT 就没有筛选条、也重算不了板列表（`refresh_arcade_boards` 会清空
+        // 缓存并把光标夹到 0）：这种情况保留缓存的那份，光标不动。
+        if self.arcade_catalog.is_none() {
+            return;
+        }
+        // 旧列表还在：先用它把快照下标翻译成 set 名。
+        let wanted = self.arcade_boards.get(screen.index).map(|cart| cart.stem.clone());
+        self.refresh_arcade_boards();
+        // 简介缓存按 `(机种, 下标)` 命中，下标的含义可能已经换了；重读一次。
+        self.arcade_intro = None;
+        self.arcade_remembered = None;
+        if let Some(stem) = wanted {
+            let len = self.arcade_boards.len();
+            if let Some(at) = self.arcade_boards.iter().position(|cart| cart.stem == stem) {
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    screen.set_index(at, len);
+                }
+            }
         }
     }
 
@@ -4409,8 +4458,9 @@ impl App {
         // 真正启动走卡带那条管线：`session::sync_core` 看到 `Inserting` 才开核心、
         // 起 emu，`core_ready` 回调后才进 `Playing`。`app` 自己 `open_core` 只会
         // 得到一个没有线程喂帧的 `Playing`（黑屏）。
-        let platform = screen.platform;
-        self.arcade_return = Some(platform);
+        // 存一张主界面快照（机种 / 筛选 / 光标，卡槽已清空）：退出游戏要回到
+        // 出发那块板，而不是光标回第 1 块的全新机台。
+        self.arcade_return = Some(screen.parked());
         self.state.cart = None;
         self.state.cart_platform = None;
         self.phase = Phase::Inserting {
@@ -4600,6 +4650,10 @@ impl App {
             .get(index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
+        // 存一张主界面快照：关门要回到开门前那块板、那个筛选，不是全新机台。
+        if let Phase::Arcade { screen } = &self.phase {
+            self.arcade_door = Some(screen.parked());
+        }
         let records = match self.root.as_deref() {
             Some(root) => crate::service::read_records(root),
             None => crate::service::Records::default(),
@@ -4620,12 +4674,15 @@ impl App {
             }
         }
         let free_play = state.free_play();
-        self.phase = Phase::Arcade {
-            screen: crate::arcade::ArcadeScreen::new(platform),
-        };
-        if let Phase::Arcade { screen } = &mut self.phase {
-            screen.free_play = free_play;
-        }
+        // 回到开门前那块板、那个筛选（快照在 `open_service` 里存）；没有快照
+        // （从别处进的门）才退回全新机台。
+        let mut screen = self
+            .arcade_door
+            .take()
+            .unwrap_or_else(|| crate::arcade::ArcadeScreen::new(platform));
+        screen.free_play = free_play;
+        self.phase = Phase::Arcade { screen };
+        self.reseat_arcade();
     }
 
     /// 门内的按键：全部在这里消化，绝不穿透到书架/主界面。
@@ -6351,7 +6408,7 @@ impl App {
     /// 生产侧直接读字段就够；这个访问器是给验收用例与 Phase 6 的服务门用的。
     #[allow(dead_code)]
     pub(crate) fn arcade_return(&self) -> Option<Platform> {
-        self.arcade_return
+        self.arcade_return.as_ref().map(|screen| screen.platform)
     }
 
     /// 书架光标停在哪个架子上。
@@ -7242,7 +7299,9 @@ impl App {
         // A cabinet game keeps the arcade machine's own canvas even before the
         // session has switched `platform` over to it.
         let machine = if self.tate() {
-            self.arcade_return.unwrap_or(self.platform)
+            self.arcade_return
+                .as_ref()
+                .map_or(self.platform, |screen| screen.platform)
         } else {
             self.platform
         };
@@ -9305,16 +9364,22 @@ impl App {
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                let mut resumed_cabinet = false;
                 self.phase = match row.parent() {
                     Some(row) => Phase::QuickMenu { row },
                     None => match self.arcade_paused.take() {
                         // Only return to a cabinet whose pack is still there.
                         Some(screen) if self.hosted.contains(&screen.platform) => {
+                            resumed_cabinet = true;
                             Phase::Arcade { screen }
                         }
                         _ => Phase::Shelf,
                     },
                 };
+                if resumed_cabinet {
+                    // 菜单里可能装了包、改了库：快照的下标按 set 名落回最新列表。
+                    self.reseat_arcade();
+                }
                 return;
             }
             _ => return,
@@ -13119,8 +13184,8 @@ impl App {
         }
         let mut touched = false;
         let mut fresh_launch = false;
+        let mut back_to_cabinet = false;
         let at = self.shelf_at;
-        let arcade_return = self.arcade_return;
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(view) = &mut self.folder_view {
@@ -13161,13 +13226,20 @@ impl App {
                     *t += dt;
                     touched = was < 0.0 && *t >= 0.0;
                 }
-                // 从主界面 START 的游戏退出后回主界面（Main、无币），不是书架。
-                (*t >= EJECT_S).then(|| match arcade_return {
-                    Some(platform) => Phase::Arcade {
-                        screen: crate::arcade::ArcadeScreen::new(platform),
-                    },
-                    None => Phase::Shelf,
-                })
+                if *t < EJECT_S {
+                    None
+                } else {
+                    match self.arcade_return.take() {
+                        // 从主界面 START 的游戏退出后回主界面（Main、无币），不是
+                        // 书架——回到**出发那块板**（快照由 `arcade_start` 存下），
+                        // 而不是光标回第 1 块的全新机台。下标在帧末按 set 名落回。
+                        Some(screen) => {
+                            back_to_cabinet = true;
+                            Some(Phase::Arcade { screen })
+                        }
+                        None => Some(Phase::Shelf),
+                    }
+                }
             }
             _ => None,
         };
@@ -13181,6 +13253,10 @@ impl App {
             let returned_to_shelf =
                 matches!(self.phase, Phase::Ejecting { .. }) && matches!(phase, Phase::Shelf);
             self.phase = phase;
+            if back_to_cabinet {
+                // 快照里的下标属于开局那一刻的板列表，按 set 名落回最新的那份。
+                self.reseat_arcade();
+            }
             if returned_to_shelf {
                 // No fallback-cover refresh is needed; the default label is
                 // independent of the exit screenshot.
@@ -13948,8 +14024,8 @@ impl App {
 
     pub fn on_core_failed(&mut self) {
         // 街机：回到 attract 并在 CRT 上留一行"核心缺失"，不弹出书架/eject 动画。
-        if let Some(platform) = self.arcade_return.take() {
-            let mut screen = crate::arcade::ArcadeScreen::new(platform);
+        // 用的是开局那份快照——失败的那块板仍然停在高亮位，换核心后直接再 START。
+        if let Some(mut screen) = self.arcade_return.take() {
             screen.note_core_missing();
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
@@ -13959,6 +14035,7 @@ impl App {
             };
             eprintln!("slot: arcade: core missing, back to attract");
             self.phase = Phase::Arcade { screen };
+            self.reseat_arcade();
             return;
         }
         let caught = self.seat();
@@ -24220,16 +24297,22 @@ mod arcade_launch_tests {
             }
             other => panic!("应当进入 Inserting，实际 {other:?}"),
         }
-        assert_eq!(app.arcade_return, Some(Platform::Arcade));
+        assert_eq!(app.arcade_return(), Some(Platform::Arcade));
         assert_eq!(app.state.cart, None, "街机不能污染卡带续玩指针");
     }
 
-    /// 缺核心：留在 attract 并记一行"核心缺失"，不 eject 回书架。
+    /// 缺核心：留在 attract 并记一行"核心缺失"，不 eject 回书架；板还是那块。
     #[test]
     fn a_missing_core_does_not_enter_playing() {
-        let mut app = App::new(vec![cart(Platform::Arcade, "sf2")]);
-        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut app = App::new(vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+        ]);
+        app.hosted = vec![Platform::Arcade];
+        app.arcade_catalog = Some(slot_store::arcade_dat::Catalog::empty(Platform::Arcade));
+        app.arcade_boards = app.library.clone();
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.index = 1;
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
@@ -24248,6 +24331,8 @@ mod arcade_launch_tests {
                 assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Attract);
                 assert!(screen.core_missing, "CRT 上要挂一行红字");
                 assert_eq!(screen.credits(), 0);
+                assert_eq!(screen.index, 1, "失败的那块板要留在高亮位");
+                assert_eq!(app.arcade_boards[screen.index].stem, "dino");
             }
             other => panic!("应当回到 attract，实际 {other:?}"),
         }
@@ -24296,6 +24381,90 @@ mod arcade_launch_tests {
             other => panic!("应当回到主界面，实际 {other:?}"),
         }
         assert_eq!(app.shelf_at, shelf_before, "书架光标不该动");
+        assert_eq!(app.arcade_return, None);
+    }
+
+    /// 退出游戏回到**出发那块板**：机种、筛选、光标都跟着快照回来，
+    /// 卡槽是空的、币清零——不是光标回第 1 块的全新机台。
+    #[test]
+    fn leaving_the_game_lands_back_on_the_board_you_played() {
+        use slot_store::arcade_dat::{Catalog, Entry};
+
+        let entry = |set: &str, system: &str| Entry {
+            set: set.to_string(),
+            title: set.to_uppercase(),
+            system: system.to_string(),
+            year: "1993".to_string(),
+            players: 2,
+            orientation: Default::default(),
+            parent: String::new(),
+            is_bios: false,
+        };
+        let mut app = App::new(vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+            cart(Platform::Arcade, "ffight"),
+        ]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = 8; // 停在 Arcade 柜子上
+        app.arcade_catalog = Some(Catalog::from_entries(
+            Platform::Arcade,
+            vec![
+                entry("sf2", "CPS-1"),
+                entry("dino", "CPS-1"),
+                entry("ffight", "CPS-2"),
+            ],
+        ));
+        app.arcade_systems = vec!["CPS-1".to_string(), "CPS-2".to_string()];
+        // 筛选 CPS-1 下的两块板，光标停在 dino（第 2 块）。
+        app.arcade_boards = vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+        ];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.filter = crate::arcade::ArcadeFilter::System("CPS-1".into());
+        screen.index = 1;
+        screen.stage = crate::arcade::Stage::Attract {
+            credits: 1,
+            coin_t: 0.0,
+            coin_anim: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app.arcade_start();
+        // 开局那一刻的快照：出发那块板 + 那个筛选。
+        assert_eq!(app.arcade_return.as_ref().map(|s| s.index), Some(1));
+        assert_eq!(
+            app.arcade_return.as_ref().map(|s| s.filter.clone()),
+            Some(crate::arcade::ArcadeFilter::System("CPS-1".into()))
+        );
+
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        app.eject_inner(true);
+        for _ in 0..240 {
+            app.update(1.0 / 60.0);
+            if !matches!(app.phase, Phase::Ejecting { .. }) {
+                break;
+            }
+        }
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Main);
+                assert_eq!(
+                    screen.filter,
+                    crate::arcade::ArcadeFilter::System("CPS-1".into()),
+                    "筛选要留着"
+                );
+                assert_eq!(screen.index, 1, "光标该停在刚玩那块板");
+                assert_eq!(app.arcade_boards[screen.index].stem, "dino");
+                assert_eq!(screen.credits(), 0, "回 Main 时币要清零");
+            }
+            other => panic!("应当回到出发那块板的机台界面，实际 {other:?}"),
+        }
         assert_eq!(app.arcade_return, None);
     }
 
@@ -25149,7 +25318,7 @@ mod arcade_key_tests {
             free_play: false,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.arcade_faces.loading = Some((TexId::from_raw(80), 200, 18));
 
         let frame = |app: &mut App| {
@@ -25256,7 +25425,7 @@ mod arcade_key_tests {
             free_play: true,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };
@@ -25290,7 +25459,7 @@ mod arcade_key_tests {
             free_play: false,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };

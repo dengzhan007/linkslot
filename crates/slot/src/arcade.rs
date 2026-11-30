@@ -356,6 +356,20 @@ impl ArcadeScreen {
         }
     }
 
+    /// 离开机台（START 开局 / 开服务门）时给主界面拍的快照。
+    ///
+    /// 保留**机种 / 筛选 / 光标**——回来时该停在出发那块板上，不是全新机台；
+    /// 但卡槽清空（`Main`、无币）、红字与简介框合上：回来是一次干净的待机。
+    /// 调用方拿它当"回来时的初值"，阶段要另设（核心启动失败回 `Attract`）。
+    pub fn parked(&self) -> ArcadeScreen {
+        let mut screen = self.clone();
+        screen.stage = Stage::Main;
+        screen.core_missing = false;
+        screen.intro_focus = false;
+        screen.intro_scroll = 0;
+        screen
+    }
+
     /// 该平台 + 该筛选下的板子，保持 `carts` 原有顺序（scan 已按 set 名排好）。
     pub fn boards<'a>(&self, catalog: &Catalog, carts: &'a [Cart]) -> Vec<&'a Cart> {
         carts
@@ -1482,5 +1496,38 @@ mod tests {
         screen.select_next(0);
         assert_eq!(screen.index, 0);
         assert_eq!(visible_window(0, 0), 0..0);
+    }
+
+    /// 开局快照：板与筛选跟着走，卡槽与红字清空。
+    #[test]
+    fn the_parked_snapshot_keeps_the_board_and_empties_the_slot() {
+        let mut screen = attracted();
+        coin_after_window(&mut screen);
+        screen.filter = ArcadeFilter::System("CPS-2".into());
+        screen.index = 7;
+        screen.note_core_missing();
+        screen.intro_focus = true;
+        screen.intro_scroll = 3;
+        screen.free_play = false;
+
+        let parked = screen.parked();
+        assert_eq!(parked.platform, screen.platform);
+        assert_eq!(
+            parked.filter,
+            ArcadeFilter::System("CPS-2".into()),
+            "筛选要跟着回来"
+        );
+        assert_eq!(parked.index, 7, "光标停在出发那块板");
+        assert_eq!(parked.stage(), ArcadeStage::Main, "回来时卡槽是空的");
+        assert_eq!(parked.credits(), 0, "上一轮的币不带回来");
+        assert!(!parked.core_missing, "红字不留到下一次");
+        assert!(!parked.intro_focus);
+        assert_eq!(parked.intro_scroll, 0);
+        assert!(!parked.free_play, "FREE PLAY 是设置，不是这一局的状态");
+
+        // 快照是拷贝：原屏继续跑动画也不会把快照改掉。
+        screen.tick(1.0);
+        assert_eq!(screen.stage(), ArcadeStage::Attract);
+        assert_eq!(parked.stage(), ArcadeStage::Main);
     }
 }
