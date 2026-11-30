@@ -80,7 +80,7 @@ impl Slot {
     }
 }
 
-impl ApplicationHandler for Slot {
+impl ApplicationHandler<()> for Slot {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -101,6 +101,14 @@ impl ApplicationHandler for Slot {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.tick(events);
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, _event: ()) {
+        // The frame-driver thread wakes an occluded window here.  Its winit
+        // redraw requests can be throttled while it is not focused, but user
+        // events still reach the loop, so this instance keeps ticking and
+        // presenting the same as the focused windows.
         self.tick(events);
     }
 
@@ -131,13 +139,23 @@ impl ApplicationHandler for Slot {
 }
 
 pub fn run() {
-    let events = match EventLoop::new() {
+    let events = match EventLoop::<()>::with_user_event().build() {
         Ok(e) => e,
         Err(e) => {
             eprintln!("slot: {e}");
             return;
         }
     };
+    let proxy = events.create_proxy();
+    std::thread::Builder::new()
+        .name("slot-frame-driver".into())
+        .spawn(move || loop {
+            std::thread::sleep(FRAME);
+            if proxy.send_event(()).is_err() {
+                break;
+            }
+        })
+        .ok();
     events.set_control_flow(ControlFlow::Poll);
     if let Err(e) = events.run_app(&mut Slot::new()) {
         eprintln!("slot: {e}");
