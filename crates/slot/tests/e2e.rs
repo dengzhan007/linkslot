@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use slot::app::Phase;
 use slot::session::Session;
 use slot_input::{Btn, Millis, RawEvent};
-use slot_store::{read_slot_state, Core, Platform, StateRing};
+use slot_store::{read_slot_state, Core, Platform, SlotState, StateRing};
 
 const FRAME_MS: Millis = 16;
 const DT: f32 = 1.0 / 60.0;
@@ -110,7 +110,12 @@ fn the_whole_pass_from_boot_to_resume() {
     p.tap(Btn::VolUp);
     p.session.app().flush_state();
     let levels = read_slot_state(root);
-    assert_eq!(levels.brightness, 6);
+    // 亮度是 0..=19 的 20 档，默认 10：一次 SELECT+↑ 之后应为默认 +1。
+    assert_eq!(
+        levels.brightness,
+        SlotState::default().brightness + 1,
+        "SELECT+Up did not step the brightness"
+    );
     assert_eq!(levels.blue_light, 1);
     assert_eq!(levels.volume, 65);
     assert_eq!(p.session.app().blue_light(), 1);

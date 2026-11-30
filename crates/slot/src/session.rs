@@ -1058,12 +1058,6 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             opened.core.set_dips(&dips);
         }
         self.app.set_named_core(opened.named);
-        if !opened.named {
-            // 卡上没有这个核心的本机二进制（设备上常见：只有 Linux `.so`，
-            // 桌面版要 `.dll`）。这时会退回 MockCore 的测试画面，不提示的话
-            // 玩家只会看到"游戏跑不起来"，看不出是缺核心。
-            self.app.note_missing_core();
-        }
         launch("core opened");
         let sav = persist::read_sav(&self.root, platform, stem);
         launch("save read");

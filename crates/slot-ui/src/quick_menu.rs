@@ -1098,6 +1098,16 @@ pub enum QuickValue {
     Level7,
     Level8,
     Level9,
+    Level10,
+    Level11,
+    Level12,
+    Level13,
+    Level14,
+    Level15,
+    Level16,
+    Level17,
+    Level18,
+    Level19,
     Palette(GbPalette),
     Control(Device),
     Shortcut(Device),
@@ -1140,7 +1150,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 40] = [
+    pub const ALL: [QuickValue; 50] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1157,6 +1167,16 @@ impl QuickValue {
         QuickValue::Level7,
         QuickValue::Level8,
         QuickValue::Level9,
+        QuickValue::Level10,
+        QuickValue::Level11,
+        QuickValue::Level12,
+        QuickValue::Level13,
+        QuickValue::Level14,
+        QuickValue::Level15,
+        QuickValue::Level16,
+        QuickValue::Level17,
+        QuickValue::Level18,
+        QuickValue::Level19,
         QuickValue::Lcd3x,
         QuickValue::Grid,
         QuickValue::Dot,
@@ -1258,6 +1278,16 @@ impl QuickValue {
             QuickValue::Level7 => "7",
             QuickValue::Level8 => "8",
             QuickValue::Level9 => "9",
+            QuickValue::Level10 => "10",
+            QuickValue::Level11 => "11",
+            QuickValue::Level12 => "12",
+            QuickValue::Level13 => "13",
+            QuickValue::Level14 => "14",
+            QuickValue::Level15 => "15",
+            QuickValue::Level16 => "16",
+            QuickValue::Level17 => "17",
+            QuickValue::Level18 => "18",
+            QuickValue::Level19 => "19",
             QuickValue::Palette(p) => palette_name(p, lang),
             QuickValue::Control(d) => d.label(),
             QuickValue::Shortcut(d) => shortcut_chord(d),
@@ -1319,7 +1349,17 @@ impl QuickValue {
             QuickValue::Level7,
             QuickValue::Level8,
             QuickValue::Level9,
-        ][usize::from(n).min(9)]
+            QuickValue::Level10,
+            QuickValue::Level11,
+            QuickValue::Level12,
+            QuickValue::Level13,
+            QuickValue::Level14,
+            QuickValue::Level15,
+            QuickValue::Level16,
+            QuickValue::Level17,
+            QuickValue::Level18,
+            QuickValue::Level19,
+        ][usize::from(n).min(19)]
     }
 }
 
