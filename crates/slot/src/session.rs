@@ -23,6 +23,17 @@ use crate::prefetch::Prefetch;
 
 /// A re-attach of the same cart within this window is a host restart.
 const RESTART_NOTE: Duration = Duration::from_secs(20);
+/// How long a Famicom joiner waits for the host's SEAT before assuming the
+/// older pair-wise path.  The host sends SEAT before the socket is handed over,
+/// but TCP can still deliver it a frame or two later.
+const SEAT_WAIT: Duration = Duration::from_millis(350);
+
+struct PendingSeat {
+    client_id: u16,
+    transport: Box<dyn LinkChannel>,
+    first: Vec<Vec<u8>>,
+    since: Instant,
+}
 
 pub struct Session {
     root: PathBuf,
@@ -49,6 +60,8 @@ pub struct Session {
     /// When the host first had a peer to collect, so three joiners can say
     /// which game they are on before the room hands the wires over.
     room_join_at: Option<Instant>,
+    /// A Famicom joiner's socket waiting for the host's SEAT packet.
+    pending_seat: Option<PendingSeat>,
     /// A cable is attached to the game that is running.
     link_attached: bool,
     /// The last last-run.txt body written, so it is only touched on change.
@@ -148,6 +161,7 @@ impl Session {
             room_attached: false,
             room_announced: None,
             room_join_at: None,
+            pending_seat: None,
             link_attached: false,
             link_handshake: None,
             run_marker: None,
@@ -563,6 +577,50 @@ impl Session {
         self.sync_rumble();
     }
 
+    /// Start the ordinary pair-wise session on a socket that did not announce
+    /// a four-pad room.
+    fn begin_pair_wire(
+        &mut self,
+        client_id: u16,
+        first: Vec<Vec<u8>>,
+        transport: Box<dyn LinkChannel>,
+    ) {
+        // Every link is a session now: the socket is kept between games, so it
+        // starts life here rather than inside a worker; `sync_link` hands it to
+        // whichever game is running.
+        self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.peer_game = None;
+        self.app.set_peer_game(None);
+        self.announced = None;
+        self.peer_alive = false;
+        self.game_seen = None;
+        self.time_sent = false;
+        self.following = None;
+        self.ended_rom = None;
+        self.ended_at = None;
+        self.pending_wire.clear();
+        self.attached_at = None;
+        self.wire_since = Some(Instant::now());
+        // The keepalive clock starts when there is a socket to keep alive, not
+        // when the app booted: a device that has been on the shelf for a minute
+        // must not call a fresh peer silent.
+        self.last_heard = Instant::now();
+        self.pinged = Instant::now();
+        self.refused_rom = None;
+        crate::link_log::debug(format!(
+            "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
+            if self.cable_link() { "cable" } else { "netpacket" },
+            self.app.platform(),
+            self.app.core(),
+            self.app.seated_cart().map(|cart| cart.stem.clone()),
+            self.app.phase(),
+        ));
+        // "Linked" is the moment the joiner's clock should match the host.
+        self.send_time_sync();
+    }
+
     pub fn update(&mut self, dt: f32) {
         self.bridge_link(|app| app.update(dt));
         if let Some(emu) = &self.emu {
@@ -581,6 +639,44 @@ impl Session {
             .map(|emu| emu.achievement_progress())
             .unwrap_or_default();
         self.app.set_achievement_progress(progress);
+        if !self.app.link_active() {
+            self.pending_seat = None;
+        }
+        if let Some(pending) = self.pending_seat.take() {
+            let mut pending = pending;
+            let mut seat = None;
+            while pending.first.len() < 8 {
+                match pending.transport.try_recv() {
+                    Some(frame) => {
+                        if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
+                            seat = Some((assigned, capacity));
+                            break;
+                        }
+                        pending.first.push(frame);
+                    }
+                    None => break,
+                }
+            }
+            if let Some((assigned, capacity)) = seat {
+                self.app.set_room_seat(assigned, capacity);
+                if let Some(emu) = &self.emu {
+                    emu.enable_four_player(true);
+                }
+                self.room_wires.push((
+                    assigned,
+                    Box::new(ReplayLink::new(pending.first, pending.transport)),
+                ));
+                crate::link_log::debug(format!(
+                    "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
+                ));
+            } else if pending.since.elapsed() < SEAT_WAIT {
+                self.pending_seat = Some(pending);
+                return;
+            } else {
+                crate::link_log::debug("link: no SEAT arrived; falling back to the pair path");
+                self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
+            }
+        }
         if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
             let wires = self.app.take_link_transports();
             if !wires.is_empty() {
@@ -622,41 +718,20 @@ impl Session {
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} from the SEAT packet"
                 ));
+            } else if self.app.platform() == Platform::Fc && self.app.core() == Core::Nes {
+                // The host announces a four-pad room with SEAT before any cable
+                // traffic, but the frame can trail the accepted socket by a
+                // frame or two.  Hold the wire briefly instead of committing to
+                // the pair-wise path too early.
+                self.pending_seat = Some(PendingSeat {
+                    client_id,
+                    transport,
+                    first,
+                    since: Instant::now(),
+                });
+                crate::link_log::debug("link: waiting for a room SEAT before the pair path");
             } else {
-                // Every link is a session now: the socket is kept between games,
-                // so it starts life here rather than inside a worker; `sync_link`
-                // hands it to whichever game is running.
-                self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
-                self.link_attached = false;
-                self.link_handshake = None;
-                self.peer_game = None;
-                self.app.set_peer_game(None);
-                self.announced = None;
-                self.peer_alive = false;
-                self.game_seen = None;
-                self.time_sent = false;
-                self.following = None;
-                self.ended_rom = None;
-                self.ended_at = None;
-                self.pending_wire.clear();
-                self.attached_at = None;
-                self.wire_since = Some(Instant::now());
-                // The keepalive clock starts when there is a socket to keep
-                // alive, not when the app booted: a device that has been on
-                // the shelf for a minute must not call a fresh peer silent.
-                self.last_heard = Instant::now();
-                self.pinged = Instant::now();
-                self.refused_rom = None;
-                crate::link_log::debug(format!(
-                    "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
-                    if self.cable_link() { "cable" } else { "netpacket" },
-                    self.app.platform(),
-                    self.app.core(),
-                    self.app.seated_cart().map(|cart| cart.stem.clone()),
-                    self.app.phase(),
-                ));
-                // "Linked" is the moment the joiner's clock should match the host.
-                self.send_time_sync();
+                self.begin_pair_wire(client_id, first, transport);
             }
         }
         if let Some(codes)=self.app.cheat_pending.take() { if let Some(emu)=&self.emu { emu.set_cheats(codes); } }

@@ -202,6 +202,73 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
 }
 
 #[test]
+fn a_delayed_seat_still_joins_the_room() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+    join.playing();
+
+    host.session
+        .app_mut()
+        .set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    join.session.app_mut().begin_link(1);
+
+    let to_host = Queue::default();
+    let to_joiner = Queue::default();
+    host.session.app_mut().accept_room_wire(
+        1,
+        Box::new(End {
+            inbound: to_host.clone(),
+            outbound: to_joiner.clone(),
+        }),
+    );
+    join.session.app_mut().accept_room_wire(
+        1,
+        Box::new(End {
+            inbound: to_joiner.clone(),
+            outbound: to_host.clone(),
+        }),
+    );
+    host.session.app_mut().start_room();
+
+    // Let the host speak first; the joiner has the wire but no SEAT yet.
+    for _ in 0..3 {
+        host.step();
+        join.step();
+    }
+    to_joiner.push(&slot::cable::seat_packet(1, LinkCapacity::Four.count()));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while join
+        .session
+        .emu()
+        .map_or(true, |emu| !emu.link_armed() || emu.linked_frames() < 10)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "a delayed SEAT never reached the room"
+        );
+        host.step();
+        join.step();
+    }
+
+    host.session.app_mut().end_link();
+    join.session.app_mut().end_link();
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+#[test]
 fn two_sessions_share_a_four_pad_room() {
     let _g = common::core_lock();
     // Force the MockCore: the real fceumm binary is not what this test is
