@@ -2,8 +2,8 @@
 //!
 //! The device build uses Cisco's OpenH264 (BSD) to decode the first H.264
 //! video track and keeps a small, 15 fps RGBA frame strip. Audio is ignored;
-//! the UI only needs the moving picture. Non-Linux hosts compile a stub so the
-//! normal tests and the Windows development build stay dependency-free.
+//! the UI only needs the moving picture. Linux and the Windows host decode for
+//! real; other hosts compile a stub so the crate stays dependency-light there.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -32,15 +32,15 @@ pub enum VideoEvent {
     Done,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod mp4_bitstream_converter;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const FRAME_MS: u64 = 66;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const MAX_FRAMES: usize = 180;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
     let mut frames = Vec::new();
     let mut width = 0;
@@ -65,7 +65,7 @@ pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
 
 /// Decode frames incrementally. `on_frame` returns false when the consumer is
 /// gone (the popup was closed), which stops the worker early.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn decode_stream(
     path: &std::path::Path,
     on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
@@ -73,12 +73,12 @@ pub fn decode_stream(
     decode_frames(path, on_frame)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn decode(_path: &std::path::Path) -> Option<VideoClip> {
     None
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn decode_stream(
     _path: &std::path::Path,
     _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
@@ -86,7 +86,7 @@ pub fn decode_stream(
     false
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn decode_frames(
     path: &std::path::Path,
     mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
@@ -205,7 +205,7 @@ fn decode_frames(
     kept > 0
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32);
     (
@@ -214,7 +214,7 @@ fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn scale_rgba(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Vec<u8> {
     if sw == tw && sh == th {
         return src.to_vec();
@@ -232,7 +232,7 @@ fn scale_rgba(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Vec<u8> {
     out
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod tests {
     #[test]
     fn decodes_the_bundled_h264_sample() {

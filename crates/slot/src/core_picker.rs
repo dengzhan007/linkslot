@@ -2,13 +2,13 @@
 //!
 //! 选择器是“选项驱动”的：打开时传入当前机种**实际可用**的核心列表
 //! （`slot_store::available_options`），左右键在列表内切换，芯片落位到
-//! 对应插槽。GBA 用它自己的两个插槽；装第三颗核心时多一个板下备用托盘
+//! 对应插槽。GBA 用它自己的两个插槽；装第三颗核心时多一条板右的备用芯片竖条
 //! （mGBA / gpSP / armGBA）。SFC 复用 Famicom 板上的前两个插槽
 //! （snes9x + 可选的 supafaust）。单核心机种列表只有 1 项：板面只作信息展示。
 //!
 //! 2 核及以下沿用旧版“一颗芯片在两个插槽之间 hop”；3 核改用“槽 1 + 槽 2 +
-//! 备用托盘”的高亮选择：槽 1 固定 mGBA，槽 2 是热插槽，托盘只放备用芯片；
-//! A 在托盘上时与槽 2 对调，运行核心始终在板载插槽。
+//! 备用竖条”的高亮选择：槽 1 固定 mGBA，槽 2 是热插槽，竖条只放备用芯片；
+//! A 在竖条上时与槽 2 对调，运行核心始终在板载插槽。
 
 use slot_store::Core;
 use slot_ui::{ease, Millis, Refusal, CHIP_TIP};
@@ -45,7 +45,7 @@ pub struct ThreeLayout {
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Chip {
     /// 芯片在选项之间的归一化位置：0 = 第 1 项，1 = 最后一项（单核心恒为 0.5）。
-    /// 2 项时 0/1 就是两个插槽；GBA 3 项时 0/0.5/1 分别是槽 1、槽 2、托盘位。
+    /// 2 项时 0/1 就是两个插槽；GBA 3 项时 0/0.5/1 分别是槽 1、槽 2、竖条位。
     /// 3 核模式下高亮位置由 `selected_pos` 表示，这个字段只用于兼容旧界面。
     pub across: f32,
     pub lift: f32,
@@ -81,7 +81,7 @@ pub struct CorePicker {
     active: usize,
     /// 3 核布局；None 表示旧的 1/2 核单芯片模型。
     three: Option<ThreeLayout>,
-    /// 3 核模式下高亮的位置：0 槽 1，1 槽 2，2 托盘。
+    /// 3 核模式下高亮的位置：0 槽 1，1 槽 2，2 右侧竖条。
     selected_pos: usize,
     opened: Millis,
     started: Option<Millis>,
@@ -194,7 +194,7 @@ impl CorePicker {
         self.selected_pos
     }
 
-    /// 换芯动画的进度（0..1）；只有按下托盘芯片后的 180ms 内有值。
+    /// 换芯动画的进度（0..1）；只有按下竖条里的备用芯片后的 180ms 内有值。
     pub fn swap_progress(&self, now: Millis) -> Option<f32> {
         let swap = self.swap?;
         let q = now.saturating_sub(swap.started) as f32 / HOP_MS as f32;
@@ -219,6 +219,16 @@ impl CorePicker {
 
     pub fn closing(&self) -> bool {
         self.close.is_some()
+    }
+
+    /// 0..1 for the spare-chip strip: it fades/slides in a beat after the board
+    /// has lifted, and leaves before the board drops, so it reads as a tray
+    /// brought over (and taken away) rather than something printed on the page.
+    pub fn tray_reveal(&self, now: Millis) -> f32 {
+        if self.three.is_none() {
+            return 1.0;
+        }
+        ease(((self.openness(now) - 0.35) / 0.65).clamp(0.0, 1.0))
     }
 
     pub fn openness(&self, now: Millis) -> f32 {

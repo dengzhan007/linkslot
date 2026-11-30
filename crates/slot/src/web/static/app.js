@@ -15,7 +15,7 @@
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
-  var SETTINGS_TABS = ['general', 'network', 'maintenance', 'about'];
+  var SETTINGS_TABS = ['general', 'backdrops', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
@@ -633,8 +633,10 @@
     }
     if (wanted === 'general') {
       loadWebSettings();
-      loadBackdrops();
       loadClock();
+    } else if (wanted === 'backdrops') {
+      loadBackdrops();
+      loadBezel();
     } else if (wanted === 'network') {
       loadNetworkStatus();
     } else if (wanted === 'maintenance') {
@@ -1670,19 +1672,23 @@
     var list = filteredRoms();
     detachListMore(state.romView);
     state.romView = null;
-    var counts = { '': all.length, GBA: 0, GB: 0, GBC: 0, FC: 0, SFC: 0, MD: 0 };
+    // 计数按筛选项自身的 data-platform 初始化：Arcade / NeoGeo 要装了平台包才
+    // 会出现，写死一份固定机种表会让这两个 chip 永远没有数量。
+    var counts = { '': all.length };
+    var filters = $('romFilters');
+    var buttons = filters ? filters.querySelectorAll('[data-platform]') : [];
+    var b;
+    for (b = 0; b < buttons.length; b += 1) {
+      var platform = buttons[b].getAttribute('data-platform');
+      if (platform) counts[platform] = 0;
+    }
     for (var n = 0; n < all.length; n += 1) {
       if (counts[all[n].platform] !== undefined) counts[all[n].platform] += 1;
     }
-    var filters = $('romFilters');
-    if (filters) {
-      var buttons = filters.querySelectorAll('[data-platform]');
-      for (var b = 0; b < buttons.length; b += 1) {
-        var key = buttons[b].getAttribute('data-platform');
-        buttons[b].classList.toggle('active', key === state.romFilter);
-        buttons[b].textContent =
-          (key || t('web.common.all')) + (counts[key] !== undefined ? ' ' + counts[key] : '');
-      }
+    for (b = 0; b < buttons.length; b += 1) {
+      var key = buttons[b].getAttribute('data-platform');
+      buttons[b].classList.toggle('active', key === state.romFilter);
+      buttons[b].textContent = (key || t('web.common.all')) + ' ' + counts[key || ''];
     }
     if (!all.length) {
       $('romsSummary').textContent = t('web.roms.empty_count');
@@ -4322,7 +4328,11 @@
     GBC: { accept: '.gb,.gbc', dir: 'GBC', hint: '.gb / .gbc' },
     FC: { accept: '.nes', dir: 'FC', hint: '.nes' },
     SFC: { accept: '.sfc,.smc,.fig', dir: 'SFC', hint: '.sfc / .smc / .fig' },
-    MD: { accept: '.md,.gen,.smd,.bin', dir: 'MD', hint: '.md / .gen / .smd / .bin' }
+    MD: { accept: '.md,.gen,.smd,.bin', dir: 'MD', hint: '.md / .gen / .smd / .bin' },
+    // FBNeo sets are ZIPs; the cabinet itself only shows up once the arcade
+    // platform pack (core + BIOS + DAT) is installed.
+    Arcade: { accept: '.zip', dir: 'Arcade', hint: '.zip', arcade: true },
+    NeoGeo: { accept: '.zip', dir: 'NeoGeo', hint: '.zip', arcade: true }
   };
 
   function addGamePlatform() {
@@ -4338,7 +4348,7 @@
     if (input) input.accept = spec.accept;
     var hint = $('addGameHint');
     if (hint) {
-      hint.textContent = t('web.addGame.hint_for', {
+      hint.textContent = t(spec.arcade ? 'web.addGame.hint_arcade' : 'web.addGame.hint_for', {
         ext: spec.hint,
         dir: spec.dir
       });
@@ -4426,6 +4436,35 @@
     if (panel) panel.hidden = false;
   }
 
+  // A platform export that outgrows one ZIP lands on the card as numbered
+  // volumes; each is a standalone package, so each gets its own download link.
+  function renderCollectionVolumes(first, volumes) {
+    var host = first.parentNode;
+    if (!host) return;
+    var old = host.querySelectorAll('[data-collection-volume]');
+    for (var i = 0; i < old.length; i += 1) old[i].parentNode.removeChild(old[i]);
+    first.hidden = volumes.length > 1;
+    volumes.forEach(function (path, index) {
+      var link = document.createElement('a');
+      link.className = 'btn ghost small';
+      link.setAttribute('data-collection-volume', '1');
+      link.href = '/api/files/download?path=' + encodePath(path);
+      var name = path.split('/').pop();
+      link.setAttribute('download', name);
+      link.textContent = volumes.length > 1 ? (index + 1) + '/' + volumes.length + ' · ' + name : name;
+      host.insertBefore(link, first);
+      if (index === 0) {
+        first.href = link.href;
+        first.setAttribute('download', name);
+        if (state.gameExportPending) {
+          state.gameExportPending = null;
+          downloadPackage(link.href, name);
+          toast(t('web.collection.download_started'));
+        }
+      }
+    });
+  }
+
   function renderCollectionStatus(data) {
     data = data || {};
     showCollectionPanel();
@@ -4451,17 +4490,13 @@
     }
     if (cancel) cancel.disabled = !data.running;
     if (download) {
-      if (data.file && !data.running && data.kind === 'export') {
+      var volumes = (!data.running && data.kind === 'export') ? (data.files || []) : [];
+      if (!volumes.length && data.file && !data.running && data.kind === 'export') {
+        volumes = [data.file];
+      }
+      if (volumes.length) {
         download.hidden = false;
-        download.href = '/api/files/download?path=' + encodePath(data.file);
-        download.setAttribute('download', data.file.split('/').pop());
-        if (state.gameExportPending) {
-          // One click on 导出游戏包 is enough: the browser gets the ZIP as soon
-          // as the card has finished packing it.
-          state.gameExportPending = null;
-          downloadPackage(download.href, data.file.split('/').pop());
-          toast(t('web.collection.download_started'));
-        }
+        renderCollectionVolumes(download, volumes);
       } else {
         download.hidden = true;
         download.removeAttribute('href');
@@ -4796,6 +4831,188 @@
     }
     var start = $('exportPlanStart');
     if (start) start.disabled = !games.length || !isWritable();
+  }
+
+  // ------------------------------------------------------- 批量删除
+  // A self-contained picker: its own platform filter and search, its own
+  // selection set, and a second dialog that lists exactly what will go.
+  var bulkDeleteSelection = {};
+
+  function bulkDeleteFiltered() {
+    var platform = $('bulkDeletePlatform') ? $('bulkDeletePlatform').value : '';
+    var query = $('bulkDeleteSearch') ? $('bulkDeleteSearch').value.trim().toLowerCase() : '';
+    return (state.roms || []).filter(function (game) {
+      if (platform && game.platform !== platform) return false;
+      if (!query) return true;
+      return (
+        String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.file || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.rom || '').toLowerCase().indexOf(query) >= 0
+      );
+    });
+  }
+
+  function selectedBulkDeleteRoms() {
+    return Object.keys(bulkDeleteSelection).filter(function (rom) {
+      return bulkDeleteSelection[rom];
+    });
+  }
+
+  function updateBulkDeleteSummary() {
+    var selected = $('bulkDeleteSelected');
+    if (selected) {
+      selected.textContent = t('web.roms.bulkDeleteSelected', {
+        count: selectedBulkDeleteRoms().length,
+        total: bulkDeleteFiltered().length
+      });
+    }
+    var confirm = $('bulkDeleteConfirm');
+    if (confirm) confirm.disabled = selectedBulkDeleteRoms().length === 0;
+  }
+
+  function renderBulkDeleteList() {
+    var container = $('bulkDeleteList');
+    if (!container) return;
+    var list = bulkDeleteFiltered();
+    if (!list.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.roms.bulkDeleteEmpty')) + '</div>';
+      updateBulkDeleteSummary();
+      return;
+    }
+    var html = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var game = list[i];
+      var checked = bulkDeleteSelection[game.rom] ? ' checked' : '';
+      html.push(
+        '<label class="export-plan-row">' +
+          '<input type="checkbox" data-bulk-delete-rom="' + esc(game.rom) + '"' + checked + '>' +
+          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
+        '</label>'
+      );
+    }
+    container.innerHTML = html.join('');
+    updateBulkDeleteSummary();
+  }
+
+  // The filter offers only the platforms that are actually present.
+  function fillBulkDeletePlatforms() {
+    var select = $('bulkDeletePlatform');
+    if (!select) return;
+    var seen = {};
+    (state.roms || []).forEach(function (game) {
+      if (game.platform) seen[game.platform] = true;
+    });
+    var order = ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD', 'Arcade', 'NeoGeo'];
+    var platforms = Object.keys(seen).sort(function (a, b) {
+      var ai = order.indexOf(a);
+      var bi = order.indexOf(b);
+      if (ai < 0) ai = order.length;
+      if (bi < 0) bi = order.length;
+      return ai - bi || a.localeCompare(b);
+    });
+    var html = ['<option value="">' + esc(t('web.roms.bulkDeleteAllPlatforms')) + '</option>'];
+    platforms.forEach(function (platform) {
+      html.push('<option value="' + esc(platform) + '">' + esc(platform) + '</option>');
+    });
+    select.innerHTML = html.join('');
+    select.value = '';
+  }
+
+  function openBulkDelete() {
+    if (!isWritable()) {
+      toast(t('web.collection.readonly_export'), 'warn');
+      return;
+    }
+    if (collectionBusy) {
+      toast(t('web.roms.exportPlanBusy'), 'warn');
+      return;
+    }
+    if (!state.roms) {
+      loadRoms().then(function () {
+        if (state.roms) openBulkDelete();
+      });
+      return;
+    }
+    bulkDeleteSelection = {};
+    fillBulkDeletePlatforms();
+    if ($('bulkDeleteSearch')) $('bulkDeleteSearch').value = '';
+    renderBulkDeleteList();
+    var dialog = $('bulkDeleteDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+  }
+
+  function closeBulkDelete() {
+    var dialog = $('bulkDeleteDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function closeBulkDeleteConfirm() {
+    var dialog = $('bulkDeleteConfirmDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openBulkDeleteConfirm() {
+    var roms = selectedBulkDeleteRoms();
+    if (!roms.length) {
+      toast(t('web.roms.bulkDeleteEmptySelection'), 'warn');
+      return;
+    }
+    var hint = $('bulkDeleteConfirmHint');
+    if (hint) {
+      hint.textContent = t('web.roms.bulkDeleteConfirmHint', { count: roms.length });
+    }
+    var list = $('bulkDeleteConfirmList');
+    if (list) {
+      list.innerHTML = roms
+        .map(function (rom) {
+          var game = (state.roms || []).filter(function (item) {
+            return item.rom === rom;
+          })[0];
+          return (
+            '<div class="export-plan-row">' +
+            '<span class="plan-name">' + esc((game && game.stem) || rom) + '</span>' +
+            '<span class="plan-meta">' + esc(rom) + '</span>' +
+            '</div>'
+          );
+        })
+        .join('');
+    }
+    var dialog = $('bulkDeleteConfirmDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+  }
+
+  function submitBulkDelete() {
+    var roms = selectedBulkDeleteRoms();
+    if (!roms.length) return;
+    var button = $('bulkDeleteDo');
+    if (button) button.disabled = true;
+    apiWrite('/api/roms/delete', { roms: roms })
+      .then(function (data) {
+        var count = (data && data.count) || 0;
+        var failed = (data && data.failed) || [];
+        if (failed.length) {
+          toast(
+            t('web.roms.bulkDeletePartial', { count: count, failed: failed.length }),
+            'warn'
+          );
+          failed.slice(0, 5).forEach(function (row) {
+            showError(new Error(row.error || ''), row.rom || '');
+          });
+        } else {
+          toast(t('web.roms.bulkDeleteDone', { count: count }), 'ok');
+        }
+        bulkDeleteSelection = {};
+        closeBulkDeleteConfirm();
+        closeBulkDelete();
+        return loadRoms();
+      })
+      .catch(function (error) {
+        showError(error, t('web.roms.bulkDeleteFailed'));
+      })
+      .then(function () {
+        if (button) button.disabled = false;
+      });
   }
 
   function renderExportPlanSelection() {
@@ -6059,6 +6276,9 @@
     FC: ['nes'],
     SFC: ['sfc', 'smc', 'fig'],
     MD: ['md', 'gen', 'smd', 'bin'],
+    // FBNeo sets are ZIPs; the server flattens a multi-set container on import.
+    Arcade: ['zip'],
+    NeoGeo: ['zip'],
   };
 
   function romExtensions(platform) {
@@ -10034,6 +10254,78 @@
       });
   }
 
+  function resetBackdrops() {
+    if (!window.confirm(t('web.settings.backdropsResetConfirm'))) {
+      return;
+    }
+    apiWrite('/api/backdrops/reset', {})
+      .then(function () {
+        toast(t('web.settings.backdropsResetDone'), 'ok');
+        return loadBackdrops();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.backdropsResetFailed', { message: '' }));
+      });
+  }
+
+  function loadBezel() {
+    var status = $('bezelStatus');
+    if (!status) return Promise.resolve();
+    return api('/api/bezel')
+      .then(renderBezel)
+      .catch(function (error) {
+        status.textContent = t('web.settings.bezelFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function renderBezel(data) {
+    var status = $('bezelStatus');
+    var reset = $('bezelReset');
+    var preview = $('bezelPreview');
+    if (!status) return;
+    var configured = !!(data && data.configured);
+    status.textContent = configured
+      ? t('web.settings.bezelSet', { width: data.width, height: data.height })
+      : t('web.settings.bezelDefault');
+    if (reset) reset.hidden = !configured;
+    if (preview) {
+      preview.hidden = !configured;
+      if (configured && data.path) {
+        preview.src = '/api/files/view?path=' + encodePath(data.path) + '&v=' + Date.now();
+      } else {
+        preview.removeAttribute('src');
+      }
+    }
+  }
+
+  function uploadBezel(file) {
+    if (!file) return;
+    putBinary('/api/bezel', file, 'image/png')
+      .then(function () {
+        toast(t('web.settings.bezelUploaded'), 'ok');
+        return loadBezel();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.bezelFailed', { message: '' }));
+      });
+  }
+
+  function resetBezel() {
+    if (!window.confirm(t('web.settings.bezelDeleteConfirm'))) {
+      return;
+    }
+    apiWrite('/api/bezel/delete', {})
+      .then(function () {
+        toast(t('web.settings.bezelDeleted'), 'ok');
+        return loadBezel();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.bezelFailed', { message: '' }));
+      });
+  }
+
   function loadCryptoKeyStatus() {
     var status = $('webCryptoStatus');
     if (!status) return Promise.resolve();
@@ -10278,6 +10570,76 @@
           deleteBackdrop(remove.getAttribute('data-backdrop-delete'));
         }
       });
+    }
+    var backdropReset = $('backdropReset');
+    if (backdropReset) backdropReset.addEventListener('click', resetBackdrops);
+    var bezelUpload = $('bezelUpload');
+    if (bezelUpload) {
+      bezelUpload.addEventListener('click', function () {
+        var input = $('bezelInput');
+        if (input) input.click();
+      });
+    }
+    var bezelInput = $('bezelInput');
+    if (bezelInput) {
+      bezelInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        uploadBezel(file);
+      });
+    }
+    var bezelReset = $('bezelReset');
+    if (bezelReset) bezelReset.addEventListener('click', resetBezel);
+    var bulkDelete = $('bulkDelete');
+    if (bulkDelete) bulkDelete.addEventListener('click', openBulkDelete);
+    var bulkDeleteClose = $('closeBulkDelete');
+    if (bulkDeleteClose) bulkDeleteClose.addEventListener('click', closeBulkDelete);
+    var bulkDeleteCancel = $('bulkDeleteCancel');
+    if (bulkDeleteCancel) bulkDeleteCancel.addEventListener('click', closeBulkDelete);
+    var bulkDeletePlatform = $('bulkDeletePlatform');
+    if (bulkDeletePlatform) {
+      bulkDeletePlatform.addEventListener('change', renderBulkDeleteList);
+    }
+    var bulkDeleteSearch = $('bulkDeleteSearch');
+    if (bulkDeleteSearch) {
+      bulkDeleteSearch.addEventListener('input', renderBulkDeleteList);
+    }
+    var bulkDeleteList = $('bulkDeleteList');
+    if (bulkDeleteList) {
+      bulkDeleteList.addEventListener('change', function (event) {
+        var box = event.target.closest('[data-bulk-delete-rom]');
+        if (!box) return;
+        bulkDeleteSelection[box.getAttribute('data-bulk-delete-rom')] = box.checked;
+        updateBulkDeleteSummary();
+      });
+    }
+    var bulkDeleteSelectAll = $('bulkDeleteSelectAll');
+    if (bulkDeleteSelectAll) {
+      bulkDeleteSelectAll.addEventListener('click', function () {
+        bulkDeleteFiltered().forEach(function (game) {
+          bulkDeleteSelection[game.rom] = true;
+        });
+        renderBulkDeleteList();
+      });
+    }
+    var bulkDeleteClear = $('bulkDeleteClear');
+    if (bulkDeleteClear) {
+      bulkDeleteClear.addEventListener('click', function () {
+        bulkDeleteSelection = {};
+        renderBulkDeleteList();
+      });
+    }
+    var bulkDeleteConfirm = $('bulkDeleteConfirm');
+    if (bulkDeleteConfirm) {
+      bulkDeleteConfirm.addEventListener('click', openBulkDeleteConfirm);
+    }
+    var bulkDeleteDo = $('bulkDeleteDo');
+    if (bulkDeleteDo) bulkDeleteDo.addEventListener('click', submitBulkDelete);
+    var bulkDeleteBack = $('bulkDeleteBack');
+    if (bulkDeleteBack) bulkDeleteBack.addEventListener('click', closeBulkDeleteConfirm);
+    var bulkDeleteConfirmClose = $('bulkDeleteConfirmClose');
+    if (bulkDeleteConfirmClose) {
+      bulkDeleteConfirmClose.addEventListener('click', closeBulkDeleteConfirm);
     }
     var form = $('webSettingsForm');
     if (form) {
@@ -10943,18 +11305,20 @@
 
   function packKind(pack) {
     var kind = String((pack && pack.kind) || 'other');
-    return kind === 'core' || kind === 'achievements' ? kind : 'other';
+    return kind === 'core' || kind === 'achievements' || kind === 'platform' ? kind : 'other';
   }
 
   function packKindLabel(kind) {
     if (kind === 'core') return t('web.about.packsKindCore');
     if (kind === 'achievements') return t('web.about.packsKindAchievements');
+    if (kind === 'platform') return t('web.about.packsKindPlatform');
     return t('web.about.packsKindOther');
   }
 
   function packFilterLabel(kind) {
     if (kind === 'core') return t('web.about.packsFilterCore');
     if (kind === 'achievements') return t('web.about.packsFilterAchievements');
+    if (kind === 'platform') return t('web.about.packsFilterPlatform');
     return t('web.about.packsFilterAll');
   }
 
@@ -10963,13 +11327,14 @@
     if (!box) return;
     box.textContent = '';
     var packs = state.packs || [];
-    var counts = { all: packs.length, core: 0, achievements: 0 };
+    var counts = { all: packs.length, core: 0, achievements: 0, platform: 0 };
     packs.forEach(function (pack) {
       var kind = packKind(pack);
       if (kind === 'core') counts.core += 1;
       else if (kind === 'achievements') counts.achievements += 1;
+      else if (kind === 'platform') counts.platform += 1;
     });
-    ['all', 'core', 'achievements'].forEach(function (kind) {
+    ['all', 'core', 'achievements', 'platform'].forEach(function (kind) {
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'chip' + (state.packFilter === kind ? ' active' : '');

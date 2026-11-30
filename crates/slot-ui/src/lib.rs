@@ -1,6 +1,8 @@
 mod art;
-pub use art::{contain, cover, decode, decode_bytes};
+pub use art::{contain, cover, cover_trimmed, decode, decode_bytes};
 mod backdrop;
+pub mod cabinet;
+#[cfg(test)] mod cabinet_qa;
 mod barcode;
 mod battery;
 mod board;
@@ -16,6 +18,7 @@ mod icon;
 pub mod keyboard;
 mod link_art;
 pub mod link_dialog;
+mod menu_icon;
 pub mod mod_choice;
 pub mod mods_menu;
 pub mod navigation;
@@ -71,6 +74,7 @@ pub use cart::{
     label_text, labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow,
     sync_cart_face_with_sticker, SYNC_SHELL, front_size, fit_front,
     seated_box, CartFace, CartSticker, CART_H, CART_W,
+    arcade_default_cover,
     FC_BASE_H, FC_BASE_W, FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y,
     GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y,
@@ -95,7 +99,7 @@ pub use link_art::{
 pub use plate::{
     arrows_hint_face, arrows_hint_width, cap_width, centred_hints, hint_face, hint_face_ink, hint_quad, hint_row,
     hint_width, large_word_face, slot_name_face, title_face, vertical_arrows_hint_face,
-    vertical_arrows_hint_width, status_face, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
+    draw_hint_bar, stamp, HintCap, vertical_arrows_hint_width, status_face, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
     ARROW_GAP, CAP,
     CAP_GAP,
     HINT_EDGE, HINT_GAP, HINT_H, LEGEND_GAP, TITLE_H, TITLE_W,
@@ -108,7 +112,7 @@ pub use power_menu::{
 };
 pub use quick_menu::{
     quick_background_face, quick_caret_face, quick_caret_face_state, quick_card_face,
-    quick_icon_face, quick_label_face,
+    quick_icon_face, quick_icon_face_at, quick_label_face,
     quick_label_face_state, quick_legend_faces, quick_number_face, quick_page_meta_face,
     quick_title_face, quick_value_face, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
     QUICK_CARD_H, QUICK_CARD_W, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP, row_top,
@@ -143,6 +147,7 @@ pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_M
 pub use sticker::{
     about_face, about_lines, about_thanks_face, draw_about, thanks_lines, AboutFields, AboutPage,
     ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, ORIGINAL_AUTHOR, ORIGINAL_LICENSE,
+    TESTER,
     ORIGINAL_URL, ORIGINAL_VERSION, PROJECT_VERSION, TEST_WARNING, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};

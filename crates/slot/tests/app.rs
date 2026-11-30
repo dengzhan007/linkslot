@@ -2270,21 +2270,41 @@ fn pad(s: &Session) -> u16 {
     s.emu().expect("no core in the slot").input().0
 }
 
+/// START belongs to the game while one runs: it must reach the pad and it must
+/// not put the arcade-only 「设备运行中不能开门」 toast on screen.
+#[test]
+fn start_in_a_running_game_reaches_the_pad_and_says_nothing() {
+    let d = common::tmp_root_with_md_carts(&["Sonic"]);
+    let mut s = session_playing(d.path());
+
+    s.feed([RawEvent::Down(Btn::Start)], 100);
+    assert_ne!(
+        pad(&s) & ButtonMask::START,
+        0,
+        "START did not reach the core"
+    );
+    assert_eq!(s.app().toast(), None, "START raised a toast in game");
+    s.feed([RawEvent::Up(Btn::Start)], 120);
+    assert_eq!(pad(&s) & ButtonMask::START, 0, "START stayed held");
+}
+
 #[test]
 fn md_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
     let mut s = session_playing(d.path());
     assert!(!s.app().picture_fit(), "MD opened in fill mode");
 
+    // The MD table goes by the panel labels: L1 is MD C, R1 is MD Z, and the
+    // face buttons are MD A/B/X/Y (retro Y/B/L/X).
     s.feed([RawEvent::Down(Btn::L1)], 100);
     assert!(
         !s.app().picture_fit(),
-        "plain L1 changed the MD picture instead of reaching MD X"
+        "plain L1 changed the MD picture instead of reaching MD C"
     );
     assert_ne!(
-        pad(&s) & ButtonMask::L,
+        pad(&s) & ButtonMask::A,
         0,
-        "plain L1 did not reach the MD six-button X"
+        "plain L1 did not reach the MD six-button C"
     );
     s.feed([RawEvent::Up(Btn::L1)], 120);
     s.feed([RawEvent::Down(Btn::R1)], 140);

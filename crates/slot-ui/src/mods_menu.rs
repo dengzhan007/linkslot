@@ -38,15 +38,15 @@ pub struct ModsMenuView<'a> {
 const SIDE: f32 = 24.0;
 const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
 const LIST_TOP: f32 = 96.0;
-const ROW_H: f32 = 48.0;
-const ROW_GAP: f32 = 6.0;
+const ROW_H: f32 = 54.0;
+const ROW_GAP: f32 = 7.0;
 const MAX_ROWS: usize = 5;
-const ERROR_TOP: f32 = 398.0;
-const HINT_TOP: f32 = 444.0;
-const HINT_H: f32 = 28.0;
-const RAIL_W: f32 = 76.0;
-const RAIL_H: f32 = 26.0;
-const KNOB: f32 = 22.0;
+const ERROR_TOP: f32 = 402.0;
+const HINT_TOP: f32 = 434.0;
+const HINT_H: f32 = 24.0;
+const RAIL_W: f32 = 88.0;
+const RAIL_H: f32 = 30.0;
+const KNOB: f32 = 26.0;
 const RAIL_OFF: [u8; 4] = [0x5a, 0x5a, 0x64, 0xff];
 
 fn accent() -> [u8; 4] {
@@ -73,8 +73,8 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
         kb::draw_box(
             &mut face,
             message,
-            22.0,
-            14.0,
+            24.0,
+            16.0,
             SIDE,
             LIST_TOP + 24.0,
             CARD_W,
@@ -103,8 +103,8 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
         kb::draw_left(
             &mut face,
             error,
-            14.0,
-            10.0,
+            16.0,
+            12.0,
             CARD_W,
             SIDE,
             ERROR_TOP,
@@ -121,12 +121,12 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
     kb::draw_left(
         face,
         slot_i18n::t(lang, "device.app.mods.settings"),
-        26.0,
-        15.0,
+        30.0,
+        18.0,
         420.0,
         32.0,
-        48.0,
-        34.0,
+        44.0,
+        38.0,
         sw::ink(),
     );
     let count_text = slot_i18n::t_args(
@@ -137,10 +137,10 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
     kb::draw_left(
         face,
         &count_text,
-        11.0,
-        10.0,
-        120.0,
-        OUT_W as f32 - 32.0 - 120.0,
+        14.0,
+        12.0,
+        140.0,
+        OUT_W as f32 - 32.0 - 140.0,
         52.0,
         24.0,
         sw::ink_dim(),
@@ -148,16 +148,29 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
 }
 
 fn hint(face: &mut UndoFace, lang: Language) {
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         face,
-        slot_i18n::t(lang, "device.app.mods.hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_TOP,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.mods.key_select"),
+            ),
+            (
+                crate::plate::HintCap::Arrows,
+                slot_i18n::t(lang, "device.app.mods.key_priority"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.mods.key_toggle"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.mods.key_back"),
+            ),
+        ],
     );
 }
 
@@ -179,11 +192,11 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         row.name,
-        18.0,
-        13.0,
-        CARD_W - 160.0,
-        SIDE + 16.0,
-        y,
+        21.0,
+        15.0,
+        CARD_W - 170.0,
+        SIDE + 20.0,
+        y + 3.0,
         28.0,
         ink,
     );
@@ -203,12 +216,12 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
     kb::draw_left(
         face,
         &status,
+        14.0,
         12.0,
-        11.0,
-        CARD_W - 160.0,
-        SIDE + 16.0,
-        y + 28.0,
-        16.0,
+        CARD_W - 170.0,
+        SIDE + 20.0,
+        y + 31.0,
+        18.0,
         status_colour,
     );
 

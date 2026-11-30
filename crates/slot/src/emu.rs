@@ -167,7 +167,17 @@ struct Shared {
     ach_progress: Mutex<Vec<(u32, u32, u32)>>,
     /// A state load needs the achievement hit state cleared.
     cheevos_reset: AtomicBool,
+    /// The DIP switch layout the core reported at load (`"0|1|0"`), for the
+    /// service door to list and the session to persist.
+    dip_layout: Mutex<Option<String>>,
+    /// The rotation the core asked for at load (libretro 0..=3).  The sentinel
+    /// `u32::MAX` means "the core never asked", which is different from "it
+    /// asked for 0": one keeps the DAT fallback, the other turns it off.
+    rotation: AtomicU32,
 }
+
+/// `Shared::rotation` while the core has not asked for a turn.
+const NO_ROTATION_ASKED: u32 = u32::MAX;
 
 #[derive(Default)]
 struct Clock {
@@ -267,6 +277,8 @@ impl EmuHandle {
             pending_cheevos: Mutex::new(Vec::new()),
             ach_progress: Mutex::new(Vec::new()),
             cheevos_reset: AtomicBool::new(false),
+            dip_layout: Mutex::new(None),
+            rotation: AtomicU32::new(NO_ROTATION_ASKED),
         });
         let (tx, rx) = channel();
         let worker = Worker {
@@ -554,6 +566,27 @@ impl EmuHandle {
         request(&self.cmds, &self.shared, Cmd::Load(state));
     }
 
+    /// The DIP switch layout the core reported at load, if it asked.
+    pub fn dip_layout(&self) -> Option<String> {
+        self.shared
+            .dip_layout
+            .lock()
+            .ok()
+            .and_then(|layout| layout.clone())
+    }
+
+    /// The rotation the core asked for at load, if it asked at all.
+    ///
+    /// `None` (the core never asked) is not the same as `Some(0)` (it asked for
+    /// no turn): a board whose DAT says vertical still honours that while the
+    /// core is silent, but a core that explicitly says 0 wins.
+    pub fn rotation(&self) -> Option<u32> {
+        match self.shared.rotation.load(Ordering::Acquire) {
+            NO_ROTATION_ASKED => None,
+            asked => Some(asked),
+        }
+    }
+
     pub fn snapshot(&self) -> EmuSnapshot {
         EmuSnapshot {
             cmds: self.cmds.clone(),
@@ -699,6 +732,19 @@ impl Worker {
                 .state
                 .store(CoreState::Failed as u8, Ordering::Release);
             return;
+        }
+        // A TATE board names its turn while loading.  Keep the fact that the
+        // core never asked (sentinel) apart from "asked for no turn".
+        if let Some(rotation) = core.rotation() {
+            eprintln!("slot: core: rotation {rotation}");
+            self.shared.rotation.store(rotation, Ordering::Release);
+        }
+        // Cores with DIP switches answer the layout question while loading.
+        if let Some(layout) = core.dip_layout() {
+            eprintln!("slot: core: dip switches {layout}");
+            if let Ok(mut slot) = self.shared.dip_layout.lock() {
+                *slot = Some(layout);
+            }
         }
         if let Some(sav) = sav {
             eprintln!(

@@ -39,6 +39,8 @@ pub enum ResumeKind {
 pub struct SlotState {
     pub show_rom_title: bool,
     pub fallback_cover: bool,
+    /// 竖屏（TATE）街机板：画面朝哪边转。`false` = 正转（反时针 90°…见前端）。
+    pub tate_flip: bool,
     pub show_recents: bool,
     pub lid_minutes: u8,
     pub button_layout: ButtonLayout,
@@ -267,6 +269,7 @@ impl Default for SlotState {
         SlotState {
             show_rom_title: true,
             fallback_cover: false,
+            tate_flip: false,
             show_recents: false,
             lid_minutes: 3,
             button_layout: ButtonLayout::Off,
@@ -364,7 +367,7 @@ fn write_list(root: &Path, name: &str, list: &[Recent]) -> std::io::Result<()> {
 
 pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     let mut text = format!(
-        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nturbo_enabled={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\n",
+        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nturbo_enabled={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\ntate_flip={}\n",
         s.cart.as_deref().unwrap_or(""),
         s.cart_platform.map_or(String::new(), platform_key),
         s.brightness,
@@ -396,7 +399,8 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.fallback_cover as u8,
         s.lid_minutes,
         s.resume_load_default as u8,
-        s.resume_save_default as u8
+        s.resume_save_default as u8,
+        s.tate_flip as u8
     );
     // 每机种开关写成一行 CSV（`gba:1,fc:0`），只有玩家显式设置过的机种才会出现；
     // 没有出现的机种跟随 `resume_*_default`。旧版本的前端读不懂这两个 key，
@@ -460,6 +464,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut turbo = None;
     let mut button_layout = ButtonLayout::Off;
     let mut show_rom_title = true;
+    let mut tate_flip = false;
     let mut fallback_cover = false;
     let mut show_recents = None;
     let mut shelf = None;
@@ -531,6 +536,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "lid_minutes" => lid_minutes = value.parse::<u8>().ok().filter(|v| [0,3,10,30].contains(v)).unwrap_or(3),
             "show_rom_title" => show_rom_title = flag(value).unwrap_or(true),
             "fallback_cover" => fallback_cover = flag(value).unwrap_or(false),
+            "tate_flip" => tate_flip = flag(value).unwrap_or(false),
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
@@ -581,6 +587,7 @@ fn parse(text: &str) -> Option<SlotState> {
     Some(SlotState {
         show_rom_title,
         fallback_cover,
+        tate_flip,
         show_recents: show_recents.unwrap_or(fallback.show_recents),
         lid_minutes,
         button_layout,

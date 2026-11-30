@@ -41,6 +41,15 @@ fn press(a: &mut App, btn: Btn) {
     a.apply(Action::GbaUp(btn));
 }
 
+/// A on a mapping row opens the capture panel; pressing `key` stages it, M ends
+/// the capture and A confirms.  Leaves the menu on that mapping page.
+fn bind_key(a: &mut App, key: Btn) {
+    press(a, Btn::A);
+    press(a, key);
+    a.apply(Action::QuickMenu);
+    press(a, Btn::A);
+}
+
 fn open_at(a: &mut App, row: QuickRow) {
     let mut path = Vec::new();
     let mut current = row;
@@ -494,6 +503,166 @@ fn shelf_key_rows_change_and_write_the_carousel_config() {
     assert!(text.contains("previous_shelf="), "{text}");
 }
 
+/// The 主界面按键 page lists the L2 jump to the Favorites rack next to L1 / R1 /
+/// R2, and moving it writes the same `carousel.txt`.
+#[test]
+fn the_shelf_key_page_also_lists_the_l2_favourites_jump() {
+    let (d, mut a, _) = on_carousel();
+    assert_eq!(
+        a.quick_value(QuickRow::ShelfJump),
+        Some(QuickValue::Control(slot_store::Device::L2)),
+        "the L2 favourites jump is missing from 主界面按键"
+    );
+    assert_eq!(QuickRow::ShelfJump.page(), &QuickRow::SHELF_KEYS[..]);
+
+    open_at(&mut a, QuickRow::ShelfJump);
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::ShelfJump),
+        Some(QuickValue::Control(slot_store::Device::R2))
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/carousel.txt")).unwrap();
+    assert!(text.contains("favorites=r2\n"), "{text}");
+}
+
+/// A per-platform row must only move that platform's map: the fallback map and
+/// the other machines keep their own bindings.
+#[test]
+fn a_platform_mapping_only_moves_that_platform() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+
+    let fallback_before = {
+        // The default page shows the fallback map.
+        open_at(&mut a, QuickRow::ControlPlatformDefault);
+        press(&mut a, Btn::A);
+        a.quick_value(QuickRow::ControlUp)
+    };
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    bind_key(&mut a, Btn::Down);
+    let gba_after = a.quick_value(QuickRow::ControlUp);
+    assert_ne!(
+        gba_after, fallback_before,
+        "the GBA row did not move"
+    );
+
+    // The fallback page still shows the old value...
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_value(QuickRow::ControlUp),
+        fallback_before,
+        "editing GBA changed the fallback map"
+    );
+    // ...and the file keeps the GBA section.
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("[GBA]"), "the per-platform section is missing:\n{text}");
+}
+
+/// Setting a shortcut stages the key and only writes it after M + A.  This is
+/// what keeps a stray START from becoming the save-state shortcut: press A on
+/// 保存状态, tap START, and nothing is saved or written yet.
+#[test]
+fn a_shortcut_capture_waits_for_the_confirm_panel() {
+    let (d, mut a, _) = on_carousel();
+    let before = a.quick_value(QuickRow::ShortcutSaveState);
+    assert_ne!(
+        before,
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start)),
+        "the default save-state chord is already START"
+    );
+
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    press(&mut a, Btn::A); // open the capture panel
+    press(&mut a, Btn::Start); // stage START
+
+    // Nothing written yet, and the row still shows the old chord.
+    let path = d.path().join("linkSlot/Config/shortcuts.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !text.contains("save_state=start"),
+        "the capture wrote the shortcut before confirming:\n{text}"
+    );
+
+    // M then A confirms it.
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start))
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(text.contains("save_state=start"), "{text}");
+
+    // And B in the confirm panel leaves the old chord alone.
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::X);
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::B);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(slot_store::Device::Start)),
+        "B in the confirm panel wrote the staged key"
+    );
+}
+
+/// 恢复默认按键: the machine page drops its own map and follows the fallback
+/// again, and the machine list says so before and after.
+#[test]
+fn the_reset_row_drops_a_machines_own_key_map() {
+    let (d, mut a, _) = on_carousel();
+    // The list starts on "默认" for a machine without a map of its own.
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Follow),
+        "a fresh GBA is not marked as following the default map"
+    );
+
+    // Give GBA its own map.
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    bind_key(&mut a, Btn::Down);
+    let tuned = a.quick_value(QuickRow::ControlUp);
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Tuned),
+        "the GBA row does not say it was adjusted"
+    );
+
+    // Reset it from that machine's mapping page: enter it, then walk down to
+    // the reset row (open_at would re-enter through the default page).
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    for _ in 0..QuickRow::ControlReset.position() {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlReset));
+    press(&mut a, Btn::A);
+
+    assert_eq!(
+        a.quick_value(QuickRow::ControlPlatformGba),
+        Some(QuickValue::Follow),
+        "the reset did not put GBA back on the default map"
+    );
+    open_at(&mut a, QuickRow::ControlPlatformGba);
+    press(&mut a, Btn::A);
+    assert_ne!(
+        a.quick_value(QuickRow::ControlUp),
+        tuned,
+        "the GBA mapping kept the adjusted row"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(
+        !text.contains("[GBA]"),
+        "the reset left the GBA section behind:\n{text}"
+    );
+}
+
 #[test]
 fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
     let (d, mut a, _) = on_carousel();
@@ -544,12 +713,23 @@ fn game_button_rows_remap_the_in_game_controls() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::ButtonLayout);
     press(&mut a, Btn::A);
+    // 按键映射 opens the 机种 list; the fallback entry is the global map the
+    // old single-page editor used to show.
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlPlatformDefault));
+    press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
     assert_eq!(
         a.quick_value(QuickRow::ControlUp),
         Some(QuickValue::Control(slot_store::Device::Up))
     );
-    press(&mut a, Btn::Right);
+    // A opens the capture panel; the pressed key becomes the binding once M ends
+    // the capture and A confirms it.
+    bind_key(&mut a, Btn::Down);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::ControlUp),
+        "the confirm did not return to the mapping page"
+    );
     assert_eq!(
         a.quick_value(QuickRow::ControlUp),
         Some(QuickValue::Control(slot_store::Device::Down))
@@ -558,6 +738,160 @@ fn game_button_rows_remap_the_in_game_controls() {
     assert!(text.contains("up=down\n"), "{text}");
     assert_eq!(a.toast(), Some(Toast::Duplicate));
     assert!(a.take_controls_reload());
+}
+
+/// The capture panel names the row, stages the key the player presses and the
+/// confirm panel spells the pair out before anything is written.
+#[test]
+fn the_capture_and_confirm_panels_say_what_will_be_set() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::A);
+    let (title, rows, _) = a.utility_text().expect("no capture panel");
+    assert!(title.contains('上'), "the panel does not name the row: {title}");
+    assert!(rows.iter().any(|row| row.contains("还没有")), "{rows:?}");
+
+    press(&mut a, Btn::Y);
+    let (_, rows, _) = a.utility_text().expect("capture panel closed");
+    assert!(
+        rows.iter().any(|row| row.contains('Y')),
+        "the panel does not show the picked key: {rows:?}"
+    );
+
+    a.apply(Action::QuickMenu);
+    let (title, rows, _) = a.utility_text().expect("no confirm panel");
+    assert!(title.contains('Y'), "the confirm does not name the key: {title}");
+    assert!(
+        rows.iter().any(|row| row.contains("确认")),
+        "the confirm panel has no confirm row: {rows:?}"
+    );
+}
+
+/// The confirm panel is a real two-row choice: Up/Down move the highlight and A
+/// runs whichever row is lit, so picking 取消 needs no B.
+#[test]
+fn the_confirm_panel_navigates_and_runs_the_selected_row() {
+    // The panel's third tuple field is the highlighted row.
+    fn panel_row(a: &App) -> Option<usize> {
+        a.utility_text().map(|(_, _, index)| index)
+    }
+
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    let before = a.quick_value(QuickRow::ControlUp);
+
+    // Capture Down, end with M: the confirm panel opens on 确认设置.
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    a.apply(Action::QuickMenu);
+    assert_eq!(panel_row(&a), Some(0), "the confirm panel opened off the first row");
+
+    // Down highlights 取消 and A then throws the capture away.
+    press(&mut a, Btn::Down);
+    assert_eq!(panel_row(&a), Some(1), "Down did not move the highlight");
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::ControlUp),
+        "A did not close the panel"
+    );
+    assert_eq!(
+        a.quick_value(QuickRow::ControlUp),
+        before,
+        "取消 still wrote the key"
+    );
+
+    // Up walks back to 确认设置 and A writes it.
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Up);
+    assert_eq!(panel_row(&a), Some(0), "Up did not move the highlight back");
+    press(&mut a, Btn::A);
+    assert_ne!(
+        a.quick_value(QuickRow::ControlUp),
+        before,
+        "确认设置 did not write the key"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("up=down\n"), "{text}");
+}
+
+/// Holding one key and tapping another captures a chord for that game button.
+#[test]
+fn holding_one_key_and_tapping_another_captures_a_chord() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A); // enter the mapping page
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+
+    // A opens the capture panel; X is still held when B is tapped.
+    press(&mut a, Btn::A);
+    a.apply(Action::GbaDown(Btn::X));
+    press(&mut a, Btn::B);
+    a.apply(Action::GbaUp(Btn::X));
+
+    // The panel names the pair.
+    let (_, rows, _) = a.utility_text().expect("no capture panel");
+    assert!(
+        rows.iter().any(|row| row.contains("X+B")),
+        "the capture panel does not show the chord: {rows:?}"
+    );
+
+    // M then A writes it.
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(
+        a.control_chord_text(QuickRow::ControlUp),
+        Some("X+B".to_string()),
+        "the row does not carry the chord"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/controls.txt")).unwrap();
+    assert!(text.contains("up=x+b\n"), "{text}");
+}
+
+/// B in the confirm panel throws the captured key away and still goes back to
+/// the page.
+#[test]
+fn cancelling_the_confirm_panel_keeps_the_old_binding() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
+    press(&mut a, Btn::A);
+    let before = a.quick_value(QuickRow::ControlUp);
+    press(&mut a, Btn::A); // open the capture panel
+    press(&mut a, Btn::Down); // stage Down
+    a.apply(Action::QuickMenu); // M -> confirm
+    press(&mut a, Btn::B); // B -> back without writing
+    assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
+    assert_eq!(a.quick_value(QuickRow::ControlUp), before, "B wrote the binding");
+    // Nothing was written to the card either.
+    let path = d.path().join("linkSlot/Config/controls.txt");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        assert!(!text.contains("up=down"), "{text}");
+    }
+}
+
+/// 竖屏方向: Left/Right (and A) toggle the TATE turn and it is saved.
+#[test]
+fn the_portrait_turn_row_toggles_and_persists() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::TateFlip);
+    assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::TateFlip),
+        Some(QuickValue::TateFlipped),
+        "Right did not flip the portrait turn"
+    );
+    assert!(a.tate_flip());
+    let state = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(state.contains("tate_flip=1"), "{state}");
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
+    assert!(!a.tate_flip());
 }
 
 #[test]
@@ -907,6 +1241,7 @@ fn fake_faces(a: &mut App) {
             (id(808), 160, 40),
             (id(809), 160, 40),
             (id(815), 160, 40),
+            (id(816), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
@@ -1157,12 +1492,12 @@ fn labels_start_and_values_end_inside_the_selected_card() {
             100 + row.index()
         };
         let [x, ..] = placed(&out, id).expect("a label was not drawn");
-        assert_eq!(x, 78.0, "{row:?}'s label");
+        assert_eq!(x, 84.0, "{row:?}'s label");
     }
     let [x, _, w, _] = placed(&out, value(QuickValue::On, false)).expect("rumble's value");
-    assert_eq!(x + w, card_right - 16.0 - 10.0 - 8.0, "an unselected value");
+    assert_eq!(x + w, card_right - 18.0 - 10.0 - 8.0, "an unselected value");
     let [x, _, w, _] = placed(&out, 303).expect("the right arrow");
-    assert_eq!(x + w, card_right - 16.0, "the row chevron");
+    assert_eq!(x + w, card_right - 18.0, "the row chevron");
 }
 
 #[test]
@@ -1584,22 +1919,32 @@ fn a_shortcut_row_takes_the_key_the_player_presses() {
     assert_eq!(title, "设置「保存状态」");
     assert!(rows.iter().any(|row| row.contains("按下一个按键")), "{rows:?}");
 
-    // A plain press becomes a plain key.
+    // A plain press is staged; M then A writes it.
     press(&mut a, Btn::R1);
+    assert_eq!(
+        a.quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::Shortcut(slot_store::Device::R1)),
+        "the staged key was applied before the confirm panel"
+    );
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
+    assert_eq!(a.utility_text(), None, "the popup stayed up");
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::PlainShortcut(slot_store::Device::R1))
     );
-    assert_eq!(a.utility_text(), None, "the popup stayed up");
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
     assert!(text.contains("save_state=r1\n"), "{text}");
     assert!(a.take_shortcut_reload());
 
-    // SELECT held makes a chord.
+    // SELECT held makes a chord, staged the same way.
     open_at(&mut a, QuickRow::ShortcutSaveState);
     press(&mut a, Btn::A);
     a.apply(Action::GbaDown(Btn::Select));
     press(&mut a, Btn::R1);
+    a.apply(Action::GbaUp(Btn::Select));
+    a.apply(Action::QuickMenu);
+    press(&mut a, Btn::A);
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Shortcut(slot_store::Device::R1))
@@ -1613,9 +1958,11 @@ fn a_clashing_key_does_not_change_the_shortcut() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::ShortcutSaveState);
     press(&mut a, Btn::A);
-    // R2 is already 按住快进's key.
+    // R2 is already 按住快进's key: the stage warns and the confirm refuses.
     press(&mut a, Btn::R2);
     assert_eq!(a.toast(), Some(Toast::Duplicate));
+    a.apply(Action::QuickMenu);
+    a.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         a.quick_value(QuickRow::ShortcutSaveState),
         Some(QuickValue::Shortcut(slot_store::Device::R1)),
@@ -1623,7 +1970,7 @@ fn a_clashing_key_does_not_change_the_shortcut() {
     );
     assert!(
         a.utility_text().is_some(),
-        "the popup closed on a clash instead of asking again"
+        "the confirm closed on a clash instead of staying on the question"
     );
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap_or_default();
     assert!(!text.contains("save_state="), "a clash was written: {text}");

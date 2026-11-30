@@ -1,5 +1,5 @@
 use slot_input::{Btn, RawEvent};
-use slot_store::{ButtonLayout, Controls, Device, GameButton};
+use slot_store::{ButtonLayout, Controls, Device, GameButton, Modifier};
 
 /// Remember the binding selected on press, so a menu or setting change cannot
 /// strand a held shoulder. Multiple physical keys may share a logical button.
@@ -53,7 +53,7 @@ fn game_btn(button: GameButton) -> Btn {
 /// swap (`x=y`, `y=x`) reaches the input layer.  A binding the user actually
 /// changed wins over a default one, which keeps the older configs working:
 /// e.g. `TurboA=Y` used to shadow the stock `Y=Y` row and still does.
-fn controls_map(controls: &Controls, physical: Btn) -> Option<Btn> {
+fn controls_map(controls: &Controls, physical: Btn, held: &[Btn]) -> Option<Btn> {
     let default = Controls::default();
     let matches = |button: GameButton, custom_only: bool| {
         let binding = controls.game(button)?;
@@ -65,10 +65,33 @@ fn controls_map(controls: &Controls, physical: Btn) -> Option<Btn> {
         }
         Some(game_btn(button))
     };
+    // A chord (hold one key, then press another) is the most specific binding,
+    // so it wins over the plain rows it shares keys with.
+    let chord = |button: GameButton| {
+        let binding = controls.game(button)?;
+        if device_btn(binding.button) != physical {
+            return None;
+        }
+        let armed = match binding.modifier? {
+            Modifier::Button(first) => {
+                let first = device_btn(first);
+                first != physical && held.contains(&first)
+            }
+            Modifier::Select => physical != Btn::Select && held.contains(&Btn::Select),
+            Modifier::Menu => false,
+        };
+        armed.then(|| game_btn(button))
+    };
     GameButton::CONFIGURED
         .iter()
         .copied()
-        .find_map(|button| matches(button, true))
+        .find_map(chord)
+        .or_else(|| {
+            GameButton::CONFIGURED
+                .iter()
+                .copied()
+                .find_map(|button| matches(button, true))
+        })
         .or_else(|| {
             GameButton::CONFIGURED
                 .iter()
@@ -89,10 +112,11 @@ impl Remap {
         controls: &Controls,
     ) -> Option<RawEvent> {
         let (RawEvent::Down(key) | RawEvent::Up(key)) = event;
+        let held: Vec<Btn> = self.held.iter().map(|(physical, _)| *physical).collect();
         let custom = if controls == &Controls::default() {
             None
         } else {
-            controls_map(controls, key)
+            controls_map(controls, key, &held)
         };
         if custom.is_none() && !matches!(key, Btn::X | Btn::Y | Btn::L1 | Btn::R1 | Btn::L2 | Btn::R2)
         {
@@ -129,6 +153,124 @@ impl Remap {
 mod tests {
     use super::*;
     use slot_store::Binding;
+
+    /// 上就是上：默认表、改过的表、街机布局都不许把 Up 变成 Down。
+    #[test]
+    fn no_map_turns_up_into_down() {
+        // The fallback map, a machine override and the arcade layout all agree
+        // with the physical key for the four directions.
+        let mut controls = Controls::default();
+        controls.seed_platform(slot_store::Platform::Arcade);
+        controls.set_game_for(
+            Some(slot_store::Platform::Arcade),
+            GameButton::Right,
+            Binding::plain(Device::Right),
+        );
+        let arcade = controls.effective(slot_store::Platform::Arcade);
+        for (physical, expected) in [
+            (Btn::Up, Btn::Up),
+            (Btn::Down, Btn::Down),
+            (Btn::Left, Btn::Left),
+            (Btn::Right, Btn::Right),
+        ] {
+            let mut remap = Remap::default();
+            assert_eq!(
+                remap.feed_with(RawEvent::Down(physical), ButtonLayout::Off, &arcade),
+                Some(RawEvent::Down(expected)),
+                "{physical:?} did not stay {expected:?}"
+            );
+        }
+
+        // ...and the pad mask carries exactly the libretro joypad id of the
+        // direction: UP is 4, DOWN is 5, never swapped.
+        use crate::input::{Pad, PadLayout};
+        use slot_input::Action;
+        let mut pad = Pad::default();
+        pad.apply_for(Action::GbaDown(Btn::Up), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, slot_retro::ButtonMask::UP);
+        pad.apply_for(Action::GbaUp(Btn::Up), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, 0, "Up left a bit behind");
+        pad.apply_for(Action::GbaDown(Btn::Down), PadLayout::Arcade);
+        assert_eq!(pad.mask().0, slot_retro::ButtonMask::DOWN);
+    }
+
+    /// Hold one key, tap another: the pair fires the game button it is bound to.
+    #[test]
+    fn a_chord_fires_while_its_first_key_is_held() {
+        use slot_store::{Binding, Device, Modifier};
+
+        let mut controls = Controls::default();
+        // Start = held A + press B.
+        controls.set_game(
+            GameButton::Start,
+            Some(Binding {
+                modifier: Some(Modifier::Button(Device::A)),
+                button: Device::B,
+            }),
+        );
+        let mut remap = Remap::default();
+        // Hold A: it is its own plain binding, so it still goes through.
+        assert_eq!(
+            remap.feed_with(RawEvent::Down(Btn::A), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::A))
+        );
+        // B now fires Start, not B.
+        assert_eq!(
+            remap.feed_with(RawEvent::Down(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::Start)),
+            "the chord did not fire"
+        );
+        // Releasing B releases Start, and A stays held for its own binding.
+        assert_eq!(
+            remap.feed_with(RawEvent::Up(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Up(Btn::Start))
+        );
+        assert_eq!(
+            remap.feed_with(RawEvent::Up(Btn::A), ButtonLayout::Off, &controls),
+            Some(RawEvent::Up(Btn::A))
+        );
+
+        // With nothing held, B keeps its plain meaning.
+        let mut alone = Remap::default();
+        assert_eq!(
+            alone.feed_with(RawEvent::Down(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::B))
+        );
+    }
+
+    #[test]
+    fn a_platform_override_only_moves_that_platform() {
+        use slot_store::Platform;
+        let mut controls = Controls::default();
+        controls.seed_platform(Platform::Gba);
+        controls.set_game_for(
+            Some(Platform::Gba),
+            GameButton::A,
+            Binding::plain(Device::B),
+        );
+
+        let mut gba = Remap::default();
+        assert_eq!(
+            gba.feed_with(
+                RawEvent::Down(Btn::B),
+                ButtonLayout::Off,
+                &controls.effective(Platform::Gba)
+            ),
+            Some(RawEvent::Down(Btn::A)),
+            "the GBA override did not reach the remap"
+        );
+
+        let mut fc = Remap::default();
+        assert_eq!(
+            fc.feed_with(
+                RawEvent::Down(Btn::B),
+                ButtonLayout::Off,
+                &controls.effective(Platform::Fc)
+            ),
+            Some(RawEvent::Down(Btn::B)),
+            "the Famicom map picked up the GBA override"
+        );
+    }
 
     #[test]
     fn a_custom_control_moves_the_physical_button() {

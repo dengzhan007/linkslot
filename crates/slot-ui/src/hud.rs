@@ -482,10 +482,20 @@ impl Hud {
 
     fn toast_alpha(&self, now: Millis) -> f32 {
         match self.said {
-            Some((_, shown)) => fade(shown, now),
+            Some((toast, shown)) => fade_for(shown, now, toast.hold_ms()),
             None => 0.0,
         }
     }
+}
+
+/// A row whose hold time depends on what it says: a save or a failure stays up
+/// longer than the echo of a setting change.
+fn fade_for(shown: Millis, now: Millis, hold: Millis) -> f32 {
+    let age = now.saturating_sub(shown);
+    if age >= hold {
+        return 0.0;
+    }
+    ((hold - age) as f32 / FADE_MS as f32).min(1.0)
 }
 
 fn fade(shown: Millis, now: Millis) -> f32 {

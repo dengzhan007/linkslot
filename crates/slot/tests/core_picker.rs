@@ -375,3 +375,25 @@ fn selecting_a_chip_in_a_socket_writes_it_without_a_swap() {
     assert_eq!(p.swap_progress(200), None, "a socket chip does not swap");
     assert!(p.finished(200 + CLOSE_MS));
 }
+
+#[test]
+fn the_spare_strip_arrives_after_the_board_and_leaves_first() {
+    let mut p = three(Core::Mgba, Some(Core::Gpsp));
+    assert_eq!(p.tray_reveal(0), 0.0, "the strip is visible at t=0");
+    let mid = p.tray_reveal(OPEN_MS / 2);
+    assert!(mid < 0.35, "the strip arrives too early: {mid}");
+    assert_eq!(p.tray_reveal(OPEN_MS), 1.0);
+
+    // Closing: the strip is gone before the board has dropped.
+    let at = OPEN_MS + 100;
+    assert_eq!(p.press(Press::Back, at), Outcome::Nothing);
+    let closing = p.tray_reveal(at + CLOSE_MS / 2);
+    assert!(closing < 0.5, "the strip waits for the board: {closing}");
+    assert_eq!(p.tray_reveal(at + CLOSE_MS), 0.0);
+}
+
+#[test]
+fn a_two_core_picker_has_no_spare_strip() {
+    let p = opened(Core::Mgba, 0);
+    assert_eq!(p.tray_reveal(0), 1.0);
+}

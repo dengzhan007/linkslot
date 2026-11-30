@@ -1,4 +1,4 @@
-﻿use slot_ui::conflict::{
+use slot_ui::conflict::{
     conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 use slot_ui::{switch_style as sw, Language, UndoFace};
@@ -60,7 +60,7 @@ fn the_conflict_face_is_opaque_and_full_screen() {
 #[test]
 fn the_dialog_lists_both_directions_with_the_selected_one_white() {
     let face = conflict_face(&view(ConflictPage::All), Language::ZhCn);
-    let selected = pixel(&face, 120, 370);
+    let selected = pixel(&face, 120, 396);
     assert_eq!(
         [selected[0], selected[1], selected[2]],
         [
@@ -70,7 +70,7 @@ fn the_dialog_lists_both_directions_with_the_selected_one_white() {
         ],
         "the selected direction is not a white pill"
     );
-    let other = pixel(&face, 600, 370);
+    let other = pixel(&face, 600, 396);
     assert_ne!(
         [other[0], other[1], other[2]],
         [
@@ -80,7 +80,7 @@ fn the_dialog_lists_both_directions_with_the_selected_one_white() {
         ],
         "the second direction should stay visibly unselected"
     );
-    let border = pixel(&face, 360, 64);
+    let border = pixel(&face, 360, 32);
     assert_eq!(
         [border[0], border[1], border[2]],
         [

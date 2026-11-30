@@ -398,21 +398,41 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
             ink,
         );
     }
-    kb::draw_box(
-        &mut face,
-        if available[index] {
-            slot_i18n::t(lang, "device.quick.nav.picker_hint")
-        } else {
-            slot_i18n::t(lang, "device.quick.nav.picker_empty")
-        },
-        18.0,
-        12.0,
-        SIDE,
-        HINT_Y,
-        CARD_W,
-        HINT_H,
-        sw::ink_dim(),
-    );
+    if available[index] {
+        crate::plate::draw_hint_bar(
+            &mut face,
+            SIDE,
+            HINT_Y,
+            CARD_W,
+            &[
+                (
+                    crate::plate::HintCap::Arrows,
+                    slot_i18n::t(lang, "device.app.common.select"),
+                ),
+                (
+                    crate::plate::HintCap::Key("A"),
+                    slot_i18n::t(lang, "device.app.common.jump"),
+                ),
+                (
+                    crate::plate::HintCap::Key("B/X"),
+                    slot_i18n::t(lang, "device.app.common.back"),
+                ),
+            ],
+        );
+    } else {
+        // An empty page is a message, not a key hint.
+        kb::draw_box(
+            &mut face,
+            slot_i18n::t(lang, "device.quick.nav.picker_empty"),
+            18.0,
+            12.0,
+            SIDE,
+            HINT_Y,
+            CARD_W,
+            HINT_H,
+            sw::ink_dim(),
+        );
+    }
     face
 }
 
@@ -443,39 +463,28 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
         );
         y += 40.0;
     }
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.notice_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[(
+            crate::plate::HintCap::Key("A/B"),
+            slot_i18n::t(lang, "device.app.common.back"),
+        )],
     );
     face
 }
 
-/// The save-album / utility panel: a heading band, a rounded list area with one
-/// white card for the selected row and the page / key hints at the bottom.
-/// Six rows per page by default; the in-game menu asks for seven so it fits on
-/// one screen.
-/// Hotspot band picker: two large cards, with 5 GHz greyed out when the radio
-/// cannot use it.  Kept beside the transfer menu because both are small
-/// purpose-built overlays rather than generic lists.
-pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoFace {
+/// Hotspot band picker: two big cards, the focused one a cream capsule, the
+/// saved one tagged `当前`, and 5 GHz greyed out when the radio cannot use it.
+pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, 480, sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
     let ink = sw::ink();
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.link_band.hint"),
-        13.0,
-        48.0,
-        72.0,
-        [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
-    );
+    let dim = sw::ink_dim();
+    let cursor = cursor.min(1);
+    let active = active.min(1);
 
     let cards = [
         (
@@ -490,18 +499,24 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         ),
     ];
     for (i, (title, hint, enabled)) in cards.iter().enumerate() {
-        let y = 112.0 + i as f32 * 116.0;
-        let chosen = i == selected.min(1) && *enabled;
-        if chosen {
-            card_at(&mut face, 48.0, y, 624.0, 100.0, true);
-        } else if *enabled {
-            card_at(&mut face, 48.0, y, 624.0, 100.0, false);
+        let y = 104.0 + i as f32 * 112.0;
+        let chosen = i == cursor && *enabled;
+        let current = i == active && *enabled;
+        if !*enabled {
+            // The radio cannot do 5 GHz: a dark card that still reads as one of
+            // the two choices instead of a floating line of text.
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, [0x1c, 0x1d, 0x26, 0xff]);
         } else {
-            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 10.0, [0x1c, 0x1d, 0x26, 0xff]);
+            // Every enabled card is a card; only the focused one is a capsule.
+            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, sw::surface_border());
+            sw::fill_round(&mut face, 50.0, y + 2.0, 620.0, 96.0, 9.0, sw::surface());
+            if chosen {
+                card_at(&mut face, 48.0, y, 624.0, 100.0, true);
+            }
         }
         let mark = if *enabled { if chosen { "●" } else { "○" } } else { "×" };
         let mark_ink = if !*enabled {
-            sw::ink_dim()
+            dim
         } else if chosen {
             sw::ink_selected()
         } else {
@@ -510,13 +525,13 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         kb::draw_text(
             &mut face,
             mark,
-            22.0,
+            20.0,
             70.0,
-            y + 30.0,
+            y + 26.0,
             [mark_ink[0], mark_ink[1], mark_ink[2]],
         );
         let title_ink = if !*enabled {
-            sw::ink_dim()
+            dim
         } else if chosen {
             sw::ink_selected()
         } else {
@@ -525,9 +540,9 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         kb::draw_text(
             &mut face,
             title,
-            20.0,
-            108.0,
-            y + 24.0,
+            22.0,
+            104.0,
+            y + 22.0,
             [title_ink[0], title_ink[1], title_ink[2]],
         );
         let hint = if !*enabled {
@@ -535,41 +550,65 @@ pub fn band_menu(selected: usize, five_supported: bool, lang: Language) -> UndoF
         } else {
             hint
         };
-        let hint_ink = if chosen { sw::ink_selected() } else { sw::ink_dim() };
+        let hint_ink = if chosen { sw::ink_selected() } else { dim };
         kb::draw_text(
             &mut face,
             hint,
-            11.0,
-            108.0,
-            y + 58.0,
+            13.0,
+            104.0,
+            y + 56.0,
             [hint_ink[0], hint_ink[1], hint_ink[2]],
         );
+        // Which band is actually in use right now, independent of the cursor.
+        if current {
+            sw::fill_round(&mut face, 548.0, y + 22.0, 92.0, 26.0, 13.0, accent());
+            kb::draw_box(
+                &mut face,
+                slot_i18n::t(lang, "device.app.link_band.current"),
+                15.0,
+                11.0,
+                548.0,
+                y + 22.0,
+                92.0,
+                26.0,
+                [0xff, 0xff, 0xff],
+            );
+        }
     }
 
-    let hint = [
-        ("device.app.transfer.hint_nav", 48.0),
-        ("device.app.transfer.hint_confirm", 180.0),
-        ("device.app.transfer.hint_back", 330.0),
-    ];
-    for (key, x) in hint {
-        kb::draw_text(
-            &mut face,
-            slot_i18n::t(lang, key),
-            12.0,
-            x,
-            HINT_Y + 8.0,
-            [sw::ink_dim()[0], sw::ink_dim()[1], sw::ink_dim()[2]],
-        );
-    }
+    // The page note sits under the cards: directly under the heading it ran
+    // through the 30 px title.
+    kb::draw_text(
+        &mut face,
+        slot_i18n::t(lang, "device.app.link_band.hint"),
+        15.0,
+        48.0,
+        PAGE_Y,
+        [dim[0], dim[1], dim[2]],
+    );
+
+    // The same cream keycaps as every other footer in the menu.
+    crate::plate::draw_hint_bar(
+        &mut face,
+        SIDE,
+        HINT_Y,
+        OUT_W as f32 - 2.0 * SIDE,
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
+    );
     face
-}
-
-
-fn back_icon(face: &mut UndoFace, x: f32, y: f32, colour: [u8; 4]) {
-    kb::fill(face, x, y + 7.0, 14.0, 2.0, colour);
-    kb::fill(face, x + 2.0, y + 3.0, 2.0, 2.0, colour);
-    kb::fill(face, x, y + 5.0, 2.0, 6.0, colour);
-    kb::fill(face, x + 2.0, y + 11.0, 2.0, 2.0, colour);
 }
 
 fn clear_rect(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32) {
@@ -707,20 +746,27 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         } else {
             mode_rgba(mode_colour)
         };
-        match index {
-            0 => {
-                kb::fill(&mut face, 416.0, y + 15.0, 14.0, 2.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 11.0, 2.0, 6.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 22.0, 2.0, 2.0, icon_colour);
-            }
-            1 => {
-                kb::fill(&mut face, 416.0, y + 22.0, 14.0, 2.0, icon_colour);
-                kb::fill(&mut face, 426.0, y + 18.0, 2.0, 2.0, icon_colour);
-                kb::fill(&mut face, 428.0, y + 20.0, 2.0, 6.0, icon_colour);
-                kb::fill(&mut face, 426.0, y + 26.0, 2.0, 2.0, icon_colour);
-            }
-            _ => back_icon(&mut face, 416.0, y + 15.0, icon_colour),
-        }
+        // Antialiased vector glyphs on the same 34-unit grid as the quick menu,
+        // instead of the 2 px blocks these rows used to be made of.
+        let kind = match index {
+            0 => crate::menu_icon::TransferKind::Host,
+            1 => crate::menu_icon::TransferKind::Join,
+            _ => crate::menu_icon::TransferKind::Back,
+        };
+        let glyph = crate::menu_icon::transfer_glyph(
+            kind,
+            [icon_colour[0], icon_colour[1], icon_colour[2]],
+            24,
+        );
+        blit_rgba(
+            &mut face,
+            &glyph.rgba,
+            glyph.w,
+            glyph.h,
+            410.0,
+            y + (48.0 - glyph.h as f32) / 2.0,
+            1.0,
+        );
         kb::draw_text(
             &mut face,
             slot_i18n::t(lang, title_key),
@@ -746,31 +792,24 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
             kb::draw_text(&mut face, rights, 9.0, 632.0, y + 19.0, [0x55, 0x55, 0x5d]);
         }
     }
-    let dim = sw::ink_dim();
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.hint_back"),
-        10.0,
-        32.0,
-        436.0,
-        dim,
-    );
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.select_mode"),
-        10.0,
-        300.0,
-        436.0,
-        dim,
-    );
-    kb::draw_text(
-        &mut face,
-        slot_i18n::t(lang, "device.app.transfer.hint_confirm"),
-        10.0,
-        600.0,
-        436.0,
-        dim,
-    );
+    // The footer uses the same keycap pills as every other console screen.
+    let hints = [
+        ("↑↓", slot_i18n::t(lang, "device.app.transfer.key_select")),
+        ("A", slot_i18n::t(lang, "device.app.common.confirm")),
+        ("SELECT", slot_i18n::t(lang, "device.app.transfer.key_switch")),
+        ("B", slot_i18n::t(lang, "device.app.common.back")),
+    ];
+    let pills: Vec<UndoFace> = hints
+        .iter()
+        .map(|(key, label)| crate::plate::hint_face(key, label))
+        .collect();
+    let total = pills.iter().map(|pill| pill.w as f32).sum::<f32>()
+        + crate::plate::HINT_GAP * pills.len().saturating_sub(1) as f32;
+    let mut x = (OUT_W as f32 - total) / 2.0;
+    for pill in &pills {
+        blit_rgba(&mut face, &pill.rgba, pill.w, pill.h, x, HINT_Y + 8.0, 1.0);
+        x += pill.w as f32 + crate::plate::HINT_GAP;
+    }
     face
 }
 
@@ -886,22 +925,30 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
         }
     }
 
-    let hints = [
-        ("device.app.transfer.hint_nav", 32.0),
-        ("device.app.transfer.hint_confirm", 148.0),
-        ("device.app.transfer.hint_back", 248.0),
-        ("device.app.transfer.content_close", 328.0),
-    ];
-    for (key, x) in hints {
-        kb::draw_text(
-            &mut face,
-            slot_i18n::t(lang, key),
-            10.0,
-            x,
-            HINT_Y + 6.0,
-            sw::ink_dim(),
-        );
-    }
+    crate::plate::draw_hint_bar(
+        &mut face,
+        SIDE,
+        HINT_Y,
+        CARD_W,
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+            (
+                crate::plate::HintCap::Key("Y"),
+                slot_i18n::t(lang, "device.app.common.close"),
+            ),
+        ],
+    );
     face
 }
 
@@ -933,16 +980,15 @@ pub fn panel_with_limit(
             EMPTY_CARD_H,
             sw::ink_dim(),
         );
-        kb::draw_box(
+        crate::plate::draw_hint_bar(
             &mut face,
-            slot_i18n::t(lang, "device.quick.nav.panel_back"),
-            18.0,
-            12.0,
             SIDE,
             HINT_Y,
             CARD_W,
-            HINT_H,
-            sw::ink_dim(),
+            &[(
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            )],
         );
         return face;
     }
@@ -978,8 +1024,8 @@ pub fn panel_with_limit(
         kb::draw_left(
             &mut face,
             text,
-            20.0,
-            14.0,
+            22.0,
+            15.0,
             CARD_W - 72.0,
             SIDE + 36.0,
             y,
@@ -1015,16 +1061,25 @@ pub fn panel_with_limit(
         24.0,
         sw::ink_dim(),
     );
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.panel_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.confirm"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
     );
     face
 }
@@ -1053,31 +1108,36 @@ pub fn panel_badged(
     lang: Language,
 ) -> UndoFace {
     const ICON_TOP: f32 = 96.0;
-    const ICON_H: f32 = 44.0;
-    const ICON_GAP: f32 = 4.0;
+    const ICON_H: f32 = 52.0;
+    const ICON_GAP: f32 = 6.0;
     const ICON_ROWS: usize = 5;
     let mut face = kb::blank(OUT_W, 480, sw::bg());
     heading(&mut face, title);
+    // The game name and the unlock count ride the heading band to the right of
+    // the title; at the old size they were drawn across it.
+    let title_w = kb::ink_width(title, 30.0);
+    let band_x = SIDE + title_w + 24.0;
     kb::draw_left(
         &mut face,
         game,
-        13.0,
-        10.0,
-        CARD_W - 190.0,
-        SIDE,
-        57.0,
-        17.0,
+        15.0,
+        11.0,
+        (SIDE + CARD_W - 240.0 - band_x).max(60.0),
+        band_x,
+        50.0,
+        26.0,
         sw::ink_dim(),
     );
+    let summary_w = kb::ink_width(summary, 15.0);
     kb::draw_left(
         &mut face,
         summary,
-        13.0,
+        15.0,
         11.0,
-        180.0,
-        SIDE + CARD_W - 180.0,
-        58.0,
-        17.0,
+        summary_w.max(1.0),
+        OUT_W as f32 - SIDE - summary_w,
+        50.0,
+        26.0,
         sw::ink_dim(),
     );
     let done = rows.iter().filter(|row| row.unlocked).count();
@@ -1147,12 +1207,12 @@ pub fn panel_badged(
             kb::draw_box(
                 &mut face,
                 state,
-                15.0,
-                10.0,
-                icon_x + 44.0,
-                y + 5.0,
-                20.0,
-                20.0,
+                18.0,
+                12.0,
+                icon_x + 46.0,
+                y + 14.0,
+                22.0,
+                24.0,
                 if lit && row.unlocked {
                     sw::ink_selected()
                 } else if row.unlocked {
@@ -1164,34 +1224,34 @@ pub fn panel_badged(
             kb::draw_left(
                 &mut face,
                 &row.title,
-                16.0,
-                11.0,
-                CARD_W - 230.0,
-                icon_x + 70.0,
-                y + 3.0,
                 20.0,
+                14.0,
+                CARD_W - 230.0,
+                icon_x + 74.0,
+                y + 4.0,
+                26.0,
                 ink,
             );
             kb::draw_left(
                 &mut face,
                 &row.subtitle,
-                12.0,
-                10.0,
+                14.0,
+                11.0,
                 CARD_W - 230.0,
-                icon_x + 70.0,
-                y + 25.0,
-                15.0,
+                icon_x + 74.0,
+                y + 30.0,
+                20.0,
                 sub_ink,
             );
             kb::draw_box(
                 &mut face,
                 &row.points,
-                14.0,
-                11.0,
-                SIDE + CARD_W - 70.0,
-                y + 8.0,
-                54.0,
-                22.0,
+                18.0,
+                12.0,
+                SIDE + CARD_W - 74.0,
+                y + 9.0,
+                58.0,
+                26.0,
                 if row.unlocked { check_ink } else { sub_ink },
             );
             if let Some((measured, target)) = row.progress {
@@ -1200,12 +1260,12 @@ pub fn panel_badged(
                     kb::draw_left(
                         &mut face,
                         &text,
-                        10.0,
-                        8.0,
+                        12.0,
+                        9.0,
                         110.0,
                         SIDE + CARD_W - 140.0,
-                        y + 27.0,
-                        14.0,
+                        y + 32.0,
+                        18.0,
                         sub_ink,
                     );
                 }
@@ -1230,16 +1290,25 @@ pub fn panel_badged(
         )
     };
     kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, CARD_W, 24.0, sw::ink_dim());
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.nav.achievement_hint"),
-        16.0,
-        11.0,
         SIDE,
         HINT_Y,
         CARD_W,
-        HINT_H,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.common.select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.common.detail"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.common.back"),
+            ),
+        ],
     );
     face
 }
@@ -1343,12 +1412,12 @@ fn heading(face: &mut UndoFace, title: &str) {
     kb::draw_left(
         face,
         title,
-        26.0,
-        15.0,
+        30.0,
+        18.0,
         OUT_W as f32 - 64.0,
         32.0,
-        48.0,
-        34.0,
+        44.0,
+        38.0,
         sw::ink(),
     );
 }

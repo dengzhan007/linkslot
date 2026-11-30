@@ -4,13 +4,13 @@ use slot_store::{Device, GbPalette};
 use slot_store::{Platform, ResumeKind};
 
 use crate::draw::{Draw, TexId, OUT_H, OUT_W};
-use crate::plate::{hint_face, hint_face_ink, UndoFace};
+use crate::plate::{hint_face_sized, UndoFace};
 use crate::power_menu::{MENU_H, MENU_PAD, MENU_PX};
 use crate::switch_style;
 use crate::text;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum MenuIcon {
+pub(crate) enum MenuIcon {
     Clock,
     Globe,
     Calendar,
@@ -63,14 +63,16 @@ enum MenuIcon {
     Router,
     /// Screen and brightness: a monitor with a sun.
     MonitorSun,
+    /// 主界面按键 → 收藏夹: a star with a chevron.
+    FavoritesJump,
     /// GBA / GB shader: wide vs tall screen, same scanline family.
     ShaderGba,
     ShaderGb,
 }
 
-/// The small 6-9px badge drawn at the bottom-right of the 22x22 glyph.
+/// The small 6-9px badge drawn at the bottom-right of the glyph.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
-enum Badge {
+pub(crate) enum Badge {
     #[default]
     None,
     Keycap,
@@ -209,15 +211,32 @@ pub enum QuickRow {
     /// discriminant: keeping `SplitLink` last keeps `Language` inside the value
     /// table.
     HotspotBand,
-    /// The system language row.  It stays last in QuickRow::ALL.
+    /// The system language row.
     Language,
+    /// 按键映射 → 默认（全部机种）: the fallback map every other platform uses
+    /// until it gets one of its own.  Also the head of the per-platform page.
+    ControlPlatformDefault,
+    ControlPlatformGba,
+    ControlPlatformGb,
+    ControlPlatformGbc,
+    ControlPlatformFc,
+    ControlPlatformSfc,
+    ControlPlatformMd,
+    ControlPlatformArcade,
+    ControlPlatformNeogeo,
+    /// 主界面按键 → 收藏夹: the L2 jump to the Favorites rack.
+    ShelfJump,
+    /// 按键映射页最后一行：这个机种的全部按键恢复默认。
+    ControlReset,
+    /// 竖屏（TATE）街机板的画面朝哪边转。
+    TateFlip,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 87] = [
+    pub const ALL: [QuickRow; 99] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -305,6 +324,18 @@ impl QuickRow {
         QuickRow::ThemeWarm,
         QuickRow::HotspotBand,
         QuickRow::Language,
+        QuickRow::ControlPlatformDefault,
+        QuickRow::ControlPlatformGba,
+        QuickRow::ControlPlatformGb,
+        QuickRow::ControlPlatformGbc,
+        QuickRow::ControlPlatformFc,
+        QuickRow::ControlPlatformSfc,
+        QuickRow::ControlPlatformMd,
+        QuickRow::ControlPlatformArcade,
+        QuickRow::ControlPlatformNeogeo,
+        QuickRow::ShelfJump,
+        QuickRow::ControlReset,
+        QuickRow::TateFlip,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -316,12 +347,13 @@ impl QuickRow {
         QuickRow::SystemSettings,
     ];
 
-    pub const DISPLAY: [QuickRow; 4] = [
+    pub const DISPLAY: [QuickRow; 5] = [
         QuickRow::DisplayPanel,
         QuickRow::DisplayEffects,
         QuickRow::Masks,
         // 主题 lives under 画面: it is a look, like the masks and shaders.
         QuickRow::Theme,
+        QuickRow::TateFlip,
     ];
 
     pub const DISPLAY_PANEL: [QuickRow; 2] = [QuickRow::Brightness, QuickRow::BlueLight];
@@ -379,10 +411,11 @@ impl QuickRow {
         QuickRow::HotspotBand,
     ];
 
-    pub const SHELF_KEYS: [QuickRow; 3] = [
+    pub const SHELF_KEYS: [QuickRow; 4] = [
         QuickRow::ShelfPrev,
         QuickRow::ShelfNext,
         QuickRow::ShelfFav,
+        QuickRow::ShelfJump,
     ];
 
     pub const SHORTCUTS: [QuickRow; 14] = [
@@ -402,7 +435,21 @@ impl QuickRow {
         QuickRow::ShortcutReset,
     ];
 
-    pub const CONTROLS: [QuickRow; 13] = [
+    /// 按键映射 → 机种.  One row per platform plus the fallback entry: entering
+    /// one opens the same mapping page, scoped to that platform.
+    pub const CONTROL_PLATFORMS: [QuickRow; 9] = [
+        QuickRow::ControlPlatformDefault,
+        QuickRow::ControlPlatformGba,
+        QuickRow::ControlPlatformGb,
+        QuickRow::ControlPlatformGbc,
+        QuickRow::ControlPlatformFc,
+        QuickRow::ControlPlatformSfc,
+        QuickRow::ControlPlatformMd,
+        QuickRow::ControlPlatformArcade,
+        QuickRow::ControlPlatformNeogeo,
+    ];
+
+    pub const CONTROLS: [QuickRow; 14] = [
         QuickRow::ControlUp,
         QuickRow::ControlDown,
         QuickRow::ControlLeft,
@@ -416,6 +463,7 @@ impl QuickRow {
         QuickRow::ControlTurboA,
         QuickRow::ControlTurboB,
         QuickRow::ControlPreset,
+        QuickRow::ControlReset,
     ];
 
     pub const GAME: [QuickRow; 5] = [
@@ -442,7 +490,7 @@ impl QuickRow {
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 16] = [
+    const PAGE_KEYS: [&'static str; 17] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -459,6 +507,7 @@ impl QuickRow {
     "device.quick.title.system",
     "device.quick.title.save_settings",
     "device.quick.title.theme",
+    "device.quick.title.control_platforms",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -471,14 +520,6 @@ impl QuickRow {
     pub fn page_title_at(index: usize, lang: Language) -> &'static str {
         let index = index.min(Self::QUICK_PAGES - 1);
         slot_i18n::t(lang, Self::PAGE_KEYS[index])
-    }
-
-    /// Number of rows on page `index`; the header prints this as `SETTINGS / 06`.
-    pub fn page_len_at(index: usize) -> usize {
-        QuickRow::ALL
-            .iter()
-            .find(|row| row.page_index() == index)
-            .map_or(0, |row| row.page().len())
     }
 
     pub fn index(self) -> usize {
@@ -537,9 +578,10 @@ impl QuickRow {
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
-            QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav => {
-                &QuickRow::SHELF_KEYS
-            }
+            QuickRow::ShelfPrev
+            | QuickRow::ShelfNext
+            | QuickRow::ShelfFav
+            | QuickRow::ShelfJump => &QuickRow::SHELF_KEYS,
             QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutBrightnessUp
@@ -554,6 +596,8 @@ impl QuickRow {
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
             | QuickRow::ShortcutReset => &QuickRow::SHORTCUTS,
+            QuickRow::ControlReset => &QuickRow::CONTROLS,
+            QuickRow::TateFlip => &QuickRow::DISPLAY,
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -567,6 +611,15 @@ impl QuickRow {
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
             | QuickRow::ControlPreset => &QuickRow::CONTROLS,
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => &QuickRow::CONTROL_PLATFORMS,
             _ => &QuickRow::MAIN,
         }
     }
@@ -591,6 +644,7 @@ impl QuickRow {
             QuickRow::Wifi => 12,
             QuickRow::DateTime => 13,
             QuickRow::DefaultLoad => 14,
+            QuickRow::ControlPlatformDefault => 16,
             _ => 0,
         }
     }
@@ -606,6 +660,7 @@ impl QuickRow {
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
+            QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
             QuickRow::GbShader => MenuIcon::ShaderGb,
@@ -660,8 +715,9 @@ impl QuickRow {
             QuickRow::ShelfPrev => MenuIcon::Prev,
             QuickRow::ShelfNext => MenuIcon::Next,
             QuickRow::ShelfFav => MenuIcon::Star,
+            QuickRow::ShelfJump => MenuIcon::FavoritesJump,
             QuickRow::ShortcutMap => MenuIcon::Map,
-            QuickRow::ShortcutReset => MenuIcon::Reset,
+            QuickRow::ShortcutReset | QuickRow::ControlReset => MenuIcon::Reset,
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -674,6 +730,15 @@ impl QuickRow {
             | QuickRow::ThemeWarm => MenuIcon::Theme,
             QuickRow::Shelf => MenuIcon::Home,
             QuickRow::HotspotBand => MenuIcon::Hotspot,
+            QuickRow::ControlPlatformDefault => MenuIcon::Gamepad,
+            QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => MenuIcon::Cart,
             QuickRow::Language => MenuIcon::Globe,
             QuickRow::SplitLink => MenuIcon::Link,
         }
@@ -760,6 +825,9 @@ impl QuickRow {
             QuickRow::ShelfPrev => "device.quick.label.shelf_prev",
             QuickRow::ShelfNext => "device.quick.label.shelf_next",
             QuickRow::ShelfFav => "device.quick.label.shelf_fav",
+            QuickRow::ShelfJump => "device.quick.label.shelf_jump",
+            QuickRow::ControlReset => "device.quick.label.control_reset",
+            QuickRow::TateFlip => "device.quick.label.tate_flip",
             QuickRow::ShortcutMap => "device.quick.label.shortcut_map",
             QuickRow::ShortcutSaveState => "device.quick.label.shortcut_save_state",
             QuickRow::ShortcutLoadState => "device.quick.label.shortcut_load_state",
@@ -807,6 +875,15 @@ impl QuickRow {
             QuickRow::ThemeWeb => "device.quick.label.theme_web",
             QuickRow::ThemeWarm => "device.quick.label.theme_warm",
             QuickRow::Language => "device.quick.label.language",
+            QuickRow::ControlPlatformDefault => "device.quick.label.control_platform_default",
+            QuickRow::ControlPlatformGba => "device.quick.label.control_platform_gba",
+            QuickRow::ControlPlatformGb => "device.quick.label.control_platform_gb",
+            QuickRow::ControlPlatformGbc => "device.quick.label.control_platform_gbc",
+            QuickRow::ControlPlatformFc => "device.quick.label.control_platform_fc",
+            QuickRow::ControlPlatformSfc => "device.quick.label.control_platform_sfc",
+            QuickRow::ControlPlatformMd => "device.quick.label.control_platform_md",
+            QuickRow::ControlPlatformArcade => "device.quick.label.control_platform_arcade",
+            QuickRow::ControlPlatformNeogeo => "device.quick.label.control_platform_neogeo",
             QuickRow::SplitLink => "device.quick.label.split_link",
         }
     }
@@ -853,6 +930,7 @@ impl QuickRow {
             | QuickRow::Masks
             | QuickRow::Theme => Some(QuickRow::Screen),
             QuickRow::Brightness | QuickRow::BlueLight => Some(QuickRow::DisplayPanel),
+            QuickRow::TateFlip => Some(QuickRow::Screen),
             QuickRow::GbaShader
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
@@ -867,9 +945,10 @@ impl QuickRow {
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
                 Some(QuickRow::ShelfLook)
             }
-            QuickRow::ShelfPrev | QuickRow::ShelfNext | QuickRow::ShelfFav => {
-                Some(QuickRow::ShelfKeys)
-            }
+            QuickRow::ShelfPrev
+            | QuickRow::ShelfNext
+            | QuickRow::ShelfFav
+            | QuickRow::ShelfJump => Some(QuickRow::ShelfKeys),
             QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
@@ -901,6 +980,8 @@ impl QuickRow {
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
             | QuickRow::ShortcutReset => Some(QuickRow::ShortcutMap),
+            // The mapping rows live one level below the platform picker, so B
+            // steps back to 机种 instead of skipping it.
             QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -913,7 +994,17 @@ impl QuickRow {
             | QuickRow::ControlR
             | QuickRow::ControlTurboA
             | QuickRow::ControlTurboB
-            | QuickRow::ControlPreset => Some(QuickRow::ButtonLayout),
+            | QuickRow::ControlPreset
+            | QuickRow::ControlReset => Some(QuickRow::ControlPlatformDefault),
+            QuickRow::ControlPlatformDefault
+            | QuickRow::ControlPlatformGba
+            | QuickRow::ControlPlatformGb
+            | QuickRow::ControlPlatformGbc
+            | QuickRow::ControlPlatformFc
+            | QuickRow::ControlPlatformSfc
+            | QuickRow::ControlPlatformMd
+            | QuickRow::ControlPlatformArcade
+            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::ButtonLayout),
             QuickRow::Wifi
             | QuickRow::Web
             | QuickRow::SyncStorage
@@ -944,7 +1035,7 @@ impl QuickRow {
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
             QuickRow::ShelfKeys => Some(QuickRow::SHELF_KEYS[0]),
             QuickRow::ShortcutMap => Some(QuickRow::SHORTCUTS[0]),
-            QuickRow::ButtonLayout => Some(QuickRow::CONTROLS[0]),
+            QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
@@ -1027,8 +1118,15 @@ pub enum QuickValue {
     SyncAll,
     SyncState,
     SyncSav,
-    /// A per-platform resume switch that follows the global default.
+    /// A per-platform resume switch that follows the global default, and the
+    /// machine rows of the mapping page when a machine has no map of its own.
     Follow,
+    /// A machine that carries its own adjusted key map.
+    Tuned,
+    /// 竖屏方向：正转。
+    TateCw,
+    /// 竖屏方向：翻转 180°。
+    TateFlipped,
     /// A shortcut that was turned off: no chording will fire it.
     Unbound,
     /// The palette that is already selected in the theme list.
@@ -1042,7 +1140,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 37] = [
+    pub const ALL: [QuickValue; 40] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1075,6 +1173,9 @@ impl QuickValue {
         QuickValue::SyncState,
         QuickValue::SyncSav,
         QuickValue::Follow,
+        QuickValue::Tuned,
+        QuickValue::TateCw,
+        QuickValue::TateFlipped,
         QuickValue::Unbound,
         QuickValue::ThemeCurrent,
         QuickValue::ThemePick,
@@ -1178,6 +1279,9 @@ impl QuickValue {
             QuickValue::SyncState => slot_i18n::t(lang, "device.quick.value.sync_state"),
             QuickValue::SyncSav => slot_i18n::t(lang, "device.quick.value.sync_sav"),
             QuickValue::Follow => slot_i18n::t(lang, "device.quick.value.follow"),
+            QuickValue::Tuned => slot_i18n::t(lang, "device.quick.value.tuned"),
+            QuickValue::TateCw => slot_i18n::t(lang, "device.quick.value.tate_cw"),
+            QuickValue::TateFlipped => slot_i18n::t(lang, "device.quick.value.tate_flipped"),
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
             QuickValue::ThemePick => slot_i18n::t(lang, "device.quick.value.theme_pick"),
@@ -1270,19 +1374,27 @@ fn shortcut_chord(device: Device) -> &'static str {
     }
 }
 
-pub const QUICK_PITCH: f32 = 54.0;
-pub const QUICK_TOP: f32 = 96.0;
+pub const QUICK_PITCH: f32 = 58.0;
+pub const QUICK_TOP: f32 = 90.0;
 pub const QUICK_EDGE: f32 = 24.0;
 pub const QUICK_CARD_W: u32 = 672;
-pub const QUICK_CARD_H: u32 = 48;
-const CARD_Y: f32 = 96.0;
-const ICON_BOX: f32 = 30.0;
+pub const QUICK_CARD_H: u32 = 52;
+const CARD_Y: f32 = 90.0;
+const ICON_BOX: f32 = 34.0;
 const ICON_X: f32 = 40.0;
-const LABEL_X: f32 = 78.0;
-const RIGHT_PAD: f32 = 16.0;
-const CARET_PX: f32 = 12.0;
-const LEGEND_Y: f32 = 440.0;
+const LABEL_X: f32 = 84.0;
+const RIGHT_PAD: f32 = 18.0;
+const CARET_PX: f32 = 18.0;
+const LEGEND_Y: f32 = 444.0;
+const LEGEND_PX: f32 = 18.0;
+/// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
+pub(crate) const LEGEND_H: u32 = 27;
 pub const QUICK_SPLIT: f32 = LEGEND_Y - 2.0;
+/// Face heights for the three type roles on a menu page.  A face must be at
+/// least `1.2 × px` tall or the raster clips the ascenders.
+pub(crate) const TITLE_H: u32 = 36;
+pub(crate) const META_H: u32 = 18;
+pub(crate) const VALUE_H: u32 = 22;
 
 /// Console Flat menu: only the selected row has a face.  Unselected rows are
 /// the flat page background; the face stays transparent.
@@ -1316,8 +1428,9 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
         } else {
             switch_style::ink()
         },
-        18.0,
-        13.0,
+        24.0,
+        16.0,
+        MENU_H,
     )
 }
 
@@ -1331,8 +1444,9 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
         } else {
             [0xA6, 0xA6, 0xAD]
         },
+        17.0,
         13.0,
-        11.0,
+        VALUE_H,
     )
 }
 
@@ -1342,18 +1456,23 @@ pub fn quick_title_face(index: usize, lang: Language) -> UndoFace {
     quick_text_face_at(
         QuickRow::page_title_at(index, lang),
         switch_style::ink(),
-        26.0,
-        14.0,
+        30.0,
+        18.0,
+        TITLE_H,
     )
 }
 
-/// Right-aligned page coordinate, e.g. `SETTINGS / 06`.
-pub fn quick_page_meta_face(count: usize) -> UndoFace {
+/// Right-aligned page coordinate, e.g. `03 / 12` (current page / total pages).
+/// The page name already sits on the left of the header, so the right side is
+/// just a language-neutral position marker.
+pub fn quick_page_meta_face(page: usize, total: usize) -> UndoFace {
+    let total = total.max(1);
     quick_text_face_at(
-        &format!("SETTINGS / {:02}", count),
+        &format!("{:02} / {:02}", page.min(total - 1) + 1, total),
         [0x74, 0x74, 0x7C],
-        11.0,
-        10.0,
+        14.0,
+        12.0,
+        META_H,
     )
 }
 
@@ -1367,16 +1486,18 @@ pub fn quick_number_face(number: usize) -> UndoFace {
     }
 }
 
+/// The row glyph, rasterised at the menu's own 34px box.  The vector renderer in
+/// `crate::menu_icon` anti-aliases at the final size, so nothing is enlarged.
 pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart::CartFace {
-    let size = ICON_BOX as u32;
+    quick_icon_face_at(row, lit, ICON_BOX as u32)
+}
+
+/// The same glyph at an arbitrary pixel size.  The renderer draws vectors, so
+/// a design preview can ask for 136px and get the same edges the panel shows at
+/// 34px instead of an enlargement of a small raster.
+pub fn quick_icon_face_at(row: QuickRow, lit: bool, size: u32) -> crate::cart::CartFace {
     let ink = if lit { [0x1B, 0x1B, 0x1E] } else { switch_style::ink() };
-    let mut tile = UndoFace {
-        rgba: vec![0u8; (22 * 22 * 4) as usize],
-        w: 22,
-        h: 22,
-    };
-    draw_menu_icon(&mut tile, row.menu_icon(), row.menu_badge(), ink);
-    let tile = crate::plate::upscale_nearest(&tile, size, size);
+    let tile = crate::menu_icon::glyph(row.menu_icon(), row.menu_badge(), ink, size);
     crate::cart::CartFace {
         rgba: tile.rgba,
         w: tile.w,
@@ -1384,514 +1505,7 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
     }
 }
 
-fn draw_menu_icon(tile: &mut UndoFace, icon: MenuIcon, badge: Badge, ink: [u8; 3]) {
-    let side = tile.w as i32;
-    let mut pen = |x: i32, y: i32| {
-        // Draw on the native 22px grid, then enlarge the finished tile by
-        // nearest-neighbour below.  Scaling point-by-point would turn
-        // diagonals into dashes.
-        if (0..side).contains(&x) && (0..side).contains(&y) {
-            let at = ((y as u32 * tile.w + x as u32) * 4) as usize;
-            tile.rgba[at..at + 3].copy_from_slice(&ink);
-            tile.rgba[at + 3] = 255;
-        }
-    };
-    let line = |pen: &mut dyn FnMut(i32, i32), x0: i32, y0: i32, x1: i32, y1: i32| {
-        let dx = (x1 - x0).abs();
-        let dy = -(y1 - y0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
-        let (mut x, mut y) = (x0, y0);
-        loop {
-            pen(x, y);
-            if x == x1 && y == y1 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y += sy;
-            }
-        }
-    };
-    let arc = |pen: &mut dyn FnMut(i32, i32), cx: i32, cy: i32, r: i32, from: i32, to: i32| {
-        let steps = (to - from).abs().max(1);
-        for step in 0..=steps {
-            let angle = (from + (to - from) * step / steps) as f32 * std::f32::consts::PI / 180.0;
-            pen(
-                cx + (angle.cos() * r as f32).round() as i32,
-                cy + (angle.sin() * r as f32).round() as i32,
-            );
-        }
-    };
-    let poly = |pen: &mut dyn FnMut(i32, i32), pts: &[(i32, i32)]| {
-        for pair in pts.windows(2) {
-            line(pen, pair[0].0, pair[0].1, pair[1].0, pair[1].1);
-        }
-    };
-    match icon {
-        MenuIcon::Clock => {
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 11, 11, 11, 7);
-            line(&mut pen, 11, 11, 14, 13);
-        }
-        MenuIcon::Globe => {
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 4, 11, 18, 11);
-            line(&mut pen, 11, 4, 11, 18);
-            arc(&mut pen, 11, 11, 7, 40, 140);
-            arc(&mut pen, 11, 11, 7, 220, 320);
-        }
-        MenuIcon::Calendar => {
-            rounded_rect(&mut pen, 4, 6, 14, 12);
-            line(&mut pen, 4, 9, 18, 9);
-            line(&mut pen, 7, 4, 7, 7);
-            line(&mut pen, 15, 4, 15, 7);
-        }
-        MenuIcon::Grid => {
-            for (x, y) in [(4, 4), (12, 4), (4, 12), (12, 12)] {
-                rect(&mut pen, x, y, 5, 5);
-            }
-        }
-        MenuIcon::Update => {
-            line(&mut pen, 11, 4, 11, 14);
-            line(&mut pen, 7, 10, 11, 14);
-            line(&mut pen, 15, 10, 11, 14);
-            line(&mut pen, 5, 18, 17, 18);
-        }
-        MenuIcon::Info => {
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 11, 10, 11, 15);
-            line(&mut pen, 11, 7, 11, 7);
-        }
-        MenuIcon::Monitor => {
-            rounded_rect(&mut pen, 3, 5, 16, 11);
-            line(&mut pen, 8, 19, 14, 19);
-            line(&mut pen, 11, 16, 11, 19);
-        }
-        MenuIcon::Shader => {
-            rounded_rect(&mut pen, 3, 5, 16, 12);
-            line(&mut pen, 6, 9, 9, 12);
-            line(&mut pen, 9, 12, 12, 9);
-            line(&mut pen, 12, 9, 15, 12);
-            line(&mut pen, 8, 19, 14, 19);
-            line(&mut pen, 11, 17, 11, 19);
-        }
-        MenuIcon::Palette => {
-            circle(&mut pen, 11, 11, 7);
-            arc(&mut pen, 11, 11, 4, 300, 40);
-            for (x, y) in [(8, 8), (12, 7), (15, 10)] {
-                line(&mut pen, x, y, x, y);
-            }
-        }
-        MenuIcon::Mask => {
-            rounded_rect(&mut pen, 3, 6, 16, 10);
-            line(&mut pen, 6, 10, 9, 10);
-            line(&mut pen, 13, 10, 16, 10);
-            line(&mut pen, 8, 14, 14, 14);
-        }
-        MenuIcon::Theme => {
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 11, 4, 11, 18);
-            arc(&mut pen, 11, 11, 4, 90, 270);
-        }
-        MenuIcon::FastForward => {
-            poly(&mut pen, &[(4, 5), (10, 11), (4, 17), (4, 5)]);
-            poly(&mut pen, &[(11, 5), (17, 11), (11, 17), (11, 5)]);
-        }
-        MenuIcon::Rewind => {
-            poly(&mut pen, &[(18, 5), (12, 11), (18, 17), (18, 5)]);
-            poly(&mut pen, &[(11, 5), (5, 11), (11, 17), (11, 5)]);
-        }
-        MenuIcon::Speaker => {
-            poly(&mut pen, &[(3, 9), (7, 9), (11, 5), (11, 17), (7, 13), (3, 13), (3, 9)]);
-            arc(&mut pen, 12, 11, 3, -60, 60);
-            arc(&mut pen, 13, 11, 6, -55, 55);
-        }
-        MenuIcon::Rumble => {
-            rounded_rect(&mut pen, 6, 3, 10, 16);
-            line(&mut pen, 9, 7, 9, 10);
-            line(&mut pen, 13, 7, 13, 10);
-            line(&mut pen, 9, 12, 9, 15);
-            line(&mut pen, 13, 12, 13, 15);
-        }
-        MenuIcon::Save => {
-            rounded_rect(&mut pen, 4, 3, 14, 16);
-            line(&mut pen, 7, 3, 7, 8);
-            line(&mut pen, 7, 8, 14, 8);
-            line(&mut pen, 14, 3, 14, 8);
-            line(&mut pen, 7, 15, 15, 15);
-        }
-        MenuIcon::Load => {
-            rounded_rect(&mut pen, 4, 3, 14, 16);
-            line(&mut pen, 7, 3, 7, 8);
-            line(&mut pen, 7, 8, 14, 8);
-            line(&mut pen, 11, 10, 11, 16);
-            line(&mut pen, 8, 13, 11, 16);
-            line(&mut pen, 14, 13, 11, 16);
-        }
-        MenuIcon::Keyboard => {
-            rounded_rect(&mut pen, 2, 5, 18, 12);
-            for x in [5, 8, 11, 14, 17] {
-                line(&mut pen, x, 8, x, 8);
-            }
-            for x in [5, 8, 11, 14, 17] {
-                line(&mut pen, x, 11, x, 11);
-            }
-            line(&mut pen, 7, 14, 15, 14);
-        }
-        MenuIcon::Map => {
-            poly(&mut pen, &[(3, 6), (8, 4), (14, 6), (19, 4), (19, 18), (14, 16), (8, 18), (3, 16), (3, 6)]);
-            line(&mut pen, 8, 4, 8, 18);
-            line(&mut pen, 14, 6, 14, 20);
-        }
-        MenuIcon::Layout => {
-            rounded_rect(&mut pen, 2, 5, 18, 12);
-            line(&mut pen, 8, 5, 8, 17);
-            line(&mut pen, 14, 5, 14, 17);
-        }
-        MenuIcon::Home => {
-            poly(&mut pen, &[(3, 11), (11, 4), (19, 11)]);
-            line(&mut pen, 5, 10, 5, 18);
-            line(&mut pen, 17, 10, 17, 18);
-            line(&mut pen, 5, 18, 17, 18);
-            line(&mut pen, 9, 18, 9, 13);
-            line(&mut pen, 9, 13, 13, 13);
-            line(&mut pen, 13, 13, 13, 18);
-        }
-        MenuIcon::Turbo => {
-            line(&mut pen, 3, 6, 12, 6);
-            line(&mut pen, 3, 11, 15, 11);
-            line(&mut pen, 3, 16, 12, 16);
-            line(&mut pen, 14, 8, 18, 11);
-            line(&mut pen, 14, 14, 18, 11);
-        }
-        MenuIcon::Wifi => {
-            arc(&mut pen, 11, 15, 9, 215, 325);
-            arc(&mut pen, 11, 15, 6, 215, 325);
-            arc(&mut pen, 11, 15, 3, 215, 325);
-            line(&mut pen, 11, 17, 11, 17);
-        }
-        MenuIcon::Web => {
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 4, 11, 18, 11);
-            line(&mut pen, 11, 4, 11, 18);
-            arc(&mut pen, 11, 11, 7, 40, 140);
-            arc(&mut pen, 11, 11, 7, 220, 320);
-        }
-        MenuIcon::Cloud => {
-            arc(&mut pen, 8, 11, 4, 180, 360);
-            arc(&mut pen, 14, 11, 5, 0, 180);
-            line(&mut pen, 4, 11, 4, 15);
-            line(&mut pen, 19, 15, 19, 11);
-            line(&mut pen, 4, 15, 8, 18);
-            line(&mut pen, 8, 18, 16, 18);
-            line(&mut pen, 16, 18, 19, 15);
-            line(&mut pen, 11, 12, 11, 18);
-            line(&mut pen, 8, 15, 11, 18);
-            line(&mut pen, 14, 15, 11, 18);
-        }
-        MenuIcon::Transfer => {
-            line(&mut pen, 3, 7, 18, 7);
-            line(&mut pen, 15, 4, 18, 7);
-            line(&mut pen, 15, 10, 18, 7);
-            line(&mut pen, 19, 15, 4, 15);
-            line(&mut pen, 7, 12, 4, 15);
-            line(&mut pen, 7, 18, 4, 15);
-        }
-        MenuIcon::Hotspot => {
-            circle(&mut pen, 11, 12, 2);
-            arc(&mut pen, 11, 12, 5, 210, 330);
-            arc(&mut pen, 11, 12, 8, 210, 330);
-            arc(&mut pen, 11, 12, 5, 30, 150);
-            arc(&mut pen, 11, 12, 8, 30, 150);
-        }
-        MenuIcon::Star => {
-            poly(&mut pen, &[(11, 3), (13, 8), (18, 9), (14, 12), (15, 18), (11, 15), (7, 18), (8, 12), (4, 9), (9, 8), (11, 3)]);
-        }
-        MenuIcon::Prev => {
-            line(&mut pen, 14, 4, 7, 11);
-            line(&mut pen, 7, 11, 14, 18);
-        }
-        MenuIcon::Next => {
-            line(&mut pen, 7, 4, 14, 11);
-            line(&mut pen, 14, 11, 7, 18);
-        }
-        MenuIcon::Reset => {
-            arc(&mut pen, 11, 11, 7, 40, 320);
-            line(&mut pen, 4, 8, 4, 12);
-            line(&mut pen, 4, 12, 8, 12);
-        }
-        MenuIcon::Text => {
-            line(&mut pen, 4, 5, 18, 5);
-            line(&mut pen, 11, 5, 11, 18);
-            line(&mut pen, 8, 18, 14, 18);
-        }
-        MenuIcon::Cover => {
-            rounded_rect(&mut pen, 3, 4, 16, 14);
-            line(&mut pen, 3, 14, 8, 10);
-            line(&mut pen, 8, 10, 12, 13);
-            line(&mut pen, 12, 13, 15, 11);
-            line(&mut pen, 15, 11, 19, 15);
-        }
-        MenuIcon::Arrows => {
-            line(&mut pen, 3, 8, 19, 8);
-            line(&mut pen, 6, 5, 3, 8);
-            line(&mut pen, 6, 11, 3, 8);
-            line(&mut pen, 19, 15, 3, 15);
-            line(&mut pen, 16, 12, 19, 15);
-            line(&mut pen, 16, 18, 19, 15);
-        }
-        MenuIcon::Cart => {
-            rounded_rect(&mut pen, 4, 3, 14, 16);
-            line(&mut pen, 7, 6, 15, 6);
-            line(&mut pen, 7, 9, 15, 9);
-            line(&mut pen, 7, 15, 15, 15);
-        }
-        MenuIcon::Gamepad => {
-            poly(&mut pen, &[(6, 6), (16, 6), (20, 11), (18, 17), (14, 17), (12, 14), (10, 14), (8, 17), (4, 17), (2, 11), (6, 6)]);
-            line(&mut pen, 6, 10, 6, 13);
-            line(&mut pen, 4, 11, 8, 11);
-            line(&mut pen, 15, 10, 15, 10);
-            line(&mut pen, 17, 12, 17, 12);
-        }
-        MenuIcon::DPad => {
-            poly(&mut pen, &[(9, 3), (13, 3), (13, 9), (19, 9), (19, 13), (13, 13), (13, 19), (9, 19), (9, 13), (3, 13), (3, 9), (9, 9), (9, 3)]);
-        }
-        MenuIcon::Shoulder => {
-            poly(&mut pen, &[(3, 11), (5, 6), (9, 4), (15, 4), (19, 6), (20, 12), (20, 18), (15, 18), (15, 12), (7, 12), (7, 18), (3, 18), (3, 11)]);
-        }
-        MenuIcon::Gear => {
-            circle(&mut pen, 11, 11, 3);
-            for (dx, dy) in [(0, -8), (0, 8), (-8, 0), (8, 0), (-6, -6), (6, 6), (6, -6), (-6, 6)] {
-                line(&mut pen, 11 + dx * 3 / 4, 11 + dy * 3 / 4, 11 + dx, 11 + dy);
-            }
-        }
-        MenuIcon::Sun => {
-            circle(&mut pen, 11, 11, 3);
-            for (dx, dy) in [(0, -8), (0, 8), (-8, 0), (8, 0), (-6, -6), (6, 6), (6, -6), (-6, 6)] {
-                line(&mut pen, 11 + dx * 3 / 4, 11 + dy * 3 / 4, 11 + dx, 11 + dy);
-            }
-        }
-        MenuIcon::Moon => {
-            arc(&mut pen, 13, 11, 7, 45, 270);
-            arc(&mut pen, 17, 7, 6, 90, 260);
-        }
-        MenuIcon::Link => {
-            line(&mut pen, 8, 13, 13, 8);
-            poly(&mut pen, &[(5, 10), (3, 12), (3, 16), (6, 19), (10, 19), (12, 17)]);
-            poly(&mut pen, &[(17, 12), (19, 10), (19, 6), (16, 3), (12, 3), (10, 5)]);
-        }
-        MenuIcon::Colour => {
-            // Colour temperature: a slider, not a second sun.
-            line(&mut pen, 3, 11, 19, 11);
-            rounded_rect(&mut pen, 8, 8, 6, 7);
-            line(&mut pen, 11, 8, 11, 14);
-        }
-        MenuIcon::History => {
-            // Recently played: the clock with a backward arrow.
-            circle(&mut pen, 11, 11, 7);
-            line(&mut pen, 11, 11, 11, 7);
-            line(&mut pen, 11, 11, 14, 13);
-            arc(&mut pen, 11, 11, 7, 180, 260);
-            line(&mut pen, 3, 4, 6, 7);
-            line(&mut pen, 3, 4, 3, 8);
-        }
-        MenuIcon::Content => {
-            // Cloud sync content: the cloud with a three-line list.
-            arc(&mut pen, 8, 11, 4, 180, 360);
-            arc(&mut pen, 14, 11, 5, 0, 180);
-            line(&mut pen, 4, 11, 4, 15);
-            line(&mut pen, 19, 15, 19, 11);
-            line(&mut pen, 4, 15, 8, 18);
-            line(&mut pen, 8, 18, 16, 18);
-            line(&mut pen, 16, 18, 19, 15);
-            line(&mut pen, 6, 14, 16, 14);
-            line(&mut pen, 6, 17, 16, 17);
-            line(&mut pen, 6, 20, 12, 20);
-        }
-        MenuIcon::Router => {
-            // The network entry: router body + antennas + signal.
-            rounded_rect(&mut pen, 3, 14, 16, 5);
-            line(&mut pen, 7, 14, 7, 9);
-            line(&mut pen, 15, 14, 15, 9);
-            arc(&mut pen, 11, 9, 5, 200, 340);
-            arc(&mut pen, 11, 9, 8, 200, 340);
-        }
-        MenuIcon::MonitorSun => {
-            // Screen and brightness: the monitor plus a sun.
-            rounded_rect(&mut pen, 2, 8, 16, 10);
-            line(&mut pen, 10, 18, 10, 20);
-            line(&mut pen, 7, 20, 13, 20);
-            circle(&mut pen, 17, 4, 2);
-            line(&mut pen, 17, 0, 17, 1);
-            line(&mut pen, 17, 7, 17, 8);
-            line(&mut pen, 13, 4, 14, 4);
-            line(&mut pen, 20, 4, 21, 4);
-        }
-        MenuIcon::ShaderGba => {
-            // Wide screen = GBA, same scanline family.
-            rounded_rect(&mut pen, 2, 5, 18, 10);
-            line(&mut pen, 5, 9, 8, 12);
-            line(&mut pen, 8, 12, 11, 9);
-            line(&mut pen, 11, 9, 14, 12);
-            line(&mut pen, 14, 12, 17, 9);
-            line(&mut pen, 11, 15, 11, 17);
-            line(&mut pen, 8, 19, 14, 19);
-        }
-        MenuIcon::ShaderGb => {
-            // Tall screen = GB, same scanline family.
-            rounded_rect(&mut pen, 5, 3, 12, 14);
-            line(&mut pen, 7, 7, 9, 10);
-            line(&mut pen, 9, 10, 11, 7);
-            line(&mut pen, 11, 7, 13, 10);
-            line(&mut pen, 13, 10, 15, 7);
-            line(&mut pen, 11, 17, 11, 18);
-            line(&mut pen, 8, 20, 14, 20);
-        }
-    }
-    // The small badge at the bottom-right; the base glyph stays untouched.
-    let letter = |pen: &mut dyn FnMut(i32, i32), x: i32, y: i32, which: char| {
-        let rows: [&str; 5] = match which {
-            'A' => [".#.", "#.#", "###", "#.#", "#.#"],
-            'B' => ["##.", "#.#", "##.", "#.#", "##."],
-            'L' => ["#..", "#..", "#..", "#..", "###"],
-            'R' => ["##.", "#.#", "##.", "#.#", "#.#"],
-            _ => ["...", "...", "...", "...", "..."],
-        };
-        for (ry, row) in rows.iter().enumerate() {
-            for (cx, c) in row.chars().enumerate() {
-                if c == '#' {
-                    pen(x + cx as i32, y + ry as i32);
-                }
-            }
-        }
-    };
-    match badge {
-        Badge::None => {}
-        Badge::Keycap => rounded_rect(&mut pen, 13, 14, 7, 6),
-        Badge::Up => {
-            line(&mut pen, 17, 19, 17, 14);
-            line(&mut pen, 15, 16, 17, 14);
-            line(&mut pen, 19, 16, 17, 14);
-        }
-        Badge::Down => {
-            line(&mut pen, 17, 14, 17, 19);
-            line(&mut pen, 15, 17, 17, 19);
-            line(&mut pen, 19, 17, 17, 19);
-        }
-        Badge::Left => {
-            line(&mut pen, 19, 17, 14, 17);
-            line(&mut pen, 16, 15, 14, 17);
-            line(&mut pen, 16, 19, 14, 17);
-        }
-        Badge::Right => {
-            line(&mut pen, 14, 17, 19, 17);
-            line(&mut pen, 17, 15, 19, 17);
-            line(&mut pen, 17, 19, 19, 17);
-        }
-        Badge::CartGba => {
-            rounded_rect(&mut pen, 11, 15, 9, 5);
-            line(&mut pen, 14, 15, 14, 17);
-        }
-        Badge::CartGb => {
-            rounded_rect(&mut pen, 15, 11, 5, 9);
-            line(&mut pen, 15, 14, 17, 14);
-        }
-        Badge::CartGbc => {
-            rounded_rect(&mut pen, 13, 13, 7, 7);
-            line(&mut pen, 15, 15, 18, 15);
-        }
-        Badge::ScreenFc => {
-            rounded_rect(&mut pen, 11, 14, 9, 5);
-            line(&mut pen, 13, 19, 13, 21);
-            line(&mut pen, 18, 19, 18, 21);
-            line(&mut pen, 14, 16, 16, 16);
-        }
-        Badge::ScreenGb => {
-            rounded_rect(&mut pen, 15, 11, 5, 8);
-            line(&mut pen, 16, 14, 18, 14);
-        }
-        Badge::ScreenGbc => {
-            rounded_rect(&mut pen, 13, 13, 7, 6);
-            line(&mut pen, 15, 16, 18, 16);
-        }
-        Badge::ScreenSfc => {
-            rounded_rect(&mut pen, 10, 15, 10, 4);
-            pen(13, 17);
-            pen(16, 17);
-        }
-        Badge::DpadUp => rect(&mut pen, 9, 3, 4, 6),
-        Badge::DpadDown => rect(&mut pen, 9, 13, 4, 6),
-        Badge::DpadLeft => rect(&mut pen, 3, 9, 6, 4),
-        Badge::DpadRight => rect(&mut pen, 13, 9, 6, 4),
-        Badge::LetterA | Badge::LetterB => {
-            let (x, y) = if matches!(icon, MenuIcon::Turbo) {
-                (14, 7)
-            } else {
-                (14, 8)
-            };
-            letter(&mut pen, x, y, if badge == Badge::LetterA { 'A' } else { 'B' });
-        }
-        Badge::LetterL => letter(&mut pen, 9, 7, 'L'),
-        Badge::LetterR => letter(&mut pen, 9, 7, 'R'),
-        Badge::Select => rect(&mut pen, 13, 10, 6, 3),
-        Badge::Start => poly(&mut pen, &[(14, 8), (14, 13), (18, 10), (14, 8)]),
-    }
-}
-
-fn rect(pen: &mut dyn FnMut(i32, i32), x: i32, y: i32, w: i32, h: i32) {
-    for yy in y..y + h {
-        for xx in x..x + w {
-            pen(xx, yy);
-        }
-    }
-}
-
-fn rounded_rect(pen: &mut dyn FnMut(i32, i32), x: i32, y: i32, w: i32, h: i32) {
-    for xx in x + 2..x + w - 2 {
-        pen(xx, y);
-        pen(xx, y + h - 1);
-    }
-    for yy in y + 2..y + h - 2 {
-        pen(x, yy);
-        pen(x + w - 1, yy);
-    }
-}
-
-fn circle(pen: &mut dyn FnMut(i32, i32), cx: i32, cy: i32, r: i32) {
-    let mut x = r;
-    let mut y = 0;
-    let mut err = 1 - r;
-    while x >= y {
-        for (dx, dy) in [
-            (x, y),
-            (y, x),
-            (-y, x),
-            (-x, y),
-            (-x, -y),
-            (-y, -x),
-            (y, -x),
-            (x, -y),
-        ] {
-            pen(cx + dx, cy + dy);
-        }
-        y += 1;
-        if err < 0 {
-            err += 2 * y + 1;
-        } else {
-            x -= 1;
-            err += 2 * (y - x) + 1;
-        }
-    }
-}
-
-fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32) -> UndoFace {
+fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32, height: u32) -> UndoFace {
     let Some(font) = text::label_font() else {
         return UndoFace {
             rgba: Vec::new(),
@@ -1908,9 +1522,13 @@ fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32) -> Und
         .map(|l| text::line_width(font, l, layout.px, layout.tracking))
         .fold(0.0, f32::max);
     let w = set.ceil() as u32 + 2 * MENU_PAD;
-    let mut rgba = vec![0u8; (w * MENU_H * 4) as usize];
-    text::draw_centred(&mut rgba, w, MENU_H, &layout, colour);
-    UndoFace { rgba, w, h: MENU_H }
+    let mut rgba = vec![0u8; (w * height * 4) as usize];
+    text::draw_centred(&mut rgba, w, height, &layout, colour);
+    UndoFace {
+        rgba,
+        w,
+        h: height,
+    }
 }
 
 pub fn quick_caret_face(right: bool) -> UndoFace {
@@ -1956,16 +1574,19 @@ pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
     UndoFace { rgba, w, h }
 }
 
+/// The bottom key hints.  They are rasterised at the menu's own type size; the
+/// compositor used to shrink a 16px row to 72%, which left the footer unreadable.
 pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
     [
-        hint_face("B", slot_i18n::t(lang, "device.quick.legend.back")),
-        hint_face("A", slot_i18n::t(lang, "device.quick.legend.open_adjust")),
-        hint_face_ink(
+        hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
+        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open_adjust"), LEGEND_PX),
+        // Same cream cap + cream label as the other two hints: the old warm
+        // fill (`#2A2420` cap, `#B3A596` label) all but vanished on the
+        // charcoal footer.
+        hint_face_sized(
             "M",
             slot_i18n::t(lang, "device.quick.legend.close"),
-            [0x2A, 0x24, 0x20],
-            [0xF2, 0xEC, 0xE2],
-            [0xB3, 0xA5, 0x96],
+            LEGEND_PX,
         ),
     ]
 }
@@ -1993,7 +1614,7 @@ pub struct QuickMenuFaces {
     pub icons: Vec<[(TexId, u32, u32); 2]>,
     /// One title per page, indexed by `QuickRow::page_index`.
     pub titles: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
-    /// Per-page `SETTINGS / NN` coordinate.
+    /// Per-page `03 / 12` coordinate.
     pub page_metas: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
     /// 01–07 row index faces.
     pub numbers: Vec<(TexId, u32, u32)>,
@@ -2011,6 +1632,12 @@ pub struct QuickMenu<'a> {
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
+    /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
+    /// indexed by `QuickRow::index()`.
+    pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
+    /// Which platform's map the 按键映射 page is showing (`GBA`, `默认`); only
+    /// present on that page.
+    pub platform_chip: Option<(TexId, u32, u32)>,
     pub faces: Option<&'a QuickMenuFaces>,
 }
 
@@ -2039,14 +1666,25 @@ impl QuickMenu<'_> {
         };
         let page = self.row.page_index();
         if let Some(&(tex, w, h)) = faces.titles.get(page) {
-            push(out, tex, 14.0, 42.0, w, h);
+            push(out, tex, 14.0, 44.0, w, h);
+        }
+        if let Some((chip_tex, chip_w, chip_h)) = self.platform_chip {
+            let (_, title_w, _) = faces.titles[page];
+            push(
+                out,
+                chip_tex,
+                14.0 + title_w as f32 + 14.0,
+                52.0,
+                chip_w,
+                chip_h,
+            );
         }
         let (meta_tex, meta_w, meta_h) = faces.page_metas[page];
         push(
             out,
             meta_tex,
             OUT_W as f32 - 32.0 - meta_w as f32,
-            43.0,
+            50.0,
             meta_w,
             meta_h,
         );
@@ -2063,9 +1701,9 @@ impl QuickMenu<'_> {
                 push(out, card_tex, card_x, y, card_w, card_h);
                 out.push(Draw::Rect {
                     x: card_x - 8.0,
-                    y: y + 12.0,
+                    y: y + 14.0,
                     w: 3.0,
-                    h: 24.0,
+                    h: 26.0,
                     colour: colour([0xC4, 0x3B, 0x32, 255]),
                 });
             }
@@ -2084,6 +1722,28 @@ impl QuickMenu<'_> {
                 QuickRow::SfcMask => self.sfc_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
+                QuickRow::ControlUp
+                | QuickRow::ControlDown
+                | QuickRow::ControlLeft
+                | QuickRow::ControlRight
+                | QuickRow::ControlA
+                | QuickRow::ControlB
+                | QuickRow::ControlSelect
+                | QuickRow::ControlStart
+                | QuickRow::ControlL
+                | QuickRow::ControlR
+                | QuickRow::ControlTurboA
+                | QuickRow::ControlTurboB => self
+                    .chord_values
+                    .get(row.index())
+                    .copied()
+                    .flatten()
+                    .map(|v| v[state])
+                    .or_else(|| {
+                        self.values[row.index()]
+                            .and_then(|v| faces.values.get(v.index()))
+                            .map(|v| v[state])
+                    }),
                 _ => self.values[row.index()]
                     .and_then(|v| faces.values.get(v.index()))
                     .map(|v| v[state]),
@@ -2111,24 +1771,22 @@ impl QuickMenu<'_> {
         }
 
         // Old warm menu keybar: B 返回 / A 打开·调整 on the left, M 关闭 on
-        // the right.  The faces still contain the keycap.
+        // the right.  The faces still contain the keycap, now at full size.
         let legend_y = LEGEND_Y;
         let mut x = 28.0;
         for i in 0..2 {
             let (tex, w) = faces.legend[i];
-            let scaled_w = (w as f32 * 0.72) as u32;
-            push(out, tex, x, legend_y, scaled_w, 20);
-            x += scaled_w.saturating_sub(2) as f32 + 12.0;
+            push(out, tex, x, legend_y, w, LEGEND_H);
+            x += w as f32 - 2.0 + 14.0;
         }
         let (close_tex, close_w) = faces.legend[2];
-        let close_w = (close_w as f32 * 0.72) as u32;
         push(
             out,
             close_tex,
             OUT_W as f32 - 28.0 - close_w as f32,
             legend_y,
             close_w,
-            20,
+            LEGEND_H,
         );
     }
 }
@@ -2217,16 +1875,19 @@ mod tests {
     #[test]
     fn the_main_page_never_scrolls() {
         assert_eq!(page_window(&QuickRow::MAIN, 5), (0, 6));
-        // 主题 moved under 画面, so that page must still fit without scrolling.
-        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 4));
+        // 主题 and 竖屏方向 live under 画面 too, and the page must still fit.
+        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 5));
     }
 
     #[test]
-    fn the_language_row_is_appended_so_no_earlier_index_moves() {
-        assert_eq!(*QuickRow::ALL.last().expect("ALL is not empty"), QuickRow::Language);
-        // `index()` is the enum discriminant and the key into the value table:
-        // the new row must stay inside it, which is why `Language` is declared
-        // before `SplitLink` even though it is last in `ALL`.
+    fn every_row_sits_at_its_own_discriminant_so_no_index_moves() {
+        // `index()` is the enum discriminant and the key into the value table,
+        // so `ALL` must list the variants in declaration order.  New rows are
+        // appended (the per-platform 按键映射 entries come after 语言), which
+        // keeps every existing index stable.
+        for (at, row) in QuickRow::ALL.iter().enumerate() {
+            assert_eq!(row.index(), at, "{row:?} moved off its discriminant");
+        }
         assert!(QuickRow::Language.index() < QuickRow::ALL.len());
         assert_eq!(QuickRow::Language.page(), &QuickRow::SYSTEM_SETTINGS[..]);
         assert!(QuickRow::SYSTEM_SETTINGS.contains(&QuickRow::Language));

@@ -6,10 +6,15 @@ use crate::core::CoreError;
 
 pub const API_VERSION: c_uint = 1;
 
+/// `RETRO_ENVIRONMENT_SET_ROTATION`: the core asks the frontend to turn the
+/// picture.  FBNeo reports TATE boards this way (1 = 90° ccw, 3 = 270° ccw,
+/// i.e. flipped).  libretro.h value, so it must stay 1.
+pub const SET_ROTATION: c_uint = 1;
 pub const GET_CAN_DUPE: c_uint = 3;
 pub const GET_SYSTEM_DIRECTORY: c_uint = 9;
 pub const SET_PIXEL_FORMAT: c_uint = 10;
 pub const GET_VARIABLE: c_uint = 15;
+pub const GET_DIP_SWITCH_VALUES: c_uint = 13;
 pub const SET_VARIABLES: c_uint = 16;
 pub const GET_VARIABLE_UPDATE: c_uint = 17;
 pub const GET_RUMBLE_INTERFACE: c_uint = 23;
@@ -26,10 +31,6 @@ pub const RUMBLE_WEAK: c_uint = 1;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
-/// `RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)`: the Mega Drive's
-/// six-button pad.  genesis_plus_gx only emulates the extra X/Y/Z buttons and
-/// MODE when the port is set to this subclass.
-pub const DEVICE_MDPAD_6B: c_uint = (DEVICE_JOYPAD << 8) | 1;
 pub const MEMORY_SAVE_RAM: c_uint = 0;
 pub const MEMORY_RTC: c_uint = 1;
 /// 主机工作内存：NES 2 KB、GBA EWRAM/IWRAM、SFC WRAM 等。
@@ -164,7 +165,6 @@ pub struct Api {
     pub set_audio_sample_batch: unsafe extern "C" fn(AudioBatchFn),
     pub set_input_poll: unsafe extern "C" fn(InputPollFn),
     pub set_input_state: unsafe extern "C" fn(InputStateFn),
-    pub set_controller_port_device: unsafe extern "C" fn(c_uint, c_uint),
     pub load_game: unsafe extern "C" fn(*const GameInfo) -> bool,
     pub unload_game: unsafe extern "C" fn(),
     pub run: unsafe extern "C" fn(),
@@ -196,7 +196,6 @@ impl Api {
             set_audio_sample_batch: get!("retro_set_audio_sample_batch"),
             set_input_poll: get!("retro_set_input_poll"),
             set_input_state: get!("retro_set_input_state"),
-            set_controller_port_device: get!("retro_set_controller_port_device"),
             load_game: get!("retro_load_game"),
             unload_game: get!("retro_unload_game"),
             run: get!("retro_run"),

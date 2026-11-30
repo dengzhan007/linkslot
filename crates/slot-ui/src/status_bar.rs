@@ -55,11 +55,15 @@ impl StatusBar {
         }
         let gauge = gauge_width(self.percent);
         let battery_x = OUT_W as f32 - STATUS_MARGIN - gauge;
-        draw_gauge(battery_x, y + 7.0, self.battery, self.percent, self.bolt, out);
+        let gauge_y = y + 7.0;
+        draw_gauge(battery_x, gauge_y, self.battery, self.percent, self.bolt, out);
         if let Some((tex, w, h)) = self.wifi {
+            // Centre the square icon face on the gauge's centre line.  Pinning
+            // it to a fixed y left it hanging below the battery, which is what
+            // the menu page showed.
             out.push(Draw::Tex {
-                x: battery_x - 12.0 - w as f32,
-                y: y + 4.0,
+                x: battery_x - CLUSTER_GAP - w as f32,
+                y: gauge_y + (GAUGE_H - h as f32) / 2.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -141,11 +145,16 @@ pub fn wifi_face(px: f32, colour: [u8; 3]) -> CartFace {
     let (w, h) = (size, size);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let cx = (w as f32 - 1.0) / 2.0;
-    let cy = h as f32 * 0.80;
     let max_r = w as f32 * 0.46;
     let band = (max_r * 0.20).max(1.0);
     let dot_r = max_r * 0.16;
     let rings = [max_r * 0.38, max_r * 0.66, max_r * 0.96];
+    // Centre the *ink*, not the dot: the status bar centres the texture in its
+    // 36 px band, so a glyph whose fan leans down inside the face reads a couple
+    // of pixels low next to the battery gauge.
+    let ink_top = max_r * 0.96 + band;
+    let ink_bottom = dot_r + 1.0;
+    let cy = (h as f32 + ink_top - ink_bottom) / 2.0;
 
     for y in 0..h {
         for x in 0..w {

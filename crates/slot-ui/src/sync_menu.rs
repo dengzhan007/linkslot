@@ -37,15 +37,15 @@ pub struct SyncMenuView<'a> {
 
 const SIDE: f32 = 24.0;
 const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
-const STATUS_TOP: f32 = 96.0;
-const STATUS_H: f32 = 40.0;
-const LIST_TOP: f32 = 144.0;
-const LIST_ROWS: usize = 4;
-const ROW_H: f32 = 42.0;
-const ROW_GAP: f32 = 4.0;
-const TEST_TOP: f32 = 336.0;
-const SWITCH_TOP: f32 = 386.0;
-const ACTION_H: f32 = 40.0;
+const STATUS_TOP: f32 = 92.0;
+const STATUS_H: f32 = 34.0;
+const LIST_TOP: f32 = 134.0;
+const LIST_ROWS: usize = 3;
+const ROW_H: f32 = 56.0;
+const ROW_GAP: f32 = 8.0;
+const TEST_TOP: f32 = 330.0;
+const SWITCH_TOP: f32 = 388.0;
+const ACTION_H: f32 = 48.0;
 
 pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     let mut face = UndoFace {
@@ -58,12 +58,12 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         slot_i18n::t(lang, "device.quick.sync.title"),
-        26.0,
-        15.0,
-        500.0,
+        30.0,
+        18.0,
+        480.0,
         32.0,
-        48.0,
-        34.0,
+        44.0,
+        38.0,
         sw::ink(),
     );
 
@@ -71,57 +71,57 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.empty"),
-            18.0,
-            12.0,
+            21.0,
+            15.0,
             CARD_W - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 16.0,
-            30.0,
+            LIST_TOP + 14.0,
+            32.0,
             sw::ink(),
         );
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.step_web"),
-            13.0,
-            10.0,
+            16.0,
+            12.0,
             CARD_W - 36.0,
             SIDE + 18.0,
             LIST_TOP + 56.0,
-            24.0,
+            26.0,
             sw::ink(),
         );
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.step_wifi"),
+            14.0,
             11.0,
-            9.0,
             CARD_W - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 92.0,
-            20.0,
+            LIST_TOP + 88.0,
+            22.0,
             sw::ink_dim(),
         );
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.step_open"),
+            14.0,
             11.0,
-            9.0,
             CARD_W - 36.0,
             SIDE + 18.0,
             LIST_TOP + 114.0,
-            20.0,
+            22.0,
             sw::ink_dim(),
         );
         action_card(&mut face, lang, TEST_TOP, "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, false);
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.start_hint"),
+            15.0,
             12.0,
-            9.0,
             SIDE,
-            418.0,
+            446.0,
             CARD_W,
-            24.0,
+            22.0,
             sw::ink_dim(),
         );
         return face;
@@ -142,8 +142,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         status,
-        10.0,
-        8.0,
+        15.0,
+        12.0,
         CARD_W,
         SIDE,
         STATUS_TOP,
@@ -155,8 +155,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.need_webdav"),
-            15.0,
-            11.0,
+            19.0,
+            13.0,
             SIDE,
             LIST_TOP,
             CARD_W,
@@ -184,50 +184,45 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 row.name,
-                17.0,
-                13.0,
-                260.0,
-                SIDE + 16.0,
-                y,
+                20.0,
+                15.0,
+                270.0,
+                SIDE + 20.0,
+                y + 5.0,
                 26.0,
                 row_ink,
             );
             kb::draw_left(
                 &mut face,
                 row.detail,
+                14.0,
                 11.0,
-                10.0,
-                330.0,
-                SIDE + 16.0,
-                y + 26.0,
-                15.0,
+                340.0,
+                SIDE + 20.0,
+                y + 34.0,
+                20.0,
                 dim,
             );
+            // The row's right edge carries "当前" for the active profile and
+            // the password state for every profile; each is right-aligned so a
+            // longer password label cannot print over the current-profile tag.
+            let right = SIDE + CARD_W - 18.0;
+            let current = if row.active {
+                slot_i18n::t(lang, "device.quick.sync.current")
+            } else {
+                ""
+            };
+            let current_w = kb::ink_width(current, 14.0);
             if row.active {
-                kb::draw_left(
-                    &mut face,
-                    slot_i18n::t(lang, "device.quick.sync.current"),
-                    15.0,
-                    12.0,
-                    52.0,
-                    SIDE + CARD_W - 112.0,
-                    y,
-                    ROW_H,
-                    row_ink,
-                );
+                draw_right(&mut face, current, 14.0, right, y, ROW_H, row_ink);
             }
             let lock = if row.password_set { slot_i18n::t(lang, "device.quick.sync.password_set") } else { slot_i18n::t(lang, "device.quick.sync.no_password") };
-            kb::draw_left(
-                &mut face,
-                lock,
-                12.0,
-                10.0,
-                92.0,
-                SIDE + CARD_W - 174.0,
-                y,
-                ROW_H,
-                dim,
-            );
+            let lock_right = if row.active {
+                right - current_w - 16.0
+            } else {
+                right
+            };
+            draw_right(&mut face, lock, 14.0, lock_right, y, ROW_H, dim);
         }
     }
 
@@ -262,16 +257,20 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         true,
     );
 
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.quick.sync.hint"),
-        12.0,
-        9.0,
         SIDE,
-        436.0,
+        446.0,
         CARD_W,
-        20.0,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.quick.sync.key_select"),
+            ),
+            (crate::plate::HintCap::Key("A"), slot_i18n::t(lang, "device.quick.sync.key_test")),
+            (crate::plate::HintCap::Key("X"), slot_i18n::t(lang, "device.quick.sync.key_switch")),
+            (crate::plate::HintCap::Key("B"), slot_i18n::t(lang, "device.quick.sync.key_back")),
+        ],
     );
     face
 }
@@ -282,6 +281,25 @@ fn card(face: &mut UndoFace, y: f32, h: f32, selected: bool) {
     }
     sw::fill_round(face, SIDE, y, CARD_W, h, 11.0, sw::selected());
     sw::fill_round(face, SIDE - 8.0, y + (h - 24.0) / 2.0, 3.0, 24.0, 2.0, accent());
+}
+
+/// Draw one fitted line right-aligned to `right` and clipped to the face.
+fn draw_right(
+    face: &mut UndoFace,
+    value: &str,
+    px: f32,
+    right: f32,
+    y: f32,
+    h: f32,
+    ink: [u8; 3],
+) {
+    if value.is_empty() {
+        return;
+    }
+    let (line, px) = kb::fit_line(value, 220.0, px, 11.0);
+    let w = kb::ink_width(&line, px);
+    let top = y + ((h - kb::line_height(px)) / 2.0).max(0.0);
+    kb::draw_text(face, &line, px, (right - w).max(0.0), top, ink);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -304,7 +322,7 @@ fn action_card(
     let action = sw::rounded_face(CARD_W as u32, ACTION_H as u32, 10.0, fill, border);
     blit(face, &action, SIDE, y);
     if enabled && switch {
-        sw::fill_round(face, SIDE - 8.0, y + 8.0, 3.0, 24.0, 2.0, accent());
+        sw::fill_round(face, SIDE - 8.0, y + 10.0, 3.0, 24.0, 2.0, accent());
     }
     let ink = if enabled && switch {
         sw::ink_selected()
@@ -314,14 +332,14 @@ fn action_card(
         [0x66, 0x66, 0x70]
     };
     let key_ink = if enabled { sw::accent() } else { [0x55, 0x55, 0x5d] };
-    kb::draw_left(face, key, 13.0, 10.0, 20.0, SIDE + 16.0, y, ACTION_H, key_ink);
+    kb::draw_left(face, key, 16.0, 12.0, 24.0, SIDE + 20.0, y, ACTION_H, key_ink);
     kb::draw_left(
         face,
         label,
-        15.0,
-        12.0,
-        CARD_W - 70.0,
-        SIDE + 46.0,
+        19.0,
+        14.0,
+        CARD_W - 76.0,
+        SIDE + 52.0,
         y,
         ACTION_H,
         ink,
@@ -330,10 +348,10 @@ fn action_card(
         kb::draw_left(
             face,
             slot_i18n::t(lang, "device.quick.sync.locked"),
+            13.0,
             11.0,
-            9.0,
-            38.0,
-            SIDE + CARD_W - 70.0,
+            44.0,
+            SIDE + CARD_W - 78.0,
             y,
             ACTION_H,
             [0x55, 0x55, 0x5d],

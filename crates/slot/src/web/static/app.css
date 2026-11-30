@@ -1702,6 +1702,35 @@ dialog.modal::backdrop {
   flex: 0 0 auto;
 }
 
+/* The bulk-delete picker keeps its filter and search inside the dialog, so
+   they need the same field look as the settings form without the full width. */
+.bulk-delete-select {
+  width: auto;
+  min-width: 140px;
+  flex: 0 0 auto;
+}
+
+.bulk-delete-search {
+  flex: 1 1 220px;
+  min-width: 160px;
+  padding: 9px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bulk-delete-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.export-plan-row .plan-meta {
+  margin-left: auto;
+}
+
 .export-plan-row .plan-name {
   flex: 1;
   min-width: 0;

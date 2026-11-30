@@ -13,10 +13,10 @@ use crate::plate::UndoFace;
 use crate::switch_style as sw;
 
 const DIALOG_W: f32 = 620.0;
-const DIALOG_H: f32 = 380.0;
-const ROW_H: f32 = 48.0;
-const ROW_GAP: f32 = 6.0;
-const OPTION_TOP: f32 = 150.0;
+const DIALOG_H: f32 = 420.0;
+const ROW_H: f32 = 50.0;
+const ROW_GAP: f32 = 7.0;
+const OPTION_TOP: f32 = 160.0;
 
 /// Everything the modal prints.  The app/frontend use equality as the
 /// texture-cache key.
@@ -81,8 +81,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         title,
-        26.0,
-        14.0,
+        28.0,
+        16.0,
         DIALOG_W - 64.0,
         x + 32.0,
         y + 18.0,
@@ -92,12 +92,12 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
     kb::draw_wrapped(
         &mut face,
         &view.body,
-        16.0,
-        11.0,
+        18.0,
+        13.0,
         x + 48.0,
-        y + 78.0,
+        y + 76.0,
         DIALOG_W - 96.0,
-        66.0,
+        72.0,
         3,
         sw::ink_dim(),
     );
@@ -119,8 +119,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 label,
-                13.0,
-                10.0,
+                18.0,
+                14.0,
                 DIALOG_W - 112.0,
                 x + 53.0,
                 top,
@@ -131,8 +131,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
             kb::draw_left(
                 &mut face,
                 label,
-                13.0,
-                10.0,
+                18.0,
+                14.0,
                 DIALOG_W - 112.0,
                 x + 53.0,
                 top,
@@ -146,8 +146,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.app.mod_choice.none"),
-            16.0,
-            11.0,
+            18.0,
+            13.0,
             DIALOG_W - 96.0,
             x + 48.0,
             y + OPTION_TOP + 8.0,
@@ -156,16 +156,25 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         );
     }
 
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.app.mod_choice.hint"),
-        16.0,
-        11.0,
         x + 40.0,
-        y + DIALOG_H - 48.0,
+        y + DIALOG_H - 56.0,
         DIALOG_W - 80.0,
-        30.0,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.mod_choice.key_select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_ok"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_cancel"),
+            ),
+        ],
     );
     face
 }

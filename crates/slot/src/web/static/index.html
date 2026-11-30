@@ -145,6 +145,8 @@
         <button class="chip" type="button" data-platform="FC">FC</button>
         <button class="chip" type="button" data-platform="SFC">SFC</button>
         <button class="chip" type="button" data-platform="MD">MD</button>
+        <button class="chip" type="button" data-platform="Arcade">ARCADE</button>
+        <button class="chip" type="button" data-platform="NeoGeo">NEOGEO</button>
       </div>
       <div class="search-field rom-search">
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
@@ -155,6 +157,7 @@
       <button class="btn ghost" type="button" id="collectionImport" title="导入单个游戏包 ZIP" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入游戏包</button>
       <button class="btn ghost" type="button" id="batchImport" title="选择一个文件夹或多个 ZIP，逐个导入" data-i18n-title="web.roms.batchImportTitle" data-i18n="web.roms.batchImport">批量导入</button>
       <button class="btn ghost" type="button" id="batchExport" title="选择一批 ROM，逐个导出游戏包" data-i18n-title="web.roms.batchExportTitle" data-i18n="web.roms.batchExport">批量导出</button>
+      <button class="btn danger" type="button" id="bulkDelete" title="按平台筛选或搜索后批量删除 ROM" data-i18n-title="web.roms.bulkDeleteTitle" data-i18n="web.roms.bulkDelete">批量删除</button>
       <input id="collectionImportFile" type="file" accept=".zip,application/zip" hidden>
       <input id="batchImportFolder" type="file" webkitdirectory multiple hidden>
       <input id="batchImportZips" type="file" multiple accept=".zip,application/zip" hidden>
@@ -489,6 +492,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">机种背景</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
@@ -534,13 +538,37 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
+      </div>
+    </div>
+
+    <div id="settingsBackdrops" data-settings-panel="backdrops" role="tabpanel" hidden>
+      <div class="grid cols-2">
         <section class="card settings-wide">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
         </p>
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
+        <div class="actions">
+          <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
+        </div>
+        <p class="hint" data-i18n="web.settings.backdropsResetHint">
+          删除所有机种的自定义背景图，卡带架回到内置背景。
+        </p>
         <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
+      </section>
+        <section class="card settings-wide">
+        <h2 data-i18n="web.settings.bezelTitle">屏幕遮罩</h2>
+        <p class="hint" data-i18n="web.settings.bezelHint">
+          上传一张 4:3 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 720×540 或 960×720；上传后重启掌机生效。
+        </p>
+        <div id="bezelStatus" class="hint" role="status"></div>
+        <img id="bezelPreview" class="backdrop-thumb" alt="" hidden>
+        <div class="actions">
+          <button class="btn" type="button" id="bezelUpload" data-i18n="web.settings.bezelUpload">上传遮罩</button>
+          <button class="btn danger" type="button" id="bezelReset" data-i18n="web.settings.bezelReset" hidden>恢复默认遮罩</button>
+        </div>
+        <input id="bezelInput" type="file" accept="image/png" hidden>
       </section>
       </div>
     </div>
@@ -992,6 +1020,8 @@
       <option value="FC">FC · Famicom / NES (.nes)</option>
       <option value="SFC">SFC · Super Famicom / SNES (.sfc / .smc / .fig)</option>
       <option value="MD">MD · Mega Drive / Genesis (.md / .gen / .smd / .bin)</option>
+      <option value="Arcade">ARCADE · FBNeo 街机合集 (.zip)</option>
+      <option value="NeoGeo">NEOGEO · SNK NeoGeo 合集 (.zip)</option>
     </select>
   </div>
   <div class="field">
@@ -1195,6 +1225,45 @@
   <div class="row-actions">
     <button class="btn ghost" type="button" id="batchImportCancel" data-i18n="web.common.cancel">取消</button>
     <button class="btn primary" type="button" id="batchImportClose" data-i18n="web.common.close" hidden>关闭</button>
+  </div>
+</dialog>
+
+<dialog id="bulkDeleteDialog" class="modal export-plan-dialog" aria-labelledby="bulkDeleteHeading">
+  <div class="dialog-head">
+    <div>
+      <h2 id="bulkDeleteHeading" data-i18n="web.roms.bulkDelete">批量删除</h2>
+      <p class="hint" data-i18n="web.roms.bulkDeleteHint">勾选要删除的游戏。按平台筛选或搜索可以快速找到它们；只删除 ROM 文件，存档、封面和介绍会保留。</p>
+    </div>
+    <button class="icon-btn" type="button" id="closeBulkDelete" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="export-plan-toolbar">
+    <select id="bulkDeletePlatform" class="bulk-delete-select" aria-label="按平台筛选" data-i18n-aria="web.roms.bulkDeletePlatformAria"></select>
+    <input id="bulkDeleteSearch" type="search" class="bulk-delete-search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+  </div>
+  <div class="export-plan-toolbar">
+    <button class="btn ghost small" type="button" id="bulkDeleteSelectAll" data-i18n="web.roms.bulkDeleteSelectAll">全选当前筛选</button>
+    <button class="btn ghost small" type="button" id="bulkDeleteClear" data-i18n="web.roms.bulkDeleteClear">清空</button>
+    <span class="hint" id="bulkDeleteSelected"></span>
+  </div>
+  <div class="export-plan-list" id="bulkDeleteList"></div>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="bulkDeleteCancel" data-i18n="web.common.cancel">取消</button>
+    <button class="btn danger" type="button" id="bulkDeleteConfirm" data-i18n="web.roms.bulkDeleteConfirm">删除所选</button>
+  </div>
+</dialog>
+
+<dialog id="bulkDeleteConfirmDialog" class="modal export-plan-dialog" aria-labelledby="bulkDeleteConfirmHeading">
+  <div class="dialog-head">
+    <div>
+      <h2 id="bulkDeleteConfirmHeading" data-i18n="web.roms.bulkDeleteConfirmTitle">确认删除</h2>
+      <p class="hint" id="bulkDeleteConfirmHint"></p>
+    </div>
+    <button class="icon-btn" type="button" id="bulkDeleteConfirmClose" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="export-plan-list" id="bulkDeleteConfirmList"></div>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="bulkDeleteBack" data-i18n="web.roms.bulkDeleteBack">返回</button>
+    <button class="btn danger" type="button" id="bulkDeleteDo" data-i18n="web.roms.bulkDeleteDo">确认删除</button>
   </div>
 </dialog>
 

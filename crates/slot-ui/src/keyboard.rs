@@ -14,7 +14,7 @@
 use slot_i18n::Language;
 
 use crate::draw::{OUT_H, OUT_W};
-use crate::plate::UndoFace;
+use crate::plate::{draw_hint_bar, HintCap, UndoFace};
 use crate::switch_style as sw;
 use crate::text;
 
@@ -188,20 +188,22 @@ fn display_label(label: &'static str, lang: Language) -> &'static str {
 }
 
 /// Top left corner of the input line texture.  The panel leaves this band (and
-/// the 640×90 texture that goes there) blank.
-pub const INPUT_POS: (f32, f32) = (40.0, 96.0);
+/// the 640×94 texture that goes there) blank.
+pub const INPUT_POS: (f32, f32) = (40.0, 88.0);
+/// Size of the input line texture the panel leaves blank.
+pub const INPUT_W: u32 = 640;
+pub const INPUT_H: u32 = 94;
 
-const KEY_W: f32 = 60.0;
-const KEY_H: f32 = 36.0;
+const KEY_W: f32 = 64.0;
+const KEY_H: f32 = 40.0;
 const KEY_GAP: f32 = 6.0;
-const KEY_RADIUS: f32 = 8.0;
+const KEY_RADIUS: f32 = 9.0;
 const KEYS_TOP: f32 = 194.0;
-const KEYS_BAND_H: f32 = 204.0;
+const KEYS_BAND_H: f32 = 224.0;
 const TITLE_X: f32 = 32.0;
-const TITLE_TOP: f32 = 48.0;
-const TITLE_H: f32 = 34.0;
-const HINT_TOP: f32 = 408.0;
-const HINT_H: f32 = 28.0;
+const TITLE_TOP: f32 = 44.0;
+const TITLE_H: f32 = 38.0;
+const HINT_TOP: f32 = 428.0;
 const SIDE: f32 = 24.0;
 
 /// Pixel rectangle `(x, y, w, h)` of the selected key cap, for the outline the
@@ -234,8 +236,13 @@ fn key_origin(layout: usize, row: usize, col: usize) -> (f32, f32) {
 /// The keyboard face: Switch-style dark panel, rounded key caps, a heading and
 /// the bottom hint.  The selected key is not drawn; the app outlines it.
 /// The input band at [`INPUT_POS`] is deliberately empty.
-pub fn panel(layout: usize, title: &str, hint: &str, lang: Language) -> UndoFace {
-    keyboard_face(layout, title, hint, None, lang)
+pub fn panel(
+    layout: usize,
+    title: &str,
+    hints: &[(HintCap<'_>, &str)],
+    lang: Language,
+) -> UndoFace {
+    keyboard_face(layout, title, hints, None, lang)
 }
 
 /// Like [`panel`], but the key under `cursor` is drawn as a white Switch-style
@@ -243,11 +250,11 @@ pub fn panel(layout: usize, title: &str, hint: &str, lang: Language) -> UndoFace
 pub fn panel_selected(
     layout: usize,
     title: &str,
-    hint: &str,
+    hints: &[(HintCap<'_>, &str)],
     cursor: Cursor,
     lang: Language,
 ) -> UndoFace {
-    keyboard_face(layout, title, hint, Some(cursor.fixed()), lang)
+    keyboard_face(layout, title, hints, Some(cursor.fixed()), lang)
 }
 
 /// The highlighted key cap alone, drawn over a cached base panel.  Moving the
@@ -280,7 +287,7 @@ pub fn selection_face(cursor: Cursor, lang: Language) -> UndoFace {
 fn keyboard_face(
     layout: usize,
     title: &str,
-    hint: &str,
+    hints: &[(HintCap<'_>, &str)],
     selected: Option<Cursor>,
     lang: Language,
 ) -> UndoFace {
@@ -290,8 +297,8 @@ fn keyboard_face(
     draw_box(
         &mut face,
         title,
-        26.0,
-        15.0,
+        30.0,
+        18.0,
         TITLE_X,
         TITLE_TOP,
         text_w,
@@ -312,17 +319,8 @@ fn keyboard_face(
             draw_key(&mut face, x, y, w, h, display_label(keys[c], lang), function_row, lit);
         }
     }
-    draw_box(
-        &mut face,
-        hint,
-        18.0,
-        12.0,
-        SIDE,
-        HINT_TOP,
-        OUT_W as f32 - 2.0 * SIDE,
-        HINT_H,
-        sw::ink_dim(),
-    );
+    // The same cream keycap bar as every other footer in the menu.
+    draw_hint_bar(&mut face, SIDE, HINT_TOP, OUT_W as f32 - 2.0 * SIDE, hints);
     face
 }
 
@@ -359,15 +357,15 @@ fn draw_key(
         sw::ink()
     };
     let px = if label.chars().count() == 1 {
-        16.0
+        20.0
     } else {
-        13.0
+        16.0
     };
     draw_box(
         face,
         label,
         px,
-        11.0,
+        13.0,
         x + 2.0,
         y + 2.0,
         w - 4.0,
@@ -383,9 +381,7 @@ fn draw_key(
 /// error line (red) once the field is rejected.  `masked` replaces every
 /// character with a bullet for password entry.
 pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
-    const W: u32 = 640;
-    const H: u32 = 90;
-    let mut face = sw::rounded_face(W, H, 12.0, sw::surface(), Some(sw::surface_border()));
+    let mut face = sw::rounded_face(INPUT_W, INPUT_H, 12.0, sw::surface(), Some(sw::surface_border()));
     let shown = if masked {
         "•".repeat(text.chars().count())
     } else {
@@ -395,12 +391,12 @@ pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
         draw_left(
             &mut face,
             &shown,
-            28.0,
-            16.0,
+            32.0,
+            18.0,
             592.0,
             24.0,
             4.0,
-            52.0,
+            54.0,
             sw::ink(),
         );
     }
@@ -408,12 +404,12 @@ pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
         draw_left(
             &mut face,
             message,
-            18.0,
-            12.0,
+            20.0,
+            14.0,
             592.0,
             24.0,
-            58.0,
-            28.0,
+            60.0,
+            30.0,
             sw::stamp(),
         );
     }

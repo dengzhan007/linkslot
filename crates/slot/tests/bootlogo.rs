@@ -39,25 +39,53 @@ fn a_bmp_survives_encode_and_decode_with_padded_rows() {
 }
 
 #[test]
-fn the_wordmark_is_centred_on_a_panel_of_its_background() {
-    let logo = compose(&mark(), (11, 7)).unwrap();
-    assert_eq!((logo.width, logo.height), (11, 7));
-    assert_eq!(at(&logo, 0, 0), BG);
-    assert_eq!(at(&logo, 4, 3), INK);
-    assert_eq!(at(&logo, 6, 3), [200, 0, 0]);
+fn the_wordmark_fills_the_panel_instead_of_sitting_on_a_background() {
+    // Four distinct quadrants: if compose() filled a background anywhere, the
+    // corners would show it instead of the picture.
+    let mark = Bmp {
+        width: 2,
+        height: 2,
+        rgb: vec![
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+        ],
+    };
+    let logo = compose(&mark, (4, 4)).unwrap();
+    assert_eq!((logo.width, logo.height), (4, 4));
+    assert_eq!(at(&logo, 0, 0), [255, 0, 0]);
+    assert_eq!(at(&logo, 3, 0), [0, 255, 0]);
+    assert_eq!(at(&logo, 0, 3), [0, 0, 255]);
+    assert_eq!(at(&logo, 3, 3), [255, 255, 0]);
 }
 
 #[test]
 fn a_portrait_panel_gets_the_wordmark_turned_a_quarter_counter_clockwise() {
-    let logo = compose(&mark(), (7, 11)).unwrap();
+    // A red top-left corner must move to the bottom-left after the CCW turn;
+    // the rest of the mark stays the background colour.
+    let mut mark = mark();
+    mark.rgb[0] = [200, 0, 0];
+    let logo = compose(&mark, (7, 11)).unwrap();
     assert_eq!((logo.width, logo.height), (7, 11));
-    assert_eq!(at(&logo, 3, 6), INK);
-    assert_eq!(at(&logo, 3, 4), [200, 0, 0]);
+    assert_eq!(
+        at(&logo, 0, 10),
+        [200, 0, 0],
+        "the top-left corner did not turn to the bottom-left"
+    );
+    assert_eq!(at(&logo, 0, 0), BG, "the panel's top-left is not the old corner");
 }
 
 #[test]
-fn a_wordmark_bigger_than_the_panel_is_refused() {
-    assert!(compose(&mark(), (4, 3)).is_none());
+fn a_wordmark_bigger_than_the_panel_is_scaled_down_to_fill() {
+    let logo = compose(&mark(), (4, 3)).unwrap();
+    assert_eq!((logo.width, logo.height), (4, 3));
+    assert_eq!(at(&logo, 0, 0), BG);
+    assert_eq!(
+        at(&logo, 1, 1),
+        INK,
+        "the wordmark's ink did not survive the scale"
+    );
 }
 
 #[test]

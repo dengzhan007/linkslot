@@ -1,4 +1,4 @@
-//! 核心表：8 个 libretro 核心的元数据。
+//! 核心表：9 个 libretro 核心的元数据。
 //!
 //! 只放**静态事实**：id、动态库名、显示名、芯片短名、可运行的机种、固定选项、
 //! 颜色校正键名、是否支持连机。依赖运行时上下文的部分（调色板、BIOS、序列号、
@@ -183,9 +183,26 @@ pub const ARMGBA: CoreSpec = CoreSpec {
     }),
 };
 
+/// FBNeo：街机与 NeoGeo 的唯一核心，由平台扩展包提供（不随 app 发布）。
+///
+/// 它跑的是 ZIP 里的 ROM 集而不是单个卡带文件，因此既不接受 frameskip 选项、
+/// 也没有 linkslot 的联机会话；颜色校正交给核心默认值。
+pub const FBNEO: CoreSpec = CoreSpec {
+    id: CoreId("fbneo"),
+    dylib: "fbneo",
+    display: "FBNeo",
+    chip: "FBNeo",
+    machines: &[MachineId("ARCADE"), MachineId("NEOGEO")],
+    frameskip: false,
+    link: false,
+    netpacket: false,
+    fixed_options: &[],
+    colour: None,
+};
+
 /// 核心表。顺序用于稳定输出（不是落盘契约）。
 pub const CORES: &[CoreSpec] = &[
-    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARMGBA,
+    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARMGBA, FBNEO,
 ];
 
 pub fn core(id: &str) -> Option<&'static CoreSpec> {

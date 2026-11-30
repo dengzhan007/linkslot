@@ -99,11 +99,20 @@ fn no_toast_is_shrunk_to_fit_its_box() {
 }
 
 #[test]
-fn a_toast_fades_on_the_same_curve_as_the_bar() {
+fn a_result_holds_longer_than_a_setting_echo() {
     let mut h = Hud::new();
-    h.toast(Toast::StateSaved, 1_000);
-    assert!(h.toast_visible(2_499));
-    assert!(!h.toast_visible(2_500));
+    // A save (success) is the confirmation the player is waiting for.
+    h.toast(Toast::StateSaved, 0);
+    assert!(h.toast_visible(2_399));
+    assert!(!h.toast_visible(2_400));
+    // A failure stays up longest.
+    h.toast(Toast::CartTransferFailed, 0);
+    assert!(h.toast_visible(2_999));
+    assert!(!h.toast_visible(3_000));
+    // A setting change is only an echo.
+    h.toast(Toast::ShaderGrid, 0);
+    assert!(h.toast_visible(1_499));
+    assert!(!h.toast_visible(1_500));
 }
 
 #[test]
@@ -111,8 +120,8 @@ fn saying_the_same_thing_twice_re_shows_it_rather_than_stacking() {
     let mut h = Hud::new();
     h.toast(Toast::StateSaved, 1_000);
     h.toast(Toast::StateSaved, 2_400);
-    assert_eq!(h.said(3_400), Some(Toast::StateSaved), "it did not re-show");
-    assert_eq!(h.said(3_900), None, "it never faded");
+    assert_eq!(h.said(4_700), Some(Toast::StateSaved), "it did not re-show");
+    assert_eq!(h.said(4_800), None, "it never faded");
 }
 
 #[test]
@@ -130,13 +139,27 @@ fn a_toast_is_centred() {
 }
 
 #[test]
-fn a_toast_carries_its_own_halo() {
+fn a_toast_carries_its_own_dark_plate() {
+    // The plate is tinted by the toast's tone (green for success, red for a
+    // failure), so it is dark, not literally below 0x40 on every channel.
     let f = toast_face(Toast::StateSaved, Language::ZhCn);
-    let dark = f
-        .rgba
-        .chunks(4)
-        .any(|p| p[3] > 0 && p[0] < 0x40 && p[1] < 0x40 && p[2] < 0x40);
+    let dark = f.rgba.chunks(4).any(|p| {
+        p[3] > 0 && p[0] as u32 + p[1] as u32 + (p[2] as u32) < 0x40 * 3
+    });
     assert!(dark, "there is nothing dark behind the type");
+}
+
+#[test]
+fn a_success_toast_is_green_and_a_failure_is_red() {
+    let green = toast_face(Toast::StateSaved, Language::ZhCn);
+    let red = toast_face(Toast::CartTransferFailed, Language::ZhCn);
+    let plate = |f: &slot_ui::CartFace| {
+        let at = ((f.h / 2 * f.w + 6) * 4) as usize;
+        [f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]]
+    };
+    let (g, r) = (plate(&green), plate(&red));
+    assert!(g[1] > g[0] + 12, "the success row is not green: {g:?}");
+    assert!(r[0] > r[1] + 12, "the failure row is not red: {r:?}");
 }
 
 #[test]

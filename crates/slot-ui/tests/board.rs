@@ -606,9 +606,30 @@ fn a_single_core_gba_uses_the_first_physical_socket() {
 }
 
 #[test]
-fn the_third_gba_core_gets_the_tray_under_slot_two() {
+fn the_third_gba_core_gets_a_strip_to_the_right_of_the_board() {
     let (u, v) = slot_ui::core_slot(Platform::Gba, 3, 2).expect("no tray seat");
     assert_eq!((u, v), (slot_ui::TRAY_SOCKET_U, slot_ui::TRAY_SOCKET_V));
+    // The spare seat is off the board's right edge, not under it: the GBA board
+    // is 240 units wide, and the strip's plate and socket both sit beyond it.
+    assert!(
+        slot_ui::TRAY_PLATE_U >= 240.0,
+        "the tray plate is back under the board: {}",
+        slot_ui::TRAY_PLATE_U
+    );
+    assert!(
+        slot_ui::TRAY_SOCKET_U > 240.0,
+        "the tray socket is not to the right of the board: {}",
+        slot_ui::TRAY_SOCKET_U
+    );
+    assert!(
+        slot_ui::TRAY_PLATE_H > slot_ui::TRAY_PLATE_W,
+        "the tray is not a vertical strip: {}x{}",
+        slot_ui::TRAY_PLATE_W,
+        slot_ui::TRAY_PLATE_H
+    );
+    // The strip hangs beside the board, well inside its height.
+    assert!(slot_ui::TRAY_PLATE_V < 135.0);
+    assert!(slot_ui::TRAY_PLATE_V + 64.0 < 135.0);
 
     // Two cores keep exactly the old two sockets.
     for position in 0..2 {
@@ -638,10 +659,10 @@ fn the_third_gba_core_gets_the_tray_under_slot_two() {
         (slot_ui::TRAY_CHIP_U, slot_ui::TRAY_CHIP_V)
     ));
 
-    // Between slot 2 and the tray the chip moves down, not back to the board.
+    // Between slot 2 and the tray the chip travels right, not back to slot 1.
     let halfway = slot_ui::chip_place(Platform::Gba, 3, 0.75).unwrap();
-    assert!(halfway.1 > slot_ui::CHIP_V);
-    assert!(halfway.1 < slot_ui::TRAY_CHIP_V);
+    assert!(halfway.0 > slot_ui::CHIP_U[1]);
+    assert!(halfway.0 < slot_ui::TRAY_CHIP_U);
 
     // The 2-core path is byte-for-byte the old interpolation.
     for across in [0.0, 0.25, 0.5, 1.0] {

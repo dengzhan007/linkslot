@@ -250,32 +250,24 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
     if panel_w == 0 || panel_h == 0 {
         return false;
     }
-    let scale = (panel_w as f32 / logo.width as f32).min(panel_h as f32 / logo.height as f32);
-    let width = (logo.width as f32 * scale).round().max(1.0);
-    let height = (logo.height as f32 * scale).round().max(1.0);
-    let mut rgba = Vec::with_capacity(logo.rgb.len() * 4);
-    for pixel in &logo.rgb {
+    // Fill the whole panel with the picture: the boot screen should show the
+    // image, not a centred copy with a black frame around it.
+    let filled = slot::bootlogo::cover(&logo, (panel_w as usize, panel_h as usize));
+    let mut rgba = Vec::with_capacity(filled.rgb.len() * 4);
+    for pixel in &filled.rgb {
         rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
     }
-    let tex = compositor.create_texture(logo.width as u32, logo.height as u32, &rgba);
+    let tex = compositor.create_texture(panel_w, panel_h, &rgba);
     compositor.fit(window);
     compositor.begin_frame();
-    let mut draws = vec![Draw::Rect {
+    compositor.draw_list(&[Draw::Tex {
         x: 0.0,
         y: 0.0,
         w: panel_w as f32,
         h: panel_h as f32,
-        colour: [0.02, 0.02, 0.03, 1.0],
-    }];
-    draws.push(Draw::Tex {
-        x: (panel_w as f32 - width) / 2.0,
-        y: (panel_h as f32 - height) / 2.0,
-        w: width,
-        h: height,
         tex,
         alpha: 1.0,
-    });
-    compositor.draw_list(&draws);
+    }]);
     compositor.end_frame(window);
     compositor.delete_texture(tex);
     true

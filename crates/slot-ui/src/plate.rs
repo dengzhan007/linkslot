@@ -30,26 +30,6 @@ pub struct UndoFace {
     pub h: u32,
 }
 
-/// Nearest-neighbour enlargement for pixel-art glyphs.  Drawing the original
-/// 22px glyph into a 30px tile and sampling the source keeps line art sharp;
-/// scaling every plotted point instead would punch gaps into diagonals.
-pub fn upscale_nearest(src: &UndoFace, w: u32, h: u32) -> UndoFace {
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    if src.w == 0 || src.h == 0 {
-        return UndoFace { rgba, w, h };
-    }
-    for y in 0..h {
-        let sy = (y * src.h / h).min(src.h - 1);
-        for x in 0..w {
-            let sx = (x * src.w / w).min(src.w - 1);
-            let from = ((sy * src.w + sx) * 4) as usize;
-            let to = ((y * w + x) * 4) as usize;
-            rgba[to..to + 4].copy_from_slice(&src.rgba[from..from + 4]);
-        }
-    }
-    UndoFace { rgba, w, h }
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Hint {
     pub key: &'static str,
@@ -79,7 +59,12 @@ pub fn cap_width(key: &str) -> u32 {
     CAP.max(ink.ceil() as u32 + 2 * CAP_PAD)
 }
 
+/// Width of one key/label row.  A hint with an empty key is a bare label (the
+/// arcade footer's `FREE PLAY`), so it gets no keycap and no gap.
 pub fn hint_width(key: &str, label: &str) -> u32 {
+    if key.is_empty() {
+        return band_width(label) + EDGE;
+    }
     cap_width(key) + CAP_GAP + band_width(label) + EDGE
 }
 
@@ -98,6 +83,19 @@ pub fn hint_face_ink(
 ) -> UndoFace {
     let w = hint_width(key, label);
     let mut rgba = vec![0u8; (w * HINT_H * 4) as usize];
+
+    // No key: no keycap.  Everything below is written for the cap + label row,
+    // so the capless case returns after painting the words.
+    if key.is_empty() {
+        if let Some(font) = text::label_font() {
+            let text_w = band_width(label);
+            let mut band = vec![0u8; (text_w * HINT_H * 4) as usize];
+            let layout = text::fit(font, label, text_w as f32, 1, LABEL_PX, LABEL_MIN_PX);
+            text::draw_centred(&mut band, text_w, HINT_H, &layout, label_ink);
+            blit(&mut rgba, w, &band, text_w, HINT_H, 0, 0);
+        }
+        return UndoFace { rgba, w, h: HINT_H };
+    }
 
     let cap_w = cap_width(key);
     let mut cap_face = UndoFace {
@@ -137,6 +135,89 @@ pub fn hint_face_ink(
     blit(&mut rgba, w, &band, text_w, HINT_H, cap_w + CAP_GAP, 0);
 
     UndoFace { rgba, w, h: HINT_H }
+}
+
+/// The same key/label row rasterised at an explicit type size, for the menu
+/// footers that used to downscale a fixed 16px row in the compositor.  The
+/// keycap and the row height grow with `px` so the proportions of
+/// [`hint_face`] are kept.
+pub fn hint_face_sized(key: &str, label: &str, px: f32) -> UndoFace {
+    hint_face_sized_ink(key, label, px, INK, CAP_INK, INK)
+}
+
+/// [`hint_face_sized`] with the colours spelled out, so a light menu ground can
+/// keep dark type on the cap.
+pub fn hint_face_sized_ink(
+    key: &str,
+    label: &str,
+    px: f32,
+    cap_fill: [u8; 3],
+    cap_ink: [u8; 3],
+    label_ink: [u8; 3],
+) -> UndoFace {
+    let Some(font) = text::label_font() else {
+        return UndoFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let key_px = (px * 0.88).round();
+    let cap_h = (px * 1.25).round().max(1.0);
+    let h = (px * 1.5).round().max(cap_h) as u32;
+    let cap_pad = (px * 0.22).round().max(1.0);
+    let cap_w = (text::line_width(font, key, key_px, text::tracking(key_px)).ceil() + 2.0 * cap_pad)
+        .max(cap_h);
+    let band_w = text::line_width(font, label, px, text::tracking(px)).ceil() + 4.0;
+    let gap = (px * 0.45).round().max(3.0);
+    let w = (cap_w + gap + band_w).ceil() as u32;
+
+    let mut face = UndoFace {
+        rgba: vec![0u8; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    let cap_box = (cap_w.ceil() as u32, cap_h as u32);
+    let mut cap = UndoFace {
+        rgba: vec![0u8; (cap_box.0 * cap_box.1 * 4) as usize],
+        w: cap_box.0,
+        h: cap_box.1,
+    };
+    switch_style::fill_round(
+        &mut cap,
+        0.0,
+        0.0,
+        cap_box.0 as f32,
+        cap_box.1 as f32,
+        (cap_h / 2.6).max(2.0),
+        [cap_fill[0], cap_fill[1], cap_fill[2], 255],
+    );
+    let cap_layout = text::fit(font, key, cap.w as f32, 1, key_px, key_px);
+    text::draw_centred(&mut cap.rgba, cap.w, cap.h, &cap_layout, cap_ink);
+    blit(
+        &mut face.rgba,
+        w,
+        &cap.rgba,
+        cap.w,
+        cap.h,
+        0,
+        ((h as f32 - cap_h) / 2.0).round() as u32,
+    );
+
+    let band = band_w.ceil() as u32;
+    let mut strip = vec![0u8; (band as usize) * h as usize * 4];
+    let layout = text::fit(font, label, band as f32, 1, px, px);
+    text::draw_centred(&mut strip, band, h, &layout, label_ink);
+    blit(
+        &mut face.rgba,
+        w,
+        &strip,
+        band,
+        h,
+        (cap_w + gap).round() as u32,
+        0,
+    );
+    face
 }
 
 pub fn word_width(text: &str) -> u32 {
@@ -281,6 +362,84 @@ pub fn title_face(text: &str) -> UndoFace {
     }
 }
 
+/// Which keycap a footer hint shows.
+///
+/// The D-pad hints reuse the project's caret caps so the footer reads like the
+/// rest of the console-flat UI instead of a sentence with arrow characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintCap<'a> {
+    Key(&'a str),
+    Arrows,
+    VerticalArrows,
+}
+
+/// Alpha-composite `src` into `dst` at `(x, y)`, clipping at the edges.
+pub fn stamp(dst: &mut UndoFace, src: &UndoFace, x: i32, y: i32) {
+    for row in 0..src.h as i32 {
+        let dy = y + row;
+        if dy < 0 || dy >= dst.h as i32 {
+            continue;
+        }
+        for col in 0..src.w as i32 {
+            let dx = x + col;
+            if dx < 0 || dx >= dst.w as i32 {
+                continue;
+            }
+            let s = ((row as u32 * src.w + col as u32) * 4) as usize;
+            let a = src.rgba[s + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let d = (((dy as u32) * dst.w + dx as u32) * 4) as usize;
+            for c in 0..3 {
+                let sc = src.rgba[s + c] as u32;
+                let dc = dst.rgba[d + c] as u32;
+                dst.rgba[d + c] = ((sc * a + dc * (255 - a) + 127) / 255) as u8;
+            }
+            let da = dst.rgba[d + 3] as u32;
+            dst.rgba[d + 3] = (a + da * (255 - a) / 255).min(255) as u8;
+        }
+    }
+}
+
+/// The footer every menu screen uses: a centred row of keycap hints in the same
+/// cream-capsule style as the shelf and quick-menu legends.
+///
+/// The row shrinks until it fits `width`; the arrow caps keep their fixed size
+/// because they are glyphs, not type.
+pub fn draw_hint_bar(face: &mut UndoFace, x: f32, y: f32, width: f32, hints: &[(HintCap<'_>, &str)]) {
+    if hints.is_empty() {
+        return;
+    }
+    let gap = 12.0_f32;
+    let build = |px: f32| -> Vec<UndoFace> {
+        hints
+            .iter()
+            .map(|(cap, label)| match cap {
+                HintCap::Key(key) => hint_face_sized(key, label, px),
+                HintCap::Arrows => arrows_hint_face(label),
+                HintCap::VerticalArrows => vertical_arrows_hint_face(label),
+            })
+            .collect()
+    };
+    let total = |faces: &[UndoFace]| -> f32 {
+        faces.iter().map(|f| f.w as f32).sum::<f32>() + gap * faces.len().saturating_sub(1) as f32
+    };
+    let mut px = 17.0_f32;
+    let mut faces = build(px);
+    while total(&faces) > width && px > 13.0 {
+        px -= 1.0;
+        faces = build(px);
+    }
+    let row_h = faces.iter().map(|f| f.h).max().unwrap_or(HINT_H);
+    let mut at = x + ((width - total(&faces)) / 2.0).max(0.0);
+    for hint in &faces {
+        let top = y + row_h.saturating_sub(hint.h) as f32 / 2.0;
+        stamp(face, hint, at.round() as i32, top.round() as i32);
+        at += hint.w as f32 + gap;
+    }
+}
+
 pub(crate) fn blit(dst: &mut [u8], dst_w: u32, src: &[u8], src_w: u32, src_h: u32, x: u32, y: u32) {
     for row in 0..src_h {
         let from = ((row * src_w) * 4) as usize;
@@ -298,9 +457,6 @@ pub fn arrows_hint_width(label: &str) -> u32 {
     2 * CAP + ARROW_GAP + CAP_GAP + band_width(label) + EDGE
 }
 
-
-const UP_CARET: char = '\u{f0d8}';
-const DOWN_CARET: char = '\u{f0d7}';
 
 pub fn vertical_arrows_hint_width(label: &str) -> u32 {
     CAP + CAP_GAP + band_width(label) + EDGE
@@ -330,31 +486,36 @@ pub fn vertical_arrows_hint_face(label: &str) -> UndoFace {
 }
 
 fn vertical_arrows_cap() -> Vec<u8> {
+    // Two solid triangles rather than the font's stack of tiny carets: at the
+    // 20 px cap the glyphs merged into one dark bar and the hint read as an
+    // empty box.
     let mut cap = vec![0u8; (CAP * CAP * 4) as usize];
-    for i in 0..(CAP * CAP) as usize {
-        cap[i * 4..i * 4 + 4].copy_from_slice(&[INK[0], INK[1], INK[2], 255]);
+    for px in cap.chunks_exact_mut(4) {
+        px.copy_from_slice(&[INK[0], INK[1], INK[2], 255]);
     }
-    let Some(font) = crate::icon::symbols_font() else {
-        return cap;
-    };
-    for (glyph, top) in [(UP_CARET, 1), (DOWN_CARET, 11)] {
-        let (m, cov) = font.rasterize(glyph, 8.0);
-        let x0 = (CAP as i32 - m.width as i32) / 2;
-        for gy in 0..m.height {
-            for gx in 0..m.width {
-                let (dx, dy) = (x0 + gx as i32, top + gy as i32);
-                if dx < 0 || dy < 0 || dx >= CAP as i32 || dy >= CAP as i32 {
-                    continue;
-                }
-                let a = cov[gy * m.width + gx] as u32;
-                let at = ((dy as u32 * CAP + dx as u32) * 4) as usize;
-                for k in 0..3 {
-                    cap[at + k] = ((CAP_INK[k] as u32 * a + cap[at + k] as u32 * (255 - a)) / 255) as u8;
-                }
-            }
+    let cx = CAP as i32 / 2;
+    // Two slim triangles with a clear gap: 5 rows tall, 9 px at the base, and
+    // five empty rows between them so it reads as ↕ rather than a diamond.
+    for step in 0..5 {
+        let half = (step + 1).min(4);
+        for dx in -half..=half {
+            cap_ink(&mut cap, cx + dx, 3 + step);
+            cap_ink(&mut cap, cx + dx, CAP as i32 - 3 - step);
         }
     }
     cap
+}
+
+/// Paint one dark triangle pixel into a keycap face.
+fn cap_ink(cap: &mut [u8], x: i32, y: i32) {
+    if x < 0 || y < 0 || x >= CAP as i32 || y >= CAP as i32 {
+        return;
+    }
+    let at = ((y as u32 * CAP + x as u32) * 4) as usize;
+    cap[at] = CAP_INK[0];
+    cap[at + 1] = CAP_INK[1];
+    cap[at + 2] = CAP_INK[2];
+    cap[at + 3] = 255;
 }
 
 pub fn arrows_hint_face(label: &str) -> UndoFace {

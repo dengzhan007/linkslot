@@ -109,3 +109,22 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
     })();
     handled.unwrap_or_else(|response| response)
 }
+
+/// Remove every custom shelf background, so all platforms fall back to the
+/// built-in wallpaper.
+pub(crate) fn reset(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        super::api::guard_write(shared, request)?;
+        let mut removed = 0;
+        for (_, file) in PLATFORMS {
+            let target = shared.root.join(DIR_REL).join(file);
+            match std::fs::remove_file(&target) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Response::error(500, format!("删除背景图失败：{error}"))),
+            }
+        }
+        Ok(Response::json(200, json!({ "ok": true, "removed": removed })))
+    })();
+    handled.unwrap_or_else(|response| response)
+}

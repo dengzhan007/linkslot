@@ -111,16 +111,50 @@ pub fn compose(wordmark: &Bmp, (width, height): (usize, usize)) -> Option<Bmp> {
     } else {
         wordmark
     };
-    if mark.width > width || mark.height > height {
+    if mark.width == 0 || mark.height == 0 || width == 0 || height == 0 {
         return None;
     }
-    let mut rgb = vec![*mark.rgb.first()?; width * height];
-    let (x0, y0) = ((width - mark.width) / 2, (height - mark.height) / 2);
-    for y in 0..mark.height {
-        let at = (y0 + y) * width + x0;
-        rgb[at..at + mark.width].copy_from_slice(&mark.rgb[y * mark.width..(y + 1) * mark.width]);
+    // Fill the panel with the picture: scaling up and cropping the overflow is
+    // what the boot screen shows (a centred wordmark would leave a black frame
+    // on panels whose aspect differs from the bitmap's).
+    Some(cover(mark, (width, height)))
+}
+
+/// Scale `img` to cover `(width, height)` without stretching, cropping the
+/// overflow and keeping the centre.  Nearest neighbour is enough for a boot
+/// picture.
+pub fn cover(img: &Bmp, (width, height): (usize, usize)) -> Bmp {
+    let mut rgb = Vec::with_capacity(width * height);
+    if img.width == 0 || img.height == 0 || width == 0 || height == 0 {
+        return Bmp {
+            width,
+            height,
+            rgb,
+        };
     }
-    Some(Bmp { width, height, rgb })
+    let source = img.width as f64 / img.height as f64;
+    let target = width as f64 / height as f64;
+    let (crop_w, crop_h) = if source > target {
+        (((img.height as f64 * target).round() as usize).max(1), img.height)
+    } else {
+        (img.width, ((img.width as f64 / target).round() as usize).max(1))
+    };
+    let crop_w = crop_w.min(img.width);
+    let crop_h = crop_h.min(img.height);
+    let x0 = (img.width - crop_w) / 2;
+    let y0 = (img.height - crop_h) / 2;
+    for y in 0..height {
+        let source_y = y0 + (y * crop_h / height).min(crop_h - 1);
+        for x in 0..width {
+            let source_x = x0 + (x * crop_w / width).min(crop_w - 1);
+            rgb.push(img.rgb[source_y * img.width + source_x]);
+        }
+    }
+    Bmp {
+        width,
+        height,
+        rgb,
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -263,4 +297,50 @@ fn run(program: &str, args: &[&str]) -> bool {
         .args(args)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(width: usize, height: usize, colour: [u8; 3]) -> Bmp {
+        Bmp {
+            width,
+            height,
+            rgb: vec![colour; width * height],
+        }
+    }
+
+    #[test]
+    fn compose_fills_the_panel_instead_of_centring_a_smaller_picture() {
+        let mark = image(2, 2, [200, 10, 10]);
+        let out = compose(&mark, (4, 4)).expect("a 2x2 mark fits a 4x4 panel");
+        assert_eq!((out.width, out.height), (4, 4));
+        assert!(
+            out.rgb.iter().all(|pixel| *pixel == [200, 10, 10]),
+            "the panel must be all picture, no background fill"
+        );
+    }
+
+    #[test]
+    fn cover_crops_the_overflow_instead_of_letterboxing() {
+        // 4x2: columns 0-1 blue, 2-3 red.  A 2x2 panel keeps the centre two
+        // columns (1 and 2), so the black frame never appears.
+        let mut img = image(4, 2, [0, 0, 255]);
+        for y in 0..2 {
+            for x in 2..4 {
+                img.rgb[y * 4 + x] = [255, 0, 0];
+            }
+        }
+        let out = cover(&img, (2, 2));
+        assert_eq!(out.rgb[0], [0, 0, 255]);
+        assert_eq!(out.rgb[1], [255, 0, 0]);
+    }
+
+    #[test]
+    fn cover_upscales_a_one_pixel_picture_to_fill_the_panel() {
+        let out = cover(&image(1, 1, [1, 2, 3]), (3, 2));
+        assert_eq!((out.width, out.height), (3, 2));
+        assert!(out.rgb.iter().all(|pixel| *pixel == [1, 2, 3]));
+    }
 }
