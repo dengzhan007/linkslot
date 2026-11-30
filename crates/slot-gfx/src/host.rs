@@ -73,7 +73,11 @@ impl HostSurface {
             unsafe { display.create_window_surface(&config, &surface_attrs) }.map_err(err)?;
         let context = context.make_current(&gl_surface).map_err(err)?;
 
-        let _ = gl_surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+        // Four Windows instances can share the desktop compositor.  A
+        // blocking swap on one of them can leave its window presenting an old
+        // frame while the emulator and its link peers keep running.  The host
+        // loop already paces itself, so do not wait on vblank here.
+        let _ = gl_surface.set_swap_interval(&context, SwapInterval::DontWait);
 
         Ok(HostSurface {
             window,
@@ -85,6 +89,16 @@ impl HostSurface {
 
     pub fn request_redraw(&self) {
         self.window.request_redraw();
+    }
+
+    /// Force DWM to rebuild this window's composed surface.  On Windows a
+    /// window whose GL swap chain was idle or occluded can keep showing its
+    /// last frame even after the game and its link peers have moved on;
+    /// briefly changing visibility makes the compositor pick up the new one.
+    pub fn nudge_present(&self) {
+        self.window.set_visible(false);
+        self.window.set_visible(true);
+        self.window.focus_window();
     }
 
     pub fn resize(&self, size: winit::dpi::PhysicalSize<u32>) {

@@ -16,6 +16,8 @@ struct Slot {
     frontend: Frontend,
     input: HostInput,
     last_frame: Instant,
+    room_started_was: bool,
+    last_nudge: Instant,
 }
 
 impl Slot {
@@ -25,6 +27,8 @@ impl Slot {
             frontend: Frontend::boot(Box::new(SimPlatform::new())),
             input: HostInput::new(),
             last_frame: Instant::now(),
+            room_started_was: false,
+            last_nudge: Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -56,6 +60,15 @@ impl Slot {
         if self.frontend.restarting() {
             self.frontend.restart();
         }
+        let started = self.frontend.room_started();
+        if started && !self.room_started_was {
+            // The room page has just been replaced by the game.  DWM can
+            // keep displaying the old composed page on Windows; one
+            // visibility change makes it pick up the new frame.
+            surface.nudge_present();
+            self.last_nudge = Instant::now();
+        }
+        self.room_started_was = started;
         if self.frontend.powering_off() {
             self.frontend.poweroff();
             events.exit();
@@ -101,8 +114,18 @@ impl ApplicationHandler for Slot {
             // fresh frame as soon as it comes back instead of leaving the
             // last pre-link picture on screen.
             WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                let mut nudge = false;
                 if let Some((surface, _)) = self.gfx.as_mut() {
                     surface.request_redraw();
+                    if self.last_nudge.elapsed() >= Duration::from_secs(1) {
+                        self.last_nudge = Instant::now();
+                        nudge = true;
+                    }
+                }
+                if nudge {
+                    if let Some((surface, _)) = self.gfx.as_mut() {
+                        surface.nudge_present();
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {

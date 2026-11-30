@@ -4135,6 +4135,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.update(dt);
     }
 
+    /// The host room just started; the Windows host uses this edge to force a
+    /// composed frame instead of leaving the room page on screen.
+    pub fn room_started(&self) -> bool {
+        self.session.app().room_started()
+    }
+
     pub fn app(&self) -> &crate::app::App {
         self.session.app()
     }
