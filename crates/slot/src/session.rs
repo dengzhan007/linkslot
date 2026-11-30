@@ -39,6 +39,16 @@ pub struct Session {
     /// The open Famicom link between games: the socket belongs to the session
     /// and a running game borrows it. `None` while a game holds it.
     link_wire: Option<Box<dyn LinkChannel>>,
+    /// Room wires while a four-pad room is being assembled.  The pair-wise
+    /// `link_wire` above stays untouched, so the 2P path cannot see them.
+    room_wires: Vec<(u8, Box<dyn LinkChannel>)>,
+    /// The room runtime owns the wires and both sides are stepping together.
+    room_attached: bool,
+    /// The last game this side announced into a room.
+    room_announced: Option<(Digest, u8)>,
+    /// When the host first had a peer to collect, so three joiners can say
+    /// which game they are on before the room hands the wires over.
+    room_join_at: Option<Instant>,
     /// A cable is attached to the game that is running.
     link_attached: bool,
     /// The last last-run.txt body written, so it is only touched on change.
@@ -134,6 +144,10 @@ impl Session {
             emu_stem: None,
             cheevos: None,
             link_wire: None,
+            room_wires: Vec::new(),
+            room_attached: false,
+            room_announced: None,
+            room_join_at: None,
             link_attached: false,
             link_handshake: None,
             run_marker: None,
@@ -567,7 +581,18 @@ impl Session {
             .map(|emu| emu.achievement_progress())
             .unwrap_or_default();
         self.app.set_achievement_progress(progress);
-        if let Some((client_id, transport)) = self.app.take_link_transport() {
+        if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
+            let wires = self.app.take_link_transports();
+            if !wires.is_empty() {
+                crate::link_log::debug(format!(
+                    "room: session accepted {} wire(s)",
+                    wires.len()
+                ));
+                for (seat, wire) in wires {
+                    self.room_wires.push((seat as u8, wire));
+                }
+            }
+        } else if let Some((client_id, transport)) = self.app.take_link_transport() {
             // Every link is a session now: the socket is kept between games, so
             // it starts life here rather than inside a worker; `sync_link`
             // hands it to whichever game is running.
@@ -1020,6 +1045,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         // neither (its serial option is applied by `apply_core_options`).
         let link = match core {
             Core::Mgba => player.map(|player| LinkSetup::Mgba { player }),
+            Core::Nes if self.app.link_four_player() => Some(LinkSetup::FcFourPlayer),
             Core::Armgba => self.app.armgba_link().map(|kind| LinkSetup::Armgba {
                 wireless: kind == LinkKind::Wireless,
             }),
@@ -1184,6 +1210,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.announced = None;
             self.core_noted = None;
             self.link_wire = None;
+            self.room_wires.clear();
+            return;
+        }
+        if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
+            self.sync_room();
             return;
         }
         if !self.session_link() {
@@ -1271,6 +1302,153 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         self.consider_follow();
         self.attach_without_announce();
+    }
+
+    /// Assemble a four-pad room and, once everyone is on the same cart, hand
+    /// the wires to the room runtime.
+    ///
+    /// This deliberately runs beside the pair-wise `link_wire` path: a room
+    /// has up to three sockets and its own seat/state barrier, and the 2P
+    /// cable must not be disturbed by it.
+    fn sync_room(&mut self) {
+        if !self.app.link_active() {
+            if self.room_attached {
+                if let Some(emu) = &self.emu {
+                    emu.end_link();
+                }
+            }
+            self.room_attached = false;
+            self.link_attached = false;
+            self.link_handshake = None;
+            self.room_wires.clear();
+            self.room_announced = None;
+            self.room_join_at = None;
+            return;
+        }
+
+        if self.room_attached {
+            if let Some(emu) = &self.emu {
+                if emu.link_lost() || emu.peer_ended() {
+                    crate::link_log::warn("room: the shared cable ended");
+                    self.end_room();
+                    return;
+                }
+            }
+            self.poll_handshake();
+            return;
+        }
+
+        let mut frames = Vec::new();
+        for (seat, wire) in &mut self.room_wires {
+            while let Some(frame) = wire.try_recv() {
+                frames.push((*seat, frame));
+            }
+        }
+        for (seat, frame) in frames {
+            if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
+                self.app.set_room_seat(assigned, capacity);
+            } else if let Some(start) = crate::cable::decode_game_start(&frame) {
+                if self.app.link_client_id() == Some(0) {
+                    self.app.room_peer_game(seat, Some(start));
+                } else {
+                    self.app.set_peer_game(Some(start));
+                }
+            } else if crate::cable::is_room_end(&frame) {
+                self.app.room_peer_lost(seat);
+            }
+        }
+
+        let Some(own) = self.current_game() else {
+            self.room_announced = None;
+            return;
+        };
+        // Announce every pass, not only on change: a joiner that joins after
+        // the host started the room must still hear which cart it is on.
+        let packet = crate::cable::game_start_packet(&own);
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &packet);
+        }
+        self.room_announced = Some((own.rom, own.core));
+
+        if self.app.link_client_id() == Some(0) {
+            if self.room_wires.is_empty() {
+                self.room_join_at = None;
+            } else if self.room_join_at.is_none() {
+                self.room_join_at = Some(Instant::now());
+            }
+            let peers = self.app.room_peers().to_vec();
+            let mut ready = Vec::new();
+            let mut keep = Vec::new();
+            for (seat, wire) in self.room_wires.drain(..) {
+                let agrees = peers
+                    .iter()
+                    .find(|peer| peer.seat == seat)
+                    .and_then(|peer| peer.game.as_ref())
+                    .is_some_and(|game| own.agrees(game));
+                if agrees {
+                    ready.push((seat, wire));
+                } else {
+                    keep.push((seat, wire));
+                }
+            }
+            if ready.is_empty() {
+                self.room_wires = keep;
+                return;
+            }
+            // Give the other connected seats a moment to announce the same
+            // cart; otherwise the first reply would start a one-player room.
+            let waited = self
+                .room_join_at
+                .is_some_and(|at| at.elapsed() >= Duration::from_millis(750));
+            if !keep.is_empty() && !waited {
+                self.room_wires = keep;
+                self.room_wires.extend(ready);
+                return;
+            }
+            self.room_wires = keep;
+            self.room_join_at = None;
+            if let Some(emu) = &self.emu {
+                emu.begin_room_host(ready, self.link_pairing());
+                self.room_attached = true;
+                self.link_attached = true;
+                // The room runtime itself refuses to step until every cable is
+                // armed, so it does not need the 2P handshake pause: that pause
+                // would also stop the state/READY exchange it is waiting for.
+                self.link_handshake = None;
+            }
+        } else {
+            let Some(host_game) = self.app.peer_game().cloned() else {
+                return;
+            };
+            if !own.agrees(&host_game) || self.room_wires.is_empty() {
+                return;
+            }
+            let (seat, wire) = self.room_wires.remove(0);
+            if let Some(emu) = &self.emu {
+                emu.begin_room_client(
+                    seat,
+                    self.app.link_capacity().count(),
+                    self.link_pairing(),
+                    wire,
+                );
+                self.room_attached = true;
+                self.link_attached = true;
+                self.link_handshake = None;
+            }
+        }
+    }
+
+    fn end_room(&mut self) {
+        if let Some(emu) = &self.emu {
+            emu.end_link();
+        }
+        self.room_attached = false;
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.room_wires.clear();
+        self.room_announced = None;
+        self.room_join_at = None;
+        self.bridge_link(|app| app.end_link());
     }
 
     /// An older peer never says which game it started: after a short grace
@@ -1754,10 +1932,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         if since.elapsed() >= Duration::from_secs(3) {
             crate::link_log::warn(format!(
-                "link: the pair never armed after {} ms, back to solo",
+                "link: the {} never armed after {} ms, back to solo",
+                if self.room_attached { "room" } else { "pair" },
                 since.elapsed().as_millis()
             ));
-            self.detach_link(true);
+            if self.room_attached {
+                self.end_room();
+            } else {
+                self.detach_link(true);
+            }
         }
     }
 

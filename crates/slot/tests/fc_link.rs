@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use slot::app::{App, GameMenu, LinkRow};
+use slot::app::{App, GameMenu, LinkCapacity, LinkRow};
 use slot::link_radio::{RadioJob, RadioJobs};
 use slot_input::{Action, Btn};
 use slot_store::{Core, Platform, SlotState};
@@ -274,6 +274,56 @@ fn following_a_famicom_cart_adopts_the_hosts_core() {
 
 /// what makes "连一次，玩好几张卡" possible. This walks the real path,
 /// SELECT+M → 联机管理 → 开始联机.
+/// A four-pad capacity is a Famicom/fceumm property.  The same flag on a
+/// Game Boy or Nestopia must not promise a port path the core does not have.
+#[test]
+fn a_four_pad_capacity_only_opens_the_famicom_on_fceumm() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    assert!(!a.link_four_player(), "two pads became four without being asked");
+
+    a.set_link_capacity(LinkCapacity::Four);
+    assert!(
+        a.link_four_player(),
+        "the Famicom/fceumm pair stayed two-player"
+    );
+
+    a.set_core(Core::Nestopia);
+    assert!(
+        !a.link_four_player(),
+        "Nestopia was promised a four-pad path before it was verified"
+    );
+
+    a.set_core(Core::Nes);
+    a.set_platform(Platform::Gba);
+    assert!(
+        !a.link_four_player(),
+        "a Game Boy cart was opened for a Famicom four-pad room"
+    );
+}
+
+#[test]
+fn a_room_remembers_its_seats_and_the_joiner_learns_its_own() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.room_peer_joined(1, Some("P2"));
+    a.room_peer_joined(3, Some("P4"));
+    assert_eq!(
+        a.room_peers().iter().map(|peer| peer.seat).collect::<Vec<_>>(),
+        vec![1, 3],
+        "the room lost a seat"
+    );
+
+    // A joiner gets the host's assignment, not its provisional client id.
+    let (mut joiner, _log) = playing_fc(d.path(), "Mario");
+    joiner.begin_link(1);
+    joiner.set_room_seat(2, 4);
+    assert_eq!(joiner.link_client_id(), Some(2));
+    assert_eq!(joiner.link_capacity(), LinkCapacity::Four);
+}
+
 #[test]
 fn the_fc_mask_only_applies_to_the_famicom_and_only_when_switched_on() {
     let d = fc_root_with(&["Mario"]);

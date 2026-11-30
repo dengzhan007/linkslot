@@ -9,7 +9,7 @@ use slot_gfx::{OUT_H, OUT_W};
 use slot_i18n::Language;
 use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
-use slot_retro::LinkChannel;
+use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
     format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
     Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
@@ -38,7 +38,10 @@ use crate::core_picker::{Chip, CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
-use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport};
+use crate::link_start::{
+    link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport, RoomProgress,
+    RoomStarter,
+};
 use crate::linkcfg;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -447,6 +450,18 @@ struct LinkSession {
     /// A cable is open to the peer right now (as opposed to a live session
     /// that is merely waiting for the next game).
     paired: bool,
+    /// A Famicom four-pad room: two pads on every other machine.
+    capacity: LinkCapacity,
+    /// The other seats in a room; empty for a pair-wise link.
+    peers: Vec<RoomPeerView>,
+}
+
+/// One joiner as the link page sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomPeerView {
+    pub seat: u8,
+    pub name: Option<String>,
+    pub game: Option<crate::cable::GameStart>,
 }
 
 /// A game the peer started that this device could switch to.
@@ -467,9 +482,20 @@ pub enum FollowAnswer {
     Refuse(crate::cable::FollowRefusal),
 }
 
-struct LinkStarting {
-    starter: LinkStarter,
-    client_id: u16,
+enum LinkStarting {
+    /// The existing one-socket path (GBA/GB/2P Famicom).
+    Pair { starter: LinkStarter, client_id: u16 },
+    /// A host room that keeps accepting joiners for P2–P4.
+    Room { starter: RoomStarter, capacity: u8 },
+}
+
+impl LinkStarting {
+    fn cancel(&mut self) {
+        match self {
+            LinkStarting::Pair { starter, .. } => starter.cancel(),
+            LinkStarting::Room { starter, .. } => starter.cancel(),
+        }
+    }
 }
 
 struct Reload {
@@ -1363,6 +1389,31 @@ impl LinkRow {
     }
 }
 
+/// How many pads a single-machine link carries.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum LinkCapacity {
+    #[default]
+    Two,
+    Four,
+}
+
+impl LinkCapacity {
+    pub fn pads(self) -> usize {
+        match self {
+            LinkCapacity::Two => 2,
+            LinkCapacity::Four => 4,
+        }
+    }
+
+    pub fn is_four(self) -> bool {
+        self == LinkCapacity::Four
+    }
+
+    pub fn count(self) -> u8 {
+        self.pads() as u8
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkLegend {
     Cancel,
@@ -2105,7 +2156,9 @@ pub struct App {
     link_fail_faces: Vec<(TexId, u32, u32)>,
     link_legend_faces: Vec<(TexId, u32)>,
     starting: Option<LinkStarting>,
-    link_transport: Option<(u16, Box<dyn LinkChannel>)>,
+    /// Accepted wires waiting for the session: one for a pair, up to three
+    /// for a Famicom room.
+    link_transports: Vec<(u16, Box<dyn LinkChannel>)>,
     /// Cartridge transfer room.  This is independent of play-link sessions.
     transfer: Option<Transfer>,
     /// Normal shelf insert animation for the card being handed over.
@@ -2175,6 +2228,8 @@ pub struct App {
     palette_live: bool,
     palette_pending: Option<GbPalette>,
     link_player: Option<u8>,
+    /// Two pads on every machine except a Famicom four-pad room.
+    link_capacity: LinkCapacity,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -3013,7 +3068,7 @@ impl App {
             link_fail_faces: Vec::new(),
             link_legend_faces: Vec::new(),
             starting: None,
-            link_transport: None,
+            link_transports: Vec::new(),
             transfer: None,
             transfer_insert_at: None,
             transfer_insert_stem: None,
@@ -3053,6 +3108,7 @@ impl App {
             palette_live: false,
             palette_pending: None,
             link_player: None,
+            link_capacity: LinkCapacity::Two,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -6867,6 +6923,8 @@ impl App {
             // A link started while a cart is in the slot is on the cable at
             // once; one started from the shelf waits for the first cart.
             paired: self.seated_cart().is_some(),
+            capacity: self.link_capacity,
+            peers: Vec::new(),
         });
         // A session knows which half of the cable it is as soon as it opens:
         // the cable path needs that before the next cart opens its core, and
@@ -7433,10 +7491,12 @@ impl App {
         crate::link_log::debug("end link requested");
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: cancelling the pending listener");
-            starting.starter.cancel();
+            starting.cancel();
         }
         self.link = None;
         self.link_player = None;
+        self.link_capacity = LinkCapacity::Two;
+        self.link_transports.clear();
         self.sync_link_badge();
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
@@ -7804,7 +7864,23 @@ impl App {
     }
 
     pub fn take_link_transport(&mut self) -> Option<(u16, Box<dyn LinkChannel>)> {
-        self.link_transport.take()
+        if self.link_transports.is_empty() {
+            None
+        } else {
+            Some(self.link_transports.remove(0))
+        }
+    }
+
+    /// Every accepted room wire, in the order the host accepted them.
+    pub fn take_link_transports(&mut self) -> Vec<(u16, Box<dyn LinkChannel>)> {
+        std::mem::take(&mut self.link_transports)
+    }
+
+    /// Hand a room wire to the app without a real socket.  The room host's
+    /// listener and the tests both use this path.
+    pub fn accept_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
+        self.room_peer_joined(seat, None);
+        self.link_transports.push((seat as u16, wire));
     }
 
     pub fn take_link_reload(&mut self) -> Option<(String, &'static str)> {
@@ -7813,6 +7889,107 @@ impl App {
 
     pub fn link_player(&self) -> Option<u8> {
         self.link_player
+    }
+
+    pub fn link_capacity(&self) -> LinkCapacity {
+        self.link_capacity
+    }
+
+    pub fn set_link_capacity(&mut self, capacity: LinkCapacity) {
+        if let Some(session) = &mut self.link {
+            session.capacity = capacity;
+        }
+        self.link_capacity = capacity;
+    }
+
+    /// Whether this session should open the Famicom for four pads.
+    pub fn link_four_player(&self) -> bool {
+        self.link_capacity.is_four()
+            && self.platform == Platform::Fc
+            && self.core == Core::Nes
+    }
+
+    pub fn room_peers(&self) -> &[RoomPeerView] {
+        self.link
+            .as_ref()
+            .map(|session| session.peers.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// A host accepted a joiner for `seat`.
+    pub fn room_peer_joined(&mut self, seat: u8, name: Option<&str>) {
+        let Some(session) = &mut self.link else {
+            return;
+        };
+        let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+        match session.peers.iter_mut().find(|peer| peer.seat == seat) {
+            Some(peer) => {
+                if name.is_some() {
+                    peer.name = name.clone();
+                }
+            }
+            None => session.peers.push(RoomPeerView {
+                seat,
+                name: name.clone(),
+                game: None,
+            }),
+        }
+        session.peers.sort_by_key(|peer| peer.seat);
+        if session.peer.is_none() {
+            session.peer = name;
+        }
+    }
+
+    /// The joiner learned its seat and the host's room size.
+    pub fn set_room_seat(&mut self, seat: u8, capacity: u8) {
+        if let Some(session) = &mut self.link {
+            session.client_id = seat as u16;
+            session.capacity = if capacity >= 4 {
+                LinkCapacity::Four
+            } else {
+                LinkCapacity::Two
+            };
+        }
+        self.link_client_id_set(seat);
+        self.link_capacity = if capacity >= 4 {
+            LinkCapacity::Four
+        } else {
+            LinkCapacity::Two
+        };
+    }
+
+    /// A peer announced its game (or stopped it).
+    pub fn room_peer_game(
+        &mut self,
+        seat: u8,
+        game: Option<crate::cable::GameStart>,
+    ) {
+        let Some(session) = &mut self.link else {
+            return;
+        };
+        if let Some(peer) = session.peers.iter_mut().find(|peer| peer.seat == seat) {
+            peer.game = game.clone();
+        }
+        if session.peer_game.is_none() || session.peers.first().is_some_and(|p| p.seat == seat) {
+            session.peer_game = game;
+        }
+    }
+
+    pub fn room_peer_lost(&mut self, seat: u8) {
+        let now = self.now();
+        if let Some(session) = &mut self.link {
+            session.peers.retain(|peer| peer.seat != seat);
+            if session.client_id == seat as u16 {
+                session.lost_at = Some(now);
+            }
+        }
+        self.sync_link_badge();
+    }
+
+    fn link_client_id_set(&mut self, seat: u8) {
+        if let Some(session) = &mut self.link {
+            session.client_id = seat as u16;
+        }
     }
 
     /// The armGBA link this core open is for: a reload in flight names the
@@ -8452,6 +8629,8 @@ impl App {
         let linked = self.link_active();
         let host = self.link_client_id() == Some(0);
         let peer = self.link_peer().map(str::to_string);
+        let capacity = self.link_capacity;
+        let peers = self.room_peers().to_vec();
         let own = if matches!(self.phase, Phase::Playing { .. }) {
             self.seated_cart().map(|cart| cart.stem.clone())
         } else {
@@ -8459,14 +8638,47 @@ impl App {
         };
         rows.push(match (linked, host) {
             (false, _) => slot_i18n::t(lang, "device.app.link.status_off").to_string(),
+            (true, true) if capacity.is_four() => slot_i18n::t_args(
+                lang,
+                "device.app.link.room_status",
+                &[("n", (peers.len() + 1).to_string().as_str())],
+            ),
             (true, true) => peer
                 .map(|peer| slot_i18n::t_args(lang, "device.app.link.host_peer", &[("peer", peer.as_str())]))
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.link.host_waiting").to_string()),
+            (true, false) if capacity.is_four() => slot_i18n::t_args(
+                lang,
+                "device.app.link.room_you",
+                &[("seat", self.link_client_id().unwrap_or(1).to_string().as_str())],
+            ),
             (true, false) => peer
                 .map(|peer| slot_i18n::t_args(lang, "device.app.link.joiner_host", &[("peer", peer.as_str())]))
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.link.joiner_waiting").to_string()),
         });
         kinds.push(LinkAdminRow::Status);
+        if linked && capacity.is_four() && host {
+            for seat in 1..4u8 {
+                let row = peers
+                    .iter()
+                    .find(|peer| peer.seat == seat)
+                    .map(|peer| {
+                        let seat = seat.to_string();
+                        peer.name.as_deref().map_or_else(
+                            || slot_i18n::t_args(lang, "device.app.link.room_linked", &[("seat", seat.as_str())]),
+                            |name| slot_i18n::t_args(lang, "device.app.link.room_seat", &[("seat", seat.as_str()), ("name", name)]),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.link.room_empty",
+                            &[("seat", seat.to_string().as_str())],
+                        )
+                    });
+                rows.push(row);
+                kinds.push(LinkAdminRow::Status);
+            }
+        }
         rows.push(own.as_deref().map_or_else(
             || slot_i18n::t(lang, "device.app.link.own_none").to_string(),
             |name| slot_i18n::t_args(lang, "device.app.link.own_game", &[("name", name)]),
@@ -21485,6 +21697,17 @@ impl App {
                         self.switch_hardware();
                     }
                 }
+                Action::GbaDown(Btn::X)
+                    if self.platform == Platform::Fc && self.core == Core::Nes =>
+                {
+                    let capacity = if self.link_capacity.is_four() {
+                        LinkCapacity::Two
+                    } else {
+                        LinkCapacity::Four
+                    };
+                    self.set_link_capacity(capacity);
+                    crate::link_log::debug(format!("link capacity={capacity:?}"));
+                }
                 Action::GbaDown(Btn::A) => self.pick_link(role),
                 Action::GbaDown(Btn::B) | Action::GameMenu => self.close_game_menu(),
                 _ => {}
@@ -21492,7 +21715,7 @@ impl App {
             GameMenu::Working { .. } => {
                 if action == Action::GbaDown(Btn::B) {
                     if let Some(starting) = &mut self.starting {
-                        starting.starter.cancel();
+                        starting.cancel();
                     }
                     if let Some(reload) = &mut self.reload {
                         reload.cancelled = true;
@@ -21536,12 +21759,14 @@ impl App {
             self.begin_link(0);
             self.link_paired_now(false);
         }
-        if let Some(mut old) = self.starting.replace(LinkStarting { starter, client_id }) {
+        if let Some(mut old) = self.starting.replace(LinkStarting::Pair {
+            starter,
+            client_id,
+        }) {
             crate::link_log::debug(format!(
-                "replacing an unfinished link starter client_id={}",
-                old.client_id
+                "replacing an unfinished link starter client_id={client_id}"
             ));
-            old.starter.cancel();
+            old.cancel();
         }
         self.game_menu = Some(GameMenu::Working {
             role: LinkRow::from_client_id(client_id),
@@ -21558,17 +21783,43 @@ impl App {
             return;
         }
         crate::link_log::debug("host: re-arming the listener");
-        self.starting = Some(LinkStarting {
-            starter: LinkStarter::spawn_transport(
-                LinkRole::Host,
-                link_port(),
-                if self.single_machine_link() {
-                    self.link_network
-                } else {
-                    LinkTransport::Hotspot
-                },
-            ),
-            client_id: 0,
+        let network = if self.single_machine_link() {
+            self.link_network
+        } else {
+            LinkTransport::Hotspot
+        };
+        if self.link_capacity.is_four() && self.single_machine_link() {
+            self.starting = Some(LinkStarting::Room {
+                starter: RoomStarter::spawn(link_port(), network),
+                capacity: 4,
+            });
+        } else {
+            self.starting = Some(LinkStarting::Pair {
+                starter: LinkStarter::spawn_transport(LinkRole::Host, link_port(), network),
+                client_id: 0,
+            });
+        }
+    }
+
+    fn start_room_from(&mut self, starter: RoomStarter, capacity: u8, since: Millis) {
+        crate::link_log::debug(format!("begin room capacity={capacity} since={since}"));
+        self.link_popup = None;
+        self.wifi_activity_started();
+        self.set_link_capacity(LinkCapacity::Four);
+        if !self.link_active() {
+            self.begin_link(0);
+            self.link_paired_now(false);
+        }
+        if let Some(mut old) = self.starting.replace(LinkStarting::Room {
+            starter,
+            capacity,
+        }) {
+            old.cancel();
+        }
+        self.game_menu = Some(GameMenu::Working {
+            role: LinkRow::Host,
+            step: LinkStep::Radio,
+            since,
         });
     }
 
@@ -21694,6 +21945,13 @@ impl App {
                 self.seated(),
                 self.wifi_connected
             ));
+            if role == LinkRow::Host && self.link_four_player() {
+                return self.start_room_from(
+                    RoomStarter::spawn(link_port(), self.link_network),
+                    4,
+                    self.now(),
+                );
+            }
             return self.start_link(
                 LinkStarter::spawn_transport(role.role(), link_port(), self.link_network),
                 role.client_id(),
@@ -21848,7 +22106,7 @@ impl App {
         }
         self.game_menu = None;
         if let Some(mut starting) = self.starting.take() {
-            starting.starter.cancel();
+            starting.cancel();
         }
         if !self.link_active() {
             self.radio.ask(RadioJob::Cool);
@@ -21880,70 +22138,119 @@ impl App {
         let Some(mut starting) = self.starting.take() else {
             return;
         };
-        match starting.starter.poll() {
-            None => self.starting = Some(starting),
-            Some(LinkProgress::At(step)) => {
-                crate::link_log::debug(format!("progress step={step:?}"));
-                if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
-                    self.game_menu = Some(GameMenu::Working { role, step, since });
+        match &mut starting {
+            LinkStarting::Pair { starter, client_id } => {
+                let client_id = *client_id;
+                match starter.poll() {
+                    None => self.starting = Some(starting),
+                    Some(LinkProgress::At(step)) => {
+                        crate::link_log::debug(format!("progress step={step:?}"));
+                        if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
+                            self.game_menu = Some(GameMenu::Working { role, step, since });
+                        }
+                        self.starting = Some(starting);
+                    }
+                    Some(LinkProgress::Ready(link)) => {
+                        crate::link_log::debug(format!(
+                            "transport established client_id={client_id}"
+                        ));
+                        let host_ready = client_id == 0 && self.link_active();
+                        let (role, worked) = self.working_role(client_id);
+                        self.game_menu = Some(GameMenu::Linked {
+                            role,
+                            worked,
+                            since: self.now(),
+                            opened: false,
+                        });
+                        if host_ready {
+                            self.link_reconnected();
+                        } else {
+                            self.begin_link(client_id);
+                        }
+                        self.link_transports.push((client_id, Box::new(link)));
+                    }
+                    Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
+                        crate::link_log::debug("progress cancelled");
+                        // Cancelling the search must close the room too; leaving the
+                        // link session alive makes ensure_host_waiting rebuild the
+                        // hotspot and start another listener on the next frame.
+                        self.end_link();
+                        self.game_menu = None;
+                    }
+                    Some(LinkProgress::Failed(fail)) => {
+                        crate::link_log::warn(format!(
+                            "progress failed client_id={client_id} fail={fail:?}"
+                        ));
+                        if client_id == 0 && self.link_active() {
+                            // The host did not see a joiner (or the listener hit a
+                            // transient radio error).  The session is still open, so
+                            // keep the host badge and arm the next listener instead of
+                            // showing a dead "failed" page.
+                            let (role, worked) = self.working_role(0);
+                            self.game_menu = Some(GameMenu::Linked {
+                                role,
+                                worked,
+                                since: self.now(),
+                                opened: false,
+                            });
+                            self.ensure_host_waiting();
+                            return;
+                        }
+                        let (role, worked) = self.working_role(client_id);
+                        self.game_menu = Some(GameMenu::Failed {
+                            role,
+                            fail,
+                            worked,
+                            since: self.now(),
+                        });
+                    }
                 }
-                self.starting = Some(starting);
             }
-            Some(LinkProgress::Ready(link)) => {
-                crate::link_log::debug(format!(
-                    "transport established client_id={}",
-                    starting.client_id
-                ));
-                let host_ready = starting.client_id == 0 && self.link_active();
-                let (role, worked) = self.working_role(starting.client_id);
-                self.game_menu = Some(GameMenu::Linked {
-                    role,
-                    worked,
-                    since: self.now(),
-                    opened: false,
-                });
-                if host_ready {
-                    self.link_reconnected();
-                } else {
-                    self.begin_link(starting.client_id);
+            LinkStarting::Room { starter, capacity } => {
+                let capacity = *capacity;
+                match starter.poll() {
+                    None => self.starting = Some(starting),
+                    Some(RoomProgress::At(step)) => {
+                        crate::link_log::debug(format!("room progress step={step:?}"));
+                        if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
+                            self.game_menu = Some(GameMenu::Working { role, step, since });
+                        }
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Bound(_addr)) => {
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Peer(seat, mut link)) => {
+                        crate::link_log::debug(format!("room peer seat={seat}"));
+                        if !self.link_active() {
+                            self.set_link_capacity(LinkCapacity::Four);
+                            self.begin_link(0);
+                        }
+                        link.send(
+                            NETPACKET_RELIABLE,
+                            &crate::cable::seat_packet(seat, LinkCapacity::Four.count()),
+                        );
+                        self.room_peer_joined(seat, None);
+                        self.link_transports.push((seat as u16, Box::new(link)));
+                        self.game_menu = Some(GameMenu::Linked {
+                            role: LinkRow::Host,
+                            worked: self.now(),
+                            since: self.now(),
+                            opened: false,
+                        });
+                        let _ = capacity;
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Failed(fail)) => {
+                        crate::link_log::warn(format!("room host failed: {fail:?}"));
+                        self.game_menu = Some(GameMenu::Failed {
+                            role: LinkRow::Host,
+                            fail,
+                            worked: self.now(),
+                            since: self.now(),
+                        });
+                    }
                 }
-                self.link_transport = Some((starting.client_id, Box::new(link)));
-            }
-            Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
-                crate::link_log::debug("progress cancelled");
-                // Cancelling the search must close the room too; leaving the
-                // link session alive makes ensure_host_waiting rebuild the
-                // hotspot and start another listener on the next frame.
-                self.end_link();
-                self.game_menu = None;
-            }
-            Some(LinkProgress::Failed(fail)) => {
-                crate::link_log::warn(format!(
-                    "progress failed client_id={} fail={fail:?}",
-                    starting.client_id
-                ));
-                if starting.client_id == 0 && self.link_active() {
-                    // The host did not see a joiner (or the listener hit a
-                    // transient radio error).  The session is still open, so
-                    // keep the host badge and arm the next listener instead of
-                    // showing a dead "failed" page.
-                    let (role, worked) = self.working_role(0);
-                    self.game_menu = Some(GameMenu::Linked {
-                        role,
-                        worked,
-                        since: self.now(),
-                        opened: false,
-                    });
-                    self.ensure_host_waiting();
-                    return;
-                }
-                let (role, worked) = self.working_role(starting.client_id);
-                self.game_menu = Some(GameMenu::Failed {
-                    role,
-                    fail,
-                    worked,
-                    since: self.now(),
-                });
             }
         }
     }
