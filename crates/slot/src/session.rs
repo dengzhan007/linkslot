@@ -1420,6 +1420,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// has up to three sockets and its own seat/state barrier, and the 2P
     /// cable must not be disturbed by it.
     fn sync_room(&mut self) {
+        if self.app.take_room_rehost() {
+            crate::link_log::warn("room: host changed cart; stopping the runtime but keeping the listener");
+            self.stop_room_runtime();
+            return;
+        }
         if !self.app.link_active() {
             if self.room_attached {
                 if let Some(emu) = &self.emu {
@@ -1441,6 +1446,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 if let Some(seat) = emu.take_room_seat_lost() {
                     crate::link_log::warn(format!("room: seat {seat} left after the grace"));
                     self.app.room_peer_lost(seat);
+                }
+                if emu.peer_ended()
+                    && self.app.link_capacity().is_four()
+                    && self.app.link_active()
+                {
+                    crate::link_log::warn("room: host changed cart; reconnecting the joiner");
+                    self.stop_room_runtime();
+                    self.app.reconnect_room();
+                    return;
                 }
                 if emu.link_lost() || emu.peer_ended() {
                     crate::link_log::warn("room: the shared cable ended");
@@ -1624,7 +1638,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
     }
 
-    fn end_room(&mut self) {
+    fn stop_room_runtime(&mut self) {
         if let Some(emu) = &self.emu {
             emu.end_link();
         }
@@ -1635,6 +1649,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_announced = None;
         self.room_join_at = None;
         self.room_roster_sent = None;
+    }
+
+    fn end_room(&mut self) {
+        self.stop_room_runtime();
         self.bridge_link(|app| app.end_link());
     }
 

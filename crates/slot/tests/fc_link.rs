@@ -311,6 +311,20 @@ fn a_joiner_roster_fills_the_other_seats() {
 }
 
 #[test]
+fn a_host_eject_keeps_the_four_pad_listener() {
+    let d = fc_root_with(&["Mario", "Contra"]);
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.accept_room_wire(1, Box::new(NullWire));
+
+    a.apply(Action::Eject);
+    let rehost = a.take_room_rehost();
+    assert!(a.link_active(), "the host dropped the link on eject");
+    assert!(rehost, "the host did not ask to rehost the room");
+}
+
+#[test]
 fn a_different_host_cart_offers_the_follow_action() {
     let d = fc_root("Mario");
     let (mut a, _log) = playing_fc(d.path(), "Mario");

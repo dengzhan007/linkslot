@@ -2245,6 +2245,9 @@ pub struct App {
     room_selected: usize,
     /// Host asked the session to drop this joiner seat.
     room_kick: Option<u8>,
+    /// The host ejected while a four-pad room was live: stop the room runtime
+    /// but keep the link listener so the same joiners can come back.
+    room_rehost: bool,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -3128,6 +3131,7 @@ impl App {
             room_started: false,
             room_selected: 0,
             room_kick: None,
+            room_rehost: false,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -7535,6 +7539,7 @@ impl App {
         self.link_player = None;
         self.link_capacity = LinkCapacity::Two;
         self.room_started = false;
+        self.room_rehost = false;
         self.link_transports.clear();
         if self.room_panel_open() {
             self.utility = None;
@@ -8039,6 +8044,27 @@ impl App {
 
     pub fn take_room_kick(&mut self) -> Option<u8> {
         self.room_kick.take()
+    }
+
+    pub fn take_room_rehost(&mut self) -> bool {
+        std::mem::take(&mut self.room_rehost)
+    }
+
+    /// A joiner's room ended because the host changed cart.  Keep the link
+    /// session and start a fresh join attempt; the host's listener was kept by
+    /// its own rehost path.
+    pub fn reconnect_room(&mut self) {
+        self.room_started = false;
+        self.room_kick = None;
+        self.close_room_panel();
+        if let Some(session) = &mut self.link {
+            session.peers.clear();
+        }
+        self.set_link_capacity(LinkCapacity::Four);
+        self.start_link(
+            LinkStarter::spawn_transport(LinkRole::Join, link_port(), self.link_network),
+            1,
+        );
     }
 
     /// The four-card room page, when this is a four-pad room.
@@ -8772,6 +8798,10 @@ impl App {
                 }
                 Action::GbaDown(Btn::A) if self.link_client_id().is_some() => {
                     self.room_follow_host();
+                }
+                Action::Eject => {
+                    self.utility = None;
+                    self.eject();
                 }
                 Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu | Action::Polaroids => {
                     self.utility = None;
@@ -17567,7 +17597,20 @@ impl App {
         // eject that keeps it: the peer is deliberately moving this side into
         // the host's next cart.
         if self.link_active() && self.insert_after_eject.is_none() {
-            self.end_link();
+            if self.link_capacity.is_four() && self.link_client_id() == Some(0) {
+                // The host is leaving this cart, not the room.  Drop the room
+                // runtime but keep the listener alive; the joiners will come
+                // back when the next cart is running.
+                self.room_rehost = true;
+                self.room_started = false;
+                self.room_kick = None;
+                self.close_room_panel();
+                if let Some(session) = &mut self.link {
+                    session.peers.clear();
+                }
+            } else {
+                self.end_link();
+            }
         }
         self.close_game_menu();
         self.flush_eject(&cart);
