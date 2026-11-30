@@ -460,12 +460,18 @@ impl Session {
     /// Persist the ids the emu thread just triggered and show one notice per
     /// newly unlocked achievement. The record file is the source of truth; a
     /// failed write still leaves the runtime's in-memory dedupe intact.
+    ///
+    /// 这一局用过金手指就**只把 id 抽掉、不落盘也不弹**（核心那边的解锁状态仍在，
+    /// 所以同一局里再关掉金手指也不会补发）。
     fn collect_cheevos(&mut self) {
         let Some(emu) = &self.emu else {
             return;
         };
         let numeric = emu.take_cheevos();
         if numeric.is_empty() {
+            return;
+        }
+        if self.app.achievements_locked() {
             return;
         }
         let Some(set) = self.cheevos.clone() else {

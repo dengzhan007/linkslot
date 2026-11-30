@@ -1961,6 +1961,11 @@ pub struct App {
     pub cheat_rows: Vec<slot_store::cheats::Cheat>,
     cheat_key: String,
     pub cheat_pending: Option<Vec<String>>,
+    /// 这一局用过金手指：成就（rcheevos 解锁 + 内置按游戏成就）一律不发。
+    ///
+    /// 金手指改的是内存，关掉也回不去，所以是**粘住**的：一局里开过一次就锁到
+    /// 这局结束（重新插卡 / 换游戏时在 `Inserting → Playing` 里清掉）。
+    cheats_used: bool,
     phase: Phase,
     pub wifi_ui: Option<WifiUi>,
     pub sync_ui: Option<SyncUi>,
@@ -2883,6 +2888,7 @@ impl App {
             language: Language::default(),
             language_checked_at: 0,
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
+            cheats_used: false,
             phase: Phase::Shelf,
             wifi_ui: None,
             sync_ui: None,
@@ -8375,6 +8381,9 @@ impl App {
                     self.refuse();
                     return;
                 }
+                let Some(was_on) = self.cheat_rows.get(index).map(|cheat| cheat.enabled) else {
+                    return;
+                };
                 if let Some(row) = self.cheat_rows.get_mut(index) {
                     row.enabled = !row.enabled;
                     self.cheat_pending = Some(
@@ -8384,6 +8393,11 @@ impl App {
                             .map(|c| c.code.clone())
                             .collect(),
                     );
+                }
+                if !was_on {
+                    // 金手指已经写进内存：这一局不再发成就。说一声，别悄悄吞掉。
+                    self.cheats_used = true;
+                    self.hud.toast(Toast::CheatsNoAchievements, self.now());
                 }
             }
             3 => self.link_admin_press(index),
@@ -13294,6 +13308,11 @@ impl App {
                 let started = *t >= INSERT_S && *core_ready;
                 if started {
                     fresh_launch = !*resumed;
+                    // 新插进一局（不是开机续玩）：金手指的成就锁归零。
+                    // 局内切换/重开核心不算新局，锁要一直留到这次插卡结束。
+                    if fresh_launch {
+                        self.cheats_used = false;
+                    }
                     if self.arcade_return.is_some() {
                         self.arcade_play_at = now;
                         // 核心这会儿才真正起跑：面板上投过的币从现在开始补给它，
@@ -13855,10 +13874,21 @@ impl App {
         self.achievement_evaluate();
     }
 
+    /// 这一局用过金手指吗？用过就不发成就：rcheevos 的解锁与内置按游戏成就都算。
+    ///
+    /// 设备级的全局成就（用了多久、多少张卡）不受影响——那些不是"玩出来"的。
+    pub(crate) fn achievements_locked(&self) -> bool {
+        self.cheats_used
+    }
+
     /// Evaluate the built-in per-ROM achievements from this game's playtime.
     /// These use the same per-game unlock file as RA achievements, so cloud
     /// union sync and rename/SHA identity keep working unchanged.
     fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
+        // 金手指开过的这一局不算数。
+        if self.achievements_locked() {
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -15058,6 +15088,10 @@ impl App {
 
     /// Update the measured progress shown on the achievement page.
     pub fn set_achievement_progress(&mut self, progress: Vec<(u32, u32, u32)>) {
+        // 这一局用过金手指：进度条也别再往前走，不然只涨不亮更像坏了。
+        if self.achievements_locked() {
+            return;
+        }
         let mut map = std::collections::HashMap::with_capacity(progress.len());
         for (numeric, value, target) in progress {
             if target > 0 {
@@ -23458,6 +23492,113 @@ mod notice_tests {
                 "the desktop host was blocked by the device Wi-Fi gate"
             );
         }
+    }
+
+    /// 金手指一开就锁成就，而且**锁一局**：不是只锁"还开着"的那几帧。
+    #[test]
+    fn turning_a_cheat_on_locks_the_achievements_for_the_run() {
+        let mut app = app();
+        app.cheat_rows = vec![slot_store::cheats::Cheat {
+            description: "无限命".into(),
+            code: "00".into(),
+            enabled: false,
+        }];
+        assert!(!app.achievements_locked(), "还没开就已经锁上了");
+
+        app.utility_press(1, 0, 1);
+
+        assert!(app.cheat_rows[0].enabled, "A 没把金手指打开");
+        assert_eq!(app.cheat_pending, Some(vec!["00".into()]), "代码没交给核心");
+        assert!(app.achievements_locked(), "开了金手指还发成就");
+        assert_eq!(
+            app.toast(),
+            Some(Toast::CheatsNoAchievements),
+            "没告诉玩家这一局没有成就"
+        );
+
+        // 关掉也不算"没作弊过"：这一局的内存已经被改过了。
+        app.utility_press(1, 0, 1);
+        assert!(!app.cheat_rows[0].enabled);
+        assert!(app.achievements_locked(), "关掉金手指就把锁解了");
+    }
+}
+
+#[cfg(test)]
+mod cheat_achievement_tests {
+    use super::*;
+
+    fn cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/GBA/{stem}.gba")),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// 内置的按游戏成就（玩够时长那批）也不能在被金手指污染的一局里发。
+    #[test]
+    fn a_cheated_run_does_not_unlock_the_built_in_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        std::fs::write(root.join("Games/GBA/test.gba"), b"rom").unwrap();
+
+        let mut app = App::new(vec![cart("test")]);
+        app.root = Some(root.to_path_buf());
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.state.cart = Some("test".into());
+        app.state.cart_platform = Some(Platform::Gba);
+
+        let playtime = crate::playtime::Playtime {
+            total_seconds: 60 * 60 * 10,
+            plays: 40,
+            ..Default::default()
+        };
+
+        app.cheats_used = true;
+        app.unlock_common_achievements(&playtime);
+        assert!(app.ach_notices.is_empty(), "用了金手指还发成就");
+
+        // 反证：没锁的时候这块板本来会发。少了这半条，用例可能根本没走到解锁。
+        app.cheats_used = false;
+        app.unlock_common_achievements(&playtime);
+        assert!(
+            !app.ach_notices.is_empty(),
+            "这条用例的夹具本身没走到解锁，反证不成立"
+        );
+    }
+
+    /// 重新插一局（不是开机续玩）就把锁解开：上一局的账不带到下一局。
+    #[test]
+    fn a_fresh_insert_clears_the_cheat_lock() {
+        let mut app = App::new(vec![cart("test")]);
+        app.hosted = vec![Platform::Gba];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.cheats_used = true;
+
+        app.insert(false);
+        assert!(app.achievements_locked(), "插卡还没起核心就把锁解了");
+        if let Phase::Inserting { core_ready, .. } = &mut app.phase {
+            *core_ready = true;
+        }
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+            if matches!(app.phase, Phase::Playing { .. }) {
+                break;
+            }
+        }
+
+        assert!(matches!(app.phase, Phase::Playing { .. }), "游戏没起来");
+        assert!(
+            !app.achievements_locked(),
+            "新的一局还带着上一局的金手指锁"
+        );
     }
 }
 #[cfg(test)]

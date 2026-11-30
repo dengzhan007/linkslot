@@ -338,6 +338,7 @@
     "device.toast.network_time_synced": "时间已联网同步",
     "device.toast.no_guide": "没有找到可读取的攻略",
     "device.toast.no_intro": "这块板没有简介",
+    "device.toast.cheats_no_ach": "金手指开启：本局不记录成就",
     "device.toast.no_link": "不支持联机",
     "device.toast.core_no_link": "该核心不支持联机",
     "device.toast.core_missing": "扩展核心已卸载",
