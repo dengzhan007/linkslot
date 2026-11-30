@@ -312,6 +312,9 @@ pub struct Frontend {
     arcade_loading_tex: Option<TexId>,
     arcade_loading_shown: Option<String>,
     arcade_texs: Vec<TexId>,
+    /// 投币特效的三张贴图（金币 / 火花环 / 「+1」），整个街机相位共用一套，
+    /// 不随 `ArcadeView` 变化重建。
+    arcade_fx: Option<(TexId, u32, u32, TexId, u32, u32, TexId, u32, u32)>,
     /// 封面网格的封面纹理缓存（路径 → 纹理 + 尺寸）。页内换选中项时不重解码，
     /// 翻页后把不在新页里的删掉。
     arcade_cover_cache: HashMap<PathBuf, (TexId, u32, u32)>,
@@ -540,6 +543,7 @@ impl Frontend {
             arcade_loading_tex: None,
             arcade_loading_shown: None,
             arcade_texs: Vec::new(),
+            arcade_fx: None,
             arcade_cover_cache: HashMap::new(),
             service_shown: None,
             service_texs: Vec::new(),
@@ -2013,8 +2017,34 @@ impl Frontend {
             };
             faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        if let Some(fx) = self.arcade_fx {
+            faces.coin = Some((fx.0, fx.1, fx.2));
+            faces.coin_ring = Some((fx.3, fx.4, fx.5));
+            faces.coin_plus = Some((fx.6, fx.7, fx.8));
+        } else {
+            let fx = self.arcade_fx_texs(compositor);
+            faces.coin = Some((fx.0, fx.1, fx.2));
+            faces.coin_ring = Some((fx.3, fx.4, fx.5));
+            faces.coin_plus = Some((fx.6, fx.7, fx.8));
+        }
         self.session.app_mut().set_arcade_faces(faces);
         self.arcade_shown = Some(view);
+    }
+
+    /// 投币特效贴图（金币 / 火花环 / 「+1」）：整个街机相位只烘一次。
+    fn arcade_fx_texs(&mut self, compositor: &mut Compositor) -> (TexId, u32, u32, TexId, u32, u32, TexId, u32, u32) {
+        if let Some(fx) = self.arcade_fx {
+            return fx;
+        }
+        let coin = compositor.create_texture(24, 24, &slot_ui::cabinet::coin_token(24, 24));
+        let ring = compositor.create_texture(48, 48, &slot_ui::cabinet::coin_ring(48, 48));
+        let plus = match arcade_text_face("+1", 20, 12, 10.0, [0xff, 0xec, 0xa0]) {
+            Some(face) => compositor.create_texture(face.w, face.h, &face.rgba),
+            None => compositor.create_texture(1, 1, &[255, 255, 255, 0]),
+        };
+        let fx = (coin, 24, 24, ring, 48, 48, plus, 20, 12);
+        self.arcade_fx = Some(fx);
+        fx
     }
 
     fn release_arcade(&mut self, compositor: &mut Compositor) {
@@ -2023,6 +2053,11 @@ impl Frontend {
         }
         for texture in self.arcade_texs.drain(..) {
             compositor.delete_texture(texture);
+        }
+        if let Some((coin, _, _, ring, _, _, plus, _, _)) = self.arcade_fx.take() {
+            compositor.delete_texture(coin);
+            compositor.delete_texture(ring);
+            compositor.delete_texture(plus);
         }
         self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
         self.arcade_shown = None;

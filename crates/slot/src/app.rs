@@ -239,6 +239,19 @@ fn arcade_intro_visible_lines() -> usize {
     ((ARCADE_INTRO_H as f32 / line_h).floor() as usize).max(1)
 }
 
+/// 投币瞬间 CREDIT 计数的放大倍率：在入槽之后 0.14 s 内 1 → 1.18 → 1。
+fn credit_pop(coin_anim: f32) -> f32 {
+    if coin_anim <= 0.0 {
+        return 1.0;
+    }
+    let p = 1.0 - (coin_anim / crate::arcade::COIN_ANIM_SECS).clamp(0.0, 1.0);
+    if !(0.32..0.58).contains(&p) {
+        return 1.0;
+    }
+    let u = (p - 0.32) / 0.26;
+    1.0 + 0.18 * (u * std::f32::consts::PI).sin()
+}
+
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
 /// read as a cartridge rather than a page.
@@ -2770,6 +2783,12 @@ pub struct ArcadeFaces {
     pub free_play: Option<(TexId, u32, u32)>,
     /// 简介卡：可见的几行简介（按 `intro_scroll` 取的窗口）。
     pub intro: Option<(TexId, u32, u32)>,
+    /// 投币金币（正圆贴图；下落时按宽度挤压表现翻转）。
+    pub coin: Option<(TexId, u32, u32)>,
+    /// 入槽火花环（软边光环；放大 + 降 alpha 表示扩散）。
+    pub coin_ring: Option<(TexId, u32, u32)>,
+    /// 投币成功时从槽口上浮的「+1」。
+    pub coin_plus: Option<(TexId, u32, u32)>,
 }
 
 /// 服务门要显示的文字（`app` 只算字符串，`frontend` 光栅化）。
@@ -13935,6 +13954,7 @@ impl App {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
             eprintln!("slot: arcade: core missing, back to attract");
@@ -19677,6 +19697,153 @@ impl App {
         draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
     }
 
+/// 投币动画：金币翻转入槽 → 火花环 + 槽口闪亮 → 门框余光 → 「+1」。
+    ///
+    /// `coin` 是投币门（[`slot_ui::cabinet::preview_parts`] 给的），`coin_anim`
+    /// 是 [`crate::arcade::COIN_ANIM_SECS`] 的倒数计时。整段只画在门的附近，
+    /// 不碰 CRT 和网格。
+    fn draw_coin_fx(
+        out: &mut Vec<Draw>,
+        coin: slot_ui::cabinet::Rect,
+        coin_anim: f32,
+        faces: &ArcadeFaces,
+    ) {
+        if coin_anim <= 0.0 {
+            return;
+        }
+        let p = 1.0 - (coin_anim / crate::arcade::COIN_ANIM_SECS).clamp(0.0, 1.0);
+        // 落在右侧投币口（门中线上那个槽）。
+        let slot = slot_ui::cabinet::Rect::new(
+            coin.x + coin.w * 0.44,
+            coin.y + coin.h * 0.42,
+            coin.w * 0.10,
+            coin.h * 0.46,
+        );
+        let (cx, cy) = (slot.x + slot.w * 0.5, slot.y + slot.h * 0.5);
+        if p < 0.30 {
+            // 加速下落 + 横向挤压（侧看翻转）+ 淡入。
+            let k = p / 0.30;
+            let from = coin.y - 37.0;
+            let y = from + (cy - from) * k * k;
+            let squeeze = 0.28 + 0.72 * (k * 6.9).cos().abs();
+            let alpha = (0.3 + k * 2.4).min(1.0);
+            if let Some((tex, _, _)) = faces.coin {
+                let size = 20.0;
+                out.push(Draw::Tex {
+                    x: cx - size * squeeze * 0.5,
+                    y: y - size * 0.5,
+                    w: size * squeeze,
+                    h: size,
+                    tex,
+                    alpha,
+                });
+            }
+            // 落点提示：槽口先亮一点，告诉玩家币要掉在哪里。
+            out.push(Draw::Rect {
+                x: slot.x - 1.0,
+                y: slot.y - 1.0,
+                w: slot.w + 2.0,
+                h: slot.h + 2.0,
+                colour: [1.0, 0.84, 0.50, 0.10 + 0.18 * k],
+            });
+        } else if p < 0.38 {
+            // 入槽：两层火花环外扩 + 槽口闪白（0.08 s 内做完）。
+            let k = (p - 0.30) / 0.08;
+            if let Some((tex, _, _)) = faces.coin_ring {
+                for (r, a) in [
+                    (9.0 + 26.0 * k, 0.80 * (1.0 - k)),
+                    (6.0 + 15.0 * k, 0.92 * (1.0 - k)),
+                ] {
+                    let size = 2.0 * r / slot_ui::cabinet::COIN_RING_RADIUS;
+                    out.push(Draw::Tex {
+                        x: cx - size * 0.5,
+                        y: cy - size * 0.5,
+                        w: size,
+                        h: size,
+                        tex,
+                        alpha: a,
+                    });
+                }
+            }
+            out.push(Draw::Rect {
+                x: slot.x - 1.0,
+                y: slot.y - 1.0,
+                w: slot.w + 2.0,
+                h: slot.h + 2.0,
+                colour: [1.0, 0.96, 0.80, 0.94 * (1.0 - k)],
+            });
+        } else if p < 0.56 {
+            // 投币门整圈走一道金光，再淡出。
+            let k = (p - 0.38) / 0.18;
+            let a = 0.78 * (1.0 - k);
+            for (x, y, w, h) in [
+                (coin.x - 1.0, coin.y - 1.0, coin.w + 2.0, 1.6),
+                (
+                    coin.x - 1.0,
+                    coin.bottom(),
+                    coin.w + 2.0,
+                    1.6,
+                ),
+                (coin.x - 1.0, coin.y - 1.0, 1.6, coin.h + 2.0),
+                (
+                    coin.right(),
+                    coin.y - 1.0,
+                    1.6,
+                    coin.h + 2.0,
+                ),
+            ] {
+                out.push(Draw::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    colour: [1.0, 0.84, 0.50, a],
+                });
+            }
+            if let Some((tex, _, _)) = faces.coin_ring {
+                // 半径封顶在柜体里：再大就漏出柜子下沿了。
+                let r = 30.0 + 7.0 * k;
+                let size = 2.0 * r / slot_ui::cabinet::COIN_RING_RADIUS;
+                out.push(Draw::Tex {
+                    x: cx - size * 0.5,
+                    y: cy - size * 0.5,
+                    w: size,
+                    h: size,
+                    tex,
+                    alpha: 0.31 * (1.0 - k),
+                });
+            }
+        } else {
+            // 收尾：门框余光淡掉，「+1」从槽口上浮。
+            let k = (p - 0.56) / 0.44;
+            out.push(Draw::Rect {
+                x: coin.x - 1.0,
+                y: coin.y - 1.0,
+                w: coin.w + 2.0,
+                h: 1.4,
+                colour: [1.0, 0.84, 0.50, 0.18 * (1.0 - k)],
+            });
+            out.push(Draw::Rect {
+                x: coin.x - 1.0,
+                y: coin.bottom(),
+                w: coin.w + 2.0,
+                h: 1.4,
+                colour: [1.0, 0.84, 0.50, 0.18 * (1.0 - k)],
+            });
+            if let Some((tex, w, h)) = faces.coin_plus {
+                let y = slot.y - 3.0 - 18.0 * k;
+                out.push(Draw::Tex {
+                    x: cx - w as f32 * 0.5,
+                    y: y - h as f32,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 0.96 * (1.0 - k * 0.8),
+                });
+            }
+        }
+    }
+
     fn draw_arcade(&self, out: &mut Vec<Draw>) {
         let Phase::Arcade { screen } = &self.phase else {
             return;
@@ -19837,7 +20004,12 @@ impl App {
                     });
                 }
             }
-            crate::arcade::Stage::Attract { credits, coin_t, blink } => {
+            crate::arcade::Stage::Attract {
+                credits,
+                coin_anim,
+                blink,
+                ..
+            } => {
                 // CRT 里闪烁的 INSERT COIN（1 Hz 方波：<0.5s 亮）。
                 // CRT 上的字一律压一块 45% 黑底：封面亮的时候（比如红色标题
                 // 条）白字会被吃掉，街机 OSD 本来就是"带黑边的字"。
@@ -19869,16 +20041,18 @@ impl App {
                 // 左下 CREDIT，右上 FREE PLAY。
                 if credits > 0 {
                     if let Some((tex, w, h)) = self.arcade_faces.credit {
-                        let (x, y) = (
-                            parts.screen.x + 6.0,
-                            parts.screen.bottom() - h as f32 - 6.0,
-                        );
-                        osd(out, x, y, w as f32, h as f32);
+                        // 投币成功的那一刻放大 1.18× 再回弹（锚在左下，往上长）。
+                        let pop = credit_pop(coin_anim);
+                        let (bw, bh) = (w as f32 * pop, h as f32 * pop);
+                        let x = parts.screen.x + 6.0;
+                        let base = parts.screen.bottom() - h as f32 - 6.0;
+                        let y = base - (bh - h as f32);
+                        osd(out, x, y, bw, bh);
                         out.push(Draw::Tex {
                             x,
                             y,
-                            w: w as f32,
-                            h: h as f32,
+                            w: bw,
+                            h: bh,
                             tex,
                             alpha: 1.0,
                         });
@@ -19901,17 +20075,7 @@ impl App {
                         });
                     }
                 }
-                // 投币 token：从投币口上方 24×10 上浮。
-                if coin_t > 0.0 {
-                    let rise = (coin_t / crate::arcade::COIN_SECS).clamp(0.0, 1.0);
-                    out.push(Draw::Rect {
-                        x: parts.coin.x + parts.coin.w * 0.5 - 12.0,
-                        y: parts.coin.y - 18.0 + (1.0 - rise) * 14.0,
-                        w: 24.0,
-                        h: 10.0,
-                        colour: [0.85, 0.70, 0.25, 1.0],
-                    });
-                }
+                Self::draw_coin_fx(out, parts.coin, coin_anim, &self.arcade_faces);
             }
             crate::arcade::Stage::Main
             | crate::arcade::Stage::Dock { .. }
@@ -24042,6 +24206,7 @@ mod arcade_launch_tests {
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -24068,6 +24233,7 @@ mod arcade_launch_tests {
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -24101,6 +24267,7 @@ mod arcade_launch_tests {
         screen.stage = crate::arcade::Stage::Attract {
             credits: 2,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -24130,6 +24297,69 @@ mod arcade_launch_tests {
         }
         assert_eq!(app.shelf_at, shelf_before, "书架光标不该动");
         assert_eq!(app.arcade_return, None);
+    }
+
+    /// 投币动画只画在投币门附近：整段不越出柜体，也不碰 CRT 与网格。
+    #[test]
+    fn the_coin_animation_stays_around_the_coin_door() {
+        let parts = slot_ui::cabinet::preview_parts(
+            slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0),
+            slot_ui::cabinet::CabinetKind::Arcade,
+        );
+        let faces = ArcadeFaces {
+            coin: Some((TexId::from_raw(1), 24, 24)),
+            coin_ring: Some((TexId::from_raw(2), 48, 48)),
+            coin_plus: Some((TexId::from_raw(3), 20, 12)),
+            ..Default::default()
+        };
+        let mut seen_coin = false;
+        let mut seen_ring = false;
+        let mut seen_plus = false;
+        for step in 0..=60 {
+            let anim = crate::arcade::COIN_ANIM_SECS * (1.0 - step as f32 / 60.0);
+            let mut out = Vec::new();
+            App::draw_coin_fx(&mut out, parts.coin, anim, &faces);
+            for draw in &out {
+                let (x, y, w, h) = match *draw {
+                    Draw::Rect { x, y, w, h, .. } | Draw::Tex { x, y, w, h, .. } => (x, y, w, h),
+                    _ => continue,
+                };
+                let ring = matches!(*draw, Draw::Tex { tex, .. } if tex == TexId::from_raw(2));
+                match *draw {
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(1) => seen_coin = true,
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(2) => seen_ring = true,
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(3) => seen_plus = true,
+                    _ => {}
+                }
+                // 光环贴图四边有留白：按可见半径（COIN_RING_RADIUS）折回去再判。
+                let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                let (hw, hh) = if ring {
+                    let r = w * slot_ui::cabinet::COIN_RING_RADIUS / 2.0;
+                    (r, r)
+                } else {
+                    (w / 2.0, h / 2.0)
+                };
+                assert!(
+                    cx - hw >= parts.body.x && cx + hw <= parts.body.right(),
+                    "投币特效横向越出柜体：{draw:?}"
+                );
+                assert!(
+                    cy - hh >= parts.body.y && cy + hh <= parts.body.bottom(),
+                    "投币特效纵向越出柜体：{draw:?}"
+                );
+                assert!(
+                    cy - hh >= parts.screen.bottom(),
+                    "投币特效盖到 CRT 了：{draw:?}"
+                );
+            }
+        }
+        assert!(seen_coin, "没有画金币");
+        assert!(seen_ring, "没有画火花环");
+        assert!(seen_plus, "没有画「+1」");
+        // 计时为 0 时什么都不画。
+        let mut out = Vec::new();
+        App::draw_coin_fx(&mut out, parts.coin, 0.0, &faces);
+        assert!(out.is_empty(), "动画结束后不该留下任何绘制");
     }
 
     /// 信息卡必须是"插槽卡"：顶部有槽口，咬合时 LED 绿、槽口里有卡带顶边 +
@@ -24169,6 +24399,7 @@ mod arcade_launch_tests {
         let docked = slot_app(crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         });
         let mut out = Vec::new();
@@ -24518,6 +24749,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24547,6 +24779,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24682,6 +24915,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24860,6 +25094,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 2,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.1,
             };
         }

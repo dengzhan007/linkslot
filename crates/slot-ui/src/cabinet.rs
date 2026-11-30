@@ -935,6 +935,101 @@ fn crt_ground(art: &[u8], w: u32, h: u32) -> Vec<u8> {
     rgba
 }
 
+/// 投币门的几个小特效贴图（金币 / 火花环）。
+///
+/// 前端只画 `Draw::Rect` + `Draw::Tex`，所以圆和光环都得先烘成贴图：这里用
+/// 距离场逐像素算，边缘自带抗锯齿，缩放时也不会出现台阶。
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 * (1.0 - t) + b[0] as f32 * t).round() as u8,
+        (a[1] as f32 * (1.0 - t) + b[1] as f32 * t).round() as u8,
+        (a[2] as f32 * (1.0 - t) + b[2] as f32 * t).round() as u8,
+    ]
+}
+
+/// 金币：外缘暗环 → 本体 → 内压印圈 → 左上高光 → 中线缺口。
+///
+/// 贴图是正圆；下落时前端只改宽高（横向挤压）来表现翻转，所以这里不用管角度。
+pub fn coin_token(w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.max(4), h.max(4));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let rim = [0x6c, 0x52, 0x1e];
+    let body = [0xd4, 0xac, 0x46];
+    let face = [0xe8, 0xc0, 0x5c];
+    let dark = [0x8e, 0x6c, 0x28];
+    let sheen = [0xff, 0xf2, 0xcc];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let d = (nx * nx + ny * ny).sqrt();
+            let mut colour = rim;
+            if d < 0.87 {
+                colour = body;
+            }
+            if d < 0.72 {
+                colour = face;
+            }
+            // 内压印圈
+            let ring = (d - 0.46).abs();
+            if ring < 0.07 {
+                colour = mix_rgb(colour, dark, (1.0 - ring / 0.07) * 0.85);
+            }
+            // 左上高光
+            let hd = ((nx + 0.30).powi(2) + (ny + 0.34).powi(2)).sqrt();
+            if hd < 0.34 {
+                let t = 1.0 - hd / 0.34;
+                colour = mix_rgb(colour, sheen, t * t * 0.82);
+            }
+            // 中线缺口（投币孔的感觉）
+            if nx.abs().max(ny.abs()) < 0.11 {
+                colour = mix_rgb(colour, dark, 0.85);
+            }
+            let alpha = if d >= 1.0 {
+                0.0
+            } else if d > 0.93 {
+                (1.0 - d) / 0.07
+            } else {
+                1.0
+            };
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at] = colour[0];
+            rgba[at + 1] = colour[1];
+            rgba[at + 2] = colour[2];
+            rgba[at + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    rgba
+}
+
+/// 光环的可见半径（相对贴图半宽）：前端按 `size = 2 * r / COIN_RING_RADIUS`
+/// 换算贴图尺寸，就能让亮环正好落在半径 `r` 上。
+pub const COIN_RING_RADIUS: f32 = 0.86;
+
+/// 入槽火花环：一圈软边金色光环 + 一点内辉光。前端放大 + 降 alpha 就是扩散。
+pub fn coin_ring(w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.max(4), h.max(4));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let colour = [0xff, 0xe4, 0x9c];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let d = (nx * nx + ny * ny).sqrt();
+            let ring = (-(((d - COIN_RING_RADIUS) / 0.13).powi(2))).exp();
+            let inner = (-((d / 0.55).powi(2))).exp() * 0.18;
+            let alpha = (ring + inner).clamp(0.0, 1.0);
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at] = colour[0];
+            rgba[at + 1] = colour[1];
+            rgba[at + 2] = colour[2];
+            rgba[at + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    rgba
+}
+
 /// 没有封面图的街机板：烘一张「默认封面」——深色底 + 机种色描边 + JAMMA PCB
 /// 剪影（两颗芯片、丝印标签、金手指）。和 CRT 的 attract 占位同一套画法，
 /// 只是烘成 95×95 的贴图，页内所有没有封面的卡带共用一张。

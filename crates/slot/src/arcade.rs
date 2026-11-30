@@ -37,8 +37,12 @@ pub const DOCK_SECS: f32 = 0.340;
 /// 取消时卡带升出槽口、回到架位的时长（秒）。
 pub const UNDOCK_SECS: f32 = 0.200;
 
-/// 投币动画时长（秒）：token 从投币口上方落进机器。
+/// 投币**限流**窗口（秒）：上一枚的 `coin_t` 还在倒数时拒绝下一次投币。
 pub const COIN_SECS: f32 = 0.240;
+
+/// 投币**动画**时长（秒）：金币落下 → 入槽火花 → 门框余光 → 「+1」淡出。
+/// 比 [`COIN_SECS`] 长：连投手感仍按 0.24 s 判，动画自己慢慢收尾。
+pub const COIN_ANIM_SECS: f32 = 0.550;
 
 /// 最多累计几个 credit（面板上是两位数，9 是设计稿的上限）。
 pub const MAX_CREDITS: u8 = 9;
@@ -79,6 +83,8 @@ pub enum Stage {
         credits: u8,
         /// 投币 token 的上浮计时，`> 0` 时画 token。
         coin_t: f32,
+        /// 投币动画的剩余时间（0..[`COIN_ANIM_SECS`]）：金币 / 火花 / 余光都按它推进。
+        coin_anim: f32,
         /// `INSERT COIN` 的闪烁相位（秒，取模 2.0；`< 0.5` 时亮）。
         blink: f32,
     },
@@ -491,13 +497,20 @@ impl ArcadeScreen {
                     self.stage = Stage::Attract {
                         credits: 0,
                         coin_t: 0.0,
+                        coin_anim: 0.0,
                         blink: 0.0,
                     };
                 }
             }
-            Stage::Attract { coin_t, blink, .. } => {
+            Stage::Attract {
+                coin_t,
+                coin_anim,
+                blink,
+                ..
+            } => {
                 *blink = (*blink + dt) % 2.0;
                 *coin_t = (*coin_t - dt).max(0.0);
+                *coin_anim = (*coin_anim - dt).max(0.0);
             }
         }
     }
@@ -514,7 +527,12 @@ impl ArcadeScreen {
     ///   不消耗）。
     pub fn coin(&mut self) -> bool {
         match &mut self.stage {
-            Stage::Attract { credits, coin_t, .. } => {
+            Stage::Attract {
+                credits,
+                coin_t,
+                coin_anim,
+                ..
+            } => {
                 if *credits >= MAX_CREDITS {
                     return false;
                 }
@@ -523,6 +541,7 @@ impl ArcadeScreen {
                 }
                 *credits += 1;
                 *coin_t = COIN_SECS;
+                *coin_anim = COIN_ANIM_SECS;
                 true
             }
             _ => false,
@@ -1184,10 +1203,12 @@ mod tests {
             Stage::Attract {
                 credits,
                 coin_t,
+                coin_anim,
                 blink,
             } => {
                 assert_eq!(credits, 0);
                 assert_eq!(coin_t, 0.0);
+                assert_eq!(coin_anim, 0.0);
                 assert_eq!(blink, 0.0);
             }
             _ => panic!("attract"),
@@ -1286,6 +1307,49 @@ mod tests {
             screen.tick(COIN_SECS.max(MAX_TICK) / 8.0);
         }
         screen.coin()
+    }
+
+    /// 投币动画比限流窗口长：能连投，但画面上的金币/火花不会互相掐断。
+    #[test]
+    fn the_coin_animation_outlives_the_rate_limit() {
+        let mut screen = attracted();
+        assert!(screen.coin());
+        match screen.stage {
+            Stage::Attract {
+                credits,
+                coin_t,
+                coin_anim,
+                ..
+            } => {
+                assert_eq!(credits, 1);
+                assert_eq!(coin_t, COIN_SECS, "限流窗口");
+                assert_eq!(coin_anim, COIN_ANIM_SECS, "动画从头开始");
+            }
+            _ => panic!("attract"),
+        }
+        assert!(COIN_ANIM_SECS > COIN_SECS, "动画必须比限流窗口长");
+        // 限流窗口走完：还能再投，但上一枚的动画仍在放。
+        for _ in 0..8 {
+            screen.tick(COIN_SECS.max(MAX_TICK) / 8.0);
+        }
+        match screen.stage {
+            Stage::Attract {
+                coin_t, coin_anim, ..
+            } => {
+                assert_eq!(coin_t, 0.0, "限流窗口已经走完");
+                assert!(coin_anim > 0.0, "动画还在放");
+            }
+            _ => panic!("attract"),
+        }
+        assert!(screen.coin(), "限流窗口过了就能连投");
+        // 动画跑完归零（不会停在中间）。
+        for _ in 0..24 {
+            screen.tick(0.05);
+        }
+        match screen.stage {
+            Stage::Attract { coin_anim, .. } => assert_eq!(coin_anim, 0.0),
+            _ => panic!("attract"),
+        }
     }
 
     #[test]
