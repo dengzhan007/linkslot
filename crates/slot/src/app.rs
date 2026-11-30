@@ -8014,6 +8014,12 @@ impl App {
         self.room_ready
     }
 
+    /// The host said the room is starting; the joiner may now leave the room
+    /// page for the shared game screen.
+    pub fn room_remote_start(&mut self) {
+        self.room_started = true;
+    }
+
     pub fn room_peer_ready(&mut self, seat: u8) {
         if let Some(peer) = self
             .link
@@ -8360,6 +8366,7 @@ impl App {
         };
         if capacity >= 4 {
             self.room_ready = false;
+            self.room_started = false;
             if self.link_active() && matches!(self.phase, Phase::Playing { .. }) {
                 // The joiner's room page is the point of the seat handshake:
                 // show it even if a stale link/utility panel was still open.
@@ -14385,6 +14392,20 @@ impl App {
             if self.link_client_id() != Some(0) && self.now().saturating_sub(at) >= LINK_LOST_MS {
                 self.end_link();
             }
+        }
+        // A joiner stays on the four-card room page until the host actually
+        // starts.  Some input paths (notably A to become ready) used to clear
+        // the utility slot, which dropped the joiner back to its own game
+        // screen before the match existed.
+        if self.link_client_id().is_some()
+            && self.link_capacity.is_four()
+            && self.link_active()
+            && !self.room_started
+            && matches!(self.phase, Phase::Playing { .. })
+            && self.power_menu.is_none()
+            && !self.shutting_down()
+        {
+            self.utility = Some((ROOM_PANEL, 0));
         }
     }
 

@@ -53,6 +53,8 @@ const KIND_ROSTER: u8 = 0x24;
 const KIND_NAME: u8 = 0x25;
 /// Joiner → host: this seat has read the room and pressed A to get ready.
 const KIND_ROOM_READY: u8 = 0x26;
+/// Host → joiners: every seat is ready; hand the wire to the room runtime.
+const KIND_ROOM_START: u8 = 0x27;
 pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -198,6 +200,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_ROSTER)
             | Some(&KIND_NAME)
             | Some(&KIND_ROOM_READY)
+            | Some(&KIND_ROOM_START)
     )
 }
 
@@ -345,6 +348,14 @@ pub fn room_ready_packet(ready: bool) -> [u8; 2] {
 
 pub fn decode_room_ready(buf: &[u8]) -> Option<bool> {
     (buf.len() == 2 && buf[0] == KIND_ROOM_READY).then(|| buf[1] != 0)
+}
+
+pub fn room_start_packet() -> [u8; 1] {
+    [KIND_ROOM_START]
+}
+
+pub fn is_room_start(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_START)
 }
 
 pub fn room_end_packet() -> [u8; 1] {

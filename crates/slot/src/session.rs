@@ -57,6 +57,9 @@ pub struct Session {
     room_attached: bool,
     /// The last game this side announced into a room.
     room_announced: Option<(Digest, u8)>,
+    /// The host said every seat is ready; only then may a joiner hand its wire
+    /// to `RoomClient`.
+    room_remote_start: bool,
     /// When the host first had a peer to collect, so three joiners can say
     /// which game they are on before the room hands the wires over.
     room_join_at: Option<Instant>,
@@ -162,6 +165,7 @@ impl Session {
             room_wires: Vec::new(),
             room_attached: false,
             room_announced: None,
+            room_remote_start: false,
             room_join_at: None,
             room_roster_sent: None,
             pending_seat: None,
@@ -1438,6 +1442,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_announced = None;
             self.room_join_at = None;
             self.room_roster_sent = None;
+            self.room_remote_start = false;
             return;
         }
 
@@ -1485,6 +1490,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 if ready && self.app.link_client_id() == Some(0) {
                     self.app.room_peer_ready(seat);
                 }
+            } else if crate::cable::is_room_start(&frame) {
+                self.room_remote_start = true;
+                self.app.room_remote_start();
             } else if let Some(start) = crate::cable::decode_game_start(&frame) {
                 if self.app.link_client_id() == Some(0) {
                     self.app.room_peer_game(seat, Some(start));
@@ -1626,11 +1634,17 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_wires = keep;
             self.room_join_at = None;
             crate::link_log::warn(format!(
-                "room: host start ready={} kept={} wires={}",
+                "room: host start ready={} kept={}",
                 ready.len(),
-                self.room_wires.len(),
                 self.room_wires.len()
             ));
+            let start_packet = crate::cable::room_start_packet();
+            for (_, wire) in &mut ready {
+                wire.send(NETPACKET_RELIABLE, &start_packet);
+            }
+            for (_, wire) in &mut self.room_wires {
+                wire.send(NETPACKET_RELIABLE, &start_packet);
+            }
             if let Some(emu) = &self.emu {
                 emu.begin_room_host(ready, self.link_pairing());
                 self.room_attached = true;
@@ -1647,6 +1661,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 return;
             };
             if !own.agrees(&host_game) || self.room_wires.is_empty() {
+                return;
+            }
+            if !self.room_remote_start {
                 return;
             }
             let (seat, wire) = self.room_wires.remove(0);
@@ -1682,6 +1699,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_announced = None;
         self.room_join_at = None;
         self.room_roster_sent = None;
+        self.room_remote_start = false;
     }
 
     fn end_room(&mut self) {
