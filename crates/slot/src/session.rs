@@ -443,7 +443,7 @@ impl Session {
             self.pad.apply(Action::GbaUp(*btn));
         }
         if let Some(emu) = &self.emu {
-            emu.set_input(self.pad.mask());
+            emu.set_input(pad_mask(self.pad.mask(), self.app.arcade_coin_down()));
         }
     }
 
@@ -1917,10 +1917,41 @@ fn custom_release(action: Action) -> Option<Action> {
     }
 }
 
+/// 交给核心的按键掩码：玩家的按键 + 机台面板上投过的币（补发的那一下 SELECT）。
+///
+/// FBNeo 的投币输入就是 SELECT，所以开局前在柜面上投的币，核心起来后由 `app`
+/// 按脉冲补发，这里只负责把它并进玩家自己的按键里。
+fn pad_mask(pad: slot_retro::ButtonMask, coin_down: bool) -> slot_retro::ButtonMask {
+    if coin_down {
+        slot_retro::ButtonMask(pad.0 | slot_retro::ButtonMask::SELECT)
+    } else {
+        pad
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use slot_store::{Binding, Device, Modifier};
+
+    #[test]
+    fn a_panel_coin_is_a_select_bit_on_top_of_the_players_keys() {
+        use slot_retro::ButtonMask;
+        // 补币那一下：只多出 SELECT，玩家按着的键一个不少。
+        assert_eq!(
+            pad_mask(ButtonMask(ButtonMask::UP | ButtonMask::A), true).0,
+            (ButtonMask::UP | ButtonMask::A | ButtonMask::SELECT),
+            "补币脉冲没落到 SELECT 位上"
+        );
+        assert_eq!(
+            pad_mask(ButtonMask(0), true).0,
+            ButtonMask::SELECT,
+            "空手补币也要按出 SELECT"
+        );
+        // 没在补币时原样透传（松开就是松开）。
+        let held = ButtonMask(ButtonMask::START);
+        assert_eq!(pad_mask(held, false).0, held.0);
+    }
 
     #[test]
     fn a_custom_select_shortcut_wins() {

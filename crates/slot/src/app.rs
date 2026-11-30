@@ -239,6 +239,13 @@ fn arcade_intro_visible_lines() -> usize {
     ((ARCADE_INTRO_H as f32 / line_h).floor() as usize).max(1)
 }
 
+/// 核心刚起来时还在开机自检，早投的币会被机器丢掉：第一枚补币前先等一会儿。
+pub(crate) const ARCADE_COIN_DELAY_MS: Millis = 1200;
+/// 两枚补币之间的间隔（也是 SELECT 的松开时长）。
+pub(crate) const ARCADE_COIN_GAP_MS: Millis = 300;
+/// 一枚补币按住 SELECT 的时长：FBNeo 按帧采样，40ms 够跨两帧。
+pub(crate) const ARCADE_COIN_HOLD_MS: Millis = 40;
+
 /// 投币瞬间 CREDIT 计数的放大倍率：在入槽之后 0.14 s 内 1 → 1.18 → 1。
 fn credit_pop(coin_anim: f32) -> f32 {
     if coin_anim <= 0.0 {
@@ -2282,6 +2289,18 @@ pub struct App {
     arcade_return: Option<crate::arcade::ArcadeScreen>,
     /// 开服务门时存下的那张主界面：关门回到同一块板、同一筛选。
     arcade_door: Option<crate::arcade::ArcadeScreen>,
+    /// 开局前在**机台面板**上投的、还没交给核心的币数。
+    ///
+    /// 面板上的 `CREDIT n` 只是柜子自己的计数，核心是开局才起来的；FBNeo 的投币
+    /// 输入就是 SELECT，所以核心跑起来后按"按一下再松开"把这些币补给它，否则玩家
+    /// 投了币、进游戏却还是 0 credit。
+    arcade_coins: u8,
+    /// 下一枚补币的最早时刻（`Millis`）。
+    arcade_coin_at: Millis,
+    /// 当前这枚补币按到什么时候；`> now` 就是 SELECT 正按着。
+    arcade_coin_until: Millis,
+    /// 补币的 SELECT 键现在是不是按下（`session::sync_pad` 把它并进 pad）。
+    arcade_coin_down: bool,
     /// 核心加载时报告的画面旋转（libretro 0..=3）；`None` = 核心没提。
     ///
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
@@ -3115,6 +3134,10 @@ impl App {
             arcade_play_at: 0,
             arcade_return: None,
             arcade_door: None,
+            arcade_coins: 0,
+            arcade_coin_at: 0,
+            arcade_coin_until: 0,
+            arcade_coin_down: false,
             core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_intro_legend: (Vec::new(), Vec::new()),
@@ -4200,6 +4223,8 @@ impl App {
         // 从货架进柜是**全新机台**：上一局留下的快照（退出 / 服务门）不该带进来。
         self.arcade_return = None;
         self.arcade_door = None;
+        self.arcade_coins = 0;
+        self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
@@ -4433,6 +4458,8 @@ impl App {
             .get(screen.index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
+        // 面板上已经投进去的币：核心起来后要原数补给游戏（`arcade_coin_*`）。
+        let credits = screen.credits();
         // 机台信息留一份给游戏中的小牌（机台相位马上就被 Inserting 换掉了）。
         let plaque = self.arcade_view().map(|view| ArcadePlay {
             title: view.title.clone(),
@@ -4447,6 +4474,13 @@ impl App {
             return;
         }
         self.arcade_play = plaque;
+        // 面板上投过的币记下来，等核心起来再补给游戏（见 `tick_arcade_coins`）。
+        // `credits` 取的是 `start()` **之前**的值：非 FREE PLAY 下开局那枚会被扣，
+        // 但机器上确实收到过它，所以一并补给核心。
+        self.arcade_coins = credits;
+        self.arcade_coin_at = 0;
+        self.arcade_coin_until = 0;
+        self.arcade_coin_down = false;
         // 记一次开局（`Config/arcade.ini`），失败只打日志。
         if let Some(root) = self.root.clone() {
             let mut records = crate::service::read_records(&root);
@@ -4470,6 +4504,29 @@ impl App {
             resumed: false,
             clean: false,
         };
+    }
+
+    /// 把机台面板上投的币补给核心：FBNeo 的投币输入就是 SELECT，所以这里按
+    /// "按住 [`ARCADE_COIN_HOLD_MS`] → 松开 [`ARCADE_COIN_GAP_MS`]" 逐枚发脉冲。
+    ///
+    /// 只在"机台开的、正在跑"的游戏里发；币数留着等真正进游戏（核心还没就绪时
+    /// 不能把币丢给一台还没上电的机器）。
+    fn tick_arcade_coins(&mut self) {
+        if self.arcade_coins == 0 || !self.arcade_playing() {
+            self.arcade_coin_down = false;
+            return;
+        }
+        let now = self.now();
+        if self.arcade_coin_down {
+            self.arcade_coin_down = now < self.arcade_coin_until;
+            return;
+        }
+        if now >= self.arcade_coin_at {
+            self.arcade_coins -= 1;
+            self.arcade_coin_down = true;
+            self.arcade_coin_until = now.saturating_add(ARCADE_COIN_HOLD_MS);
+            self.arcade_coin_at = now.saturating_add(ARCADE_COIN_GAP_MS);
+        }
     }
 
     /// B：attract → 回到 PCB 架。
@@ -6409,6 +6466,19 @@ impl App {
     #[allow(dead_code)]
     pub(crate) fn arcade_return(&self) -> Option<Platform> {
         self.arcade_return.as_ref().map(|screen| screen.platform)
+    }
+
+    /// 这一帧要不要给核心按一下"投币"（SELECT）：机台面板上投过的币正在补给游戏。
+    ///
+    /// `session::sync_pad` 每帧读它并进 pad；别的地方不要用。
+    pub(crate) fn arcade_coin_down(&self) -> bool {
+        self.arcade_coin_down
+    }
+
+    /// 还有几枚面板上投的币没交给核心（给测试与诊断看）。
+    #[allow(dead_code)]
+    pub(crate) fn arcade_coins_pending(&self) -> u8 {
+        self.arcade_coins
     }
 
     /// 书架光标停在哪个架子上。
@@ -13029,6 +13099,8 @@ impl App {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
         }
+        // 面板上投的币要补给核心（FBNeo 的投币输入就是 SELECT）。
+        self.tick_arcade_coins();
         // 简介卡的内容跟着选中板走。
         self.sync_arcade_intro();
         // 街机界面记住机种/板：下次开机直接回到这里。
@@ -13214,6 +13286,9 @@ impl App {
                     fresh_launch = !*resumed;
                     if self.arcade_return.is_some() {
                         self.arcade_play_at = now;
+                        // 核心这会儿才真正起跑：面板上投过的币从现在开始补给它，
+                        // 先等它过完开机自检（那时机器还不收币）。
+                        self.arcade_coin_at = now.saturating_add(ARCADE_COIN_DELAY_MS);
                     }
                 }
                 started.then(|| Phase::Playing {
@@ -13265,6 +13340,9 @@ impl App {
             if matches!(self.phase, Phase::Arcade { .. } | Phase::Shelf) {
                 self.arcade_return = None;
                 self.arcade_play = None;
+                // 机台断电：还没补完的币随这一局作废（不能带到下一块板）。
+                self.arcade_coins = 0;
+                self.arcade_coin_down = false;
             }
             let seated = match &self.phase {
                 Phase::Playing { cart } => Some(cart.clone()),
@@ -14028,11 +14106,14 @@ impl App {
         if let Some(mut screen) = self.arcade_return.take() {
             screen.note_core_missing();
             screen.stage = crate::arcade::Stage::Attract {
-                credits: 0,
+                // 核心没起来：面板上投过的币原数退回，再按 START 时会重新补给核心。
+                credits: self.arcade_coins,
                 coin_t: 0.0,
                 coin_anim: 0.0,
                 blink: 0.0,
             };
+            self.arcade_coins = 0;
+            self.arcade_coin_down = false;
             eprintln!("slot: arcade: core missing, back to attract");
             self.phase = Phase::Arcade { screen };
             self.reseat_arcade();
@@ -24466,6 +24547,80 @@ mod arcade_launch_tests {
             other => panic!("应当回到出发那块板的机台界面，实际 {other:?}"),
         }
         assert_eq!(app.arcade_return, None);
+    }
+
+    /// 柜面上投的币（`Attract` 的 `credits`）要在开局后交给核心。
+    fn panel_with_coins(credits: u8) -> App {
+        let mut app = App::new(vec![cart(Platform::Arcade, "sf2")]);
+        app.hosted = vec![Platform::Arcade];
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        // 非 FREE PLAY：START 会扣掉一枚，模拟"投币机器"。
+        screen.free_play = false;
+        screen.stage = crate::arcade::Stage::Attract {
+            credits,
+            coin_t: 0.0,
+            coin_anim: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app
+    }
+
+    /// 面板上的币不能只停在柜子的 `CREDIT n` 上：核心根本不知道玩家投过钱。
+    /// FBNeo 的投币输入是 SELECT，所以开局后要按脉冲逐枚补给游戏。
+    #[test]
+    fn the_coins_inserted_on_the_panel_reach_the_core() {
+        let mut app = panel_with_coins(2);
+        app.arcade_start();
+        assert_eq!(app.arcade_coins_pending(), 2, "面板上的两枚币要记下来");
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+        // 生产中由 `session` 在核心就绪时回调；这里直接放它进 Playing。
+        if let Phase::Inserting { core_ready, .. } = &mut app.phase {
+            *core_ready = true;
+        }
+
+        let mut edges: Vec<Millis> = Vec::new();
+        let mut was_down = false;
+        for _ in 0..240 {
+            app.update(1.0 / 60.0);
+            let down = app.arcade_coin_down();
+            if down && !was_down {
+                edges.push(app.now());
+            }
+            was_down = down;
+        }
+
+        assert!(matches!(app.phase, Phase::Playing { .. }), "游戏没起来");
+        assert_eq!(edges.len(), 2, "两枚币应当各补一次 SELECT：{edges:?}");
+        assert_eq!(app.arcade_coins_pending(), 0, "补完就没欠账了");
+        assert!(!app.arcade_coin_down(), "补完之后 SELECT 要松开");
+        assert!(
+            edges[1] - edges[0] >= ARCADE_COIN_GAP_MS,
+            "两枚币之间要留空隙，别连成一个长按：{edges:?}"
+        );
+        assert!(
+            edges[0] >= ARCADE_COIN_DELAY_MS,
+            "第一枚别投得太早，核心还在开机自检：{edges:?}"
+        );
+    }
+
+    /// 核心没起来：面板上投过的币原数退回，别让玩家白投。
+    #[test]
+    fn a_core_failure_gives_the_panel_credit_back() {
+        let mut app = panel_with_coins(2);
+        app.arcade_start();
+        app.on_core_failed();
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Attract);
+                assert_eq!(screen.credits(), 2, "两枚币要退回柜面");
+            }
+            other => panic!("应当回到 attract，实际 {other:?}"),
+        }
+        assert_eq!(app.arcade_coins_pending(), 0, "退回之后就不该再补发");
+        assert!(!app.arcade_coin_down());
     }
 
     /// 投币动画只画在投币门附近：整段不越出柜体，也不碰 CRT 与网格。
