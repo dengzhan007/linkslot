@@ -1343,8 +1343,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         // A host keeps its room open across a dropped peer.  The app owns the
         // listener because it also owns the UI/session identity; the session
-        // only asks it to re-arm when no transport is live.
-        if self.app.link_client_id() == Some(0) && self.link_wire.is_none() && !self.link_attached {
+        // only asks it to re-arm when no transport is live.  `pending_seat`
+        // holds one that is live but still in the room-SEAT grace: re-arming
+        // there starts `link host` again, which resets the hotspot AP under the
+        // connected peer (the pair then never exchanges cable hello).
+        if self.app.link_client_id() == Some(0)
+            && self.link_wire.is_none()
+            && !self.link_attached
+            && self.pending_seat.is_none()
+        {
             self.app.ensure_host_waiting();
         }
         if self.link_attached && !matches!(self.app.phase(), Phase::Playing { .. }) {
