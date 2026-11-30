@@ -35,6 +35,20 @@ const CACHE_CONTROL: &str = "no-store";
 /// it for a day so a second visit does not re-download a megabyte.
 const CORE_CACHE_CONTROL: &str = "private, max-age=86400";
 
+/// Serve the manager page.  The Web UI keeps the original cyan SaveContinue
+/// style; the device's paper/warm preset only affects the handheld UI.
+pub fn route_with_theme(path: &str, _theme: &str) -> Response {
+    if path != "/" && path != "/index.html" {
+        return route(path);
+    }
+    Response::new(
+        200,
+        "text/html; charset=utf-8",
+        INDEX_HTML.as_bytes().to_vec(),
+    )
+    .with_header("Cache-Control", CACHE_CONTROL)
+}
+
 pub fn route(path: &str) -> Response {
     let response = match path {
         "/" | "/index.html" => text("text/html; charset=utf-8", INDEX_HTML),
@@ -93,6 +107,16 @@ mod tests {
 
     /// The page has to be able to translate itself: a dictionary loader, the
     /// four tagging attributes and the function that applies them.
+    #[test]
+    fn the_manager_page_keeps_the_original_cyan_theme() {
+        let body = route_with_theme("/", "paper");
+        let body = String::from_utf8_lossy(&body.body);
+        assert!(body.contains("data-theme=\"cyan\""));
+        assert!(body.contains("content=\"#1a1a2e\""));
+        assert!(!body.contains("data-theme=\"paper\""));
+        assert!(!body.contains("data-theme=\"warm\""));
+    }
+
     #[test]
     fn the_page_carries_its_own_i18n_layer() {
         for needle in [
@@ -200,9 +224,13 @@ mod tests {
     /// Adding a game is a platform choice in the library page. Every machine
     /// the shelf scans must be selectable there, and the filter must offer it
     /// too, or a freshly uploaded SFC game would be invisible.
+    ///
+    /// 遍历 `BUILTIN` 而不是 `ALL`：街机 / NeoGeo 要靠平台包才会被扫描（见
+    /// `slot_store::platform_packs`），而 Web 库本阶段既不上传也不筛选它们。
+    /// TODO(phase 4): 柜子入口做好后，这里要跟着 `available_platforms` 走。
     #[test]
     fn the_library_page_offers_every_platform() {
-        for platform in slot_store::Platform::ALL {
+        for platform in slot_store::Platform::BUILTIN {
             let name = platform.dir_name();
             assert!(
                 INDEX_HTML.contains(&format!("data-platform=\"{name}\"")),
@@ -432,6 +460,33 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"exportLogs\""));
         assert!(INDEX_HTML.contains("id=\"exportLogsStatus\""));
         assert!(APP_JS.contains("/api/logs/export"));
+        // Batch delete: a toolbar button, one picker dialog with its own filter
+        // and search, and a second dialog that lists what will go.
+        for needle in [
+            "id=\"bulkDelete\"",
+            "id=\"bulkDeleteDialog\"",
+            "id=\"bulkDeletePlatform\"",
+            "id=\"bulkDeleteSearch\"",
+            "id=\"bulkDeleteList\"",
+            "id=\"bulkDeleteConfirmDialog\"",
+            "id=\"bulkDeleteDo\"",
+        ] {
+            assert!(INDEX_HTML.contains(needle), "the batch delete markup lost {needle}");
+        }
+        assert!(APP_JS.contains("/api/roms/delete"));
+        assert!(APP_JS.contains("function openBulkDeleteConfirm"));
+        assert!(APP_CSS.contains(".bulk-delete-search"));
+
+        // The add-game dialog has to offer the arcade machines as well: their
+        // sets are plain ZIPs that live in Games/Arcade and Games/NeoGeo.
+        for platform in ["Arcade", "NeoGeo"] {
+            assert!(
+                INDEX_HTML.contains(&format!("value=\"{platform}\""))
+                    && APP_JS.contains(&format!("{platform}: {{ accept: '.zip'")),
+                "the add-game dialog does not offer {platform}"
+            );
+        }
+
         // Log cleanup sits beside the export, before the long service-log view.
         assert!(INDEX_HTML.contains("id=\"clearLogs\""));
         assert!(INDEX_HTML.contains("id=\"clearLogsStatus\""));

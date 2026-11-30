@@ -18,6 +18,8 @@ pub struct MockCore {
     audio: Vec<i16>,
     sram: Option<Vec<u8>>,
     skip_next: bool,
+    /// What `rotation()` answers; `None` mimics a core that never asks.
+    rotation: Option<u32>,
 }
 
 impl Default for MockCore {
@@ -34,9 +36,16 @@ impl MockCore {
             audio: Vec::new(),
             sram: None,
             skip_next: false,
+            rotation: None,
         };
         c.render();
         c
+    }
+
+    /// Pretend the core asked the frontend for this rotation at load.
+    pub fn with_rotation(mut self, rotation: u32) -> Self {
+        self.rotation = Some(rotation);
+        self
     }
 
     fn render(&mut self) {
@@ -99,6 +108,10 @@ impl RetroCore for MockCore {
     /// answer keeps the mock honest if GBA_W ever moves.
     fn frame_size(&self) -> (u32, u32) {
         (GBA_W, GBA_H)
+    }
+
+    fn rotation(&self) -> Option<u32> {
+        self.rotation
     }
 
     fn take_audio(&mut self) -> Vec<i16> {

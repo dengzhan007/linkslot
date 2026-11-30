@@ -71,6 +71,21 @@ pub const MD: AccentStyle = AccentStyle {
     on_light: Some([0x1f, 0x2d, 0x4f]),
 };
 
+/// 街机：投币厅的青色霓虹。取蓝绿之间，好和 Advance 的纯蓝、NeoGeo 的琥珀
+/// 在同一排货架上分得开。
+pub const ARCADE: AccentStyle = AccentStyle {
+    base: [0x12, 0x8f, 0xa8],
+    on_dark: [0x62, 0xd8, 0xea],
+    on_light: Some([0x0c, 0x67, 0x7a]),
+};
+
+/// NeoGeo：机台面板上的琥珀色丝印。
+pub const NEOGEO: AccentStyle = AccentStyle {
+    base: [0xc0, 0x76, 0x14],
+    on_dark: [0xff, 0xc4, 0x62],
+    on_light: Some([0x8f, 0x55, 0x0b]),
+};
+
 pub fn platform(platform: Platform) -> AccentStyle {
     match platform {
         Platform::Gba => GBA,
@@ -79,6 +94,8 @@ pub fn platform(platform: Platform) -> AccentStyle {
         Platform::Fc => FC,
         Platform::Sfc => SFC,
         Platform::Md => MD,
+        Platform::Arcade => ARCADE,
+        Platform::Neogeo => NEOGEO,
     }
 }
 
@@ -90,10 +107,14 @@ pub fn favorites() -> AccentStyle {
     FAVORITES
 }
 
-/// Text colour for a platform badge or collection label.
+/// Text colour for a platform badge or collection label.  The selected card's
+/// own theme ink wins: on Warm it is dark on paper, on Paper it is light on
+/// ink, so the badge stays readable without inventing a third palette.
 pub fn ink(style: AccentStyle, selected: bool) -> [u8; 3] {
     if selected {
-        style.on_light.unwrap_or(style.on_dark)
+        sw::ink_selected()
+    } else if sw::is_light() {
+        style.on_light.unwrap_or_else(sw::ink)
     } else {
         style.on_dark
     }
@@ -156,13 +177,13 @@ mod tests {
             let (dark_fill, _) = chip(style, false);
             let (light_fill, _) = chip(style, true);
             assert!(
-                contrast(style.on_dark, rgb(dark_fill)) >= 4.5,
-                "dark badge ink is too faint for {:?}",
+                contrast(ink(style, false), rgb(dark_fill)) >= 4.5,
+                "badge ink is too faint for {:?}",
                 style.base
             );
             assert!(
-                contrast(style.on_light.unwrap(), rgb(light_fill)) >= 4.5,
-                "light badge ink is too faint for {:?}",
+                contrast(sw::ink_selected(), rgb(light_fill)) >= 4.5,
+                "selected badge ink is too faint for {:?}",
                 style.base
             );
         }
@@ -172,7 +193,7 @@ mod tests {
     fn system_collection_labels_are_readable_on_the_shelf() {
         for style in [RECENTS, FAVORITES] {
             assert!(
-                contrast(style.on_dark, rgb(sw::surface())) >= 4.5,
+                contrast(ink(style, false), rgb(sw::surface())) >= 4.5,
                 "collection shelf ink is too faint for {:?}",
                 style.base
             );

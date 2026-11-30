@@ -105,6 +105,20 @@ pub trait RetroCore: Send {
         self.run_frame(p1);
     }
     fn set_option(&mut self, _key: &str, _value: &str) {}
+    /// The libretro DIP switch value (`"0|1|0"`) handed to the core at load,
+    /// overriding the core's own defaults.  Machines without DIPs ignore it.
+    fn set_dips(&mut self, _value: &str) {}
+    /// The DIP layout the core reported while loading (one digit per switch),
+    /// so the service door can list and edit the same switches next time.
+    fn dip_layout(&self) -> Option<String> {
+        None
+    }
+    /// The rotation the core asked the frontend for at load (libretro 0..=3),
+    /// or `None` when it never asked.  FBNeo requests 1/3 for TATE boards;
+    /// linkSlot applies that turn itself instead of handing it to the core.
+    fn rotation(&self) -> Option<u32> {
+        None
+    }
     fn set_frame_skip(&mut self, _skip: bool) {}
     /// Fixed canvas the frontend scales this core's frames from. Cores that
     /// need another size (e.g. a 256x224 Famicom canvas) override it; the

@@ -32,3 +32,15 @@ pub fn mark(phase: &str) {
         uptime_s()
     );
 }
+
+/// Stamp the running binary into the log once at start-up: the card's
+/// ersion.json describes the package that was copied, not which build is
+/// actually executing, and a report that only has the package version has
+/// already cost one round of guessing.
+pub fn mark_version() {
+    eprintln!(
+        "slot: version: linkslot {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("GIT_COMMIT").unwrap_or("no git stamp")
+    );
+}

@@ -48,11 +48,37 @@ impl PowerChoice {
     }
 }
 
-pub const POWER_CARD_W: u32 = 520;
-pub const POWER_CARD_H: u32 = 52;
+pub const POWER_CARD_W: u32 = 416;
+pub const POWER_CARD_H: u32 = 56;
+pub const POWER_PANEL_W: u32 = 456;
+pub const POWER_PANEL_H: u32 = 320;
+
+pub fn power_panel_face() -> UndoFace {
+    switch_style::rounded_face(
+        POWER_PANEL_W,
+        POWER_PANEL_H,
+        12.0,
+        switch_style::surface(),
+        Some(switch_style::surface_border()),
+    )
+}
 
 pub fn power_card_face(selected: bool) -> UndoFace {
-    switch_style::card_face(POWER_CARD_W, POWER_CARD_H, selected)
+    if selected {
+        switch_style::rounded_face(
+            POWER_CARD_W,
+            POWER_CARD_H,
+            11.0,
+            switch_style::selected(),
+            None,
+        )
+    } else {
+        UndoFace {
+            rgba: vec![0u8; (POWER_CARD_W * POWER_CARD_H * 4) as usize],
+            w: POWER_CARD_W,
+            h: POWER_CARD_H,
+        }
+    }
 }
 
 pub fn power_label_face(choice: PowerChoice, lit: bool, lang: Language) -> UndoFace {
@@ -64,32 +90,22 @@ pub fn power_label_face(choice: PowerChoice, lit: bool, lang: Language) -> UndoF
     text_face(choice.text(lang), colour)
 }
 
-pub fn power_icon_face(choice: PowerChoice, lit: bool, lang: Language) -> CartFace {
+pub fn power_icon_face(choice: PowerChoice, lit: bool, _lang: Language) -> CartFace {
     let colour = if lit {
-        switch_style::accent()
+        switch_style::ink_selected()
     } else {
-        switch_style::ink()
+        switch_style::ink_dim()
     };
-    let face = crate::icon::glyph_face(choice.glyph(), 28.0, colour);
-    if face.w > 0 {
-        face
-    } else {
-        let fill = if lit {
-            [
-                switch_style::accent()[0],
-                switch_style::accent()[1],
-                switch_style::accent()[2],
-                255,
-            ]
-        } else {
-            switch_style::surface_border()
-        };
-        let face = switch_style::tile_face(choice.icon_text(lang), fill, switch_style::ink(), 28);
-        CartFace {
-            rgba: face.rgba,
-            w: face.w,
-            h: face.h,
-        }
+    let kind = match choice {
+        PowerChoice::Restart => crate::menu_icon::PowerKind::Restart,
+        PowerChoice::PowerOff => crate::menu_icon::PowerKind::PowerOff,
+        PowerChoice::Repair => crate::menu_icon::PowerKind::Repair,
+    };
+    let face = crate::menu_icon::power_glyph(kind, colour, 34);
+    CartFace {
+        rgba: face.rgba,
+        w: face.w,
+        h: face.h,
     }
 }
 
@@ -105,7 +121,9 @@ fn text_face(label: &str, colour: [u8; 3]) -> UndoFace {
             h: 0,
         };
     };
-    let ink = text::line_width(font, label, MENU_PX, 0.0).ceil() as u32;
+    // Measure with the same tracking the layout draws with, otherwise the last
+    // glyph loses its right side bearing on a wide label.
+    let ink = text::line_width(font, label, MENU_PX, text::tracking(MENU_PX)).ceil() as u32;
     let w = ink + 2 * MENU_PAD;
     let mut rgba = vec![0u8; (w * MENU_H * 4) as usize];
     let layout = text::fit(font, label, w as f32, 1, MENU_PX, MENU_MIN_PX);
@@ -113,10 +131,10 @@ fn text_face(label: &str, colour: [u8; 3]) -> UndoFace {
     UndoFace { rgba, w, h: MENU_H }
 }
 
-pub(crate) const MENU_PX: f32 = 30.0;
-const MENU_MIN_PX: f32 = 18.0;
-pub(crate) const MENU_H: u32 = 40;
-pub const MENU_PAD: u32 = 18;
+pub(crate) const MENU_PX: f32 = 24.0;
+const MENU_MIN_PX: f32 = 15.0;
+pub(crate) const MENU_H: u32 = 34;
+pub const MENU_PAD: u32 = 0;
 pub(crate) const MENU_INK: [u8; 3] = [0xf6, 0xf4, 0xef];
 
 pub fn menu_face(label: &str) -> UndoFace {

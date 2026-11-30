@@ -90,7 +90,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
-        ["屏幕与亮度", "画面效果", "遮罩", "主题"]
+        ["屏幕与亮度", "画面效果", "遮罩", "主题", "竖屏方向"]
     );
     assert_eq!(
         QuickRow::DISPLAY_PANEL.map(|row| row.label(Language::ZhCn)),
@@ -115,7 +115,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
-        ["游戏标题", QuickRow::FallbackCover.label(Language::ZhCn), "显示最近游玩"]
+        ["游戏标题", "显示最近游玩"]
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
@@ -206,6 +206,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
     ] {
@@ -235,6 +236,7 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
     ] {
@@ -243,13 +245,32 @@ fn the_pages_partition_the_rows_without_overlap() {
             seen.push(row);
         }
     }
-    assert_eq!(seen.len(), QuickRow::ALL.len());
+    // Two compatibility slots stay in ALL to keep persisted indices stable but
+    // are no longer reachable from the UI: the removed save-screenshot toggle
+    // and the old Web Teal theme.
+    let hidden = [
+        QuickRow::FallbackCover,
+        QuickRow::ThemeDefault,
+        QuickRow::ThemeWeb,
+    ];
+    assert_eq!(seen.len(), QuickRow::ALL.len() - hidden.len());
     for row in QuickRow::ALL {
+        if hidden.contains(&row) {
+            continue;
+        }
         assert!(seen.contains(&row), "{row:?} is on no page");
     }
 
-    let labels: HashSet<&str> = QuickRow::ALL.iter().map(|r| r.label(Language::ZhCn)).collect();
-    assert_eq!(labels.len(), QuickRow::ALL.len(), "two rows share a label");
+    let labels: HashSet<&str> = QuickRow::ALL
+        .iter()
+        .filter(|r| !hidden.contains(r))
+        .map(|r| r.label(Language::ZhCn))
+        .collect();
+    assert_eq!(
+        labels.len(),
+        QuickRow::ALL.len() - hidden.len(),
+        "two rows share a label"
+    );
     assert!(QuickRow::ALL.iter().all(|r| !r.label(Language::ZhCn).is_empty()));
 }
 
@@ -352,12 +373,7 @@ fn every_row_has_an_icon_and_every_page_a_title_in_both_languages() {
                 face.w > 0 && face.rgba.chunks(4).any(|p| p[3] > 0),
                 "no icon for {row:?} in {lang:?}"
             );
-            // The tile fallback has to read in both languages: a single Chinese
-            // character is not an English badge.
-            assert!(
-                !row.icon_text(lang).is_empty(),
-                "{row:?} has no fallback tile text in {lang:?}"
-            );
+            assert_eq!((face.w, face.h), (34, 34), "{row:?} has the wrong icon box");
         }
         for index in 0..QuickRow::QUICK_PAGES {
             assert!(
@@ -392,10 +408,6 @@ fn every_label_reads_in_both_languages_and_english_is_not_chinese() {
         assert!(
             !row.label(Language::EnUs).chars().any(is_cjk),
             "{row:?} is still Chinese in English"
-        );
-        assert!(
-            !row.icon_text(Language::EnUs).chars().any(is_cjk),
-            "{row:?} keeps a Chinese badge in English"
         );
     }
     for index in 0..QuickRow::QUICK_PAGES {
@@ -432,6 +444,62 @@ fn the_values_read_in_both_languages() {
     assert_ne!(
         QuickValue::On.text(Language::ZhCn),
         QuickValue::On.text(Language::EnUs)
+    );
+}
+
+/// The footer hints must all read the same: the old M face painted a near-black
+/// keycap and dim warm-grey text, which vanished on the charcoal ground.
+#[test]
+fn the_close_hint_is_as_legible_as_the_other_footer_hints() {
+    use slot_i18n::Language;
+    use slot_ui::quick_legend_faces;
+
+    let faces = quick_legend_faces(Language::ZhCn);
+    let brightest = |face: &slot_ui::UndoFace, from_x: u32| -> u8 {
+        let mut best = 0u8;
+        for y in 0..face.h {
+            for x in from_x..face.w {
+                let at = ((y * face.w + x) * 4) as usize;
+                let px = &face.rgba[at..at + 4];
+                best = best.max(px[0]).max(px[1]).max(px[2]);
+            }
+        }
+        best
+    };
+
+    // The keycap sits on the left: it must be filled with bright ink (the old
+    // one was #2A2420 on a #1B1B1E ground).
+    let back = &faces[0];
+    let close = &faces[2];
+    assert!(close.w > 0 && close.h > 0, "the close hint was not rasterised");
+    // The cap half must be a filled capsule, not a dark square with a bright
+    // letter: count the bright pixels instead of probing one spot (the middle of
+    // the cap is the dark "M" glyph).
+    let bright_left = (0..close.h)
+        .flat_map(|y| (0..close.w / 2).map(move |x| (x, y)))
+        .filter(|(x, y)| {
+            let at = ((y * close.w + x) * 4) as usize;
+            close.rgba[at] >= 0xC0
+        })
+        .count();
+    assert!(
+        bright_left >= 150,
+        "the close keycap is not filled with bright ink: only {bright_left} bright pixels"
+    );
+    let mid = (((close.h / 2) * close.w) * 4) as usize;
+    assert_eq!(close.rgba[mid + 3], 255, "the close keycap is not opaque");
+
+    // The label type must reach the same brightest ink as the B 返回 hint.
+    let label_from = close.w / 2;
+    assert_eq!(
+        brightest(close, label_from),
+        brightest(back, back.w / 2),
+        "the close label is dimmer than the other hints"
+    );
+    assert!(
+        brightest(close, label_from) >= 0xE0,
+        "the close label is too dim: {}",
+        brightest(close, label_from)
     );
 }
 
@@ -472,6 +540,9 @@ fn the_values_read_as_the_menu_prints_them() {
             "仅即时存档",
             "仅电池存档",
             "默认",
+            "自定义",
+            "正转",
+            "翻转",
             "无",
             "当前",
             "选择",
@@ -549,19 +620,22 @@ fn a_value_is_grey_until_its_row_is_in_hand() {
             .map(|p| [p[0], p[1], p[2]])
             .expect("an empty face")
     };
-    assert_eq!(inkiest(true), [0x1a, 0x1a, 0x1a]);
-    assert_eq!(inkiest(false), [0x9a, 0x9a, 0xa4]);
+    let lit = [0x3A, 0x3A, 0x40];
+    let dim = [0xA6, 0xA6, 0xAD];
+    assert_eq!(inkiest(true), lit);
+    assert_eq!(inkiest(false), dim);
 }
 
 #[test]
-fn the_arrows_are_faces_the_height_of_a_value() {
+fn the_arrows_are_faces_the_height_of_a_menu_row() {
     for right in [false, true] {
         let caret = quick_caret_face(right);
         assert!(
             caret.w > 0 && caret.rgba.chunks(4).any(|p| p[3] > 0),
             "an empty arrow"
         );
-        assert_eq!(caret.h, quick_value_face("On", true).h);
+        // The caret shares the label's line box so both centre on the row.
+        assert_eq!(caret.h, quick_label_face(QuickRow::Rumble, Language::ZhCn).h);
     }
 }
 
@@ -627,6 +701,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::SAVES[..],
         &QuickRow::THEMES[..],
+        &QuickRow::CONTROL_PLATFORMS[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {

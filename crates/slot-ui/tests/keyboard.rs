@@ -1,4 +1,7 @@
-use slot_ui::keyboard::{input_line, panel, row_rect, rows, Cursor, Key, INPUT_POS, LAYOUT_COUNT};
+use slot_ui::keyboard::{
+    input_line, panel, row_rect, rows, Cursor, Key, INPUT_H, INPUT_POS, INPUT_W, LAYOUT_COUNT,
+};
+use slot_ui::switch_style as sw;
 
 const W: u32 = 720;
 const H: u32 = 480;
@@ -343,7 +346,7 @@ fn every_key_has_a_cap_inside_the_screen_and_caps_do_not_overlap() {
                 assert!(x + w <= W as f32, "{layout}/{row}/{col} ends off-screen");
                 assert!(y + h <= H as f32, "{layout}/{row}/{col} ends off-screen");
                 assert!(
-                    y >= INPUT_POS.1 + 90.0,
+                    y >= INPUT_POS.1 + INPUT_H as f32,
                     "{layout}/{row}/{col} overlaps the input band"
                 );
                 if let Some(right) = previous_right {
@@ -371,13 +374,23 @@ fn every_key_has_a_cap_inside_the_screen_and_caps_do_not_overlap() {
     }
 }
 
+const PASSWORD_BAR: &[(slot_ui::HintCap<'static>, &str)] = &[
+    (slot_ui::HintCap::Key("A"), "输入"),
+    (slot_ui::HintCap::Key("B"), "删除"),
+    (slot_ui::HintCap::Key("Y"), "切换布局"),
+    (slot_ui::HintCap::Key("START"), "确定"),
+    (slot_ui::HintCap::Key("X"), "取消"),
+];
+
+const SIMPLE_BAR: &[(slot_ui::HintCap<'static>, &str)] = &[(slot_ui::HintCap::Key("A"), "输入")];
+
 #[test]
 fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
     for layout in 0..LAYOUT_COUNT {
         let f = panel(
             layout,
             "WiFi 密码 · Home",
-            "A 输入   B 删除   Y 切换   START 确定   X 取消",
+            PASSWORD_BAR,
             slot_ui::Language::ZhCn,
         );
         assert_eq!((f.w, f.h), (W, H));
@@ -390,30 +403,40 @@ fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
         assert_eq!(pixel(&f, W - 1, H - 1)[3], 255);
         let x0 = INPUT_POS.0 as u32;
         let y0 = INPUT_POS.1 as u32;
-        for y in y0..y0 + 90 {
-            for x in x0..x0 + 640 {
+        for y in y0..y0 + INPUT_H {
+            for x in x0..x0 + INPUT_W {
                 assert_eq!(
                     pixel(&f, x, y),
-                    [0x1b, 0x1b, 0x1f, 255],
+                    sw::bg(),
                     "layout {layout} draws in the input band at ({x}, {y})"
                 );
             }
         }
     }
-    let one = panel(0, "WiFi 密码", "A 输入", slot_ui::Language::ZhCn);
-    let two = panel(1, "WiFi 密码", "A 输入", slot_ui::Language::ZhCn);
+    let one = panel(0, "WiFi 密码", &[(slot_ui::HintCap::Key("A"), "输入")], slot_ui::Language::ZhCn);
+    let two = panel(1, "WiFi 密码", &[(slot_ui::HintCap::Key("A"), "输入")], slot_ui::Language::ZhCn);
     assert_ne!(one.rgba, two.rgba, "the layout argument is ignored");
-    let other_title = panel(0, "输入 WiFi 名称", "A 输入", slot_ui::Language::ZhCn);
+    let other_title = panel(
+        0,
+        "输入 WiFi 名称",
+        &[(slot_ui::HintCap::Key("A"), "输入")],
+        slot_ui::Language::ZhCn,
+    );
     assert_ne!(one.rgba, other_title.rgba, "the title is not drawn");
-    let other_hint = panel(0, "WiFi 密码", "START 确定", slot_ui::Language::ZhCn);
-    assert_ne!(one.rgba, other_hint.rgba, "the hint is not drawn");
+    let other_hint = panel(
+        0,
+        "WiFi 密码",
+        &[(slot_ui::HintCap::Key("START"), "确定")],
+        slot_ui::Language::ZhCn,
+    );
+    assert_ne!(one.rgba, other_hint.rgba, "the bar is not drawn");
 }
 
 #[test]
 fn the_input_line_shows_the_field_and_masks_passwords() {
-    assert!(INPUT_POS.0 + 640.0 <= W as f32);
+    assert!(INPUT_POS.0 + INPUT_W as f32 <= W as f32);
     let plain = input_line("hunter2", false, None);
-    assert_eq!((plain.w, plain.h), (640, 90));
+    assert_eq!((plain.w, plain.h), (INPUT_W, INPUT_H));
     assert!(has_ink(&plain), "the text is not drawn");
     assert_eq!(
         pixel(&plain, 0, 0)[3],
@@ -437,9 +460,10 @@ fn the_input_line_shows_the_field_and_masks_passwords() {
 
     let empty = input_line("", false, None);
     let ink = |f: &slot_ui::UndoFace| {
+        let ink = sw::ink();
         f.rgba
             .chunks(4)
-            .filter(|p| p[3] == 255 && [p[0], p[1], p[2]] == [0xf4, 0xf4, 0xf4])
+            .filter(|p| p[3] == 255 && [p[0], p[1], p[2]] == ink)
             .count()
     };
     assert_eq!(ink(&empty), 0, "empty input prints text");
@@ -452,54 +476,50 @@ fn the_error_line_is_red_and_only_appears_with_an_error() {
     let broken = input_line("abc", false, Some("密码至少 8 位（留空表示开放网络）"));
     assert_ne!(clean.rgba, broken.rgba);
     let red = |f: &slot_ui::UndoFace| {
+        let stamp = sw::stamp();
         f.rgba
             .chunks(4)
-            .any(|p| p[3] > 128 && p[0] == 0xe6 && p[1] == 0x00 && p[2] == 0x12)
+            .any(|p| p[3] > 128 && p[0] == stamp[0] && p[1] == stamp[1] && p[2] == stamp[2])
     };
     assert!(red(&broken), "the error line is not red");
     assert!(!red(&clean), "clean input shows a red line");
 }
 
 #[test]
-fn the_keys_are_switch_cards_and_the_selected_one_is_white_with_a_red_rim() {
+fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
     use slot_ui::keyboard::panel_selected;
 
-    let plain = panel(0, "标题", "提示", slot_ui::Language::ZhCn);
+    let plain = panel(0, "标题", SIMPLE_BAR, slot_ui::Language::ZhCn);
     let picked = panel_selected(
         0,
         "标题",
-        "提示",
+        SIMPLE_BAR,
         Cursor::default(),
         slot_ui::Language::ZhCn,
     );
     assert_ne!(plain.rgba, picked.rgba, "the selection is not drawn");
 
-    let (x, y, _w, h) = row_rect(Cursor::default());
+    let (x, y, _w, _h) = row_rect(Cursor::default());
     let (xi, yi) = (x as u32, y as u32);
     let surface = pixel(&plain, xi + 4, yi + 4);
+    let want_surface = sw::surface();
     assert_eq!(
         [surface[0], surface[1], surface[2]],
-        [0x2d, 0x2d, 0x33],
-        "an unselected key is not a charcoal card"
+        [want_surface[0], want_surface[1], want_surface[2]],
+        "an unselected key is not a surface card"
     );
     let white = pixel(&picked, xi + 4, yi + 4);
+    let want_selected = sw::selected();
     assert_eq!(
         [white[0], white[1], white[2]],
-        [0xf2, 0xf2, 0xf2],
-        "the selected key is not white"
+        [want_selected[0], want_selected[1], want_selected[2]],
+        "the selected key is not the selected card"
     );
-    let rim = pixel(&picked, xi + 1, yi + h as u32 / 2);
-    assert_eq!(
-        [rim[0], rim[1], rim[2]],
-        [0xe6, 0x00, 0x12],
-        "the selected key has no red rim"
-    );
-
     for layout in 0..LAYOUT_COUNT {
         let f = panel_selected(
             layout,
             "标题",
-            "提示",
+            SIMPLE_BAR,
             Cursor {
                 layout,
                 row: 0,
@@ -515,17 +535,18 @@ fn the_keys_are_switch_cards_and_the_selected_one_is_white_with_a_red_rim() {
 #[test]
 fn the_input_line_is_a_rounded_switch_field() {
     let plain = input_line("abc", false, None);
-    assert_eq!((plain.w, plain.h), (640, 90));
+    assert_eq!((plain.w, plain.h), (INPUT_W, INPUT_H));
     assert_eq!(
         pixel(&plain, 0, 0)[3],
         0,
         "the rounded corner is not transparent"
     );
     let mut surface = 0;
+    let want = sw::surface();
     for y in 6..84 {
         for x in 6..634 {
             let p = pixel(&plain, x, y);
-            if p[3] == 255 && [p[0], p[1], p[2]] == [0x2d, 0x2d, 0x33] {
+            if p[3] == 255 && [p[0], p[1], p[2]] == [want[0], want[1], want[2]] {
                 surface += 1;
             }
         }

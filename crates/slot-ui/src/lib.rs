@@ -1,6 +1,8 @@
 mod art;
-pub use art::{contain, cover, decode, decode_bytes};
+pub use art::{contain, cover, cover_trimmed, decode, decode_bytes};
 mod backdrop;
+pub mod cabinet;
+#[cfg(test)] mod cabinet_qa;
 mod barcode;
 mod battery;
 mod board;
@@ -16,6 +18,7 @@ mod icon;
 pub mod keyboard;
 mod link_art;
 pub mod link_dialog;
+mod menu_icon;
 pub mod mod_choice;
 pub mod mods_menu;
 pub mod navigation;
@@ -31,6 +34,7 @@ mod rebuild;
 mod refusal;
 pub mod search;
 mod shelf;
+mod shelf_header;
 mod shell;
 mod silhouette;
 mod slot_chrome;
@@ -70,6 +74,7 @@ pub use cart::{
     label_text, labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow,
     sync_cart_face_with_sticker, SYNC_SHELL, front_size, fit_front,
     seated_box, CartFace, CartSticker, CART_H, CART_W,
+    arcade_default_cover,
     FC_BASE_H, FC_BASE_W, FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y,
     GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y,
@@ -82,7 +87,7 @@ pub use conflict::{
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
 pub use hud::{
-    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, ALARM_BAND_H, HUD_ICON_PX,
+    badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_BAR_H, HUD_ICON_PX,
     HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
@@ -94,21 +99,23 @@ pub use link_art::{
 pub use plate::{
     arrows_hint_face, arrows_hint_width, cap_width, centred_hints, hint_face, hint_face_ink, hint_quad, hint_row,
     hint_width, large_word_face, slot_name_face, title_face, vertical_arrows_hint_face,
-    vertical_arrows_hint_width, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
+    draw_hint_bar, stamp, HintCap, vertical_arrows_hint_width, status_face, word_face, word_face_ink, word_width, Hint, UndoFace, SLOT_NAME_H,
     ARROW_GAP, CAP,
     CAP_GAP,
     HINT_EDGE, HINT_GAP, HINT_H, LEGEND_GAP, TITLE_H, TITLE_W,
 };
 pub use polaroids::{photo_face, PhotoFace, Polaroids, DOT, PHOTO_H, PHOTO_W};
 pub use power_menu::{
-    menu_face, power_card_face, power_icon_face, power_label_face, power_title_face, PowerChoice,
-    MENU_PAD, POWER_CARD_H, POWER_CARD_W,
+    menu_face, power_card_face, power_icon_face, power_label_face, power_panel_face,
+    power_title_face, PowerChoice, MENU_PAD, POWER_CARD_H, POWER_CARD_W, POWER_PANEL_H,
+    POWER_PANEL_W,
 };
 pub use quick_menu::{
-    quick_caret_face, quick_caret_face_state, quick_icon_face, quick_label_face,
-    quick_label_face_state, quick_legend_faces, quick_title_face, quick_value_face, QuickMenu,
-    QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H, QUICK_CARD_W, QUICK_EDGE, QUICK_PITCH,
-    QUICK_SPLIT, QUICK_TOP, row_top,
+    quick_background_face, quick_caret_face, quick_caret_face_state, quick_card_face,
+    quick_icon_face, quick_icon_face_at, quick_label_face,
+    quick_label_face_state, quick_legend_faces, quick_number_face, quick_page_meta_face,
+    quick_title_face, quick_value_face, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
+    QUICK_CARD_H, QUICK_CARD_W, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP, row_top,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;
@@ -116,7 +123,15 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf};
+pub use shelf::{display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
+pub use shelf_header::{
+    design_plate_face,
+    game_title as shelf_game_title_face, game_title_compact as shelf_game_title_compact,
+    header as shelf_header_face, legacy_header, RailItem,
+    LEGACY_HEADER_H, LEGACY_HEADER_W,
+    DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, SHELF_TITLE_COMPACT_H, SHELF_TITLE_H,
+    SHELF_TITLE_W,
+};
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,
     shell_presets, table_keys, Finish, Shell, DEFAULT_SHELL, DMG_SHELL, DUAL_MODE_SHELL,
@@ -125,23 +140,26 @@ pub use shell::{
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     draw_empty_slot, draw_empty_slot_with, draw_slot_back_layer, draw_slot_front_layer, draw_slot_name, draw_slot_plate, ease, edge, housing,
-    opening, recess, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W,
+    opening, recess, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W, SLOT_Y,
 };
 pub use theme::{current as theme, set_theme};
 pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_lines, about_thanks_face, draw_about, thanks_lines, AboutFields, AboutPage,
     ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, ORIGINAL_AUTHOR, ORIGINAL_LICENSE,
+    TESTER,
     ORIGINAL_URL, ORIGINAL_VERSION, PROJECT_VERSION, TEST_WARNING, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
-    arrow_face, cloud_face, line_face, line_face_coloured, Arrow, StageDot, Travel,
-    CLOUD_CARD_H, CLOUD_CARD_W, DIRECTION_PX, DOCK_H, DOCK_W, DOT_ACTIVE_PX, DOT_DONE_PX,
-    DOT_PENDING_PX, LANE_H, LANE_W, PACKET_H, PACKET_W, SHEET_H, SHEET_W, STAMP_PX, STICKER_INK,
+    arrow_face, cloud_face, line_face, line_face_coloured, Arrow,
 };
 pub use sync_stage::{
-    cloud_card_face, direction_face, dock_face, lane_face, packet_face, percent_chip_face,
-    shadow_face, stage_dot_face, stage_sheet_face, stamp_face, target_card_face, wait_face,
+    sync_card_face, sync_check_face, sync_head_face, sync_ring_face, sync_scan_face,
+    sync_seal_face, sync_target_face, CARD_H as SYNC_CARD_H, CARD_W as SYNC_CARD_W,
+    RING_PX as SYNC_RING_PX, RING_R as SYNC_RING_R,
 };
-pub use toast::{toast_box, toast_face, toast_rect, Toast};
+pub use toast::{
+    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
+    TOAST_TOP,
+};

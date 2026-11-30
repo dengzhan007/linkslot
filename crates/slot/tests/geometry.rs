@@ -81,6 +81,27 @@ fn the_picture_is_the_whole_canvas_except_on_a_game_boy() {
 }
 
 #[test]
+fn arcade_boards_fill_the_height_and_hand_the_whole_canvas_to_the_crt() {
+    let d = common::tmp_root_with_carts(&[]);
+    let mut app = App::boot(d.path());
+
+    for platform in [Platform::Arcade, Platform::Neogeo] {
+        app.set_platform(platform);
+        app.set_video_mode(VideoMode::Actual);
+        assert!(
+            app.picture_fit(),
+            "{} integer-scaled its canvas, leaving a black frame on every side",
+            platform.name()
+        );
+        assert!(
+            close(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]),
+            "{} kept the PCB sticker rect on the game picture",
+            platform.name()
+        );
+    }
+}
+
+#[test]
 fn a_famicom_has_no_stretch_to_offer_because_its_picture_is_its_canvas() {
     let d = common::tmp_root_with_carts(&[]);
     let mut app = App::boot(d.path());

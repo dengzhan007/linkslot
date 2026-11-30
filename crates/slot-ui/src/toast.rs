@@ -1,11 +1,12 @@
-use slot_gfx::{OUT_H, OUT_W};
+use slot_gfx::OUT_W;
 use slot_i18n::Language;
 use slot_store::GbPalette;
 
-use crate::hud::{HUD_INK, PLATE_H};
+use crate::hud::HUD_INK;
 use crate::quick_menu::palette_name;
-use crate::icon::{haloed, HALO_PX};
+use crate::switch_style as sw;
 use crate::text;
+use crate::plate::UndoFace;
 use crate::CartFace;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -20,6 +21,8 @@ pub enum Toast {
     CoreMissing,
     /// An extension pack was installed/removed through the Web page.
     PacksChanged,
+    /// 街机服务门在设备运行中打不开。
+    ServiceBusy,
     LinkEnded,
     ColourOn,
     ColourOff,
@@ -29,7 +32,6 @@ pub enum Toast {
     ShaderDot,
     ShaderSimpletex,
     ShaderFourPass,
-    CardUnwritable,
     FavoriteOn,
     FavoriteOff,
     RepairClean,
@@ -48,6 +50,10 @@ pub enum Toast {
     LinkWaiting,
     /// Every shortcut went back to its factory chord.
     ShortcutsReset,
+    /// A machine's key map went back to the default map.
+    ControlsReset,
+    /// The key pressed in the mapping capture panel was taken.
+    ControlsPicked,
     /// The joiner's clock was set from the host's on connect.
     ClockSynced,
     /// The joiner accepted an invite and is switching carts.
@@ -78,7 +84,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 49] = [
+    const FIXED: [Toast; 50] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -95,7 +101,6 @@ impl Toast {
         Toast::ShaderDot,
         Toast::ShaderSimpletex,
         Toast::ShaderFourPass,
-        Toast::CardUnwritable,
         Toast::FavoriteOn,
         Toast::FavoriteOff,
         Toast::RepairClean,
@@ -110,6 +115,8 @@ impl Toast {
         Toast::LinkJoined,
         Toast::LinkWaiting,
         Toast::ShortcutsReset,
+        Toast::ControlsReset,
+        Toast::ControlsPicked,
         Toast::ClockSynced,
         Toast::Following,
         Toast::HostRestarted,
@@ -137,33 +144,64 @@ impl Toast {
             .collect()
     }
 
+    /// How the notification should read at a glance.  The small row drew one
+    /// neutral card and one white check for everything, so a save, a failed
+    /// transfer and "shader off" all looked the same.
+    pub fn tone(self) -> ToastTone {
+        match self {
+            // Something finished: the confirmation the player is waiting for.
+            Toast::StateSaved
+            | Toast::StateLoaded
+            | Toast::FavoriteOn
+            | Toast::RepairClean
+            | Toast::RepairDone
+            | Toast::LogDebug
+            | Toast::ShortcutsReset
+            | Toast::ClockSynced
+            | Toast::LinkJoined
+            | Toast::CartTransferDone
+            | Toast::CartDeleted
+            | Toast::NetworkTimeSynced
+            | Toast::ThemeSaved
+            | Toast::PacksChanged => ToastTone::Success,
+            // Something is wrong or cannot be done right now.
+            Toast::NeedsGpsp
+            | Toast::NoLink
+            | Toast::CoreNoLink
+            | Toast::CoreMissing
+            | Toast::ServiceBusy
+            | Toast::LinkEnded
+            | Toast::RepairFailed
+            | Toast::LogDebugFailed
+            | Toast::Duplicate
+            | Toast::UpgradeNoPackage
+            | Toast::UpgradeFailed
+            | Toast::CartTransferFailed
+            | Toast::CartTransferDuplicate
+            | Toast::CartTransferAlreadyOwned
+            | Toast::CartDeleteFailed
+            | Toast::NoGuide
+            | Toast::FolderNone
+            | Toast::FolderMissing => ToastTone::Warning,
+            // A setting changed; there is nothing to celebrate or fix.
+            _ => ToastTone::Info,
+        }
+    }
+
+    /// How long the row stays up.  A save or a sync result answers something
+    /// the player just did, so it holds longer than a settings echo.
+    pub fn hold_ms(self) -> u64 {
+        match self.tone() {
+            ToastTone::Success => 2400,
+            ToastTone::Warning => 3000,
+            ToastTone::Info => 1500,
+        }
+    }
+
     pub fn index(self) -> usize {
         match self {
             Toast::Palette(p) => Self::FIXED.len() + p.index(),
             fixed => Self::FIXED.iter().position(|t| *t == fixed).unwrap_or(0),
-        }
-    }
-
-    pub fn alarm(self) -> bool {
-        self == Toast::CardUnwritable
-    }
-
-    /// True when this toast draws a second line under its title.
-    ///
-    /// Separate from [`Toast::detail`] because the box has to be measured
-    /// before a language is known: only one toast has a detail, and that does
-    /// not depend on the language.
-    pub fn has_detail(self) -> bool {
-        matches!(self, Toast::CardUnwritable)
-    }
-
-    pub fn detail(self, lang: Language) -> Option<&'static str> {
-        match self {
-            Toast::CardUnwritable => Some(slot_i18n::t(
-                lang,
-                "device.toast.card_unwritable.detail",
-            )),
-            _ => None,
         }
     }
 
@@ -177,6 +215,7 @@ impl Toast {
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
             Toast::CoreMissing => slot_i18n::t(lang, "device.toast.core_missing"),
             Toast::PacksChanged => slot_i18n::t(lang, "device.toast.packs_changed"),
+            Toast::ServiceBusy => slot_i18n::t(lang, "device.toast.service_busy"),
             Toast::LinkEnded => slot_i18n::t(lang, "device.toast.link_ended"),
             Toast::ColourOn => slot_i18n::t(lang, "device.toast.colour_on"),
             Toast::ColourOff => slot_i18n::t(lang, "device.toast.colour_off"),
@@ -186,7 +225,6 @@ impl Toast {
             Toast::ShaderDot => slot_i18n::t(lang, "device.toast.shader_dot"),
             Toast::ShaderSimpletex => slot_i18n::t(lang, "device.toast.shader_simpletex"),
             Toast::ShaderFourPass => slot_i18n::t(lang, "device.toast.shader_four_pass"),
-            Toast::CardUnwritable => slot_i18n::t(lang, "device.toast.card_unwritable"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),
             Toast::FavoriteOff => slot_i18n::t(lang, "device.toast.favorite_off"),
             Toast::RepairClean => slot_i18n::t(lang, "device.toast.repair_clean"),
@@ -201,6 +239,8 @@ impl Toast {
             Toast::LinkJoined => slot_i18n::t(lang, "device.toast.link_joined"),
             Toast::LinkWaiting => slot_i18n::t(lang, "device.toast.link_waiting"),
             Toast::ShortcutsReset => slot_i18n::t(lang, "device.toast.shortcuts_reset"),
+            Toast::ControlsReset => slot_i18n::t(lang, "device.toast.controls_reset"),
+            Toast::ControlsPicked => slot_i18n::t(lang, "device.app.toast.controls_picked"),
             Toast::ClockSynced => slot_i18n::t(lang, "device.toast.clock_synced"),
             Toast::Following => slot_i18n::t(lang, "device.toast.following"),
             Toast::HostRestarted => slot_i18n::t(lang, "device.toast.host_restarted"),
@@ -223,62 +263,146 @@ impl Toast {
     }
 }
 
-const TOAST_W: u32 = 240;
+const TOAST_W: u32 = 360;
 const TOAST_H: u32 = 22;
-const TOAST_PX: f32 = 16.0;
-const TOAST_MIN_PX: f32 = 12.0;
+const TOAST_PX: f32 = 14.0;
+const TOAST_MIN_PX: f32 = 11.0;
 
-const ALARM_W: u32 = 560;
-const ALARM_H: u32 = 44;
-const ALARM_PX: f32 = 32.0;
-const DETAIL_H: u32 = 30;
-const DETAIL_PX: f32 = 20.0;
+/// The three readings a toast can have.  The colour and the glyph both follow
+/// it, so the row is recognisable before the eye reaches the text.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ToastTone {
+    Success,
+    Warning,
+    Info,
+}
+
+/// Success green, the same family as the achievement check and the sync bar.
+const OK_INK: [u8; 3] = [0x4f, 0xcf, 0xa0];
+/// The quiet tone: a status line, not a result.
+const QUIET_INK: [u8; 3] = [0x9a, 0x9a, 0xa2];
+
+fn tone_ink(tone: ToastTone) -> [u8; 3] {
+    match tone {
+        ToastTone::Success => OK_INK,
+        ToastTone::Warning => sw::accent(),
+        ToastTone::Info => QUIET_INK,
+    }
+}
+
+fn rgba(ink: [u8; 3]) -> [u8; 4] {
+    [ink[0], ink[1], ink[2], 255]
+}
+
+/// Mix `ink` into `base` by `amount` (0..1), keeping the base's alpha.
+fn tint(base: [u8; 4], ink: [u8; 3], amount: f32) -> [u8; 4] {
+    let mix = |a: u8, b: u8| (a as f32 * (1.0 - amount) + b as f32 * amount).round() as u8;
+    [
+        mix(base[0], ink[0]),
+        mix(base[1], ink[1]),
+        mix(base[2], ink[2]),
+        base[3],
+    ]
+}
+
+/// The card's plate and rim for a tone: success and warning are tinted so the
+/// row is recognisable from its colour alone, before the text is read.
+fn tone_card(tone: ToastTone) -> ([u8; 4], [u8; 4]) {
+    match tone {
+        ToastTone::Success => (
+            tint(sw::surface(), OK_INK, 0.16),
+            tint(sw::surface_border(), OK_INK, 0.65),
+        ),
+        ToastTone::Warning => (
+            tint(sw::surface(), sw::accent(), 0.16),
+            tint(sw::surface_border(), sw::accent(), 0.65),
+        ),
+        ToastTone::Info => (sw::surface(), sw::surface_border()),
+    }
+}
+
+/// The shared notification plate: a rounded card with the tone's tint.
+fn tone_plate(w: u32, h: u32, tone: ToastTone) -> UndoFace {
+    let mut face = UndoFace {
+        rgba: vec![0u8; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    let (fill, rim) = tone_card(tone);
+    sw::fill_round(&mut face, 0.0, 0.0, w as f32, h as f32, 10.0, rim);
+    sw::fill_round(&mut face, 1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 9.0, fill);
+    face
+}
+
+/// The left rule every notification row carries, in the tone's colour.
+fn draw_rule(face: &mut UndoFace, tone: ToastTone, h: u32) {
+    let ink = tone_ink(tone);
+    let top = (h as f32 - 24.0) / 2.0;
+    sw::fill_round(face, 8.0, top, 3.0, 24.0, 1.5, rgba(ink));
+}
+
+/// A filled disc with a white mark inside: a check for success, an exclamation
+/// for a warning.  The quiet tone keeps the plain check.
+fn draw_badge(face: &mut UndoFace, tone: ToastTone) {
+    let ink = tone_ink(tone);
+    match tone {
+        ToastTone::Success | ToastTone::Warning => {
+            sw::fill_round(face, 14.0, 11.0, 18.0, 18.0, 9.0, rgba(ink));
+        }
+        ToastTone::Info => {}
+    }
+    let white = rgba(HUD_INK);
+    match tone {
+        ToastTone::Warning => {
+            kb_fill(face, 21.5, 15.0, 3.0, 7.0, white);
+            kb_fill(face, 21.5, 24.0, 3.0, 3.0, white);
+        }
+        _ => {
+            for (dx, dy) in [(2.0, 9.0), (4.0, 11.0), (6.0, 13.0), (8.0, 11.0), (10.0, 9.0), (12.0, 7.0)] {
+                kb_fill(face, 14.0 + dx, 11.0 + dy, 2.0, 2.0, white);
+            }
+        }
+    }
+}
+
+/// A toast sits directly under the 36 px clock/battery strip: all notifications
+/// and the volume/brightness/rewind bar share this top stack.  No notice is
+/// left floating over the bottom key legend.
+pub const TOAST_TOP: f32 = 36.0;
 
 struct Setting {
     w: u32,
     h: u32,
     px: f32,
     min_px: f32,
-    middle: f32,
 }
 
-fn setting(toast: Toast) -> Setting {
-    match toast.alarm() {
-        true => Setting {
-            w: ALARM_W,
-            h: ALARM_H,
-            px: ALARM_PX,
-            min_px: ALARM_PX,
-            middle: OUT_H as f32 / 2.0,
-        },
-        false => Setting {
-            w: TOAST_W,
-            h: TOAST_H,
-            px: TOAST_PX,
-            min_px: TOAST_MIN_PX,
-            middle: PLATE_H / 2.0,
-        },
+fn setting(_toast: Toast) -> Setting {
+    Setting {
+        w: TOAST_W,
+        h: TOAST_H,
+        px: TOAST_PX,
+        min_px: TOAST_MIN_PX,
     }
 }
 
 pub fn toast_rect(toast: Toast) -> (f32, f32, f32, f32) {
     let (w, h) = toast_box(toast);
     let (w, h) = (w as f32, h as f32);
-    let middle = setting(toast).middle;
-    ((OUT_W as f32 - w) / 2.0, middle - h / 2.0, w, h)
+    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
+
+/// The storage-card alarm: a persistent large notification in the top stack.
+pub fn alarm_rect() -> (f32, f32, f32, f32) {
+    let (w, h) = (crate::notice::NOTICE_W, crate::notice::NOTICE_H);
+    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+}
+
+const TOAST_PAD: u32 = 9;
 
 pub fn toast_box(toast: Toast) -> (u32, u32) {
     let s = setting(toast);
-    (s.w + 2 * HALO_PX, s.h + detail_h(toast) + 2 * HALO_PX)
-}
-
-fn detail_h(toast: Toast) -> u32 {
-    if toast.has_detail() {
-        DETAIL_H
-    } else {
-        0
-    }
+    (s.w + 2 * TOAST_PAD, s.h + 2 * TOAST_PAD)
 }
 
 pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
@@ -290,13 +414,99 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
         };
     };
     let s = setting(toast);
-    let layout = text::fit(font, toast.text(lang), s.w as f32, 1, s.px, s.min_px);
-    let mut cov = text::coverage(s.w, s.h, &layout);
-    if let Some(detail) = toast.detail(lang) {
-        let layout = text::fit(font, detail, s.w as f32, 1, DETAIL_PX, DETAIL_PX);
-        cov.extend(text::coverage(s.w, DETAIL_H, &layout));
+    let (w, h) = toast_box(toast);
+    let tone = toast.tone();
+    let mut face = tone_plate(w, h, tone);
+    draw_rule(&mut face, tone, h);
+    draw_badge(&mut face, tone);
+    let text_x = 38.0;
+    let text_w = w.saturating_sub(50);
+    let layout = text::fit(font, toast.text(lang), text_w as f32, 1, s.px, s.min_px);
+    let mut title = UndoFace { rgba: vec![0u8; (text_w * s.h * 4) as usize], w: text_w, h: s.h };
+    text::draw_left(&mut title.rgba, text_w, s.h, &layout, HUD_INK, 0.0);
+    blit_face(&mut face, &title, text_x as u32, TOAST_PAD);
+    let (face_w, face_h) = (face.w, face.h);
+    CartFace { rgba: face.rgba, w: face_w, h: face_h }
+}
+
+/// A sync result on the small 378x40 notification shell: the same card as the
+/// transient toasts.  A finished sync is a success, so it gets the green rule
+/// and the filled check exactly like a saved state does.
+pub fn small_result_face(text: &str) -> CartFace {
+    small_face(text, SmallGlyph::Check, ToastTone::Success)
+}
+
+/// The persistent "mod is running" status on the small shell: a cartridge and
+/// the current stage line.
+pub fn small_status_face(text: &str) -> CartFace {
+    small_face(text, SmallGlyph::Cart, ToastTone::Info)
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SmallGlyph {
+    Check,
+    Cart,
+}
+
+fn small_face(text: &str, glyph: SmallGlyph, tone: ToastTone) -> CartFace {
+    let Some(font) = text::label_font() else {
+        return CartFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let (w, h) = crate::toast::toast_box(Toast::StateSaved);
+    let mut face = tone_plate(w, h, tone);
+    draw_rule(&mut face, tone, h);
+    let white = [HUD_INK[0], HUD_INK[1], HUD_INK[2], 255];
+    if glyph == SmallGlyph::Check {
+        draw_badge(&mut face, tone);
+    } else {
+        // A tiny cartridge outline: body, label window, bottom notch.
+        kb_fill(&mut face, 14.0, 11.0, 12.0, 2.0, white);
+        kb_fill(&mut face, 14.0, 11.0, 2.0, 16.0, white);
+        kb_fill(&mut face, 24.0, 11.0, 2.0, 16.0, white);
+        kb_fill(&mut face, 14.0, 25.0, 12.0, 2.0, white);
+        kb_fill(&mut face, 17.0, 15.0, 6.0, 2.0, white);
     }
-    haloed(&cov, s.w, s.h + detail_h(toast), HUD_INK)
+    let text_w = w.saturating_sub(50);
+    let layout = text::fit(font, text, text_w as f32, 1, TOAST_PX, TOAST_MIN_PX);
+    let mut title = UndoFace { rgba: vec![0u8; (text_w * 22 * 4) as usize], w: text_w, h: 22 };
+    text::draw_left(&mut title.rgba, text_w, 22, &layout, HUD_INK, 0.0);
+    blit_face(&mut face, &title, 38, TOAST_PAD);
+    let (face_w, face_h) = (face.w, face.h);
+    CartFace { rgba: face.rgba, w: face_w, h: face_h }
+}
+
+fn kb_fill(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, colour: [u8; 4]) {    for py in y as u32..(y + h) as u32 {
+        for px in x as u32..(x + w) as u32 {
+            if px < face.w && py < face.h {
+                let at = ((py * face.w + px) * 4) as usize;
+                face.rgba[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+}
+
+fn blit_face(dst: &mut UndoFace, src: &UndoFace, x: u32, y: u32) {
+    for sy in 0..src.h {
+        for sx in 0..src.w {
+            let di = (((y + sy) * dst.w + x + sx) * 4) as usize;
+            let si = ((sy * src.w + sx) * 4) as usize;
+            let a = src.rgba[si + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            for c in 0..3 {
+                dst.rgba[di + c] = ((src.rgba[si + c] as u32 * a
+                    + dst.rgba[di + c] as u32 * (255 - a)
+                    + 127)
+                    / 255) as u8;
+            }
+            dst.rgba[di + 3] = 255;
+        }
+    }
 }
 
 #[cfg(test)]

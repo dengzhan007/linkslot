@@ -1,5 +1,6 @@
-use slot_ui::{Language, 
+use slot_ui::{switch_style as sw, Language,
     about_face, about_lines, thanks_lines, AboutFields, ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR,
+    TESTER,
     ORIGINAL_AUTHOR, ORIGINAL_LICENSE, ORIGINAL_URL, ORIGINAL_VERSION,
 };
 
@@ -24,6 +25,7 @@ fn the_about_page_has_the_requested_credits() {
     assert_eq!(CONTRIBUTOR, "@Bilibili仲冬临沧的十一月");
     let thanks = thanks_lines(Language::ZhCn).join("\n");
     assert!(thanks.contains(CONTRIBUTOR), "{thanks}");
+    assert!(thanks.contains(TESTER), "the tester is missing: {thanks}");
 }
 
 #[test]
@@ -64,8 +66,10 @@ fn the_about_face_is_full_screen_and_has_the_switch_header() {
         let at = ((y * face.w + x) * 4) as usize;
         [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2]]
     };
-    assert_eq!(pixel(50, 30), [0xe6, 0x00, 0x12], "the red accent bar");
-    assert_eq!(pixel(10, 10), [0x24, 0x24, 0x29], "the top band");
+    let bg = sw::bg();
+    let line = sw::surface_border();
+    assert_eq!(pixel(10, 10), [bg[0], bg[1], bg[2]], "the page ground");
+    assert_eq!(pixel(100, 40), [line[0], line[1], line[2]], "the 1px header rule");
     assert!(
         face.rgba.chunks(4).any(|pixel| pixel[3] > 0),
         "the page is empty"

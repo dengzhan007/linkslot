@@ -80,6 +80,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/play/save", super::play::save),
     route!(Put, "/api/play/save", super::play::save_put),
     route!(Get, "/api/roms", w_roms_list),
+    route!(Post, "/api/roms/delete", super::roms::delete_many),
     route!(Get, "/api/rom/cover", super::roms::cover),
     route!(Get, "/api/rom/sha256", super::roms::sha256_get),
     route!(Put, "/api/rom/cover", super::roms::cover_put),
@@ -129,6 +130,10 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/backdrops", super::backdrops::list),
     route!(Put, "/api/backdrops", super::backdrops::save),
     route!(Post, "/api/backdrops/delete", super::backdrops::delete),
+    route!(Post, "/api/backdrops/reset", super::backdrops::reset),
+    route!(Get, "/api/bezel", super::bezels::info),
+    route!(Put, "/api/bezel", super::bezels::save),
+    route!(Post, "/api/bezel/delete", super::bezels::delete),
     route!(Post, "/api/settings", settings_save),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
@@ -311,6 +316,8 @@ fn status(shared: &Shared) -> Response {
         json!({
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
+            "device": crate::linkcfg::read_device_name(&shared.root),
+            "theme": slot_store::Theme::read(&shared.root).preset.as_str(),
             "uptime_secs": shared.started.elapsed().as_secs(),
             "web": {
                 "port": shared.port,
@@ -318,9 +325,32 @@ fn status(shared: &Shared) -> Response {
             },
             "network": wifi,
             "storage": storage,
+            "disk": disk_space(&shared.root),
             "writable": shared.writable(),
         }),
     )
+}
+
+/// Free/total bytes for the card root; unavailable on non-Unix hosts.
+fn disk_space(root: &Path) -> Option<serde_json::Value> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let path = CString::new(root.as_os_str().as_bytes()).ok()?;
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+            return None;
+        }
+        let total = (stats.f_blocks as u64).saturating_mul(stats.f_frsize as u64);
+        let free = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64);
+        Some(json!({ "free": free, "total": total }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
 }
 
 struct WifiSnapshot {

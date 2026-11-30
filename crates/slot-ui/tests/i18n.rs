@@ -27,12 +27,6 @@ fn english_toasts_are_not_chinese() {
     for toast in Toast::all() {
         let text = toast.text(Language::EnUs);
         assert!(!text.chars().any(is_cjk), "{toast:?} is still Chinese: {text}");
-        if let Some(detail) = toast.detail(Language::EnUs) {
-            assert!(
-                !detail.chars().any(is_cjk),
-                "{toast:?} detail is still Chinese: {detail}"
-            );
-        }
         // The Chinese side must keep working, too.
         assert!(!toast.text(Language::ZhCn).is_empty(), "{toast:?}");
     }
@@ -61,6 +55,7 @@ fn english_about_and_thanks_pages_are_not_chinese() {
         "@bilibili 泡面loading",
         "@Bilibili仲冬临沧的十一月",
         "@bilibili CrazySix",
+        "@QQ 无聊的乌贼",
     ];
     for line in about_lines(&fields(), Language::EnUs)
         .into_iter()

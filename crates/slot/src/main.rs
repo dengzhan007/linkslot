@@ -5,6 +5,7 @@ mod host_app;
 
 fn main() {
     eprintln!("slot: zh-lcd4-r11: entered main");
+    slot::boot_time::mark_version();
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--init-root") {
         let Some(dir) = args.next() else {

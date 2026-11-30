@@ -231,6 +231,47 @@ fn a_declined_question_is_a_no_and_nothing_moves() {
     assert!(a.link_active());
 }
 
+/// Following a Famicom cart adopts the host's FC core, not just the default
+/// fceumm: fceumm and Nestopia cannot exchange the same save state.
+#[test]
+fn following_a_famicom_cart_adopts_the_hosts_core() {
+    let d = fc_root_with(&["Mario", "Contra"]);
+    // Plant the optional core so the app sees the host's choice as installed.
+    let core_dir = d.path().join(slot::root::SYSTEM_CORES).join("nestopia");
+    std::fs::create_dir_all(&core_dir).expect("nestopia dir");
+    std::fs::write(
+        core_dir.join(format!(
+            "nestopia_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        )),
+        b"",
+    )
+    .expect("plant nestopia");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.begin_link(1);
+
+    a.ask_follow("Contra", "Contra", Core::Nestopia.index() as u8);
+    a.apply(Action::GbaDown(Btn::A));
+    assert_eq!(
+        a.take_follow_answer(),
+        Some(slot::app::FollowAnswer::Accept)
+    );
+    for _ in 0..600 {
+        a.update(1.0 / 60.0);
+        if a.seated_cart().map(|cart| cart.stem.as_str()) == Some("Contra")
+            && matches!(a.phase(), slot::app::Phase::Inserting { .. })
+        {
+            break;
+        }
+    }
+    let chosen = slot_store::read_selected_cores(d.path());
+    assert_eq!(
+        chosen.get("Contra"),
+        Some(&Core::Nestopia),
+        "the joiner kept fceumm instead of adopting the host's Nestopia"
+    );
+}
+
 /// what makes "连一次，玩好几张卡" possible. This walks the real path,
 /// SELECT+M → 联机管理 → 开始联机.
 #[test]

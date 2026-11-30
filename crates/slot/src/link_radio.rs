@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 #[cfg(feature = "device")]
 use std::sync::OnceLock;
+#[cfg(feature = "device")]
+use std::sync::{Mutex, MutexGuard};
 
 #[cfg(any(feature = "device", test))]
 use std::{path::Path, process::Command};
@@ -93,6 +95,20 @@ fn queue() -> &'static Sender<RadioJob> {
 
 static HOTSPOT_FREQ: AtomicU32 = AtomicU32::new(5745);
 
+/// Every link/AP script run shares one radio: the queue thread runs warm,
+/// cool and down while the LinkStarter thread runs host/join.  Without this
+/// gate, an old `down` can still be tearing the AP down when the next `host`
+/// starts, and the fresh supplicant/socket is removed under it (the FC
+/// 2026-11-29 log shows exactly that).  One gate for every script keeps the
+/// radio state transitions in order.
+#[cfg(feature = "device")]
+static RADIO_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(feature = "device")]
+fn radio_guard() -> MutexGuard<'static, ()> {
+    RADIO_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// Select the AP/scan frequency used by the hotspot script.  Wi-Fi mode does
 /// not use it, but the value is kept for the next hotspot session.
 pub fn set_hotspot_freq(freq: u32) {
@@ -120,6 +136,7 @@ fn link(verb: &str) -> Command {
 
 #[cfg(feature = "device")]
 fn run(sub: &str) -> bool {
+    let _radio = radio_guard();
     let started = std::time::Instant::now();
     let mut command = link(sub);
     crate::link_log::debug(format!("radio command {command:?}"));
@@ -134,7 +151,11 @@ fn run(sub: &str) -> bool {
 
 #[cfg(feature = "device")]
 pub fn up(role: LinkRole, cancel: &Cancel) -> Result<(), RadioFail> {
+    let _radio = radio_guard();
     let started = std::time::Instant::now();
+    if cancel.is_cancelled() {
+        return Err(RadioFail::Cancelled);
+    }
     let mut command = link(role.arg());
     crate::link_log::debug(format!("radio command {command:?}"));
     crate::link_log::debug(format!("radio up role={:?}: start", role));
@@ -194,6 +215,7 @@ pub fn up(role: LinkRole, cancel: &Cancel) -> Result<(), RadioFail> {
 
 #[cfg(feature = "device")]
 pub fn down() {
+    let _radio = radio_guard();
     crate::link_log::debug("radio down: start");
     let mut command = link("down");
     crate::link_log::debug(format!("radio command {command:?}"));

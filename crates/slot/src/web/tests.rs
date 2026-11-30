@@ -145,6 +145,168 @@ fn adds_a_rom_to_the_chosen_platform() {
     assert_eq!(added["platform"], "GBA");
 }
 
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_variant_container_the_core_cannot_read_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    // 66SLOT-style container: ROMs only under folders that are not the set name.
+    let upload = zip_bytes(&[
+        ("ddonpacha/rom.bin", b"asia"),
+        ("ddonpachj/rom.bin", b"japan"),
+    ]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "ddonpach.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("No romset found"),
+        "the error has to say why the set would not boot: {}",
+        body_text(&response)
+    );
+    assert!(
+        !dir.path().join("Games/Arcade/ddonpach.zip").exists(),
+        "a set that cannot boot must not be stored"
+    );
+}
+
+#[test]
+fn an_arcade_set_with_root_roms_is_stored_byte_for_byte() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let upload = zip_bytes(&[("41_01.bin", b"rom")]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "1941.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let stored = std::fs::read(dir.path().join("Games/Arcade/1941.zip")).unwrap();
+    assert_eq!(stored, upload, "an accepted archive is never rewritten");
+}
+
+#[test]
+fn a_folder_named_after_the_set_is_accepted() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let upload = zip_bytes(&[("mslug/201-p1.p1", b"rom")]);
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("NeoGeo", "mslug.zip"),
+        &upload,
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/NeoGeo/mslug.zip").is_file());
+}
+
+#[test]
+fn deletes_a_batch_of_roms_and_reports_the_misses() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    // The fixture ships a couple of GBA games; add one more so the batch has a
+    // survivor to check.
+    for stem in ["BatchA", "BatchB", "BatchKeep"] {
+        // Distinct bodies: the add endpoint refuses duplicate content.
+        let body = format!("{stem}-bytes");
+        let response = post_bytes(
+            &shared,
+            "/api/rom/add",
+            &add_query("GBA", &format!("{stem}.gba")),
+            body.as_bytes(),
+            true,
+        );
+        assert_eq!(response.status, 200, "{}: {}", stem, body_text(&response));
+    }
+    let response = post(
+        &shared,
+        "/api/roms/delete",
+        serde_json::json!({
+            "roms": [
+                "Games/GBA/BatchA.gba",
+                "Games/GBA/BatchB.gba",
+                "Games/GBA/Missing.gba"
+            ]
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let body = response_json(&response);
+    assert_eq!(body["count"], 2, "{body}");
+    assert_eq!(body["failed"].as_array().unwrap().len(), 1, "{body}");
+    assert!(!dir.path().join("Games/GBA/BatchA.gba").exists());
+    assert!(!dir.path().join("Games/GBA/BatchB.gba").exists());
+    assert!(dir.path().join("Games/GBA/BatchKeep.gba").is_file());
+
+    // Escape attempts never reach the filesystem.
+    let response = post(
+        &shared,
+        "/api/roms/delete",
+        serde_json::json!({ "roms": ["Games/GBA/../GBA/BatchKeep.gba"] }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["count"], 0);
+    assert!(dir.path().join("Games/GBA/BatchKeep.gba").is_file());
+}
+
+#[test]
+fn adds_an_arcade_set_to_the_arcade_directory() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("Arcade", "sf2.zip"),
+        b"PK\x03\x04 fake fbneo set",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/Arcade/sf2.zip").is_file());
+
+    // The set stays invisible to the library until a platform pack activates
+    // the machine (the device does the same: no pack, no cabinet rack).
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    assert!(
+        !games["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|game| game["stem"] == "sf2"),
+        "an inactive arcade machine leaked into the library listing"
+    );
+
+    // The NeoGeo cabinet has its own directory.
+    let response = post_bytes(
+        &shared,
+        "/api/rom/add",
+        &add_query("NeoGeo", "mslug.zip"),
+        b"PK\x03\x04 fake neogeo set",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(dir.path().join("Games/NeoGeo/mslug.zip").is_file());
+}
+
 #[test]
 fn renames_a_rom_and_moves_its_sidecars() {
     let dir = rom_fixture();
@@ -1967,6 +2129,86 @@ fn backdrop_upload_is_scoped_and_can_be_deleted() {
     );
     assert_eq!(removed.status, 200, "{}", body_text(&removed));
     assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
+}
+
+fn tiny_png() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGMUkdP4z4AHMOGTHD4KAGhbAWkfkDthAAAAAElFTkSuQmCC")
+        .unwrap()
+}
+
+fn png_4x3() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAYAAAD+Bd/7AAAAFUlEQVR4nGP8z8DQwIAHMOGTHCwKACq0AYu5g3q4AAAAAElFTkSuQmCC")
+        .unwrap()
+}
+
+fn png_16x9() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAYAAAA7KqwyAAAAGklEQVR4nGNkYPjfwEABYKJE86gBEDAMAhEAfUEBkeh8HyQAAAAASUVORK5CYII=")
+        .unwrap()
+}
+
+#[test]
+fn every_backdrop_can_be_restored_to_the_default() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let png = tiny_png();
+    for platform in ["GBA", "GB"] {
+        let saved = put(
+            &shared,
+            "/api/backdrops",
+            &format!("platform={platform}"),
+            &png,
+            true,
+        );
+        assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    }
+    let reset = post(&shared, "/api/backdrops/reset", serde_json::json!({}), true);
+    assert_eq!(reset.status, 200, "{}", body_text(&reset));
+    assert!(!dir.path().join("linkSlot/Backdrops/gba.png").exists());
+    assert!(!dir.path().join("linkSlot/Backdrops/gb.png").exists());
+    let list = body_json(&get(&shared, "/api/backdrops", ""));
+    assert!(list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["configured"] == false));
+}
+
+#[test]
+fn a_screen_overlay_can_be_uploaded_and_removed() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = put(&shared, "/api/bezel", "", &png_4x3(), true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Bezel/8x6.png").is_file());
+    let info = body_json(&get(&shared, "/api/bezel", ""));
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["width"], 8);
+    assert_eq!(info["height"], 6);
+    let removed = post(&shared, "/api/bezel/delete", serde_json::json!({}), true);
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("linkSlot/Bezel/8x6.png").exists());
+    assert_eq!(body_json(&get(&shared, "/api/bezel", ""))["configured"], false);
+}
+
+#[test]
+fn a_non_4x3_screen_overlay_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let refused = put(&shared, "/api/bezel", "", &png_16x9(), true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(!dir.path().join("linkSlot/Bezel").exists());
+}
+
+#[test]
+fn a_non_png_screen_overlay_is_refused() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let refused = put(&shared, "/api/bezel", "", b"GIF89a not a png", true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(!dir.path().join("linkSlot/Bezel").exists());
 }
 
 #[test]
@@ -4199,6 +4441,60 @@ fn a_script_only_save_keeps_the_action_ui_and_capabilities() {
         &format!("id={mod_id}&action={action_id}"),
     ));
     assert_eq!(detail["ui"]["animation"], "cloud_sync");
+}
+
+// ---------------------------------------------------------- extension packs
+
+/// 平台包安装/卸载后，书架必须马上重扫。
+///
+/// 激活门读的是 `installed.json`：装完包不置位 `library_changed`，用户就得
+/// 重启才看得见街机；卸载后不置位，货架上会留着点开报错的条目。
+#[test]
+fn installing_and_removing_a_platform_pack_marks_the_library_changed() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    assert!(
+        !shared.library_changed.load(Ordering::Acquire),
+        "启动时不该有待刷新的库"
+    );
+
+    let mut install = with_slot_header(request(Method::Post, "/api/packs/install", ""));
+    install.body = crate::packs::tests::platform_pack(b"\x7fELF fbneo");
+    let response = route(&shared, &install);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(
+        shared.library_changed.swap(false, Ordering::AcqRel),
+        "安装平台包后没有标记库变更，街机要重启才出现"
+    );
+    assert!(
+        slot_store::platform_packs::active(dir.path(), slot_store::Platform::Arcade),
+        "包装好了但激活门没认到"
+    );
+
+    // 失败路径不得置位：一个坏包不该让整台机器重扫游戏库。
+    let mut broken = with_slot_header(request(Method::Post, "/api/packs/install", ""));
+    broken.body = b"not a zip".to_vec();
+    assert_eq!(route(&shared, &broken).status, 400);
+    assert!(
+        !shared.library_changed.load(Ordering::Acquire),
+        "安装失败却标了库变更"
+    );
+
+    let response = post(
+        &shared,
+        "/api/packs/remove",
+        serde_json::json!({ "id": "arcade-neogeo" }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert!(
+        shared.library_changed.swap(false, Ordering::AcqRel),
+        "卸载平台包后没有标记库变更，货架会留着点不开的条目"
+    );
+    assert!(
+        !slot_store::platform_packs::active(dir.path(), slot_store::Platform::Arcade),
+        "卸载后平台还亮着"
+    );
 }
 
 #[test]

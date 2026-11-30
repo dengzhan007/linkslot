@@ -47,6 +47,15 @@ struct Host {
     options: std::collections::HashMap<String, std::ffi::CString>,
     options_dirty: bool,
     declared: std::collections::HashMap<String, Vec<String>>,
+    /// libretro DIP switch value to hand back at load (`"0|1"`).
+    dips: Option<CString>,
+    /// The layout the core asked about (its own defaults), so the UI can list
+    /// the same switches next time.
+    dip_layout: Option<String>,
+    /// The rotation the core asked the frontend for (libretro 0..=3), if it
+    /// asked at all.  FBNeo uses 1/3 for TATE boards; either way linkSlot does
+    /// its own turn, so this is captured for the picture geometry only.
+    rotation: Option<u32>,
     memory_regions: Vec<MemoryRegion>,
 }
 
@@ -97,6 +106,19 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd {
+        SET_ROTATION => {
+            if data.is_null() {
+                return false;
+            }
+            let wanted = *(data as *const c_uint);
+            // Answer `false`: linkSlot turns the picture itself (TATE) and keeps
+            // the core's geometry unrotated, so the core must not believe the
+            // frontend already applied the libretro rotation.  The value is
+            // still recorded — it is the only per-board orientation signal the
+            // frontend gets, and the DAT cannot supply it.
+            with_host(|h| h.rotation = Some(wanted));
+            false
+        }
         GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -127,6 +149,30 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 };
                 *(data as *mut *const c_char) = dir.as_ptr();
                 true
+            })
+            .unwrap_or(false)
+        }
+        GET_DIP_SWITCH_VALUES => {
+            if data.is_null() {
+                return false;
+            }
+            with_host(|h| {
+                let var = &mut *(data as *mut Variable);
+                // The core fills `value` with the layout it would use; remember
+                // it even when we answer with our own value.
+                if !var.value.is_null() {
+                    if let Ok(text) = std::ffi::CStr::from_ptr(var.value).to_str() {
+                        h.dip_layout = Some(text.to_string());
+                    }
+                }
+                match &h.dips {
+                    Some(value) => {
+                        var.key = ptr::null();
+                        var.value = value.as_ptr();
+                        true
+                    }
+                    None => false,
+                }
             })
             .unwrap_or(false)
         }
@@ -453,6 +499,34 @@ fn cdir(path: &Path) -> Result<CString, CoreError> {
         .map_err(|_| CoreError::Load(format!("{} contains a nul", path.display())))
 }
 
+/// Tell the core, in the copy of the ROM it is handed, that the cartridge
+/// carries a six-button pad.
+///
+/// Genesis Plus GX picks the default Mega Drive pad from the ROM header's
+/// peripherals list (offset `0x190`, codes `"J"` = 3-button, `"6"` = six-button)
+/// whenever the frontend did not force a device.  A header that only advertises
+/// `"J"` therefore leaves the game on a three-button pad and X/Y/Z never reach
+/// it, no matter what `set_controller_port_device` asked for.  The code is added
+/// to the in-memory copy only; the file on disk is untouched.
+fn advertise_md_six_button(rom: &mut [u8]) {
+    const CONSOLE: usize = 0x100;
+    const PERIPHERALS: usize = 0x190;
+    const PERIPHERALS_LEN: usize = 14;
+    if rom.len() < PERIPHERALS + PERIPHERALS_LEN {
+        return;
+    }
+    if &rom[CONSOLE..CONSOLE + 4] != b"SEGA" {
+        return;
+    }
+    let field = &mut rom[PERIPHERALS..PERIPHERALS + PERIPHERALS_LEN];
+    if field.contains(&b'6') {
+        return;
+    }
+    if let Some(slot) = field.iter_mut().find(|byte| **byte == b' ' || **byte == 0) {
+        *slot = b'6';
+    }
+}
+
 impl LibretroCore {
     pub fn open(dylib: &Path) -> Result<Self, CoreError> {
         let dir = dylib.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -486,32 +560,18 @@ impl LibretroCore {
 
     /// Ask the core for six-button pads on both ports (the Mega Drive).
     ///
-    /// Call it before [`RetroCore::load`]: the device is applied when the ROM
-    /// loads, so the first frame already uses the six-button pad.  Without it
-    /// genesis_plus_gx falls back to a 3-button pad for ROMs whose header does
-    /// not advertise the 6-button one, and the extra buttons do nothing.
+    /// Call it before [`RetroCore::load`].  Genesis Plus GX takes the pad from
+    /// the ROM header ("J" = 3-button, "6" = six-button), and its
+    /// `retro_set_controller_port_device` path is unreliable with this build:
+    /// asking for the six-button device actually made the core present a
+    /// three-button pad and X/Y/Z stopped reaching the game, while the same ROM
+    /// with no call kept working six-button pad.  So this flag only makes
+    /// [`load`] rewrite the in-memory ROM header to advertise the six-button
+    /// pad; no controller-port device is forced.
     pub fn set_six_button_pads(&mut self, on: bool) {
         self.six_button = on;
-        if self.loaded {
-            self.apply_port_devices();
-        }
-    }
-
-    fn apply_port_devices(&mut self) {
-        let device = if self.six_button {
-            DEVICE_MDPAD_6B
-        } else {
-            DEVICE_JOYPAD
-        };
-        unsafe {
-            (self.api.set_controller_port_device)(0, device);
-            if self.six_button {
-                // Player two reads port 2; the cable link feeds it.
-                (self.api.set_controller_port_device)(1, device);
-            }
-        }
-        if self.six_button {
-            eprintln!("slot: input: six-button pad on both ports");
+        if on {
+            eprintln!("slot: input: six-button pad (ROM header)");
         }
     }
 
@@ -581,6 +641,9 @@ impl LibretroCore {
             options: std::collections::HashMap::new(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
+            dips: None,
+            dip_layout: None,
+            rotation: None,
             memory_regions: Vec::new(),
         });
         unsafe {
@@ -657,6 +720,27 @@ impl Drop for LibretroCore {
     }
 }
 
+impl LibretroCore {
+    /// Hand the core a DIP switch value at the next load (before `retro_load_game`).
+    pub fn set_dips(&mut self, value: &str) {
+        if let Ok(text) = CString::new(value) {
+            self.host.dips = Some(text);
+        }
+    }
+
+    /// The DIP layout the core reported while loading, if it asked at all.
+    pub fn dip_layout(&self) -> Option<String> {
+        self.host.dip_layout.clone()
+    }
+
+    /// The rotation the core asked the frontend for while loading (libretro
+    /// 0..=3), if it asked at all.  1 and 3 are the TATE turns FBNeo requests
+    /// for vertical boards; the app decides how to show them.
+    pub fn rotation(&self) -> Option<u32> {
+        self.host.rotation
+    }
+}
+
 impl RetroCore for LibretroCore {
     fn set_cheats(&mut self, codes: &[String]) {
         let (Some(reset), Some(set)) = (self.api.cheat_reset, self.api.cheat_set) else { return; };
@@ -664,6 +748,18 @@ impl RetroCore for LibretroCore {
         for (i, code) in codes.iter().enumerate() {
             if let Ok(code) = std::ffi::CString::new(code.as_str()) { unsafe { set(i as u32, true, code.as_ptr()); } }
         }
+    }
+
+    fn set_dips(&mut self, value: &str) {
+        LibretroCore::set_dips(self, value);
+    }
+
+    fn dip_layout(&self) -> Option<String> {
+        LibretroCore::dip_layout(self)
+    }
+
+    fn rotation(&self) -> Option<u32> {
+        LibretroCore::rotation(self)
     }
 
     fn set_option(&mut self, key: &str, value: &str) {
@@ -674,7 +770,16 @@ impl RetroCore for LibretroCore {
         self.host.memory_regions.clear();
         self.unload();
         self.state_size = None;
-        self.rom = std::fs::read(rom)?;
+        // The pad comes from the ROM header: advertise the six-button code in
+        // the copy the core reads (the file on disk is untouched).  Forcing the
+        // device through `retro_set_controller_port_device` is deliberately
+        // avoided — on this core it turned a working six-button pad into a
+        // three-button one, so X/Y/Z went dead.
+        let mut bytes = std::fs::read(rom)?;
+        if self.six_button {
+            advertise_md_six_button(&mut bytes);
+        }
+        self.rom = bytes;
         self.rom_path = Some(
             CString::new(rom.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
@@ -701,7 +806,6 @@ impl RetroCore for LibretroCore {
             fps: av.timing.fps,
             sample_rate: av.timing.sample_rate,
         };
-        self.apply_port_devices();
         Ok(())
     }
 
@@ -912,6 +1016,9 @@ mod tests {
             options,
             options_dirty,
             declared: HashMap::new(),
+            dips: None,
+            dip_layout: None,
+            rotation: None,
             memory_regions: Vec::new(),
         })
     }
@@ -1916,6 +2023,41 @@ mod tests {
     }
 
     #[test]
+    fn a_tate_request_is_recorded_but_the_core_is_told_to_keep_its_geometry() {
+        assert_eq!(SET_ROTATION, 1);
+        let mut host = host_with(HashMap::new(), false);
+        let asked = 1u32;
+        {
+            let _active = Active::bind(&mut host);
+            let ok = unsafe { environment(SET_ROTATION, &asked as *const u32 as *mut c_void) };
+            assert!(
+                !ok,
+                "linkSlot turns the picture itself; a core told `true` would think it is already upright"
+            );
+        }
+        assert_eq!(
+            host.rotation,
+            Some(1),
+            "the request is the only per-board orientation signal the frontend gets"
+        );
+
+        // A flipped TATE board asks for 3 and must be recorded as such.
+        let asked = 3u32;
+        {
+            let _active = Active::bind(&mut host);
+            assert!(!unsafe { environment(SET_ROTATION, &asked as *const u32 as *mut c_void) });
+        }
+        assert_eq!(host.rotation, Some(3));
+
+        // Null is a core bug, not a rotation of zero.
+        {
+            let _active = Active::bind(&mut host);
+            assert!(!unsafe { environment(SET_ROTATION, ptr::null_mut()) });
+        }
+        assert_eq!(host.rotation, Some(3));
+    }
+
+    #[test]
     fn a_duplicate_frame_leaves_the_previous_picture_exactly_as_it_was() {
         let mut host = host_with(HashMap::new(), false);
         let _active = Active::bind(&mut host);
@@ -2002,5 +2144,45 @@ mod mapping_tests {
         let masked = region(0x0200_0000, 0x0F00_0000, 0, 0x40_000);
         assert_eq!(region_mapped_address(&masked, 0x0200_0004), Some(4));
         assert_eq!(region_mapped_address(&masked, 0x0300_0000), None);
+    }
+}
+
+#[cfg(test)]
+mod md_header_tests {
+    use super::advertise_md_six_button;
+
+    fn header(peripherals: &[u8; 14]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x400];
+        rom[0x100..0x104].copy_from_slice(b"SEGA");
+        rom[0x190..0x19E].copy_from_slice(peripherals);
+        rom
+    }
+
+    #[test]
+    fn a_three_button_header_gets_the_six_button_code() {
+        let mut rom = header(b"J             ");
+        advertise_md_six_button(&mut rom);
+        assert!(
+            rom[0x190..0x19E].contains(&b'6'),
+            "the header has to advertise the six-button pad: {:?}",
+            &rom[0x190..0x19E]
+        );
+        assert_eq!(&rom[0x190..0x191], b"J", "the 3-button code must stay");
+    }
+
+    #[test]
+    fn a_header_that_already_advertises_six_is_left_alone() {
+        let mut rom = header(b"J6            ");
+        advertise_md_six_button(&mut rom);
+        assert_eq!(&rom[0x190..0x19E], b"J6            ");
+    }
+
+    #[test]
+    fn non_sega_data_is_not_touched() {
+        let mut rom = vec![0u8; 0x400];
+        rom[0x190..0x19E].fill(b' ');
+        let before = rom.clone();
+        advertise_md_six_button(&mut rom);
+        assert_eq!(rom, before);
     }
 }

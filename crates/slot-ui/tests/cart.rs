@@ -138,25 +138,18 @@ fn a_long_title_stays_inside_the_label() {
         let d = tmp_root();
         std::fs::write(d.path().join(format!("Games/GBA/{stem}.gba")), [0u8; 8]).unwrap();
         let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let bg = label_colour(stem);
-        let margin = 5;
+        assert_eq!((face.w, face.h), (CART_W, CART_H));
+        let mut blue = 0;
+        let mut warm = 0;
         for y in 0..LABEL_H {
             for x in 0..LABEL_W {
-                let edge =
-                    x < margin || y < margin || x >= LABEL_W - margin || y >= LABEL_H - margin;
-                if edge {
-                    assert_eq!(
-                        label_pixel(&face, x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
+                let ink = label_pixel(&face, x, y);
+                blue += usize::from(ink[2] as i32 > ink[0] as i32 + 16);
+                warm += usize::from(ink[0] > 170 && ink[1] > 130 && ink[2] < 190);
             }
         }
-        assert!(
-            (0..LABEL_H * LABEL_W).any(|i| label_pixel(&face, i % LABEL_W, i / LABEL_W) != bg),
-            "{stem}: no text was drawn"
-        );
+        assert!(blue > LABEL_W as usize * 4, "{stem}: the default cover has no blue field");
+        assert!(warm > 40, "{stem}: the default cover has no warm sun");
     }
 }
 
@@ -519,28 +512,19 @@ fn a_game_boy_title_stays_inside_its_near_square_label() {
         let d = tmp_root();
         write_gb_rom(&d, "GB", &format!("{stem}.gb"), 0x00);
         let face = cart_face(&scan(d.path()).unwrap()[0]);
-        let bg = label_colour(stem);
+        assert_eq!((face.w, face.h), (GB_CART_W, GB_CART_H));
         let at = |x: u32, y: u32| pixel(&face, GB_LABEL_X + x, GB_LABEL_Y + y);
-        let margin = 5;
+        let mut blue = 0;
+        let mut warm = 0;
         for y in 0..GB_LABEL_H {
             for x in 0..GB_LABEL_W {
-                let edge = x < margin
-                    || y < margin
-                    || x >= GB_LABEL_W - margin
-                    || y >= GB_LABEL_H - margin;
-                if edge {
-                    assert_eq!(
-                        at(x, y),
-                        bg,
-                        "{stem}: text spills into the border at {x},{y}"
-                    );
-                }
+                let ink = at(x, y);
+                blue += usize::from(ink[2] as i32 > ink[0] as i32 + 16);
+                warm += usize::from(ink[0] > 170 && ink[1] > 130 && ink[2] < 190);
             }
         }
-        assert!(
-            (0..GB_LABEL_H * GB_LABEL_W).any(|i| at(i % GB_LABEL_W, i / GB_LABEL_W) != bg),
-            "{stem}: no text was drawn"
-        );
+        assert!(blue > GB_LABEL_W as usize * 4, "{stem}: the default cover has no blue field");
+        assert!(warm > 40, "{stem}: the default cover has no warm sun");
     }
 }
 
@@ -677,7 +661,9 @@ fn the_famicom_cart_uses_the_reference_art() {
     assert!(plastic[3] > 250, "the FC shell is not opaque");
     assert!(plastic[0] > 180 && plastic[1] > 100 && plastic[2] < 90);
 
-    // A transparent cover shows label paper, not the key colour or shell.
+    // A custom sticker that does not fill the window shows the cartridge's own
+    // plastic, not a paper border: a printed border would read as a printout,
+    // not as a sticker applied to the cart.
     let (lw2, lh2) = label_size(&cart);
     let clear = cart_face_with(&cart, Some(vec![0u8; (lw2 * lh2 * 4) as usize]));
     let inside = {
@@ -690,7 +676,10 @@ fn the_famicom_cart_uses_the_reference_art() {
         ]
     };
     assert_eq!(inside[3], 255, "the label left a hole: {inside:?}");
-    assert!(inside[0] > 220 && inside[1] > 210 && inside[2] > 180);
+    assert!(
+        (0..3).all(|c| (inside[c] as i32 - plastic[c] as i32).abs() <= 60),
+        "the empty label shows {inside:?} instead of the plastic {plastic:?}"
+    );
 }
 
 #[test]

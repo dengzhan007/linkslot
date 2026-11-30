@@ -13,11 +13,11 @@ use crate::app::{App, FollowAnswer, Phase};
 use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
 use crate::rom_id::Digest;
-use crate::core::{open_core, LinkSetup};
+use crate::core::{open_core_with_system_dir, LinkSetup};
 use crate::link_kind::LinkKind;
 use crate::emu::{CoreState, EmuHandle, Speed};
 use crate::frames::FrameRef;
-use crate::input::Pad;
+use crate::input::{Pad, PadLayout};
 use crate::persist;
 use crate::prefetch::Prefetch;
 
@@ -44,7 +44,9 @@ pub struct Session {
     peer_game: Option<crate::cable::GameStart>,
     /// The last same-cart/different-core pair already warned about.
     core_noted: Option<(Digest, u8, u8)>,
-    announced: Option<Digest>,
+    /// The last game identity this side sent.  The core is part of it: a
+    /// joiner that switches cores for the same cart must re-announce.
+    announced: Option<(Digest, u8)>,
     /// Keepalive: when anything was last heard, and when we last pinged.
     last_heard: Instant,
     pinged: Instant,
@@ -113,7 +115,11 @@ impl Session {
         let shortcuts = root
             .join("linkSlot/Config/shortcuts.txt")
             .is_file()
-            .then(|| slot_store::read_shortcuts(&root));
+            .then(|| {
+                let keys = slot_store::read_shortcuts(&root);
+                log_custom_shortcuts(&keys);
+                keys
+            });
         let mut app = App::boot(&root);
         app.start_rom_index();
         Session {
@@ -211,6 +217,21 @@ impl Session {
         self.emu.as_ref()
     }
 
+    /// Publish the core's rotation request to the app, which owns the picture
+    /// geometry.  The worker learns it while loading, so this runs every frame
+    /// and only writes when the answer changes (one atomic load otherwise).
+    ///
+    /// `None` is "the core never asked": the app then keeps the DAT's flag as a
+    /// fallback.  With no emulator at all (shelf, menus, between games) the
+    /// rotation is cleared, so a finished TATE board cannot leak its geometry
+    /// into the next cartridge.
+    pub fn sync_core_rotation(&mut self) {
+        let rotation = self.emu.as_ref().and_then(EmuHandle::rotation);
+        if self.app.core_rotation() != rotation {
+            self.app.set_core_rotation(rotation);
+        }
+    }
+
     pub fn set_driven(&mut self, driven: bool) {
         self.driven = driven;
         if let Some(emu) = &self.emu {
@@ -275,7 +296,7 @@ impl Session {
             if let RawEvent::Up(Btn::Select) = ev {
                 self.app.set_select_held(false);
             }
-            // The MD six-button X/Z and the SFC's own L/R reach the game as
+            // The MD six-button C/Z and the SFC's own L/R reach the game as
             // plain shoulders; SELECT+L2/R2 is the picture chord on both. Claim
             // it before the shortcut table: SELECT+L2/R2 are the GB palette
             // shortcuts, and SELECT+L1/R1 must stay the load/save-state pair.
@@ -287,7 +308,7 @@ impl Session {
                     RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
                         self.app.set_select_held(true);
                         self.app.apply(Action::GbaDown(btn));
-                        self.pad.apply(Action::GbaUp(btn));
+                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
                         continue;
                     }
                     RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
@@ -295,12 +316,10 @@ impl Session {
                         // already held (rewind / fast-forward) before SELECT
                         // armed the chord never came through this branch on
                         // its press, so the gesture layer still needs the
-                        // release to stop it.  When this branch did swallow
-                        // the press, the remap below has no held key to pair
-                        // the release with and drops it, so it cannot start
-                        // anything.
+                        // release to stop it.  Falling through (no `continue`)
+                        // lets the generic release path stop the gesture.
                         self.app.apply(Action::GbaUp(btn));
-                        self.pad.apply(Action::GbaUp(btn));
+                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
                     }
                     _ => {}
                 }
@@ -352,6 +371,12 @@ impl Session {
                             actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                             self.app.dismiss_in_game_menu();
                         }
+                        // One line per custom shortcut press: when a stray
+                        // binding makes START save a state, the log says so.
+                        eprintln!(
+                            "slot: shortcut: {action:?} from {btn:?} (select={} menu={})",
+                            self.select_down, self.menu_down
+                        );
                         self.custom_held.push((btn, action));
                         actions.push(action);
                         continue;
@@ -359,9 +384,18 @@ impl Session {
                 }
             }
             let layout = if self.playing() && !self.showing_polaroids() {
-                self.app.button_layout()
+                self.app.button_layout_for(self.app.platform())
             } else { slot_store::ButtonLayout::Off };
-            if let Some(ev) = self.remap.feed_with(ev, layout, &self.controls) {
+            // The map is per cartridge platform: a GBA-only remap must leave
+            // the Famicom games on their own buttons.
+            // A machine's own map only counts inside a running game: the shelf
+            // and the menus keep using the fallback map.
+            let controls = if self.app.in_game() {
+                self.controls.effective(self.app.platform())
+            } else {
+                self.controls.fallback_only()
+            };
+            if let Some(ev) = self.remap.feed_with(ev, layout, &controls) {
                 actions.extend(self.gestures.feed(ev, now));
             }
         }
@@ -374,12 +408,28 @@ impl Session {
         // rebuilt, or a stale synthetic SELECT-down keeps splitting L/R.
         self.app.set_select_held(self.select_down);
         if self.app.take_shortcut_reload() {
-            self.shortcuts = Some(slot_store::read_shortcuts(&self.root));
+            let keys = slot_store::read_shortcuts(&self.root);
+            log_custom_shortcuts(&keys);
+            self.shortcuts = Some(keys);
         }
         if self.app.take_controls_reload() {
             self.controls = slot_store::read_controls(&self.root);
         }
         self.sync_pad();
+    }
+
+    /// 当前核心用哪张按键表：只有 FBNeo（街机 / NeoGeo）走六键布局，
+    /// 其余核心仍是卡带的同名映射。
+    fn pad_layout(&self) -> PadLayout {
+        // The Mega Drive gets its own table: libretro's B/Y/A are MD A/B/C, so
+        // the stock ids make the panel labels lie (A plays C).
+        if self.app.platform() == slot_store::Platform::Md {
+            return PadLayout::Md;
+        }
+        match self.app.core() {
+            slot_store::Core::Fbneo => PadLayout::Arcade,
+            _ => PadLayout::Default,
+        }
     }
 
     fn sync_pad(&mut self) {
@@ -479,10 +529,10 @@ impl Session {
             self.pad.clear();
         } else if self.app.takes_from_the_game(action) {
             if let Action::GbaDown(btn) | Action::GbaUp(btn) = action {
-                self.pad.apply(Action::GbaUp(btn));
+                self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
             }
         } else {
-            self.pad.apply(action);
+            self.pad.apply_for(action, self.pad_layout());
         }
         self.sync_rumble();
     }
@@ -869,6 +919,17 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 {
                     emu.set_option("mgba_gb_colors", p.core_name());
                 }
+                // Remember the switch layout the core reported, so the service
+                // door can list (and next launch re-apply) the same switches.
+                if let Some(layout) = self.emu.as_ref().and_then(|emu| emu.dip_layout()) {
+                    let mut records = crate::service::read_records(&self.root);
+                    if records.set(&stem).dips.as_deref() != Some(layout.as_str()) {
+                        records.set_dip(&stem, &layout);
+                        if let Err(error) = crate::service::write_records(&self.root, &records) {
+                            eprintln!("slot: arcade dips: {error}");
+                        }
+                    }
+                }
                 self.app.on_core_ready()
             }
             Some(CoreState::Failed) | None => {
@@ -954,7 +1015,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         ));
         let palette = crate::core::palette_for(self.app.gb_palette(), platform, &rom, player);
         self.app.set_palette_live(palette.is_some());
-        let opened = open_core(
+        // 街机的 BIOS 在 `BIOS/fbneo/`：用 `launch_plan` 算出的 system 目录覆盖
+        // 默认的 `BIOS/`；其余机种拿到 `None`，行为与以前一致。
+        let system_dir = crate::arcade::launch_plan(&self.root, platform, stem, "").system_dir;
+        let mut opened = open_core_with_system_dir(
             &self.root,
             core,
             platform,
@@ -962,7 +1026,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.app.colour_correction(),
             palette,
             link,
+            system_dir.as_deref(),
         );
+        // DIP switches have to be answered while `retro_load_game` runs, so the
+        // stored value (if the board has one) goes in before the worker spawns.
+        if let Some(dips) = crate::service::read_records(&self.root).set(stem).dips {
+            opened.core.set_dips(&dips);
+        }
         self.app.set_named_core(opened.named);
         launch("core opened");
         let sav = persist::read_sav(&self.root, platform, stem);
@@ -974,7 +1044,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         };
         emu.set_volume(self.app.output_volume());
         // The Super Famicom has real X/Y buttons, so they go to the core like
-        // the Mega Drive's six-button X/Z instead of becoming turbo A/B.  Only
+        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  Only
         // the Famicom (and the Game Boys) still use X/Y as the turbo keys.
         let direct_xy = matches!(platform, Platform::Md | Platform::Sfc);
         emu.set_direct_xy(direct_xy);
@@ -1247,9 +1317,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
     /// The peer started a game this side is not in: offer to switch, or say
     /// why we cannot.
-    /// Same platform and ROM but a different core: the pair cannot attach
-    /// because the host's state blob is core-specific. Tell the player which
-    /// core the peer uses and which one this side is on, once per pair.
+    /// Same platform and ROM but a different core: the host's state blob is
+    /// core-specific, so the joiner adopts the host's core when this device
+    /// has it. A peer that cannot switch is refused instead of stalling.
     fn note_core_mismatch(&mut self, peer: &crate::cable::GameStart) -> bool {
         let Some(own) = self.current_game() else {
             return false;
@@ -1258,9 +1328,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return false;
         }
         let key = (peer.rom, own.core, peer.core);
-        if self.core_noted == Some(key) {
-            return true;
-        }
+        let first = self.core_noted != Some(key);
         self.core_noted = Some(key);
         let Some(own_core) = core_from_index(own.core) else {
             return true;
@@ -1268,11 +1336,47 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         let Some(peer_core) = core_from_index(peer.core) else {
             return true;
         };
+        if self.app.link_client_id() == Some(0) {
+            // The host keeps its own core and game: the joiner is the one that
+            // adopts it, then re-announces.  Just note it once and wait.
+            if first {
+                crate::link_log::warn(format!(
+                    "link: joiner is on another core (own={} peer={}); waiting for its switch",
+                    own_core.id(),
+                    peer_core.id()
+                ));
+            }
+            return true;
+        }
+        if !first {
+            return true;
+        }
+        let platform = Platform::ALL
+            .into_iter()
+            .find(|candidate| candidate.index() as u8 == peer.platform);
+        let peer_core_here = platform
+            .is_some_and(|platform| peer_core.runs(platform) && peer_core.is_available(&self.root));
+        if peer_core_here {
+            if let Some(stem) =
+                self.app
+                    .find_follow_cart_named(peer.platform, peer.core, peer.rom, &peer.name)
+            {
+                crate::link_log::debug(format!(
+                    "link: same cart, different core (own={} peer={}); offering the switch",
+                    own_core.id(),
+                    peer_core.id()
+                ));
+                self.app.ask_follow(&peer.name, &stem, peer.core);
+                return true;
+            }
+        }
         crate::link_log::warn(format!(
             "link: same cart, different core (own={} peer={})",
             own_core.id(),
             peer_core.id()
         ));
+        self.refused_rom = Some(peer.rom);
+        self.refuse_follow(crate::cable::FollowRefusal::Busy);
         self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
         true
     }
@@ -1287,6 +1391,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         // A switch already agreed to is in flight: asking again would flash a
         // second question under the insert.
         if self.following == Some(peer.rom) {
+            return;
+        }
+        if self.app.link_client_id() == Some(0) {
+            // The host owns the core choice.  A joiner that arrives on another
+            // core is offered the switch on its side; the host keeps playing
+            // and attaches once that side re-announces with the host's core.
             return;
         }
         if self.current_game().is_some_and(|own| own.agrees(&peer)) {
@@ -1360,11 +1470,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         let Some(wire) = self.link_wire.as_mut() else {
             return;
         };
-        if self.announced == Some(game.rom) {
+        if self.announced == Some((game.rom, game.core)) {
             return;
         }
         wire.send(NETPACKET_RELIABLE, &crate::cable::game_start_packet(game));
-        self.announced = Some(game.rom);
+        self.announced = Some((game.rom, game.core));
         crate::link_log::debug(format!(
             "link: announced game {:?} platform={} core={} rom={}",
             game.name, game.platform, game.core, crate::rom_id::digest_hex(&game.rom)
@@ -1659,6 +1769,50 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 pub(crate) fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SLOT_TRACE").is_some())
+}
+
+/// Name every shortcut that differs from the factory chord.  A single-key
+/// binding on a face button (save state on START, say) is legal but surprising:
+/// it fires during play and the game never sees the key, so it belongs in the log.
+fn log_custom_shortcuts(keys: &slot_store::ShortcutKeys) {
+    let factory = slot_store::ShortcutKeys::default();
+    for shortcut in slot_store::Shortcut::ALL {
+        let Some(binding) = keys.get(shortcut) else {
+            continue;
+        };
+        if Some(binding) == factory.get(shortcut) {
+            continue;
+        }
+        let chord = match binding.modifier {
+            Some(slot_store::Modifier::Select) => format!("select+{}", device_key(binding.button)),
+            Some(slot_store::Modifier::Menu) => format!("menu+{}", device_key(binding.button)),
+            Some(slot_store::Modifier::Button(first)) => {
+                format!("{}+{}", device_key(first), device_key(binding.button))
+            }
+            None => device_key(binding.button).to_string(),
+        };
+        eprintln!("slot: shortcut: {:?} = {chord}", shortcut);
+    }
+}
+
+/// //x/y/l1/... for the shortcut log line.
+fn device_key(device: slot_store::Device) -> &'static str {
+    match device {
+        slot_store::Device::Up => "up",
+        slot_store::Device::Down => "down",
+        slot_store::Device::Left => "left",
+        slot_store::Device::Right => "right",
+        slot_store::Device::A => "a",
+        slot_store::Device::B => "b",
+        slot_store::Device::X => "x",
+        slot_store::Device::Y => "y",
+        slot_store::Device::L1 => "l1",
+        slot_store::Device::R1 => "r1",
+        slot_store::Device::L2 => "l2",
+        slot_store::Device::R2 => "r2",
+        slot_store::Device::Select => "select",
+        slot_store::Device::Start => "start",
+    }
 }
 
 fn launch(step: &str) {

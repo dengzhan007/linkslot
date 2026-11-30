@@ -13,10 +13,10 @@ use crate::plate::UndoFace;
 use crate::switch_style as sw;
 
 const DIALOG_W: f32 = 620.0;
-const DIALOG_H: f32 = 380.0;
-const ROW_H: f32 = 40.0;
-const ROW_GAP: f32 = 5.0;
-const OPTION_TOP: f32 = 150.0;
+const DIALOG_H: f32 = 420.0;
+const ROW_H: f32 = 50.0;
+const ROW_GAP: f32 = 7.0;
+const OPTION_TOP: f32 = 160.0;
 
 /// Everything the modal prints.  The app/frontend use equality as the
 /// texture-cache key.
@@ -55,14 +55,6 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
 
     let x = ((OUT_W as f32 - DIALOG_W) / 2.0).round();
     let y = ((OUT_H as f32 - DIALOG_H) / 2.0).round();
-    kb::fill(
-        &mut face,
-        x + 8.0,
-        y + 10.0,
-        DIALOG_W,
-        DIALOG_H,
-        [0, 0, 0, 96],
-    );
     sw::fill_round(
         &mut face,
         x,
@@ -81,8 +73,6 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         (sw::DIALOG_RADIUS - 1.0).max(0.0),
         sw::surface(),
     );
-    kb::fill(&mut face, x + 32.0, y + 26.0, 5.0, 28.0, accent());
-
     let title = if view.title.is_empty() {
         slot_i18n::t(lang, "device.app.mod_choice.choose")
     } else {
@@ -91,10 +81,10 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
     kb::draw_left(
         &mut face,
         title,
-        26.0,
-        14.0,
-        DIALOG_W - 96.0,
-        x + 48.0,
+        28.0,
+        16.0,
+        DIALOG_W - 64.0,
+        x + 32.0,
         y + 18.0,
         44.0,
         sw::ink(),
@@ -102,12 +92,12 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
     kb::draw_wrapped(
         &mut face,
         &view.body,
-        16.0,
-        11.0,
+        18.0,
+        13.0,
         x + 48.0,
-        y + 78.0,
+        y + 76.0,
         DIALOG_W - 96.0,
-        66.0,
+        72.0,
         3,
         sw::ink_dim(),
     );
@@ -118,43 +108,35 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         if index == selected {
             sw::fill_round(
                 &mut face,
-                x + 40.0,
+                x + 32.0,
                 top,
-                DIALOG_W - 80.0,
+                DIALOG_W - 64.0,
                 ROW_H,
-                8.0,
+                11.0,
                 sw::selected(),
             );
+            sw::fill_round(&mut face, x + 24.0, top + 12.0, 3.0, 24.0, 2.0, accent());
             kb::draw_left(
                 &mut face,
                 label,
                 18.0,
-                12.0,
-                DIALOG_W - 128.0,
-                x + 62.0,
-                top + 8.0,
-                30.0,
+                14.0,
+                DIALOG_W - 112.0,
+                x + 53.0,
+                top,
+                ROW_H,
                 sw::ink_selected(),
             );
         } else {
-            sw::fill_round(
-                &mut face,
-                x + 40.0,
-                top,
-                DIALOG_W - 80.0,
-                ROW_H,
-                8.0,
-                sw::surface_border(),
-            );
             kb::draw_left(
                 &mut face,
                 label,
                 18.0,
-                12.0,
-                DIALOG_W - 128.0,
-                x + 62.0,
-                top + 8.0,
-                30.0,
+                14.0,
+                DIALOG_W - 112.0,
+                x + 53.0,
+                top,
+                ROW_H,
                 sw::ink(),
             );
         }
@@ -164,8 +146,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         kb::draw_left(
             &mut face,
             slot_i18n::t(lang, "device.app.mod_choice.none"),
-            16.0,
-            11.0,
+            18.0,
+            13.0,
             DIALOG_W - 96.0,
             x + 48.0,
             y + OPTION_TOP + 8.0,
@@ -174,16 +156,25 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         );
     }
 
-    kb::draw_box(
+    crate::plate::draw_hint_bar(
         &mut face,
-        slot_i18n::t(lang, "device.app.mod_choice.hint"),
-        16.0,
-        11.0,
         x + 40.0,
-        y + DIALOG_H - 48.0,
+        y + DIALOG_H - 56.0,
         DIALOG_W - 80.0,
-        30.0,
-        sw::ink_dim(),
+        &[
+            (
+                crate::plate::HintCap::VerticalArrows,
+                slot_i18n::t(lang, "device.app.mod_choice.key_select"),
+            ),
+            (
+                crate::plate::HintCap::Key("A"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_ok"),
+            ),
+            (
+                crate::plate::HintCap::Key("B"),
+                slot_i18n::t(lang, "device.app.mod_choice.key_cancel"),
+            ),
+        ],
     );
     face
 }
