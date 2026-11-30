@@ -79,13 +79,21 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "slot 构建失败" }
 
     Say "2/5 构建 linkSlot.exe（--release --features $CliFeatures）"
-    cargo build --release -p linkslot @cargoCommon --features $CliFeatures
-    if ($LASTEXITCODE -ne 0) {
-        Warn "带 $CliFeatures 的 CLI 构建失败，退回默认特性（HTTP-only、无 Lua mod）"
-        cargo build --release -p linkslot @cargoCommon
-        if ($LASTEXITCODE -ne 0) { throw 'linkslot 构建失败' }
-        $CliFeatures = 'default'
+    # ring（tls-rustls 依赖）在 Windows/MSVC 上要 NASM，mlua 要 vendored C 编译；
+    # 按 tls-rustls,mods → mods → 默认特性 依次退让，保证出包不被工具链卡死。
+    $tried = New-Object System.Collections.Generic.List[string]
+    $tried.Add($CliFeatures)
+    if ($CliFeatures -match 'tls-rustls') { $tried.Add('mods') }
+    $tried.Add('')
+    $built = $false
+    foreach ($feat in $tried) {
+        if ($feat) { cargo build --release -p linkslot @cargoCommon --features $feat }
+        else { cargo build --release -p linkslot @cargoCommon }
+        if ($LASTEXITCODE -eq 0) { $CliFeatures = if ($feat) { $feat } else { 'default' }; $built = $true; break }
+        Warn "linkslot 以 [$feat] 构建失败，继续退让"
     }
+    if (-not $built) { throw 'linkslot 构建失败' }
+    Say "linkSlot.exe 特性：$CliFeatures"
 } else {
     Say '1/5 跳过构建（-NoBuild）'
 }
@@ -111,15 +119,17 @@ Copy-Item 'CHANGELOG.md' (Join-Path $outDir 'CHANGELOG.md')
 
 # 动态 CRT 时把 VC 运行库拷到包内，避免用户没装 Visual C++ 可再发行组件包就打不开。
 if (-not $Static) {
-    $redist = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64' -Directory -ErrorAction SilentlyContinue |
-        Where-Object { Test-Path (Join-Path $_.FullName 'vcruntime140.dll') } |
-        Sort-Object FullName -Descending | Select-Object -First 1
-    if ($redist) {
-        foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
-            $src = Join-Path $redist.FullName $dll
+    $crt = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64' -Directory -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending |
+        ForEach-Object { Get-ChildItem $_.FullName -Recurse -Filter 'vcruntime140.dll' -ErrorAction SilentlyContinue } |
+        Select-Object -First 1
+    if ($crt) {
+        $dir = $crt.DirectoryName
+        foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'concrt140.dll') {
+            $src = Join-Path $dir $dll
             if (Test-Path $src) { Copy-Item $src $outDir -Force }
         }
-        Say "已附带 VC 运行库：$($redist.FullName)"
+        Say "已附带 VC 运行库：$dir"
     } else {
         Warn '未找到 VC 运行库 DLL，用户需要自行安装 Visual C++ 可再发行组件包'
     }
