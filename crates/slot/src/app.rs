@@ -7970,6 +7970,10 @@ impl App {
         {
             self.room_started = true;
             self.utility = None;
+            // The automatic "connected" menu must not keep the host paused
+            // while the room runtime is waiting for its first READY.
+            self.game_menu = None;
+            self.link_popup = None;
         }
     }
 
@@ -8016,6 +8020,8 @@ impl App {
     /// page for the shared game screen.
     pub fn room_remote_start(&mut self) {
         self.room_started = true;
+        self.game_menu = None;
+        self.link_popup = None;
     }
 
     pub fn room_peer_ready(&mut self, seat: u8) {

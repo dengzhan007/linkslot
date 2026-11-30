@@ -941,7 +941,7 @@ impl Session {
                 Some("doze")
             } else if self.link_handshake.is_some() {
                 Some("handshake")
-            } else if self.held() && !self.app.link_paired() {
+            } else if self.held() && !self.app.link_paired() && !self.app.room_started() {
                 Some("menu")
             } else {
                 None
@@ -1608,7 +1608,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
         }
 
-        if self.app.link_client_id() == Some(0) && !self.app.room_started() {
+        if self.app.link_client_id() == Some(0)
+            && !self.app.room_started()
+            && std::env::var_os("SLOT_ROOM_PREVIEW").is_some()
+        {
             // While the card table is still open, give each new joiner the
             // host's current picture.  The 2P cable does this at attach; the
             // 4P room otherwise left joiners looking at their own game until
