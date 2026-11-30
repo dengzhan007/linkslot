@@ -7952,10 +7952,18 @@ impl App {
     }
 
     pub fn set_link_capacity(&mut self, capacity: LinkCapacity) {
+        let old = self.link_capacity;
         if let Some(session) = &mut self.link {
             session.capacity = capacity;
         }
         self.link_capacity = capacity;
+        if old != capacity {
+            crate::link_log::debug(format!(
+                "room: capacity {} -> {}",
+                old.count(),
+                capacity.count()
+            ));
+        }
     }
 
     pub fn room_started(&self) -> bool {
@@ -7964,6 +7972,9 @@ impl App {
 
     /// The host pressed A on the room page.
     pub fn start_room(&mut self) {
+        let client = self.link_client_id();
+        let capacity = self.link_capacity.count();
+        let all_ready = self.room_all_ready();
         if self.link_client_id() == Some(0)
             && self.link_capacity.is_four()
             && self.room_all_ready()
@@ -7974,6 +7985,15 @@ impl App {
             // while the room runtime is waiting for its first READY.
             self.game_menu = None;
             self.link_popup = None;
+            crate::link_log::debug(format!(
+                "room: host A start accepted ready={} peers={}",
+                self.room_ready_count(),
+                self.room_peers().len()
+            ));
+        } else {
+            crate::link_log::debug(format!(
+                "room: host A start ignored client={client:?} capacity={capacity} all_ready={all_ready}"
+            ));
         }
     }
 
@@ -8019,6 +8039,10 @@ impl App {
     /// The host said the room is starting; the joiner may now leave the room
     /// page for the shared game screen.
     pub fn room_remote_start(&mut self) {
+        crate::link_log::debug(format!(
+            "room: host start packet received; leaving the room page (client={:?})",
+            self.link_client_id()
+        ));
         self.room_started = true;
         self.game_menu = None;
         self.link_popup = None;
@@ -8032,10 +8056,18 @@ impl App {
         {
             peer.ready = true;
         }
+        crate::link_log::debug(format!(
+            "room: seat {seat} ready (ready={})",
+            self.room_ready_count()
+        ));
     }
 
     fn set_room_ready(&mut self) {
         self.room_ready = true;
+        crate::link_log::debug(format!(
+            "room: joiner ready (capacity={})",
+            self.link_capacity.count()
+        ));
     }
 
     fn room_host_differs(&self) -> bool {
@@ -8054,12 +8086,14 @@ impl App {
 
     pub fn close_room_panel(&mut self) {
         if self.room_panel_open() {
+            crate::link_log::debug("room: panel closed");
             self.utility = None;
         }
     }
 
     /// A joiner reached a room that had already started.
     pub fn room_late_join(&mut self) {
+        crate::link_log::debug("room: late joiner refused; the room already started");
         self.close_room_panel();
         self.hud.toast(Toast::LinkEnded, self.now());
     }
@@ -8071,6 +8105,11 @@ impl App {
             && self.utility.is_none()
             && matches!(self.phase, Phase::Playing { .. })
         {
+            crate::link_log::debug(format!(
+                "room: panel open client={:?} peers={}",
+                self.link_client_id(),
+                self.room_peers().len()
+            ));
             self.utility = Some((ROOM_PANEL, 0));
             self.room_selected = 0;
             self.room_kick = None;
@@ -8089,6 +8128,7 @@ impl App {
         let seat = self.room_selected as u8;
         if seat > 0 && self.room_peers().iter().any(|peer| peer.seat == seat) {
             self.room_kick = Some(seat);
+            crate::link_log::debug(format!("room: kick requested seat={seat}"));
         }
     }
 
@@ -8104,6 +8144,7 @@ impl App {
     /// session and start a fresh join attempt; the host's listener was kept by
     /// its own rehost path.
     pub fn reconnect_room(&mut self) {
+        crate::link_log::debug("room: joiner reconnecting to the kept listener");
         self.room_started = false;
         self.room_kick = None;
         self.close_room_panel();
@@ -8515,6 +8556,15 @@ impl App {
         if session.peer.is_none() {
             session.peer = name;
         }
+        let name = session
+            .peers
+            .iter()
+            .find(|peer| peer.seat == seat)
+            .and_then(|peer| peer.name.clone());
+        crate::link_log::debug(format!(
+            "room: seat {seat} joined name={name:?} peers={}",
+            session.peers.len()
+        ));
     }
 
     /// The joiner learned its seat and the host's room size.
@@ -8533,6 +8583,7 @@ impl App {
         } else {
             LinkCapacity::Two
         };
+        crate::link_log::debug(format!("room: seat assigned={seat} capacity={capacity}"));
         if capacity >= 4 {
             self.room_ready = false;
             self.room_started = false;
@@ -8555,12 +8606,24 @@ impl App {
         let Some(session) = &mut self.link else {
             return;
         };
+        let next_name = game.as_ref().map(|game| game.name.clone());
+        let changed = session
+            .peers
+            .iter()
+            .find(|peer| peer.seat == seat)
+            .is_none_or(|peer| peer.game_name != next_name);
         if let Some(peer) = session.peers.iter_mut().find(|peer| peer.seat == seat) {
-            peer.game_name = game.as_ref().map(|game| game.name.clone());
+            peer.game_name = next_name;
             peer.game = game.clone();
         }
         if session.peer_game.is_none() || session.peers.first().is_some_and(|p| p.seat == seat) {
-            session.peer_game = game;
+            session.peer_game = game.clone();
+        }
+        if changed {
+            crate::link_log::debug(format!(
+                "room: seat {seat} game={:?}",
+                game.as_ref().map(|game| game.name.as_str())
+            ));
         }
     }
 
@@ -8593,9 +8656,26 @@ impl App {
             })
             .collect();
         session.peers.sort_by_key(|peer| peer.seat);
+        let summary: Vec<String> = session
+            .peers
+            .iter()
+            .map(|peer| {
+                format!(
+                    "{}:{}:{}",
+                    peer.seat,
+                    if peer.ready { "R" } else { "-" },
+                    peer.name.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+        crate::link_log::debug(format!(
+            "room: roster applied peers=[{}]",
+            summary.join(",")
+        ));
     }
 
     pub fn room_peer_lost(&mut self, seat: u8) {
+        crate::link_log::debug(format!("room: seat {seat} lost"));
         let now = self.now();
         if let Some(session) = &mut self.link {
             session.peers.retain(|peer| peer.seat != seat);

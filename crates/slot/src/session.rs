@@ -71,6 +71,9 @@ pub struct Session {
     room_join_at: Option<Instant>,
     /// The last roster broadcast to a joiner, so it is only sent on change.
     room_roster_sent: Option<Vec<crate::cable::RoomRosterEntry>>,
+    /// Last time the 4-player room summary was written, so debug logs show the
+    /// seats/ready/armed state without one line per frame.
+    room_status_at: Option<Instant>,
     /// A Famicom joiner's socket waiting for the host's SEAT packet.
     pending_seat: Option<PendingSeat>,
     /// A cable is attached to the game that is running.
@@ -176,6 +179,7 @@ impl Session {
             room_preview_sent: HashSet::new(),
             room_join_at: None,
             room_roster_sent: None,
+            room_status_at: None,
             pending_seat: None,
             link_attached: false,
             link_handshake: None,
@@ -1462,10 +1466,42 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_announced = None;
             self.room_join_at = None;
             self.room_roster_sent = None;
+            self.room_status_at = None;
             self.room_remote_start = false;
             self.room_preview_rx = None;
             self.room_preview_sent.clear();
             return;
+        }
+
+        if self
+            .room_status_at
+            .map_or(true, |at| at.elapsed() >= Duration::from_secs(1))
+        {
+            self.room_status_at = Some(Instant::now());
+            let peers: Vec<String> = self
+                .app
+                .room_peers()
+                .iter()
+                .map(|peer| {
+                    format!(
+                        "{}:{}:{}",
+                        peer.seat,
+                        if peer.ready { "R" } else { "-" },
+                        peer.name.as_deref().unwrap_or("?")
+                    )
+                })
+                .collect();
+            crate::link_log::debug(format!(
+                "room: status client={:?} capacity={} attached={} wires={} started={} remote_start={} ready={} peers=[{}]",
+                self.app.link_client_id(),
+                self.app.link_capacity().count(),
+                self.room_attached,
+                self.room_wires.len(),
+                self.app.room_started(),
+                self.room_remote_start,
+                self.app.room_ready_count(),
+                peers.join(",")
+            ));
         }
 
         if self.room_attached {
@@ -1501,14 +1537,19 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         for (seat, frame) in frames {
             if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
+                crate::link_log::debug(format!(
+                    "room: seat packet assigned={assigned} capacity={capacity}"
+                ));
                 self.app.set_room_seat(assigned, capacity);
             } else if let Some(name) = crate::cable::decode_name(&frame) {
+                crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
                 if self.app.link_client_id() == Some(0) {
                     self.app.room_peer_joined(seat, Some(&name));
                 } else {
                     self.app.set_link_peer(&name);
                 }
             } else if let Some(ready) = crate::cable::decode_room_ready(&frame) {
+                crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
                 if ready && self.app.link_client_id() == Some(0) {
                     self.app.room_peer_ready(seat);
                 }
@@ -1523,6 +1564,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     }
                 }
             } else if crate::cable::is_room_start(&frame) {
+                crate::link_log::debug(format!("room: start packet from seat {seat}"));
                 self.room_remote_start = true;
                 self.app.room_remote_start();
             } else if let Some(start) = crate::cable::decode_game_start(&frame) {
@@ -1534,6 +1576,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             } else if let Some(entries) = crate::cable::decode_roster(&frame) {
                 self.app.apply_room_roster(&entries);
             } else if crate::cable::is_room_end(&frame) {
+                crate::link_log::debug(format!("room: end packet from seat {seat}"));
                 if self.app.link_client_id() != Some(0) {
                     self.app.room_late_join();
                     self.end_room();
@@ -1612,6 +1655,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 })
                 .collect();
             if self.room_roster_sent.as_ref() != Some(&roster) {
+                crate::link_log::debug(format!("room: roster sent entries={}", roster.len()));
                 let packet = crate::cable::roster_packet(&roster);
                 for (_, wire) in &mut self.room_wires {
                     wire.send(NETPACKET_RELIABLE, &packet);
@@ -1707,10 +1751,25 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             self.room_wires = keep;
             self.room_join_at = None;
-            crate::link_log::warn(format!(
-                "room: host start ready={} kept={}",
+            let peers: Vec<String> = self
+                .app
+                .room_peers()
+                .iter()
+                .map(|peer| {
+                    format!(
+                        "{}:{}:{}",
+                        peer.seat,
+                        if peer.ready { "R" } else { "-" },
+                        peer.name.as_deref().unwrap_or("?")
+                    )
+                })
+                .collect();
+            crate::link_log::debug(format!(
+                "room: host start ready={} kept={} capacity={} peers=[{}]",
                 ready.len(),
-                self.room_wires.len()
+                self.room_wires.len(),
+                self.app.link_capacity().count(),
+                peers.join(",")
             ));
             let start_packet = crate::cable::room_start_packet();
             for (_, wire) in &mut ready {
@@ -1741,8 +1800,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 return;
             }
             let (seat, wire) = self.room_wires.remove(0);
-            crate::link_log::warn(format!(
-                "room: joiner start seat={seat} host_game={:?} own={}",
+            crate::link_log::debug(format!(
+                "room: joiner start seat={seat} capacity={} host_game={:?} own={}",
+                self.app.link_capacity().count(),
                 host_game.name,
                 own.name
             ));
@@ -1773,12 +1833,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_announced = None;
         self.room_join_at = None;
         self.room_roster_sent = None;
+        self.room_status_at = None;
         self.room_remote_start = false;
         self.room_preview_rx = None;
         self.room_preview_sent.clear();
+        crate::link_log::debug("room: runtime stopped");
     }
 
     fn end_room(&mut self) {
+        crate::link_log::debug("room: ending the room and the link session");
         self.stop_room_runtime();
         self.bridge_link(|app| app.end_link());
     }

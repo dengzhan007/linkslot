@@ -1133,7 +1133,7 @@ impl Worker {
                     let armed_now = room.as_ref().is_some_and(|runtime| runtime.armed());
                     if armed_now != room_armed {
                         room_armed = armed_now;
-                        crate::link_log::warn(format!(
+                        crate::link_log::debug(format!(
                             "room: armed={armed_now} linked={}",
                             self.shared.linked.load(Ordering::Relaxed)
                         ));
@@ -1620,14 +1620,14 @@ impl Worker {
                         return;
                     }
                 };
-                crate::link_log::warn(format!(
+                crate::link_log::debug(format!(
                     "room: host opening with {} joiners, {} bytes of state",
                     joiners.len(),
                     payload.len()
                 ));
                 match RoomHost::new(pairing, joiners, &payload) {
                     Ok(host) => {
-                        crate::link_log::warn(format!(
+                        crate::link_log::debug(format!(
                             "room: host runtime open seats={} state={}",
                             host.seat_count(),
                             payload.len()
@@ -1656,12 +1656,12 @@ impl Worker {
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 *cable = None;
                 *transport = None;
-                crate::link_log::warn(format!(
+                crate::link_log::debug(format!(
                     "room: joiner opening seat={seat} capacity={capacity}"
                 ));
                 match RoomClient::new(seat, capacity, pairing, wire) {
                     Ok(client) => {
-                        crate::link_log::warn(format!("room: joiner runtime open seat={seat}"));
+                        crate::link_log::debug(format!("room: joiner runtime open seat={seat}"));
                         *room = Some(RoomRuntime::Client(client));
                     }
                     Err(error) => {
