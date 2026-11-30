@@ -19305,6 +19305,11 @@ impl App {
             crt: None,
             glow,
             style: slot_ui::cabinet::CabinetStyle::paper(),
+            kind: if platform == Platform::Neogeo {
+                slot_ui::cabinet::CabinetKind::Neogeo
+            } else {
+                slot_ui::cabinet::CabinetKind::Arcade
+            },
         };
         slot_ui::cabinet::draw_mini_cabinet(out, rect, &skin);
     }
@@ -19557,7 +19562,11 @@ impl App {
         }
 
         // 左侧：柜内预览（marquee = 选中板标题，CRT = attract 占位）。
-        let buttons = if screen.platform == Platform::Neogeo { 4 } else { 6 };
+        let kind = if screen.platform == Platform::Neogeo {
+            slot_ui::cabinet::CabinetKind::Neogeo
+        } else {
+            slot_ui::cabinet::CabinetKind::Arcade
+        };
         let phase = (self.now() % 1600) as f32 / 1600.0;
         let glow = 1.0 - (phase * 2.0 - 1.0).abs();
         let skin = slot_ui::cabinet::Skin {
@@ -19566,18 +19575,19 @@ impl App {
             crt: self.arcade_faces.crt.map(|(tex, _, _)| tex),
             glow,
             style: slot_ui::cabinet::CabinetStyle::paper(),
+            kind,
         };
         let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
             out,
             cabinet,
             &skin,
-            buttons,
+            6,
             None,
             self.arcade_faces.geometry.map(|(tex, _, _)| tex),
         );
         // 柜内覆盖层：插板消磁 / attract 的 INSERT COIN、CREDIT、FREE PLAY、token。
-        let parts = slot_ui::cabinet::preview_parts(cabinet);
+        let parts = slot_ui::cabinet::preview_parts(cabinet, kind);
         match screen.stage {
             crate::arcade::Stage::Inserting { t } => {
                 // 消磁：CRT 上一层白光，亮度随动画衰减到 0。

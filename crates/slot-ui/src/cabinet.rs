@@ -75,6 +75,14 @@ impl Rect {
     }
 }
 
+/// 两台街机的柜型：Arcade 是窄高单打立式柜，NeoGeo 是宽体 MVS 双打柜。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CabinetKind {
+    #[default]
+    Arcade,
+    Neogeo,
+}
+
 /// 柜子/PCB 的配色与可选贴图。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skin {
@@ -88,6 +96,8 @@ pub struct Skin {
     pub glow: f32,
     /// 柜子的配色表。
     pub style: CabinetStyle,
+    /// 柜型（Arcade 单打 / NeoGeo 双打）。
+    pub kind: CabinetKind,
 }
 
 /// 三块一屏的 PCB 布局。
@@ -232,8 +242,12 @@ pub struct PreviewParts {
 }
 
 /// 立式柜的正面比例：灯箱 / 喇叭 / 显像管 / 控制台 / 投币门 / JAMMA / 踢脚。
-pub fn preview_parts(rect: Rect) -> PreviewParts {
-    let inset_x = (rect.w * 0.045).max(3.0);
+pub fn preview_parts(rect: Rect, kind: CabinetKind) -> PreviewParts {
+    // NeoGeo 的 MVS 箱体比 Arcade 的立式柜宽一圈。
+    let inset_x = match kind {
+        CabinetKind::Arcade => (rect.w * 0.045).max(3.0),
+        CabinetKind::Neogeo => (rect.w * 0.025).max(3.0),
+    };
     let body = rect.inset_each(inset_x, 1.0, inset_x, 1.0);
     let side = (body.w * 0.05).max(3.0);
     let front = body.inset_each(side, 0.0, side, 0.0);
@@ -516,8 +530,9 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     }
     let accent = skin.accent;
     let st = skin.style;
+    let kind = skin.kind;
     let glow = skin.glow.clamp(0.0, 1.0);
-    let p = preview_parts(rect);
+    let p = preview_parts(rect, kind);
     // 细节按柜宽缩：书架上的小柜子不能画成 2px 的噪声。
     let s = (rect.w / 310.0).clamp(0.45, 1.0);
     let px = move |n: f32| (n * s).max(1.0);
@@ -542,34 +557,67 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
             shade(st.plastic, by),
         );
     }
-    // 包边（T-molding）：2px 亮边 + 内侧 1px 机种色。
-    frame_in(out, rect, p.body, px(2.0), shade(st.plastic, 2.6));
-    frame_in(
-        out,
-        rect,
-        p.body.inset(px(2.0)),
-        px(1.0),
-        [accent[0] * 0.55, accent[1] * 0.55, accent[2] * 0.55, 0.55],
-    );
+    // 包边（T-molding）：Arcade 是亮边 + 内侧机种色；NeoGeo 是红色包边 + 奶油内线。
+    if kind == CabinetKind::Neogeo {
+        frame_in(out, rect, p.body, px(2.0), [accent[0], accent[1], accent[2], 1.0]);
+        frame_in(
+            out,
+            rect,
+            p.body.inset(px(2.0)),
+            px(1.0),
+            [0.96, 0.94, 0.90, 0.80],
+        );
+    } else {
+        frame_in(out, rect, p.body, px(2.0), shade(st.plastic, 2.6));
+        frame_in(
+            out,
+            rect,
+            p.body.inset(px(2.0)),
+            px(1.0),
+            [accent[0] * 0.55, accent[1] * 0.55, accent[2] * 0.55, 0.55],
+        );
+    }
 
-    // --- marquee 灯箱：三段 + 灯管外扩 + 细条纹
+    // --- marquee 灯箱：Arcade 三段纸灯箱 + 红条；NeoGeo 整条红灯箱 + 奶油底线。
     fill_in(
         out,
         rect,
         p.marquee.inset(-px(2.0)),
         [accent[0] * 0.5, accent[1] * 0.5, accent[2] * 0.5, 0.30 + 0.35 * glow],
     );
-    for (index, (from, to)) in [(0.00, 0.40), (0.40, 0.72), (0.72, 1.00)].iter().enumerate() {
+    if kind == CabinetKind::Neogeo {
+        fill_in(out, rect, p.marquee, [accent[0], accent[1], accent[2], 1.0]);
         fill_in(
             out,
             rect,
-            Rect::new(
-                p.marquee.x,
-                p.marquee.y + p.marquee.h * from,
-                p.marquee.w,
-                p.marquee.h * (to - from),
-            ),
-            st.marquee[index],
+            Rect::new(p.marquee.x, p.marquee.y + p.marquee.h * 0.10, p.marquee.w, p.marquee.h * 0.12),
+            [1.0, 1.0, 1.0, 0.10],
+        );
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.marquee.x, p.marquee.bottom() - px(3.0), p.marquee.w, px(3.0)),
+            [0.98, 0.96, 0.92, 1.0],
+        );
+    } else {
+        for (index, (from, to)) in [(0.00, 0.40), (0.40, 0.72), (0.72, 1.00)].iter().enumerate() {
+            fill_in(
+                out,
+                rect,
+                Rect::new(
+                    p.marquee.x,
+                    p.marquee.y + p.marquee.h * from,
+                    p.marquee.w,
+                    p.marquee.h * (to - from),
+                ),
+                st.marquee[index],
+            );
+        }
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.marquee.x, p.marquee.bottom() - px(3.0), p.marquee.w, px(3.0)),
+            [accent[0], accent[1], accent[2], 1.0],
         );
     }
     frame_in(out, rect, p.marquee, px(1.0), st.marquee_rim);
@@ -611,6 +659,16 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
         None => attract_scene(out, rect, p.screen),
     }
     frame_in(out, rect, p.screen, px(1.0), shade(st.plastic, 1.00));
+    // NeoGeo 的 MVS 屏幕内圈是红色（Arcade 保持深色边框）。
+    if kind == CabinetKind::Neogeo {
+        frame_in(
+            out,
+            rect,
+            p.screen.inset(-px(2.0)),
+            px(2.0),
+            [accent[0], accent[1], accent[2], 0.95],
+        );
+    }
 
     // --- 控制台：台面比机身宽（前伸），加一条前唇
     fill_in(out, rect, p.deck, st.deck);
@@ -629,43 +687,115 @@ fn cabinet_shell(out: &mut Vec<Draw>, rect: Rect, skin: &Skin, buttons: u8, deta
     fill_in(out, rect, p.deck_lip, shade(st.deck, 0.45));
     frame_in(out, rect, p.deck_lip, px(1.0), shade(st.deck, 1.15));
 
-    // 摇杆：底座 + 杆 + 球头。
-    let stick_x = p.deck.x + p.deck.w * 0.22;
-    let base_w = (p.deck.w * 0.075).max(6.0);
-    fill_in(
-        out,
-        rect,
-        Rect::new(stick_x - base_w / 2.0, p.deck.y + p.deck.h * 0.55, base_w, (p.deck.h * 0.28).max(1.0)),
-        shade(st.deck, 0.28),
-    );
-    fill_in(
-        out,
-        rect,
-        Rect::new(stick_x - px(2.0), p.deck.y + p.deck.h * 0.30, px(4.0), p.deck.h * 0.40),
-        shade(st.deck, 2.70),
-    );
-    fill_in(
-        out,
-        rect,
-        Rect::new(stick_x - px(5.0), p.deck.y + p.deck.h * 0.04, px(10.0), px(10.0)),
-        st.buttons[0],
-    );
-    // 按键排：6 键 2x3，4 键一排，小柜子 3 键。
-    let count = buttons.clamp(1, 6) as usize;
-    let rows = if count > 3 { 2 } else { 1 };
-    let per_row = count.div_ceil(rows);
+    // 摇杆 + 按键：Arcade 单打（1 摇杆 + 6 键 + 2 START），
+    // NeoGeo 双打（2 摇杆 + 每组 4 键 + 中间 2 START）。
     let key = (p.deck.h * 0.30).max(4.0);
-    for i in 0..count {
-        let row = i / per_row;
-        let col = i % per_row;
-        let cx = p.deck.x + p.deck.w * 0.45 + col as f32 * (p.deck.w * 0.13);
-        let cy = p.deck.y + p.deck.h * (0.26 + 0.38 * row as f32);
-        fill_in(out, rect, Rect::new(cx, cy, key, key), st.buttons[i % st.buttons.len()]);
+    let base_w = (p.deck.w * 0.075).max(6.0);
+    let stick = |out: &mut Vec<Draw>, at: f32| {
+        let sx = p.deck.x + p.deck.w * at;
+        fill_in(
+            out,
+            rect,
+            Rect::new(sx - base_w / 2.0, p.deck.y + p.deck.h * 0.55, base_w, (p.deck.h * 0.28).max(1.0)),
+            shade(st.deck, 0.28),
+        );
+        fill_in(
+            out,
+            rect,
+            Rect::new(sx - px(2.0), p.deck.y + p.deck.h * 0.30, px(4.0), p.deck.h * 0.40),
+            shade(st.deck, 2.70),
+        );
+        fill_in(
+            out,
+            rect,
+            Rect::new(sx - px(5.0), p.deck.y + p.deck.h * 0.04, px(10.0), px(10.0)),
+            st.buttons[0],
+        );
+    };
+    let button = |out: &mut Vec<Draw>, cx: f32, cy: f32, colour: [f32; 4]| {
+        fill_in(out, rect, Rect::new(cx, cy, key, key), colour);
         fill_in(
             out,
             rect,
             Rect::new(cx + key * 0.22, cy + key * 0.20, key * 0.30, key * 0.30),
             [1.0, 1.0, 1.0, 0.35],
+        );
+    };
+    if kind == CabinetKind::Neogeo {
+        // MVS 面板：红色前条 + 两组 4 键。
+        fill_in(
+            out,
+            rect,
+            Rect::new(p.deck.x, p.deck.bottom() - px(2.0), p.deck.w, px(2.0)),
+            [accent[0], accent[1], accent[2], 1.0],
+        );
+        stick(out, 0.12);
+        stick(out, 0.88);
+        for (group, origin) in [0.24f32, 0.56].iter().enumerate() {
+            for i in 0..4 {
+                let cx = p.deck.x + p.deck.w * origin + i as f32 * (p.deck.w * 0.072);
+                let cy = p.deck.y + p.deck.h * 0.30;
+                button(
+                    out,
+                    cx,
+                    cy,
+                    st.buttons[(group + i) % st.buttons.len()],
+                );
+            }
+        }
+        // 中间 1P/2P START。
+        for (at, colour) in [
+            (0.455f32, [0.95, 0.93, 0.88, 1.0]),
+            (0.505, [accent[0], accent[1], accent[2], 1.0]),
+        ] {
+            fill_in(
+                out,
+                rect,
+                Rect::new(p.deck.x + p.deck.w * at, p.deck.y + p.deck.h * 0.62, px(4.0), px(4.0)),
+                colour,
+            );
+        }
+    } else {
+        stick(out, 0.22);
+        let count = buttons.clamp(1, 6) as usize;
+        let rows = if count > 3 { 2 } else { 1 };
+        let per_row = count.div_ceil(rows);
+        for i in 0..count {
+            let row = i / per_row;
+            let col = i % per_row;
+            let cx = p.deck.x + p.deck.w * 0.45 + col as f32 * (p.deck.w * 0.13);
+            let cy = p.deck.y + p.deck.h * (0.26 + 0.38 * row as f32);
+            button(out, cx, cy, st.buttons[i % st.buttons.len()]);
+        }
+        // 1P/2P START。
+        for (at, colour) in [
+            (0.80f32, [0.95, 0.93, 0.88, 1.0]),
+            (0.86, [accent[0], accent[1], accent[2], 1.0]),
+        ] {
+            fill_in(
+                out,
+                rect,
+                Rect::new(p.deck.x + p.deck.w * at, p.deck.y + p.deck.h * 0.56, px(4.0), px(4.0)),
+                colour,
+            );
+        }
+    }
+
+    // NeoGeo 的记忆卡槽：面板和投币门之间一小块金属板。
+    if kind == CabinetKind::Neogeo {
+        let card = Rect::new(
+            p.body.centre_x(p.body.w * 0.30),
+            p.deck_lip.bottom() + px(2.0),
+            p.body.w * 0.30,
+            px(7.0),
+        );
+        fill_in(out, rect, card, shade(st.metal, 1.40));
+        frame_in(out, rect, card, px(1.0), shade(st.metal, 2.60));
+        fill_in(
+            out,
+            rect,
+            Rect::new(card.x + card.w * 0.18, card.y + card.h * 0.42, card.w * 0.64, px(2.0)),
+            [0.02, 0.02, 0.03, 1.0],
         );
     }
 
@@ -751,7 +881,7 @@ pub fn draw_cabinet_preview(
     };
     cabinet_shell(out, rect, &skin, buttons, true);
     if let Some(tex) = geometry {
-        let p = preview_parts(rect);
+        let p = preview_parts(rect, skin.kind);
         let line = Rect::new(p.screen.x, p.screen_panel.bottom() + 2.0, p.screen.w, 11.0);
         tex_in(out, rect, line, tex, 0.8);
     }
@@ -1308,6 +1438,7 @@ mod tests {
             crt: Some(TexId::from_raw(9)),
             glow: 0.75,
             style: CabinetStyle::default(),
+            kind: CabinetKind::Arcade,
         }
     }
 

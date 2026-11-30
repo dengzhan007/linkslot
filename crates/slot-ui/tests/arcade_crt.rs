@@ -1,5 +1,6 @@
-//! The cabinet CRT shows the selected board's own cover: fitted into the 4:3
-//! glass without stretching, with the tube's dark ground around it.
+//! The cabinet CRT shows the selected board's own cover: stretched to fill the
+//! 4:3 glass edge to edge (no letterbox bars), with the tube's dark ground
+//! showing through any transparent part of the art.
 
 use std::path::Path;
 
@@ -27,10 +28,10 @@ fn pixel(face: &CartFace, x: u32, y: u32) -> [u8; 3] {
 }
 
 #[test]
-fn a_wide_cover_is_letterboxed_into_the_four_three_glass() {
+fn a_wide_cover_fills_the_four_three_glass() {
     let d = tempfile::tempdir().expect("tempdir");
     let path = d.path().join("cover.png");
-    // 4:1 art in a 4:3 glass: the picture keeps its shape, the rest is tube.
+    // 4:1 art in a 4:3 glass: stretched to fill, no tube margins anywhere.
     write_png(&path, 200, 50, [0xd0, 0x30, 0x20]);
 
     let face = crt_face(Some(&path), 320, 240).expect("the cover was not fitted");
@@ -41,11 +42,18 @@ fn a_wide_cover_is_letterboxed_into_the_four_three_glass() {
         middle[0] > 100 && middle[1] < 100,
         "the art did not reach the middle of the glass: {middle:?}"
     );
-    let top = pixel(&face, 160, 2);
-    assert!(
-        top[0] < 30 && top[1] < 30 && top[2] < 30,
-        "the letterbox margin is not the CRT ground: {top:?}"
-    );
+    for (label, x, y) in [
+        ("top", 160, 2),
+        ("bottom", 160, 237),
+        ("left", 2, 120),
+        ("right", 317, 120),
+    ] {
+        let edge = pixel(&face, x, y);
+        assert!(
+            edge[0] > 100 && edge[1] < 100,
+            "the {label} edge is still a letterbox margin instead of the art: {edge:?}"
+        );
+    }
 }
 
 #[test]

@@ -1839,7 +1839,13 @@ impl Frontend {
         }
         // marquee 灯箱约 270px 宽。用去掉括号后缀的短标题（卡带名），
         // 完整标题（含 "(VERSION 2.1)" 之类）只留给下面的信息卡。
-        if let Some(face) = arcade_text_face(&slot_ui::clean_label(&view.title), 250, 24, 16.0, [0x10, 0x14, 0x18]) {
+        // Arcade 是纸灯箱（深色字），NeoGeo 是红灯箱（奶油色字）。
+        let marquee_ink = if view.platform == slot_store::Platform::Neogeo {
+            [0xf5, 0xf0, 0xe8]
+        } else {
+            [0x10, 0x14, 0x18]
+        };
+        if let Some(face) = arcade_text_face(&slot_ui::clean_label(&view.title), 250, 24, 16.0, marquee_ink) {
             faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
