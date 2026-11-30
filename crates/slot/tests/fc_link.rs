@@ -355,12 +355,13 @@ fn a_four_pad_room_opens_the_seat_page() {
     a.set_link_capacity(LinkCapacity::Four);
     a.begin_link(0);
     a.accept_room_wire(1, Box::new(NullWire));
+    let rom = slot::rom_id::digest_file(&d.path().join("Games/FC/Mario.nes")).unwrap();
     a.room_peer_game(
         1,
         Some(slot::cable::GameStart {
-            platform: Platform::Fc as u8,
-            core: Core::Nes as u8,
-            rom: Default::default(),
+            platform: Platform::Fc.index() as u8,
+            core: Core::Nes.index() as u8,
+            rom,
             name: "Mario".into(),
         }),
     );

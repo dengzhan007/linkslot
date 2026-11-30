@@ -7981,18 +7981,30 @@ impl App {
             .unwrap_or(&[])
     }
 
+    /// The host's own game identity, for comparing a peer's `GameStart` by
+    /// machine/core/hash instead of the display name.
+    fn host_game_start(&self) -> Option<crate::cable::GameStart> {
+        let cart = self.seated_cart()?;
+        Some(crate::cable::GameStart {
+            platform: self.platform.index() as u8,
+            core: self.core.index() as u8,
+            rom: self.cart_hash(&cart.stem, &cart.rom),
+            name: cart.stem.clone(),
+        })
+    }
+
     /// Host seats that already announced the host's cart, including P1.
     pub fn room_ready_count(&self) -> usize {
         let own = self.seated_cart().map(|cart| cart.stem.as_str());
+        let identity = self.host_game_start();
         1 + self
             .room_peers()
             .iter()
             .filter(|peer| {
-                let name = peer
-                    .game
-                    .as_ref()
-                    .map(|game| game.name.as_str())
-                    .or(peer.game_name.as_deref());
+                if let Some(game) = &peer.game {
+                    return identity.as_ref().is_some_and(|own| own.agrees(game));
+                }
+                let name = peer.game_name.as_deref();
                 own == name
             })
             .count()
@@ -8079,10 +8091,11 @@ impl App {
         let host = self.link_client_id() == Some(0);
         let own = self.seated_cart().map(|cart| cart.stem.as_str());
         let host_game = self.peer_game().cloned();
+        let identity = self.host_game_start();
         let host_mismatch = !host
             && host_game
                 .as_ref()
-                .is_some_and(|game| own != Some(game.name.as_str()));
+                .is_some_and(|game| !identity.as_ref().is_some_and(|own| own.agrees(game)));
         let peers = self.room_peers();
         let connected = if host { peers.len() + 1 } else { 1 };
         let ready = self.room_ready_count();
@@ -8143,24 +8156,35 @@ impl App {
             } else {
                 let peer_seat = seat - 1;
                 peers.iter().find(|peer| peer.seat == peer_seat).map(|peer| {
-                    let game_name = peer
-                        .game
-                        .as_ref()
-                        .map(|game| game.name.as_str())
-                        .or(peer.game_name.as_deref());
-                    let (status, state) = match game_name {
-                        Some(name) if own == Some(name) => (
-                            slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
-                            slot_ui::room_panel::RoomSeatState::Ready,
-                        ),
-                        Some(_) => (
-                            slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
-                            slot_ui::room_panel::RoomSeatState::Mismatch,
-                        ),
-                        None => (
+                    let (status, state) = if let Some(game) = &peer.game {
+                        if identity.as_ref().is_some_and(|own| own.agrees(game)) {
+                            (
+                                slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                                slot_ui::room_panel::RoomSeatState::Ready,
+                            )
+                        } else {
+                            (
+                                slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
+                                slot_ui::room_panel::RoomSeatState::Mismatch,
+                            )
+                        }
+                    } else if let Some(name) = peer.game_name.as_deref() {
+                        if own == Some(name) {
+                            (
+                                slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                                slot_ui::room_panel::RoomSeatState::Ready,
+                            )
+                        } else {
+                            (
+                                slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
+                                slot_ui::room_panel::RoomSeatState::Mismatch,
+                            )
+                        }
+                    } else {
+                        (
                             slot_i18n::t(lang, "device.app.link.room_panel.loading").to_string(),
                             slot_ui::room_panel::RoomSeatState::Loading,
-                        ),
+                        )
                     };
                     slot_ui::room_panel::RoomSeatView {
                         seat,
