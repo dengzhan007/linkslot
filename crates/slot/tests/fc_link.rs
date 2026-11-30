@@ -13,7 +13,17 @@ use slot::app::{App, GameMenu, LinkCapacity, LinkRow};
 use slot_ui::{Draw, TexId};
 use slot::link_radio::{RadioJob, RadioJobs};
 use slot_input::{Action, Btn};
+use slot_retro::LinkChannel;
 use slot_store::{Core, Platform, SlotState};
+
+struct NullWire;
+
+impl LinkChannel for NullWire {
+    fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+    fn try_recv(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
 
 #[derive(Clone, Default)]
 struct RadioLog(Arc<Mutex<Vec<RadioJob>>>);
@@ -277,6 +287,30 @@ fn following_a_famicom_cart_adopts_the_hosts_core() {
 /// SELECT+M → 联机管理 → 开始联机.
 /// A four-pad capacity is a Famicom/fceumm property.  The same flag on a
 /// Game Boy or Nestopia must not promise a port path the core does not have.
+#[test]
+fn a_four_pad_room_opens_the_seat_page() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.accept_room_wire(1, Box::new(NullWire));
+
+    assert!(a.room_panel_open(), "the room page did not open");
+    let view = a.room_panel_view().expect("a four-pad room needs a panel");
+    assert_eq!(view.cards.len(), 4);
+    assert_eq!(view.badge, "2 / 4");
+    assert!(
+        view.action.contains('2'),
+        "the start action lost its player count: {}",
+        view.action
+    );
+    assert!(
+        view.cards[2].status.contains("空") || view.cards[2].status.contains("Empty"),
+        "P3 was not an empty seat: {}",
+        view.cards[2].status
+    );
+}
+
 #[test]
 fn the_host_picker_draws_the_visible_two_four_segment() {
     let d = fc_root("Mario");

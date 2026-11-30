@@ -326,6 +326,14 @@ fn two_sessions_share_a_four_pad_room() {
         join.session.emu().is_some_and(|emu| emu.link_armed()),
         "the joiner room never armed"
     );
+    assert!(
+        !host.session.app().room_panel_open(),
+        "the host room page stayed over the running game"
+    );
+    assert!(
+        !join.session.app().room_panel_open(),
+        "the joiner room page stayed over the running game"
+    );
 
     host.session.app_mut().end_link();
     join.session.app_mut().end_link();

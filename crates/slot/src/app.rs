@@ -383,6 +383,8 @@ const CONTROL_CAPTURE: u8 = 16;
 const CONTROL_CONFIRM: u8 = 17;
 /// 快捷键：确认这个组合键。
 const SHORTCUT_CONFIRM: u8 = 18;
+/// The four-seat Famicom room page.
+const ROOM_PANEL: u8 = 19;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
 /// (`kind 2`) stays the full, static help list.
@@ -7507,6 +7509,9 @@ impl App {
         self.link_capacity = LinkCapacity::Two;
         self.room_started = false;
         self.link_transports.clear();
+        if self.room_panel_open() {
+            self.utility = None;
+        }
         self.sync_link_badge();
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
@@ -7891,6 +7896,7 @@ impl App {
     pub fn accept_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
         self.room_peer_joined(seat, None);
         self.link_transports.push((seat as u16, wire));
+        self.show_room_panel();
     }
 
     pub fn take_link_reload(&mut self) -> Option<(String, &'static str)> {
@@ -7920,6 +7926,9 @@ impl App {
     pub fn start_room(&mut self) {
         if self.link_client_id() == Some(0) && self.link_capacity.is_four() {
             self.room_started = true;
+            if self.room_panel_open() {
+                self.utility = None;
+            }
         }
     }
 
@@ -7935,6 +7944,170 @@ impl App {
             .as_ref()
             .map(|session| session.peers.as_slice())
             .unwrap_or(&[])
+    }
+
+    pub fn room_panel_open(&self) -> bool {
+        matches!(self.utility, Some((ROOM_PANEL, _)))
+    }
+
+    pub fn close_room_panel(&mut self) {
+        if self.room_panel_open() {
+            self.utility = None;
+        }
+    }
+
+    /// Show the four-card room page unless another menu is already open.
+    pub fn show_room_panel(&mut self) {
+        if self.link_active()
+            && self.link_capacity.is_four()
+            && self.utility.is_none()
+            && matches!(self.phase, Phase::Playing { .. })
+        {
+            self.utility = Some((ROOM_PANEL, 0));
+        }
+    }
+
+    /// The four-card room page, when this is a four-pad room.
+    pub fn room_panel_view(&self) -> Option<slot_ui::room_panel::RoomPanelView> {
+        if !self.room_panel_open()
+            || !self.link_capacity.is_four()
+            || !self.link_active()
+        {
+            return None;
+        }
+        let lang = self.language;
+        let host = self.link_client_id() == Some(0);
+        let own = self.seated_cart().map(|cart| cart.stem.as_str());
+        let peers = self.room_peers();
+        let connected = if host { peers.len() + 1 } else { 1 };
+        let own_seat = self.link_client_id().unwrap_or(1).clamp(1, 4) as u8;
+        let mut cards = Vec::with_capacity(4);
+        for seat in 1..=4u8 {
+            let empty = slot_ui::room_panel::RoomSeatView {
+                seat,
+                name: slot_i18n::t(lang, "device.app.link.room_panel.empty_name").to_string(),
+                status: slot_i18n::t(lang, "device.app.link.room_panel.empty_status").to_string(),
+                tag: String::new(),
+                accent: false,
+                state: slot_ui::room_panel::RoomSeatState::Empty,
+            };
+            let card = if seat == 1 {
+                if host {
+                    Some(slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
+                        status: slot_i18n::t(lang, "device.app.link.room_panel.host_status").to_string(),
+                        tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
+                        accent: true,
+                        state: slot_ui::room_panel::RoomSeatState::Ready,
+                    })
+                } else {
+                    Some(slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: self
+                            .link_peer()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                slot_i18n::t(lang, "device.app.link.room_panel.host_name").to_string()
+                            }),
+                        status: slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                        tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_host").to_string(),
+                        accent: false,
+                        state: slot_ui::room_panel::RoomSeatState::Ready,
+                    })
+                }
+            } else if !host && seat == own_seat {
+                Some(slot_ui::room_panel::RoomSeatView {
+                    seat,
+                    name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
+                    status: slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                    tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
+                    accent: true,
+                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                })
+            } else if host {
+                peers.iter().find(|peer| peer.seat == seat).map(|peer| {
+                    let (status, state) = match &peer.game {
+                        Some(game) if own == Some(game.name.as_str()) => (
+                            slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Ready,
+                        ),
+                        Some(_) => (
+                            slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Mismatch,
+                        ),
+                        None => (
+                            slot_i18n::t(lang, "device.app.link.room_panel.loading").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Loading,
+                        ),
+                    };
+                    slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: peer.name.clone().unwrap_or_else(|| {
+                            slot_i18n::t_args(
+                                lang,
+                                "device.app.link.room_panel.player",
+                                &[("seat", seat.to_string().as_str())],
+                            )
+                            .to_string()
+                        }),
+                        status,
+                        tag: String::new(),
+                        accent: false,
+                        state,
+                    }
+                })
+            } else {
+                None
+            };
+            cards.push(card.unwrap_or(empty));
+        }
+        let subtitle = if host {
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.room_panel.subtitle_host",
+                &[("n", connected.to_string().as_str())],
+            )
+        } else {
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.room_panel.subtitle_joiner",
+                &[("seat", own_seat.to_string().as_str())],
+            )
+        };
+        let badge = if host {
+            format!("{connected} / 4")
+        } else {
+            slot_i18n::t(lang, "device.app.link.room_panel.badge_joiner").to_string()
+        };
+        Some(slot_ui::room_panel::RoomPanelView {
+            title: slot_i18n::t(lang, "device.app.link.room_panel.title").to_string(),
+            subtitle,
+            badge,
+            badge_warm: host && connected < 4,
+            cards,
+            action: if host {
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_panel.action_host",
+                    &[("n", connected.to_string().as_str())],
+                )
+                .to_string()
+            } else {
+                String::new()
+            },
+            status: if host {
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_panel.status_host",
+                    &[("n", connected.to_string().as_str())],
+                )
+                .to_string()
+            } else {
+                slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
+            },
+            hint: slot_i18n::t(lang, "device.app.link.room_panel.hint").to_string(),
+        })
     }
 
     /// A host accepted a joiner for `seat`.
@@ -7977,6 +8150,9 @@ impl App {
         } else {
             LinkCapacity::Two
         };
+        if capacity >= 4 {
+            self.show_room_panel();
+        }
     }
 
     /// A peer announced its game (or stopped it).
@@ -8425,6 +8601,19 @@ impl App {
         let Some((kind, index)) = self.utility else {
             return;
         };
+        if kind == ROOM_PANEL {
+            match action {
+                Action::GbaDown(Btn::A) if self.link_client_id() == Some(0) => {
+                    self.start_room();
+                    self.utility = None;
+                }
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu | Action::Polaroids => {
+                    self.utility = None;
+                }
+                _ => {}
+            }
+            return;
+        }
         if kind == SHORTCUT_CAPTURE {
             self.capture_shortcut_input(action);
             return;
@@ -8819,6 +9008,11 @@ impl App {
         let (kind, index) = self.utility?;
         let lang = self.language;
         Some(match kind {
+            ROOM_PANEL => (
+                slot_i18n::t(lang, "device.app.link.room_panel.title").into(),
+                Vec::new(),
+                0,
+            ),
             14 => (
                 slot_i18n::t(lang, "device.app.link_band.title").into(),
                 vec![
@@ -22291,6 +22485,7 @@ impl App {
                         );
                         self.room_peer_joined(seat, None);
                         self.link_transports.push((seat as u16, Box::new(link)));
+                        self.show_room_panel();
                         self.game_menu = Some(GameMenu::Linked {
                             role: LinkRow::Host,
                             worked: self.now(),

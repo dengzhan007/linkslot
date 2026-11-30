@@ -159,6 +159,7 @@ pub struct Frontend {
         Option<String>,
         Option<(usize, usize, bool)>,
         Option<(usize, usize)>,
+        Option<slot_ui::room_panel::RoomPanelView>,
     )>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
@@ -3197,6 +3198,7 @@ impl Frontend {
             }
         }
         if let Some(content) = self.session.app().utility_text() {
+            let room_panel = self.session.app().room_panel_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -3222,9 +3224,12 @@ impl Frontend {
                 menu_mode,
                 band_state,
                 content_menu,
+                room_panel.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().link_band_menu_open() {
+                let face = if let Some(room) = &room_panel {
+                    slot_ui::room_panel::room_panel(room)
+                } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {
@@ -4031,6 +4036,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         screen.draw(&mut self.draws);
         self.draw_guide(compositor);
         if let Some(content) = self.session.app().utility_text() {
+            let room_panel = self.session.app().room_panel_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -4056,9 +4062,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 menu_mode,
                 band_state,
                 content_menu,
+                room_panel.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().link_band_menu_open() {
+                let face = if let Some(room) = &room_panel {
+                    slot_ui::room_panel::room_panel(room)
+                } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {

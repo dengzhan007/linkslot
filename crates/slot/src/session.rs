@@ -1534,6 +1534,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             let (seat, wire) = self.room_wires.remove(0);
             if let Some(emu) = &self.emu {
+                self.app.close_room_panel();
                 emu.enable_four_player(true);
                 emu.begin_room_client(
                     seat,
