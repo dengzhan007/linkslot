@@ -155,7 +155,21 @@ impl Surface for HostSurface {
     }
 
     fn swap(&mut self) -> Result<(), GfxError> {
-        self.gl_surface.swap_buffers(&self.context).map_err(err)
+        let swapped = self.gl_surface.swap_buffers(&self.context).map_err(err);
+        #[cfg(windows)]
+        {
+            // Make DWM pick up the just-presented buffer.  Without this a
+            // window in a four-instance room can keep its old composed frame
+            // even though the GL surface has advanced.
+            #[link(name = "dwmapi")]
+            extern "system" {
+                fn DwmFlush() -> i32;
+            }
+            unsafe {
+                let _ = DwmFlush();
+            }
+        }
+        swapped
     }
 
     fn proc_address(&self, name: &str) -> *const c_void {
