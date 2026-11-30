@@ -60,6 +60,8 @@ pub struct Session {
     /// When the host first had a peer to collect, so three joiners can say
     /// which game they are on before the room hands the wires over.
     room_join_at: Option<Instant>,
+    /// The last roster broadcast to a joiner, so it is only sent on change.
+    room_roster_sent: Option<Vec<crate::cable::RoomRosterEntry>>,
     /// A Famicom joiner's socket waiting for the host's SEAT packet.
     pending_seat: Option<PendingSeat>,
     /// A cable is attached to the game that is running.
@@ -161,6 +163,7 @@ impl Session {
             room_attached: false,
             room_announced: None,
             room_join_at: None,
+            room_roster_sent: None,
             pending_seat: None,
             link_attached: false,
             link_handshake: None,
@@ -1429,6 +1432,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_wires.clear();
             self.room_announced = None;
             self.room_join_at = None;
+            self.room_roster_sent = None;
             return;
         }
 
@@ -1459,6 +1463,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 } else {
                     self.app.set_peer_game(Some(start));
                 }
+            } else if let Some(entries) = crate::cable::decode_roster(&frame) {
+                self.app.apply_room_roster(&entries);
             } else if crate::cable::is_room_end(&frame) {
                 self.app.room_peer_lost(seat);
             }
@@ -1475,6 +1481,31 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         self.room_announced = Some((own.rom, own.core));
+
+        if self.app.link_client_id() == Some(0) {
+            let roster: Vec<crate::cable::RoomRosterEntry> = self
+                .app
+                .room_peers()
+                .iter()
+                .map(|peer| crate::cable::RoomRosterEntry {
+                    seat: peer.seat,
+                    name: peer.name.clone().unwrap_or_default(),
+                    game: peer
+                        .game
+                        .as_ref()
+                        .map(|game| game.name.clone())
+                        .or_else(|| peer.game_name.clone())
+                        .unwrap_or_default(),
+                })
+                .collect();
+            if self.room_roster_sent.as_ref() != Some(&roster) {
+                let packet = crate::cable::roster_packet(&roster);
+                for (_, wire) in &mut self.room_wires {
+                    wire.send(NETPACKET_RELIABLE, &packet);
+                }
+                self.room_roster_sent = Some(roster);
+            }
+        }
 
         if self.app.link_client_id() == Some(0) {
             if !self.app.room_started() {
@@ -1559,6 +1590,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_wires.clear();
         self.room_announced = None;
         self.room_join_at = None;
+        self.room_roster_sent = None;
         self.bridge_link(|app| app.end_link());
     }
 

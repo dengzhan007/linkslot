@@ -288,6 +288,53 @@ fn following_a_famicom_cart_adopts_the_hosts_core() {
 /// A four-pad capacity is a Famicom/fceumm property.  The same flag on a
 /// Game Boy or Nestopia must not promise a port path the core does not have.
 #[test]
+fn a_joiner_roster_fills_the_other_seats() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(1);
+    a.apply_room_roster(&[slot::cable::RoomRosterEntry {
+        seat: 2,
+        name: "客厅机".into(),
+        game: "Mario".into(),
+    }]);
+    a.show_room_panel();
+
+    let view = a.room_panel_view().expect("joiner room page");
+    let p2 = view.cards.iter().find(|card| card.seat == 2).unwrap();
+    assert_eq!(p2.name, "客厅机");
+    assert!(
+        p2.status.contains("就绪") || p2.status.contains("Ready"),
+        "the roster game was not shown as ready: {}",
+        p2.status
+    );
+}
+
+#[test]
+fn a_different_host_cart_offers_the_follow_action() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(1);
+    a.set_peer_game(Some(slot::cable::GameStart {
+        platform: Platform::Fc as u8,
+        core: Core::Nes as u8,
+        rom: Default::default(),
+        name: "Contra".into(),
+    }));
+    a.show_room_panel();
+
+    let view = a.room_panel_view().expect("joiner room page");
+    let host = view.cards.iter().find(|card| card.seat == 1).unwrap();
+    assert_eq!(host.state, slot_ui::room_panel::RoomSeatState::Mismatch);
+    assert!(
+        view.action.contains("跟随") || view.action.contains("Follow"),
+        "the mismatch page did not offer following: {}",
+        view.action
+    );
+}
+
+#[test]
 fn a_four_pad_room_opens_the_seat_page() {
     let d = fc_root("Mario");
     let (mut a, _log) = playing_fc(d.path(), "Mario");

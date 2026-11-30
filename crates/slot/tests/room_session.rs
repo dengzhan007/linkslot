@@ -190,6 +190,18 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         }
     }
 
+    for pass in &joiners {
+        assert!(
+            pass.session.app().room_peers().len() >= 2,
+            "a joiner did not receive the host's roster: {:?}",
+            pass.session
+                .app()
+                .room_peers()
+                .iter()
+                .map(|peer| peer.seat)
+                .collect::<Vec<_>>()
+        );
+    }
     host.session.app_mut().end_link();
     for pass in &mut joiners {
         pass.session.app_mut().end_link();

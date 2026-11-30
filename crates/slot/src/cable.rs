@@ -46,6 +46,8 @@ const KIND_SEAT: u8 = 0x21;
 const KIND_SEAT_LOST: u8 = 0x22;
 /// Host → every joiner: the room is over.
 const KIND_ROOM_END: u8 = 0x23;
+/// Host → every joiner: who is connected, and which cart they announced.
+const KIND_ROSTER: u8 = 0x24;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum FollowRefusal {
@@ -187,6 +189,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_SEAT)
             | Some(&KIND_SEAT_LOST)
             | Some(&KIND_ROOM_END)
+            | Some(&KIND_ROSTER)
     )
 }
 
@@ -244,6 +247,63 @@ pub fn decode_seat_lost(buf: &[u8]) -> Option<u8> {
         return None;
     }
     Some(buf[1])
+}
+
+/// One connected seat on the host's roster.  The joiner page cannot see the
+/// other joiners otherwise: each one only owns a single star-topology socket.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RoomRosterEntry {
+    pub seat: u8,
+    pub name: String,
+    pub game: String,
+}
+
+pub const ROSTER_NAME_MAX: usize = 24;
+
+/// Host → every joiner: the connected P2–P4 seats and the carts they announced.
+pub fn roster_packet(entries: &[RoomRosterEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + entries.len() * (2 + ROSTER_NAME_MAX + 1 + GAME_NAME_MAX));
+    out.push(KIND_ROSTER);
+    out.push(entries.len().min(4) as u8);
+    for entry in entries.iter().take(4) {
+        out.push(entry.seat);
+        let name = entry.name.as_bytes();
+        let name = &name[..name.len().min(ROSTER_NAME_MAX)];
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        let game = entry.game.as_bytes();
+        let game = &game[..game.len().min(GAME_NAME_MAX)];
+        out.push(game.len() as u8);
+        out.extend_from_slice(game);
+    }
+    out
+}
+
+pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
+    if buf.len() < 2 || buf[0] != KIND_ROSTER {
+        return None;
+    }
+    let count = buf[1] as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut at = 2;
+    for _ in 0..count {
+        let seat = *buf.get(at)?;
+        at += 1;
+        let name_len = *buf.get(at)? as usize;
+        at += 1;
+        let name = std::str::from_utf8(buf.get(at..at + name_len)?).ok()?.to_string();
+        at += name_len;
+        let game_len = *buf.get(at)? as usize;
+        at += 1;
+        let game = std::str::from_utf8(buf.get(at..at + game_len)?).ok()?.to_string();
+        at += game_len;
+        out.push(RoomRosterEntry { seat, name, game });
+    }
+    (at == buf.len()).then_some(out)
+}
+
+pub fn is_roster(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROSTER)
 }
 
 pub fn room_end_packet() -> [u8; 1] {
@@ -710,5 +770,26 @@ mod tests {
 
         assert!(is_control(&room_end_packet()));
         assert!(is_room_end(&room_end_packet()));
+    }
+
+    #[test]
+    fn a_room_roster_round_trips() {
+        let entries = vec![
+            RoomRosterEntry {
+                seat: 2,
+                name: "客厅机".into(),
+                game: "Mario".into(),
+            },
+            RoomRosterEntry {
+                seat: 3,
+                name: String::new(),
+                game: "Contra".into(),
+            },
+        ];
+        let packet = roster_packet(&entries);
+        assert!(is_control(&packet));
+        assert!(is_roster(&packet));
+        assert_eq!(decode_roster(&packet), Some(entries));
+        assert!(decode_roster(&[KIND_ROSTER, 1, 2]).is_none());
     }
 }
