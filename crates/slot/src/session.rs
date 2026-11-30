@@ -1457,6 +1457,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         for (seat, frame) in frames {
             if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
                 self.app.set_room_seat(assigned, capacity);
+            } else if let Some(name) = crate::cable::decode_name(&frame) {
+                if self.app.link_client_id() == Some(0) {
+                    self.app.room_peer_joined(seat, Some(&name));
+                } else {
+                    self.app.set_link_peer(&name);
+                }
             } else if let Some(start) = crate::cable::decode_game_start(&frame) {
                 if self.app.link_client_id() == Some(0) {
                     self.app.room_peer_game(seat, Some(start));
@@ -1467,6 +1473,26 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 self.app.apply_room_roster(&entries);
             } else if crate::cable::is_room_end(&frame) {
                 self.app.room_peer_lost(seat);
+            }
+        }
+
+        if self.app.link_client_id() == Some(0) {
+            if let Some(seat) = self.app.take_room_kick() {
+                if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
+                    self.room_wires.remove(at);
+                    let lost = crate::cable::seat_lost_packet(seat);
+                    for (_, wire) in &mut self.room_wires {
+                        wire.send(NETPACKET_RELIABLE, &lost);
+                    }
+                    self.app.room_peer_lost(seat);
+                    self.room_roster_sent = None;
+                    self.room_join_at = if self.room_wires.is_empty() {
+                        None
+                    } else {
+                        self.room_join_at
+                    };
+                    crate::link_log::debug(format!("room: host removed seat {seat}"));
+                }
             }
         }
 
@@ -1481,6 +1507,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         self.room_announced = Some((own.rom, own.core));
+        let device = self
+            .app
+            .root()
+            .map(crate::linkcfg::read_device_name)
+            .unwrap_or_else(crate::linkcfg::default_device_name);
+        let name_packet = crate::cable::name_packet(&device);
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &name_packet);
+        }
 
         if self.app.link_client_id() == Some(0) {
             let roster: Vec<crate::cable::RoomRosterEntry> = self

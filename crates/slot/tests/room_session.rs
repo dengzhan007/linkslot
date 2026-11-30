@@ -185,6 +185,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
                 .collect::<Vec<_>>()
         );
         host.step();
+        host.session.app_mut().start_room();
         for pass in &mut joiners {
             pass.step();
         }
@@ -268,6 +269,7 @@ fn a_delayed_seat_still_joins_the_room() {
             "a delayed SEAT never reached the room"
         );
         host.step();
+        host.session.app_mut().start_room();
         join.step();
     }
 
@@ -327,6 +329,7 @@ fn two_sessions_share_a_four_pad_room() {
             join.session.emu().map(|emu| emu.linked_frames())
         );
         host.step();
+        host.session.app_mut().start_room();
         join.step();
     }
 

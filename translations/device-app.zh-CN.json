@@ -129,6 +129,8 @@
     "device.app.link.room_panel.tag_own": "本机",
     "device.app.link.room_panel.tag_host": "主机",
     "device.app.link.room_panel.status_host": "当前可开始：{n} 人",
+    "device.app.link.room_panel.waiting_ready": "至少要有 1 台副机就绪才能开始",
+    "device.app.link.room_panel.hint_host": "B 返回游戏 · Y 移除选中玩家",
     "device.app.link.room_panel.follow": "A 跟随主机",
     "device.app.link.room_panel.mismatch_host": "主机在玩《{name}》",
     "device.app.link.room_panel.status_joiner": "正在等待主机开始…",

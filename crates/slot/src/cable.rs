@@ -48,6 +48,10 @@ const KIND_SEAT_LOST: u8 = 0x22;
 const KIND_ROOM_END: u8 = 0x23;
 /// Host → every joiner: who is connected, and which cart they announced.
 const KIND_ROSTER: u8 = 0x24;
+/// Either side → the other: the device name, used by the room page before the
+/// per-seat cable hello has been pumped.
+const KIND_NAME: u8 = 0x25;
+pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum FollowRefusal {
@@ -190,6 +194,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_SEAT_LOST)
             | Some(&KIND_ROOM_END)
             | Some(&KIND_ROSTER)
+            | Some(&KIND_NAME)
     )
 }
 
@@ -304,6 +309,31 @@ pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
 
 pub fn is_roster(buf: &[u8]) -> bool {
     buf.first() == Some(&KIND_ROSTER)
+}
+
+pub fn name_packet(name: &str) -> Vec<u8> {
+    let bytes = name.as_bytes();
+    let len = bytes.len().min(NAME_MAX);
+    let mut out = Vec::with_capacity(2 + len);
+    out.push(KIND_NAME);
+    out.push(len as u8);
+    out.extend_from_slice(&bytes[..len]);
+    out
+}
+
+pub fn decode_name(buf: &[u8]) -> Option<String> {
+    if buf.len() < 2 || buf[0] != KIND_NAME {
+        return None;
+    }
+    let len = buf[1] as usize;
+    if len > NAME_MAX || buf.len() != 2 + len {
+        return None;
+    }
+    std::str::from_utf8(&buf[2..]).ok().map(str::to_string)
+}
+
+pub fn is_name(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_NAME)
 }
 
 pub fn room_end_packet() -> [u8; 1] {
@@ -791,5 +821,14 @@ mod tests {
         assert!(is_roster(&packet));
         assert_eq!(decode_roster(&packet), Some(entries));
         assert!(decode_roster(&[KIND_ROSTER, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn a_room_device_name_round_trips() {
+        let packet = name_packet("客厅机");
+        assert!(is_control(&packet));
+        assert!(is_name(&packet));
+        assert_eq!(decode_name(&packet).as_deref(), Some("客厅机"));
+        assert!(decode_name(&[KIND_NAME, 4, b'a']).is_none());
     }
 }

@@ -48,6 +48,8 @@ pub struct RoomPanelView {
     pub status: String,
     /// Bottom hint, e.g. "B 返回游戏".
     pub hint: String,
+    /// 0..=3, the card with the golden selection ring (host only).
+    pub selected: usize,
 }
 
 const SIDE: f32 = 28.0;
@@ -83,6 +85,17 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
         let row = index / 2;
         let x = SIDE + col as f32 * (CARD_W + CARD_GAP);
         let y = CARD_TOP + row as f32 * (CARD_H + CARD_GAP);
+        if view.selected == index {
+            sw::fill_round(
+                &mut face,
+                x - 3.0,
+                y - 3.0,
+                CARD_W + 6.0,
+                CARD_H + 6.0,
+                CARD_RADIUS + 3.0,
+                [0xC9, 0xA8, 0x6A, 0xFF],
+            );
+        }
         let seat = view.cards.get(index).cloned().unwrap_or_else(|| RoomSeatView {
             seat: (index + 1) as u8,
             name: String::new(),

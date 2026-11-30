@@ -292,9 +292,9 @@ fn a_joiner_roster_fills_the_other_seats() {
     let d = fc_root("Mario");
     let (mut a, _log) = playing_fc(d.path(), "Mario");
     a.set_link_capacity(LinkCapacity::Four);
-    a.begin_link(1);
+    a.begin_link(2);
     a.apply_room_roster(&[slot::cable::RoomRosterEntry {
-        seat: 2,
+        seat: 1,
         name: "客厅机".into(),
         game: "Mario".into(),
     }]);
@@ -341,6 +341,15 @@ fn a_four_pad_room_opens_the_seat_page() {
     a.set_link_capacity(LinkCapacity::Four);
     a.begin_link(0);
     a.accept_room_wire(1, Box::new(NullWire));
+    a.room_peer_game(
+        1,
+        Some(slot::cable::GameStart {
+            platform: Platform::Fc as u8,
+            core: Core::Nes as u8,
+            rom: Default::default(),
+            name: "Mario".into(),
+        }),
+    );
 
     assert!(a.room_panel_open(), "the room page did not open");
     let view = a.room_panel_view().expect("a four-pad room needs a panel");
@@ -356,6 +365,10 @@ fn a_four_pad_room_opens_the_seat_page() {
         "P3 was not an empty seat: {}",
         view.cards[2].status
     );
+
+    a.apply(Action::GbaDown(Btn::Right));
+    a.apply(Action::GbaDown(Btn::Y));
+    assert_eq!(a.take_room_kick(), Some(1), "Y did not remove P2");
 }
 
 #[test]
