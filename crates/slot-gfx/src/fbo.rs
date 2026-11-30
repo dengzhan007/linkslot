@@ -245,33 +245,6 @@ impl Compositor {
         self.shake = dx;
     }
 
-    /// Read the final composition from the window framebuffer.  Used by the
-    /// Windows host's software present path when a GL swap chain stops
-    /// presenting after a room starts.
-    pub fn read_default_frame(&self, window: (u32, u32)) -> Vec<u8> {
-        let (w, h) = window;
-        let stride = w as usize * 4;
-        let mut buf = vec![0u8; stride * h as usize];
-        unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
-            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
-            gl::ReadPixels(
-                0,
-                0,
-                w as i32,
-                h as i32,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                buf.as_mut_ptr() as *mut std::ffi::c_void,
-            );
-        }
-        let mut top_down = Vec::with_capacity(buf.len());
-        for row in buf.chunks_exact(stride).rev() {
-            top_down.extend_from_slice(row);
-        }
-        top_down
-    }
-
     pub fn read_frame(&self) -> Vec<u8> {
         let (w, h) = self.size;
         let stride = w as usize * 4;
