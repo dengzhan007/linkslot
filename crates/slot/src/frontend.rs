@@ -1427,6 +1427,11 @@ impl Frontend {
                 band_blocks.push((block_tex, block_w, block_h));
             }
         }
+        let link_capacity = faces
+            .link_capacity
+            .into_iter()
+            .map(&mut up)
+            .collect::<Vec<_>>();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
         let cart_delete = up(faces.cart_delete);
@@ -1467,6 +1472,7 @@ impl Frontend {
         app.set_core_running_face((running, running_w, running_h));
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
+        app.set_link_capacity_faces(link_capacity);
         app.set_link_mode_faces(modes);
         app.set_link_band_faces(bands);
         app.set_link_band_blocks(band_blocks);
@@ -4610,6 +4616,7 @@ struct UiFaces {
     core_running: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
+    link_capacity: [UndoFace; 2],
     link_modes: Vec<UndoFace>,
     link_bands: Vec<UndoFace>,
     linked: UndoFace,
@@ -4740,6 +4747,10 @@ impl UiFaces {
                 hint_face("A", slot_i18n::t(lang, "device.app.core.swap")),
             ],
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text(lang))).collect(),
+            link_capacity: [
+                slot_ui::capacity_face(false, lang),
+                slot_ui::capacity_face(true, lang),
+            ],
             link_modes: [
                 "device.app.link.mode_hotspot",
                 "device.app.link.mode_wifi",

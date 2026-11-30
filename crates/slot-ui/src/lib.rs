@@ -92,7 +92,8 @@ pub use hud::{
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
 pub use link_art::{
-    link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
+    capacity_face, link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,
+    CAPACITY_H, CAPACITY_W, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
     ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CLICKS_H, CLICKS_W, CLICKS_X, CLICKS_Y, PLUG_H,
     PLUG_TIP_X, PLUG_W, PORT_H, PORT_W, PORT_Y,
 };

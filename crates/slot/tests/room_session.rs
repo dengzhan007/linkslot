@@ -158,6 +158,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         joiners.push(pass);
         roots.push(root);
     }
+    host.session.app_mut().start_room();
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -226,6 +227,7 @@ fn two_sessions_share_a_four_pad_room() {
     let (host_wire, join_wire) = wire_pair();
     host.session.app_mut().accept_room_wire(1, host_wire);
     join.session.app_mut().accept_room_wire(1, join_wire);
+    host.session.app_mut().start_room();
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while host

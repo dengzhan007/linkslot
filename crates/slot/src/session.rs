@@ -1371,6 +1371,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_announced = Some((own.rom, own.core));
 
         if self.app.link_client_id() == Some(0) {
+            if !self.app.room_started() {
+                return;
+            }
             if self.room_wires.is_empty() {
                 self.room_join_at = None;
             } else if self.room_join_at.is_none() {

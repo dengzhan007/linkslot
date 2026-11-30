@@ -339,6 +339,8 @@ enum LinkAdminRow {
     PeerGame,
     /// The joiner may re-ask to join the host's game after declining once.
     Follow,
+    /// The host starts a four-pad room once the seats it wants are ready.
+    StartRoom,
     Start,
     Stop,
     Back,
@@ -2147,6 +2149,8 @@ pub struct App {
     link_reload: Option<(String, &'static str)>,
     reload: Option<Reload>,
     link_menu_faces: Vec<(TexId, u32, u32)>,
+    /// `[2 人, 4 人]` segmented faces for the Famicom host picker.
+    link_capacity_faces: Vec<(TexId, u32, u32)>,
     link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
@@ -2230,6 +2234,8 @@ pub struct App {
     link_player: Option<u8>,
     /// Two pads on every machine except a Famicom four-pad room.
     link_capacity: LinkCapacity,
+    /// Host asked the four-pad room to start; joiners wait for this.
+    room_started: bool,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -3059,6 +3065,7 @@ impl App {
             link_reload: None,
             reload: None,
             link_menu_faces: Vec::new(),
+            link_capacity_faces: Vec::new(),
             link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
@@ -3109,6 +3116,7 @@ impl App {
             palette_pending: None,
             link_player: None,
             link_capacity: LinkCapacity::Two,
+            room_started: false,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -6926,6 +6934,7 @@ impl App {
             capacity: self.link_capacity,
             peers: Vec::new(),
         });
+        self.room_started = false;
         // A session knows which half of the cable it is as soon as it opens:
         // the cable path needs that before the next cart opens its core, and
         // gpSP's netpacket half has no such notion.
@@ -7496,6 +7505,7 @@ impl App {
         self.link = None;
         self.link_player = None;
         self.link_capacity = LinkCapacity::Two;
+        self.room_started = false;
         self.link_transports.clear();
         self.sync_link_badge();
         self.radio.ask(RadioJob::Down);
@@ -7900,6 +7910,17 @@ impl App {
             session.capacity = capacity;
         }
         self.link_capacity = capacity;
+    }
+
+    pub fn room_started(&self) -> bool {
+        self.room_started
+    }
+
+    /// The host pressed A on the room page.
+    pub fn start_room(&mut self) {
+        if self.link_client_id() == Some(0) && self.link_capacity.is_four() {
+            self.room_started = true;
+        }
     }
 
     /// Whether this session should open the Famicom for four pads.
@@ -8713,6 +8734,15 @@ impl App {
                     }
                 }
             }
+            if capacity.is_four() && host && !self.room_started {
+                let ready = peers.len() + 1;
+                rows.push(slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_start",
+                    &[("n", ready.to_string().as_str())],
+                ));
+                kinds.push(LinkAdminRow::StartRoom);
+            }
             rows.push(slot_i18n::t(lang, "device.app.link.disconnect").to_string());
             kinds.push(LinkAdminRow::Stop);
         } else {
@@ -8752,6 +8782,10 @@ impl App {
                         self.hud.toast(Toast::NoLink, self.now());
                     }
                 }
+            }
+            Some(LinkAdminRow::StartRoom) => {
+                self.start_room();
+                self.utility = None;
             }
             Some(LinkAdminRow::Stop) => {
                 // Ask before dropping a peer: the page opens the same question
@@ -15195,6 +15229,10 @@ impl App {
         self.link_menu_faces = faces;
     }
 
+    pub fn set_link_capacity_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_capacity_faces = faces;
+    }
+
     pub fn set_link_mode_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
         self.link_mode_faces = faces;
     }
@@ -16946,6 +16984,25 @@ impl App {
                 sprites,
                 out,
             );
+        }
+        if matches!(menu, GameMenu::Pick(LinkRow::Host))
+            && self.platform == Platform::Fc
+            && self.core == Core::Nes
+        {
+            if let Some((tex, w, h)) = self
+                .link_capacity_faces
+                .get(self.link_capacity.is_four() as usize)
+                .copied()
+            {
+                out.push(Draw::Tex {
+                    x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                    y: 2.0,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
         }
         let line = match menu {
             GameMenu::Pick(role) => self.link_menu_faces.get(role.index()).copied(),

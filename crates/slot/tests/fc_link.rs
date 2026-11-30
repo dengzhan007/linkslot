@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use slot::app::{App, GameMenu, LinkCapacity, LinkRow};
+use slot_ui::{Draw, TexId};
 use slot::link_radio::{RadioJob, RadioJobs};
 use slot_input::{Action, Btn};
 use slot_store::{Core, Platform, SlotState};
@@ -276,6 +277,31 @@ fn following_a_famicom_cart_adopts_the_hosts_core() {
 /// SELECT+M → 联机管理 → 开始联机.
 /// A four-pad capacity is a Famicom/fceumm property.  The same flag on a
 /// Game Boy or Nestopia must not promise a port path the core does not have.
+#[test]
+fn the_host_picker_draws_the_visible_two_four_segment() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    let two = TexId::from_raw(901);
+    let four = TexId::from_raw(902);
+    a.set_link_capacity_faces(vec![(two, 210, 42), (four, 210, 42)]);
+
+    a.apply(Action::GameMenu);
+    let mut out = Vec::new();
+    a.draw(&mut out);
+    assert!(
+        out.iter().any(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == two)),
+        "the host picker did not draw the 2P side of the segment"
+    );
+
+    a.apply(Action::GbaDown(Btn::X));
+    let mut out = Vec::new();
+    a.draw(&mut out);
+    assert!(
+        out.iter().any(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == four)),
+        "X did not switch the visible segment to 4P"
+    );
+}
+
 #[test]
 fn a_four_pad_capacity_only_opens_the_famicom_on_fceumm() {
     let d = fc_root("Mario");
