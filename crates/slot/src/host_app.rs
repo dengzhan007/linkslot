@@ -17,7 +17,6 @@ struct Slot {
     input: HostInput,
     last_frame: Instant,
     room_started_was: bool,
-    last_nudge: Instant,
 }
 
 impl Slot {
@@ -28,7 +27,6 @@ impl Slot {
             input: HostInput::new(),
             last_frame: Instant::now(),
             room_started_was: false,
-            last_nudge: Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -51,28 +49,20 @@ impl Slot {
         // host in a room could then look frozen on a menu while its inputs
         // already reached the joiners.
         self.frontend.advance(&mut self.input);
-        self.frontend.render(compositor, surface.window_size());
-        let swap = Instant::now();
-        let swapped = surface.swap();
-        slot::latency::swapped(swap.elapsed().as_secs_f64() * 1000.0);
-        if let Err(e) = swapped {
-            eprintln!("slot: {e}");
-            events.exit();
-            return;
-        }
+        let window = surface.window_size();
+        self.frontend.render(compositor, window);
+        // Software presentation: read the finished composition and paint it
+        // with GDI.  This avoids a GL swap chain that can stop presenting on
+        // one of four Windows instances.
+        let began = Instant::now();
+        let pixels = compositor.read_default_frame(window);
+        surface.present_rgba(window.0, window.1, &pixels);
+        slot::latency::swapped(began.elapsed().as_secs_f64() * 1000.0);
         surface.request_redraw();
         if self.frontend.restarting() {
             self.frontend.restart();
         }
-        let started = self.frontend.room_started();
-        if started && !self.room_started_was {
-            // The room page has just been replaced by the game.  DWM can
-            // keep displaying the old composed page on Windows; one
-            // visibility change makes it pick up the new frame.
-            surface.nudge_present();
-            self.last_nudge = Instant::now();
-        }
-        self.room_started_was = started;
+        self.room_started_was = self.frontend.room_started();
         if self.frontend.powering_off() {
             self.frontend.poweroff();
             events.exit();
