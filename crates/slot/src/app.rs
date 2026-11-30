@@ -7969,9 +7969,7 @@ impl App {
             && self.room_all_ready()
         {
             self.room_started = true;
-            if self.room_panel_open() {
-                self.utility = None;
-            }
+            self.utility = None;
         }
     }
 
@@ -14406,7 +14404,7 @@ impl App {
         // starts.  Some input paths (notably A to become ready) used to clear
         // the utility slot, which dropped the joiner back to its own game
         // screen before the match existed.
-        if self.link_client_id().is_some()
+        if self.link_client_id().is_some_and(|id| id != 0)
             && self.link_capacity.is_four()
             && self.link_active()
             && !self.room_started
