@@ -15,6 +15,7 @@ struct Slot {
     gfx: Option<(HostSurface, Compositor)>,
     frontend: Frontend,
     input: HostInput,
+    last_frame: Instant,
 }
 
 impl Slot {
@@ -23,6 +24,41 @@ impl Slot {
             gfx: None,
             frontend: Frontend::boot(Box::new(SimPlatform::new())),
             input: HostInput::new(),
+            last_frame: Instant::now(),
+        }
+    }
+
+    /// Draw and advance one frame.  This is deliberately not tied only to
+    /// `RedrawRequested`: Windows can stop delivering that event for an
+    /// occluded window while the emulator keeps running and its input still
+    /// reaches the link peers.  The event loop's `about_to_wait` also ticks,
+    /// so the picture cannot freeze behind a still-live game.
+    fn tick(&mut self, events: &ActiveEventLoop) {
+        let Some((surface, compositor)) = self.gfx.as_mut() else {
+            return;
+        };
+        if self.last_frame.elapsed() < FRAME {
+            surface.request_redraw();
+            return;
+        }
+        self.last_frame = Instant::now();
+        self.frontend.render(compositor, surface.window_size());
+        let swap = Instant::now();
+        let swapped = surface.swap();
+        slot::latency::swapped(swap.elapsed().as_secs_f64() * 1000.0);
+        if let Err(e) = swapped {
+            eprintln!("slot: {e}");
+            events.exit();
+            return;
+        }
+        surface.request_redraw();
+        self.frontend.advance(&mut self.input);
+        if self.frontend.restarting() {
+            self.frontend.restart();
+        }
+        if self.frontend.powering_off() {
+            self.frontend.poweroff();
+            events.exit();
         }
     }
 }
@@ -47,54 +83,30 @@ impl ApplicationHandler for Slot {
         self.gfx = Some((surface, compositor));
     }
 
-    fn about_to_wait(&mut self, _events: &ActiveEventLoop) {
-        // The game loop is driven by RedrawRequested, which Windows can stop
-        // delivering for an occluded window.  Keep one request alive so the
-        // next focus/occlusion change repaints the current frame.
-        if let Some((surface, _)) = &self.gfx {
-            surface.request_redraw();
-        }
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.tick(events);
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.input.on_window_event(&event);
-        let Some((surface, compositor)) = self.gfx.as_mut() else {
-            return;
-        };
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Resized(size) => surface.resize(size),
+            WindowEvent::Resized(size) => {
+                if let Some((surface, _)) = self.gfx.as_mut() {
+                    surface.resize(size);
+                }
+            }
             // An occluded window stops receiving RedrawRequested while the
             // game keeps running (a link peer is a good example).  Ask for a
             // fresh frame as soon as it comes back instead of leaving the
             // last pre-link picture on screen.
             WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
-                surface.request_redraw();
+                if let Some((surface, _)) = self.gfx.as_mut() {
+                    surface.request_redraw();
+                }
             }
             WindowEvent::RedrawRequested => {
-                let began = Instant::now();
-                self.frontend.render(compositor, surface.window_size());
-                let swap = std::time::Instant::now();
-                let swapped = surface.swap();
-                slot::latency::swapped(swap.elapsed().as_secs_f64() * 1000.0);
-                if let Err(e) = swapped {
-                    eprintln!("slot: {e}");
-                    events.exit();
-                    return;
-                }
-                surface.request_redraw();
-                self.frontend.advance(&mut self.input);
-                if self.frontend.restarting() {
-                    self.frontend.restart();
-                }
-                if self.frontend.powering_off() {
-                    self.frontend.poweroff();
-                    events.exit();
-                    return;
-                }
-                if let Some(left) = FRAME.checked_sub(began.elapsed()) {
-                    std::thread::sleep(left);
-                }
+                self.tick(events);
             }
             _ => {}
         }
