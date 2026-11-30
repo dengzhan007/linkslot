@@ -230,7 +230,7 @@ pub const INTRO_TRACK: [u8; 3] = [0x3a, 0x3a, 0x42];
 /// 的卡内布局一致。`W/H` 是可见文字区，`PX` 是字号，`HOLD_MS` 是长按 B 的门槛。
 pub(crate) const ARCADE_INTRO_PX: f32 = 12.0;
 pub(crate) const ARCADE_INTRO_W: u32 = 340;
-pub(crate) const ARCADE_INTRO_H: u32 = 56;
+pub(crate) const ARCADE_INTRO_H: u32 = 74;
 pub(crate) const ARCADE_INTRO_HOLD_MS: u64 = 420;
 
 /// 简介框一次能显示的行数（行高取字体度量，和 `frontend` 烤贴图时一致）。
@@ -2272,6 +2272,8 @@ pub struct App {
     core_rotation: Option<u32>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 进简介框之后的底栏：↑↓ 逐行 / B 退出（其余键全隐藏）。
+    arcade_intro_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
     arcade_attract_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 柜子上（书架里停住时）的底栏提示：A 进入 / ←→ 选柜。
@@ -2766,8 +2768,6 @@ pub struct ArcadeFaces {
     pub free_play: Option<(TexId, u32, u32)>,
     /// 简介卡：可见的几行简介（按 `intro_scroll` 取的窗口）。
     pub intro: Option<(TexId, u32, u32)>,
-    /// 简介卡的提示行：未聚焦「长按 B 看简介」/聚焦「↑↓ 逐行 · B 退出」。
-    pub intro_hint: Option<(TexId, u32, u32)>,
 }
 
 /// 服务门要显示的文字（`app` 只算字符串，`frontend` 光栅化）。
@@ -3091,6 +3091,7 @@ impl App {
             arcade_return: None,
             core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
+            arcade_intro_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
             cabinet_marquee: [None, None],
@@ -4193,7 +4194,8 @@ impl App {
                 return;
             }
             ArcadeStage::Main => {
-                // 简介框：长按 B 进入；进入后 ↑↓ 逐行滚动、B 退出，其余键吞掉。
+                // 简介框：长按 B（进度条走满，见 `update`）进入；进入后
+                // ↑↓ 逐行滚动、B 退出，其余键吞掉。
                 if matches!(&self.phase, Phase::Arcade { screen } if screen.intro_focus) {
                     let max = self.arcade_intro_scroll_max();
                     let Phase::Arcade { screen } = &mut self.phase else {
@@ -4207,7 +4209,10 @@ impl App {
                             screen.intro_scroll = screen.intro_scroll.saturating_sub(1);
                         }
                         Action::GbaUp(Btn::B) => {
-                            screen.intro_focus = false;
+                            // 进简介框的那次长按，松手不算退出；之后再按 B 才退。
+                            if self.arcade_b_held.take().is_none() {
+                                screen.intro_focus = false;
+                            }
                         }
                         _ => {}
                     }
@@ -4219,20 +4224,8 @@ impl App {
                         return;
                     }
                     Action::GbaUp(Btn::B) => {
-                        let held = self
-                            .arcade_b_held
-                            .take()
-                            .map_or(0, |at| self.now().saturating_sub(at));
-                        let has_intro = self
-                            .arcade_intro
-                            .as_ref()
-                            .is_some_and(|(_, _, lines)| !lines.is_empty());
-                        if held >= ARCADE_INTRO_HOLD_MS && has_intro {
-                            if let Phase::Arcade { screen } = &mut self.phase {
-                                screen.intro_focus = true;
-                                screen.intro_scroll = 0;
-                            }
-                        }
+                        // 没走满进度条就松手 = 普通 B（主界面本来就没有动作）。
+                        self.arcade_b_held = None;
                         return;
                     }
                     _ => {}
@@ -6117,6 +6110,15 @@ impl App {
     /// 主界面底栏：B 返回 / ←→ 选板 / A 插板 / Y 收藏 / X 筛选 / START 服务。
     pub fn set_arcade_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.arcade_legend = (left, right);
+    }
+
+    /// 简介框的底栏：`↑/↓ 逐行` + `B 退出`（进简介时只显示这两项）。
+    pub fn set_arcade_intro_legend_faces(
+        &mut self,
+        left: Vec<(TexId, u32)>,
+        right: Vec<(TexId, u32)>,
+    ) {
+        self.arcade_intro_legend = (left, right);
     }
 
     /// attract 阶段的底栏（B 返回 / SELECT 投币 / START 开始）。
@@ -12893,6 +12895,24 @@ impl App {
         }
         // 简介卡的内容跟着选中板走。
         self.sync_arcade_intro();
+        // 长按 B 到时间就切进简介框；松手不再触发（press / release 分离）。
+        if let Some(at) = self.arcade_b_held {
+            let now = self.now();
+            let has_intro = self
+                .arcade_intro
+                .as_ref()
+                .is_some_and(|(_, _, lines)| !lines.is_empty());
+            if has_intro
+                && now.saturating_sub(at) >= ARCADE_INTRO_HOLD_MS
+                && matches!(&self.phase, Phase::Arcade { screen } if !screen.intro_focus)
+            {
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    screen.intro_focus = true;
+                    screen.intro_scroll = 0;
+                }
+                // 保留 `arcade_b_held`：这次长按的松手要被忽略（见上面的 Up 分支）。
+            }
+        }
         // 柜子不再单独占一页：停在柜子上就直接进街机主界面（快速菜单暂停时除外）。
         if self.arcade_paused.is_none() && matches!(self.phase, Phase::Shelf) {
             if let Some(platform) = self
@@ -20084,15 +20104,33 @@ impl App {
                         alpha: 0.92,
                     });
                 }
-                if let Some((tex, w, h)) = self.arcade_faces.intro_hint {
-                    out.push(Draw::Tex {
-                        x: card.x + 12.0,
-                        y: card.bottom() - h as f32 - 6.0,
-                        w: w as f32,
-                        h: h as f32,
-                        tex,
-                        alpha: if screen.intro_focus { 0.95 } else { 0.55 },
-                    });
+                // 长按 B 的进度条：贴着卡的底边，走满就进简介框。
+                if !screen.intro_focus {
+                    if let Some(at) = self.arcade_b_held {
+                        let elapsed = self.now().saturating_sub(at);
+                        let progress =
+                            (elapsed as f32 / ARCADE_INTRO_HOLD_MS as f32).clamp(0.0, 1.0);
+                        let track = slot_ui::cabinet::Rect::new(
+                            card.x + 10.0,
+                            card.bottom() - 8.0,
+                            card.w - 20.0,
+                            3.0,
+                        );
+                        out.push(Draw::Rect {
+                            x: track.x,
+                            y: track.y,
+                            w: track.w,
+                            h: track.h,
+                            colour: [1.0, 1.0, 1.0, 0.10],
+                        });
+                        out.push(Draw::Rect {
+                            x: track.x,
+                            y: track.y,
+                            w: track.w * progress,
+                            h: track.h,
+                            colour: [accent_f[0], accent_f[1], accent_f[2], 0.95],
+                        });
+                    }
                 }
             }
             // 简介框聚焦：整体轻提亮 + 一圈 accent 描边（压在内容上面）。
@@ -20123,9 +20161,16 @@ impl App {
 
         if self.core_picker_shown().is_none() && self.game_menu.is_none() && self.utility.is_none()
         {
-            // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
+            // 底栏随阶段变：Main 是 PCB 架的键（进简介后只剩 ↑↓/B），
+            // Attract 是投币/开始，Inserting 不画。
             let legend = match stage {
-                crate::arcade::ArcadeStage::Main => Some(&self.arcade_legend),
+                crate::arcade::ArcadeStage::Main => {
+                    if screen.intro_focus {
+                        Some(&self.arcade_intro_legend)
+                    } else {
+                        Some(&self.arcade_legend)
+                    }
+                }
                 crate::arcade::ArcadeStage::Attract => Some(&self.arcade_attract_legend),
                 crate::arcade::ArcadeStage::Dock
                 | crate::arcade::ArcadeStage::Undock

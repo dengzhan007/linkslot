@@ -1092,11 +1092,11 @@ impl Frontend {
             })
         });
         self.session.app_mut().set_cabinet_marquee(cabinet_titles);
-        // 主界面底栏。
+        // 主界面底栏：B 长按看简介 / A 插入 / X 筛选 / START 服务。
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_intro")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
                 ("START", slot_i18n::t(lang, "device.app.arcade.service")),
@@ -1109,6 +1109,18 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
+        let intro_left = sized_legend_faces(
+            compositor,
+            &[
+                ("↑/↓", slot_i18n::t(lang, "device.app.arcade.legend_scroll")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_exit")),
+            ],
+        );
+        let intro_right = sized_legend_faces(compositor, &[]);
+        self.session
+            .app_mut()
+            .set_arcade_intro_legend_faces(intro_left, intro_right);
         // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
         let attract_left = sized_legend_faces(
             compositor,
@@ -1544,11 +1556,11 @@ impl Frontend {
         self.session
             .app_mut()
             .set_cabinet_legend_faces(cabinet_left, cabinet_right);
-        // 主界面底栏。
+        // 主界面底栏：B 长按看简介 / A 插入 / X 筛选 / START 服务。
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_intro")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them; A is insert, START is the service door here.
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
@@ -1565,6 +1577,18 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
+        let intro_left = sized_legend_faces(
+            compositor,
+            &[
+                ("↑/↓", slot_i18n::t(lang, "device.app.arcade.legend_scroll")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_exit")),
+            ],
+        );
+        let intro_right = sized_legend_faces(compositor, &[]);
+        self.session
+            .app_mut()
+            .set_arcade_intro_legend_faces(intro_left, intro_right);
         // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
         let attract_left = sized_legend_faces(
             compositor,
@@ -1915,14 +1939,6 @@ impl Frontend {
                 crate::app::ARCADE_INTRO_PX,
             ) {
                 faces.intro = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
-            let hint = if view.intro_focus {
-                slot_i18n::t(lang, "device.app.arcade.intro_scroll_hint")
-            } else {
-                slot_i18n::t(lang, "device.app.arcade.intro_hint")
-            };
-            if let Some(face) = arcade_text_face(&hint, 340, 14, 11.0, dim) {
-                faces.intro_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
         if let Some(face) = arcade_text_face(
