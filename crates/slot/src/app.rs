@@ -8270,7 +8270,11 @@ impl App {
                 "画面已跟随主机，锁步运行中".into()
             },
             action: "A  断开联机".into(),
-            hint: "B  返回游戏".into(),
+            hint: if host {
+                "B  返回游戏".into()
+            } else {
+                slot_i18n::t(self.language, "device.app.link.room_panel.hint_leave").to_string()
+            },
             footer: format!("当前连接：{}", self.network_label()),
         })
     }
@@ -8481,7 +8485,7 @@ impl App {
             hint: if host {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
             } else {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint").to_string()
+                slot_i18n::t(lang, "device.app.link.room_panel.hint_leave").to_string()
             },
             selected: self.room_selected.min(3),
         })
@@ -9020,6 +9024,20 @@ impl App {
         let Some((kind, index)) = self.utility else {
             return;
         };
+        if kind == 3
+            && self.link_client_id().is_some_and(|id| id != 0)
+            && self.link_status_view().is_some()
+            && matches!(
+                action,
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
+            )
+        {
+            // A joiner must be able to leave even when the host stops
+            // answering; the same confirmation dialog ends the session.
+            self.utility = None;
+            self.link_popup = Some(LinkPopup::EndLink);
+            return;
+        }
         if kind == ROOM_PANEL {
             match action {
                 Action::GbaDown(Btn::Up) => {
@@ -9061,7 +9079,15 @@ impl App {
                     self.utility = None;
                     self.eject();
                 }
-                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu | Action::Polaroids => {
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
+                    self.utility = None;
+                    if self.link_client_id().is_some_and(|id| id != 0)
+                        && self.link_capacity.is_four()
+                    {
+                        self.link_popup = Some(LinkPopup::EndLink);
+                    }
+                }
+                Action::Polaroids => {
                     self.utility = None;
                 }
                 _ => {}
