@@ -1,0 +1,440 @@
+//! One Famicom with four pads, shared by one host and up to three joiners.
+//!
+//! The room deliberately reuses the existing pair-wise [`Cable`] instead of
+//! inventing a second handshake: each joiner still says hello, restores one
+//! state blob and sends one mask per frame.  The only new traffic is the
+//! host's [`crate::cable::pads_packet`]: the four masks every device has to
+//! run the same frame with.
+//!
+//! The host is the clock.  It combines its own mask with one mask from each
+//! seat, broadcasts the four-pad frame, and only then steps its core.  A
+//! joiner sends its mask ahead of time and steps when that frame's `PADS`
+//! packet lands.
+
+use std::collections::BTreeMap;
+
+use slot_retro::{ButtonMask, LinkChannel, RetroCore, NETPACKET_RELIABLE};
+
+use crate::cable::{self, Cable, Hello, Pairing};
+
+/// Host (P1) plus three joiners (P2–P4).
+pub const MAX_SEATS: u8 = 4;
+/// Joiner seats only; P1 belongs to the host.
+pub const MAX_JOINERS: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomError {
+    NoJoiners,
+    DuplicateSeat(u8),
+    SeatOutOfRange(u8),
+    NotSingleMachine,
+    State(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostStep {
+    Waiting,
+    Ran {
+        frame: u64,
+        pads: [ButtonMask; 4],
+    },
+    SeatLost(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientStep {
+    Waiting,
+    Ran {
+        frame: u64,
+        pads: [ButtonMask; 4],
+    },
+    Ended,
+    Failed,
+}
+
+struct HostSeat {
+    seat: u8,
+    cable: Cable,
+    transport: Box<dyn LinkChannel>,
+    closed: bool,
+}
+
+pub struct RoomHost {
+    pairing: Pairing,
+    seats: Vec<HostSeat>,
+    frame: u64,
+    last_sent: Option<u64>,
+}
+
+impl RoomHost {
+    /// Open a room and send every joiner the same hello, seat and state.
+    ///
+    /// `state` is the payload produced by [`cable::single_payload`]; the host
+    /// serializes once, so all joiners start from the exact same moment.
+    pub fn new(
+        pairing: Pairing,
+        joiners: Vec<(u8, Box<dyn LinkChannel>)>,
+        state: &[u8],
+    ) -> Result<Self, RoomError> {
+        let Pairing::SingleMachine(hello) = pairing else {
+            return Err(RoomError::NotSingleMachine);
+        };
+        if joiners.is_empty() {
+            return Err(RoomError::NoJoiners);
+        }
+        let mut seen = [false; MAX_SEATS as usize];
+        let mut seats = Vec::with_capacity(joiners.len());
+        for (seat, transport) in joiners {
+            if !(1..MAX_SEATS).contains(&seat) {
+                return Err(RoomError::SeatOutOfRange(seat));
+            }
+            if seen[seat as usize] {
+                return Err(RoomError::DuplicateSeat(seat));
+            }
+            seen[seat as usize] = true;
+            let mut cable = Cable::new(0, pairing);
+            cable.prime();
+            seats.push(HostSeat {
+                seat,
+                cable,
+                transport,
+                closed: false,
+            });
+        }
+
+        let mut host = RoomHost {
+            pairing,
+            seats,
+            frame: 0,
+            last_sent: None,
+        };
+        // The identity first: a single-machine cable must not accept a state
+        // from a game it is not running.  Every joiner gets one copy.
+        let hello = cable::hello_packet(hello);
+        host.send_all(&hello);
+        for seat in &mut host.seats {
+            let packet = cable::seat_packet(seat.seat, MAX_SEATS);
+            seat.transport.send(NETPACKET_RELIABLE, &packet);
+        }
+        for packet in cable::state_packets(state) {
+            host.send_all(&packet);
+        }
+        Ok(host)
+    }
+
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    pub fn seats(&self) -> impl Iterator<Item = u8> + '_ {
+        self.seats.iter().map(|seat| seat.seat)
+    }
+
+    pub fn seat_count(&self) -> usize {
+        self.seats.len()
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        self.pairing
+    }
+
+    /// Both directions of every joiner have reached "state restored".
+    pub fn armed(&self) -> bool {
+        !self.seats.is_empty()
+            && self
+                .seats
+                .iter()
+                .all(|seat| !seat.closed && seat.cable.armed())
+    }
+
+    pub fn peer_hello(&self, seat: u8) -> Option<Hello> {
+        self.seats
+            .iter()
+            .find(|local| local.seat == seat)
+            .and_then(|local| local.cable.peer_hello())
+    }
+
+    /// Read every joiner wire.  Returns a lost seat once, when its wire closes.
+    pub fn pump(&mut self) -> Option<u8> {
+        let mut lost = None;
+        for seat in &mut self.seats {
+            while let Some(frame) = seat.transport.try_recv() {
+                if cable::is_control(&frame) {
+                    continue;
+                }
+                seat.cable.accept(&frame);
+            }
+            if !seat.closed && seat.transport.is_closed() {
+                seat.closed = true;
+                lost.get_or_insert(seat.seat);
+            }
+        }
+        lost
+    }
+
+    /// Step one frame when every seat has a mask for it.
+    ///
+    /// The host samples its own mask once, sends that one mask to every
+    /// joiner (the per-seat cables keep their own copies), waits for the
+    /// joiners' masks, broadcasts `PADS`, then runs the core.
+    pub fn step(&mut self, core: &mut dyn RetroCore, local: ButtonMask) -> HostStep {
+        if let Some(seat) = self.pump() {
+            return HostStep::SeatLost(seat);
+        }
+        if !self.armed() {
+            return HostStep::Waiting;
+        }
+
+        let frame = self.frame;
+        if self.last_sent != Some(frame) {
+            let mut first = None;
+            for seat in &mut self.seats {
+                let packet = seat.cable.sample(local);
+                first.get_or_insert(packet);
+            }
+            if let Some(packet) = first {
+                self.send_all(&packet);
+                self.last_sent = Some(frame);
+            }
+        }
+
+        let mut pads = [ButtonMask::default(); MAX_SEATS as usize];
+        for (index, seat) in self.seats.iter().enumerate() {
+            let Some((mine, theirs)) = seat.cable.ready() else {
+                return HostStep::Waiting;
+            };
+            if index == 0 {
+                pads[0] = mine;
+            }
+            pads[seat.seat as usize] = theirs;
+        }
+
+        let packet = cable::pads_packet(frame, pads);
+        self.send_all(&packet);
+        core.run_frame_pads(pads);
+        for seat in &mut self.seats {
+            seat.cable.advance();
+        }
+        self.frame += 1;
+        self.last_sent = None;
+        HostStep::Ran { frame, pads }
+    }
+
+    fn send_all(&mut self, buf: &[u8]) {
+        for seat in &mut self.seats {
+            seat.transport.send(NETPACKET_RELIABLE, buf);
+        }
+    }
+}
+
+pub struct RoomClient {
+    seat: u8,
+    capacity: u8,
+    cable: Cable,
+    transport: Box<dyn LinkChannel>,
+    pads: BTreeMap<u64, [ButtonMask; 4]>,
+    last_sent: Option<u64>,
+    ended: bool,
+    failed: bool,
+}
+
+impl RoomClient {
+    pub fn new(
+        seat: u8,
+        capacity: u8,
+        pairing: Pairing,
+        transport: Box<dyn LinkChannel>,
+    ) -> Result<Self, RoomError> {
+        if !matches!(pairing, Pairing::SingleMachine(_)) {
+            return Err(RoomError::NotSingleMachine);
+        }
+        Ok(RoomClient {
+            seat,
+            capacity,
+            cable: Cable::new(1, pairing),
+            transport,
+            pads: BTreeMap::new(),
+            last_sent: None,
+            ended: false,
+            failed: false,
+        })
+    }
+
+    pub fn seat(&self) -> u8 {
+        self.seat
+    }
+
+    pub fn capacity(&self) -> u8 {
+        self.capacity
+    }
+
+    pub fn frame(&self) -> u64 {
+        self.cable.frame()
+    }
+
+    pub fn armed(&self) -> bool {
+        self.cable.armed()
+    }
+
+    pub fn claimed_seat(&self) -> u8 {
+        self.seat
+    }
+
+    /// Read the host's hello, seat, state and per-frame pads.
+    pub fn pump(&mut self) {
+        while let Some(buf) = self.transport.try_recv() {
+            if let Some((seat, capacity)) = cable::decode_seat(&buf) {
+                self.seat = seat;
+                self.capacity = capacity;
+                continue;
+            }
+            if cable::is_room_end(&buf) {
+                self.ended = true;
+                continue;
+            }
+            if let Some((frame, pads)) = cable::decode_pads(&buf) {
+                if frame >= self.cable.frame() {
+                    self.pads.insert(frame, pads);
+                }
+                continue;
+            }
+            self.cable.accept(&buf);
+        }
+        if self.transport.is_closed() {
+            self.ended = true;
+        }
+    }
+
+    /// Apply the host's state once, then run one frame when its pads arrive.
+    pub fn step(&mut self, core: &mut dyn RetroCore, local: ButtonMask) -> ClientStep {
+        self.pump();
+        if self.ended {
+            return ClientStep::Ended;
+        }
+        if self.failed {
+            return ClientStep::Failed;
+        }
+
+        // A single-machine state is a shapeless blob: do not apply it until
+        // the host's hello says this is the same game.
+        if !self.cable.primed() && self.cable.may_run() {
+            if let Some(state) = self.cable.take_state() {
+                let Some((cart_state, sav)) = cable::decode_single_payload(&state) else {
+                    self.failed = true;
+                    return ClientStep::Failed;
+                };
+                if core.unserialize(&cart_state).is_err() {
+                    self.failed = true;
+                    return ClientStep::Failed;
+                }
+                if let Some(sav) = sav {
+                    if core.load_save_ram(&sav).is_err() {
+                        self.failed = true;
+                        return ClientStep::Failed;
+                    }
+                }
+                self.cable.prime();
+                self.transport
+                    .send(NETPACKET_RELIABLE, &cable::ready_packet());
+            }
+        }
+        if !self.cable.primed() {
+            return ClientStep::Waiting;
+        }
+
+        let frame = self.cable.frame();
+        if self.last_sent != Some(frame) {
+            let packet = self.cable.sample(local);
+            self.transport.send(NETPACKET_RELIABLE, &packet);
+            self.last_sent = Some(frame);
+        }
+
+        if self.cable.ready().is_some() {
+            if let Some(pads) = self.pads.remove(&frame) {
+                core.run_frame_pads(pads);
+                self.cable.advance();
+                self.last_sent = None;
+                return ClientStep::Ran { frame, pads };
+            }
+        }
+        ClientStep::Waiting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slot_retro::MockCore;
+
+    /// The room's first real deadline: frame `DELAY` is the first one whose
+    /// masks are the players' actual buttons rather than the seeded idle.
+    #[test]
+    fn a_room_has_a_seat_for_every_joiner_and_no_more() {
+        assert_eq!(MAX_SEATS, 4);
+        assert_eq!(MAX_JOINERS, 3);
+        assert_eq!(MAX_SEATS as usize - 1, MAX_JOINERS);
+        assert_eq!(crate::cable::DELAY, 3);
+    }
+
+    #[test]
+    fn a_room_refuses_duplicate_or_out_of_range_seats() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        let pairing = Pairing::SingleMachine(hello);
+        let bus = || Box::new(LoopbackWire::default()) as Box<dyn LinkChannel>;
+        assert!(matches!(
+            RoomHost::new(pairing, vec![(0, bus())], &[]),
+            Err(RoomError::SeatOutOfRange(0))
+        ));
+        assert!(matches!(
+            RoomHost::new(pairing, vec![(1, bus()), (1, bus())], &[]),
+            Err(RoomError::DuplicateSeat(1))
+        ));
+        assert!(matches!(
+            RoomHost::new(Pairing::PairedGba, vec![(1, bus())], &[]),
+            Err(RoomError::NotSingleMachine)
+        ));
+    }
+
+    #[derive(Default)]
+    struct LoopbackWire;
+
+    impl LinkChannel for LoopbackWire {
+        fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_client_needs_a_single_machine_pairing() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        assert!(matches!(
+            RoomClient::new(1, 4, Pairing::SingleMachine(hello), Box::new(LoopbackWire)),
+            Ok(_)
+        ));
+        assert!(matches!(
+            RoomClient::new(1, 4, Pairing::PairedGba, Box::new(LoopbackWire)),
+            Err(RoomError::NotSingleMachine)
+        ));
+    }
+
+    #[test]
+    fn the_mock_core_reports_its_frame() {
+        let mut core = MockCore::new();
+        assert_eq!(core.frames(), 0);
+        core.run_frame_pads([ButtonMask::default(); 4]);
+        assert_eq!(core.frames(), 1);
+    }
+}

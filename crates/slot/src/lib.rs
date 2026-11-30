@@ -61,6 +61,7 @@ pub mod playtime;
 pub mod prefetch;
 pub mod resample;
 pub mod rewind;
+pub mod room;
 pub mod root;
 mod rom_index;
 pub mod rom_id;

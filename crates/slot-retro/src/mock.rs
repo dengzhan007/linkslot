@@ -56,6 +56,11 @@ impl MockCore {
         self.last_pads
     }
 
+    /// Frames this mock has run since it was created or loaded.
+    pub fn frames(&self) -> u64 {
+        self.frame
+    }
+
     fn render(&mut self) {
         let t = self.frame as u32;
         let mut i = 0;

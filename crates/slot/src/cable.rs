@@ -34,6 +34,18 @@ const KIND_PING: u8 = 0x13;
 const KIND_PONG: u8 = 0x14;
 /// The host's clock, so the joiner's time matches the moment it joins.
 const KIND_TIME_SYNC: u8 = 0x1b;
+
+/// Host → every joiner: one frame's four pad masks.
+///
+/// The per-seat `Cable` only knows its own pair, so a four-pad room needs one
+/// combined packet that every joiner can run from.
+const KIND_PADS: u8 = 0x20;
+/// Host → joiner: which seat this device drives.
+const KIND_SEAT: u8 = 0x21;
+/// Host → every joiner: a seat left the room.
+const KIND_SEAT_LOST: u8 = 0x22;
+/// Host → every joiner: the room is over.
+const KIND_ROOM_END: u8 = 0x23;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum FollowRefusal {
@@ -172,7 +184,74 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_PING)
             | Some(&KIND_PONG)
             | Some(&KIND_TIME_SYNC)
+            | Some(&KIND_SEAT)
+            | Some(&KIND_SEAT_LOST)
+            | Some(&KIND_ROOM_END)
     )
+}
+
+/// Bytes in a four-pad frame: kind, frame number, four masks.
+pub const PADS_LEN: usize = 1 + 8 + 4 * 2;
+
+/// The host's complete input picture for one frame.
+pub fn pads_packet(frame: u64, pads: [ButtonMask; 4]) -> [u8; PADS_LEN] {
+    let mut out = [0u8; PADS_LEN];
+    out[0] = KIND_PADS;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    for (index, pad) in pads.iter().enumerate() {
+        let at = 9 + index * 2;
+        out[at..at + 2].copy_from_slice(&pad.0.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_pads(buf: &[u8]) -> Option<(u64, [ButtonMask; 4])> {
+    if buf.len() != PADS_LEN || buf[0] != KIND_PADS {
+        return None;
+    }
+    let frame = u64::from_le_bytes(buf[1..9].try_into().ok()?);
+    let mut pads = [ButtonMask::default(); 4];
+    for (index, pad) in pads.iter_mut().enumerate() {
+        let at = 9 + index * 2;
+        *pad = ButtonMask(u16::from_le_bytes(buf[at..at + 2].try_into().ok()?));
+    }
+    Some((frame, pads))
+}
+
+pub fn is_pads(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_PADS)
+}
+
+/// Tell a joiner which seat it owns and how wide the room is.
+pub fn seat_packet(seat: u8, capacity: u8) -> [u8; 3] {
+    [KIND_SEAT, seat, capacity]
+}
+
+pub fn decode_seat(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() != 3 || buf[0] != KIND_SEAT {
+        return None;
+    }
+    Some((buf[1], buf[2]))
+}
+
+/// A seat left (or was dropped from) the room.
+pub fn seat_lost_packet(seat: u8) -> [u8; 2] {
+    [KIND_SEAT_LOST, seat]
+}
+
+pub fn decode_seat_lost(buf: &[u8]) -> Option<u8> {
+    if buf.len() != 2 || buf[0] != KIND_SEAT_LOST {
+        return None;
+    }
+    Some(buf[1])
+}
+
+pub fn room_end_packet() -> [u8; 1] {
+    [KIND_ROOM_END]
+}
+
+pub fn is_room_end(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_END)
 }
 
 /// The host's clock, packed for the joiner: UTC seconds and the owner's offset.
@@ -602,5 +681,34 @@ mod tests {
         assert!(is_resync(&resync_packet()));
         assert!(decode(&resync_packet()).is_none());
         assert!(!is_control(&resync_packet()));
+    }
+
+    #[test]
+    fn a_four_pad_frame_round_trips() {
+        let pads = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B | ButtonMask::START),
+            ButtonMask(ButtonMask::UP),
+            ButtonMask(ButtonMask::SELECT),
+        ];
+        let packet = pads_packet(42, pads);
+        assert_eq!(packet.len(), PADS_LEN);
+        assert!(is_pads(&packet));
+        assert!(!is_control(&packet), "a frame of pads is cable data");
+        assert_eq!(decode_pads(&packet), Some((42, pads)));
+    }
+
+    #[test]
+    fn seat_control_packets_round_trip() {
+        let seat = seat_packet(2, 4);
+        assert!(is_control(&seat));
+        assert_eq!(decode_seat(&seat), Some((2, 4)));
+
+        let lost = seat_lost_packet(3);
+        assert!(is_control(&lost));
+        assert_eq!(decode_seat_lost(&lost), Some(3));
+
+        assert!(is_control(&room_end_packet()));
+        assert!(is_room_end(&room_end_packet()));
     }
 }
