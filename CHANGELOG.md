@@ -5,6 +5,8 @@
 - **修复 FC 热点 2 人联机在 SEAT 等待期间被拆线**：1.1.18 的 4 人房间逻辑会在主机刚接到副机、还在等 `SEAT` 的 350 ms 宽限里再次调用 `ensure_host_waiting`；热点模式下这次重开会重新执行 `link host`，把正在使用的 AP/supplicant 重置，副机的 TCP 连接随之断掉，双方都收不到对方的 cable hello（日志里表现为 `host: re-arming the listener` 紧跟在 `waiting for a room SEAT` 后面，随后 `peer's hello never arrived` / `peer went quiet`）。现在 `pending_seat` 还握着一个连接时不再重新 arm，SEAT 超时后直接走 pair 路径。
 - **修复 4 人房之后回 2 人联机卡在房间**：副机上一局选过 4 人时，`link_capacity` 会一直保持 Four；如果主机这局创建的是 2 人 pair、不发 `SEAT`，副机虽已 fallback 到 pair，`sync_link` 仍会走 `sync_room`，3 秒后报 `the room never armed` 并退回单机。现在 SEAT 超时 fallback 时把容量同步降回 2 人。
 - **联机日志更聚焦**：Wi-Fi 每隔几秒的 `status` / `radio-status` 轮询不再写 `script start` / `script exit` / `status result` / `radio query` 和脚本的重复 status 行；连接、扫描、开关无线电等实际操作仍保留。4 人房间新增容量变化、座位分配/加入、就绪、开始、roster、座位丢失、房间每秒状态（client/capacity/attached/wires/started/remote_start/ready/peers）和 host/joiner runtime 日志；正常的 4P 开业/armed 事件从 `warn` 降为 `debug`，避免与真正异常混在一起。
+- **修复 4P 房间页被联机管理页挡住**：主机从「联机管理」创建 4 人房后，旧的 `show_room_panel` 只在 `utility` 为空时打开房间页；联机管理页还开着时，主机看不到四张座位卡，也没有开始按钮。现在房间页会替换联机管理页，并清掉自动弹出的「已连接」菜单/弹窗，主机才能看到准备状态并按 A 开始。
+- **修复 4P 副机在等待开始时主机重开卡带后卡在房间**：房间还没真正开始时没有共享电缆，主机重开卡带会直接关掉房间 wire，副机原先不会处理，画面一直停在房间页。现在检测到房间 wire 在开始前被关闭时，副机会结束当前房间页并重新加入主机保留的监听；主机也会把提前断开的座位移除并广播 `SEAT_LOST`。
 
 ## v1.1.18（2026-11-30 构建）
 

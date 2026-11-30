@@ -1504,6 +1504,48 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             ));
         }
 
+        // Before the room runtime starts there is no shared cable to report a
+        // lost peer.  A host that restarts its cart (or a joiner that drops)
+        // closes the wire while the other side is still sitting on the room
+        // page; detect it here instead of leaving the page frozen forever.
+        if !self.room_attached {
+            let closed: Vec<u8> = self
+                .room_wires
+                .iter()
+                .filter_map(|(seat, wire)| wire.is_closed().then_some(*seat))
+                .collect();
+            if !closed.is_empty() {
+                if self.app.link_client_id() == Some(0) {
+                    for seat in closed {
+                        if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
+                            self.room_wires.remove(at);
+                        }
+                        let lost = crate::cable::seat_lost_packet(seat);
+                        for (_, wire) in &mut self.room_wires {
+                            wire.send(NETPACKET_RELIABLE, &lost);
+                        }
+                        self.app.room_peer_lost(seat);
+                        self.room_roster_sent = None;
+                        self.room_join_at = if self.room_wires.is_empty() {
+                            None
+                        } else {
+                            self.room_join_at
+                        };
+                        crate::link_log::warn(format!(
+                            "room: seat {seat} left before the room started; removed"
+                        ));
+                    }
+                } else {
+                    crate::link_log::warn(
+                        "room: host closed the room before start; reconnecting the joiner",
+                    );
+                    self.stop_room_runtime();
+                    self.app.reconnect_room();
+                    return;
+                }
+            }
+        }
+
         if self.room_attached {
             if let Some(emu) = &self.emu {
                 if let Some(seat) = emu.take_room_seat_lost() {

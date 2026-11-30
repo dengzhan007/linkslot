@@ -8099,18 +8099,31 @@ impl App {
     }
 
     /// Show the four-card room page unless another menu is already open.
+    ///
+    /// The link admin page is kind 3.  A host creates the room from that page,
+    /// so the first SEAT arrives while it is still open; the room page must
+    /// replace it, otherwise the host keeps looking at "联机管理" and never
+    /// gets the start action.
     pub fn show_room_panel(&mut self) {
+        let replace_link_page = self.utility.is_none() || matches!(self.utility, Some((3, _)));
         if self.link_active()
             && self.link_capacity.is_four()
-            && self.utility.is_none()
+            && replace_link_page
             && matches!(self.phase, Phase::Playing { .. })
         {
+            if matches!(self.utility, Some((3, _))) {
+                crate::link_log::debug("room: panel replaces the link admin page");
+            }
             crate::link_log::debug(format!(
                 "room: panel open client={:?} peers={}",
                 self.link_client_id(),
                 self.room_peers().len()
             ));
             self.utility = Some((ROOM_PANEL, 0));
+            // The automatic "connected" menu must not sit over the room's
+            // seat cards or eat the host's A (start) / joiner's A (ready).
+            self.game_menu = None;
+            self.link_popup = None;
             self.room_selected = 0;
             self.room_kick = None;
         }
