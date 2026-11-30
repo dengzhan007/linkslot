@@ -28,6 +28,11 @@ pub struct Session {
     root: PathBuf,
     app: App,
     emu: Option<EmuHandle>,
+    /// 当前核心跑的是哪张卡（`emu` 与它同生共死）。街机退出游戏时相位会
+    /// 直接变回 `Phase::Arcade`，只靠 `emu.is_none()` 判断会漏掉"核心还
+    /// 活着但已经换板"的情况——那样下一次插板会跳过 spawn，画面停在上一
+    /// 款游戏上。
+    emu_stem: Option<String>,
     /// Definitions for the running game (phase 2); unlocks are recorded by
     /// `collect_cheevos` when the emu thread reports a triggered id.
     cheevos: Option<crate::cheevos::GameSet>,
@@ -126,6 +131,7 @@ impl Session {
             app,
             root,
             emu: None,
+            emu_stem: None,
             cheevos: None,
             link_wire: None,
             link_attached: false,
@@ -822,6 +828,14 @@ impl Session {
         std::env::var_os("SLOT_NO_CORE").is_some_and(|v| v != "0")
     }
 
+    /// 卸掉核心：`emu` 和"它跑的是哪张卡"必须一起清，否则下次插板会误以为
+    /// 核心还在跑同一张卡。
+    fn drop_core(&mut self) {
+        self.emu = None;
+        self.cheevos = None;
+        self.emu_stem = None;
+    }
+
 /// The `last-run.txt` body for this state; `None` means no marker at all (the
 /// shelf with no link is the only fully clean state).
 fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
@@ -883,13 +897,19 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 .map(|cheat| cheat.code.clone())
                 .collect();
             self.app.cheat_pending = Some(codes);
-            self.emu = None;
+            self.drop_core();
             self.restart_in_place = true;
         }
         let stem = match self.app.phase() {
             Phase::Shelf => {
-                self.emu = None;
-                self.cheevos = None;
+                self.drop_core();
+                self.restart_in_place = false;
+                return;
+            }
+            // 街机玩完退回柜子：相位直接变回 `Phase::Arcade`（中间没有 Shelf），
+            // 这里必须卸掉核心，否则它会带着上一款游戏的画面继续跑。
+            Phase::Arcade { .. } => {
+                self.drop_core();
                 self.restart_in_place = false;
                 return;
             }
@@ -903,9 +923,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             _ => return,
         };
-        if self.emu.is_none() {
+        // 核心必须对得上要跑的那张卡：换卡带 / 换街机板时把旧核心卸了重开，
+        // 不能只看 `emu.is_none()`。
+        if self.emu.is_none() || self.emu_stem.as_deref() != Some(stem.as_str()) {
+            self.drop_core();
             let (_, serial) = self.app.link_mode(&stem);
             self.spawn_core(&stem, serial);
+            self.emu_stem = Some(stem.clone());
         }
         match self.emu.as_ref().map(EmuHandle::state) {
             Some(CoreState::Loading) => {}
@@ -933,7 +957,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 self.app.on_core_ready()
             }
             Some(CoreState::Failed) | None => {
-                self.emu = None;
+                self.drop_core();
                 if self.restart_in_place {
                     self.restart_in_place = false;
                     self.app.on_restart_failed();
@@ -1739,8 +1763,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         if self.emu.is_some() {
             self.app.flush_resume();
         }
-        self.emu = None;
+        self.drop_core();
         self.spawn_core(stem, serial);
+        self.emu_stem = Some(stem.to_string());
         self.reloading = true;
     }
 
@@ -1756,7 +1781,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             Some(CoreState::Failed) | None => {
                 self.reloading = false;
-                self.emu = None;
+                self.drop_core();
                 self.app.link_reload_failed();
                 if let Some((stem, serial)) = self.app.take_link_reload() {
                     self.reload_for_link(&stem, serial);
