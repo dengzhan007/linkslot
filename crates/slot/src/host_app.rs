@@ -46,6 +46,11 @@ impl Slot {
             return;
         }
         self.last_frame = Instant::now();
+        // Apply this frame's input and room step before sampling the picture.
+        // Rendering first would leave the on-screen frame one step behind; a
+        // host in a room could then look frozen on a menu while its inputs
+        // already reached the joiners.
+        self.frontend.advance(&mut self.input);
         self.frontend.render(compositor, surface.window_size());
         let swap = Instant::now();
         let swapped = surface.swap();
@@ -56,7 +61,6 @@ impl Slot {
             return;
         }
         surface.request_redraw();
-        self.frontend.advance(&mut self.input);
         if self.frontend.restarting() {
             self.frontend.restart();
         }
