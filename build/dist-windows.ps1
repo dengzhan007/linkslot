@@ -1,0 +1,246 @@
+# Windows 桌面版出包（P2-07 的桌面分支）。
+#
+#   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
+#   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
+#   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -NoBuild      # 只重新组装
+#
+# 产物：dist\windows\（slot.exe + linkSlot.exe + sdcard\ 卡根 + 启动脚本 + 许可证 + README）。
+# 与 h700 整包的区别：桌面版不需要 shell 脚本与 ARM 核心，模拟器核心要用户自备
+# Windows 版 `<core>_libretro.dll`；构建过程也不碰 vendor/ 与 card/。
+#
+# 选项：
+#   -Out DIR          产物目录（默认 dist\windows）
+#   -TargetDir DIR    Cargo 中间目录（默认仓库 target\）
+#   -CliFeatures F    linkSlot CLI 特性（默认 tls-rustls,mods；失败自动退回默认特性）
+#   -Static           静态链接 MSVC CRT（会重编全部依赖；默认动态 + 附带 VC 运行库 DLL）
+#   -NoBuild          跳过 cargo 构建，只用现有产物组装
+#   -Zip              额外生成 artifacts\linkslot-v<版本>-windows.zip
+
+param(
+    [string]$Out = 'dist\windows',
+    [string]$TargetDir = '',
+    [string]$CliFeatures = 'tls-rustls,mods',
+    [switch]$Static,
+    [switch]$NoBuild,
+    [switch]$Zip
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+function Say($m) { Write-Host "==> $m" }
+function Warn($m) { Write-Host "警告：$m" -ForegroundColor Yellow }
+# 无 BOM 的 UTF-8：PowerShell 5.1 的 Set-Content -Encoding utf8 会写 BOM。
+function Write-Utf8($path, $text) {
+    [System.IO.File]::WriteAllText($path, ($text -replace "`r`n", "`n" -replace "`n", "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw '找不到 cargo' }
+
+$python = $null
+foreach ($c in 'python', 'python3') {
+    if (Get-Command $c -ErrorAction SilentlyContinue) { $python = (Get-Command $c).Source; break }
+}
+if (-not $python) { Warn '找不到 python，version.json 与 zip 将跳过' }
+
+$version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if (-not $version) { throw '无法从 Cargo.toml 读取 workspace 版本' }
+
+# ---------- 构建身份 ----------
+# build.rs 会自己问 git，但这台机器 PATH 上先命中 msys2 git，受限环境里它起不来；
+# 与 build/dist.sh 一样，把值显式传进去，保证关于页与 version.json 里的信息一致。
+$gitExe = (Get-Command git -ErrorAction SilentlyContinue).Source
+$hash = 'unknown'
+$dirty = '0'
+if ($gitExe) {
+    $h = & $gitExe rev-parse --short=7 HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $h) { $hash = $h.Trim() }
+    $st = & $gitExe status --porcelain --untracked-files=no 2>$null
+    if ($LASTEXITCODE -eq 0 -and ($st | Where-Object { $_ })) { $dirty = '1' }
+} else {
+    Warn '找不到 git，构建身份记为 unknown'
+}
+$buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+$env:SLOT_BUILD_DATE = $buildDate
+$env:SLOT_GIT_HASH = $hash
+$env:SLOT_GIT_DIRTY = $dirty
+Say "版本 $version · commit $hash · dirty $dirty · 构建日期 $buildDate"
+
+if ($Static) { $env:RUSTFLAGS = '-C target-feature=+crt-static' }
+$cargoCommon = @()
+if ($TargetDir) { $cargoCommon += @('--target-dir', $TargetDir) }
+$binDir = if ($TargetDir) { Join-Path $TargetDir 'release' } else { Join-Path $root 'target\release' }
+
+# ---------- 1/5 构建 ----------
+if (-not $NoBuild) {
+    Say '1/5 构建 slot.exe（--release，默认 host 特性）'
+    cargo build --release -p slot @cargoCommon
+    if ($LASTEXITCODE -ne 0) { throw "slot 构建失败" }
+
+    Say "2/5 构建 linkSlot.exe（--release --features $CliFeatures）"
+    cargo build --release -p linkslot @cargoCommon --features $CliFeatures
+    if ($LASTEXITCODE -ne 0) {
+        Warn "带 $CliFeatures 的 CLI 构建失败，退回默认特性（HTTP-only、无 Lua mod）"
+        cargo build --release -p linkslot @cargoCommon
+        if ($LASTEXITCODE -ne 0) { throw 'linkslot 构建失败' }
+        $CliFeatures = 'default'
+    }
+} else {
+    Say '1/5 跳过构建（-NoBuild）'
+}
+
+foreach ($f in 'slot.exe', 'linkSlot.exe') {
+    if (-not (Test-Path (Join-Path $binDir $f))) { throw "缺少 $binDir\$f" }
+}
+
+# ---------- 3/5 组装 dist\windows ----------
+Say "3/5 组装 $Out"
+$outDir = if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $root $Out }
+if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+New-Item -ItemType Directory -Force -Path $outDir, (Join-Path $outDir 'licenses') | Out-Null
+
+Copy-Item (Join-Path $binDir 'slot.exe') (Join-Path $outDir 'slot.exe')
+Copy-Item (Join-Path $binDir 'linkSlot.exe') (Join-Path $outDir 'linkSlot.exe')
+Copy-Item 'LICENSE' (Join-Path $outDir 'licenses\slot-GPL-3.0.txt')
+Copy-Item 'NOTICE' (Join-Path $outDir 'licenses\NOTICE.txt')
+Copy-Item 'third_party\rcheevos\LICENSE' (Join-Path $outDir 'licenses\rcheevos-MIT.txt') -ErrorAction SilentlyContinue
+Copy-Item 'licenses\*' (Join-Path $outDir 'licenses') -Force
+Copy-Item 'README-ZH-CN.md' (Join-Path $outDir 'README-ZH-CN.md')
+Copy-Item 'CHANGELOG.md' (Join-Path $outDir 'CHANGELOG.md')
+
+# 动态 CRT 时把 VC 运行库拷到包内，避免用户没装 Visual C++ 可再发行组件包就打不开。
+if (-not $Static) {
+    $redist = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64' -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'vcruntime140.dll') } |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($redist) {
+        foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+            $src = Join-Path $redist.FullName $dll
+            if (Test-Path $src) { Copy-Item $src $outDir -Force }
+        }
+        Say "已附带 VC 运行库：$($redist.FullName)"
+    } else {
+        Warn '未找到 VC 运行库 DLL，用户需要自行安装 Visual C++ 可再发行组件包'
+    }
+}
+
+# 启动脚本：把卡根指到包内的 sdcard\，前端与 CLI 共用同一个根。
+@"
+@echo off
+setlocal
+set "SLOT_ROOT=%~dp0sdcard"
+set "LINKSLOT_CLI=%~dp0linkSlot.exe"
+"%~dp0slot.exe" %*
+"@ | Set-Content -Encoding ascii (Join-Path $outDir 'run.bat')
+
+@"
+@echo off
+setlocal
+set "SLOT_ROOT=%~dp0sdcard"
+"%~dp0linkSlot.exe" %*
+"@ | Set-Content -Encoding ascii (Join-Path $outDir 'linkslot.bat')
+
+Write-Utf8 (Join-Path $outDir 'BUILDINFO.toml') (@"
+[build]
+version = "$version"
+commit = "$hash"
+dirty = $dirty
+date = "$buildDate"
+target = "x86_64-pc-windows-msvc"
+slot_features = "host"
+linkslot_features = "$CliFeatures"
+"@)
+
+$readme = @'
+# linkSlot Windows 桌面版 v__VERSION__
+
+这是同一套前端在 Windows（x86_64-pc-windows-msvc）上的可执行版本，用来在 PC 上
+浏览界面、调试 UI、跑云同步命令行，**不是** H700 掌机的 SD 卡包。
+
+## 怎么跑
+
+双击 `run.bat`（或命令行里执行它）。脚本把内容根目录指到包内的 `sdcard\`：
+
+- `SLOT_ROOT` = `<本目录>\sdcard`；不设这个变量时前端会用当前目录下的 `sdcard\`；
+- ROM 放进 `sdcard\Games\GBA`、`sdcard\Games\FC` 等机种子目录；
+- 设置与状态在 `sdcard\linkSlot\Config`，日志在 `sdcard\linkSlot\Logs`；
+- 封面、元数据、mod、成就包分别放 `sdcard\linkSlot\Fronts`、`Metadata`、`mods`、
+  `Achievements`。
+
+首次启动会自动补齐 `sdcard\` 下的目录结构（也可先跑 `slot.exe --init-root sdcard`）。
+
+## 模拟器核心需自备
+
+桌面版随包**没有**模拟器核心：掌机用的是 AArch64 的 `.so`，Windows 需要 `.dll`。
+把 Windows 版 libretro 核心按下面的位置放好才能真的开机：
+
+```text
+sdcard\System\linkSlot\cores\<核心名>\<核心名>_libretro.dll
+```
+
+例如 `mgba\mgba_libretro.dll`、`fceumm\fceumm_libretro.dll`、
+`snes9x\snes9x_libretro.dll`。前端也会在 `slot.exe` 同目录（或其 `vendor\` 子目录）
+里找 `<核心名>_libretro.dll`；找不到时用内置的模拟核心并提示缺少核心。
+
+## 云同步 CLI
+
+`linkSlot.exe` 是独立的命令行（`--version`、`sync` / `push` / `pull` / `status` /
+`config`）。`run.bat` 会把 `LINKSLOT_CLI` 指向它，前端里的云同步就直接调用这个 exe。
+
+- 配置：`sdcard\linkSlot\Config\config.toml`，可用 `linkslot.bat config init` 生成模板；
+- 密码建议放在环境变量 `LINKSLOT_WEBDAV_PASSWORD` 里；
+- 本包内的 CLI 特性见 `BUILDINFO.toml`：带 `tls-rustls` 时支持 https 的 WebDAV，
+  退回默认特性时只支持 http。
+
+## 与掌机版的差异
+
+- 没有 Wi-Fi 管理、自动关机、真实电源与卡修复逻辑，电池为模拟值；
+- 联机默认走本机 LAN 回环，两台 PC 也可以互连；
+- Web 管理服务器用本机局域网地址，离线时回退 `127.0.0.1`；
+- 窗口尺寸可用环境变量 `SLOT_WINDOW=<宽>x<高>` 覆盖，`SLOT_SILENT=1` 关闭音频。
+
+## 版本与许可证
+
+- `BUILDINFO.toml`：本次构建的版本、commit、构建日期与特性；
+- `sdcard\linkSlot\version.json`：包内文件清单（与 SD 卡包同一格式）；
+- `licenses\`：本项目与第三方组件的许可证文本；
+- `CHANGELOG.md` / `README-ZH-CN.md`：更新说明与完整文档。
+
+本程序为 GPL-3.0-or-later 自由软件，详见 `licenses\slot-GPL-3.0.txt`。
+'@
+$readme = $readme.Replace('__VERSION__', $version)
+Write-Utf8 (Join-Path $outDir 'README-WINDOWS.md') $readme
+
+# ---------- 4/5 冒烟：建卡根 + 版本自述 ----------
+Say '4/5 冒烟测试'
+$prevRoot = $env:SLOT_ROOT
+$env:SLOT_ROOT = (Join-Path $outDir 'sdcard')
+& (Join-Path $outDir 'slot.exe') --init-root (Join-Path $outDir 'sdcard')
+if ($LASTEXITCODE -ne 0) { throw "slot.exe --init-root 失败（exit $LASTEXITCODE）" }
+foreach ($d in 'Games\GBA', 'linkSlot\Config', 'linkSlot\Logs', 'System\linkSlot\cores') {
+    if (-not (Test-Path (Join-Path $outDir "sdcard\$d"))) { throw "卡根缺少 $d" }
+}
+$cliVer = (& (Join-Path $outDir 'linkSlot.exe') --version 2>&1 | Out-String).Trim()
+Say "linkSlot.exe --version -> $cliVer"
+if ($prevRoot) { $env:SLOT_ROOT = $prevRoot } else { Remove-Item Env:\SLOT_ROOT -ErrorAction SilentlyContinue }
+
+# ---------- 5/5 version.json 与可选 zip ----------
+Say '5/5 version.json / 打包'
+if ($python) {
+    & $python 'build/version_json.py' --dir (Join-Path $outDir 'sdcard') `
+        --version $version --commit $hash --upstream 'slot-1.6.0' --build-date $buildDate
+    if ($LASTEXITCODE -ne 0) { Warn 'version.json 生成失败' }
+    if ($Zip) {
+        $zip = Join-Path $root "artifacts\linkslot-v$version-windows.zip"
+        & $python 'build/package.py' --dir $outDir --out $zip
+        if ($LASTEXITCODE -ne 0) { Warn 'zip 打包失败' } else { Say "已打包 $zip" }
+    }
+} else {
+    Warn '跳过 version.json 与 zip（无 python）'
+}
+
+$sizeSlot = (Get-Item (Join-Path $outDir 'slot.exe')).Length
+$sizeCli = (Get-Item (Join-Path $outDir 'linkSlot.exe')).Length
+Say "完成：$outDir"
+Write-Host ("  slot.exe {0:N1} MB · linkSlot.exe {1:N1} MB" -f ($sizeSlot / 1MB), ($sizeCli / 1MB))
