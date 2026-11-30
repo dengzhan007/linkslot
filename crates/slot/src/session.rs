@@ -11,7 +11,7 @@ use slot_ui::FfState;
 pub const RUMBLE_MIN_MS: Millis = 100;
 pub const RUMBLE_MAX_MS: Millis = 150;
 
-use crate::app::{App, FollowAnswer, Phase};
+use crate::app::{App, FollowAnswer, LinkCapacity, Phase};
 use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
 use crate::rom_id::Digest;
@@ -689,6 +689,11 @@ impl Session {
                 return;
             } else {
                 crate::link_log::debug("link: no SEAT arrived; falling back to the pair path");
+                // A joiner still set to 4-player mode from an earlier room
+                // would otherwise keep waiting for a room runtime that this
+                // pair host never opens, then drop to solo after the room arm
+                // timeout.  A host that sends no SEAT is a 2-player pair.
+                self.app.set_link_capacity(LinkCapacity::Two);
                 self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
             }
         }
