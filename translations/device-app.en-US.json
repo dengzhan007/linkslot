@@ -85,6 +85,7 @@
     "device.app.link.disconnect": "End Link",
     "device.app.link.dropped_detail": "They disconnected · you can keep playing",
     "device.app.link.dropped_title": "Link dropped",
+    "device.app.link.capacity": "4P",
     "device.app.link.capacity_four": "4P",
     "device.app.link.capacity_two": "2P",
     "device.app.link.core_mismatch_title": "Core mismatch",

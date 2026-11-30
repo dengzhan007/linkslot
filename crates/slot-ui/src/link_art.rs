@@ -93,16 +93,27 @@ pub fn capacity_face(four: bool, lang: Language) -> UndoFace {
         17.0,
         [r, g, b, 255],
     );
+    let (active_label, inactive_label) = if four {
+        (
+            "device.app.link.capacity_four",
+            "device.app.link.capacity_two",
+        )
+    } else {
+        (
+            "device.app.link.capacity_two",
+            "device.app.link.capacity_four",
+        )
+    };
     segment_text(
         &mut face,
         inactive_x + 4.0,
-        slot_i18n::t(lang, "device.app.link.capacity_two"),
+        slot_i18n::t(lang, inactive_label),
         sw::ink_dim(),
     );
     segment_text(
         &mut face,
         active_x + 4.0,
-        slot_i18n::t(lang, "device.app.link.capacity_four"),
+        slot_i18n::t(lang, active_label),
         sw::ink(),
     );
     face

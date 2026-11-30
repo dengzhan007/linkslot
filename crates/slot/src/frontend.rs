@@ -4777,6 +4777,7 @@ impl UiFaces {
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),
                 arrows_hint_face(slot_i18n::t(lang, "device.app.core.switch")),
+                hint_face("X", slot_i18n::t(lang, "device.app.link.capacity")),
                 hint_face("A", slot_i18n::t(lang, "device.app.link.action")),
                 hint_face("A", slot_i18n::t(lang, "device.app.common.back")),
                 hint_face("B", slot_i18n::t(lang, "device.app.common.back")),

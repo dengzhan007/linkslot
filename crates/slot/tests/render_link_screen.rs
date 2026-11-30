@@ -348,6 +348,7 @@ fn legend_faces() -> Vec<(TexId, Face)> {
                 LinkLegend::Link => hint_face("A", "Link"),
                 LinkLegend::Ok => hint_face("A", "OK"),
                 LinkLegend::Back => hint_face("B", "Back"),
+                LinkLegend::Capacity => hint_face("X", "4"),
                 LinkLegend::EndLink => hint_face("A", "End Link"),
             }
             .into();

@@ -1426,6 +1426,7 @@ pub enum LinkLegend {
     Cancel,
     Mode,
     Swap,
+    Capacity,
     Link,
     Ok,
     Back,
@@ -1433,10 +1434,11 @@ pub enum LinkLegend {
 }
 
 impl LinkLegend {
-    pub const ALL: [LinkLegend; 7] = [
+    pub const ALL: [LinkLegend; 8] = [
         LinkLegend::Cancel,
         LinkLegend::Mode,
         LinkLegend::Swap,
+        LinkLegend::Capacity,
         LinkLegend::Link,
         LinkLegend::Ok,
         LinkLegend::Back,
@@ -17446,12 +17448,33 @@ impl App {
         let switchable = self.single_machine_link()
             || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
+            GameMenu::Pick(LinkRow::Host)
+                if switchable && self.platform == Platform::Fc && self.core == Core::Nes =>
+            {
+                &[
+                    LinkLegend::Cancel,
+                    LinkLegend::Mode,
+                    LinkLegend::Swap,
+                    LinkLegend::Capacity,
+                    LinkLegend::Link,
+                ]
+            }
             GameMenu::Pick(_) if switchable => &[
                 LinkLegend::Cancel,
                 LinkLegend::Mode,
                 LinkLegend::Swap,
                 LinkLegend::Link,
             ],
+            GameMenu::Pick(LinkRow::Host)
+                if self.platform == Platform::Fc && self.core == Core::Nes =>
+            {
+                &[
+                    LinkLegend::Cancel,
+                    LinkLegend::Swap,
+                    LinkLegend::Capacity,
+                    LinkLegend::Link,
+                ]
+            }
             GameMenu::Pick(_) => &[LinkLegend::Cancel, LinkLegend::Swap, LinkLegend::Link],
             GameMenu::Working { .. } => &[LinkLegend::Cancel],
             GameMenu::Linked { opened: true, .. } => &[LinkLegend::Back, LinkLegend::EndLink],
