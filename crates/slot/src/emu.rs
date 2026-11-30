@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::cable::{self, Cable};
+use crate::room::{ClientStep, HostStep, RoomClient, RoomHost};
 use slot_cheevos::{Event, Runtime};
 use slot_retro::{
     ButtonMask, Link, LinkChannel, RetroCore, Rumble, MAX_FRAME_H, MAX_FRAME_W, NETPACKET_RELIABLE,
@@ -114,10 +115,34 @@ enum Cmd {
     BeginLink(u16, Box<dyn LinkChannel>),
     EndLink,
     BeginCable(u8, Box<dyn LinkChannel>, cable::Pairing),
+    /// Host side of an FC four-pad room: one wire per joiner.
+    BeginRoomHost(Vec<(u8, Box<dyn LinkChannel>)>, cable::Pairing),
+    /// Joiner side of an FC four-pad room.
+    BeginRoomClient {
+        seat: u8,
+        capacity: u8,
+        pairing: cable::Pairing,
+        transport: Box<dyn LinkChannel>,
+    },
     /// Hand the socket back to the session, which keeps it between games.
     ReleaseTransport(Sender<Option<Box<dyn LinkChannel>>>),
     SetOption(String, String),
     Cheats(Vec<String>),
+}
+
+/// The two shapes a four-pad room can take inside a worker.
+enum RoomRuntime {
+    Host(RoomHost),
+    Client(RoomClient),
+}
+
+impl RoomRuntime {
+    fn armed(&self) -> bool {
+        match self {
+            RoomRuntime::Host(room) => room.armed(),
+            RoomRuntime::Client(room) => room.armed(),
+        }
+    }
 }
 
 struct Shared {
@@ -406,6 +431,37 @@ impl EmuHandle {
             &self.cmds,
             &self.shared,
             Cmd::BeginCable(player, transport, pairing),
+        );
+    }
+
+    pub fn begin_room_host(
+        &self,
+        joiners: Vec<(u8, Box<dyn LinkChannel>)>,
+        pairing: cable::Pairing,
+    ) {
+        request(
+            &self.cmds,
+            &self.shared,
+            Cmd::BeginRoomHost(joiners, pairing),
+        );
+    }
+
+    pub fn begin_room_client(
+        &self,
+        seat: u8,
+        capacity: u8,
+        pairing: cable::Pairing,
+        transport: Box<dyn LinkChannel>,
+    ) {
+        request(
+            &self.cmds,
+            &self.shared,
+            Cmd::BeginRoomClient {
+                seat,
+                capacity,
+                pairing,
+                transport,
+            },
         );
     }
 
@@ -802,6 +858,7 @@ impl Worker {
         let mut turbo_frame = 0u32;
         let mut transport: Option<Box<dyn LinkChannel>> = None;
         let mut cable: Option<Cable> = None;
+        let mut room: Option<RoomRuntime> = None;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_tx = 0u32;
@@ -815,7 +872,7 @@ impl Worker {
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
-                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
             if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
                 if let Some(cheevos) = cheevos.as_mut() {
@@ -824,7 +881,11 @@ impl Worker {
             }
 
             let mut drop_link = false;
-            if let Some(c) = cable.as_ref() {
+            if let Some(room) = room.as_ref() {
+                self.shared
+                    .link_armed
+                    .store(room.armed(), Ordering::Relaxed);
+            } else if let Some(c) = cable.as_ref() {
                 // The session holds its handshake pause until both ends say
                 // they have each other's state.
                 self.shared
@@ -1052,152 +1113,191 @@ impl Worker {
                     turbo_frame = turbo_frame.wrapping_add(1);
                     core.set_frame_skip(!last);
                     let frame_began = Instant::now();
-                    match cable.as_mut() {
-                        Some(c) => {
-                            if let Some(t) = transport.as_deref_mut() {
-                                let packet = c.sample(input);
-                                // The first few packets of a pairing tell the
-                                // whole story of a stall: who sent which frame.
-                                if cable_rx + cable_tx < 40 {
-                                    cable_tx += 1;
-                                    crate::link_log::debug(format!(
-                                        "cable: tx mask frame={} len={}",
-                                        c.frame() + cable::DELAY,
-                                        packet.len()
-                                    ));
-                                }
-                                t.send(NETPACKET_RELIABLE, &packet);
-                            }
-                            let waited = Instant::now();
-                            let ready = loop {
-                                if c.may_run() {
-                                    if let Some(pair) = c.ready() {
-                                        break Some(pair);
-                                    }
-                                }
-                                if began.elapsed() + cost.draw > budget {
-                                    break None;
-                                }
-                                if let Some(t) = transport.as_deref_mut() {
-                                    while let Some(buf) = t.try_recv() {
-                                        // A re-arm request may land while both
-                                        // ends are stalled in this wait loop; it
-                                        // must reach the session, not the cable.
-                                        if cable::is_resync(&buf) {
-                                            self.shared.link_resync.store(true, Ordering::Relaxed);
-                                            continue;
-                                        }
-                                        let accepted = c.accept(&buf);
-                                        if cable_rx + cable_tx < 40 {
-                                            cable_rx += 1;
-                                            crate::link_log::debug(format!(
-                                                "cable: rx frame={} kind={:#04x} len={} accepted={accepted}",
-                                                c.frame(),
-                                                buf.first().copied().unwrap_or(0),
-                                                buf.len()
-                                            ));
-                                        }
-                                    }
-                                }
-                                std::thread::sleep(Duration::from_micros(250));
-                            };
-                            cable_wait += waited.elapsed();
-                            match ready {
-                                Some((p0, p1)) => {
-                                    let waited_stalls = c.stalled();
-                                    if waited_stalls > 0 {
-                                        crate::link_log::debug(format!(
-                                            "cable: running again after {waited_stalls} waits at frame {}",
-                                            c.frame()
-                                        ));
-                                    }
-                                    core.run_frame_linked(p0, p1);
-                                    c.advance();
+                    if let Some(runtime) = room.as_mut() {
+                        match runtime {
+                            RoomRuntime::Host(room) => match room.step(&mut *core, input) {
+                                HostStep::Ran { .. } => {
                                     self.shared.linked.fetch_add(1, Ordering::Relaxed);
                                 }
-                                None => {
-                                    // A session cable that has not met its
-                                    // peer's hello yet is *waiting*, not lost:
-                                    // the other end may still be on the shelf.
-                                    if !c.may_run() {
-                                        cable_waits += 1;
-                                        if cable_waits % 60 == 1 {
-                                            let (local, remote) = c.mask_frames();
-                                            crate::link_log::debug(format!(
-                                                "cable: not ready to step at frame {} primed={} peer_ready={} peer_hello={} local={local:?} remote={remote:?}",
-                                                c.frame(),
-                                                c.primed(),
-                                                c.peer_ready(),
-                                                c.peer_hello().is_some()
-                                            ));
-                                        }
-                                    }
-                                    if c.may_run() {
-                                        cable_stalls += 1;
-                                        c.stall();
-                                        let stalls = c.stalled();
-                                        if stalls == 1 {
-                                            let (local, remote) = c.mask_frames();
-                                            crate::link_log::warn(format!(
-                                                "cable: stall at frame {} primed={} peer_ready={} peer_hello={} may_run={} local={local:?} remote={remote:?}",
-                                                c.frame(),
-                                                c.primed(),
-                                                c.peer_ready(),
-                                                c.peer_hello().is_some(),
-                                                c.may_run()
-                                            ));
-                                        }
-                                        // Hand the peer the masks it may have missed in
-                                        // the delay window: one lost frame would
-                                        // otherwise stall the pair forever.
-                                        if let Some(t) = transport.as_deref_mut() {
-                                            for offset in 0..=cable::DELAY {
-                                                if let Some(packet) = c.peek_mask(c.frame() + offset) {
-                                                    t.send(NETPACKET_RELIABLE, &packet);
-                                                }
-                                            }
-                                        }
-                                        // A pair that lost frame lockstep cannot be
-                                        // rescued by resending masks: one end has
-                                        // run past the other's delay window. Only the
-                                        // host asks (both ends are stalled together);
-                                        // the session then drops this cable and
-                                        // re-attaches from a fresh state.
-                                        if c.player() == 0
-                                            && stalls == cable::RESYNC_AFTER
-                                            && c.request_resync()
-                                        {
-                                            if let Some(t) = transport.as_deref_mut() {
-                                                t.send(NETPACKET_RELIABLE, &cable::resync_packet());
-                                            }
-                                            self.shared.link_resync.store(true, Ordering::Relaxed);
-                                            crate::link_log::warn(format!(
-                                                "cable: no peer masks for {stalls} frames at frame {}; asking both ends to re-arm",
-                                                c.frame()
-                                            ));
-                                        }
-                                        if stalls % 30 == 0 {
-                                            crate::link_log::debug(format!(
-                                                "cable: waiting for peer masks frame={} waits={stalls}",
-                                                c.frame()
-                                            ));
-                                        }
-                                        if stalls == cable::QUIET_FRAMES {
-                                            crate::link_log::warn(format!(
-                                                "cable: no peer masks for {stalls} frames at frame {}; calling the pair lost",
-                                                c.frame()
-                                            ));
-                                        }
-                                        self.shared.link_lost.store(
-                                            stalls >= cable::QUIET_FRAMES,
-                                            Ordering::Relaxed,
-                                        );
-                                    }
+                                HostStep::Waiting => {
+                                    stalled = true;
                                     break;
                                 }
-                            }
+                                HostStep::SeatLost(seat) => {
+                                    crate::link_log::warn(format!(
+                                        "room: host seat {seat} was lost"
+                                    ));
+                                    self.shared.link_lost.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            },
+                            RoomRuntime::Client(room) => match room.step(&mut *core, input) {
+                                ClientStep::Ran { .. } => {
+                                    self.shared.linked.fetch_add(1, Ordering::Relaxed);
+                                }
+                                ClientStep::Waiting => {
+                                    stalled = true;
+                                    break;
+                                }
+                                ClientStep::Ended => {
+                                    self.shared.peer_ended.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                                ClientStep::Failed => {
+                                    crate::link_log::warn("room: the joiner could not apply the state");
+                                    self.shared.link_lost.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            },
                         }
-                        None => core.run_frame(input),
+                    } else {
+                        match cable.as_mut() {
+                            Some(c) => {
+                                if let Some(t) = transport.as_deref_mut() {
+                                    let packet = c.sample(input);
+                                    // The first few packets of a pairing tell the
+                                    // whole story of a stall: who sent which frame.
+                                    if cable_rx + cable_tx < 40 {
+                                        cable_tx += 1;
+                                        crate::link_log::debug(format!(
+                                            "cable: tx mask frame={} len={}",
+                                            c.frame() + cable::DELAY,
+                                            packet.len()
+                                        ));
+                                    }
+                                    t.send(NETPACKET_RELIABLE, &packet);
+                                }
+                                let waited = Instant::now();
+                                let ready = loop {
+                                    if c.may_run() {
+                                        if let Some(pair) = c.ready() {
+                                            break Some(pair);
+                                        }
+                                    }
+                                    if began.elapsed() + cost.draw > budget {
+                                        break None;
+                                    }
+                                    if let Some(t) = transport.as_deref_mut() {
+                                        while let Some(buf) = t.try_recv() {
+                                            // A re-arm request may land while both
+                                            // ends are stalled in this wait loop; it
+                                            // must reach the session, not the cable.
+                                            if cable::is_resync(&buf) {
+                                                self.shared.link_resync.store(true, Ordering::Relaxed);
+                                                continue;
+                                            }
+                                            let accepted = c.accept(&buf);
+                                            if cable_rx + cable_tx < 40 {
+                                                cable_rx += 1;
+                                                crate::link_log::debug(format!(
+                                                    "cable: rx frame={} kind={:#04x} len={} accepted={accepted}",
+                                                    c.frame(),
+                                                    buf.first().copied().unwrap_or(0),
+                                                    buf.len()
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    std::thread::sleep(Duration::from_micros(250));
+                                };
+                                cable_wait += waited.elapsed();
+                                match ready {
+                                    Some((p0, p1)) => {
+                                        let waited_stalls = c.stalled();
+                                        if waited_stalls > 0 {
+                                            crate::link_log::debug(format!(
+                                                "cable: running again after {waited_stalls} waits at frame {}",
+                                                c.frame()
+                                            ));
+                                        }
+                                        core.run_frame_linked(p0, p1);
+                                        c.advance();
+                                        self.shared.linked.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    None => {
+                                        // A session cable that has not met its
+                                        // peer's hello yet is *waiting*, not lost:
+                                        // the other end may still be on the shelf.
+                                        if !c.may_run() {
+                                            cable_waits += 1;
+                                            if cable_waits % 60 == 1 {
+                                                let (local, remote) = c.mask_frames();
+                                                crate::link_log::debug(format!(
+                                                    "cable: not ready to step at frame {} primed={} peer_ready={} peer_hello={} local={local:?} remote={remote:?}",
+                                                    c.frame(),
+                                                    c.primed(),
+                                                    c.peer_ready(),
+                                                    c.peer_hello().is_some()
+                                                ));
+                                            }
+                                        }
+                                        if c.may_run() {
+                                            cable_stalls += 1;
+                                            c.stall();
+                                            let stalls = c.stalled();
+                                            if stalls == 1 {
+                                                let (local, remote) = c.mask_frames();
+                                                crate::link_log::warn(format!(
+                                                    "cable: stall at frame {} primed={} peer_ready={} peer_hello={} may_run={} local={local:?} remote={remote:?}",
+                                                    c.frame(),
+                                                    c.primed(),
+                                                    c.peer_ready(),
+                                                    c.peer_hello().is_some(),
+                                                    c.may_run()
+                                                ));
+                                            }
+                                            // Hand the peer the masks it may have missed in
+                                            // the delay window: one lost frame would
+                                            // otherwise stall the pair forever.
+                                            if let Some(t) = transport.as_deref_mut() {
+                                                for offset in 0..=cable::DELAY {
+                                                    if let Some(packet) = c.peek_mask(c.frame() + offset) {
+                                                        t.send(NETPACKET_RELIABLE, &packet);
+                                                    }
+                                                }
+                                            }
+                                            // A pair that lost frame lockstep cannot be
+                                            // rescued by resending masks: one end has
+                                            // run past the other's delay window. Only the
+                                            // host asks (both ends are stalled together);
+                                            // the session then drops this cable and
+                                            // re-attaches from a fresh state.
+                                            if c.player() == 0
+                                                && stalls == cable::RESYNC_AFTER
+                                                && c.request_resync()
+                                            {
+                                                if let Some(t) = transport.as_deref_mut() {
+                                                    t.send(NETPACKET_RELIABLE, &cable::resync_packet());
+                                                }
+                                                self.shared.link_resync.store(true, Ordering::Relaxed);
+                                                crate::link_log::warn(format!(
+                                                    "cable: no peer masks for {stalls} frames at frame {}; asking both ends to re-arm",
+                                                    c.frame()
+                                                ));
+                                            }
+                                            if stalls % 30 == 0 {
+                                                crate::link_log::debug(format!(
+                                                    "cable: waiting for peer masks frame={} waits={stalls}",
+                                                    c.frame()
+                                                ));
+                                            }
+                                            if stalls == cable::QUIET_FRAMES {
+                                                crate::link_log::warn(format!(
+                                                    "cable: no peer masks for {stalls} frames at frame {}; calling the pair lost",
+                                                    c.frame()
+                                                ));
+                                            }
+                                            self.shared.link_lost.store(
+                                                stalls >= cable::QUIET_FRAMES,
+                                                Ordering::Relaxed,
+                                            );
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            None => core.run_frame(input),
+                        }
                     }
                     if let Some(cheevos) = cheevos.as_mut() {
                         cheevos.frame(core.as_ref(), &self.shared);
@@ -1332,7 +1432,7 @@ impl Worker {
                         }
                         Wait::Request => {
                             for cmd in self.cmds.try_iter() {
-                                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+                                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
                             }
                             continue;
                         }
@@ -1355,7 +1455,7 @@ impl Worker {
             }
         }
         for cmd in self.cmds.try_iter() {
-            self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+            self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
         }
         ring.set_muted(false);
         ring.set_idle(false);
@@ -1371,6 +1471,7 @@ impl Worker {
         core: &mut dyn RetroCore,
         transport: &mut Option<Box<dyn LinkChannel>>,
         cable: &mut Option<Cable>,
+        room: &mut Option<RoomRuntime>,
         link: &Link,
     ) {
         match cmd {
@@ -1398,6 +1499,7 @@ impl Worker {
                 let _ = reply.send(crate::thumb::png(core.video_xrgb8888(), w, h));
             }
             Cmd::BeginLink(client_id, t) => {
+                *room = None;
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
@@ -1407,6 +1509,7 @@ impl Worker {
                 *transport = Some(t);
             }
             Cmd::BeginCable(player, t, pairing) => {
+                *room = None;
                 crate::link_log::debug(format!(
                     "cable: begin player={player} pairing={}",
                     if matches!(pairing, cable::Pairing::SingleMachine(_)) {
@@ -1453,6 +1556,57 @@ impl Worker {
                 *cable = Some(c);
                 *transport = Some(wire);
             }
+            Cmd::BeginRoomHost(joiners, pairing) => {
+                self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.peer_ended.store(false, Ordering::Relaxed);
+                self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.link_armed.store(false, Ordering::Relaxed);
+                *cable = None;
+                *transport = None;
+                let payload = match core.serialize() {
+                    Ok(state) => cable::single_payload(&state, core.save_ram().as_deref()),
+                    Err(error) => {
+                        eprintln!("slot: room: the core would not serialize: {error}");
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                };
+                eprintln!(
+                    "slot: room: host with {} joiners, {} bytes of state",
+                    joiners.len(),
+                    payload.len()
+                );
+                match RoomHost::new(pairing, joiners, &payload) {
+                    Ok(host) => *room = Some(RoomRuntime::Host(host)),
+                    Err(error) => {
+                        eprintln!("slot: room: could not open the host room: {error:?}");
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Cmd::BeginRoomClient {
+                seat,
+                capacity,
+                pairing,
+                transport: wire,
+            } => {
+                self.shared.link_lost.store(false, Ordering::Relaxed);
+                self.shared.peer_ended.store(false, Ordering::Relaxed);
+                self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.link_armed.store(false, Ordering::Relaxed);
+                *cable = None;
+                *transport = None;
+                eprintln!("slot: room: joiner seat={seat} capacity={capacity}");
+                match RoomClient::new(seat, capacity, pairing, wire) {
+                    Ok(client) => *room = Some(RoomRuntime::Client(client)),
+                    Err(error) => {
+                        eprintln!("slot: room: could not open the joiner room: {error:?}");
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
             Cmd::Cheats(codes) => core.set_cheats(&codes),
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
@@ -1462,7 +1616,9 @@ impl Worker {
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.link_armed.store(false, Ordering::Relaxed);
                 *cable = None;
+                *room = None;
                 core.stop_link();
                 if let Some(t) = transport.as_mut() {
                     t.send_end();
