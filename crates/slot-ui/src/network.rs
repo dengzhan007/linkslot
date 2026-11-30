@@ -71,7 +71,6 @@ const ROW_GAP: f32 = 6.0;
 const LIST_ROWS: usize = 3;
 const MANUAL_TOP: f32 = LIST_TOP + LIST_ROWS as f32 * (ROW_H + ROW_GAP);
 const HINT_TOP: f32 = 452.0;
-const HINT_H: f32 = 22.0;
 const READING_TOP: f32 = 120.0;
 const READING_H: f32 = 64.0;
 
