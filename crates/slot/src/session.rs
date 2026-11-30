@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use slot_input::{Action, Btn, Gestures, Millis, RawEvent};
@@ -60,6 +62,10 @@ pub struct Session {
     /// The host said every seat is ready; only then may a joiner hand its wire
     /// to `RoomClient`.
     room_remote_start: bool,
+    /// Host-side request for a still picture to show joiners while they sit in
+    /// the room page, before the live room runtime starts.
+    room_preview_rx: Option<Receiver<Vec<u8>>>,
+    room_preview_sent: HashSet<u8>,
     /// When the host first had a peer to collect, so three joiners can say
     /// which game they are on before the room hands the wires over.
     room_join_at: Option<Instant>,
@@ -166,6 +172,8 @@ impl Session {
             room_attached: false,
             room_announced: None,
             room_remote_start: false,
+            room_preview_rx: None,
+            room_preview_sent: HashSet::new(),
             room_join_at: None,
             room_roster_sent: None,
             pending_seat: None,
@@ -1443,6 +1451,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_join_at = None;
             self.room_roster_sent = None;
             self.room_remote_start = false;
+            self.room_preview_rx = None;
+            self.room_preview_sent.clear();
             return;
         }
 
@@ -1489,6 +1499,16 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             } else if let Some(ready) = crate::cable::decode_room_ready(&frame) {
                 if ready && self.app.link_client_id() == Some(0) {
                     self.app.room_peer_ready(seat);
+                }
+            } else if let Some(state) = crate::cable::decode_room_preview(&frame) {
+                if self.app.link_client_id() != Some(0) {
+                    if let Some(emu) = &self.emu {
+                        crate::link_log::debug(format!(
+                            "room: applying host preview bytes={}",
+                            state.len()
+                        ));
+                        emu.request_load(state.to_vec());
+                    }
                 }
             } else if crate::cable::is_room_start(&frame) {
                 self.room_remote_start = true;
@@ -1585,6 +1605,45 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     wire.send(NETPACKET_RELIABLE, &packet);
                 }
                 self.room_roster_sent = Some(roster);
+            }
+        }
+
+        if self.app.link_client_id() == Some(0) && !self.app.room_started() {
+            // While the card table is still open, give each new joiner the
+            // host's current picture.  The 2P cable does this at attach; the
+            // 4P room otherwise left joiners looking at their own game until
+            // the host pressed start.
+            if self.room_preview_rx.is_none()
+                && self
+                    .room_wires
+                    .iter()
+                    .any(|(seat, _)| !self.room_preview_sent.contains(seat))
+            {
+                if let Some(emu) = &self.emu {
+                    self.room_preview_rx = Some(emu.request_state());
+                }
+            }
+            if let Some(rx) = self.room_preview_rx.take() {
+                match rx.try_recv() {
+                    Ok(state) => {
+                        let packet = crate::cable::room_preview_packet(&state);
+                        for (seat, wire) in &mut self.room_wires {
+                            if !self.room_preview_sent.contains(seat) {
+                                wire.send(NETPACKET_RELIABLE, &packet);
+                                self.room_preview_sent.insert(*seat);
+                            }
+                        }
+                        crate::link_log::debug(format!(
+                            "room: sent preview state bytes={} seats={}",
+                            state.len(),
+                            self.room_preview_sent.len()
+                        ));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.room_preview_rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                }
             }
         }
 
@@ -1700,6 +1759,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_join_at = None;
         self.room_roster_sent = None;
         self.room_remote_start = false;
+        self.room_preview_rx = None;
+        self.room_preview_sent.clear();
     }
 
     fn end_room(&mut self) {

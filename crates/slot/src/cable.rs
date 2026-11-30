@@ -55,6 +55,9 @@ const KIND_NAME: u8 = 0x25;
 const KIND_ROOM_READY: u8 = 0x26;
 /// Host → joiners: every seat is ready; hand the wire to the room runtime.
 const KIND_ROOM_START: u8 = 0x27;
+/// Host → joiner: a paused picture/state snapshot for the room page.  This is
+/// separate from the cable `KIND_STATE` stream, which belongs to a live link.
+const KIND_ROOM_PREVIEW: u8 = 0x28;
 pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -201,6 +204,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_NAME)
             | Some(&KIND_ROOM_READY)
             | Some(&KIND_ROOM_START)
+            | Some(&KIND_ROOM_PREVIEW)
     )
 }
 
@@ -356,6 +360,17 @@ pub fn room_start_packet() -> [u8; 1] {
 
 pub fn is_room_start(buf: &[u8]) -> bool {
     buf.first() == Some(&KIND_ROOM_START)
+}
+
+pub fn room_preview_packet(state: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(state.len() + 1);
+    packet.push(KIND_ROOM_PREVIEW);
+    packet.extend_from_slice(state);
+    packet
+}
+
+pub fn decode_room_preview(buf: &[u8]) -> Option<&[u8]> {
+    (buf.first() == Some(&KIND_ROOM_PREVIEW)).then(|| &buf[1..])
 }
 
 pub fn room_end_packet() -> [u8; 1] {
