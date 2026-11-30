@@ -511,6 +511,8 @@
     "device.app.arcade.slot": "卡槽",
     "device.app.arcade.no_cartridge": "未插入卡带",
     "device.app.arcade.dock_hint": "←/→ 选游戏 · A 插入",
+    "device.app.arcade.intro_hint": "长按 B 看简介",
+    "device.app.arcade.intro_scroll_hint": "↑↓ 逐行滚动 · B 退出",
     "device.app.arcade.enter": "进入",
     "device.app.arcade.service": "服务",
     "device.app.arcade.free_play": "FREE PLAY",

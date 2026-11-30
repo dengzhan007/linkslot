@@ -1898,6 +1898,33 @@ impl Frontend {
         ) {
             faces.dock_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        // 简介卡：可见窗口那几行 + 提示行（提示随聚焦换字）。
+        if !view.intro_lines.is_empty() {
+            let visible = view.intro_visible.max(1);
+            let lines: Vec<String> = view
+                .intro_lines
+                .iter()
+                .skip(view.intro_scroll)
+                .take(visible)
+                .cloned()
+                .collect();
+            if let Some(face) = arcade_lines_face(
+                &lines,
+                crate::app::ARCADE_INTRO_W,
+                crate::app::ARCADE_INTRO_H,
+                crate::app::ARCADE_INTRO_PX,
+            ) {
+                faces.intro = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+            let hint = if view.intro_focus {
+                slot_i18n::t(lang, "device.app.arcade.intro_scroll_hint")
+            } else {
+                slot_i18n::t(lang, "device.app.arcade.intro_hint")
+            };
+            if let Some(face) = arcade_text_face(&hint, 340, 14, 11.0, dim) {
+                faces.intro_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
         if let Some(face) = arcade_text_face(
             slot_i18n::t(lang, "device.app.arcade.rack"),
             200,
@@ -4158,6 +4185,22 @@ fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Opt
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
     slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
+    Some(UndoFace { rgba, w, h })
+}
+
+/// 多行文字（已经折好行）→ 贴图：行高按字体度量，和 `app` 的可见行数一致。
+fn arcade_lines_face(lines: &[String], w: u32, h: u32, px: f32) -> Option<UndoFace> {
+    if lines.is_empty() {
+        return None;
+    }
+    let _ = slot_ui::text::label_font()?;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let layout = slot_ui::text::Layout {
+        lines: lines.to_vec(),
+        px,
+        tracking: slot_ui::text::tracking(px),
+    };
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_TEXT, 0.0);
     Some(UndoFace { rgba, w, h })
 }
 

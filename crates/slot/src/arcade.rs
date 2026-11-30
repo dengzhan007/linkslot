@@ -330,6 +330,10 @@ pub struct ArcadeScreen {
     /// 上一次 START 因为核心缺失失败；CRT 上会挂一行红字。
     /// `insert()` / `start()` 成功 / `back()` 都会清掉。
     pub core_missing: bool,
+    /// 简介框：长按 B 进入，↑↓ 逐行滚动，B 退出。
+    pub intro_focus: bool,
+    /// 简介框的起始行（视图里再夹紧到总行数内）。
+    pub intro_scroll: usize,
 }
 
 impl ArcadeScreen {
@@ -341,6 +345,8 @@ impl ArcadeScreen {
             stage: Stage::Main,
             free_play: true,
             core_missing: false,
+            intro_focus: false,
+            intro_scroll: 0,
         }
     }
 
