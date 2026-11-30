@@ -4365,6 +4365,12 @@ impl App {
                 }
                 match action {
                     Action::GbaDown(Btn::B) => {
+                        // 没有简介的板：长按本来什么都不会发生，直接说一声，
+                        // 别让手感像"按键坏了"。（简介还没读出来时按原样走长按。）
+                        if self.arcade_intro.is_some() && !self.arcade_has_intro() {
+                            self.hud.toast(Toast::NoIntro, self.now());
+                            return;
+                        }
                         self.arcade_b_held = Some(self.now());
                         return;
                     }
@@ -4534,6 +4540,13 @@ impl App {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.back();
         }
+    }
+
+    /// 选中的板有没有可读的简介：决定长按 B 是进简介框还是只说一声。
+    fn arcade_has_intro(&self) -> bool {
+        self.arcade_intro
+            .as_ref()
+            .is_some_and(|(_, _, lines)| !lines.is_empty())
     }
 
     /// 简介框一次能显示的行数（字号/行高和 `frontend` 的简介贴图一致）。
@@ -13114,10 +13127,7 @@ impl App {
         // 长按 B 到时间就切进简介框；松手不再触发（press / release 分离）。
         if let Some(at) = self.arcade_b_held {
             let now = self.now();
-            let has_intro = self
-                .arcade_intro
-                .as_ref()
-                .is_some_and(|(_, _, lines)| !lines.is_empty());
+            let has_intro = self.arcade_has_intro();
             if has_intro
                 && now.saturating_sub(at) >= ARCADE_INTRO_HOLD_MS
                 && matches!(&self.phase, Phase::Arcade { screen } if !screen.intro_focus)
@@ -20453,10 +20463,7 @@ impl App {
         } else {
             // Main：有简介就显示选中的板子的简介（长按 B 进入逐行滚动）；
             // 没有简介就还是 NO CARTRIDGE + 两句提示。
-            let has_intro = self
-                .arcade_intro
-                .as_ref()
-                .is_some_and(|(_, _, lines)| !lines.is_empty());
+            let has_intro = self.arcade_has_intro();
             if !has_intro {
                 let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 10.0;
                 for (face, alpha) in [
@@ -25363,6 +25370,36 @@ mod arcade_key_tests {
             "B left the arcade: {:?}",
             app.phase
         );
+    }
+
+    /// 没有简介的板：长按 B 什么也不会发生，所以按下就要说一句，不能闷着。
+    #[test]
+    fn b_says_so_when_the_board_has_no_intro() {
+        let mut app = cabinet_app();
+        // 简介已经读出来了，只是空：`arcade_intro` 是 `Some` + 零行。
+        app.arcade_intro = Some((Platform::Arcade, 0, Vec::new()));
+
+        app.arcade_input(Action::GbaDown(Btn::B));
+
+        assert_eq!(app.toast(), Some(Toast::NoIntro), "长按 B 在无简介的板上没有反馈");
+        assert!(
+            app.arcade_b_held.is_none(),
+            "没有简介就别开始计时，进度条会骗人"
+        );
+        app.arcade_input(Action::GbaUp(Btn::B));
+        assert_eq!(app.toast(), Some(Toast::NoIntro), "松手不该把提示吃掉");
+    }
+
+    /// 有简介的板照旧：按下开始计时，不弹提示。
+    #[test]
+    fn b_starts_the_hold_when_the_board_has_an_intro() {
+        let mut app = cabinet_app();
+        app.arcade_intro = Some((Platform::Arcade, 0, vec!["第一行".to_string()]));
+
+        app.arcade_input(Action::GbaDown(Btn::B));
+
+        assert!(app.arcade_b_held.is_some(), "有简介时长按 B 要开始计时");
+        assert_eq!(app.toast(), None, "有简介还弹'没有简介'");
     }
 
     /// CRT 视频：卡上 `Info/Arcade/<stem>.mp4` 存在就播，否则退回封面。
