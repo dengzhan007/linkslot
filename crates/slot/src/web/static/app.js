@@ -4205,11 +4205,19 @@
         }
         renderRomAssets(game);
         toast(isVideo ? t('web.rom.video_uploaded') : t('web.rom.intro_uploaded'));
+        endUpload();
       })
       .catch(function (error) {
-        toast((error && error.message) || (isVideo ? t('web.rom.video_upload_failed') : t('web.rom.intro_upload_failed')), 'warn');
-      })
-      .then(endUpload);
+        // The server's rejection is a specific sentence (codec, profile,
+        // resolution, frame rate).  Show that sentence instead of a generic
+        // "upload failed", and clear the progress overlay first so it is not
+        // hidden behind the bar.
+        endUpload();
+        showError(
+          error,
+          isVideo ? t('web.rom.video_upload_failed') : t('web.rom.intro_upload_failed')
+        );
+      });
   }
 
 

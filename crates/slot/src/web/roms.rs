@@ -1222,6 +1222,25 @@ pub(super) fn video_put(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// Name the non-H.264 codec a rejected file carries, when the container's
+/// sample entry can still be recognised after a failed parse.  Without this a
+/// broken HEVC file would only say "unparseable MP4", which is less useful
+/// than "this is H.265".
+fn other_video_codec(body: &[u8]) -> Option<&'static str> {
+    for window in body.windows(4) {
+        if window == b"hvc1" || window == b"hev1" {
+            return Some("H.265/HEVC");
+        }
+        if window == b"av01" {
+            return Some("AV1");
+        }
+        if window == b"vp09" {
+            return Some("VP9");
+        }
+    }
+    None
+}
+
 /// Why this MP4 cannot be presented on the handheld, or `None` when it can.
 ///
 /// Only H.264 8-bit 4:2:0 is decoded (OpenH264); the `mp4` crate's
@@ -1231,7 +1250,12 @@ pub(super) fn video_put(shared: &Shared, request: &Request) -> Response {
 fn device_video_error(body: &[u8]) -> Option<String> {
     let reader = match mp4::Mp4Reader::read_header(Cursor::new(body), body.len() as u64) {
         Ok(reader) => reader,
-        Err(_) => return Some("无法解析 MP4，请使用标准 H.264 MP4".to_string()),
+        Err(_) => {
+            if let Some(codec) = other_video_codec(body) {
+                return Some(format!("视频是 {codec}；掌机只支持 H.264 MP4"));
+            }
+            return Some("无法解析 MP4，请使用标准 H.264 MP4".to_string());
+        }
     };
     let track = match reader
         .tracks()
@@ -1239,7 +1263,12 @@ fn device_video_error(body: &[u8]) -> Option<String> {
         .find(|track| track.media_type().ok() == Some(mp4::MediaType::H264))
     {
         Some(track) => track,
-        None => return Some("视频没有 H.264 视频轨；掌机不支持 H.265/AV1/VP9".to_string()),
+        None => {
+            if let Some(codec) = other_video_codec(body) {
+                return Some(format!("视频是 {codec}；掌机只支持 H.264 MP4"));
+            }
+            return Some("视频没有 H.264 视频轨；掌机只支持 H.264 MP4".to_string());
+        }
     };
     if track.video_profile().is_err() {
         return Some(

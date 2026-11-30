@@ -3130,6 +3130,11 @@ fn a_video_the_handheld_cannot_play_is_rejected() {
     hevc[avc1..avc1 + 4].copy_from_slice(b"hev1");
     let response = put(&shared, "/api/rom/video", &query, &hevc, true);
     assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("H.265"),
+        "{}",
+        body_text(&response)
+    );
 
     let mut too_big = small.to_vec();
     let stsd = too_big
