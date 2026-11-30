@@ -298,6 +298,7 @@ fn a_joiner_roster_fills_the_other_seats() {
         name: "客厅机".into(),
         game: "Mario".into(),
     }]);
+    a.room_peer_ready(1);
     a.show_room_panel();
 
     let view = a.room_panel_view().expect("joiner room page");
@@ -365,6 +366,7 @@ fn a_four_pad_room_opens_the_seat_page() {
             name: "Mario".into(),
         }),
     );
+    a.room_peer_ready(1);
 
     assert!(a.room_panel_open(), "the room page did not open");
     let view = a.room_panel_view().expect("a four-pad room needs a panel");

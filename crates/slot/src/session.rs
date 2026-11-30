@@ -1481,6 +1481,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 } else {
                     self.app.set_link_peer(&name);
                 }
+            } else if let Some(ready) = crate::cable::decode_room_ready(&frame) {
+                if ready && self.app.link_client_id() == Some(0) {
+                    self.app.room_peer_ready(seat);
+                }
             } else if let Some(start) = crate::cable::decode_game_start(&frame) {
                 if self.app.link_client_id() == Some(0) {
                     self.app.room_peer_game(seat, Some(start));
@@ -1544,6 +1548,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         for (_, wire) in &mut self.room_wires {
             wire.send(NETPACKET_RELIABLE, &name_packet);
         }
+        if self.app.link_client_id() != Some(0) && self.app.room_ready() {
+            let ready = crate::cable::room_ready_packet(true);
+            for (_, wire) in &mut self.room_wires {
+                wire.send(NETPACKET_RELIABLE, &ready);
+            }
+        }
 
         if self.app.link_client_id() == Some(0) {
             let roster: Vec<crate::cable::RoomRosterEntry> = self
@@ -1586,8 +1596,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 let agrees = peers
                     .iter()
                     .find(|peer| peer.seat == seat)
-                    .and_then(|peer| peer.game.as_ref())
-                    .is_some_and(|game| own.agrees(game));
+                    .is_some_and(|peer| {
+                        peer.ready
+                            && peer
+                                .game
+                                .as_ref()
+                                .is_some_and(|game| own.agrees(game))
+                    });
                 if agrees {
                     ready.push((seat, wire));
                 } else {

@@ -155,6 +155,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
             &slot::cable::seat_packet(seat, LinkCapacity::Four.count()),
         );
         host.session.app_mut().accept_room_wire(seat, host_wire);
+        host.session.app_mut().room_peer_ready(seat);
         pass.session.app_mut().accept_room_wire(seat, join_wire);
         joiners.push(pass);
         roots.push(root);
@@ -272,6 +273,7 @@ fn a_delayed_seat_still_joins_the_room() {
             outbound: to_host.clone(),
         }),
     );
+    host.session.app_mut().room_peer_ready(1);
     host.session.app_mut().start_room();
 
     // Let the host speak first; the joiner has the wire but no SEAT yet.
@@ -332,6 +334,7 @@ fn two_sessions_share_a_four_pad_room() {
         &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
     );
     host.session.app_mut().accept_room_wire(1, host_wire);
+    host.session.app_mut().room_peer_ready(1);
     join.session.app_mut().accept_room_wire(1, join_wire);
     host.session.app_mut().start_room();
 

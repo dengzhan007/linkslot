@@ -469,6 +469,8 @@ pub struct RoomPeerView {
     /// The cart name from a room roster, for joiners that never see the full
     /// `GameStart` packet.
     pub game_name: Option<String>,
+    /// The joiner pressed A on the room page and is waiting for the host.
+    pub ready: bool,
 }
 
 /// A game the peer started that this device could switch to.
@@ -2250,6 +2252,8 @@ pub struct App {
     /// The host ejected while a four-pad room was live: stop the room runtime
     /// but keep the link listener so the same joiners can come back.
     room_rehost: bool,
+    /// This joiner pressed A on the room page.
+    room_ready: bool,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -3134,6 +3138,7 @@ impl App {
             room_selected: 0,
             room_kick: None,
             room_rehost: false,
+            room_ready: false,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -7127,6 +7132,7 @@ impl App {
         if self.follow_game(&stem, host.core).is_err() {
             return false;
         }
+        self.room_ready = false;
         self.close_room_panel();
         true
     }
@@ -7960,7 +7966,7 @@ impl App {
     pub fn start_room(&mut self) {
         if self.link_client_id() == Some(0)
             && self.link_capacity.is_four()
-            && self.room_ready_count() > 1
+            && self.room_all_ready()
         {
             self.room_started = true;
             if self.room_panel_open() {
@@ -7995,21 +8001,41 @@ impl App {
         })
     }
 
-    /// Host seats that already announced the host's cart, including P1.
+    /// Host seats that pressed A, including P1.
     pub fn room_ready_count(&self) -> usize {
-        let own = self.seated_cart().map(|cart| cart.stem.as_str());
-        let identity = self.host_game_start();
-        1 + self
-            .room_peers()
-            .iter()
-            .filter(|peer| {
-                if let Some(game) = &peer.game {
-                    return identity.as_ref().is_some_and(|own| own.agrees(game));
-                }
-                let name = peer.game_name.as_deref();
-                own == name
-            })
-            .count()
+        1 + self.room_peers().iter().filter(|peer| peer.ready).count()
+    }
+
+    pub fn room_all_ready(&self) -> bool {
+        !self.room_peers().is_empty() && self.room_peers().iter().all(|peer| peer.ready)
+    }
+
+    pub fn room_ready(&self) -> bool {
+        self.room_ready
+    }
+
+    pub fn room_peer_ready(&mut self, seat: u8) {
+        if let Some(peer) = self
+            .link
+            .as_mut()
+            .and_then(|session| session.peers.iter_mut().find(|peer| peer.seat == seat))
+        {
+            peer.ready = true;
+        }
+    }
+
+    fn set_room_ready(&mut self) {
+        self.room_ready = true;
+    }
+
+    fn room_host_differs(&self) -> bool {
+        if self.link_client_id() == Some(0) {
+            return false;
+        }
+        match (self.peer_game(), self.host_game_start()) {
+            (Some(host), Some(own)) => !own.agrees(host),
+            _ => false,
+        }
     }
 
     pub fn room_panel_open(&self) -> bool {
@@ -8150,38 +8176,45 @@ impl App {
                 Some(slot_ui::room_panel::RoomSeatView {
                     seat,
                     name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
-                    status: slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                    status: if self.room_ready {
+                        slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string()
+                    } else {
+                        slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string()
+                    },
                     tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
                     accent: true,
-                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                    state: if self.room_ready {
+                        slot_ui::room_panel::RoomSeatState::Ready
+                    } else {
+                        slot_ui::room_panel::RoomSeatState::Loading
+                    },
                 })
             } else {
                 let peer_seat = seat - 1;
                 peers.iter().find(|peer| peer.seat == peer_seat).map(|peer| {
-                    let (status, state) = if let Some(game) = &peer.game {
-                        if identity.as_ref().is_some_and(|own| own.agrees(game)) {
-                            (
-                                slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
-                                slot_ui::room_panel::RoomSeatState::Ready,
-                            )
-                        } else {
-                            (
-                                slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
-                                slot_ui::room_panel::RoomSeatState::Mismatch,
-                            )
-                        }
-                    } else if let Some(name) = peer.game_name.as_deref() {
-                        if own == Some(name) {
-                            (
-                                slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
-                                slot_ui::room_panel::RoomSeatState::Ready,
-                            )
-                        } else {
-                            (
-                                slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
-                                slot_ui::room_panel::RoomSeatState::Mismatch,
-                            )
-                        }
+                    let game_name = peer
+                        .game
+                        .as_ref()
+                        .map(|game| game.name.as_str())
+                        .or(peer.game_name.as_deref());
+                    let agrees = peer.game.as_ref().is_some_and(|game| {
+                        identity.as_ref().is_some_and(|own| own.agrees(game))
+                    }) || (peer.game.is_none() && own == game_name);
+                    let (status, state) = if peer.ready {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Ready,
+                        )
+                    } else if game_name.is_some() && !agrees {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Mismatch,
+                        )
+                    } else if game_name.is_some() {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Loading,
+                        )
                     } else {
                         (
                             slot_i18n::t(lang, "device.app.link.room_panel.loading").to_string(),
@@ -8231,7 +8264,7 @@ impl App {
             badge,
             badge_warm: host && connected < 4,
             cards,
-            action: if host && ready > 1 {
+            action: if host && self.room_all_ready() {
                 slot_i18n::t_args(
                     lang,
                     "device.app.link.room_panel.action_host",
@@ -8240,11 +8273,13 @@ impl App {
                 .to_string()
             } else if !host && host_mismatch {
                 slot_i18n::t(lang, "device.app.link.room_panel.follow").to_string()
+            } else if !host && !self.room_ready {
+                slot_i18n::t(lang, "device.app.link.room_panel.action_ready").to_string()
             } else {
                 String::new()
             },
             status: if host {
-                if ready > 1 {
+                if self.room_all_ready() {
                     slot_i18n::t_args(
                         lang,
                         "device.app.link.room_panel.status_host",
@@ -8266,7 +8301,11 @@ impl App {
                 )
                 .to_string()
             } else {
-                slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
+                if self.room_ready {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
+                }
             },
             hint: if host {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
@@ -8294,6 +8333,7 @@ impl App {
                 name: name.clone(),
                 game: None,
                 game_name: None,
+                ready: false,
             }),
         }
         session.peers.sort_by_key(|peer| peer.seat);
@@ -8319,7 +8359,14 @@ impl App {
             LinkCapacity::Two
         };
         if capacity >= 4 {
-            self.show_room_panel();
+            self.room_ready = false;
+            if self.link_active() && matches!(self.phase, Phase::Playing { .. }) {
+                // The joiner's room page is the point of the seat handshake:
+                // show it even if a stale link/utility panel was still open.
+                self.utility = Some((ROOM_PANEL, 0));
+                self.room_selected = 0;
+                self.room_kick = None;
+            }
         }
     }
 
@@ -8350,6 +8397,11 @@ impl App {
             return;
         }
         let own = session.client_id as u8;
+        let previous: Vec<(u8, bool)> = session
+            .peers
+            .iter()
+            .map(|peer| (peer.seat, peer.ready))
+            .collect();
         session.peers = entries
             .iter()
             .filter(|entry| entry.seat != own)
@@ -8358,6 +8410,10 @@ impl App {
                 name: (!entry.name.is_empty()).then(|| entry.name.clone()),
                 game: None,
                 game_name: (!entry.game.is_empty()).then(|| entry.game.clone()),
+                ready: previous
+                    .iter()
+                    .find(|(seat, _)| *seat == entry.seat)
+                    .is_some_and(|(_, ready)| *ready),
             })
             .collect();
         session.peers.sort_by_key(|peer| peer.seat);
@@ -8823,7 +8879,11 @@ impl App {
                     self.start_room();
                 }
                 Action::GbaDown(Btn::A) if self.link_client_id().is_some() => {
-                    self.room_follow_host();
+                    if self.room_host_differs() {
+                        self.room_follow_host();
+                    } else {
+                        self.set_room_ready();
+                    }
                 }
                 Action::Eject => {
                     self.utility = None;
@@ -9145,16 +9205,14 @@ impl App {
                     }
                 }
             }
-            if capacity.is_four() && host && !self.room_started {
+            if capacity.is_four() && host && !self.room_started && self.room_all_ready() {
                 let ready = self.room_ready_count();
-                if ready > 1 {
-                    rows.push(slot_i18n::t_args(
-                        lang,
-                        "device.app.link.room_start",
-                        &[("n", ready.to_string().as_str())],
-                    ));
-                    kinds.push(LinkAdminRow::StartRoom);
-                }
+                rows.push(slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_start",
+                    &[("n", ready.to_string().as_str())],
+                ));
+                kinds.push(LinkAdminRow::StartRoom);
             }
             rows.push(slot_i18n::t(lang, "device.app.link.disconnect").to_string());
             kinds.push(LinkAdminRow::Stop);
