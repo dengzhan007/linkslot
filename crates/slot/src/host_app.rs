@@ -102,6 +102,18 @@ impl ApplicationHandler for Slot {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.input.on_window_event(&event);
+        // A room host can keep looking at its pre-link frame even though its
+        // inputs are already reaching every joiner.  Key events are the moment
+        // the player notices that; force one composed frame then.
+        if matches!(event, WindowEvent::KeyboardInput { .. })
+            && self.frontend.room_started()
+            && self.last_nudge.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_nudge = Instant::now();
+            if let Some((surface, _)) = self.gfx.as_mut() {
+                surface.nudge_present();
+            }
+        }
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => {
