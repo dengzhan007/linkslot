@@ -220,7 +220,7 @@
     "web.rom.guideExample": "Guides/GBA/Game.txt or .epub",
     "web.rom.guideHint": "A .txt or .epub path relative to the card root; leave empty for the default Guides/platform/game.txt (the .epub is read when no TXT exists).",
     "web.rom.guideTitle": "TXT / EPUB guide",
-    "web.rom.mediaHint": "Uploads are named after the current ROM; videos must be MP4.",
+    "web.rom.mediaHint": "Uploads are named after the current ROM; videos must be H.264 8-bit MP4, at most 640×480 / 30fps. Larger clips are refused.",
     "web.rom.noCover": "No cover",
     "web.rom.coverAlt": "Game cover",
     "web.rom.noDescription": "No description",

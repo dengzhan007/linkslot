@@ -35,6 +35,15 @@ const MAX_ROM_PATH_BYTES: usize = 1024;
 /// Upper bound for one batch delete, so a stale tab cannot ask for the world.
 pub(crate) const MAX_BULK_DELETE: usize = 2000;
 
+/// The handheld decodes H.264 in software and shows the demo on a 320x240
+/// CRT.  Larger frames do not fit that budget: the 836x720 / 30 fps demo that
+/// prompted the check reached its first frame only after a long delay on the
+/// H700, so the upload form refuses anything above this envelope instead of
+/// accepting a file the device cannot present.
+const VIDEO_MAX_W: u16 = 640;
+const VIDEO_MAX_H: u16 = 480;
+const VIDEO_MAX_FPS: f64 = 30.0;
+
 static COVER_TEMP: AtomicU64 = AtomicU64::new(0);
 
 struct Entry {
@@ -1174,6 +1183,10 @@ pub(super) fn intro_put(shared: &Shared, request: &Request) -> Response {
 }
 
 /// `PUT /api/rom/video?rom=Games/GBA/Game.gba` — raw MP4 bytes.
+///
+/// The demo is visible on the handheld only when it is H.264 8-bit 4:2:0 in a
+/// standard MP4 within the screen's decode budget.  The check lives here so
+/// every client of the upload endpoint gets the same answer.
 pub(super) fn video_put(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -1186,6 +1199,9 @@ pub(super) fn video_put(shared: &Shared, request: &Request) -> Response {
         }
         if request.body.len() < 12 || &request.body[4..8] != b"ftyp" {
             return Err(Response::error(400, "视频必须是 MP4 文件"));
+        }
+        if let Some(reason) = device_video_error(&request.body) {
+            return Err(Response::error(400, reason));
         }
         let entry = find(shared, request)?;
         let target = labels_file(&shared.root, &entry.cart, "mp4");
@@ -1204,6 +1220,51 @@ pub(super) fn video_put(shared: &Shared, request: &Request) -> Response {
         ))
     })();
     handled.unwrap_or_else(|response| response)
+}
+
+/// Why this MP4 cannot be presented on the handheld, or `None` when it can.
+///
+/// Only H.264 8-bit 4:2:0 is decoded (OpenH264); the `mp4` crate's
+/// `video_profile` accepts Baseline/Main/Extended/High and rejects High 10,
+/// 4:2:2 and 4:4:4.  The software decoder cannot keep up with the H700's
+/// screen beyond the resolution/frame-rate envelope above.
+fn device_video_error(body: &[u8]) -> Option<String> {
+    let reader = match mp4::Mp4Reader::read_header(Cursor::new(body), body.len() as u64) {
+        Ok(reader) => reader,
+        Err(_) => return Some("无法解析 MP4，请使用标准 H.264 MP4".to_string()),
+    };
+    let track = match reader
+        .tracks()
+        .values()
+        .find(|track| track.media_type().ok() == Some(mp4::MediaType::H264))
+    {
+        Some(track) => track,
+        None => return Some("视频没有 H.264 视频轨；掌机不支持 H.265/AV1/VP9".to_string()),
+    };
+    if track.video_profile().is_err() {
+        return Some(
+            "H.264 配置不受支持；掌机只支持 8-bit 4:2:0 的 Baseline/Main/High".to_string(),
+        );
+    }
+    let (width, height) = (track.width(), track.height());
+    if width == 0 || height == 0 {
+        return Some("视频分辨率无效".to_string());
+    }
+    if width > VIDEO_MAX_W || height > VIDEO_MAX_H {
+        return Some(format!(
+            "掌机只播放最大 {VIDEO_MAX_W}×{VIDEO_MAX_H} 的视频，当前 {width}×{height}；请先压缩"
+        ));
+    }
+    if track.sample_count() == 0 {
+        return Some("视频没有可播放的帧".to_string());
+    }
+    let fps = track.frame_rate();
+    if fps > VIDEO_MAX_FPS + 0.5 {
+        return Some(format!(
+            "掌机只播放 ≤ {VIDEO_MAX_FPS:.0} fps 的视频，当前约 {fps:.0} fps；请先降帧"
+        ));
+    }
+    None
 }
 
 /// `PUT /api/rom/color?rom=Games/GBA/Game.gba` — JSON `{"color":"#rrggbb"}`.
