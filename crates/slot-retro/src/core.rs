@@ -112,6 +112,11 @@ pub trait RetroCore: Send {
     fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
         self.run_frame_pads([p1, p2, ButtonMask::default(), ButtonMask::default()]);
     }
+    /// Turn the Famicom's third and fourth pads on after the core is loaded.
+    ///
+    /// A joiner may have opened the cart before the host told it this is a
+    /// four-pad room; it must not need a full core reload just to add ports.
+    fn enable_four_player(&mut self, _on: bool) {}
     fn set_option(&mut self, _key: &str, _value: &str) {}
     /// The libretro DIP switch value (`"0|1|0"`) handed to the core at load,
     /// overriding the core's own defaults.  Machines without DIPs ignore it.

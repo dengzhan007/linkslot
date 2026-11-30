@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use slot::app::{LinkCapacity, Phase};
 use slot::session::Session;
 use slot_input::{Btn, Millis, RawEvent};
-use slot_retro::LinkChannel;
+use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 
 const DT: f32 = 1.0 / 60.0;
 const FRAME_MS: Millis = 16;
@@ -148,11 +148,12 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         let root = fc_root("Mario");
         let mut pass = Pass::boot(root.path());
         pass.playing();
-        pass.session
-            .app_mut()
-            .set_link_capacity(LinkCapacity::Four);
         pass.session.app_mut().begin_link(seat as u16);
-        let (host_wire, join_wire) = wire_pair();
+        let (mut host_wire, join_wire) = wire_pair();
+        host_wire.send(
+            NETPACKET_RELIABLE,
+            &slot::cable::seat_packet(seat, LinkCapacity::Four.count()),
+        );
         host.session.app_mut().accept_room_wire(seat, host_wire);
         pass.session.app_mut().accept_room_wire(seat, join_wire);
         joiners.push(pass);
@@ -218,13 +219,14 @@ fn two_sessions_share_a_four_pad_room() {
     host.session
         .app_mut()
         .set_link_capacity(LinkCapacity::Four);
-    join.session
-        .app_mut()
-        .set_link_capacity(LinkCapacity::Four);
     host.session.app_mut().begin_link(0);
     join.session.app_mut().begin_link(1);
 
-    let (host_wire, join_wire) = wire_pair();
+    let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
+    );
     host.session.app_mut().accept_room_wire(1, host_wire);
     join.session.app_mut().accept_room_wire(1, join_wire);
     host.session.app_mut().start_room();

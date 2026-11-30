@@ -592,41 +592,72 @@ impl Session {
                     self.room_wires.push((seat as u8, wire));
                 }
             }
-        } else if let Some((client_id, transport)) = self.app.take_link_transport() {
-            // Every link is a session now: the socket is kept between games, so
-            // it starts life here rather than inside a worker; `sync_link`
-            // hands it to whichever game is running.
-            self.link_wire = Some(transport);
-            self.link_attached = false;
-            self.link_handshake = None;
-            self.peer_game = None;
-            self.app.set_peer_game(None);
-            self.announced = None;
-            self.peer_alive = false;
-            self.game_seen = None;
-            self.time_sent = false;
-            self.following = None;
-            self.ended_rom = None;
-            self.ended_at = None;
-            self.pending_wire.clear();
-            self.attached_at = None;
-            self.wire_since = Some(Instant::now());
-            // The keepalive clock starts when there is a socket to keep
-            // alive, not when the app booted: a device that has been on the
-            // shelf for a minute must not call a fresh peer silent.
-            self.last_heard = Instant::now();
-            self.pinged = Instant::now();
-            self.refused_rom = None;
-            crate::link_log::debug(format!(
-                "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
-                if self.cable_link() { "cable" } else { "netpacket" },
-                self.app.platform(),
-                self.app.core(),
-                self.app.seated_cart().map(|cart| cart.stem.clone()),
-                self.app.phase(),
-            ));
-            // "Linked" is the moment the joiner's clock should match the host.
-            self.send_time_sync();
+        } else if let Some((client_id, mut transport)) = self.app.take_link_transport() {
+            // A Famicom host announces the room with a SEAT packet before any
+            // cable traffic.  Read far enough to find it, then hand the rest
+            // of the frames back to the cable in their original order.
+            let mut first = Vec::new();
+            let mut seat = None;
+            while first.len() < 8 {
+                match transport.try_recv() {
+                    Some(frame) => {
+                        if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
+                            seat = Some((assigned, capacity));
+                            break;
+                        }
+                        first.push(frame);
+                    }
+                    None => break,
+                }
+            }
+            if let Some((assigned, capacity)) = seat {
+                self.app.set_room_seat(assigned, capacity);
+                if let Some(emu) = &self.emu {
+                    emu.enable_four_player(true);
+                }
+                self.room_wires.push((
+                    assigned,
+                    Box::new(ReplayLink::new(first, transport)),
+                ));
+                crate::link_log::debug(format!(
+                    "room: joined seat {assigned} capacity {capacity} from the SEAT packet"
+                ));
+            } else {
+                // Every link is a session now: the socket is kept between games,
+                // so it starts life here rather than inside a worker; `sync_link`
+                // hands it to whichever game is running.
+                self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
+                self.link_attached = false;
+                self.link_handshake = None;
+                self.peer_game = None;
+                self.app.set_peer_game(None);
+                self.announced = None;
+                self.peer_alive = false;
+                self.game_seen = None;
+                self.time_sent = false;
+                self.following = None;
+                self.ended_rom = None;
+                self.ended_at = None;
+                self.pending_wire.clear();
+                self.attached_at = None;
+                self.wire_since = Some(Instant::now());
+                // The keepalive clock starts when there is a socket to keep
+                // alive, not when the app booted: a device that has been on
+                // the shelf for a minute must not call a fresh peer silent.
+                self.last_heard = Instant::now();
+                self.pinged = Instant::now();
+                self.refused_rom = None;
+                crate::link_log::debug(format!(
+                    "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
+                    if self.cable_link() { "cable" } else { "netpacket" },
+                    self.app.platform(),
+                    self.app.core(),
+                    self.app.seated_cart().map(|cart| cart.stem.clone()),
+                    self.app.phase(),
+                ));
+                // "Linked" is the moment the joiner's clock should match the host.
+                self.send_time_sync();
+            }
         }
         if let Some(codes)=self.app.cheat_pending.take() { if let Some(emu)=&self.emu { emu.set_cheats(codes); } }
         if let Some(p) = self.app.take_gb_palette() {
@@ -1428,6 +1459,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             let (seat, wire) = self.room_wires.remove(0);
             if let Some(emu) = &self.emu {
+                emu.enable_four_player(true);
                 emu.begin_room_client(
                     seat,
                     self.app.link_capacity().count(),

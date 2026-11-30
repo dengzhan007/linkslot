@@ -41,6 +41,44 @@ fn tiny_nes() -> Vec<u8> {
 }
 
 #[test]
+fn fceumm_can_add_the_extra_ports_after_load() {
+    let _g = common::core_lock();
+    let Some(dylib) = fceumm_dylib() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let card = tempfile::tempdir().expect("tempdir");
+    let system = card.path().join("system");
+    let saves = card.path().join("saves");
+    std::fs::create_dir_all(&system).expect("system dir");
+    std::fs::create_dir_all(&saves).expect("save dir");
+
+    let mut core = LibretroCore::open_with(&dylib, &system, &saves).expect("open fceumm");
+    core.set_canvas(256, 224);
+    let rom = card.path().join("late-four-pads.nes");
+    std::fs::write(&rom, tiny_nes()).expect("write rom");
+    core.load(&rom).expect("fceumm refused a minimal NES ROM");
+    for _ in 0..2 {
+        core.run_frame_pads([ButtonMask::default(); 4]);
+    }
+    assert_eq!(
+        core.polled_ports() & 0b1100,
+        0,
+        "the core started in four-pad mode without being asked"
+    );
+
+    core.enable_four_player(true);
+    for _ in 0..2 {
+        core.run_frame_pads([ButtonMask::default(); 4]);
+    }
+    assert_eq!(
+        core.polled_ports() & 0b1100,
+        0b1100,
+        "the core did not add ports 2 and 3 after load"
+    );
+}
+
+#[test]
 fn fceumm_loads_and_runs_with_four_pads() {
     let _g = common::core_lock();
     let Some(dylib) = fceumm_dylib() else {

@@ -593,10 +593,15 @@ impl LibretroCore {
     /// 4-player adapter game uses port 4 instead; that path is verified
     /// separately and is not forced here.
     pub fn set_four_player(&mut self, on: bool) {
-        self.four_player = on;
+        self.enable_four_player(on);
         if on {
             eprintln!("slot: input: Famicom four-player pads (Four Score)");
         }
+    }
+
+    fn apply_four_player_ports(&mut self) {
+        self.set_port_device(2, DEVICE_FC_GAMEPAD);
+        self.set_port_device(3, DEVICE_FC_GAMEPAD);
     }
 
     /// Whether this core was opened for four Famicom pads.
@@ -857,8 +862,7 @@ impl RetroCore for LibretroCore {
             // fceumm reads the four-player list at load; the ports have to be
             // told afterwards, or players 3 and 4 stay disconnected.  Ports 2
             // and 3 on the fceumm gamepad subclass are the Four Score path.
-            self.set_port_device(2, DEVICE_FC_GAMEPAD);
-            self.set_port_device(3, DEVICE_FC_GAMEPAD);
+            self.apply_four_player_ports();
         }
         let mut av = SystemAvInfo::default();
         unsafe { (self.api.get_system_av_info)(&mut av) };
@@ -889,6 +893,13 @@ impl RetroCore for LibretroCore {
         self.host.inputs = pads.map(|pad| pad.0);
         let _a = Active::bind(&mut self.host);
         unsafe { (self.api.run)() };
+    }
+
+    fn enable_four_player(&mut self, on: bool) {
+        self.four_player = on;
+        if on && self.loaded {
+            self.apply_four_player_ports();
+        }
     }
 
     fn set_frame_skip(&mut self, skip: bool) {

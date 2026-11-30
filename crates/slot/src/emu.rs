@@ -115,6 +115,8 @@ enum Cmd {
     BeginLink(u16, Box<dyn LinkChannel>),
     EndLink,
     BeginCable(u8, Box<dyn LinkChannel>, cable::Pairing),
+    /// Turn the Famicom's P3/P4 ports on after the core is already loaded.
+    FourPlayer(bool),
     /// Host side of an FC four-pad room: one wire per joiner.
     BeginRoomHost(Vec<(u8, Box<dyn LinkChannel>)>, cable::Pairing),
     /// Joiner side of an FC four-pad room.
@@ -467,6 +469,10 @@ impl EmuHandle {
 
     pub fn end_link(&self) {
         request(&self.cmds, &self.shared, Cmd::EndLink);
+    }
+
+    pub fn enable_four_player(&self, on: bool) {
+        request(&self.cmds, &self.shared, Cmd::FourPlayer(on));
     }
 
     pub fn set_cheats(&self, codes: Vec<String>) { request(&self.cmds, &self.shared, Cmd::Cheats(codes)); }
@@ -1607,6 +1613,7 @@ impl Worker {
                     }
                 }
             }
+            Cmd::FourPlayer(on) => core.enable_four_player(on),
             Cmd::Cheats(codes) => core.set_cheats(&codes),
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);

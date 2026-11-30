@@ -21755,7 +21755,9 @@ impl App {
                     }
                 }
                 Action::GbaDown(Btn::X)
-                    if self.platform == Platform::Fc && self.core == Core::Nes =>
+                    if role == LinkRow::Host
+                        && self.platform == Platform::Fc
+                        && self.core == Core::Nes =>
                 {
                     let capacity = if self.link_capacity.is_four() {
                         LinkCapacity::Two
