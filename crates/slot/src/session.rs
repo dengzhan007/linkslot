@@ -1530,6 +1530,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         self.room_announced = Some((own.rom, own.core));
+        if self.app.link_client_id() == Some(0) && !self.room_wires.is_empty() {
+            // After a host cart switch the room page was closed by the eject;
+            // bring it back once the replacement cart is running.
+            self.app.show_room_panel();
+        }
         let device = self
             .app
             .root()
