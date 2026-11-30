@@ -1,4 +1,6 @@
-use slot_ui::room_panel::{room_panel, RoomPanelView, RoomSeatState, RoomSeatView};
+use slot_ui::room_panel::{
+    room_panel, seat_colour, RoomPanelView, RoomSeatState, RoomSeatView,
+};
 
 #[test]
 fn render_sample() {
@@ -42,4 +44,16 @@ fn render_sample() {
     let button = at(558, 400);
     assert!(button[0] > 140 && button[1] < 120, "start button is not accent: {button:?}");
     assert_eq!(at(0, 0)[..3], [0x1b, 0x1b, 0x1e]);
+}
+
+#[test]
+fn the_four_seats_have_distinct_colours() {
+    let colours: Vec<_> = (1..=4).map(seat_colour).collect();
+    for (index, colour) in colours.iter().enumerate() {
+        assert!(
+            !colours[..index].contains(colour),
+            "seat {} repeats another seat colour: {colour:?}",
+            index + 1
+        );
+    }
 }

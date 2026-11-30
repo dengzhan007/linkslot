@@ -52,6 +52,28 @@ pub struct RoomPanelView {
     pub selected: usize,
 }
 
+/// Each controller gets its own colour so the four cards can be told apart
+/// even before the names are read.  P1 keeps the device accent red.
+pub fn seat_colour(seat: u8) -> [u8; 3] {
+    match seat {
+        1 => sw::accent(),
+        2 => [0x41, 0x8F, 0xD6],
+        3 => [0x45, 0xB0, 0x72],
+        4 => [0xC9, 0x9A, 0x3B],
+        _ => [0x5A, 0x5A, 0x64],
+    }
+}
+
+fn seat_colour_dim(seat: u8) -> [u8; 4] {
+    let [r, g, b] = seat_colour(seat);
+    [
+        (r as u16 * 45 / 100) as u8,
+        (g as u16 * 45 / 100) as u8,
+        (b as u16 * 45 / 100) as u8,
+        0xFF,
+    ]
+}
+
 const SIDE: f32 = 28.0;
 const CARD_W: f32 = 324.0;
 const CARD_H: f32 = 112.0;
@@ -137,7 +159,7 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
         // Two fills make a 2 px accent ring on the host / local seat without a
         // separate stroke primitive.
         let ring = if seat.accent {
-            rgba(sw::accent())
+            rgba(seat_colour(seat.seat))
         } else {
             sw::surface_border()
         };
@@ -157,10 +179,8 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
     let badge_y = y + 18.0;
     let badge_fill = if empty {
         [0x2A, 0x2A, 0x30, 0xFF]
-    } else if seat.accent {
-        rgba(sw::accent())
     } else {
-        [0x3A, 0x3A, 0x42, 0xFF]
+        rgba(seat_colour(seat.seat))
     };
     sw::fill_round(face, badge_x, badge_y, 38.0, 38.0, 19.0, badge_fill);
     draw_centred(
@@ -181,9 +201,9 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
         let w = text_width(&seat.tag, 12.0) + 20.0;
         let tx = x + CARD_W - 18.0 - w;
         let fill = if seat.accent {
-            rgba(sw::accent_dim())
+            seat_colour_dim(seat.seat)
         } else {
-            [0x4A, 0x2A, 0x26, 0xFF]
+            [0x3A, 0x3A, 0x42, 0xFF]
         };
         sw::fill_round(face, tx, y + 18.0, w, 22.0, 11.0, fill);
         draw_centred(face, &seat.tag, 12.0, tx + w / 2.0, y + 29.0, sw::ink());
