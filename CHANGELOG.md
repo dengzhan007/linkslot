@@ -7,6 +7,8 @@
 - **联机日志更聚焦**：Wi-Fi 每隔几秒的 `status` / `radio-status` 轮询不再写 `script start` / `script exit` / `status result` / `radio query` 和脚本的重复 status 行；连接、扫描、开关无线电等实际操作仍保留。4 人房间新增容量变化、座位分配/加入、就绪、开始、roster、座位丢失、房间每秒状态（client/capacity/attached/wires/started/remote_start/ready/peers）和 host/joiner runtime 日志；正常的 4P 开业/armed 事件从 `warn` 降为 `debug`，避免与真正异常混在一起。
 - **修复 4P 房间页被联机管理页挡住**：主机从「联机管理」创建 4 人房后，旧的 `show_room_panel` 只在 `utility` 为空时打开房间页；联机管理页还开着时，主机看不到四张座位卡，也没有开始按钮。现在房间页会替换联机管理页，并清掉自动弹出的「已连接」菜单/弹窗，主机才能看到准备状态并按 A 开始。
 - **修复 4P 副机在等待开始时主机重开卡带后卡在房间**：房间还没真正开始时没有共享电缆，主机重开卡带会直接关掉房间 wire，副机原先不会处理，画面一直停在房间页。现在检测到房间 wire 在开始前被关闭时，副机会结束当前房间页并重新加入主机保留的监听；主机也会把提前断开的座位移除并广播 `SEAT_LOST`。
+- **4P 房间等待不再把静音算成音频 underrun**：房间的 `HostStep/ClientStep::Waiting` 是刻意的长时间暂停，但音频输出环仍在被消费，日志会累计出 `audio: … starved` 的大数字。现在等待期间把 ring 标为 idle，不再计入 underrun；对局恢复后正常统计。
+- **Wi-Fi 发现端口 7212 绑定增加重试**：主机快速重开或旧 advertiser 线程还没退出时，UDP 7212 可能短暂占用；现在会在 2 秒内重试绑定，避免直接放弃发现端口、让新副机找不到主机。
 
 ## v1.1.18（2026-11-30 构建）
 

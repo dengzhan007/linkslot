@@ -52,9 +52,24 @@ pub fn discover(port: u16, cancel: &Cancel) -> Option<Ipv4Addr> {
 /// listener owns the same cancel flag, so the advertiser dies with the link.
 pub fn advertise(port: u16, cancel: Cancel) {
     std::thread::spawn(move || {
-        let Ok(socket) = UdpSocket::bind(("0.0.0.0", port)) else {
-            crate::link_log::warn(format!("link wifi: discovery port {port} unavailable"));
-            return;
+        // A host that is being re-armed can briefly overlap the previous
+        // advertiser thread; its UDP socket may not have noticed the cancel
+        // yet.  Retry the bind for a moment instead of giving up and leaving
+        // the joiner without discovery.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let socket = loop {
+            match UdpSocket::bind(("0.0.0.0", port)) {
+                Ok(socket) => break socket,
+                Err(_) if !cancel.is_cancelled() && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => {
+                    crate::link_log::warn(format!(
+                        "link wifi: discovery port {port} unavailable"
+                    ));
+                    return;
+                }
+            }
         };
         let _ = socket.set_read_timeout(Some(Duration::from_millis(POLL_MS)));
         let mut buf = [0u8; 64];

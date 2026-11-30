@@ -1109,6 +1109,7 @@ impl Worker {
                     .store(rewind.fill(), Ordering::Relaxed);
                 let _ = core.take_audio();
             } else if ceiling > 0 {
+                let mut room_waiting = false;
                 let one = FAST_TARGET.saturating_sub(post_cost);
                 if speed == Speed::Fast {
                     span = cost.span(one, ceiling);
@@ -1152,6 +1153,7 @@ impl Worker {
                                     }
                                 }
                                 HostStep::Waiting => {
+                                    room_waiting = true;
                                     stalled = true;
                                     break;
                                 }
@@ -1179,6 +1181,7 @@ impl Worker {
                                     }
                                 }
                                 ClientStep::Waiting => {
+                                    room_waiting = true;
                                     stalled = true;
                                     break;
                                 }
@@ -1429,6 +1432,15 @@ impl Worker {
                     }
                 }
 
+                // A 4-player room waiting for a peer/state is a long, intentional
+                // pause: no audio is being produced, so the output ring must not
+                // count the silence as underruns.  The normal Paused gate covers
+                // menus; this covers the room's HostStep/ClientStep Waiting.
+                if room_waiting {
+                    ring.set_idle(true);
+                } else if speed != Speed::Paused {
+                    ring.set_idle(false);
+                }
                 let audio = core.take_audio();
                 if speed == Speed::Normal || ff_sound {
                     let target = drc_target(ring.capacity_frames());
