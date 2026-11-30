@@ -231,7 +231,7 @@ pub const INTRO_TRACK: [u8; 3] = [0x3a, 0x3a, 0x42];
 pub(crate) const ARCADE_INTRO_PX: f32 = 12.0;
 pub(crate) const ARCADE_INTRO_W: u32 = 340;
 pub(crate) const ARCADE_INTRO_H: u32 = 74;
-pub(crate) const ARCADE_INTRO_HOLD_MS: u64 = 420;
+pub(crate) const ARCADE_INTRO_HOLD_MS: u64 = 650;
 
 /// 简介框一次能显示的行数（行高取字体度量，和 `frontend` 烤贴图时一致）。
 fn arcade_intro_visible_lines() -> usize {
@@ -20104,8 +20104,8 @@ impl App {
                         alpha: 0.92,
                     });
                 }
-                // 长按 B 的反馈：卡片四边按顺时针描亮（进度环）+ 卡片下方一条
-                // 粗进度条 + 卡片轻微提亮；走满就切进简介框。
+                // 长按 B 的反馈：卡片四边按顺时针描亮（加粗进度环，随进度轻微
+                // 脉动）+ 卡片提亮；走满就切进简介框。
                 if !screen.intro_focus {
                     if let Some(at) = self.arcade_b_held {
                         let elapsed = self.now().saturating_sub(at);
@@ -20118,8 +20118,11 @@ impl App {
                             h: card.h,
                             colour: [1.0, 1.0, 1.0, 0.03 + 0.09 * progress],
                         });
-                        let edge = [accent_f[0], accent_f[1], accent_f[2], 0.95];
-                        let thickness = 2.0;
+                        // 脉动只改透明度（约 4 个周期），不闪、不跳。
+                        let pulse =
+                            0.84 + 0.16 * (0.5 + 0.5 * (progress * std::f32::consts::TAU * 4.0).sin());
+                        let edge = [accent_f[0], accent_f[1], accent_f[2], 0.95 * pulse];
+                        let thickness = 3.0;
                         let mut left = (card.w + card.h) * 2.0 * progress;
                         for (x, y, w, h) in [
                             (card.x, card.y, card.w, thickness),
@@ -20142,35 +20145,6 @@ impl App {
                             });
                             left -= fill;
                         }
-                        // 卡片下沿的粗进度条 + 进度头的高光。
-                        let track = slot_ui::cabinet::Rect::new(
-                            card.x + 10.0,
-                            card.bottom() + 3.0,
-                            card.w - 20.0,
-                            5.0,
-                        );
-                        out.push(Draw::Rect {
-                            x: track.x,
-                            y: track.y,
-                            w: track.w,
-                            h: track.h,
-                            colour: [0.02, 0.02, 0.025, 0.90],
-                        });
-                        out.push(Draw::Rect {
-                            x: track.x + 1.0,
-                            y: track.y + 1.0,
-                            w: (track.w - 2.0) * progress,
-                            h: track.h - 2.0,
-                            colour: [accent_f[0], accent_f[1], accent_f[2], 1.0],
-                        });
-                        let head_x = track.x + 1.0 + (track.w - 2.0) * progress;
-                        out.push(Draw::Rect {
-                            x: head_x - 1.5,
-                            y: track.y - 1.0,
-                            w: 3.0,
-                            h: track.h + 2.0,
-                            colour: [1.0, 0.94, 0.84, 1.0],
-                        });
                     }
                 }
             }
@@ -20184,10 +20158,10 @@ impl App {
                     colour: [1.0, 1.0, 1.0, 0.05],
                 });
                 for (x, y, w, h) in [
-                    (card.x, card.y, card.w, 2.0),
-                    (card.x, card.bottom() - 2.0, card.w, 2.0),
-                    (card.x, card.y, 2.0, card.h),
-                    (card.right() - 2.0, card.y, 2.0, card.h),
+                    (card.x, card.y, card.w, 3.0),
+                    (card.x, card.bottom() - 3.0, card.w, 3.0),
+                    (card.x, card.y, 3.0, card.h),
+                    (card.right() - 3.0, card.y, 3.0, card.h),
                 ] {
                     out.push(Draw::Rect {
                         x,
