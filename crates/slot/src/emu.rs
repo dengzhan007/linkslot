@@ -1129,7 +1129,11 @@ impl Worker {
                         turbo_frame,
                     );
                     turbo_frame = turbo_frame.wrapping_add(1);
-                    core.set_frame_skip(!last);
+                    // Frame skip exists to catch up in fast forward.  A room
+                    // runs exactly one frame per step, so skipping there only
+                    // meant the host's video buffer never got refreshed: the
+                    // core advanced while its window kept the first picture.
+                    core.set_frame_skip(room.is_none() && !last);
                     let frame_began = Instant::now();
                     let armed_now = room.as_ref().is_some_and(|runtime| runtime.armed());
                     if armed_now != room_armed {
