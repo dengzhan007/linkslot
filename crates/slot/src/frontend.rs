@@ -2232,13 +2232,19 @@ impl Frontend {
                 faces.note = Some(upload_sized(compositor, &mut self.service_texs, face));
             }
         }
-        if let Some(choices) = &view.confirm {
-            for choice in choices {
-                if let Some(face) = arcade_text_face(choice, 200, 16, 13.0, ink) {
-                    let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
-                    faces.confirm.push((tex, w, h));
-                }
-            }
+        if let Some(confirm) = &view.confirm {
+            // The confirmation is its own modal face (dim + rounded card +
+            // selected capsule + keycap bar), so it is baked whole instead of
+            // being hand-built from rects on the door page.
+            let face = slot_ui::service_dialog::service_confirm_face(
+                &slot_ui::service_dialog::ServiceConfirmView {
+                    question: &confirm.question,
+                    choices: &confirm.choices,
+                    selected: view.focus,
+                },
+                self.session.app().language(),
+            );
+            faces.confirm_dialog = Some(upload_sized(compositor, &mut self.service_texs, face));
         }
         self.session.app_mut().set_service_faces(faces);
         self.service_shown = Some(view);

@@ -2910,10 +2910,17 @@ pub struct ServiceView {
     pub note: Option<String>,
     /// 正文行，每行一张纹理。
     pub rows: Vec<String>,
-    /// `dirty` 时的确认框："保存并关闭 / 放弃 / 取消"三行，选中项由 `focus` 决定。
-    pub confirm: Option<Vec<String>>,
+    /// `dirty` 时关门的确认框（一句问题 + 三个选项）。
+    pub confirm: Option<ServiceConfirmUi>,
     pub focus: usize,
     pub dirty: bool,
+}
+
+/// 服务门确认框的内容；选中哪一项由 [`ServiceView::focus`] 决定。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ServiceConfirmUi {
+    pub question: String,
+    pub choices: Vec<String>,
 }
 
 /// 服务门的文字纹理。
@@ -2922,7 +2929,8 @@ pub struct ServiceFaces {
     pub title: Option<(TexId, u32, u32)>,
     pub note: Option<(TexId, u32, u32)>,
     pub rows: Vec<(TexId, u32, u32)>,
-    pub confirm: Vec<(TexId, u32, u32)>,
+    /// 确认框整张脸（dim + 圆角卡 + 选中胶囊 + 键帽条），`frontend` 烤好。
+    pub confirm_dialog: Option<(TexId, u32, u32)>,
 }
 
 impl App {
@@ -4773,12 +4781,13 @@ impl App {
                 None => note = Some(t(lang, "device.app.arcade.service.no_dip")),
             },
         }
-        let confirm = state.confirm.map(|_| {
-            vec![
+        let confirm = state.confirm.map(|_| ServiceConfirmUi {
+            question: t(lang, "device.app.arcade.service.unsaved"),
+            choices: vec![
                 t(lang, "device.app.arcade.service.save_close"),
                 t(lang, "device.app.arcade.service.discard"),
                 t(lang, "device.app.arcade.service.cancel"),
-            ]
+            ],
         });
         Some(ServiceView {
             // 标题就是页名；`dirty` 只在底栏与确认框里体现，不塞进标题。
@@ -20974,47 +20983,23 @@ impl App {
                 alpha: 0.7,
             });
         }
-        // 确认框：三行，当前选项 accent 底。
+        // 确认框：和其它对话框同一套（dim + 圆角卡 + 选中胶囊 + 键帽条），
+        // 由 `frontend` 烤成整张脸；这里只贴，不再用方块 `Rect` 手搭。
+        // 它自带键帽条，所以门自己的底栏这时不画（否则会浮在遮罩上面）。
         if state.confirm.is_some() {
-            let box_rect = (232.0f32, 168.0f32, 256.0f32, 132.0f32);
-            out.push(Draw::Rect {
-                x: box_rect.0,
-                y: box_rect.1,
-                w: box_rect.2,
-                h: box_rect.3,
-                colour: [0.06, 0.065, 0.08, 0.98],
-            });
-            out.push(Draw::Rect {
-                x: box_rect.0,
-                y: box_rect.1,
-                w: box_rect.2,
-                h: 2.0,
-                colour: accent,
-            });
-            let mut choice_y = box_rect.1 + 16.0;
-            for (index, (tex, w, h)) in self.service_faces.confirm.iter().enumerate() {
-                let selected = index == state.focus;
-                if selected {
-                    out.push(Draw::Rect {
-                        x: box_rect.0 + 12.0,
-                        y: choice_y - 3.0,
-                        w: box_rect.2 - 24.0,
-                        h: *h as f32 + 6.0,
-                        colour: [accent[0] * 0.45, accent[1] * 0.45, accent[2] * 0.45, 1.0],
-                    });
-                }
+            if let Some((tex, w, h)) = self.service_faces.confirm_dialog {
                 out.push(Draw::Tex {
-                    x: box_rect.0 + 20.0,
-                    y: choice_y,
-                    w: *w as f32,
-                    h: *h as f32,
-                    tex: *tex,
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
                     alpha: 1.0,
                 });
-                choice_y += *h as f32 + 14.0;
             }
+        } else {
+            draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
         }
-        draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
     }
 
 /// 投币动画：金币翻转入槽 → 火花环 + 槽口闪亮 → 门框余光 → 「+1」。

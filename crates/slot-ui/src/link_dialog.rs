@@ -5,12 +5,12 @@
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
-use crate::plate::UndoFace;
+use crate::plate::{draw_hint_bar, HintCap, UndoFace};
 use crate::switch_style as sw;
 use slot_gfx::{OUT_H, OUT_W};
 
 const DIALOG_W: f32 = 560.0;
-const DIALOG_H: f32 = 260.0;
+const DIALOG_H: f32 = 300.0;
 
 fn face(title: &str, heading: &str, body: &str, confirm: &str, cancel: &str) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
@@ -77,7 +77,7 @@ fn face(title: &str, heading: &str, body: &str, confirm: &str, cancel: &str) -> 
         3,
         sw::ink_dim(),
     );
-    let button_y = y + 196.0;
+    let button_y = y + 186.0;
     let button_w = 226.0;
     let primary_x = x + 48.0;
     let secondary_x = x + DIALOG_W - 48.0 - button_w;
@@ -118,6 +118,19 @@ fn face(title: &str, heading: &str, body: &str, confirm: &str, cancel: &str) -> 
         secondary_x + button_w / 2.0,
         button_y + 10.0,
         sw::ink_dim(),
+    );
+    // The key caps live in the bar, not in the button labels: the same cream
+    // keycap bar every other dialog uses, so the two cannot disagree (the
+    // old `*_hint` strings had drifted from the buttons themselves).
+    draw_hint_bar(
+        &mut face,
+        x + 40.0,
+        y + 250.0,
+        DIALOG_W - 80.0,
+        &[
+            (HintCap::Key("A"), confirm),
+            (HintCap::Key("B"), cancel),
+        ],
     );
     face
 }
@@ -188,6 +201,28 @@ mod tests {
                 .chunks(4)
                 .any(|pixel| pixel[0] > 48 && pixel[1] > 48 && pixel[2] > 48),
             "the delete dialog has no card pixels"
+        );
+    }
+
+    /// The keys belong to the bar at the bottom, not to the button labels: a
+    /// cream keycap row must be there (it was missing, and the A/B letters were
+    /// baked into the buttons instead).
+    #[test]
+    fn the_dialog_ends_in_a_keycap_bar() {
+        let face = end_link(Language::ZhCn);
+        let top = ((OUT_H - DIALOG_H as u32) / 2 + 250) as usize;
+        let mut cream = 0;
+        for y in top..top + 24 {
+            for x in 0..OUT_W as usize {
+                let at = (y * OUT_W as usize + x) * 4;
+                if face.rgba[at] == 0xf6 && face.rgba[at + 1] == 0xf4 && face.rgba[at + 3] > 0 {
+                    cream += 1;
+                }
+            }
+        }
+        assert!(
+            cream > 400,
+            "the dialog has no keycap bar at its bottom edge: {cream} cream pixels"
         );
     }
 }
