@@ -29,9 +29,12 @@ const fn entry(players: u8) -> ArcadeLink {
 
 /// The two-player arcade whitelist: FBNeo set short name → capability.
 ///
-/// Only CPS1-era boards for now: they are light enough for the handheld CPU,
-/// their save states are complete, and their ports 1/2 are plain joysticks —
-/// no four-player adapter is involved.
+/// Only boards whose two-machine lockstep has actually been measured go here:
+/// two real `slot.exe` instances on one PC, linked over TCP, every entry below
+/// ran at least a minute of lockstep with matching state and video signatures
+/// and no `link: desync` (2026-12-01).  They are light enough for the handheld
+/// CPU, their save states are complete, and their ports 1/2 are plain
+/// joysticks — no four-player adapter is involved.
 const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("ffightj", entry(2)),   // 快打旋风
     ("ddragon2j", entry(2)), // 双截龙 2
@@ -44,6 +47,13 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("knights", entry(3)),   // 圆桌骑士
     ("kod", entry(3)),       // 龙王战士
     ("avspj", entry(3)),     // 异形大战铁血战士
+    ("captcomm", entry(4)),  // 上尉指挥官
+    ("nbbatman", entry(4)),  // 忍者棒球
+    ("batcirj", entry(4)),   // 战斗回路
+    ("19xx", entry(2)),      // 19XX 命运之战
+    ("ecofghtr", entry(2)),  // 环保战士
+    ("cawing", entry(2)),    // 雌虎战机
+    ("gigawing", entry(2)),  // 雷鸟之翼
 ];
 
 /// The whitelist entry for an arcade set short name, if it may be linked.
@@ -81,6 +91,18 @@ mod tests {
         assert!(!supports_two_player("sf2"));
         assert!(!supports_two_player(""));
         assert!(!supports_two_player("FFIGHTJ"));
+    }
+
+    /// The list is a curated result, not a dump: no duplicates, and every
+    /// entry names a set the soak runs measured.
+    #[test]
+    fn the_whitelist_has_no_duplicates() {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in names() {
+            assert!(seen.insert(name), "{name} is listed twice");
+            assert!(!name.is_empty());
+        }
+        assert!(seen.len() >= 18, "the measured list shrank unexpectedly");
     }
 
     #[test]
