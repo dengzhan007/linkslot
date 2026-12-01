@@ -1,6 +1,9 @@
 # Changelog
 
-## v1.1.19（开发中）
+## v1.1.19（2026-12-01 构建）
+
+- **Windows 四开桌面包**：新增自带 FC 卡带、fceumm 核心和一键四开脚本的 Windows 包；脚本把卡根复制成 PC1–PC4 四份并排好 2×2 窗口，用于在同一台 PC 上验证 4 人联机。
+- **Windows 画面改由窗口自身绘制**：GL 只负责合成，最终画面通过窗口子类化的 `WM_PAINT` / `WM_PRINT` 从内存位图重绘，不再依赖 GL 交换链是否被桌面合成；窗口被遮挡、失焦或最小化恢复时都会重画当前帧，且不引入任何会抢焦点的子窗口。
 
 - **修复 FC 热点 2 人联机在 SEAT 等待期间被拆线**：1.1.18 的 4 人房间逻辑会在主机刚接到副机、还在等 `SEAT` 的 350 ms 宽限里再次调用 `ensure_host_waiting`；热点模式下这次重开会重新执行 `link host`，把正在使用的 AP/supplicant 重置，副机的 TCP 连接随之断掉，双方都收不到对方的 cable hello（日志里表现为 `host: re-arming the listener` 紧跟在 `waiting for a room SEAT` 后面，随后 `peer's hello never arrived` / `peer went quiet`）。现在 `pending_seat` 还握着一个连接时不再重新 arm，SEAT 超时后直接走 pair 路径。
 - **修复 4 人房之后回 2 人联机卡在房间**：副机上一局选过 4 人时，`link_capacity` 会一直保持 Four；如果主机这局创建的是 2 人 pair、不发 `SEAT`，副机虽已 fallback 到 pair，`sync_link` 仍会走 `sync_room`，3 秒后报 `the room never armed` 并退回单机。现在 SEAT 超时 fallback 时把容量同步降回 2 人。

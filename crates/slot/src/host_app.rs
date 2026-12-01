@@ -9,6 +9,37 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
+/// Temporary input probe: writes the events the window actually receives, so a
+/// "cannot operate" report can be split into "the desktop never delivered it"
+/// and "the app dropped it".
+fn probe_input(event: &WindowEvent) {
+    use std::io::Write;
+    if std::env::var_os("SLOT_INPUT_PROBE").is_none() {
+        return;
+    }
+    let line = match event {
+        WindowEvent::KeyboardInput { event, .. } => {
+            format!("key {:?} {:?}", event.physical_key, event.state)
+        }
+        WindowEvent::MouseInput { state, button, .. } => {
+            format!("mouse {button:?} {state:?}")
+        }
+        WindowEvent::Focused(focused) => format!("focus {focused}"),
+        _ => return,
+    };
+    let Some(root) = std::env::var_os("SLOT_ROOT") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(root).join("input_probe.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 const FRAME: Duration = Duration::from_micros(16_667);
 
 struct Slot {
@@ -114,6 +145,7 @@ impl ApplicationHandler<()> for Slot {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        probe_input(&event);
         self.input.on_window_event(&event);
         match event {
             WindowEvent::CloseRequested => events.exit(),
