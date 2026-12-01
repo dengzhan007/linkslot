@@ -1420,10 +1420,21 @@ impl Worker {
                         sig ^= *byte as u64;
                         sig = sig.wrapping_mul(0x100_0000_01b3);
                     }
+                    let video_bytes = video.len();
+                    // Does the core itself move while its video stands still?
+                    let state_sig = match core.serialize() {
+                        Ok(state) => {
+                            let mut s = 0xcbf2_9ce4_8422_2325u64;
+                            for byte in state.iter().step_by(8) {
+                                s ^= *byte as u64;
+                                s = s.wrapping_mul(0x100_0000_01b3);
+                            }
+                            format!("{s:016x}")
+                        }
+                        Err(_) => "err".to_string(),
+                    };
                     crate::link_log::debug(format!(
-                        "room: video sig={sig:016x} bytes={} linked={linked_now} published={}",
-                        video.len(),
-                        published_now
+                        "room: video sig={sig:016x} state sig={state_sig} bytes={video_bytes} linked={linked_now} published={published_now}"
                     ));
                 }
                 self.frame_done(served);
