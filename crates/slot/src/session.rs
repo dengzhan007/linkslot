@@ -71,6 +71,14 @@ pub struct Session {
     room_join_at: Option<Instant>,
     /// The last roster broadcast to a joiner, so it is only sent on change.
     room_roster_sent: Option<Vec<crate::cable::RoomRosterEntry>>,
+    /// The last device-name packet broadcast, so it goes out once per change
+    /// instead of once per frame.
+    room_name_sent: Option<Vec<u8>>,
+    /// Whether this joiner has already told the host it is ready.
+    room_ready_sent: bool,
+    /// Last name and ready flag seen per seat, to ignore the repeats.
+    room_seen_name: Vec<Option<String>>,
+    room_seen_ready: Vec<bool>,
     /// Last time the 4-player room summary was written, so debug logs show the
     /// seats/ready/armed state without one line per frame.
     room_status_at: Option<Instant>,
@@ -179,6 +187,10 @@ impl Session {
             room_preview_sent: HashSet::new(),
             room_join_at: None,
             room_roster_sent: None,
+            room_name_sent: None,
+            room_ready_sent: false,
+            room_seen_name: vec![None; crate::room::MAX_SEATS as usize],
+            room_seen_ready: vec![false; crate::room::MAX_SEATS as usize],
             room_status_at: None,
             pending_seat: None,
             link_attached: false,
@@ -1471,6 +1483,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_announced = None;
             self.room_join_at = None;
             self.room_roster_sent = None;
+            self.room_name_sent = None;
+            self.room_ready_sent = false;
+            for name in self.room_seen_name.iter_mut() {
+                *name = None;
+            }
+            for ready in self.room_seen_ready.iter_mut() {
+                *ready = false;
+            }
             self.room_status_at = None;
             self.room_remote_start = false;
             self.room_preview_rx = None;
@@ -1589,16 +1609,35 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 ));
                 self.app.set_room_seat(assigned, capacity);
             } else if let Some(name) = crate::cable::decode_name(&frame) {
-                crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
-                if self.app.link_client_id() == Some(0) {
-                    self.app.room_peer_joined(seat, Some(&name));
-                } else {
-                    self.app.set_link_peer(&name);
+                // The name packet repeats until the room arms; only a change
+                // is worth a log line, a roster update or a peer rename.
+                let slot = seat as usize;
+                let seen = self.room_seen_name.get(slot).and_then(|v| v.as_deref());
+                if seen != Some(name.as_str()) {
+                    crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
+                    if let Some(entry) = self.room_seen_name.get_mut(slot) {
+                        *entry = Some(name.clone());
+                    }
+                    if self.app.link_client_id() == Some(0) {
+                        self.app.room_peer_joined(seat, Some(&name));
+                        // A joiner that just arrived still needs the roster
+                        // even when nobody's name changed.
+                        self.room_roster_sent = None;
+                    } else {
+                        self.app.set_link_peer(&name);
+                    }
                 }
             } else if let Some(ready) = crate::cable::decode_room_ready(&frame) {
-                crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
-                if ready && self.app.link_client_id() == Some(0) {
-                    self.app.room_peer_ready(seat);
+                let slot = seat as usize;
+                if self.room_seen_ready.get(slot).copied() != Some(ready) {
+                    crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
+                    if let Some(entry) = self.room_seen_ready.get_mut(slot) {
+                        *entry = ready;
+                    }
+                    if ready && self.app.link_client_id() == Some(0) {
+                        self.app.room_peer_ready(seat);
+                        self.room_roster_sent = None;
+                    }
                 }
             } else if let Some(state) = crate::cable::decode_room_preview(&frame) {
                 if self.app.link_client_id() != Some(0) {
@@ -1675,13 +1714,19 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             .map(crate::linkcfg::read_device_name)
             .unwrap_or_else(crate::linkcfg::default_device_name);
         let name_packet = crate::cable::name_packet(&device);
-        for (_, wire) in &mut self.room_wires {
-            wire.send(NETPACKET_RELIABLE, &name_packet);
+        if self.room_name_sent.as_ref() != Some(&name_packet) {
+            for (_, wire) in &mut self.room_wires {
+                wire.send(NETPACKET_RELIABLE, &name_packet);
+            }
+            self.room_name_sent = Some(name_packet.clone());
         }
         if self.app.link_client_id() != Some(0) && self.app.room_ready() {
-            let ready = crate::cable::room_ready_packet(true);
-            for (_, wire) in &mut self.room_wires {
-                wire.send(NETPACKET_RELIABLE, &ready);
+            if !self.room_ready_sent {
+                let ready = crate::cable::room_ready_packet(true);
+                for (_, wire) in &mut self.room_wires {
+                    wire.send(NETPACKET_RELIABLE, &ready);
+                }
+                self.room_ready_sent = true;
             }
         }
 
@@ -1880,6 +1925,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_announced = None;
         self.room_join_at = None;
         self.room_roster_sent = None;
+        self.room_name_sent = None;
+        self.room_ready_sent = false;
+        for name in self.room_seen_name.iter_mut() {
+            *name = None;
+        }
+        for ready in self.room_seen_ready.iter_mut() {
+            *ready = false;
+        }
         self.room_status_at = None;
         self.room_remote_start = false;
         self.room_preview_rx = None;
