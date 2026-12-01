@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -89,7 +90,13 @@ impl HostAudio {
         };
         let (reply, done) = mpsc::channel();
         if worker().send(Cmd::Close { id, reply }).is_ok() {
-            let _ = done.recv();
+            // The worker owns every cpal call; if the backend hangs there (a
+            // device unplugged mid-teardown is enough on some systems),
+            // blocking forever would take the session's exit path with it.
+            // The stream itself is dropped by the worker whenever it wakes.
+            if done.recv_timeout(Duration::from_secs(2)).is_err() {
+                eprintln!("slot: audio: the close command did not answer in 2 s");
+            }
         }
     }
 }
@@ -205,7 +212,10 @@ fn start(
     ring: &Arc<Ring>,
 ) -> Result<cpal::Stream, AudioError> {
     let ring = ring.clone();
-    let mut scratch: Vec<i16> = Vec::new();
+    // The callback must not allocate: reserve enough for any real-world
+    // period up front so `resize` below only ever grows inside the
+    // existing capacity (still zeroed on the first take).
+    let mut scratch: Vec<i16> = Vec::with_capacity(8192);
     let stream = device
         .build_output_stream(
             cfg,
