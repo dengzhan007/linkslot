@@ -202,13 +202,16 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
     if !seat.tag.is_empty() {
         let w = text_width(&seat.tag, 12.0) + 20.0;
         let tx = x + CARD_W - 18.0 - w;
-        let fill = if seat.accent {
-            seat_colour_dim(seat.seat)
+        // 主人/本机的章用的是**固定的座位色**，不随主题走，所以章上的字也得是
+        // 固定浅色：跟着 `ink()` 走的话，浅色主题里会变成深字压深红。
+        const SEAT_INK: [u8; 3] = [0xf4, 0xf4, 0xf1];
+        let (fill, ink) = if seat.accent {
+            (seat_colour_dim(seat.seat), SEAT_INK)
         } else {
-            sw::surface_border()
+            (sw::surface_border(), sw::ink())
         };
         sw::fill_round(face, tx, y + 18.0, w, 22.0, 11.0, fill);
-        draw_centred(face, &seat.tag, 12.0, tx + w / 2.0, y + 29.0, sw::ink());
+        draw_centred(face, &seat.tag, 12.0, tx + w / 2.0, y + 29.0, ink);
     }
 
     let dot = match seat.state {
