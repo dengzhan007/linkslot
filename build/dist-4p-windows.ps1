@@ -5,7 +5,7 @@
 #
 # 产物：artifacts\linkslot-<版本>.<构建号>-4p-windows.zip
 #   版本    取 Cargo.toml 的 workspace version，不因 PC 包而变化；
-#   构建号  读 dist\pc-build.txt，每次 +1（001、002…）。
+#   构建号  读 dist\pc-build.txt，同一版本内 +1（001、002…）；版本变化时重置为 001。
 #
 # 包内容：slot.exe + fceumm 核心 + FC 卡带 + sdcard 模板 + 一键四开脚本 +
 #         VC 运行库 + 许可证。
@@ -24,11 +24,18 @@ Set-Location $root
 $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $version) { throw '无法从 Cargo.toml 读取版本' }
 
+# 构建号随基础版本走：同一个版本内递增，版本号一变就从 001 重新开始。
+# dist\pc-build.txt 记两列："<版本> <构建号>"。
 $counterFile = Join-Path $root 'dist\pc-build.txt'
 $last = 0
 if (Test-Path $counterFile) {
     $text = (Get-Content -LiteralPath $counterFile -Raw).Trim()
-    if ($text -match '^\d+$') { $last = [int]$text }
+    if ($text -match '^\d+$') {
+        # 旧格式只有数字，视为属于当前版本。
+        $last = [int]$text
+    } elseif ($text -match '^(\S+)\s+(\d+)$') {
+        if ($Matches[1] -eq $version) { $last = [int]$Matches[2] }
+    }
 }
 $build = $last + 1
 $tag = '{0:D3}' -f $build
@@ -104,7 +111,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root 'artifacts') | Out-Nu
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
 
-Set-Content -LiteralPath $counterFile -Value $build -Encoding ascii
+Set-Content -LiteralPath $counterFile -Value ("{0} {1}" -f $version, $build) -Encoding ascii
 
 Write-Host ("==> {0}" -f $zip)
 Write-Host ("    下次构建号 {0:D3}" -f ($build + 1))
