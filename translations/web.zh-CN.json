@@ -220,7 +220,7 @@
     "web.rom.guideExample": "Guides/GBA/游戏名.txt 或 .epub",
     "web.rom.guideHint": "相对存储卡根目录的 .txt 或 .epub 文件；留空恢复默认 Guides/平台/游戏名.txt（没有 TXT 时自动读取 .epub）。",
     "web.rom.guideTitle": "TXT / EPUB 攻略",
-    "web.rom.mediaHint": "上传后会自动命名为当前 ROM 的介绍文件；视频只接受 MP4。",
+    "web.rom.mediaHint": "上传后会自动命名为当前 ROM 的介绍文件；视频仅支持 H.264 8-bit MP4，最大 640×480 / 30fps，超过会拒绝上传。",
     "web.rom.noCover": "暂无封面",
     "web.rom.coverAlt": "游戏封面",
     "web.rom.noDescription": "暂无介绍",

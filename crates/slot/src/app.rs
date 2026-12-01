@@ -9,7 +9,7 @@ use slot_gfx::{OUT_H, OUT_W};
 use slot_i18n::Language;
 use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
-use slot_retro::LinkChannel;
+use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
     format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
     Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
@@ -38,7 +38,10 @@ use crate::core_picker::{Chip, CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
-use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport};
+use crate::link_start::{
+    link_port, LinkFail, LinkProgress, LinkStarter, LinkStep, LinkTransport, RoomProgress,
+    RoomStarter,
+};
 use crate::linkcfg;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -226,6 +229,39 @@ pub const INTRO_MUTED: [u8; 3] = [0xa6, 0xa6, 0xad];
 pub const INTRO_DIM: [u8; 3] = [0x74, 0x74, 0x7c];
 pub const INTRO_TRACK: [u8; 3] = [0x3a, 0x3a, 0x42];
 
+/// 街机简介卡：文字区在卡槽卡（348,320,364,108）的槽口下面，和 `draw_arcade`
+/// 的卡内布局一致。`W/H` 是可见文字区，`PX` 是字号，`HOLD_MS` 是长按 B 的门槛。
+pub(crate) const ARCADE_INTRO_PX: f32 = 12.0;
+pub(crate) const ARCADE_INTRO_W: u32 = 340;
+pub(crate) const ARCADE_INTRO_H: u32 = 74;
+pub(crate) const ARCADE_INTRO_HOLD_MS: u64 = 650;
+
+/// 简介框一次能显示的行数（行高取字体度量，和 `frontend` 烤贴图时一致）。
+fn arcade_intro_visible_lines() -> usize {
+    let line_h = slot_ui::text::line_height(ARCADE_INTRO_PX).max(1.0);
+    ((ARCADE_INTRO_H as f32 / line_h).floor() as usize).max(1)
+}
+
+/// 核心刚起来时还在开机自检，早投的币会被机器丢掉：第一枚补币前先等一会儿。
+pub(crate) const ARCADE_COIN_DELAY_MS: Millis = 1200;
+/// 两枚补币之间的间隔（也是 SELECT 的松开时长）。
+pub(crate) const ARCADE_COIN_GAP_MS: Millis = 300;
+/// 一枚补币按住 SELECT 的时长：FBNeo 按帧采样，40ms 够跨两帧。
+pub(crate) const ARCADE_COIN_HOLD_MS: Millis = 40;
+
+/// 投币瞬间 CREDIT 计数的放大倍率：在入槽之后 0.14 s 内 1 → 1.18 → 1。
+fn credit_pop(coin_anim: f32) -> f32 {
+    if coin_anim <= 0.0 {
+        return 1.0;
+    }
+    let p = 1.0 - (coin_anim / crate::arcade::COIN_ANIM_SECS).clamp(0.0, 1.0);
+    if !(0.32..0.58).contains(&p) {
+        return 1.0;
+    }
+    let u = (p - 0.32) / 0.26;
+    1.0 + 0.18 * (u * std::f32::consts::PI).sin()
+}
+
 /// The small label on the back of each cartridge, in cart pixels.  It is much
 /// smaller than the front label: the shell around it is what makes the object
 /// read as a cartridge rather than a page.
@@ -303,6 +339,8 @@ enum LinkAdminRow {
     PeerGame,
     /// The joiner may re-ask to join the host's game after declining once.
     Follow,
+    /// The host starts a four-pad room once the seats it wants are ready.
+    StartRoom,
     Start,
     Stop,
     Back,
@@ -345,6 +383,8 @@ const CONTROL_CAPTURE: u8 = 16;
 const CONTROL_CONFIRM: u8 = 17;
 /// 快捷键：确认这个组合键。
 const SHORTCUT_CONFIRM: u8 = 18;
+/// The four-seat Famicom room page.
+const ROOM_PANEL: u8 = 19;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
 /// (`kind 2`) stays the full, static help list.
@@ -414,6 +454,23 @@ struct LinkSession {
     /// A cable is open to the peer right now (as opposed to a live session
     /// that is merely waiting for the next game).
     paired: bool,
+    /// A Famicom four-pad room: two pads on every other machine.
+    capacity: LinkCapacity,
+    /// The other seats in a room; empty for a pair-wise link.
+    peers: Vec<RoomPeerView>,
+}
+
+/// One joiner as the link page sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomPeerView {
+    pub seat: u8,
+    pub name: Option<String>,
+    pub game: Option<crate::cable::GameStart>,
+    /// The cart name from a room roster, for joiners that never see the full
+    /// `GameStart` packet.
+    pub game_name: Option<String>,
+    /// The joiner pressed A on the room page and is waiting for the host.
+    pub ready: bool,
 }
 
 /// A game the peer started that this device could switch to.
@@ -434,9 +491,20 @@ pub enum FollowAnswer {
     Refuse(crate::cable::FollowRefusal),
 }
 
-struct LinkStarting {
-    starter: LinkStarter,
-    client_id: u16,
+enum LinkStarting {
+    /// The existing one-socket path (GBA/GB/2P Famicom).
+    Pair { starter: LinkStarter, client_id: u16 },
+    /// A host room that keeps accepting joiners for P2–P4.
+    Room { starter: RoomStarter, capacity: u8 },
+}
+
+impl LinkStarting {
+    fn cancel(&mut self) {
+        match self {
+            LinkStarting::Pair { starter, .. } => starter.cancel(),
+            LinkStarting::Room { starter, .. } => starter.cancel(),
+        }
+    }
 }
 
 struct Reload {
@@ -944,6 +1012,9 @@ impl ModChoiceState {
 /// The labels the frontend renders for [`ShelfSync::Choice`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModChoiceUi {
+    /// What the modal is for: a 2–4 option question, a yes/no confirmation, or
+    /// a message with one way out.  The renderer picks its skin from this.
+    pub kind: slot_mods::ChoiceKind,
     pub title: String,
     pub body: String,
     pub options: Vec<String>,
@@ -1330,11 +1401,37 @@ impl LinkRow {
     }
 }
 
+/// How many pads a single-machine link carries.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum LinkCapacity {
+    #[default]
+    Two,
+    Four,
+}
+
+impl LinkCapacity {
+    pub fn pads(self) -> usize {
+        match self {
+            LinkCapacity::Two => 2,
+            LinkCapacity::Four => 4,
+        }
+    }
+
+    pub fn is_four(self) -> bool {
+        self == LinkCapacity::Four
+    }
+
+    pub fn count(self) -> u8 {
+        self.pads() as u8
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkLegend {
     Cancel,
     Mode,
     Swap,
+    Capacity,
     Link,
     Ok,
     Back,
@@ -1342,10 +1439,11 @@ pub enum LinkLegend {
 }
 
 impl LinkLegend {
-    pub const ALL: [LinkLegend; 7] = [
+    pub const ALL: [LinkLegend; 8] = [
         LinkLegend::Cancel,
         LinkLegend::Mode,
         LinkLegend::Swap,
+        LinkLegend::Capacity,
         LinkLegend::Link,
         LinkLegend::Ok,
         LinkLegend::Back,
@@ -1928,6 +2026,11 @@ pub struct App {
     pub cheat_rows: Vec<slot_store::cheats::Cheat>,
     cheat_key: String,
     pub cheat_pending: Option<Vec<String>>,
+    /// 这一局用过金手指：成就（rcheevos 解锁 + 内置按游戏成就）一律不发。
+    ///
+    /// 金手指改的是内存，关掉也回不去，所以是**粘住**的：一局里开过一次就锁到
+    /// 这局结束（重新插卡 / 换游戏时在 `Inserting → Playing` 里清掉）。
+    cheats_used: bool,
     phase: Phase,
     pub wifi_ui: Option<WifiUi>,
     pub sync_ui: Option<SyncUi>,
@@ -2058,6 +2161,8 @@ pub struct App {
     link_reload: Option<(String, &'static str)>,
     reload: Option<Reload>,
     link_menu_faces: Vec<(TexId, u32, u32)>,
+    /// `[2 人, 4 人]` segmented faces for the Famicom host picker.
+    link_capacity_faces: Vec<(TexId, u32, u32)>,
     link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
@@ -2067,7 +2172,9 @@ pub struct App {
     link_fail_faces: Vec<(TexId, u32, u32)>,
     link_legend_faces: Vec<(TexId, u32)>,
     starting: Option<LinkStarting>,
-    link_transport: Option<(u16, Box<dyn LinkChannel>)>,
+    /// Accepted wires waiting for the session: one for a pair, up to three
+    /// for a Famicom room.
+    link_transports: Vec<(u16, Box<dyn LinkChannel>)>,
     /// Cartridge transfer room.  This is independent of play-link sessions.
     transfer: Option<Transfer>,
     /// Normal shelf insert animation for the card being handed over.
@@ -2137,6 +2244,19 @@ pub struct App {
     palette_live: bool,
     palette_pending: Option<GbPalette>,
     link_player: Option<u8>,
+    /// Two pads on every machine except a Famicom four-pad room.
+    link_capacity: LinkCapacity,
+    /// Host asked the four-pad room to start; joiners wait for this.
+    room_started: bool,
+    /// Selected seat card on the four-seat page, 0 = P1.
+    room_selected: usize,
+    /// Host asked the session to drop this joiner seat.
+    room_kick: Option<u8>,
+    /// The host ejected while a four-pad room was live: stop the room runtime
+    /// but keep the link listener so the same joiners can come back.
+    room_rehost: bool,
+    /// This joiner pressed A on the room page.
+    room_ready: bool,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -2241,8 +2361,6 @@ pub struct App {
     arcade_systems: Vec<String>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
-    /// 从主界面 START 进入游戏时记住来源平台：退出要回主界面而不是书架，
-    /// 且不能污染卡带续玩指针（见 `record_cart`）。
     /// The cabinet screen, parked while the quick menu is open over it.  M on
     /// the arcade screen used to be swallowed; closing the menu now returns to
     /// the cabinet instead of dropping to the shelf.
@@ -2251,7 +2369,25 @@ pub struct App {
     arcade_play: Option<ArcadePlay>,
     /// 小牌的计时起点：真正进 `Playing` 的那一刻。
     arcade_play_at: Millis,
-    arcade_return: Option<Platform>,
+    /// 从主界面 START 开局时**存下的那张主界面**（机种 + 筛选 + 光标）：
+    /// `Some` 表示这局是机台开的——退出要回主界面而不是书架，且回到出发那块板
+    /// （不是光标回第 1 块的全新机台）；同时不能污染卡带续玩指针
+    /// （见 `record_cart`）。
+    arcade_return: Option<crate::arcade::ArcadeScreen>,
+    /// 开服务门时存下的那张主界面：关门回到同一块板、同一筛选。
+    arcade_door: Option<crate::arcade::ArcadeScreen>,
+    /// 开局前在**机台面板**上投的、还没交给核心的币数。
+    ///
+    /// 面板上的 `CREDIT n` 只是柜子自己的计数，核心是开局才起来的；FBNeo 的投币
+    /// 输入就是 SELECT，所以核心跑起来后按"按一下再松开"把这些币补给它，否则玩家
+    /// 投了币、进游戏却还是 0 credit。
+    arcade_coins: u8,
+    /// 下一枚补币的最早时刻（`Millis`）。
+    arcade_coin_at: Millis,
+    /// 当前这枚补币按到什么时候；`> now` 就是 SELECT 正按着。
+    arcade_coin_until: Millis,
+    /// 补币的 SELECT 键现在是不是按下（`session::sync_pad` 把它并进 pad）。
+    arcade_coin_down: bool,
     /// 核心加载时报告的画面旋转（libretro 0..=3）；`None` = 核心没提。
     ///
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
@@ -2259,6 +2395,8 @@ pub struct App {
     core_rotation: Option<u32>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 进简介框之后的底栏：↑↓ 逐行 / B 退出（其余键全隐藏）。
+    arcade_intro_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
     arcade_attract_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 柜子上（书架里停住时）的底栏提示：A 进入 / ←→ 选柜。
@@ -2267,6 +2405,12 @@ pub struct App {
     cabinet_marquee: [Option<(TexId, u32, u32)>; 2],
     /// 主界面的文字纹理，由 `frontend` 在视图变化时刷新。
     arcade_faces: ArcadeFaces,
+    /// 街机简介缓存：`(机种, 板下标, 折行后的简介)`；选中项变了才重读文件。
+    arcade_intro: Option<(Platform, usize, Vec<String>)>,
+    /// 长按 B 的按下时刻（进简介框用）。
+    arcade_b_held: Option<u64>,
+    /// 上一次写进 `state.ini` 的街机选中项（变了才持久化）。
+    arcade_remembered: Option<(Platform, usize)>,
     /// 服务门的文字纹理（视图变化时重建）。
     service_faces: ServiceFaces,
     /// 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
@@ -2675,6 +2819,14 @@ pub struct ArcadeView {
     pub covers: Vec<Option<PathBuf>>,
     pub index: usize,
     pub count: usize,
+    /// 选中的板子的简介（按卡宽折行；空 = 没有简介）。
+    pub intro_lines: Vec<String>,
+    /// 简介框是否高亮可滚（长按 B 进入）。
+    pub intro_focus: bool,
+    /// 简介框的起始行（已夹紧）。
+    pub intro_scroll: usize,
+    /// 简介框一次能显示的行数。
+    pub intro_visible: usize,
 }
 
 /// 从机台 START 进游戏后要记住的一小片机台信息：机台相位已经被 `Playing`
@@ -2739,6 +2891,14 @@ pub struct ArcadeFaces {
     pub core_missing: Option<(TexId, u32, u32)>,
     /// `FREE PLAY`（自由游玩，右上角）。
     pub free_play: Option<(TexId, u32, u32)>,
+    /// 简介卡：可见的几行简介（按 `intro_scroll` 取的窗口）。
+    pub intro: Option<(TexId, u32, u32)>,
+    /// 投币金币（正圆贴图；下落时按宽度挤压表现翻转）。
+    pub coin: Option<(TexId, u32, u32)>,
+    /// 入槽火花环（软边光环；放大 + 降 alpha 表示扩散）。
+    pub coin_ring: Option<(TexId, u32, u32)>,
+    /// 投币成功时从槽口上浮的「+1」。
+    pub coin_plus: Option<(TexId, u32, u32)>,
 }
 
 /// 服务门要显示的文字（`app` 只算字符串，`frontend` 光栅化）。
@@ -2750,10 +2910,17 @@ pub struct ServiceView {
     pub note: Option<String>,
     /// 正文行，每行一张纹理。
     pub rows: Vec<String>,
-    /// `dirty` 时的确认框："保存并关闭 / 放弃 / 取消"三行，选中项由 `focus` 决定。
-    pub confirm: Option<Vec<String>>,
+    /// `dirty` 时关门的确认框（一句问题 + 三个选项）。
+    pub confirm: Option<ServiceConfirmUi>,
     pub focus: usize,
     pub dirty: bool,
+}
+
+/// 服务门确认框的内容；选中哪一项由 [`ServiceView::focus`] 决定。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ServiceConfirmUi {
+    pub question: String,
+    pub choices: Vec<String>,
 }
 
 /// 服务门的文字纹理。
@@ -2762,7 +2929,8 @@ pub struct ServiceFaces {
     pub title: Option<(TexId, u32, u32)>,
     pub note: Option<(TexId, u32, u32)>,
     pub rows: Vec<(TexId, u32, u32)>,
-    pub confirm: Vec<(TexId, u32, u32)>,
+    /// 确认框整张脸（dim + 圆角卡 + 选中胶囊 + 键帽条），`frontend` 烤好。
+    pub confirm_dialog: Option<(TexId, u32, u32)>,
 }
 
 impl App {
@@ -2810,6 +2978,7 @@ impl App {
             language: Language::default(),
             language_checked_at: 0,
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
+            cheats_used: false,
             phase: Phase::Shelf,
             wifi_ui: None,
             sync_ui: None,
@@ -2925,6 +3094,7 @@ impl App {
             link_reload: None,
             reload: None,
             link_menu_faces: Vec::new(),
+            link_capacity_faces: Vec::new(),
             link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
@@ -2934,7 +3104,7 @@ impl App {
             link_fail_faces: Vec::new(),
             link_legend_faces: Vec::new(),
             starting: None,
-            link_transport: None,
+            link_transports: Vec::new(),
             transfer: None,
             transfer_insert_at: None,
             transfer_insert_stem: None,
@@ -2974,6 +3144,12 @@ impl App {
             palette_live: false,
             palette_pending: None,
             link_player: None,
+            link_capacity: LinkCapacity::Two,
+            room_started: false,
+            room_selected: 0,
+            room_kick: None,
+            room_rehost: false,
+            room_ready: false,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -3060,12 +3236,21 @@ impl App {
             arcade_play: None,
             arcade_play_at: 0,
             arcade_return: None,
+            arcade_door: None,
+            arcade_coins: 0,
+            arcade_coin_at: 0,
+            arcade_coin_until: 0,
+            arcade_coin_down: false,
             core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
+            arcade_intro_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
             cabinet_marquee: [None, None],
             arcade_faces: ArcadeFaces::default(),
+            arcade_intro: None,
+            arcade_b_held: None,
+            arcade_remembered: None,
             service_faces: ServiceFaces::default(),
             service_legend: (Vec::new(), Vec::new()),
             transfer_legend: (Vec::new(), Vec::new()),
@@ -3234,6 +3419,25 @@ impl App {
         // Keep the state file's folder request across that write; the restore
         // below is what decides whether it can still be honoured.
         let wanted_folder_mode = self.state.folder_mode;
+        // 上次停在街机界面：直接回柜子（含选中的板和筛选），不再先闪一下书架。
+        if let Some(at) = self.arcade_shelf_at() {
+            self.shelf_at = at;
+            if let Some(platform) = self.shelves[at].0.cabinet() {
+                self.enter_arcade(platform);
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    if let Some(recent) = self.state.shelf_cart.as_ref() {
+                        if let Some(index) = self.arcade_boards.iter().position(|cart| {
+                            cart.platform == recent.platform && cart.stem == recent.stem
+                        }) {
+                            screen.index = index;
+                        }
+                    }
+                }
+                // 柜子界面不用书架的文件夹视图；`state.folder_mode` 原样留着，
+                // 下次回到卡带架时再按需恢复。
+                return;
+            }
+        }
         let seated = if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
@@ -3276,6 +3480,36 @@ impl App {
             .iter()
             .position(|c| c.platform == cart.platform && c.stem == cart.stem)?;
         Some((at, i))
+    }
+
+    /// 上次停在街机界面时，对应柜子在书架里的下标（开机直接回街机用）。
+    fn arcade_shelf_at(&self) -> Option<usize> {
+        let key = self.state.shelf.as_deref()?;
+        let at = self.shelves.iter().position(|(rack, _)| rack.key() == key)?;
+        self.shelves[at].0.cabinet().map(|_| at)
+    }
+
+    /// 街机界面记进 `state.ini`：机种 + 选中的板（开机直接回到这里）。
+    fn remember_arcade(&mut self) {
+        let (platform, index) = match &self.phase {
+            Phase::Arcade { screen } => (screen.platform, screen.index),
+            _ => return,
+        };
+        let Some(cart) = self.arcade_boards.get(index) else {
+            return;
+        };
+        let Some((rack, _)) = self.shelves.get(self.shelf_at) else {
+            return;
+        };
+        if rack.cabinet() != Some(platform) {
+            return;
+        }
+        self.state.shelf = Some(rack.key());
+        self.state.shelf_cart = Some(Recent {
+            platform,
+            stem: cart.stem.clone(),
+        });
+        self.persist();
     }
 
     fn remember_shelf(&mut self) {
@@ -4024,6 +4258,7 @@ impl App {
             Phase::Service { state } => {
                 if !self.hosted.contains(&state.platform) {
                     self.phase = Phase::Shelf;
+                    self.arcade_door = None;
                     self.hud.toast(Toast::PacksChanged, self.now());
                 }
             }
@@ -4088,6 +4323,11 @@ impl App {
         if let Some(root) = self.root.clone() {
             screen.free_play = crate::service::read_records(&root).free_play;
         }
+        // 从货架进柜是**全新机台**：上一局留下的快照（退出 / 服务门）不该带进来。
+        self.arcade_return = None;
+        self.arcade_door = None;
+        self.arcade_coins = 0;
+        self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
@@ -4139,6 +4379,46 @@ impl App {
         }
     }
 
+    /// 回到机台那一屏之后要做的事：把快照里的选中项**按 set 名**落回最新的板列表。
+    ///
+    /// 快照的下标属于开局那一刻的列表；游戏期间库可能变了（卡带传输收到新板、
+    /// Web 端加了 ROM），直接用旧下标会指到别的板上——所以与开机续玩（`start`）、
+    /// 换库后复位光标（`resync_after_library_change`）一样，按 `stem` 找回。
+    /// 找不到（板被删了 / 不在当前筛选里）就留在 `refresh_arcade_boards` 夹紧后
+    /// 的位置。阶段不动：`ArcadeScreen::parked()` 拍的时候就是 `Main`，要回
+    /// attract 的调用方自己改。
+    ///
+    /// 只重算板列表、**不重读 DAT**：筛选条（`arcade_systems`）与快照里的筛选是
+    /// 进柜时配好的一对，退回来不该变；重读一次 8039 条的 DAT 要 13 ms，而真读
+    /// 挂了会把带筛选的光标落进一片空列表里。装包 / 卸包走 `resync_after_library_change`。
+    /// 连 DAT 都没有时（只可能是异常状态）整段跳过：重算只会把缓存清空。
+    fn reseat_arcade(&mut self) {
+        // 平台包在游戏里被卸掉：别把用户留在一台不存在的机台上。
+        self.leave_arcade_if_unhosted();
+        let Phase::Arcade { screen } = &self.phase else {
+            return;
+        };
+        // 没有 DAT 就没有筛选条、也重算不了板列表（`refresh_arcade_boards` 会清空
+        // 缓存并把光标夹到 0）：这种情况保留缓存的那份，光标不动。
+        if self.arcade_catalog.is_none() {
+            return;
+        }
+        // 旧列表还在：先用它把快照下标翻译成 set 名。
+        let wanted = self.arcade_boards.get(screen.index).map(|cart| cart.stem.clone());
+        self.refresh_arcade_boards();
+        // 简介缓存按 `(机种, 下标)` 命中，下标的含义可能已经换了；重读一次。
+        self.arcade_intro = None;
+        self.arcade_remembered = None;
+        if let Some(stem) = wanted {
+            let len = self.arcade_boards.len();
+            if let Some(at) = self.arcade_boards.iter().position(|cart| cart.stem == stem) {
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    screen.set_index(at, len);
+                }
+            }
+        }
+    }
+
     /// 主界面的按键：全部在这里消化，**绝不**落到书架的翻架/启动/返回分支。
     fn arcade_input(&mut self, action: Action) {
         use crate::arcade::{ArcadeAction, ArcadeKey, ArcadeStage};
@@ -4161,7 +4441,50 @@ impl App {
                 }
                 return;
             }
-            ArcadeStage::Main => {}
+            ArcadeStage::Main => {
+                // 简介框：长按 B（进度条走满，见 `update`）进入；进入后
+                // ↑↓ 逐行滚动、B 退出，其余键吞掉。
+                if matches!(&self.phase, Phase::Arcade { screen } if screen.intro_focus) {
+                    let max = self.arcade_intro_scroll_max();
+                    let Phase::Arcade { screen } = &mut self.phase else {
+                        return;
+                    };
+                    match action {
+                        Action::GbaDown(Btn::Down) => {
+                            screen.intro_scroll = (screen.intro_scroll + 1).min(max);
+                        }
+                        Action::GbaDown(Btn::Up) => {
+                            screen.intro_scroll = screen.intro_scroll.saturating_sub(1);
+                        }
+                        Action::GbaUp(Btn::B) => {
+                            // 进简介框的那次长按，松手不算退出；之后再按 B 才退。
+                            if self.arcade_b_held.take().is_none() {
+                                screen.intro_focus = false;
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                match action {
+                    Action::GbaDown(Btn::B) => {
+                        // 没有简介的板：长按本来什么都不会发生，直接说一声，
+                        // 别让手感像"按键坏了"。（简介还没读出来时按原样走长按。）
+                        if self.arcade_intro.is_some() && !self.arcade_has_intro() {
+                            self.hud.toast(Toast::NoIntro, self.now());
+                            return;
+                        }
+                        self.arcade_b_held = Some(self.now());
+                        return;
+                    }
+                    Action::GbaUp(Btn::B) => {
+                        // 没走满进度条就松手 = 普通 B（主界面本来就没有动作）。
+                        self.arcade_b_held = None;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
         let key = match action {
             // 封面网格：←/→ 选游戏、↑/↓ 换行。
@@ -4244,6 +4567,8 @@ impl App {
             .get(screen.index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
+        // 面板上已经投进去的币：核心起来后要原数补给游戏（`arcade_coin_*`）。
+        let credits = screen.credits();
         // 机台信息留一份给游戏中的小牌（机台相位马上就被 Inserting 换掉了）。
         let plaque = self.arcade_view().map(|view| ArcadePlay {
             title: view.title.clone(),
@@ -4258,6 +4583,13 @@ impl App {
             return;
         }
         self.arcade_play = plaque;
+        // 面板上投过的币记下来，等核心起来再补给游戏（见 `tick_arcade_coins`）。
+        // `credits` 取的是 `start()` **之前**的值：非 FREE PLAY 下开局那枚会被扣，
+        // 但机器上确实收到过它，所以一并补给核心。
+        self.arcade_coins = credits;
+        self.arcade_coin_at = 0;
+        self.arcade_coin_until = 0;
+        self.arcade_coin_down = false;
         // 记一次开局（`Config/arcade.ini`），失败只打日志。
         if let Some(root) = self.root.clone() {
             let mut records = crate::service::read_records(&root);
@@ -4269,8 +4601,9 @@ impl App {
         // 真正启动走卡带那条管线：`session::sync_core` 看到 `Inserting` 才开核心、
         // 起 emu，`core_ready` 回调后才进 `Playing`。`app` 自己 `open_core` 只会
         // 得到一个没有线程喂帧的 `Playing`（黑屏）。
-        let platform = screen.platform;
-        self.arcade_return = Some(platform);
+        // 存一张主界面快照（机种 / 筛选 / 光标，卡槽已清空）：退出游戏要回到
+        // 出发那块板，而不是光标回第 1 块的全新机台。
+        self.arcade_return = Some(screen.parked());
         self.state.cart = None;
         self.state.cart_platform = None;
         self.phase = Phase::Inserting {
@@ -4282,11 +4615,86 @@ impl App {
         };
     }
 
+    /// 把机台面板上投的币补给核心：FBNeo 的投币输入就是 SELECT，所以这里按
+    /// "按住 [`ARCADE_COIN_HOLD_MS`] → 松开 [`ARCADE_COIN_GAP_MS`]" 逐枚发脉冲。
+    ///
+    /// 只在"机台开的、正在跑"的游戏里发；币数留着等真正进游戏（核心还没就绪时
+    /// 不能把币丢给一台还没上电的机器）。
+    fn tick_arcade_coins(&mut self) {
+        if self.arcade_coins == 0 || !self.arcade_playing() {
+            self.arcade_coin_down = false;
+            return;
+        }
+        let now = self.now();
+        if self.arcade_coin_down {
+            self.arcade_coin_down = now < self.arcade_coin_until;
+            return;
+        }
+        if now >= self.arcade_coin_at {
+            self.arcade_coins -= 1;
+            self.arcade_coin_down = true;
+            self.arcade_coin_until = now.saturating_add(ARCADE_COIN_HOLD_MS);
+            self.arcade_coin_at = now.saturating_add(ARCADE_COIN_GAP_MS);
+        }
+    }
+
     /// B：attract → 回到 PCB 架。
     fn arcade_back(&mut self) {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.back();
         }
+    }
+
+    /// 选中的板有没有可读的简介：决定长按 B 是进简介框还是只说一声。
+    fn arcade_has_intro(&self) -> bool {
+        self.arcade_intro
+            .as_ref()
+            .is_some_and(|(_, _, lines)| !lines.is_empty())
+    }
+
+    /// 简介框一次能显示的行数（字号/行高和 `frontend` 的简介贴图一致）。
+    fn arcade_intro_scroll_max(&self) -> usize {
+        let lines = self
+            .arcade_intro
+            .as_ref()
+            .map_or(0, |(_, _, lines)| lines.len());
+        lines.saturating_sub(arcade_intro_visible_lines())
+    }
+
+    /// 选中的板子换了就重读简介文件（`Info/<platform>/<stem>.txt`），并折行。
+    fn sync_arcade_intro(&mut self) {
+        let (platform, index) = match &self.phase {
+            Phase::Arcade { screen } => (screen.platform, screen.index),
+            _ => return,
+        };
+        if self
+            .arcade_intro
+            .as_ref()
+            .is_some_and(|(cached_platform, cached_index, _)| {
+                *cached_platform == platform && *cached_index == index
+            })
+        {
+            return;
+        }
+        let mut lines = Vec::new();
+        if let (Some(root), Some(cart)) = (self.root.clone(), self.arcade_boards.get(index)) {
+            if let Some(path) = slot_store::cart_meta::intro_path(&root, cart) {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        lines = slot_ui::text::wrap_lines(
+                            text,
+                            ARCADE_INTRO_PX,
+                            ARCADE_INTRO_W as f32 - 4.0,
+                        )
+                        .into_iter()
+                        .take(400)
+                        .collect();
+                    }
+                }
+            }
+        }
+        self.arcade_intro = Some((platform, index, lines));
     }
 
     /// 服务门要显示的文字（`frontend` 光栅化）。只算字符串，不碰 `Draw`。
@@ -4373,12 +4781,13 @@ impl App {
                 None => note = Some(t(lang, "device.app.arcade.service.no_dip")),
             },
         }
-        let confirm = state.confirm.map(|_| {
-            vec![
+        let confirm = state.confirm.map(|_| ServiceConfirmUi {
+            question: t(lang, "device.app.arcade.service.unsaved"),
+            choices: vec![
                 t(lang, "device.app.arcade.service.save_close"),
                 t(lang, "device.app.arcade.service.discard"),
                 t(lang, "device.app.arcade.service.cancel"),
-            ]
+            ],
         });
         Some(ServiceView {
             // 标题就是页名；`dirty` 只在底栏与确认框里体现，不塞进标题。
@@ -4415,6 +4824,10 @@ impl App {
             .get(index)
             .map(|cart| cart.stem.clone())
             .unwrap_or_default();
+        // 存一张主界面快照：关门要回到开门前那块板、那个筛选，不是全新机台。
+        if let Phase::Arcade { screen } = &self.phase {
+            self.arcade_door = Some(screen.parked());
+        }
         let records = match self.root.as_deref() {
             Some(root) => crate::service::read_records(root),
             None => crate::service::Records::default(),
@@ -4435,12 +4848,15 @@ impl App {
             }
         }
         let free_play = state.free_play();
-        self.phase = Phase::Arcade {
-            screen: crate::arcade::ArcadeScreen::new(platform),
-        };
-        if let Phase::Arcade { screen } = &mut self.phase {
-            screen.free_play = free_play;
-        }
+        // 回到开门前那块板、那个筛选（快照在 `open_service` 里存）；没有快照
+        // （从别处进的门）才退回全新机台。
+        let mut screen = self
+            .arcade_door
+            .take()
+            .unwrap_or_else(|| crate::arcade::ArcadeScreen::new(platform));
+        screen.free_play = free_play;
+        self.phase = Phase::Arcade { screen };
+        self.reseat_arcade();
     }
 
     /// 门内的按键：全部在这里消化，绝不穿透到书架/主界面。
@@ -4623,6 +5039,22 @@ impl App {
             free_play: screen.free_play(),
             index: screen.index,
             count,
+            intro_lines: self
+                .arcade_intro
+                .as_ref()
+                .map(|(_, _, lines)| lines.clone())
+                .unwrap_or_default(),
+            intro_focus: screen.intro_focus,
+            intro_scroll: {
+                let lines = self
+                    .arcade_intro
+                    .as_ref()
+                    .map_or(0, |(_, _, lines)| lines.len());
+                screen
+                    .intro_scroll
+                    .min(lines.saturating_sub(arcade_intro_visible_lines()))
+            },
+            intro_visible: arcade_intro_visible_lines(),
         })
     }
 
@@ -5982,6 +6414,15 @@ impl App {
         self.arcade_legend = (left, right);
     }
 
+    /// 简介框的底栏：`↑/↓ 逐行` + `B 退出`（进简介时只显示这两项）。
+    pub fn set_arcade_intro_legend_faces(
+        &mut self,
+        left: Vec<(TexId, u32)>,
+        right: Vec<(TexId, u32)>,
+    ) {
+        self.arcade_intro_legend = (left, right);
+    }
+
     /// attract 阶段的底栏（B 返回 / SELECT 投币 / START 开始）。
     pub fn set_arcade_attract_legend_faces(
         &mut self,
@@ -6141,7 +6582,20 @@ impl App {
     /// 生产侧直接读字段就够；这个访问器是给验收用例与 Phase 6 的服务门用的。
     #[allow(dead_code)]
     pub(crate) fn arcade_return(&self) -> Option<Platform> {
-        self.arcade_return
+        self.arcade_return.as_ref().map(|screen| screen.platform)
+    }
+
+    /// 这一帧要不要给核心按一下"投币"（SELECT）：机台面板上投过的币正在补给游戏。
+    ///
+    /// `session::sync_pad` 每帧读它并进 pad；别的地方不要用。
+    pub(crate) fn arcade_coin_down(&self) -> bool {
+        self.arcade_coin_down
+    }
+
+    /// 还有几枚面板上投的币没交给核心（给测试与诊断看）。
+    #[allow(dead_code)]
+    pub(crate) fn arcade_coins_pending(&self) -> u8 {
+        self.arcade_coins
     }
 
     /// 书架光标停在哪个架子上。
@@ -6511,7 +6965,10 @@ impl App {
             // A link started while a cart is in the slot is on the cable at
             // once; one started from the shelf waits for the first cart.
             paired: self.seated_cart().is_some(),
+            capacity: self.link_capacity,
+            peers: Vec::new(),
         });
+        self.room_started = false;
         // A session knows which half of the cable it is as soon as it opens:
         // the cable path needs that before the next cart opens its core, and
         // gpSP's netpacket half has no such notion.
@@ -6671,6 +7128,25 @@ impl App {
     /// Find the local cart for a peer's announced game.
     pub fn app_find_follow(&mut self, game: &crate::cable::GameStart) -> Option<String> {
         self.find_follow_cart_named(game.platform, game.core, game.rom, &game.name)
+    }
+
+    /// A joiner pressing A over a different cart on the four-seat page.
+    pub fn room_follow_host(&mut self) -> bool {
+        if self.link_client_id() == Some(0) || !self.link_capacity.is_four() {
+            return false;
+        }
+        let Some(host) = self.peer_game().cloned() else {
+            return false;
+        };
+        let Some(stem) = self.app_find_follow(&host) else {
+            return false;
+        };
+        if self.follow_game(&stem, host.core).is_err() {
+            return false;
+        }
+        self.room_ready = false;
+        self.close_room_panel();
+        true
     }
 
     /// A cart's SHA-256, from the persisted index when possible.
@@ -7032,7 +7508,9 @@ impl App {
         // A cabinet game keeps the arcade machine's own canvas even before the
         // session has switched `platform` over to it.
         let machine = if self.tate() {
-            self.arcade_return.unwrap_or(self.platform)
+            self.arcade_return
+                .as_ref()
+                .map_or(self.platform, |screen| screen.platform)
         } else {
             self.platform
         };
@@ -7075,10 +7553,17 @@ impl App {
         crate::link_log::debug("end link requested");
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: cancelling the pending listener");
-            starting.starter.cancel();
+            starting.cancel();
         }
         self.link = None;
         self.link_player = None;
+        self.link_capacity = LinkCapacity::Two;
+        self.room_started = false;
+        self.room_rehost = false;
+        self.link_transports.clear();
+        if self.room_panel_open() {
+            self.utility = None;
+        }
         self.sync_link_badge();
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
@@ -7446,7 +7931,24 @@ impl App {
     }
 
     pub fn take_link_transport(&mut self) -> Option<(u16, Box<dyn LinkChannel>)> {
-        self.link_transport.take()
+        if self.link_transports.is_empty() {
+            None
+        } else {
+            Some(self.link_transports.remove(0))
+        }
+    }
+
+    /// Every accepted room wire, in the order the host accepted them.
+    pub fn take_link_transports(&mut self) -> Vec<(u16, Box<dyn LinkChannel>)> {
+        std::mem::take(&mut self.link_transports)
+    }
+
+    /// Hand a room wire to the app without a real socket.  The room host's
+    /// listener and the tests both use this path.
+    pub fn accept_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
+        self.room_peer_joined(seat, None);
+        self.link_transports.push((seat as u16, wire));
+        self.show_room_panel();
     }
 
     pub fn take_link_reload(&mut self) -> Option<(String, &'static str)> {
@@ -7455,6 +7957,770 @@ impl App {
 
     pub fn link_player(&self) -> Option<u8> {
         self.link_player
+    }
+
+    pub fn link_capacity(&self) -> LinkCapacity {
+        self.link_capacity
+    }
+
+    pub fn set_link_capacity(&mut self, capacity: LinkCapacity) {
+        let old = self.link_capacity;
+        if let Some(session) = &mut self.link {
+            session.capacity = capacity;
+        }
+        self.link_capacity = capacity;
+        if old != capacity {
+            crate::link_log::debug(format!(
+                "room: capacity {} -> {}",
+                old.count(),
+                capacity.count()
+            ));
+        }
+    }
+
+    pub fn room_started(&self) -> bool {
+        self.room_started
+    }
+
+    /// The host pressed A on the room page.
+    pub fn start_room(&mut self) {
+        let client = self.link_client_id();
+        let capacity = self.link_capacity.count();
+        let all_ready = self.room_all_ready();
+        if self.link_client_id() == Some(0)
+            && self.link_capacity.is_four()
+            && self.room_all_ready()
+        {
+            self.room_started = true;
+            self.utility = None;
+            // The automatic "connected" menu must not keep the host paused
+            // while the room runtime is waiting for its first READY.
+            self.game_menu = None;
+            self.link_popup = None;
+            crate::link_log::debug(format!(
+                "room: host A start accepted ready={} peers={}",
+                self.room_ready_count(),
+                self.room_peers().len()
+            ));
+        } else {
+            crate::link_log::debug(format!(
+                "room: host A start ignored client={client:?} capacity={capacity} all_ready={all_ready}"
+            ));
+        }
+    }
+
+    /// Whether this session should open the Famicom for four pads.
+    pub fn link_four_player(&self) -> bool {
+        self.link_capacity.is_four()
+            && self.platform == Platform::Fc
+            && self.core == Core::Nes
+    }
+
+    pub fn room_peers(&self) -> &[RoomPeerView] {
+        self.link
+            .as_ref()
+            .map(|session| session.peers.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The host's own game identity, for comparing a peer's `GameStart` by
+    /// machine/core/hash instead of the display name.
+    fn host_game_start(&self) -> Option<crate::cable::GameStart> {
+        let cart = self.seated_cart()?;
+        Some(crate::cable::GameStart {
+            platform: self.platform.index() as u8,
+            core: self.core.index() as u8,
+            rom: self.cart_hash(&cart.stem, &cart.rom),
+            name: cart.stem.clone(),
+        })
+    }
+
+    /// Host seats that pressed A, including P1.
+    pub fn room_ready_count(&self) -> usize {
+        1 + self.room_peers().iter().filter(|peer| peer.ready).count()
+    }
+
+    pub fn room_all_ready(&self) -> bool {
+        !self.room_peers().is_empty() && self.room_peers().iter().all(|peer| peer.ready)
+    }
+
+    pub fn room_ready(&self) -> bool {
+        self.room_ready
+    }
+
+    /// The host said the room is starting; the joiner may now leave the room
+    /// page for the shared game screen.
+    pub fn room_remote_start(&mut self) {
+        crate::link_log::debug(format!(
+            "room: host start packet received; leaving the room page (client={:?})",
+            self.link_client_id()
+        ));
+        self.room_started = true;
+        self.game_menu = None;
+        self.link_popup = None;
+    }
+
+    pub fn room_peer_ready(&mut self, seat: u8) {
+        if let Some(peer) = self
+            .link
+            .as_mut()
+            .and_then(|session| session.peers.iter_mut().find(|peer| peer.seat == seat))
+        {
+            peer.ready = true;
+        }
+        crate::link_log::debug(format!(
+            "room: seat {seat} ready (ready={})",
+            self.room_ready_count()
+        ));
+    }
+
+    fn set_room_ready(&mut self) {
+        self.room_ready = true;
+        crate::link_log::debug(format!(
+            "room: joiner ready (capacity={})",
+            self.link_capacity.count()
+        ));
+    }
+
+    fn room_host_differs(&self) -> bool {
+        if self.link_client_id() == Some(0) {
+            return false;
+        }
+        match (self.peer_game(), self.host_game_start()) {
+            (Some(host), Some(own)) => !own.agrees(host),
+            _ => false,
+        }
+    }
+
+    pub fn room_panel_open(&self) -> bool {
+        matches!(self.utility, Some((ROOM_PANEL, _)))
+    }
+
+    pub fn close_room_panel(&mut self) {
+        if self.room_panel_open() {
+            crate::link_log::debug("room: panel closed");
+            self.utility = None;
+        }
+    }
+
+    /// A joiner reached a room that had already started.
+    pub fn room_late_join(&mut self) {
+        crate::link_log::debug("room: late joiner refused; the room already started");
+        self.close_room_panel();
+        self.hud.toast(Toast::LinkEnded, self.now());
+    }
+
+    /// Show the four-card room page unless another menu is already open.
+    ///
+    /// The link admin page is kind 3.  A host creates the room from that page,
+    /// so the first SEAT arrives while it is still open; the room page must
+    /// replace it, otherwise the host keeps looking at "联机管理" and never
+    /// gets the start action.
+    pub fn show_room_panel(&mut self) {
+        let replace_link_page = self.utility.is_none() || matches!(self.utility, Some((3, _)));
+        if self.link_active()
+            && self.link_capacity.is_four()
+            && replace_link_page
+            && matches!(self.phase, Phase::Playing { .. })
+        {
+            if matches!(self.utility, Some((3, _))) {
+                crate::link_log::debug("room: panel replaces the link admin page");
+            }
+            crate::link_log::debug(format!(
+                "room: panel open client={:?} peers={}",
+                self.link_client_id(),
+                self.room_peers().len()
+            ));
+            self.utility = Some((ROOM_PANEL, 0));
+            // The automatic "connected" menu must not sit over the room's
+            // seat cards or eat the host's A (start) / joiner's A (ready).
+            self.game_menu = None;
+            self.link_popup = None;
+            self.room_selected = 0;
+            self.room_kick = None;
+        }
+    }
+
+    pub fn room_selected(&self) -> usize {
+        self.room_selected
+    }
+
+    /// Host Y on a joiner card.
+    pub fn room_kick_selected(&mut self) {
+        if self.link_client_id() != Some(0) || self.room_selected == 0 {
+            return;
+        }
+        let seat = self.room_selected as u8;
+        if seat > 0 && self.room_peers().iter().any(|peer| peer.seat == seat) {
+            self.room_kick = Some(seat);
+            crate::link_log::debug(format!("room: kick requested seat={seat}"));
+        }
+    }
+
+    pub fn take_room_kick(&mut self) -> Option<u8> {
+        self.room_kick.take()
+    }
+
+    pub fn take_room_rehost(&mut self) -> bool {
+        std::mem::take(&mut self.room_rehost)
+    }
+
+    /// A joiner's room ended because the host changed cart.  Keep the link
+    /// session and start a fresh join attempt; the host's listener was kept by
+    /// its own rehost path.
+    pub fn reconnect_room(&mut self) {
+        crate::link_log::debug("room: joiner reconnecting to the kept listener");
+        self.room_started = false;
+        self.room_kick = None;
+        self.close_room_panel();
+        if let Some(session) = &mut self.link {
+            session.peers.clear();
+        }
+        self.set_link_capacity(LinkCapacity::Four);
+        self.start_link(
+            LinkStarter::spawn_transport(LinkRole::Join, link_port(), self.link_network),
+            1,
+        );
+    }
+
+    /// A roster announces the cart name truncated to 32 bytes, so a joiner
+    /// cannot compare it byte-for-byte with its own full stem.
+    fn same_announced_cart(own: &str, name: &str) -> bool {
+        own == name || own.starts_with(name) || name.starts_with(own)
+    }
+
+    fn truncate_chars(text: &str, limit: usize) -> String {
+        if text.chars().count() <= limit {
+            return text.to_string();
+        }
+        let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+
+    /// The live 2P/4P status page shown by the link admin screen.
+    pub fn link_status_view(&self) -> Option<slot_ui::link_status::LinkStatusView> {
+        // Every linked pair gets the card page, not only the single-machine
+        // cables: GBA's netpacket link is just as much "two seats, one cart"
+        // and used to fall through to the plain text admin page.
+        if self.link.is_none()
+            || self.link_client_id().is_none()
+            || !matches!(self.utility, Some((3, _)))
+        {
+            return None;
+        }
+        let host = self.link_client_id() == Some(0);
+        let lang = self.language;
+        let own_seat: u8 = if host {
+            1
+        } else {
+            self.link_client_id().unwrap_or(1).clamp(1, 3) as u8 + 1
+        };
+        let four = self.link_capacity.is_four() && self.room_started;
+        let mode = if four {
+            slot_ui::link_status::LinkStatusMode::Four
+        } else {
+            slot_ui::link_status::LinkStatusMode::Pair
+        };
+        let cart = self
+            .seated_cart()
+            .map(|cart| cart.stem.clone())
+            .or_else(|| {
+                self.link
+                    .as_ref()
+                    .and_then(|session| session.peer_game.as_ref())
+                    .map(|game| game.name.clone())
+            })
+            .unwrap_or_else(|| "同一张卡".into());
+        let peer_name = self.link_peer().unwrap_or("对方");
+        let seats = if four {
+            let peers = self.room_peers();
+            (1..=4u8)
+                .map(|seat| {
+                    let own = seat == own_seat;
+                    let name = if seat == 1 {
+                        if host {
+                            "本机 P1".to_string()
+                        } else {
+                            peer_name.to_string()
+                        }
+                    } else if own {
+                        format!("本机 P{seat}")
+                    } else {
+                        peers
+                            .iter()
+                            .find(|peer| peer.seat + 1 == seat)
+                            .and_then(|peer| peer.name.clone())
+                            .unwrap_or_else(|| format!("副机 P{seat}"))
+                    };
+                    let connected = own || seat == 1 || peers.iter().any(|peer| peer.seat + 1 == seat);
+                    slot_ui::link_status::LinkStatusSeat {
+                        seat,
+                        name,
+                        role: if seat == 1 {
+                            if host { "主机 · 已连接" } else { "主机 · 已连接" }
+                        } else if connected {
+                            "副机 · 已连接"
+                        } else {
+                            "副机 · 等待中"
+                        }
+                        .to_string(),
+                        own,
+                        connected,
+                        game: "同一张卡".into(),
+                        sync: if connected { "锁步 · 已锁定" } else { "等待加入" }.into(),
+                    }
+                })
+                .collect()
+        } else {
+            let p1 = if host { "本机 P1" } else { peer_name };
+            let p2 = if host { peer_name } else { "本机 P2" };
+            vec![
+                slot_ui::link_status::LinkStatusSeat {
+                    seat: 1,
+                    name: p1.to_string(),
+                    role: "主机 · 已连接".into(),
+                    own: host,
+                    connected: true,
+                    game: "同一张卡".into(),
+                    sync: "锁步 · 已锁定".into(),
+                },
+                slot_ui::link_status::LinkStatusSeat {
+                    seat: 2,
+                    name: p2.to_string(),
+                    role: "副机 · 已连接".into(),
+                    own: !host,
+                    connected: true,
+                    game: "同一张卡".into(),
+                    sync: "锁步 · 已锁定".into(),
+                },
+            ]
+        };
+        let count = if four { 4 } else { 2 };
+        let connected_count = seats.iter().filter(|seat| seat.connected).count();
+        let info = if four {
+            vec![
+                ("副机".into(), "3 台".into()),
+                ("连接".into(), "直连".into()),
+                ("同步".into(), "锁步".into()),
+                ("方式".into(), self.network_label()),
+            ]
+        } else {
+            vec![
+                ("对方".into(), peer_name.to_string()),
+                ("游戏".into(), Self::truncate_chars(&cart, 18)),
+                ("连接".into(), "直连".into()),
+                ("同步".into(), "锁步".into()),
+            ]
+        };
+        let title = if four { "四人联机" } else { "双人联机" };
+        let role = if host {
+            "主机 P1".to_string()
+        } else {
+            format!("副机 P{own_seat}")
+        };
+        Some(slot_ui::link_status::LinkStatusView {
+            mode,
+            title: title.into(),
+            subtitle: format!("{role} · 同一张卡 · 已连接 {connected_count}/{count}"),
+            badge: format!("{connected_count} / {count}"),
+            badge_warm: connected_count < count,
+            seats,
+            info,
+            status: if connected_count < count {
+                "有玩家断开，等待重连…".into()
+            } else if host {
+                if four {
+                    "四端锁步运行中，画面由主机同步".into()
+                } else {
+                    "双人锁步运行中，画面由主机同步".into()
+                }
+            } else {
+                "画面已跟随主机，锁步运行中".into()
+            },
+            action: format!("A  {}", slot_i18n::t(lang, "device.app.link.disconnect")),
+            hint: if host {
+                slot_i18n::t(lang, "device.app.link.room_panel.hint").to_string()
+            } else {
+                slot_i18n::t(self.language, "device.app.link.room_panel.hint_leave").to_string()
+            },
+            footer: format!("当前连接：{}", self.network_label()),
+        })
+    }
+
+    /// The four-card room page, when this is a four-pad room.
+    pub fn room_panel_view(&self) -> Option<slot_ui::room_panel::RoomPanelView> {
+        if !self.room_panel_open()
+            || !self.link_capacity.is_four()
+            || !self.link_active()
+        {
+            return None;
+        }
+        let lang = self.language;
+        let host = self.link_client_id() == Some(0);
+        let own = self.seated_cart().map(|cart| cart.stem.as_str());
+        let host_game = self.peer_game().cloned();
+        let identity = self.host_game_start();
+        let host_mismatch = !host
+            && host_game
+                .as_ref()
+                .is_some_and(|game| !identity.as_ref().is_some_and(|own| own.agrees(game)));
+        let peers = self.room_peers();
+        let connected = if host { peers.len() + 1 } else { 1 };
+        let ready = self.room_ready_count();
+        let own_seat = self.link_client_id().unwrap_or(1).clamp(1, 3) as u8;
+        let own_card = if host { 1 } else { own_seat + 1 };
+        let mut cards = Vec::with_capacity(4);
+        for seat in 1..=4u8 {
+            let empty = slot_ui::room_panel::RoomSeatView {
+                seat,
+                name: slot_i18n::t(lang, "device.app.link.room_panel.empty_name").to_string(),
+                status: slot_i18n::t(lang, "device.app.link.room_panel.empty_status").to_string(),
+                tag: String::new(),
+                accent: false,
+                state: slot_ui::room_panel::RoomSeatState::Empty,
+            };
+            let card = if seat == 1 {
+                if host {
+                    Some(slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
+                        status: slot_i18n::t(lang, "device.app.link.room_panel.host_status").to_string(),
+                        tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
+                        accent: true,
+                        state: slot_ui::room_panel::RoomSeatState::Ready,
+                    })
+                } else {
+                    Some(slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: self
+                            .link_peer()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                slot_i18n::t(lang, "device.app.link.room_panel.host_name").to_string()
+                            }),
+                        status: if host_mismatch {
+                            slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string()
+                        } else {
+                            slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string()
+                        },
+                        tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_host").to_string(),
+                        accent: false,
+                        state: if host_mismatch {
+                            slot_ui::room_panel::RoomSeatState::Mismatch
+                        } else {
+                            slot_ui::room_panel::RoomSeatState::Ready
+                        },
+                    })
+                }
+            } else if !host && seat == own_card {
+                Some(slot_ui::room_panel::RoomSeatView {
+                    seat,
+                    name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
+                    status: if self.room_ready {
+                        slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string()
+                    } else {
+                        slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string()
+                    },
+                    tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
+                    accent: true,
+                    state: if self.room_ready {
+                        slot_ui::room_panel::RoomSeatState::Ready
+                    } else {
+                        slot_ui::room_panel::RoomSeatState::Loading
+                    },
+                })
+            } else {
+                let peer_seat = seat - 1;
+                peers.iter().find(|peer| peer.seat == peer_seat).map(|peer| {
+                    let game_name = peer
+                        .game
+                        .as_ref()
+                        .map(|game| game.name.as_str())
+                        .or(peer.game_name.as_deref());
+                    let agrees = peer.game.as_ref().is_some_and(|game| {
+                        identity.as_ref().is_some_and(|own| own.agrees(game))
+                    }) || (peer.game.is_none()
+                        && own
+                            .zip(game_name)
+                            .is_some_and(|(own, name)| Self::same_announced_cart(own, name)));
+                    let (status, state) = if peer.ready {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Ready,
+                        )
+                    } else if game_name.is_some() && !agrees {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.mismatch").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Mismatch,
+                        )
+                    } else if game_name.is_some() {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Loading,
+                        )
+                    } else {
+                        (
+                            slot_i18n::t(lang, "device.app.link.room_panel.loading").to_string(),
+                            slot_ui::room_panel::RoomSeatState::Loading,
+                        )
+                    };
+                    slot_ui::room_panel::RoomSeatView {
+                        seat,
+                        name: peer.name.clone().unwrap_or_else(|| {
+                            slot_i18n::t_args(
+                                lang,
+                                "device.app.link.room_panel.player",
+                                &[("seat", seat.to_string().as_str())],
+                            )
+                            .to_string()
+                        }),
+                        status,
+                        tag: String::new(),
+                        accent: false,
+                        state,
+                    }
+                })
+            };
+            cards.push(card.unwrap_or(empty));
+        }
+        let subtitle = if host {
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.room_panel.subtitle_host",
+                &[("n", connected.to_string().as_str())],
+            )
+        } else {
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.room_panel.subtitle_joiner",
+                &[("seat", own_card.to_string().as_str())],
+            )
+        };
+        let badge = if host {
+            format!("{connected} / 4")
+        } else {
+            slot_i18n::t(lang, "device.app.link.room_panel.badge_joiner").to_string()
+        };
+        Some(slot_ui::room_panel::RoomPanelView {
+            title: slot_i18n::t(lang, "device.app.link.room_panel.title").to_string(),
+            subtitle,
+            badge,
+            badge_warm: host && connected < 4,
+            cards,
+            action: if host && self.room_all_ready() {
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_panel.action_host",
+                    &[("n", ready.to_string().as_str())],
+                )
+                .to_string()
+            } else if !host && host_mismatch {
+                slot_i18n::t(lang, "device.app.link.room_panel.follow").to_string()
+            } else if !host && !self.room_ready {
+                slot_i18n::t(lang, "device.app.link.room_panel.action_ready").to_string()
+            } else {
+                String::new()
+            },
+            status: if host {
+                if self.room_all_ready() {
+                    slot_i18n::t_args(
+                        lang,
+                        "device.app.link.room_panel.status_host",
+                        &[("n", ready.to_string().as_str())],
+                    )
+                    .to_string()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.waiting_ready").to_string()
+                }
+            } else if host_mismatch {
+                let name = host_game
+                    .as_ref()
+                    .map(|game| game.name.as_str())
+                    .unwrap_or("");
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_panel.mismatch_host",
+                    &[("name", name)],
+                )
+                .to_string()
+            } else {
+                if self.room_ready {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
+                }
+            },
+            hint: if host {
+                slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
+            } else {
+                slot_i18n::t(lang, "device.app.link.room_panel.hint_leave").to_string()
+            },
+            selected: self.room_selected.min(3),
+        })
+    }
+
+    /// A host accepted a joiner for `seat`.
+    pub fn room_peer_joined(&mut self, seat: u8, name: Option<&str>) {
+        let Some(session) = &mut self.link else {
+            return;
+        };
+        let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+        match session.peers.iter_mut().find(|peer| peer.seat == seat) {
+            Some(peer) => {
+                if name.is_some() {
+                    peer.name = name.clone();
+                }
+            }
+            None => session.peers.push(RoomPeerView {
+                seat,
+                name: name.clone(),
+                game: None,
+                game_name: None,
+                ready: false,
+            }),
+        }
+        session.peers.sort_by_key(|peer| peer.seat);
+        if session.peer.is_none() {
+            session.peer = name;
+        }
+        let name = session
+            .peers
+            .iter()
+            .find(|peer| peer.seat == seat)
+            .and_then(|peer| peer.name.clone());
+        crate::link_log::debug(format!(
+            "room: seat {seat} joined name={name:?} peers={}",
+            session.peers.len()
+        ));
+    }
+
+    /// The joiner learned its seat and the host's room size.
+    pub fn set_room_seat(&mut self, seat: u8, capacity: u8) {
+        let next_capacity = if capacity >= 4 {
+            LinkCapacity::Four
+        } else {
+            LinkCapacity::Two
+        };
+        // The host keeps the SEAT packet on the wire; only a real change may
+        // reset the room.  Without this a SEAT arriving right after ROOM_START
+        // flipped `room_started` back to false and pinned the joiner on the
+        // room page while the host was already playing.
+        let changed = self.link_client_id() != Some(seat as u16) || self.link_capacity != next_capacity;
+        if let Some(session) = &mut self.link {
+            session.client_id = seat as u16;
+            session.capacity = next_capacity;
+        }
+        self.link_client_id_set(seat);
+        self.link_capacity = next_capacity;
+        crate::link_log::debug(format!("room: seat assigned={seat} capacity={capacity}"));
+        if capacity >= 4 && changed {
+            self.room_ready = false;
+            self.room_started = false;
+            if self.link_active() && matches!(self.phase, Phase::Playing { .. }) {
+                // The joiner's room page is the point of the seat handshake:
+                // show it even if a stale link/utility panel was still open.
+                self.utility = Some((ROOM_PANEL, 0));
+                self.room_selected = 0;
+                self.room_kick = None;
+            }
+        }
+    }
+
+    /// A peer announced its game (or stopped it).
+    pub fn room_peer_game(
+        &mut self,
+        seat: u8,
+        game: Option<crate::cable::GameStart>,
+    ) {
+        let Some(session) = &mut self.link else {
+            return;
+        };
+        let next_name = game.as_ref().map(|game| game.name.clone());
+        let changed = session
+            .peers
+            .iter()
+            .find(|peer| peer.seat == seat)
+            .is_none_or(|peer| peer.game_name != next_name);
+        if let Some(peer) = session.peers.iter_mut().find(|peer| peer.seat == seat) {
+            peer.game_name = next_name;
+            peer.game = game.clone();
+        }
+        if session.peer_game.is_none() || session.peers.first().is_some_and(|p| p.seat == seat) {
+            session.peer_game = game.clone();
+        }
+        if changed {
+            crate::link_log::debug(format!(
+                "room: seat {seat} game={:?}",
+                game.as_ref().map(|game| game.name.as_str())
+            ));
+        }
+    }
+
+    /// A host roster arrived on a joiner: fill the other seats.
+    pub fn apply_room_roster(&mut self, entries: &[crate::cable::RoomRosterEntry]) {
+        let Some(session) = &mut self.link else {
+            return;
+        };
+        if session.client_id == 0 {
+            return;
+        }
+        let own = session.client_id as u8;
+        let previous: Vec<(u8, bool)> = session
+            .peers
+            .iter()
+            .map(|peer| (peer.seat, peer.ready))
+            .collect();
+        session.peers = entries
+            .iter()
+            .filter(|entry| entry.seat != own)
+            .map(|entry| RoomPeerView {
+                seat: entry.seat,
+                name: (!entry.name.is_empty()).then(|| entry.name.clone()),
+                game: None,
+                game_name: (!entry.game.is_empty()).then(|| entry.game.clone()),
+                ready: entry.ready
+                    || previous
+                        .iter()
+                        .find(|(seat, _)| *seat == entry.seat)
+                        .is_some_and(|(_, ready)| *ready),
+            })
+            .collect();
+        session.peers.sort_by_key(|peer| peer.seat);
+        let summary: Vec<String> = session
+            .peers
+            .iter()
+            .map(|peer| {
+                format!(
+                    "{}:{}:{}",
+                    peer.seat,
+                    if peer.ready { "R" } else { "-" },
+                    peer.name.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+        crate::link_log::debug(format!(
+            "room: roster applied peers=[{}]",
+            summary.join(",")
+        ));
+    }
+
+    pub fn room_peer_lost(&mut self, seat: u8) {
+        crate::link_log::debug(format!("room: seat {seat} lost"));
+        let now = self.now();
+        if let Some(session) = &mut self.link {
+            session.peers.retain(|peer| peer.seat != seat);
+            if session.client_id == seat as u16 {
+                session.lost_at = Some(now);
+            }
+        }
+        self.sync_link_badge();
+    }
+
+    fn link_client_id_set(&mut self, seat: u8) {
+        if let Some(session) = &mut self.link {
+            session.client_id = seat as u16;
+        }
     }
 
     /// The armGBA link this core open is for: a reload in flight names the
@@ -7869,6 +9135,76 @@ impl App {
         let Some((kind, index)) = self.utility else {
             return;
         };
+        if kind == 3
+            && self.link_client_id().is_some_and(|id| id != 0)
+            && self.link_status_view().is_some()
+            && matches!(
+                action,
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
+            )
+        {
+            // A joiner must be able to leave even when the host stops
+            // answering; the same confirmation dialog ends the session.
+            self.utility = None;
+            self.link_popup = Some(LinkPopup::EndLink);
+            return;
+        }
+        if kind == ROOM_PANEL {
+            match action {
+                Action::GbaDown(Btn::Up) => {
+                    self.room_selected = if self.room_selected >= 2 {
+                        self.room_selected - 2
+                    } else {
+                        self.room_selected + 2
+                    };
+                }
+                Action::GbaDown(Btn::Down) => {
+                    self.room_selected = if self.room_selected < 2 {
+                        self.room_selected + 2
+                    } else {
+                        self.room_selected - 2
+                    };
+                }
+                Action::GbaDown(Btn::Left) => {
+                    if self.room_selected % 2 == 1 {
+                        self.room_selected -= 1;
+                    }
+                }
+                Action::GbaDown(Btn::Right) => {
+                    if self.room_selected % 2 == 0 {
+                        self.room_selected += 1;
+                    }
+                }
+                Action::GbaDown(Btn::Y) => self.room_kick_selected(),
+                Action::GbaDown(Btn::A) if self.link_client_id() == Some(0) => {
+                    self.start_room();
+                }
+                Action::GbaDown(Btn::A) if self.link_client_id().is_some() => {
+                    if self.room_host_differs() {
+                        self.room_follow_host();
+                    } else {
+                        self.set_room_ready();
+                    }
+                }
+                Action::Eject => {
+                    self.utility = None;
+                    self.eject();
+                }
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
+                    self.utility = None;
+                    if self.link_client_id().is_some_and(|id| id != 0)
+                        && self.link_capacity.is_four()
+                    {
+                        self.link_popup = Some(LinkPopup::EndLink);
+                    }
+                }
+                Action::Polaroids => {
+                    self.utility = None;
+                }
+                _ => {}
+            }
+            return;
+        }
         if kind == SHORTCUT_CAPTURE {
             self.capture_shortcut_input(action);
             return;
@@ -8023,6 +9359,9 @@ impl App {
                     self.refuse();
                     return;
                 }
+                let Some(was_on) = self.cheat_rows.get(index).map(|cheat| cheat.enabled) else {
+                    return;
+                };
                 if let Some(row) = self.cheat_rows.get_mut(index) {
                     row.enabled = !row.enabled;
                     self.cheat_pending = Some(
@@ -8033,8 +9372,20 @@ impl App {
                             .collect(),
                     );
                 }
+                if !was_on {
+                    // 金手指已经写进内存：这一局不再发成就。说一声，别悄悄吞掉。
+                    self.cheats_used = true;
+                    self.hud.toast(Toast::CheatsNoAchievements, self.now());
+                }
             }
-            3 => self.link_admin_press(index),
+            3 => {
+                if self.link_status_view().is_some() {
+                    self.utility = None;
+                    self.link_popup = Some(LinkPopup::EndLink);
+                } else {
+                    self.link_admin_press(index);
+                }
+            }
             14 => {
                 let band = if index == 0 {
                     linkcfg::LinkBand::FiveGhz
@@ -8086,6 +9437,8 @@ impl App {
         let linked = self.link_active();
         let host = self.link_client_id() == Some(0);
         let peer = self.link_peer().map(str::to_string);
+        let capacity = self.link_capacity;
+        let peers = self.room_peers().to_vec();
         let own = if matches!(self.phase, Phase::Playing { .. }) {
             self.seated_cart().map(|cart| cart.stem.clone())
         } else {
@@ -8093,14 +9446,47 @@ impl App {
         };
         rows.push(match (linked, host) {
             (false, _) => slot_i18n::t(lang, "device.app.link.status_off").to_string(),
+            (true, true) if capacity.is_four() => slot_i18n::t_args(
+                lang,
+                "device.app.link.room_status",
+                &[("n", (peers.len() + 1).to_string().as_str())],
+            ),
             (true, true) => peer
                 .map(|peer| slot_i18n::t_args(lang, "device.app.link.host_peer", &[("peer", peer.as_str())]))
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.link.host_waiting").to_string()),
+            (true, false) if capacity.is_four() => slot_i18n::t_args(
+                lang,
+                "device.app.link.room_you",
+                &[("seat", self.link_client_id().unwrap_or(1).to_string().as_str())],
+            ),
             (true, false) => peer
                 .map(|peer| slot_i18n::t_args(lang, "device.app.link.joiner_host", &[("peer", peer.as_str())]))
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.link.joiner_waiting").to_string()),
         });
         kinds.push(LinkAdminRow::Status);
+        if linked && capacity.is_four() && host {
+            for seat in 1..4u8 {
+                let row = peers
+                    .iter()
+                    .find(|peer| peer.seat == seat)
+                    .map(|peer| {
+                        let seat = seat.to_string();
+                        peer.name.as_deref().map_or_else(
+                            || slot_i18n::t_args(lang, "device.app.link.room_linked", &[("seat", seat.as_str())]),
+                            |name| slot_i18n::t_args(lang, "device.app.link.room_seat", &[("seat", seat.as_str()), ("name", name)]),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.link.room_empty",
+                            &[("seat", seat.to_string().as_str())],
+                        )
+                    });
+                rows.push(row);
+                kinds.push(LinkAdminRow::Status);
+            }
+        }
         rows.push(own.as_deref().map_or_else(
             || slot_i18n::t(lang, "device.app.link.own_none").to_string(),
             |name| slot_i18n::t_args(lang, "device.app.link.own_game", &[("name", name)]),
@@ -8134,6 +9520,15 @@ impl App {
                         kinds.push(LinkAdminRow::Follow);
                     }
                 }
+            }
+            if capacity.is_four() && host && !self.room_started && self.room_all_ready() {
+                let ready = self.room_ready_count();
+                rows.push(slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_start",
+                    &[("n", ready.to_string().as_str())],
+                ));
+                kinds.push(LinkAdminRow::StartRoom);
             }
             rows.push(slot_i18n::t(lang, "device.app.link.disconnect").to_string());
             kinds.push(LinkAdminRow::Stop);
@@ -8175,6 +9570,10 @@ impl App {
                     }
                 }
             }
+            Some(LinkAdminRow::StartRoom) => {
+                self.start_room();
+                self.utility = None;
+            }
             Some(LinkAdminRow::Stop) => {
                 // Ask before dropping a peer: the page opens the same question
                 // the chord used to.
@@ -8207,6 +9606,11 @@ impl App {
         let (kind, index) = self.utility?;
         let lang = self.language;
         Some(match kind {
+            ROOM_PANEL => (
+                slot_i18n::t(lang, "device.app.link.room_panel.title").into(),
+                Vec::new(),
+                0,
+            ),
             14 => (
                 slot_i18n::t(lang, "device.app.link_band.title").into(),
                 vec![
@@ -9031,8 +10435,10 @@ impl App {
     pub fn upgrade_ui(&self) -> Option<ModChoiceUi> {
         let lang = self.language;
         let ui = self.upgrade_ui.as_ref()?;
-        let (title, body, options) = match &ui.state {
+        let (kind, title, body, options) = match &ui.state {
             UpgradeUiState::Confirm => (
+                // One action pill plus B to cancel: the same skin as a confirm.
+                slot_mods::ChoiceKind::Confirm,
                 slot_i18n::t(lang, "device.app.upgrade.title"),
                 if ui.target == slot_ui::PROJECT_VERSION {
                     slot_i18n::t_args(
@@ -9053,11 +10459,14 @@ impl App {
                 vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()],
             ),
             UpgradeUiState::Applying => (
+                // Progress: no key works, so the modal shows no pill and no hints.
+                slot_mods::ChoiceKind::Message,
                 slot_i18n::t(lang, "device.app.upgrade.running_title"),
                 slot_i18n::t(lang, "device.app.upgrade.running_body").to_string(),
                 Vec::new(),
             ),
             UpgradeUiState::Rebooting => (
+                slot_mods::ChoiceKind::Message,
                 slot_i18n::t(lang, "device.app.upgrade.done_title"),
                 slot_i18n::t(lang, "device.app.upgrade.done_body").to_string(),
                 Vec::new(),
@@ -9069,6 +10478,8 @@ impl App {
                     .take(240)
                     .collect();
                 (
+                    // One "back" pill; A and B both close it.
+                    slot_mods::ChoiceKind::Message,
                     slot_i18n::t(lang, "device.app.upgrade.failed_title"),
                     slot_i18n::t_args(
                         lang,
@@ -9080,6 +10491,7 @@ impl App {
             }
         };
         Some(ModChoiceUi {
+            kind,
             title: title.to_string(),
             body,
             options,
@@ -9095,16 +10507,22 @@ impl App {
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                let mut resumed_cabinet = false;
                 self.phase = match row.parent() {
                     Some(row) => Phase::QuickMenu { row },
                     None => match self.arcade_paused.take() {
                         // Only return to a cabinet whose pack is still there.
                         Some(screen) if self.hosted.contains(&screen.platform) => {
+                            resumed_cabinet = true;
                             Phase::Arcade { screen }
                         }
                         _ => Phase::Shelf,
                     },
                 };
+                if resumed_cabinet {
+                    // 菜单里可能装了包、改了库：快照的下标按 set 名落回最新列表。
+                    self.reseat_arcade();
+                }
                 return;
             }
             _ => return,
@@ -10073,7 +11491,7 @@ impl App {
             accent[2] as f32 / 255.0,
             alpha,
         ];
-        let edge = slot_ui::transfer_docket::PAPER_EDGE;
+        let edge = slot_ui::switch_style::surface_border();
         let edge = [
             edge[0] as f32 / 255.0,
             edge[1] as f32 / 255.0,
@@ -12754,6 +14172,33 @@ impl App {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
         }
+        // 面板上投的币要补给核心（FBNeo 的投币输入就是 SELECT）。
+        self.tick_arcade_coins();
+        // 简介卡的内容跟着选中板走。
+        self.sync_arcade_intro();
+        // 街机界面记住机种/板：下次开机直接回到这里。
+        if let Phase::Arcade { screen } = &self.phase {
+            let key = (screen.platform, screen.index);
+            if self.arcade_remembered != Some(key) {
+                self.arcade_remembered = Some(key);
+                self.remember_arcade();
+            }
+        }
+        // 长按 B 到时间就切进简介框；松手不再触发（press / release 分离）。
+        if let Some(at) = self.arcade_b_held {
+            let now = self.now();
+            let has_intro = self.arcade_has_intro();
+            if has_intro
+                && now.saturating_sub(at) >= ARCADE_INTRO_HOLD_MS
+                && matches!(&self.phase, Phase::Arcade { screen } if !screen.intro_focus)
+            {
+                if let Phase::Arcade { screen } = &mut self.phase {
+                    screen.intro_focus = true;
+                    screen.intro_scroll = 0;
+                }
+                // 保留 `arcade_b_held`：这次长按的松手要被忽略（见上面的 Up 分支）。
+            }
+        }
         // 柜子不再单独占一页：停在柜子上就直接进街机主界面（快速菜单暂停时除外）。
         if self.arcade_paused.is_none() && matches!(self.phase, Phase::Shelf) {
             if let Some(platform) = self
@@ -12881,8 +14326,8 @@ impl App {
         }
         let mut touched = false;
         let mut fresh_launch = false;
+        let mut back_to_cabinet = false;
         let at = self.shelf_at;
-        let arcade_return = self.arcade_return;
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(view) = &mut self.folder_view {
@@ -12909,8 +14354,16 @@ impl App {
                 let started = *t >= INSERT_S && *core_ready;
                 if started {
                     fresh_launch = !*resumed;
+                    // 新插进一局（不是开机续玩）：金手指的成就锁归零。
+                    // 局内切换/重开核心不算新局，锁要一直留到这次插卡结束。
+                    if fresh_launch {
+                        self.cheats_used = false;
+                    }
                     if self.arcade_return.is_some() {
                         self.arcade_play_at = now;
+                        // 核心这会儿才真正起跑：面板上投过的币从现在开始补给它，
+                        // 先等它过完开机自检（那时机器还不收币）。
+                        self.arcade_coin_at = now.saturating_add(ARCADE_COIN_DELAY_MS);
                     }
                 }
                 started.then(|| Phase::Playing {
@@ -12923,13 +14376,20 @@ impl App {
                     *t += dt;
                     touched = was < 0.0 && *t >= 0.0;
                 }
-                // 从主界面 START 的游戏退出后回主界面（Main、无币），不是书架。
-                (*t >= EJECT_S).then(|| match arcade_return {
-                    Some(platform) => Phase::Arcade {
-                        screen: crate::arcade::ArcadeScreen::new(platform),
-                    },
-                    None => Phase::Shelf,
-                })
+                if *t < EJECT_S {
+                    None
+                } else {
+                    match self.arcade_return.take() {
+                        // 从主界面 START 的游戏退出后回主界面（Main、无币），不是
+                        // 书架——回到**出发那块板**（快照由 `arcade_start` 存下），
+                        // 而不是光标回第 1 块的全新机台。下标在帧末按 set 名落回。
+                        Some(screen) => {
+                            back_to_cabinet = true;
+                            Some(Phase::Arcade { screen })
+                        }
+                        None => Some(Phase::Shelf),
+                    }
+                }
             }
             _ => None,
         };
@@ -12943,6 +14403,10 @@ impl App {
             let returned_to_shelf =
                 matches!(self.phase, Phase::Ejecting { .. }) && matches!(phase, Phase::Shelf);
             self.phase = phase;
+            if back_to_cabinet {
+                // 快照里的下标属于开局那一刻的板列表，按 set 名落回最新的那份。
+                self.reseat_arcade();
+            }
             if returned_to_shelf {
                 // No fallback-cover refresh is needed; the default label is
                 // independent of the exit screenshot.
@@ -12951,6 +14415,9 @@ impl App {
             if matches!(self.phase, Phase::Arcade { .. } | Phase::Shelf) {
                 self.arcade_return = None;
                 self.arcade_play = None;
+                // 机台断电：还没补完的币随这一局作废（不能带到下一块板）。
+                self.arcade_coins = 0;
+                self.arcade_coin_down = false;
             }
             let seated = match &self.phase {
                 Phase::Playing { cart } => Some(cart.clone()),
@@ -13243,6 +14710,20 @@ impl App {
                 self.end_link();
             }
         }
+        // A joiner stays on the four-card room page until the host actually
+        // starts.  Some input paths (notably A to become ready) used to clear
+        // the utility slot, which dropped the joiner back to its own game
+        // screen before the match existed.
+        if self.link_client_id().is_some_and(|id| id != 0)
+            && self.link_capacity.is_four()
+            && self.link_active()
+            && !self.room_started
+            && matches!(self.phase, Phase::Playing { .. })
+            && self.power_menu.is_none()
+            && !self.shutting_down()
+        {
+            self.utility = Some((ROOM_PANEL, 0));
+        }
     }
 
     pub fn led_state(&self) -> LedState {
@@ -13453,10 +14934,21 @@ impl App {
         self.achievement_evaluate();
     }
 
+    /// 这一局用过金手指吗？用过就不发成就：rcheevos 的解锁与内置按游戏成就都算。
+    ///
+    /// 设备级的全局成就（用了多久、多少张卡）不受影响——那些不是"玩出来"的。
+    pub(crate) fn achievements_locked(&self) -> bool {
+        self.cheats_used
+    }
+
     /// Evaluate the built-in per-ROM achievements from this game's playtime.
     /// These use the same per-game unlock file as RA achievements, so cloud
     /// union sync and rename/SHA identity keep working unchanged.
     fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
+        // 金手指开过的这一局不算数。
+        if self.achievements_locked() {
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -13710,16 +15202,21 @@ impl App {
 
     pub fn on_core_failed(&mut self) {
         // 街机：回到 attract 并在 CRT 上留一行"核心缺失"，不弹出书架/eject 动画。
-        if let Some(platform) = self.arcade_return.take() {
-            let mut screen = crate::arcade::ArcadeScreen::new(platform);
+        // 用的是开局那份快照——失败的那块板仍然停在高亮位，换核心后直接再 START。
+        if let Some(mut screen) = self.arcade_return.take() {
             screen.note_core_missing();
             screen.stage = crate::arcade::Stage::Attract {
-                credits: 0,
+                // 核心没起来：面板上投过的币原数退回，再按 START 时会重新补给核心。
+                credits: self.arcade_coins,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
+            self.arcade_coins = 0;
+            self.arcade_coin_down = false;
             eprintln!("slot: arcade: core missing, back to attract");
             self.phase = Phase::Arcade { screen };
+            self.reseat_arcade();
             return;
         }
         let caught = self.seat();
@@ -14546,6 +16043,10 @@ impl App {
         self.link_menu_faces = faces;
     }
 
+    pub fn set_link_capacity_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
+        self.link_capacity_faces = faces;
+    }
+
     pub fn set_link_mode_faces(&mut self, faces: Vec<(TexId, u32, u32)>) {
         self.link_mode_faces = faces;
     }
@@ -14651,6 +16152,10 @@ impl App {
 
     /// Update the measured progress shown on the achievement page.
     pub fn set_achievement_progress(&mut self, progress: Vec<(u32, u32, u32)>) {
+        // 这一局用过金手指：进度条也别再往前走，不然只涨不亮更像坏了。
+        if self.achievements_locked() {
+            return;
+        }
         let mut map = std::collections::HashMap::with_capacity(progress.len());
         for (numeric, value, target) in progress {
             if target > 0 {
@@ -16294,6 +17799,25 @@ impl App {
                 out,
             );
         }
+        if matches!(menu, GameMenu::Pick(LinkRow::Host))
+            && self.platform == Platform::Fc
+            && self.core == Core::Nes
+        {
+            if let Some((tex, w, h)) = self
+                .link_capacity_faces
+                .get(self.link_capacity.is_four() as usize)
+                .copied()
+            {
+                out.push(Draw::Tex {
+                    x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                    y: 2.0,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
         let line = match menu {
             GameMenu::Pick(role) => self.link_menu_faces.get(role.index()).copied(),
             GameMenu::Working { step, .. } => self
@@ -16320,12 +17844,33 @@ impl App {
         let switchable = self.single_machine_link()
             || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
+            GameMenu::Pick(LinkRow::Host)
+                if switchable && self.platform == Platform::Fc && self.core == Core::Nes =>
+            {
+                &[
+                    LinkLegend::Cancel,
+                    LinkLegend::Mode,
+                    LinkLegend::Swap,
+                    LinkLegend::Capacity,
+                    LinkLegend::Link,
+                ]
+            }
             GameMenu::Pick(_) if switchable => &[
                 LinkLegend::Cancel,
                 LinkLegend::Mode,
                 LinkLegend::Swap,
                 LinkLegend::Link,
             ],
+            GameMenu::Pick(LinkRow::Host)
+                if self.platform == Platform::Fc && self.core == Core::Nes =>
+            {
+                &[
+                    LinkLegend::Cancel,
+                    LinkLegend::Swap,
+                    LinkLegend::Capacity,
+                    LinkLegend::Link,
+                ]
+            }
             GameMenu::Pick(_) => &[LinkLegend::Cancel, LinkLegend::Swap, LinkLegend::Link],
             GameMenu::Working { .. } => &[LinkLegend::Cancel],
             GameMenu::Linked { opened: true, .. } => &[LinkLegend::Back, LinkLegend::EndLink],
@@ -16495,7 +18040,20 @@ impl App {
         // eject that keeps it: the peer is deliberately moving this side into
         // the host's next cart.
         if self.link_active() && self.insert_after_eject.is_none() {
-            self.end_link();
+            if self.link_capacity.is_four() && self.link_client_id() == Some(0) {
+                // The host is leaving this cart, not the room.  Drop the room
+                // runtime but keep the listener alive; the joiners will come
+                // back when the next cart is running.
+                self.room_rehost = true;
+                self.room_started = false;
+                self.room_kick = None;
+                self.close_room_panel();
+                if let Some(session) = &mut self.link {
+                    session.peers.clear();
+                }
+            } else {
+                self.end_link();
+            }
         }
         self.close_game_menu();
         self.flush_eject(&cart);
@@ -17019,7 +18577,15 @@ impl App {
         self.disable_cheats_for_link();
         self.utility = None;
         if self.link_active() {
+            if self.link_capacity.is_four() && !self.room_started {
+                self.show_room_panel();
+                return;
+            }
             self.open_link_admin();
+            return;
+        }
+        if self.link_client_id().is_some() && self.single_machine_link() {
+            self.utility = Some((3, 0));
             return;
         }
         self.open_game_menu();
@@ -17141,13 +18707,19 @@ impl App {
         let Some(client_id) = self.link_client_id() else {
             return self.open_game_menu();
         };
-        let now = self.now();
-        self.game_menu = Some(GameMenu::Linked {
-            role: LinkRow::from_client_id(client_id),
-            worked: now,
-            since: now,
-            opened: true,
-        });
+        if self.single_machine_link() {
+            // The live status page replaces the old one-line "已连接" card.
+            self.utility = Some((3, 0));
+            self.game_menu = None;
+        } else {
+            let now = self.now();
+            self.game_menu = Some(GameMenu::Linked {
+                role: LinkRow::from_client_id(client_id),
+                worked: now,
+                since: now,
+                opened: true,
+            });
+        }
     }
 
     /// SELECT+M is the link shortcut; cheats cannot stay on while linked.
@@ -17649,6 +19221,7 @@ impl App {
             return None;
         };
         Some(ModChoiceUi {
+            kind: state.request.kind,
             title: state.request.title.clone(),
             body: state.request.body.clone(),
             options: state
@@ -19415,47 +20988,170 @@ impl App {
                 alpha: 0.7,
             });
         }
-        // 确认框：三行，当前选项 accent 底。
+        // 确认框：和其它对话框同一套（dim + 圆角卡 + 选中胶囊 + 键帽条），
+        // 由 `frontend` 烤成整张脸；这里只贴，不再用方块 `Rect` 手搭。
+        // 它自带键帽条，所以门自己的底栏这时不画（否则会浮在遮罩上面）。
         if state.confirm.is_some() {
-            let box_rect = (232.0f32, 168.0f32, 256.0f32, 132.0f32);
-            out.push(Draw::Rect {
-                x: box_rect.0,
-                y: box_rect.1,
-                w: box_rect.2,
-                h: box_rect.3,
-                colour: [0.06, 0.065, 0.08, 0.98],
-            });
-            out.push(Draw::Rect {
-                x: box_rect.0,
-                y: box_rect.1,
-                w: box_rect.2,
-                h: 2.0,
-                colour: accent,
-            });
-            let mut choice_y = box_rect.1 + 16.0;
-            for (index, (tex, w, h)) in self.service_faces.confirm.iter().enumerate() {
-                let selected = index == state.focus;
-                if selected {
-                    out.push(Draw::Rect {
-                        x: box_rect.0 + 12.0,
-                        y: choice_y - 3.0,
-                        w: box_rect.2 - 24.0,
-                        h: *h as f32 + 6.0,
-                        colour: [accent[0] * 0.45, accent[1] * 0.45, accent[2] * 0.45, 1.0],
-                    });
-                }
+            if let Some((tex, w, h)) = self.service_faces.confirm_dialog {
                 out.push(Draw::Tex {
-                    x: box_rect.0 + 20.0,
-                    y: choice_y,
-                    w: *w as f32,
-                    h: *h as f32,
-                    tex: *tex,
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
                     alpha: 1.0,
                 });
-                choice_y += *h as f32 + 14.0;
+            }
+        } else {
+            draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
+        }
+    }
+
+/// 投币动画：金币翻转入槽 → 火花环 + 槽口闪亮 → 门框余光 → 「+1」。
+    ///
+    /// `coin` 是投币门（[`slot_ui::cabinet::preview_parts`] 给的），`coin_anim`
+    /// 是 [`crate::arcade::COIN_ANIM_SECS`] 的倒数计时。整段只画在门的附近，
+    /// 不碰 CRT 和网格。
+    fn draw_coin_fx(
+        out: &mut Vec<Draw>,
+        coin: slot_ui::cabinet::Rect,
+        coin_anim: f32,
+        faces: &ArcadeFaces,
+    ) {
+        if coin_anim <= 0.0 {
+            return;
+        }
+        let p = 1.0 - (coin_anim / crate::arcade::COIN_ANIM_SECS).clamp(0.0, 1.0);
+        // 落在右侧投币口（门中线上那个槽）。
+        let slot = slot_ui::cabinet::Rect::new(
+            coin.x + coin.w * 0.44,
+            coin.y + coin.h * 0.42,
+            coin.w * 0.10,
+            coin.h * 0.46,
+        );
+        let (cx, cy) = (slot.x + slot.w * 0.5, slot.y + slot.h * 0.5);
+        if p < 0.30 {
+            // 加速下落 + 横向挤压（侧看翻转）+ 淡入。
+            let k = p / 0.30;
+            let from = coin.y - 37.0;
+            let y = from + (cy - from) * k * k;
+            let squeeze = 0.28 + 0.72 * (k * 6.9).cos().abs();
+            let alpha = (0.3 + k * 2.4).min(1.0);
+            if let Some((tex, _, _)) = faces.coin {
+                let size = 20.0;
+                out.push(Draw::Tex {
+                    x: cx - size * squeeze * 0.5,
+                    y: y - size * 0.5,
+                    w: size * squeeze,
+                    h: size,
+                    tex,
+                    alpha,
+                });
+            }
+            // 落点提示：槽口先亮一点，告诉玩家币要掉在哪里。
+            out.push(Draw::Rect {
+                x: slot.x - 1.0,
+                y: slot.y - 1.0,
+                w: slot.w + 2.0,
+                h: slot.h + 2.0,
+                colour: [1.0, 0.84, 0.50, 0.10 + 0.18 * k],
+            });
+        } else if p < 0.38 {
+            // 入槽：两层火花环外扩 + 槽口闪白（0.08 s 内做完）。
+            let k = (p - 0.30) / 0.08;
+            if let Some((tex, _, _)) = faces.coin_ring {
+                for (r, a) in [
+                    (9.0 + 26.0 * k, 0.80 * (1.0 - k)),
+                    (6.0 + 15.0 * k, 0.92 * (1.0 - k)),
+                ] {
+                    let size = 2.0 * r / slot_ui::cabinet::COIN_RING_RADIUS;
+                    out.push(Draw::Tex {
+                        x: cx - size * 0.5,
+                        y: cy - size * 0.5,
+                        w: size,
+                        h: size,
+                        tex,
+                        alpha: a,
+                    });
+                }
+            }
+            out.push(Draw::Rect {
+                x: slot.x - 1.0,
+                y: slot.y - 1.0,
+                w: slot.w + 2.0,
+                h: slot.h + 2.0,
+                colour: [1.0, 0.96, 0.80, 0.94 * (1.0 - k)],
+            });
+        } else if p < 0.56 {
+            // 投币门整圈走一道金光，再淡出。
+            let k = (p - 0.38) / 0.18;
+            let a = 0.78 * (1.0 - k);
+            for (x, y, w, h) in [
+                (coin.x - 1.0, coin.y - 1.0, coin.w + 2.0, 1.6),
+                (
+                    coin.x - 1.0,
+                    coin.bottom(),
+                    coin.w + 2.0,
+                    1.6,
+                ),
+                (coin.x - 1.0, coin.y - 1.0, 1.6, coin.h + 2.0),
+                (
+                    coin.right(),
+                    coin.y - 1.0,
+                    1.6,
+                    coin.h + 2.0,
+                ),
+            ] {
+                out.push(Draw::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    colour: [1.0, 0.84, 0.50, a],
+                });
+            }
+            if let Some((tex, _, _)) = faces.coin_ring {
+                // 半径封顶在柜体里：再大就漏出柜子下沿了。
+                let r = 30.0 + 7.0 * k;
+                let size = 2.0 * r / slot_ui::cabinet::COIN_RING_RADIUS;
+                out.push(Draw::Tex {
+                    x: cx - size * 0.5,
+                    y: cy - size * 0.5,
+                    w: size,
+                    h: size,
+                    tex,
+                    alpha: 0.31 * (1.0 - k),
+                });
+            }
+        } else {
+            // 收尾：门框余光淡掉，「+1」从槽口上浮。
+            let k = (p - 0.56) / 0.44;
+            out.push(Draw::Rect {
+                x: coin.x - 1.0,
+                y: coin.y - 1.0,
+                w: coin.w + 2.0,
+                h: 1.4,
+                colour: [1.0, 0.84, 0.50, 0.18 * (1.0 - k)],
+            });
+            out.push(Draw::Rect {
+                x: coin.x - 1.0,
+                y: coin.bottom(),
+                w: coin.w + 2.0,
+                h: 1.4,
+                colour: [1.0, 0.84, 0.50, 0.18 * (1.0 - k)],
+            });
+            if let Some((tex, w, h)) = faces.coin_plus {
+                let y = slot.y - 3.0 - 18.0 * k;
+                out.push(Draw::Tex {
+                    x: cx - w as f32 * 0.5,
+                    y: y - h as f32,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 0.96 * (1.0 - k * 0.8),
+                });
             }
         }
-        draw_shelf_legend(&self.service_legend.0, &self.service_legend.1, out);
     }
 
     fn draw_arcade(&self, out: &mut Vec<Draw>) {
@@ -19618,7 +21314,12 @@ impl App {
                     });
                 }
             }
-            crate::arcade::Stage::Attract { credits, coin_t, blink } => {
+            crate::arcade::Stage::Attract {
+                credits,
+                coin_anim,
+                blink,
+                ..
+            } => {
                 // CRT 里闪烁的 INSERT COIN（1 Hz 方波：<0.5s 亮）。
                 // CRT 上的字一律压一块 45% 黑底：封面亮的时候（比如红色标题
                 // 条）白字会被吃掉，街机 OSD 本来就是"带黑边的字"。
@@ -19650,16 +21351,18 @@ impl App {
                 // 左下 CREDIT，右上 FREE PLAY。
                 if credits > 0 {
                     if let Some((tex, w, h)) = self.arcade_faces.credit {
-                        let (x, y) = (
-                            parts.screen.x + 6.0,
-                            parts.screen.bottom() - h as f32 - 6.0,
-                        );
-                        osd(out, x, y, w as f32, h as f32);
+                        // 投币成功的那一刻放大 1.18× 再回弹（锚在左下，往上长）。
+                        let pop = credit_pop(coin_anim);
+                        let (bw, bh) = (w as f32 * pop, h as f32 * pop);
+                        let x = parts.screen.x + 6.0;
+                        let base = parts.screen.bottom() - h as f32 - 6.0;
+                        let y = base - (bh - h as f32);
+                        osd(out, x, y, bw, bh);
                         out.push(Draw::Tex {
                             x,
                             y,
-                            w: w as f32,
-                            h: h as f32,
+                            w: bw,
+                            h: bh,
                             tex,
                             alpha: 1.0,
                         });
@@ -19682,17 +21385,7 @@ impl App {
                         });
                     }
                 }
-                // 投币 token：从投币口上方 24×10 上浮。
-                if coin_t > 0.0 {
-                    let rise = (coin_t / crate::arcade::COIN_SECS).clamp(0.0, 1.0);
-                    out.push(Draw::Rect {
-                        x: parts.coin.x + parts.coin.w * 0.5 - 12.0,
-                        y: parts.coin.y - 18.0 + (1.0 - rise) * 14.0,
-                        w: 24.0,
-                        h: 10.0,
-                        colour: [0.85, 0.70, 0.25, 1.0],
-                    });
-                }
+                Self::draw_coin_fx(out, parts.coin, coin_anim, &self.arcade_faces);
             }
             crate::arcade::Stage::Main
             | crate::arcade::Stage::Dock { .. }
@@ -19910,31 +21603,120 @@ impl App {
                 }
             }
         } else {
-            // 空槽：NO CARTRIDGE + 两句提示。
-            let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 10.0;
-            for (face, alpha) in [
-                (self.arcade_faces.no_cartridge, 0.85),
-                (self.arcade_faces.dock_hint, 0.7),
-            ] {
-                if let Some((tex, w, h)) = face {
+            // Main：有简介就显示选中的板子的简介（长按 B 进入逐行滚动）；
+            // 没有简介就还是 NO CARTRIDGE + 两句提示。
+            let has_intro = self.arcade_has_intro();
+            if !has_intro {
+                let mut y = card.y + slot_ui::cabinet::SLOT_MOUTH_H + 10.0;
+                for (face, alpha) in [
+                    (self.arcade_faces.no_cartridge, 0.85),
+                    (self.arcade_faces.dock_hint, 0.7),
+                ] {
+                    if let Some((tex, w, h)) = face {
+                        out.push(Draw::Tex {
+                            x: card.x + 12.0,
+                            y,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha,
+                        });
+                        y += h as f32 + 6.0;
+                    }
+                }
+            } else {
+                if let Some((tex, w, h)) = self.arcade_faces.intro {
                     out.push(Draw::Tex {
                         x: card.x + 12.0,
-                        y,
+                        y: card.y + slot_ui::cabinet::SLOT_MOUTH_H + 8.0,
                         w: w as f32,
                         h: h as f32,
                         tex,
-                        alpha,
+                        alpha: 0.92,
                     });
-                    y += h as f32 + 6.0;
+                }
+                // 长按 B 的反馈：卡片四边按顺时针描亮（加粗进度环，随进度轻微
+                // 脉动）+ 卡片提亮；走满就切进简介框。
+                if !screen.intro_focus {
+                    if let Some(at) = self.arcade_b_held {
+                        let elapsed = self.now().saturating_sub(at);
+                        let progress =
+                            (elapsed as f32 / ARCADE_INTRO_HOLD_MS as f32).clamp(0.0, 1.0);
+                        out.push(Draw::Rect {
+                            x: card.x,
+                            y: card.y,
+                            w: card.w,
+                            h: card.h,
+                            colour: [1.0, 1.0, 1.0, 0.03 + 0.09 * progress],
+                        });
+                        // 脉动只改透明度（约 4 个周期），不闪、不跳。
+                        let pulse =
+                            0.84 + 0.16 * (0.5 + 0.5 * (progress * std::f32::consts::TAU * 4.0).sin());
+                        let edge = [accent_f[0], accent_f[1], accent_f[2], 0.95 * pulse];
+                        let thickness = 3.0;
+                        let mut left = (card.w + card.h) * 2.0 * progress;
+                        for (x, y, w, h) in [
+                            (card.x, card.y, card.w, thickness),
+                            (card.right() - thickness, card.y, thickness, card.h),
+                            (card.x, card.bottom() - thickness, card.w, thickness),
+                            (card.x, card.y, thickness, card.h),
+                        ] {
+                            if left <= 0.0 {
+                                break;
+                            }
+                            let vertical = h > w;
+                            let length = if vertical { h } else { w };
+                            let fill = length.min(left);
+                            out.push(Draw::Rect {
+                                x,
+                                y,
+                                w: if vertical { w } else { fill },
+                                h: if vertical { fill } else { h },
+                                colour: edge,
+                            });
+                            left -= fill;
+                        }
+                    }
+                }
+            }
+            // 简介框聚焦：整体轻提亮 + 一圈 accent 描边（压在内容上面）。
+            if screen.intro_focus {
+                out.push(Draw::Rect {
+                    x: card.x,
+                    y: card.y,
+                    w: card.w,
+                    h: card.h,
+                    colour: [1.0, 1.0, 1.0, 0.05],
+                });
+                for (x, y, w, h) in [
+                    (card.x, card.y, card.w, 3.0),
+                    (card.x, card.bottom() - 3.0, card.w, 3.0),
+                    (card.x, card.y, 3.0, card.h),
+                    (card.right() - 3.0, card.y, 3.0, card.h),
+                ] {
+                    out.push(Draw::Rect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        colour: [accent_f[0], accent_f[1], accent_f[2], 0.95],
+                    });
                 }
             }
         }
 
         if self.core_picker_shown().is_none() && self.game_menu.is_none() && self.utility.is_none()
         {
-            // 底栏随阶段变：Main 是 PCB 架的键，Attract 是投币/开始，Inserting 不画。
+            // 底栏随阶段变：Main 是 PCB 架的键（进简介后只剩 ↑↓/B），
+            // Attract 是投币/开始，Inserting 不画。
             let legend = match stage {
-                crate::arcade::ArcadeStage::Main => Some(&self.arcade_legend),
+                crate::arcade::ArcadeStage::Main => {
+                    if screen.intro_focus {
+                        Some(&self.arcade_intro_legend)
+                    } else {
+                        Some(&self.arcade_legend)
+                    }
+                }
                 crate::arcade::ArcadeStage::Attract => Some(&self.arcade_attract_legend),
                 crate::arcade::ArcadeStage::Dock
                 | crate::arcade::ArcadeStage::Undock
@@ -20811,6 +22593,19 @@ impl App {
                         self.switch_hardware();
                     }
                 }
+                Action::GbaDown(Btn::X)
+                    if role == LinkRow::Host
+                        && self.platform == Platform::Fc
+                        && self.core == Core::Nes =>
+                {
+                    let capacity = if self.link_capacity.is_four() {
+                        LinkCapacity::Two
+                    } else {
+                        LinkCapacity::Four
+                    };
+                    self.set_link_capacity(capacity);
+                    crate::link_log::debug(format!("link capacity={capacity:?}"));
+                }
                 Action::GbaDown(Btn::A) => self.pick_link(role),
                 Action::GbaDown(Btn::B) | Action::GameMenu => self.close_game_menu(),
                 _ => {}
@@ -20818,7 +22613,7 @@ impl App {
             GameMenu::Working { .. } => {
                 if action == Action::GbaDown(Btn::B) {
                     if let Some(starting) = &mut self.starting {
-                        starting.starter.cancel();
+                        starting.cancel();
                     }
                     if let Some(reload) = &mut self.reload {
                         reload.cancelled = true;
@@ -20862,12 +22657,14 @@ impl App {
             self.begin_link(0);
             self.link_paired_now(false);
         }
-        if let Some(mut old) = self.starting.replace(LinkStarting { starter, client_id }) {
+        if let Some(mut old) = self.starting.replace(LinkStarting::Pair {
+            starter,
+            client_id,
+        }) {
             crate::link_log::debug(format!(
-                "replacing an unfinished link starter client_id={}",
-                old.client_id
+                "replacing an unfinished link starter client_id={client_id}"
             ));
-            old.starter.cancel();
+            old.cancel();
         }
         self.game_menu = Some(GameMenu::Working {
             role: LinkRow::from_client_id(client_id),
@@ -20884,17 +22681,43 @@ impl App {
             return;
         }
         crate::link_log::debug("host: re-arming the listener");
-        self.starting = Some(LinkStarting {
-            starter: LinkStarter::spawn_transport(
-                LinkRole::Host,
-                link_port(),
-                if self.single_machine_link() {
-                    self.link_network
-                } else {
-                    LinkTransport::Hotspot
-                },
-            ),
-            client_id: 0,
+        let network = if self.single_machine_link() {
+            self.link_network
+        } else {
+            LinkTransport::Hotspot
+        };
+        if self.link_capacity.is_four() && self.single_machine_link() {
+            self.starting = Some(LinkStarting::Room {
+                starter: RoomStarter::spawn(link_port(), network),
+                capacity: 4,
+            });
+        } else {
+            self.starting = Some(LinkStarting::Pair {
+                starter: LinkStarter::spawn_transport(LinkRole::Host, link_port(), network),
+                client_id: 0,
+            });
+        }
+    }
+
+    fn start_room_from(&mut self, starter: RoomStarter, capacity: u8, since: Millis) {
+        crate::link_log::debug(format!("begin room capacity={capacity} since={since}"));
+        self.link_popup = None;
+        self.wifi_activity_started();
+        self.set_link_capacity(LinkCapacity::Four);
+        if !self.link_active() {
+            self.begin_link(0);
+            self.link_paired_now(false);
+        }
+        if let Some(mut old) = self.starting.replace(LinkStarting::Room {
+            starter,
+            capacity,
+        }) {
+            old.cancel();
+        }
+        self.game_menu = Some(GameMenu::Working {
+            role: LinkRow::Host,
+            step: LinkStep::Radio,
+            since,
         });
     }
 
@@ -21020,6 +22843,13 @@ impl App {
                 self.seated(),
                 self.wifi_connected
             ));
+            if role == LinkRow::Host && self.link_four_player() {
+                return self.start_room_from(
+                    RoomStarter::spawn(link_port(), self.link_network),
+                    4,
+                    self.now(),
+                );
+            }
             return self.start_link(
                 LinkStarter::spawn_transport(role.role(), link_port(), self.link_network),
                 role.client_id(),
@@ -21174,7 +23004,7 @@ impl App {
         }
         self.game_menu = None;
         if let Some(mut starting) = self.starting.take() {
-            starting.starter.cancel();
+            starting.cancel();
         }
         if !self.link_active() {
             self.radio.ask(RadioJob::Cool);
@@ -21206,70 +23036,129 @@ impl App {
         let Some(mut starting) = self.starting.take() else {
             return;
         };
-        match starting.starter.poll() {
-            None => self.starting = Some(starting),
-            Some(LinkProgress::At(step)) => {
-                crate::link_log::debug(format!("progress step={step:?}"));
-                if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
-                    self.game_menu = Some(GameMenu::Working { role, step, since });
+        match &mut starting {
+            LinkStarting::Pair { starter, client_id } => {
+                let client_id = *client_id;
+                match starter.poll() {
+                    None => self.starting = Some(starting),
+                    Some(LinkProgress::At(step)) => {
+                        crate::link_log::debug(format!("progress step={step:?}"));
+                        if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
+                            self.game_menu = Some(GameMenu::Working { role, step, since });
+                        }
+                        self.starting = Some(starting);
+                    }
+                    Some(LinkProgress::Ready(link)) => {
+                        crate::link_log::debug(format!(
+                            "transport established client_id={client_id}"
+                        ));
+                        let host_ready = client_id == 0 && self.link_active();
+                        let (role, worked) = self.working_role(client_id);
+                        self.game_menu = Some(GameMenu::Linked {
+                            role,
+                            worked,
+                            since: self.now(),
+                            opened: false,
+                        });
+                        if host_ready {
+                            self.link_reconnected();
+                        } else {
+                            self.begin_link(client_id);
+                        }
+                        self.link_transports.push((client_id, Box::new(link)));
+                    }
+                    Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
+                        crate::link_log::debug("progress cancelled");
+                        // Cancelling the search must close the room too; leaving the
+                        // link session alive makes ensure_host_waiting rebuild the
+                        // hotspot and start another listener on the next frame.
+                        self.end_link();
+                        self.game_menu = None;
+                    }
+                    Some(LinkProgress::Failed(fail)) => {
+                        crate::link_log::warn(format!(
+                            "progress failed client_id={client_id} fail={fail:?}"
+                        ));
+                        if client_id == 0 && self.link_active() {
+                            // The host did not see a joiner (or the listener hit a
+                            // transient radio error).  The session is still open, so
+                            // keep the host badge and arm the next listener instead of
+                            // showing a dead "failed" page.
+                            let (role, worked) = self.working_role(0);
+                            self.game_menu = Some(GameMenu::Linked {
+                                role,
+                                worked,
+                                since: self.now(),
+                                opened: false,
+                            });
+                            self.ensure_host_waiting();
+                            return;
+                        }
+                        let (role, worked) = self.working_role(client_id);
+                        self.game_menu = Some(GameMenu::Failed {
+                            role,
+                            fail,
+                            worked,
+                            since: self.now(),
+                        });
+                    }
                 }
-                self.starting = Some(starting);
             }
-            Some(LinkProgress::Ready(link)) => {
-                crate::link_log::debug(format!(
-                    "transport established client_id={}",
-                    starting.client_id
-                ));
-                let host_ready = starting.client_id == 0 && self.link_active();
-                let (role, worked) = self.working_role(starting.client_id);
-                self.game_menu = Some(GameMenu::Linked {
-                    role,
-                    worked,
-                    since: self.now(),
-                    opened: false,
-                });
-                if host_ready {
-                    self.link_reconnected();
-                } else {
-                    self.begin_link(starting.client_id);
+            LinkStarting::Room { starter, capacity } => {
+                let capacity = *capacity;
+                match starter.poll() {
+                    None => self.starting = Some(starting),
+                    Some(RoomProgress::At(step)) => {
+                        crate::link_log::debug(format!("room progress step={step:?}"));
+                        if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
+                            self.game_menu = Some(GameMenu::Working { role, step, since });
+                        }
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Bound(_addr)) => {
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Peer(seat, mut link)) => {
+                        crate::link_log::debug(format!("room peer seat={seat}"));
+                        if self.room_started {
+                            link.send(
+                                NETPACKET_RELIABLE,
+                                &crate::cable::seat_packet(seat, LinkCapacity::Four.count()),
+                            );
+                            link.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+                            self.starting = Some(starting);
+                            return;
+                        }
+                        if !self.link_active() {
+                            self.set_link_capacity(LinkCapacity::Four);
+                            self.begin_link(0);
+                        }
+                        link.send(
+                            NETPACKET_RELIABLE,
+                            &crate::cable::seat_packet(seat, LinkCapacity::Four.count()),
+                        );
+                        self.room_peer_joined(seat, None);
+                        self.link_transports.push((seat as u16, Box::new(link)));
+                        self.show_room_panel();
+                        self.game_menu = Some(GameMenu::Linked {
+                            role: LinkRow::Host,
+                            worked: self.now(),
+                            since: self.now(),
+                            opened: false,
+                        });
+                        let _ = capacity;
+                        self.starting = Some(starting);
+                    }
+                    Some(RoomProgress::Failed(fail)) => {
+                        crate::link_log::warn(format!("room host failed: {fail:?}"));
+                        self.game_menu = Some(GameMenu::Failed {
+                            role: LinkRow::Host,
+                            fail,
+                            worked: self.now(),
+                            since: self.now(),
+                        });
+                    }
                 }
-                self.link_transport = Some((starting.client_id, Box::new(link)));
-            }
-            Some(LinkProgress::Failed(LinkFail::Cancelled)) => {
-                crate::link_log::debug("progress cancelled");
-                // Cancelling the search must close the room too; leaving the
-                // link session alive makes ensure_host_waiting rebuild the
-                // hotspot and start another listener on the next frame.
-                self.end_link();
-                self.game_menu = None;
-            }
-            Some(LinkProgress::Failed(fail)) => {
-                crate::link_log::warn(format!(
-                    "progress failed client_id={} fail={fail:?}",
-                    starting.client_id
-                ));
-                if starting.client_id == 0 && self.link_active() {
-                    // The host did not see a joiner (or the listener hit a
-                    // transient radio error).  The session is still open, so
-                    // keep the host badge and arm the next listener instead of
-                    // showing a dead "failed" page.
-                    let (role, worked) = self.working_role(0);
-                    self.game_menu = Some(GameMenu::Linked {
-                        role,
-                        worked,
-                        since: self.now(),
-                        opened: false,
-                    });
-                    self.ensure_host_waiting();
-                    return;
-                }
-                let (role, worked) = self.working_role(starting.client_id);
-                self.game_menu = Some(GameMenu::Failed {
-                    role,
-                    fail,
-                    worked,
-                    since: self.now(),
-                });
             }
         }
     }
@@ -22699,6 +24588,50 @@ mod notice_tests {
         App::new(Vec::new())
     }
 
+    fn linked_app(client_id: u16) -> App {
+        let mut app = app();
+        app.platform = Platform::Fc;
+        app.core = Core::Nes;
+        app.link_capacity = LinkCapacity::Two;
+        app.utility = Some((3, 0));
+        app.link = Some(LinkSession {
+            client_id,
+            lost_at: None,
+            peer: Some("客厅机".into()),
+            peer_game: None,
+            game: None,
+            paired: true,
+            capacity: LinkCapacity::Two,
+            peers: Vec::new(),
+        });
+        app
+    }
+
+    #[test]
+    fn the_pair_status_page_names_both_seats() {
+        let host = linked_app(0).link_status_view().expect("host status");
+        assert_eq!(host.seats.len(), 2);
+        assert_eq!(host.seats[0].name, "本机 P1");
+        assert_eq!(host.seats[1].name, "客厅机");
+
+        let joiner = linked_app(1).link_status_view().expect("joiner status");
+        assert_eq!(joiner.seats[0].name, "客厅机");
+        assert_eq!(joiner.seats[1].name, "本机 P2");
+    }
+
+    /// A GBA link is two seats on one cart just like the single-machine
+    /// cables; it used to fall through to the text admin page instead.
+    #[test]
+    fn a_gba_pair_gets_the_card_page_too() {
+        let mut app = linked_app(0);
+        app.platform = Platform::Gba;
+        app.core = Core::Mgba;
+        let view = app.link_status_view().expect("gba status");
+        assert_eq!(view.seats.len(), 2);
+        assert_eq!(view.seats[0].name, "本机 P1");
+        assert_eq!(view.seats[1].name, "客厅机");
+    }
+
     #[test]
     fn an_ordinary_notice_dismisses_on_any_button() {
         let mut app = app();
@@ -22818,6 +24751,113 @@ mod notice_tests {
                 "the desktop host was blocked by the device Wi-Fi gate"
             );
         }
+    }
+
+    /// 金手指一开就锁成就，而且**锁一局**：不是只锁"还开着"的那几帧。
+    #[test]
+    fn turning_a_cheat_on_locks_the_achievements_for_the_run() {
+        let mut app = app();
+        app.cheat_rows = vec![slot_store::cheats::Cheat {
+            description: "无限命".into(),
+            code: "00".into(),
+            enabled: false,
+        }];
+        assert!(!app.achievements_locked(), "还没开就已经锁上了");
+
+        app.utility_press(1, 0, 1);
+
+        assert!(app.cheat_rows[0].enabled, "A 没把金手指打开");
+        assert_eq!(app.cheat_pending, Some(vec!["00".into()]), "代码没交给核心");
+        assert!(app.achievements_locked(), "开了金手指还发成就");
+        assert_eq!(
+            app.toast(),
+            Some(Toast::CheatsNoAchievements),
+            "没告诉玩家这一局没有成就"
+        );
+
+        // 关掉也不算"没作弊过"：这一局的内存已经被改过了。
+        app.utility_press(1, 0, 1);
+        assert!(!app.cheat_rows[0].enabled);
+        assert!(app.achievements_locked(), "关掉金手指就把锁解了");
+    }
+}
+
+#[cfg(test)]
+mod cheat_achievement_tests {
+    use super::*;
+
+    fn cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/GBA/{stem}.gba")),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// 内置的按游戏成就（玩够时长那批）也不能在被金手指污染的一局里发。
+    #[test]
+    fn a_cheated_run_does_not_unlock_the_built_in_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        std::fs::write(root.join("Games/GBA/test.gba"), b"rom").unwrap();
+
+        let mut app = App::new(vec![cart("test")]);
+        app.root = Some(root.to_path_buf());
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.state.cart = Some("test".into());
+        app.state.cart_platform = Some(Platform::Gba);
+
+        let playtime = crate::playtime::Playtime {
+            total_seconds: 60 * 60 * 10,
+            plays: 40,
+            ..Default::default()
+        };
+
+        app.cheats_used = true;
+        app.unlock_common_achievements(&playtime);
+        assert!(app.ach_notices.is_empty(), "用了金手指还发成就");
+
+        // 反证：没锁的时候这块板本来会发。少了这半条，用例可能根本没走到解锁。
+        app.cheats_used = false;
+        app.unlock_common_achievements(&playtime);
+        assert!(
+            !app.ach_notices.is_empty(),
+            "这条用例的夹具本身没走到解锁，反证不成立"
+        );
+    }
+
+    /// 重新插一局（不是开机续玩）就把锁解开：上一局的账不带到下一局。
+    #[test]
+    fn a_fresh_insert_clears_the_cheat_lock() {
+        let mut app = App::new(vec![cart("test")]);
+        app.hosted = vec![Platform::Gba];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.cheats_used = true;
+
+        app.insert(false);
+        assert!(app.achievements_locked(), "插卡还没起核心就把锁解了");
+        if let Phase::Inserting { core_ready, .. } = &mut app.phase {
+            *core_ready = true;
+        }
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+            if matches!(app.phase, Phase::Playing { .. }) {
+                break;
+            }
+        }
+
+        assert!(matches!(app.phase, Phase::Playing { .. }), "游戏没起来");
+        assert!(
+            !app.achievements_locked(),
+            "新的一局还带着上一局的金手指锁"
+        );
     }
 }
 #[cfg(test)]
@@ -23731,6 +25771,7 @@ mod arcade_launch_tests {
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -23744,19 +25785,26 @@ mod arcade_launch_tests {
             }
             other => panic!("应当进入 Inserting，实际 {other:?}"),
         }
-        assert_eq!(app.arcade_return, Some(Platform::Arcade));
+        assert_eq!(app.arcade_return(), Some(Platform::Arcade));
         assert_eq!(app.state.cart, None, "街机不能污染卡带续玩指针");
     }
 
-    /// 缺核心：留在 attract 并记一行"核心缺失"，不 eject 回书架。
+    /// 缺核心：留在 attract 并记一行"核心缺失"，不 eject 回书架；板还是那块。
     #[test]
     fn a_missing_core_does_not_enter_playing() {
-        let mut app = App::new(vec![cart(Platform::Arcade, "sf2")]);
-        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut app = App::new(vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+        ]);
+        app.hosted = vec![Platform::Arcade];
+        app.arcade_catalog = Some(slot_store::arcade_dat::Catalog::empty(Platform::Arcade));
+        app.arcade_boards = app.library.clone();
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.index = 1;
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -23771,6 +25819,8 @@ mod arcade_launch_tests {
                 assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Attract);
                 assert!(screen.core_missing, "CRT 上要挂一行红字");
                 assert_eq!(screen.credits(), 0);
+                assert_eq!(screen.index, 1, "失败的那块板要留在高亮位");
+                assert_eq!(app.arcade_boards[screen.index].stem, "dino");
             }
             other => panic!("应当回到 attract，实际 {other:?}"),
         }
@@ -23790,6 +25840,7 @@ mod arcade_launch_tests {
         screen.stage = crate::arcade::Stage::Attract {
             credits: 2,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         };
         app.phase = Phase::Arcade { screen };
@@ -23819,6 +25870,227 @@ mod arcade_launch_tests {
         }
         assert_eq!(app.shelf_at, shelf_before, "书架光标不该动");
         assert_eq!(app.arcade_return, None);
+    }
+
+    /// 退出游戏回到**出发那块板**：机种、筛选、光标都跟着快照回来，
+    /// 卡槽是空的、币清零——不是光标回第 1 块的全新机台。
+    #[test]
+    fn leaving_the_game_lands_back_on_the_board_you_played() {
+        use slot_store::arcade_dat::{Catalog, Entry};
+
+        let entry = |set: &str, system: &str| Entry {
+            set: set.to_string(),
+            title: set.to_uppercase(),
+            system: system.to_string(),
+            year: "1993".to_string(),
+            players: 2,
+            orientation: Default::default(),
+            parent: String::new(),
+            is_bios: false,
+        };
+        let mut app = App::new(vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+            cart(Platform::Arcade, "ffight"),
+        ]);
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = 8; // 停在 Arcade 柜子上
+        app.arcade_catalog = Some(Catalog::from_entries(
+            Platform::Arcade,
+            vec![
+                entry("sf2", "CPS-1"),
+                entry("dino", "CPS-1"),
+                entry("ffight", "CPS-2"),
+            ],
+        ));
+        app.arcade_systems = vec!["CPS-1".to_string(), "CPS-2".to_string()];
+        // 筛选 CPS-1 下的两块板，光标停在 dino（第 2 块）。
+        app.arcade_boards = vec![
+            cart(Platform::Arcade, "sf2"),
+            cart(Platform::Arcade, "dino"),
+        ];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.filter = crate::arcade::ArcadeFilter::System("CPS-1".into());
+        screen.index = 1;
+        screen.stage = crate::arcade::Stage::Attract {
+            credits: 1,
+            coin_t: 0.0,
+            coin_anim: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app.arcade_start();
+        // 开局那一刻的快照：出发那块板 + 那个筛选。
+        assert_eq!(app.arcade_return.as_ref().map(|s| s.index), Some(1));
+        assert_eq!(
+            app.arcade_return.as_ref().map(|s| s.filter.clone()),
+            Some(crate::arcade::ArcadeFilter::System("CPS-1".into()))
+        );
+
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        app.eject_inner(true);
+        for _ in 0..240 {
+            app.update(1.0 / 60.0);
+            if !matches!(app.phase, Phase::Ejecting { .. }) {
+                break;
+            }
+        }
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Main);
+                assert_eq!(
+                    screen.filter,
+                    crate::arcade::ArcadeFilter::System("CPS-1".into()),
+                    "筛选要留着"
+                );
+                assert_eq!(screen.index, 1, "光标该停在刚玩那块板");
+                assert_eq!(app.arcade_boards[screen.index].stem, "dino");
+                assert_eq!(screen.credits(), 0, "回 Main 时币要清零");
+            }
+            other => panic!("应当回到出发那块板的机台界面，实际 {other:?}"),
+        }
+        assert_eq!(app.arcade_return, None);
+    }
+
+    /// 柜面上投的币（`Attract` 的 `credits`）要在开局后交给核心。
+    fn panel_with_coins(credits: u8) -> App {
+        let mut app = App::new(vec![cart(Platform::Arcade, "sf2")]);
+        app.hosted = vec![Platform::Arcade];
+        app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        // 非 FREE PLAY：START 会扣掉一枚，模拟"投币机器"。
+        screen.free_play = false;
+        screen.stage = crate::arcade::Stage::Attract {
+            credits,
+            coin_t: 0.0,
+            coin_anim: 0.0,
+            blink: 0.0,
+        };
+        app.phase = Phase::Arcade { screen };
+        app
+    }
+
+    /// 面板上的币不能只停在柜子的 `CREDIT n` 上：核心根本不知道玩家投过钱。
+    /// FBNeo 的投币输入是 SELECT，所以开局后要按脉冲逐枚补给游戏。
+    #[test]
+    fn the_coins_inserted_on_the_panel_reach_the_core() {
+        let mut app = panel_with_coins(2);
+        app.arcade_start();
+        assert_eq!(app.arcade_coins_pending(), 2, "面板上的两枚币要记下来");
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+        // 生产中由 `session` 在核心就绪时回调；这里直接放它进 Playing。
+        if let Phase::Inserting { core_ready, .. } = &mut app.phase {
+            *core_ready = true;
+        }
+
+        let mut edges: Vec<Millis> = Vec::new();
+        let mut was_down = false;
+        for _ in 0..240 {
+            app.update(1.0 / 60.0);
+            let down = app.arcade_coin_down();
+            if down && !was_down {
+                edges.push(app.now());
+            }
+            was_down = down;
+        }
+
+        assert!(matches!(app.phase, Phase::Playing { .. }), "游戏没起来");
+        assert_eq!(edges.len(), 2, "两枚币应当各补一次 SELECT：{edges:?}");
+        assert_eq!(app.arcade_coins_pending(), 0, "补完就没欠账了");
+        assert!(!app.arcade_coin_down(), "补完之后 SELECT 要松开");
+        assert!(
+            edges[1] - edges[0] >= ARCADE_COIN_GAP_MS,
+            "两枚币之间要留空隙，别连成一个长按：{edges:?}"
+        );
+        assert!(
+            edges[0] >= ARCADE_COIN_DELAY_MS,
+            "第一枚别投得太早，核心还在开机自检：{edges:?}"
+        );
+    }
+
+    /// 核心没起来：面板上投过的币原数退回，别让玩家白投。
+    #[test]
+    fn a_core_failure_gives_the_panel_credit_back() {
+        let mut app = panel_with_coins(2);
+        app.arcade_start();
+        app.on_core_failed();
+
+        match &app.phase {
+            Phase::Arcade { screen } => {
+                assert_eq!(screen.stage(), crate::arcade::ArcadeStage::Attract);
+                assert_eq!(screen.credits(), 2, "两枚币要退回柜面");
+            }
+            other => panic!("应当回到 attract，实际 {other:?}"),
+        }
+        assert_eq!(app.arcade_coins_pending(), 0, "退回之后就不该再补发");
+        assert!(!app.arcade_coin_down());
+    }
+
+    /// 投币动画只画在投币门附近：整段不越出柜体，也不碰 CRT 与网格。
+    #[test]
+    fn the_coin_animation_stays_around_the_coin_door() {
+        let parts = slot_ui::cabinet::preview_parts(
+            slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0),
+            slot_ui::cabinet::CabinetKind::Arcade,
+        );
+        let faces = ArcadeFaces {
+            coin: Some((TexId::from_raw(1), 24, 24)),
+            coin_ring: Some((TexId::from_raw(2), 48, 48)),
+            coin_plus: Some((TexId::from_raw(3), 20, 12)),
+            ..Default::default()
+        };
+        let mut seen_coin = false;
+        let mut seen_ring = false;
+        let mut seen_plus = false;
+        for step in 0..=60 {
+            let anim = crate::arcade::COIN_ANIM_SECS * (1.0 - step as f32 / 60.0);
+            let mut out = Vec::new();
+            App::draw_coin_fx(&mut out, parts.coin, anim, &faces);
+            for draw in &out {
+                let (x, y, w, h) = match *draw {
+                    Draw::Rect { x, y, w, h, .. } | Draw::Tex { x, y, w, h, .. } => (x, y, w, h),
+                    _ => continue,
+                };
+                let ring = matches!(*draw, Draw::Tex { tex, .. } if tex == TexId::from_raw(2));
+                match *draw {
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(1) => seen_coin = true,
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(2) => seen_ring = true,
+                    Draw::Tex { tex, .. } if tex == TexId::from_raw(3) => seen_plus = true,
+                    _ => {}
+                }
+                // 光环贴图四边有留白：按可见半径（COIN_RING_RADIUS）折回去再判。
+                let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                let (hw, hh) = if ring {
+                    let r = w * slot_ui::cabinet::COIN_RING_RADIUS / 2.0;
+                    (r, r)
+                } else {
+                    (w / 2.0, h / 2.0)
+                };
+                assert!(
+                    cx - hw >= parts.body.x && cx + hw <= parts.body.right(),
+                    "投币特效横向越出柜体：{draw:?}"
+                );
+                assert!(
+                    cy - hh >= parts.body.y && cy + hh <= parts.body.bottom(),
+                    "投币特效纵向越出柜体：{draw:?}"
+                );
+                assert!(
+                    cy - hh >= parts.screen.bottom(),
+                    "投币特效盖到 CRT 了：{draw:?}"
+                );
+            }
+        }
+        assert!(seen_coin, "没有画金币");
+        assert!(seen_ring, "没有画火花环");
+        assert!(seen_plus, "没有画「+1」");
+        // 计时为 0 时什么都不画。
+        let mut out = Vec::new();
+        App::draw_coin_fx(&mut out, parts.coin, 0.0, &faces);
+        assert!(out.is_empty(), "动画结束后不该留下任何绘制");
     }
 
     /// 信息卡必须是"插槽卡"：顶部有槽口，咬合时 LED 绿、槽口里有卡带顶边 +
@@ -23858,6 +26130,7 @@ mod arcade_launch_tests {
         let docked = slot_app(crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
+            coin_anim: 0.0,
             blink: 0.0,
         });
         let mut out = Vec::new();
@@ -24207,6 +26480,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24236,6 +26510,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24371,6 +26646,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 0,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.0,
             };
         }
@@ -24496,6 +26772,36 @@ mod arcade_key_tests {
         );
     }
 
+    /// 没有简介的板：长按 B 什么也不会发生，所以按下就要说一句，不能闷着。
+    #[test]
+    fn b_says_so_when_the_board_has_no_intro() {
+        let mut app = cabinet_app();
+        // 简介已经读出来了，只是空：`arcade_intro` 是 `Some` + 零行。
+        app.arcade_intro = Some((Platform::Arcade, 0, Vec::new()));
+
+        app.arcade_input(Action::GbaDown(Btn::B));
+
+        assert_eq!(app.toast(), Some(Toast::NoIntro), "长按 B 在无简介的板上没有反馈");
+        assert!(
+            app.arcade_b_held.is_none(),
+            "没有简介就别开始计时，进度条会骗人"
+        );
+        app.arcade_input(Action::GbaUp(Btn::B));
+        assert_eq!(app.toast(), Some(Toast::NoIntro), "松手不该把提示吃掉");
+    }
+
+    /// 有简介的板照旧：按下开始计时，不弹提示。
+    #[test]
+    fn b_starts_the_hold_when_the_board_has_an_intro() {
+        let mut app = cabinet_app();
+        app.arcade_intro = Some((Platform::Arcade, 0, vec!["第一行".to_string()]));
+
+        app.arcade_input(Action::GbaDown(Btn::B));
+
+        assert!(app.arcade_b_held.is_some(), "有简介时长按 B 要开始计时");
+        assert_eq!(app.toast(), None, "有简介还弹'没有简介'");
+    }
+
     /// CRT 视频：卡上 `Info/Arcade/<stem>.mp4` 存在就播，否则退回封面。
     #[test]
     fn the_arcade_crt_video_comes_from_the_selected_board() {
@@ -24549,6 +26855,7 @@ mod arcade_key_tests {
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 2,
                 coin_t: 0.0,
+                coin_anim: 0.0,
                 blink: 0.1,
             };
         }
@@ -24603,7 +26910,7 @@ mod arcade_key_tests {
             free_play: false,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.arcade_faces.loading = Some((TexId::from_raw(80), 200, 18));
 
         let frame = |app: &mut App| {
@@ -24710,7 +27017,7 @@ mod arcade_key_tests {
             free_play: true,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };
@@ -24744,7 +27051,7 @@ mod arcade_key_tests {
             free_play: false,
             vertical: false,
         });
-        app.arcade_return = Some(Platform::Arcade);
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };

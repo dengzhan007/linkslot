@@ -112,7 +112,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             22.0,
             sw::ink_dim(),
         );
-        action_card(&mut face, lang, TEST_TOP, "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, false);
+        action_card(&mut face, lang, TEST_TOP, "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, true);
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.start_hint"),
@@ -226,9 +226,9 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         }
     }
 
-    // The two actions are deliberately giant, high-contrast cards: the test
-    // action lights up for a changed profile, the switch stays grey until the
-    // app has a successful test token for that exact profile.
+    // The test action is the primary one (A, and the gate for everything else);
+    // the switch stays neutral until the app has a successful test token for
+    // that exact profile.
     action_card(
         &mut face,
         lang,
@@ -240,7 +240,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             slot_i18n::t(lang, "device.quick.sync.test")
         },
         view.test_ready || view.testing,
-        false,
+        true,
     );
     let switch_text = if view.active {
         slot_i18n::t(lang, "device.quick.sync.active")
@@ -254,7 +254,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         "X",
         switch_text,
         view.can_switch,
-        true,
+        false,
     );
 
     crate::plate::draw_hint_bar(
@@ -310,28 +310,28 @@ fn action_card(
     key: &str,
     label: &str,
     enabled: bool,
-    switch: bool,
+    primary: bool,
 ) {
-    let (fill, border) = if enabled && switch {
-        (sw::selected(), None)
-    } else if enabled {
-        ([0x00, 0x00, 0x00, 0x00], Some(sw::surface_border()))
+    // One hierarchy for the whole app: the primary action is a flat accent
+    // block with white ink, any other action is a neutral card on `surface`,
+    // and a disabled action is the same card with a faded edge and dim ink.
+    // (This used to fill the *secondary* action and leave the primary as a bare
+    // outline, so the hierarchy read exactly backwards, and the disabled state
+    // was a hardcoded near-black slab.)
+    let (fill, border, ink, key_ink) = if !enabled {
+        (
+            sw::bg(),
+            Some(fade(sw::surface_border(), 0x66)),
+            sw::ink_dim(),
+            sw::ink_dim(),
+        )
+    } else if primary {
+        (accent(), None, sw::ink(), sw::ink())
     } else {
-        ([0x1a, 0x1a, 0x1f, 0xff], Some([0x32, 0x32, 0x38, 0xbf]))
+        (sw::surface(), Some(sw::surface_border()), sw::ink(), accent_ink())
     };
     let action = sw::rounded_face(CARD_W as u32, ACTION_H as u32, 10.0, fill, border);
     blit(face, &action, SIDE, y);
-    if enabled && switch {
-        sw::fill_round(face, SIDE - 8.0, y + 10.0, 3.0, 24.0, 2.0, accent());
-    }
-    let ink = if enabled && switch {
-        sw::ink_selected()
-    } else if enabled {
-        sw::ink()
-    } else {
-        [0x66, 0x66, 0x70]
-    };
-    let key_ink = if enabled { sw::accent() } else { [0x55, 0x55, 0x5d] };
     kb::draw_left(face, key, 16.0, 12.0, 24.0, SIDE + 20.0, y, ACTION_H, key_ink);
     kb::draw_left(
         face,
@@ -354,9 +354,15 @@ fn action_card(
             SIDE + CARD_W - 78.0,
             y,
             ACTION_H,
-            [0x55, 0x55, 0x5d],
+            sw::ink_dim(),
         );
     }
+}
+
+/// The same colour with a different alpha — for edges that should read as
+/// "present but off" without inventing a second grey.
+fn fade([r, g, b, _]: [u8; 4], alpha: u8) -> [u8; 4] {
+    [r, g, b, alpha]
 }
 
 fn accent() -> [u8; 4] {

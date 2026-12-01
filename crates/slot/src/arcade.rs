@@ -37,8 +37,12 @@ pub const DOCK_SECS: f32 = 0.340;
 /// 取消时卡带升出槽口、回到架位的时长（秒）。
 pub const UNDOCK_SECS: f32 = 0.200;
 
-/// 投币动画时长（秒）：token 从投币口上方落进机器。
+/// 投币**限流**窗口（秒）：上一枚的 `coin_t` 还在倒数时拒绝下一次投币。
 pub const COIN_SECS: f32 = 0.240;
+
+/// 投币**动画**时长（秒）：金币落下 → 入槽火花 → 门框余光 → 「+1」淡出。
+/// 比 [`COIN_SECS`] 长：连投手感仍按 0.24 s 判，动画自己慢慢收尾。
+pub const COIN_ANIM_SECS: f32 = 0.550;
 
 /// 最多累计几个 credit（面板上是两位数，9 是设计稿的上限）。
 pub const MAX_CREDITS: u8 = 9;
@@ -79,6 +83,8 @@ pub enum Stage {
         credits: u8,
         /// 投币 token 的上浮计时，`> 0` 时画 token。
         coin_t: f32,
+        /// 投币动画的剩余时间（0..[`COIN_ANIM_SECS`]）：金币 / 火花 / 余光都按它推进。
+        coin_anim: f32,
         /// `INSERT COIN` 的闪烁相位（秒，取模 2.0；`< 0.5` 时亮）。
         blink: f32,
     },
@@ -330,6 +336,10 @@ pub struct ArcadeScreen {
     /// 上一次 START 因为核心缺失失败；CRT 上会挂一行红字。
     /// `insert()` / `start()` 成功 / `back()` 都会清掉。
     pub core_missing: bool,
+    /// 简介框：长按 B 进入，↑↓ 逐行滚动，B 退出。
+    pub intro_focus: bool,
+    /// 简介框的起始行（视图里再夹紧到总行数内）。
+    pub intro_scroll: usize,
 }
 
 impl ArcadeScreen {
@@ -341,7 +351,23 @@ impl ArcadeScreen {
             stage: Stage::Main,
             free_play: true,
             core_missing: false,
+            intro_focus: false,
+            intro_scroll: 0,
         }
+    }
+
+    /// 离开机台（START 开局 / 开服务门）时给主界面拍的快照。
+    ///
+    /// 保留**机种 / 筛选 / 光标**——回来时该停在出发那块板上，不是全新机台；
+    /// 但卡槽清空（`Main`、无币）、红字与简介框合上：回来是一次干净的待机。
+    /// 调用方拿它当"回来时的初值"，阶段要另设（核心启动失败回 `Attract`）。
+    pub fn parked(&self) -> ArcadeScreen {
+        let mut screen = self.clone();
+        screen.stage = Stage::Main;
+        screen.core_missing = false;
+        screen.intro_focus = false;
+        screen.intro_scroll = 0;
+        screen
     }
 
     /// 该平台 + 该筛选下的板子，保持 `carts` 原有顺序（scan 已按 set 名排好）。
@@ -485,13 +511,20 @@ impl ArcadeScreen {
                     self.stage = Stage::Attract {
                         credits: 0,
                         coin_t: 0.0,
+                        coin_anim: 0.0,
                         blink: 0.0,
                     };
                 }
             }
-            Stage::Attract { coin_t, blink, .. } => {
+            Stage::Attract {
+                coin_t,
+                coin_anim,
+                blink,
+                ..
+            } => {
                 *blink = (*blink + dt) % 2.0;
                 *coin_t = (*coin_t - dt).max(0.0);
+                *coin_anim = (*coin_anim - dt).max(0.0);
             }
         }
     }
@@ -508,7 +541,12 @@ impl ArcadeScreen {
     ///   不消耗）。
     pub fn coin(&mut self) -> bool {
         match &mut self.stage {
-            Stage::Attract { credits, coin_t, .. } => {
+            Stage::Attract {
+                credits,
+                coin_t,
+                coin_anim,
+                ..
+            } => {
                 if *credits >= MAX_CREDITS {
                     return false;
                 }
@@ -517,6 +555,7 @@ impl ArcadeScreen {
                 }
                 *credits += 1;
                 *coin_t = COIN_SECS;
+                *coin_anim = COIN_ANIM_SECS;
                 true
             }
             _ => false,
@@ -1178,10 +1217,12 @@ mod tests {
             Stage::Attract {
                 credits,
                 coin_t,
+                coin_anim,
                 blink,
             } => {
                 assert_eq!(credits, 0);
                 assert_eq!(coin_t, 0.0);
+                assert_eq!(coin_anim, 0.0);
                 assert_eq!(blink, 0.0);
             }
             _ => panic!("attract"),
@@ -1280,6 +1321,49 @@ mod tests {
             screen.tick(COIN_SECS.max(MAX_TICK) / 8.0);
         }
         screen.coin()
+    }
+
+    /// 投币动画比限流窗口长：能连投，但画面上的金币/火花不会互相掐断。
+    #[test]
+    fn the_coin_animation_outlives_the_rate_limit() {
+        let mut screen = attracted();
+        assert!(screen.coin());
+        match screen.stage {
+            Stage::Attract {
+                credits,
+                coin_t,
+                coin_anim,
+                ..
+            } => {
+                assert_eq!(credits, 1);
+                assert_eq!(coin_t, COIN_SECS, "限流窗口");
+                assert_eq!(coin_anim, COIN_ANIM_SECS, "动画从头开始");
+            }
+            _ => panic!("attract"),
+        }
+        assert!(COIN_ANIM_SECS > COIN_SECS, "动画必须比限流窗口长");
+        // 限流窗口走完：还能再投，但上一枚的动画仍在放。
+        for _ in 0..8 {
+            screen.tick(COIN_SECS.max(MAX_TICK) / 8.0);
+        }
+        match screen.stage {
+            Stage::Attract {
+                coin_t, coin_anim, ..
+            } => {
+                assert_eq!(coin_t, 0.0, "限流窗口已经走完");
+                assert!(coin_anim > 0.0, "动画还在放");
+            }
+            _ => panic!("attract"),
+        }
+        assert!(screen.coin(), "限流窗口过了就能连投");
+        // 动画跑完归零（不会停在中间）。
+        for _ in 0..24 {
+            screen.tick(0.05);
+        }
+        match screen.stage {
+            Stage::Attract { coin_anim, .. } => assert_eq!(coin_anim, 0.0),
+            _ => panic!("attract"),
+        }
     }
 
     #[test]
@@ -1412,5 +1496,38 @@ mod tests {
         screen.select_next(0);
         assert_eq!(screen.index, 0);
         assert_eq!(visible_window(0, 0), 0..0);
+    }
+
+    /// 开局快照：板与筛选跟着走，卡槽与红字清空。
+    #[test]
+    fn the_parked_snapshot_keeps_the_board_and_empties_the_slot() {
+        let mut screen = attracted();
+        coin_after_window(&mut screen);
+        screen.filter = ArcadeFilter::System("CPS-2".into());
+        screen.index = 7;
+        screen.note_core_missing();
+        screen.intro_focus = true;
+        screen.intro_scroll = 3;
+        screen.free_play = false;
+
+        let parked = screen.parked();
+        assert_eq!(parked.platform, screen.platform);
+        assert_eq!(
+            parked.filter,
+            ArcadeFilter::System("CPS-2".into()),
+            "筛选要跟着回来"
+        );
+        assert_eq!(parked.index, 7, "光标停在出发那块板");
+        assert_eq!(parked.stage(), ArcadeStage::Main, "回来时卡槽是空的");
+        assert_eq!(parked.credits(), 0, "上一轮的币不带回来");
+        assert!(!parked.core_missing, "红字不留到下一次");
+        assert!(!parked.intro_focus);
+        assert_eq!(parked.intro_scroll, 0);
+        assert!(!parked.free_play, "FREE PLAY 是设置，不是这一局的状态");
+
+        // 快照是拷贝：原屏继续跑动画也不会把快照改掉。
+        screen.tick(1.0);
+        assert_eq!(screen.stage(), ArcadeStage::Attract);
+        assert_eq!(parked.stage(), ArcadeStage::Main);
     }
 }

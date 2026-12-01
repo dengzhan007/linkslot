@@ -17,6 +17,8 @@ mod hud;
 mod icon;
 pub mod keyboard;
 mod link_art;
+pub mod room_panel;
+pub mod link_status;
 pub mod link_dialog;
 mod menu_icon;
 pub mod mod_choice;
@@ -33,6 +35,7 @@ mod quick_menu;
 mod rebuild;
 mod refusal;
 pub mod search;
+pub mod service_dialog;
 mod shelf;
 mod shelf_header;
 mod shell;
@@ -81,8 +84,7 @@ pub use cart::{
 };
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use conflict::{
-    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView, SAV_ACCENT,
-    STATE_ACCENT,
+    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
@@ -92,7 +94,8 @@ pub use hud::{
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
 pub use link_art::{
-    link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
+    capacity_face, link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,
+    CAPACITY_H, CAPACITY_W, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
     ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CLICKS_H, CLICKS_W, CLICKS_X, CLICKS_Y, PLUG_H,
     PLUG_TIP_X, PLUG_W, PORT_H, PORT_W, PORT_Y,
 };

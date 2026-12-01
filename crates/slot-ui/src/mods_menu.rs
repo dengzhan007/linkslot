@@ -43,7 +43,6 @@ const ROW_GAP: f32 = 7.0;
 const MAX_ROWS: usize = 5;
 const ERROR_TOP: f32 = 402.0;
 const HINT_TOP: f32 = 434.0;
-const HINT_H: f32 = 24.0;
 const RAIL_W: f32 = 88.0;
 const RAIL_H: f32 = 30.0;
 const KNOB: f32 = 26.0;

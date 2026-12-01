@@ -34,6 +34,31 @@ const KIND_PING: u8 = 0x13;
 const KIND_PONG: u8 = 0x14;
 /// The host's clock, so the joiner's time matches the moment it joins.
 const KIND_TIME_SYNC: u8 = 0x1b;
+
+/// Host → every joiner: one frame's four pad masks.
+///
+/// The per-seat `Cable` only knows its own pair, so a four-pad room needs one
+/// combined packet that every joiner can run from.
+const KIND_PADS: u8 = 0x20;
+/// Host → joiner: which seat this device drives.
+const KIND_SEAT: u8 = 0x21;
+/// Host → every joiner: a seat left the room.
+const KIND_SEAT_LOST: u8 = 0x22;
+/// Host → every joiner: the room is over.
+const KIND_ROOM_END: u8 = 0x23;
+/// Host → every joiner: who is connected, and which cart they announced.
+const KIND_ROSTER: u8 = 0x24;
+/// Either side → the other: the device name, used by the room page before the
+/// per-seat cable hello has been pumped.
+const KIND_NAME: u8 = 0x25;
+/// Joiner → host: this seat has read the room and pressed A to get ready.
+const KIND_ROOM_READY: u8 = 0x26;
+/// Host → joiners: every seat is ready; hand the wire to the room runtime.
+const KIND_ROOM_START: u8 = 0x27;
+/// Host → joiner: a paused picture/state snapshot for the room page.  This is
+/// separate from the cable `KIND_STATE` stream, which belongs to a live link.
+const KIND_ROOM_PREVIEW: u8 = 0x28;
+pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum FollowRefusal {
@@ -172,7 +197,198 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_PING)
             | Some(&KIND_PONG)
             | Some(&KIND_TIME_SYNC)
+            | Some(&KIND_SEAT)
+            | Some(&KIND_SEAT_LOST)
+            | Some(&KIND_ROOM_END)
+            | Some(&KIND_ROSTER)
+            | Some(&KIND_NAME)
+            | Some(&KIND_ROOM_READY)
+            | Some(&KIND_ROOM_START)
+            | Some(&KIND_ROOM_PREVIEW)
     )
+}
+
+/// Bytes in a four-pad frame: kind, frame number, four masks.
+pub const PADS_LEN: usize = 1 + 8 + 4 * 2;
+
+/// The host's complete input picture for one frame.
+pub fn pads_packet(frame: u64, pads: [ButtonMask; 4]) -> [u8; PADS_LEN] {
+    let mut out = [0u8; PADS_LEN];
+    out[0] = KIND_PADS;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    for (index, pad) in pads.iter().enumerate() {
+        let at = 9 + index * 2;
+        out[at..at + 2].copy_from_slice(&pad.0.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_pads(buf: &[u8]) -> Option<(u64, [ButtonMask; 4])> {
+    if buf.len() != PADS_LEN || buf[0] != KIND_PADS {
+        return None;
+    }
+    let frame = u64::from_le_bytes(buf[1..9].try_into().ok()?);
+    let mut pads = [ButtonMask::default(); 4];
+    for (index, pad) in pads.iter_mut().enumerate() {
+        let at = 9 + index * 2;
+        *pad = ButtonMask(u16::from_le_bytes(buf[at..at + 2].try_into().ok()?));
+    }
+    Some((frame, pads))
+}
+
+pub fn is_pads(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_PADS)
+}
+
+/// Tell a joiner which seat it owns and how wide the room is.
+pub fn seat_packet(seat: u8, capacity: u8) -> [u8; 3] {
+    [KIND_SEAT, seat, capacity]
+}
+
+pub fn decode_seat(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() != 3 || buf[0] != KIND_SEAT {
+        return None;
+    }
+    Some((buf[1], buf[2]))
+}
+
+/// A seat left (or was dropped from) the room.
+pub fn seat_lost_packet(seat: u8) -> [u8; 2] {
+    [KIND_SEAT_LOST, seat]
+}
+
+pub fn decode_seat_lost(buf: &[u8]) -> Option<u8> {
+    if buf.len() != 2 || buf[0] != KIND_SEAT_LOST {
+        return None;
+    }
+    Some(buf[1])
+}
+
+/// One connected seat on the host's roster.  The joiner page cannot see the
+/// other joiners otherwise: each one only owns a single star-topology socket.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RoomRosterEntry {
+    pub seat: u8,
+    /// Whether this seat pressed A on its room page.
+    pub ready: bool,
+    pub name: String,
+    pub game: String,
+}
+
+pub const ROSTER_NAME_MAX: usize = 24;
+
+/// Host → every joiner: the connected P2–P4 seats and the carts they announced.
+pub fn roster_packet(entries: &[RoomRosterEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + entries.len() * (2 + ROSTER_NAME_MAX + 1 + GAME_NAME_MAX));
+    out.push(KIND_ROSTER);
+    out.push(entries.len().min(4) as u8);
+    for entry in entries.iter().take(4) {
+        out.push(entry.seat);
+        out.push(u8::from(entry.ready));
+        let name = entry.name.as_bytes();
+        let name = &name[..name.len().min(ROSTER_NAME_MAX)];
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        let game = entry.game.as_bytes();
+        let game = &game[..game.len().min(GAME_NAME_MAX)];
+        out.push(game.len() as u8);
+        out.extend_from_slice(game);
+    }
+    out
+}
+
+pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
+    if buf.len() < 2 || buf[0] != KIND_ROSTER {
+        return None;
+    }
+    let count = buf[1] as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut at = 2;
+    for _ in 0..count {
+        let seat = *buf.get(at)?;
+        at += 1;
+        let ready = *buf.get(at)? != 0;
+        at += 1;
+        let name_len = *buf.get(at)? as usize;
+        at += 1;
+        let name = std::str::from_utf8(buf.get(at..at + name_len)?).ok()?.to_string();
+        at += name_len;
+        let game_len = *buf.get(at)? as usize;
+        at += 1;
+        let game = std::str::from_utf8(buf.get(at..at + game_len)?).ok()?.to_string();
+        at += game_len;
+        out.push(RoomRosterEntry {
+            seat,
+            ready,
+            name,
+            game,
+        });
+    }
+    (at == buf.len()).then_some(out)
+}
+
+pub fn is_roster(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROSTER)
+}
+
+pub fn name_packet(name: &str) -> Vec<u8> {
+    let bytes = name.as_bytes();
+    let len = bytes.len().min(NAME_MAX);
+    let mut out = Vec::with_capacity(2 + len);
+    out.push(KIND_NAME);
+    out.push(len as u8);
+    out.extend_from_slice(&bytes[..len]);
+    out
+}
+
+pub fn decode_name(buf: &[u8]) -> Option<String> {
+    if buf.len() < 2 || buf[0] != KIND_NAME {
+        return None;
+    }
+    let len = buf[1] as usize;
+    if len > NAME_MAX || buf.len() != 2 + len {
+        return None;
+    }
+    std::str::from_utf8(&buf[2..]).ok().map(str::to_string)
+}
+
+pub fn is_name(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_NAME)
+}
+
+pub fn room_ready_packet(ready: bool) -> [u8; 2] {
+    [KIND_ROOM_READY, u8::from(ready)]
+}
+
+pub fn decode_room_ready(buf: &[u8]) -> Option<bool> {
+    (buf.len() == 2 && buf[0] == KIND_ROOM_READY).then(|| buf[1] != 0)
+}
+
+pub fn room_start_packet() -> [u8; 1] {
+    [KIND_ROOM_START]
+}
+
+pub fn is_room_start(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_START)
+}
+
+pub fn room_preview_packet(state: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(state.len() + 1);
+    packet.push(KIND_ROOM_PREVIEW);
+    packet.extend_from_slice(state);
+    packet
+}
+
+pub fn decode_room_preview(buf: &[u8]) -> Option<&[u8]> {
+    (buf.first() == Some(&KIND_ROOM_PREVIEW)).then(|| &buf[1..])
+}
+
+pub fn room_end_packet() -> [u8; 1] {
+    [KIND_ROOM_END]
+}
+
+pub fn is_room_end(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_END)
 }
 
 /// The host's clock, packed for the joiner: UTC seconds and the owner's offset.
@@ -602,5 +818,66 @@ mod tests {
         assert!(is_resync(&resync_packet()));
         assert!(decode(&resync_packet()).is_none());
         assert!(!is_control(&resync_packet()));
+    }
+
+    #[test]
+    fn a_four_pad_frame_round_trips() {
+        let pads = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B | ButtonMask::START),
+            ButtonMask(ButtonMask::UP),
+            ButtonMask(ButtonMask::SELECT),
+        ];
+        let packet = pads_packet(42, pads);
+        assert_eq!(packet.len(), PADS_LEN);
+        assert!(is_pads(&packet));
+        assert!(!is_control(&packet), "a frame of pads is cable data");
+        assert_eq!(decode_pads(&packet), Some((42, pads)));
+    }
+
+    #[test]
+    fn seat_control_packets_round_trip() {
+        let seat = seat_packet(2, 4);
+        assert!(is_control(&seat));
+        assert_eq!(decode_seat(&seat), Some((2, 4)));
+
+        let lost = seat_lost_packet(3);
+        assert!(is_control(&lost));
+        assert_eq!(decode_seat_lost(&lost), Some(3));
+
+        assert!(is_control(&room_end_packet()));
+        assert!(is_room_end(&room_end_packet()));
+    }
+
+    #[test]
+    fn a_room_roster_round_trips() {
+        let entries = vec![
+            RoomRosterEntry {
+                seat: 2,
+                ready: true,
+                name: "客厅机".into(),
+                game: "Mario".into(),
+            },
+            RoomRosterEntry {
+                seat: 3,
+                ready: false,
+                name: String::new(),
+                game: "Contra".into(),
+            },
+        ];
+        let packet = roster_packet(&entries);
+        assert!(is_control(&packet));
+        assert!(is_roster(&packet));
+        assert_eq!(decode_roster(&packet), Some(entries));
+        assert!(decode_roster(&[KIND_ROSTER, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn a_room_device_name_round_trips() {
+        let packet = name_packet("客厅机");
+        assert!(is_control(&packet));
+        assert!(is_name(&packet));
+        assert_eq!(decode_name(&packet).as_deref(), Some("客厅机"));
+        assert!(decode_name(&[KIND_NAME, 4, b'a']).is_none());
     }
 }

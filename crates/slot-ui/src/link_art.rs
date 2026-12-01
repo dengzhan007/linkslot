@@ -2,6 +2,8 @@ use slot_i18n::Language;
 
 use crate::art::render_svg;
 use crate::cart::CartFace;
+use crate::plate::UndoFace;
+use crate::switch_style as sw;
 use crate::text;
 
 const PORT_SVG: &str = include_str!("../assets/link_port.svg");
@@ -47,6 +49,110 @@ const ADAPTER_SCALE: f32 = 1.75;
 const LABEL_INK: [u8; 3] = [0xec, 0xee, 0xef];
 const LOGO_INK: [u8; 3] = [0x7d, 0x85, 0x8e];
 const ARC_INK: &str = "#f6f4ef";
+
+pub const CAPACITY_W: u32 = 210;
+pub const CAPACITY_H: u32 = 42;
+
+/// The visible `2 人 / 4 人` segmented control above the link picker.
+///
+/// `four` picks which half is lit; the other half stays a quiet surface.  The
+/// control is only shown for a Famicom host, so it carries both labels itself
+/// rather than relying on a separate legend.
+pub fn capacity_face(four: bool, lang: Language) -> UndoFace {
+    let mut face = UndoFace {
+        rgba: vec![0u8; (CAPACITY_W * CAPACITY_H * 4) as usize],
+        w: CAPACITY_W,
+        h: CAPACITY_H,
+    };
+    sw::fill_round(
+        &mut face,
+        0.0,
+        0.0,
+        CAPACITY_W as f32,
+        CAPACITY_H as f32,
+        21.0,
+        sw::surface_border(),
+    );
+    sw::fill_round(
+        &mut face,
+        1.0,
+        1.0,
+        CAPACITY_W as f32 - 2.0,
+        CAPACITY_H as f32 - 2.0,
+        20.0,
+        sw::surface(),
+    );
+    let [r, g, b] = sw::accent();
+    let (active_x, inactive_x) = if four { (106.0, 4.0) } else { (4.0, 106.0) };
+    sw::fill_round(
+        &mut face,
+        active_x,
+        4.0,
+        100.0,
+        34.0,
+        17.0,
+        [r, g, b, 255],
+    );
+    let (active_label, inactive_label) = if four {
+        (
+            "device.app.link.capacity_four",
+            "device.app.link.capacity_two",
+        )
+    } else {
+        (
+            "device.app.link.capacity_two",
+            "device.app.link.capacity_four",
+        )
+    };
+    segment_text(
+        &mut face,
+        inactive_x + 4.0,
+        slot_i18n::t(lang, inactive_label),
+        sw::ink_dim(),
+    );
+    segment_text(
+        &mut face,
+        active_x + 4.0,
+        slot_i18n::t(lang, active_label),
+        sw::ink(),
+    );
+    face
+}
+
+fn segment_text(face: &mut UndoFace, x: f32, label: &str, colour: [u8; 3]) {
+    let Some(font) = text::label_font() else {
+        return;
+    };
+    let seg_w = 92u32;
+    let seg_h = 34u32;
+    let layout = text::fit(font, label, seg_w as f32, 1, 15.0, 12.0);
+    let mut tmp = vec![0u8; (seg_w * seg_h * 4) as usize];
+    text::draw_centred(&mut tmp, seg_w, seg_h, &layout, colour);
+    let left = x.round() as i32;
+    let top = 4;
+    for row in 0..seg_h as i32 {
+        for col in 0..seg_w as i32 {
+            let src = ((row as u32 * seg_w + col as u32) * 4) as usize;
+            let a = tmp[src + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let (dx, dy) = (left + col, top + row);
+            if dx < 0 || dy < 0 || dx >= face.w as i32 || dy >= face.h as i32 {
+                continue;
+            }
+            let dst = ((dy as u32 * face.w + dx as u32) * 4) as usize;
+            let under = face.rgba[dst + 3] as u32 * (255 - a) / 255;
+            let out = a + under;
+            for c in 0..3 {
+                face.rgba[dst + c] =
+                    ((tmp[src + c] as u32 * a + face.rgba[dst + c] as u32 * under + out / 2)
+                        / out) as u8;
+            }
+            face.rgba[dst + 3] = out as u8;
+        }
+    }
+}
 
 pub struct LinkArt {
     pub port: CartFace,

@@ -28,6 +28,10 @@ pub fn ink() -> [u8; 3] {
 pub fn ink_selected() -> [u8; 3] {
     crate::slot_chrome::theme().ink_selected
 }
+/// 选中卡上的次级文字（值、页码）：压在 `selected` 上，比 `ink_selected` 弱一档。
+pub fn ink_selected_dim() -> [u8; 3] {
+    crate::slot_chrome::theme().ink_selected_dim
+}
 pub fn ink_dim() -> [u8; 3] {
     crate::slot_chrome::theme().ink_dim
 }

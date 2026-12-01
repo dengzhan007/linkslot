@@ -31,6 +31,18 @@ pub const RUMBLE_WEAK: c_uint = 1;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
+/// fceumm's own gamepad subclass: `RETRO_DEVICE_SUBCLASS(JOYPAD, 1)`.
+///
+/// It is not the plain `RETRO_DEVICE_JOYPAD`: fceumm only enables its third
+/// and fourth players when a port is told this exact value, which is what
+/// turns the Four Score adapter on.
+pub const DEVICE_FC_GAMEPAD: c_uint = (2 << 8) | DEVICE_JOYPAD;
+/// fceumm's Famicom 4-player adapter subclasses `JOYPAD` with id 2.
+///
+/// Kept next to the Four Score value even though the first four-pad room only
+/// uses the Four Score path; the adapter path is the next verification step.
+#[allow(dead_code)]
+pub const DEVICE_FC_4PLAYERS: c_uint = (3 << 8) | DEVICE_JOYPAD;
 pub const MEMORY_SAVE_RAM: c_uint = 0;
 pub const MEMORY_RTC: c_uint = 1;
 /// 主机工作内存：NES 2 KB、GBA EWRAM/IWRAM、SFC WRAM 等。
@@ -151,6 +163,7 @@ pub type AudioSampleFn = unsafe extern "C" fn(i16, i16);
 pub type AudioBatchFn = unsafe extern "C" fn(*const i16, usize) -> usize;
 pub type InputPollFn = unsafe extern "C" fn();
 pub type InputStateFn = unsafe extern "C" fn(c_uint, c_uint, c_uint, c_uint) -> i16;
+pub type SetControllerPortDeviceFn = unsafe extern "C" fn(c_uint, c_uint);
 
 pub struct Api {
     pub cheat_reset: Option<unsafe extern "C" fn()>,
@@ -165,6 +178,10 @@ pub struct Api {
     pub set_audio_sample_batch: unsafe extern "C" fn(AudioBatchFn),
     pub set_input_poll: unsafe extern "C" fn(InputPollFn),
     pub set_input_state: unsafe extern "C" fn(InputStateFn),
+    /// Optional: every sane libretro core exports it, but older test dylibs
+    /// (and the mock) may not.  A missing function just leaves the core on its
+    /// default two pads.
+    pub set_controller_port_device: Option<SetControllerPortDeviceFn>,
     pub load_game: unsafe extern "C" fn(*const GameInfo) -> bool,
     pub unload_game: unsafe extern "C" fn(),
     pub run: unsafe extern "C" fn(),
@@ -196,6 +213,10 @@ impl Api {
             set_audio_sample_batch: get!("retro_set_audio_sample_batch"),
             set_input_poll: get!("retro_set_input_poll"),
             set_input_state: get!("retro_set_input_state"),
+            set_controller_port_device: lib
+                .get(b"retro_set_controller_port_device\0")
+                .ok()
+                .map(|f| *f),
             load_game: get!("retro_load_game"),
             unload_game: get!("retro_unload_game"),
             run: get!("retro_run"),

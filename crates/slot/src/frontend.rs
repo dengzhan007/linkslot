@@ -151,6 +151,10 @@ pub struct Frontend {
     freeze_signature: u64,
     freeze_frames: u32,
     freeze_logged: bool,
+    /// Hash of the last game frame handed to the compositor, so a host trace
+    /// can tell "the core never gave us a new picture" from "the compositor
+    /// kept drawing an old one".
+    source_hash: u64,
     utility_shown: Option<(
         String,
         Vec<String>,
@@ -159,6 +163,8 @@ pub struct Frontend {
         Option<String>,
         Option<(usize, usize, bool)>,
         Option<(usize, usize)>,
+        Option<slot_ui::room_panel::RoomPanelView>,
+        Option<slot_ui::link_status::LinkStatusView>,
     )>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
@@ -312,6 +318,9 @@ pub struct Frontend {
     arcade_loading_tex: Option<TexId>,
     arcade_loading_shown: Option<String>,
     arcade_texs: Vec<TexId>,
+    /// 投币特效的三张贴图（金币 / 火花环 / 「+1」），整个街机相位共用一套，
+    /// 不随 `ArcadeView` 变化重建。
+    arcade_fx: Option<(TexId, u32, u32, TexId, u32, u32, TexId, u32, u32)>,
     /// 封面网格的封面纹理缓存（路径 → 纹理 + 尺寸）。页内换选中项时不重解码，
     /// 翻页后把不在新页里的删掉。
     arcade_cover_cache: HashMap<PathBuf, (TexId, u32, u32)>,
@@ -424,7 +433,7 @@ impl Frontend {
         let lang = session.app().language();
         Frontend {
             utility_tex: None, toast_logged: None,
-            freeze_signature: 0, freeze_frames: 0, freeze_logged: false, utility_shown: None,
+            freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             hold_tex: None,
@@ -540,6 +549,7 @@ impl Frontend {
             arcade_loading_tex: None,
             arcade_loading_shown: None,
             arcade_texs: Vec::new(),
+            arcade_fx: None,
             arcade_cover_cache: HashMap::new(),
             service_shown: None,
             service_texs: Vec::new(),
@@ -1092,11 +1102,11 @@ impl Frontend {
             })
         });
         self.session.app_mut().set_cabinet_marquee(cabinet_titles);
-        // 主界面底栏。
+        // 主界面底栏：B 长按看简介 / A 插入 / X 筛选 / START 服务。
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_intro")),
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
                 ("START", slot_i18n::t(lang, "device.app.arcade.service")),
@@ -1109,6 +1119,18 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
+        let intro_left = sized_legend_faces(
+            compositor,
+            &[
+                ("↑/↓", slot_i18n::t(lang, "device.app.arcade.legend_scroll")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_exit")),
+            ],
+        );
+        let intro_right = sized_legend_faces(compositor, &[]);
+        self.session
+            .app_mut()
+            .set_arcade_intro_legend_faces(intro_left, intro_right);
         // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
         let attract_left = sized_legend_faces(
             compositor,
@@ -1411,6 +1433,11 @@ impl Frontend {
                 band_blocks.push((block_tex, block_w, block_h));
             }
         }
+        let link_capacity = faces
+            .link_capacity
+            .into_iter()
+            .map(&mut up)
+            .collect::<Vec<_>>();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
         let cart_delete = up(faces.cart_delete);
@@ -1451,6 +1478,7 @@ impl Frontend {
         app.set_core_running_face((running, running_w, running_h));
         app.set_core_legend_faces(core_legend);
         app.set_link_menu_faces(roles);
+        app.set_link_capacity_faces(link_capacity);
         app.set_link_mode_faces(modes);
         app.set_link_band_faces(bands);
         app.set_link_band_blocks(band_blocks);
@@ -1544,11 +1572,11 @@ impl Frontend {
         self.session
             .app_mut()
             .set_cabinet_legend_faces(cabinet_left, cabinet_right);
-        // 主界面底栏。
+        // 主界面底栏：B 长按看简介 / A 插入 / X 筛选 / START 服务。
         let arcade_left = sized_legend_faces(
             compositor,
             &[
-                ("L1/R1", slot_i18n::t(lang, "device.app.arcade.switch_machine")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_intro")),
                 // The legend keycap already says A / START, so the labels must
                 // not repeat them; A is insert, START is the service door here.
                 ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
@@ -1565,6 +1593,18 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
+        let intro_left = sized_legend_faces(
+            compositor,
+            &[
+                ("↑/↓", slot_i18n::t(lang, "device.app.arcade.legend_scroll")),
+                ("B", slot_i18n::t(lang, "device.app.arcade.legend_exit")),
+            ],
+        );
+        let intro_right = sized_legend_faces(compositor, &[]);
+        self.session
+            .app_mut()
+            .set_arcade_intro_legend_faces(intro_left, intro_right);
         // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
         let attract_left = sized_legend_faces(
             compositor,
@@ -1898,6 +1938,25 @@ impl Frontend {
         ) {
             faces.dock_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        // 简介卡：可见窗口那几行 + 提示行（提示随聚焦换字）。
+        if !view.intro_lines.is_empty() {
+            let visible = view.intro_visible.max(1);
+            let lines: Vec<String> = view
+                .intro_lines
+                .iter()
+                .skip(view.intro_scroll)
+                .take(visible)
+                .cloned()
+                .collect();
+            if let Some(face) = arcade_lines_face(
+                &lines,
+                crate::app::ARCADE_INTRO_W,
+                crate::app::ARCADE_INTRO_H,
+                crate::app::ARCADE_INTRO_PX,
+            ) {
+                faces.intro = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+            }
+        }
         if let Some(face) = arcade_text_face(
             slot_i18n::t(lang, "device.app.arcade.rack"),
             200,
@@ -1970,8 +2029,34 @@ impl Frontend {
             };
             faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        if let Some(fx) = self.arcade_fx {
+            faces.coin = Some((fx.0, fx.1, fx.2));
+            faces.coin_ring = Some((fx.3, fx.4, fx.5));
+            faces.coin_plus = Some((fx.6, fx.7, fx.8));
+        } else {
+            let fx = self.arcade_fx_texs(compositor);
+            faces.coin = Some((fx.0, fx.1, fx.2));
+            faces.coin_ring = Some((fx.3, fx.4, fx.5));
+            faces.coin_plus = Some((fx.6, fx.7, fx.8));
+        }
         self.session.app_mut().set_arcade_faces(faces);
         self.arcade_shown = Some(view);
+    }
+
+    /// 投币特效贴图（金币 / 火花环 / 「+1」）：整个街机相位只烘一次。
+    fn arcade_fx_texs(&mut self, compositor: &mut Compositor) -> (TexId, u32, u32, TexId, u32, u32, TexId, u32, u32) {
+        if let Some(fx) = self.arcade_fx {
+            return fx;
+        }
+        let coin = compositor.create_texture(24, 24, &slot_ui::cabinet::coin_token(24, 24));
+        let ring = compositor.create_texture(48, 48, &slot_ui::cabinet::coin_ring(48, 48));
+        let plus = match arcade_text_face("+1", 20, 12, 10.0, [0xff, 0xec, 0xa0]) {
+            Some(face) => compositor.create_texture(face.w, face.h, &face.rgba),
+            None => compositor.create_texture(1, 1, &[255, 255, 255, 0]),
+        };
+        let fx = (coin, 24, 24, ring, 48, 48, plus, 20, 12);
+        self.arcade_fx = Some(fx);
+        fx
     }
 
     fn release_arcade(&mut self, compositor: &mut Compositor) {
@@ -1980,6 +2065,11 @@ impl Frontend {
         }
         for texture in self.arcade_texs.drain(..) {
             compositor.delete_texture(texture);
+        }
+        if let Some((coin, _, _, ring, _, _, plus, _, _)) = self.arcade_fx.take() {
+            compositor.delete_texture(coin);
+            compositor.delete_texture(ring);
+            compositor.delete_texture(plus);
         }
         self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
         self.arcade_shown = None;
@@ -2146,13 +2236,19 @@ impl Frontend {
                 faces.note = Some(upload_sized(compositor, &mut self.service_texs, face));
             }
         }
-        if let Some(choices) = &view.confirm {
-            for choice in choices {
-                if let Some(face) = arcade_text_face(choice, 200, 16, 13.0, ink) {
-                    let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
-                    faces.confirm.push((tex, w, h));
-                }
-            }
+        if let Some(confirm) = &view.confirm {
+            // The confirmation is its own modal face (dim + rounded card +
+            // selected capsule + keycap bar), so it is baked whole instead of
+            // being hand-built from rects on the door page.
+            let face = slot_ui::service_dialog::service_confirm_face(
+                &slot_ui::service_dialog::ServiceConfirmView {
+                    question: &confirm.question,
+                    choices: &confirm.choices,
+                    selected: view.focus,
+                },
+                self.session.app().language(),
+            );
+            faces.confirm_dialog = Some(upload_sized(compositor, &mut self.service_texs, face));
         }
         self.session.app_mut().set_service_faces(faces);
         self.service_shown = Some(view);
@@ -2285,7 +2381,7 @@ impl Frontend {
                     &format!("{}%", view.percent),
                     140.0,
                     32.0,
-                    slot_ui::transfer_docket::PAPER_INK,
+                    slot_ui::switch_style::ink(),
                 );
                 if percent.w > 0 && percent.h > 0 {
                     let tex = compositor.create_texture(percent.w, percent.h, &percent.rgba);
@@ -2303,7 +2399,7 @@ impl Frontend {
                     ),
                     220.0,
                     10.0,
-                    slot_ui::transfer_docket::PAPER_DIM,
+                    slot_ui::switch_style::ink_dim(),
                 );
                 if bytes.w > 0 && bytes.h > 0 {
                     let tex = compositor.create_texture(bytes.w, bytes.h, &bytes.rgba);
@@ -2745,6 +2841,12 @@ impl Frontend {
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for byte in frame.iter().step_by(32) {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+            self.source_hash = hash;
             self.probe_freeze(&frame);
             // FBNeo hands TATE boards a landscape frame with the game lying on
             // its side.  Measured against the real core: a board that asks for
@@ -3113,6 +3215,8 @@ impl Frontend {
             }
         }
         if let Some(content) = self.session.app().utility_text() {
+            let room_panel = self.session.app().room_panel_view();
+            let link_status = self.session.app().link_status_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -3138,9 +3242,15 @@ impl Frontend {
                 menu_mode,
                 band_state,
                 content_menu,
+                room_panel.clone(),
+                link_status.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().link_band_menu_open() {
+                let face = if let Some(status) = &link_status {
+                    slot_ui::link_status::link_status(status)
+                } else if let Some(room) = &room_panel {
+                    slot_ui::room_panel::room_panel(room)
+                } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {
@@ -3393,12 +3503,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     /// Render (or re-use) the generic manual-mod choice modal.  It is drawn
     /// after the conflict page and network overlays so it is always on top.
-    fn draw_mod_choice(&mut self, compositor: &mut Compositor) {
-        let Some(ui) = self.session.app().mod_choice_ui() else {
+    fn draw_mod_choice(&mut self, compositor: &mut Compositor) {        let Some(ui) = self.session.app().mod_choice_ui() else {
             self.mod_choice_shown = None;
             return;
         };
         let view = slot_ui::mod_choice::ModChoiceView {
+            kind: mod_choice_kind(ui.kind),
             title: ui.title,
             body: ui.body,
             options: ui.options,
@@ -3437,6 +3547,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             return;
         };
         let view = slot_ui::mod_choice::ModChoiceView {
+            kind: mod_choice_kind(ui.kind),
             title: ui.title,
             body: ui.body,
             options: ui.options,
@@ -3947,6 +4058,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         screen.draw(&mut self.draws);
         self.draw_guide(compositor);
         if let Some(content) = self.session.app().utility_text() {
+            let room_panel = self.session.app().room_panel_view();
+            let link_status = self.session.app().link_status_view();
             let notice = self.session.app().utility_is_notice();
             let custom = self.session.app().achievement_panel();
             let menu_mode = self
@@ -3972,9 +4085,15 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 menu_mode,
                 band_state,
                 content_menu,
+                room_panel.clone(),
+                link_status.clone(),
             );
             if self.utility_shown.as_ref() != Some(&key) {
-                let face = if self.session.app().link_band_menu_open() {
+                let face = if let Some(status) = &link_status {
+                    slot_ui::link_status::link_status(status)
+                } else if let Some(room) = &room_panel {
+                    slot_ui::room_panel::room_panel(room)
+                } else if self.session.app().link_band_menu_open() {
                     let (cursor, active, supported) = self.session.app().link_band_state();
                     slot_ui::navigation::band_menu(cursor, active, supported, lang)
                 } else if let Some(index) = self.session.app().transfer_content_menu() {
@@ -4040,6 +4159,33 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.session.update(dt);
+    }
+
+    /// The host room just started; the Windows host uses this edge to force a
+    /// composed frame instead of leaving the room page on screen.
+    pub fn room_started(&self) -> bool {
+        self.session.app().room_started()
+    }
+
+    pub fn pause_reason(&self) -> Option<&'static str> {
+        self.session.pause_reason()
+    }
+
+    /// Hash of the last game frame this frontend composed.
+    pub fn source_hash(&self) -> u64 {
+        self.source_hash
+    }
+
+    /// The speed the emulator thread reports it is actually running at.
+    pub fn observed_speed(&self) -> Option<crate::emu::Speed> {
+        self.session.observed_speed()
+    }
+
+    pub fn frame_counters(&self) -> (u64, u64) {
+        (
+            self.session.frames_published(),
+            self.session.frames_taken(),
+        )
     }
 
     pub fn app(&self) -> &crate::app::App {
@@ -4158,6 +4304,22 @@ fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Opt
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
     slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
+    Some(UndoFace { rgba, w, h })
+}
+
+/// 多行文字（已经折好行）→ 贴图：行高按字体度量，和 `app` 的可见行数一致。
+fn arcade_lines_face(lines: &[String], w: u32, h: u32, px: f32) -> Option<UndoFace> {
+    if lines.is_empty() {
+        return None;
+    }
+    let _ = slot_ui::text::label_font()?;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let layout = slot_ui::text::Layout {
+        lines: lines.to_vec(),
+        px,
+        tracking: slot_ui::text::tracking(px),
+    };
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, crate::app::INTRO_TEXT, 0.0);
     Some(UndoFace { rgba, w, h })
 }
 
@@ -4516,6 +4678,7 @@ struct UiFaces {
     core_running: CartFace,
     core_legend: Vec<UndoFace>,
     link_roles: Vec<UndoFace>,
+    link_capacity: [UndoFace; 2],
     link_modes: Vec<UndoFace>,
     link_bands: Vec<UndoFace>,
     linked: UndoFace,
@@ -4646,6 +4809,10 @@ impl UiFaces {
                 hint_face("A", slot_i18n::t(lang, "device.app.core.swap")),
             ],
             link_roles: LinkRow::ALL.iter().map(|r| menu_face(r.text(lang))).collect(),
+            link_capacity: [
+                slot_ui::capacity_face(false, lang),
+                slot_ui::capacity_face(true, lang),
+            ],
             link_modes: [
                 "device.app.link.mode_hotspot",
                 "device.app.link.mode_wifi",
@@ -4663,6 +4830,7 @@ impl UiFaces {
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),
                 arrows_hint_face(slot_i18n::t(lang, "device.app.core.switch")),
+                hint_face("X", slot_i18n::t(lang, "device.app.link.capacity")),
                 hint_face("A", slot_i18n::t(lang, "device.app.link.action")),
                 hint_face("A", slot_i18n::t(lang, "device.app.common.back")),
                 hint_face("B", slot_i18n::t(lang, "device.app.common.back")),
@@ -5357,6 +5525,15 @@ fn conflict_view(ui: &crate::app::ConflictUi) -> slot_ui::conflict::ConflictView
     }
 }
 
+/// The modal skin the app asked for.  `slot_ui` does not depend on `slot_mods`,
+/// so the two enums are mapped here instead of re-exporting one from the other.
+fn mod_choice_kind(kind: slot_mods::ChoiceKind) -> slot_ui::mod_choice::ModChoiceKind {
+    match kind {
+        slot_mods::ChoiceKind::Choice => slot_ui::mod_choice::ModChoiceKind::Choice,
+        slot_mods::ChoiceKind::Confirm => slot_ui::mod_choice::ModChoiceKind::Confirm,
+        slot_mods::ChoiceKind::Message => slot_ui::mod_choice::ModChoiceKind::Message,
+    }
+}
 
 #[cfg(test)]
 mod faces_lang_tests {

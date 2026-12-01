@@ -140,14 +140,7 @@ impl SystemWifi {
 
     fn status_with(&mut self, cancel: Option<&AtomicBool>) -> Result<WifiStatus, String> {
         let stdout = run_script(&self.root, &["status"], STATUS_TIMEOUT, cancel)?;
-        let status = parse_status(&stdout);
-        crate::diag::write(
-            &self.root,
-            crate::linkcfg::LogLevel::Debug,
-            "wifi",
-            format!("status result: {status:?}"),
-        );
-        status
+        parse_status(&stdout)
     }
 
     fn scan_with(&mut self, cancel: Option<&AtomicBool>) -> Result<Vec<WifiNetwork>, String> {
@@ -222,14 +215,7 @@ impl SystemWifi {
 
     fn radio_on_with(&mut self, cancel: Option<&AtomicBool>) -> Result<bool, String> {
         let stdout = run_script(&self.root, &["radio-status"], STATUS_TIMEOUT, cancel)?;
-        let result = parse_radio(&stdout);
-        crate::diag::write(
-            &self.root,
-            crate::linkcfg::LogLevel::Debug,
-            "wifi",
-            format!("radio query: {result:?}"),
-        );
-        result
+        parse_radio(&stdout)
     }
 
     fn set_radio_with(&mut self, on: bool, cancel: Option<&AtomicBool>) -> Result<bool, String> {
@@ -338,17 +324,25 @@ fn run_script(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::diag::write(
-        root,
-        crate::linkcfg::LogLevel::Debug,
-        "wifi",
-        format!(
-            "script start: {} args={:?} timeout={}s",
-            args.first().copied().unwrap_or("?"),
-            args.len().saturating_sub(1),
-            timeout.as_secs()
-        ),
-    );
+    // Status probes run every few seconds from the Wi-Fi page and the link
+    // manager.  Their script starts/exits and `slot-wifi: status…` stderr lines
+    // are pure polling noise; a status change is reported by the caller that
+    // consumes the result.  Keep the detailed trace for connect/scan/radio
+    // changes, where it explains an actual action.
+    let quiet = matches!(args.first().copied(), Some("status") | Some("radio-status"));
+    if !quiet {
+        crate::diag::write(
+            root,
+            crate::linkcfg::LogLevel::Debug,
+            "wifi",
+            format!(
+                "script start: {} args={:?} timeout={}s",
+                args.first().copied().unwrap_or("?"),
+                args.len().saturating_sub(1),
+                timeout.as_secs()
+            ),
+        );
+    }
     let mut child = spawn_script(&mut command)
         .map_err(|error| format!("无法启动 Wi-Fi 脚本 {}：{error}", script.display()))?;
 
@@ -384,28 +378,30 @@ fn run_script(
 
     let (stdout, stderr) = collect_output(stdout_reader, stderr_reader);
 
-    for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
-        let line = line.trim();
-        if line.starts_with("[debug]") {
-            crate::diag::write(
-                root,
-                crate::linkcfg::LogLevel::Debug,
-                "wifi",
-                line.trim_start_matches("[debug]").trim(),
-            );
+    if !quiet {
+        for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
+            let line = line.trim();
+            if line.starts_with("[debug]") {
+                crate::diag::write(
+                    root,
+                    crate::linkcfg::LogLevel::Debug,
+                    "wifi",
+                    line.trim_start_matches("[debug]").trim(),
+                );
+            }
         }
+        crate::diag::write(
+            root,
+            crate::linkcfg::LogLevel::Debug,
+            "wifi",
+            format!(
+                "script exit: {:?} stdout_lines={} stderr_lines={}",
+                exit.as_ref().and_then(|status| status.code()),
+                stdout.lines().count(),
+                stderr.lines().count()
+            ),
+        );
     }
-    crate::diag::write(
-        root,
-        crate::linkcfg::LogLevel::Debug,
-        "wifi",
-        format!(
-            "script exit: {:?} stdout_lines={} stderr_lines={}",
-            exit.as_ref().and_then(|status| status.code()),
-            stdout.lines().count(),
-            stderr.lines().count()
-        ),
-    );
     if cancelled {
         return Err("Wi-Fi 操作已取消".to_string());
     }

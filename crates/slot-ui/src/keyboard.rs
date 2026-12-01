@@ -280,6 +280,7 @@ pub fn selection_face(cursor: Cursor, lang: Language) -> UndoFace {
         label,
         c.row + 1 == page.len(),
         true,
+        page[c.row][c.col] == CONFIRM,
     );
     face
 }
@@ -316,7 +317,17 @@ fn keyboard_face(
             };
             let (x, y, w, h) = row_rect(cursor);
             let lit = selected == Some(cursor.fixed());
-            draw_key(&mut face, x, y, w, h, display_label(keys[c], lang), function_row, lit);
+            draw_key(
+                &mut face,
+                x,
+                y,
+                w,
+                h,
+                display_label(keys[c], lang),
+                function_row,
+                lit,
+                keys[c] == CONFIRM,
+            );
         }
     }
     // The same cream keycap bar as every other footer in the menu.
@@ -334,9 +345,22 @@ fn draw_key(
     label: &str,
     function_row: bool,
     selected: bool,
+    primary: bool,
 ) {
     if selected {
         sw::fill_round(face, x, y, w, h, KEY_RADIUS, sw::selected());
+    } else if primary {
+        // 确定 is the one accent cap on the page: the rest of the function row is
+        // the same neutral key, so the accept key used to be impossible to spot.
+        sw::fill_round(
+            face,
+            x,
+            y,
+            w,
+            h,
+            KEY_RADIUS,
+            [sw::accent()[0], sw::accent()[1], sw::accent()[2], 0xff],
+        );
     } else {
         sw::fill_round(face, x, y, w, h, KEY_RADIUS, sw::surface_border());
         sw::fill_round(
@@ -351,6 +375,8 @@ fn draw_key(
     }
     let ink = if selected {
         sw::ink_selected()
+    } else if primary {
+        sw::ink()
     } else if function_row {
         sw::ink_dim()
     } else {

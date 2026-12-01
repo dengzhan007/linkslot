@@ -3059,8 +3059,7 @@ fn uploading_intro_and_video_uses_the_rom_stem() {
         "一段介绍"
     );
 
-    let mut mp4 = b"\0\0\0\x18ftypisom".to_vec();
-    mp4.extend_from_slice(&[0u8; 16]);
+    let mp4 = include_bytes!("../../tests/fixtures/carousel-small.mp4").to_vec();
     let response = put(&shared, "/api/rom/video", &query, &mp4, true);
     assert_eq!(response.status, 200, "{}", body_text(&response));
     assert_eq!(
@@ -3092,6 +3091,72 @@ fn uploading_intro_and_video_uses_the_rom_stem() {
     .unwrap();
     assert_eq!(meta.intro.as_deref(), Some("Info/GBA/宝可梦.txt"));
     assert_eq!(meta.video.as_deref(), Some("Info/GBA/宝可梦.mp4"));
+}
+
+/// The upload form is also the device compatibility gate: a file that the
+/// handheld cannot decode must be rejected before it reaches the card.
+#[test]
+fn a_video_the_handheld_cannot_play_is_rejected() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+    let target = dir.path().join("Info/GBA/宝可梦.mp4");
+    let small = include_bytes!("../../tests/fixtures/carousel-small.mp4");
+
+    let mut high10 = small.to_vec();
+    let avcc = high10
+        .windows(4)
+        .position(|window| window == b"avcC")
+        .expect("the fixture has an avcC box");
+    high10[avcc + 5] = 110;
+    let response = put(&shared, "/api/rom/video", &query, &high10, true);
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("H.264 配置"),
+        "{}",
+        body_text(&response)
+    );
+
+    let mut hevc = small.to_vec();
+    let stsd = hevc
+        .windows(4)
+        .position(|window| window == b"stsd")
+        .expect("the fixture has an stsd box");
+    let avc1 = stsd
+        + hevc[stsd..]
+            .windows(4)
+            .position(|window| window == b"avc1")
+            .expect("the fixture has an avc1 sample entry");
+    hevc[avc1..avc1 + 4].copy_from_slice(b"hev1");
+    let response = put(&shared, "/api/rom/video", &query, &hevc, true);
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("H.265"),
+        "{}",
+        body_text(&response)
+    );
+
+    let mut too_big = small.to_vec();
+    let stsd = too_big
+        .windows(4)
+        .position(|window| window == b"stsd")
+        .expect("the fixture has an stsd box");
+    let avc1 = stsd
+        + too_big[stsd..]
+            .windows(4)
+            .position(|window| window == b"avc1")
+            .expect("the fixture has an avc1 sample entry");
+    too_big[avc1 + 28..avc1 + 30].copy_from_slice(&1280u16.to_be_bytes());
+    too_big[avc1 + 30..avc1 + 32].copy_from_slice(&720u16.to_be_bytes());
+    let response = put(&shared, "/api/rom/video", &query, &too_big, true);
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(
+        body_text(&response).contains("640×480"),
+        "{}",
+        body_text(&response)
+    );
+
+    assert!(!target.exists(), "a refused video was written to the card");
 }
 
 #[test]

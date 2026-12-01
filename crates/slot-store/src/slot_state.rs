@@ -7,9 +7,28 @@ use crate::atomic::atomic_write;
 use crate::gb_palette::GbPalette;
 use crate::Platform;
 
-pub const BRIGHTNESS_MAX: u8 = 9;
+/// 亮度：0 = 关背光，1..=19 有效（共 20 档）。
+///
+/// 老卡存的是 0..=9 的刻度，读盘时按 [`OLD_BRIGHTNESS_MAX`] 换算（见
+/// [`rescale_brightness`]），不需要玩家手动重调。
+pub const BRIGHTNESS_MAX: u8 = 19;
+/// 改 20 档之前的状态文件用的刻度上限。
+pub const OLD_BRIGHTNESS_MAX: u8 = 9;
 pub const BLUE_LIGHT_MAX: u8 = 9;
 pub const VOLUME_MAX: u8 = 100;
+
+/// 把老状态文件的 0..=9 亮度换算到 0..=[`BRIGHTNESS_MAX`]：0 仍是 0（关背光），
+/// 其余按比例铺开，保证升级后屏幕亮度不会突然掉一半。
+pub fn rescale_brightness(level: u8) -> u8 {
+    if level == 0 {
+        return 0;
+    }
+    let old = u32::from(level.min(OLD_BRIGHTNESS_MAX) - 1);
+    let old_span = u32::from(OLD_BRIGHTNESS_MAX - 1);
+    let new_span = u32::from(BRIGHTNESS_MAX - 1);
+    let scaled = (old * new_span + old_span / 2) / old_span;
+    (1 + scaled as u8).min(BRIGHTNESS_MAX)
+}
 
 pub const UTC_OFFSET_MIN: i16 = -720;
 pub const UTC_OFFSET_MAX: i16 = 840;
@@ -275,7 +294,7 @@ impl Default for SlotState {
             button_layout: ButtonLayout::Off,
             cart: None,
             cart_platform: None,
-            brightness: 5,
+            brightness: 10,
             blue_light: 0,
             volume: 60,
             volume_hp: 60,
@@ -428,6 +447,9 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         "transfer_content={}\n",
         s.transfer_content.min(TRANSFER_CONTENT_MAX)
     ));
+    // 新版写 `brightness_scale=20`；没有这行的老卡亮度是按 0..9 存的，
+    // 读盘时换算到 20 档，否则同一份设置升级后会明显变暗。
+    text.push_str("brightness_scale=20\n");
     if let Some(path) = &s.folder_path {
         text.push_str(&format!(
             "folder_path={}\n",
@@ -443,6 +465,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut cart = None;
     let mut cart_platform = None;
     let mut brightness = None;
+    let mut brightness_scale = None;
     let mut blue_light = None;
     let mut volume = None;
     let mut volume_hp = None;
@@ -514,6 +537,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "cart" => cart = Some(value.to_string()),
             "cart_platform" => cart_platform = platform_value(value),
             "brightness" => brightness = Some(level(value, BRIGHTNESS_MAX)?),
+            "brightness_scale" => brightness_scale = value.parse::<u8>().ok(),
             "blue_light" => blue_light = Some(level(value, BLUE_LIGHT_MAX)?),
             "volume" => volume = Some(level(value, VOLUME_MAX)?),
             "volume_hp" => volume_hp = Some(level(value, VOLUME_MAX)?),
@@ -584,6 +608,14 @@ fn parse(text: &str) -> Option<SlotState> {
         // survives from then on.
         utc_offset_min = 480;
     }
+    // 老卡（没有 `brightness_scale`）的亮度是 0..9 的旧刻度：换算到 20 档。
+    let brightness = brightness.map(|value| {
+        if brightness_scale == Some(20) {
+            value
+        } else {
+            rescale_brightness(value)
+        }
+    });
     Some(SlotState {
         show_rom_title,
         fallback_cover,

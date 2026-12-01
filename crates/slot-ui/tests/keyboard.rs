@@ -64,6 +64,41 @@ fn there_are_three_pages_with_short_rows_and_function_keys_last() {
 }
 
 #[test]
+fn the_confirm_key_is_the_one_accent_cap() {
+    let face = panel(0, "输入", &[], slot_ui::Language::ZhCn);
+    let accent_in = |row: usize, col: usize| {
+        let (x, y, w, h) = row_rect(Cursor {
+            layout: 0,
+            row,
+            col,
+        });
+        let mut hits = 0;
+        for py in y as u32..(y + h) as u32 {
+            for px in x as u32..(x + w) as u32 {
+                let p = pixel(&face, px, py);
+                if [p[0], p[1], p[2]] == sw::accent() {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    };
+    // 确定 is the 4th function key on the last row of every layout.
+    let confirm = accent_in(4, 3);
+    assert!(
+        confirm > 400,
+        "the confirm cap is not an accent key: only {confirm} accent pixels"
+    );
+    for other in [0usize, 1, 2, 4] {
+        assert_eq!(
+            accent_in(4, other),
+            0,
+            "function key {other} also took the accent fill"
+        );
+    }
+}
+
+#[test]
 fn the_letter_pages_are_full_five_by_ten_grids() {
     for layout in [0, 1] {
         let page = rows(layout);

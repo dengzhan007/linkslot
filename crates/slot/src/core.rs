@@ -48,6 +48,11 @@ pub enum LinkSetup {
     /// armGBA's netpacket link: Link Mode Separate and the port in use.
     /// (The core reads both at load; changing either restarts the console.)
     Armgba { wireless: bool },
+    /// Famicom four-player room: fceumm's Four Score adapter on ports 2/3.
+    ///
+    /// A Famicom 4-player adapter cart uses port 4 instead; that path is a
+    /// separate mode and is not forced here.
+    FcFourPlayer,
 }
 
 pub fn open_core(
@@ -259,6 +264,14 @@ pub fn apply_link_options(core: &mut LibretroCore, which: Core, link: LinkSetup)
                 "slot: core: armGBA link separate, {} port",
                 if wireless { "wireless" } else { "cable" }
             );
+        }
+        LinkSetup::FcFourPlayer => {
+            // Only fceumm exposes the Famicom port devices; Nestopia keeps
+            // its own two-pad default until its 4-player path is verified.
+            if which != Core::Nes {
+                return;
+            }
+            core.set_four_player(true);
         }
     }
 }

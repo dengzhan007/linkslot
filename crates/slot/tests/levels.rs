@@ -14,7 +14,11 @@ fn levels_clamp_and_persist() {
         a.apply(Action::BrightnessUp);
     }
     a.flush_state();
-    assert_eq!(read_slot_state(d.path()).brightness, 9);
+    assert_eq!(
+        read_slot_state(d.path()).brightness,
+        slot_store::BRIGHTNESS_MAX,
+        "20 次上调应停在顶档"
+    );
     for _ in 0..20 {
         a.apply(Action::BrightnessDown);
     }

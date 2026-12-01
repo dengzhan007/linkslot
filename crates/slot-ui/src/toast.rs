@@ -81,10 +81,14 @@ pub enum Toast {
     FolderNone,
     /// The saved folder no longer exists; the shelf fell back to 全部.
     FolderMissing,
+    /// 街机选中的板没有简介：长按 B 本来什么都不会发生，明说一句。
+    NoIntro,
+    /// 金手指开了：这一局的成就不再发放。
+    CheatsNoAchievements,
 }
 
 impl Toast {
-    const FIXED: [Toast; 50] = [
+    const FIXED: [Toast; 52] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -135,6 +139,8 @@ impl Toast {
         Toast::ThemeSaved,
         Toast::FolderNone,
         Toast::FolderMissing,
+        Toast::NoIntro,
+        Toast::CheatsNoAchievements,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -259,6 +265,8 @@ impl Toast {
             Toast::ThemeSaved => slot_i18n::t(lang, "device.toast.theme_saved"),
             Toast::FolderNone => slot_i18n::t(lang, "device.toast.folder_none"),
             Toast::FolderMissing => slot_i18n::t(lang, "device.toast.folder_missing"),
+            Toast::NoIntro => slot_i18n::t(lang, "device.toast.no_intro"),
+            Toast::CheatsNoAchievements => slot_i18n::t(lang, "device.toast.cheats_no_ach"),
         }
     }
 }
