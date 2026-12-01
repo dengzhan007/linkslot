@@ -52,6 +52,11 @@ struct Slot {
     /// Cheap hash of the last presented bitmap, so the trace can tell a stale
     /// window from a stale composition.
     frame_hash: u64,
+    /// Ticks spent presenting the same bitmap while the core kept producing
+    /// frames.
+    frozen_ticks: u32,
+    /// Last observed published-frame count.
+    last_published: u64,
 }
 
 impl Slot {
@@ -64,6 +69,8 @@ impl Slot {
             room_started_was: false,
             ticks: 0,
             frame_hash: 0,
+            frozen_ticks: 0,
+            last_published: 0,
         }
     }
 
@@ -98,7 +105,29 @@ impl Slot {
                 hash ^= *byte as u64;
                 hash = hash.wrapping_mul(0x100_0000_01b3);
             }
+            // A core that keeps publishing while the composition never changes
+            // means the renderer is stuck on an old texture.  Rebuild the
+            // compositor once instead of leaving the window on that picture.
+            let (published, _) = self.frontend.frame_counters();
+            if published != self.last_published {
+                self.last_published = published;
+                if hash == self.frame_hash {
+                    self.frozen_ticks = self.frozen_ticks.saturating_add(1);
+                } else {
+                    self.frozen_ticks = 0;
+                }
+            }
             self.frame_hash = hash;
+            if self.frozen_ticks >= 180 && self.frontend.room_started() {
+                self.frozen_ticks = 0;
+                match Compositor::new(surface) {
+                    Ok(fresh) => {
+                        *compositor = fresh;
+                        eprintln!("slot: picture stopped updating; compositor rebuilt");
+                    }
+                    Err(e) => eprintln!("slot: {e}"),
+                }
+            }
             slot::latency::swapped(began.elapsed().as_secs_f64() * 1000.0);
         }
         #[cfg(not(windows))]
