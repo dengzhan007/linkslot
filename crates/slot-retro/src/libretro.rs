@@ -62,6 +62,10 @@ struct Host {
     /// its own turn, so this is captured for the picture geometry only.
     rotation: Option<u32>,
     memory_regions: Vec<MemoryRegion>,
+    /// How many times the core has handed us a picture.  Compared with the
+    /// frame counter it tells "the core stopped presenting" apart from "the
+    /// picture went somewhere else".
+    video_epoch: u64,
 }
 
 impl Host {
@@ -419,6 +423,7 @@ unsafe extern "C" fn video_refresh(
         return;
     }
     with_host(|h| {
+        h.video_epoch = h.video_epoch.wrapping_add(1);
         let canvas_w = h.canvas_w as usize;
         let canvas_h = h.canvas_h as usize;
         let cols = width.min(h.canvas_w) as usize;
@@ -689,6 +694,7 @@ impl LibretroCore {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_epoch: 0,
         });
         unsafe {
             let _a = Active::bind(&mut host);
@@ -912,6 +918,14 @@ impl RetroCore for LibretroCore {
         &self.host.video[..bytes]
     }
 
+    fn video_epoch(&self) -> u64 {
+        self.host.video_epoch
+    }
+
+    fn video_ptr(&self) -> usize {
+        self.host.video.as_ptr() as usize
+    }
+
     fn frame_size(&self) -> (u32, u32) {
         (self.host.canvas_w, self.host.canvas_h)
     }
@@ -1101,6 +1115,7 @@ mod tests {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_epoch: 0,
         })
     }
 

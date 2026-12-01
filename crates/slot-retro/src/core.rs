@@ -112,6 +112,16 @@ pub trait RetroCore: Send {
     fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
         self.run_frame_pads([p1, p2, ButtonMask::default(), ButtonMask::default()]);
     }
+    /// How many pictures the core has handed the frontend.  A diagnostic: it
+    /// separates "the core stopped presenting" from "the picture changed
+    /// nowhere we can see".
+    fn video_epoch(&self) -> u64 {
+        0
+    }
+    /// Address of the buffer the last picture went into.
+    fn video_ptr(&self) -> usize {
+        0
+    }
     /// Turn the Famicom's third and fourth pads on after the core is loaded.
     ///
     /// A joiner may have opened the cart before the host told it this is a
