@@ -33,13 +33,6 @@ impl Queue {
             .pop_front()
     }
 
-    fn len(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
-    }
-
     fn any(&self, pred: impl Fn(&[u8]) -> bool) -> bool {
         self.0
             .lock()
