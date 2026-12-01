@@ -55,7 +55,8 @@ struct Slot {
     /// Ticks spent presenting the same bitmap while the core kept producing
     /// frames.
     frozen_ticks: u32,
-    /// Last observed published-frame count.
+    /// How many times the stalled compositor was rebuilt.
+    rebuilds: u32,
     last_published: u64,
 }
 
@@ -71,6 +72,7 @@ impl Slot {
             frame_hash: 0,
             frozen_ticks: 0,
             last_published: 0,
+            rebuilds: 0,
         }
     }
 
@@ -123,7 +125,7 @@ impl Slot {
                 match Compositor::new(surface) {
                     Ok(fresh) => {
                         *compositor = fresh;
-                        eprintln!("slot: picture stopped updating; compositor rebuilt");
+                        self.rebuilds = self.rebuilds.saturating_add(1);
                     }
                     Err(e) => eprintln!("slot: {e}"),
                 }
@@ -167,7 +169,7 @@ impl Slot {
         let (published, taken) = self.frontend.frame_counters();
         let app = self.frontend.app();
         let line = format!(
-            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} dib={:016x} size={:?}",
+            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} dib={:016x} src={:016x} rebuilds={} size={:?}",
             self.ticks,
             published,
             taken,
@@ -179,6 +181,8 @@ impl Slot {
             app.room_ready_count(),
             app.link_paired(),
             self.frame_hash,
+            self.frontend.source_hash(),
+            self.rebuilds,
             window
         );
         let path = std::path::PathBuf::from(root).join("host_trace.log");

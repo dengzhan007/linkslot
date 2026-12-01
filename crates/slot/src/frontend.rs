@@ -151,6 +151,10 @@ pub struct Frontend {
     freeze_signature: u64,
     freeze_frames: u32,
     freeze_logged: bool,
+    /// Hash of the last game frame handed to the compositor, so a host trace
+    /// can tell "the core never gave us a new picture" from "the compositor
+    /// kept drawing an old one".
+    source_hash: u64,
     utility_shown: Option<(
         String,
         Vec<String>,
@@ -429,7 +433,7 @@ impl Frontend {
         let lang = session.app().language();
         Frontend {
             utility_tex: None, toast_logged: None,
-            freeze_signature: 0, freeze_frames: 0, freeze_logged: false, utility_shown: None,
+            freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             hold_tex: None,
@@ -2837,6 +2841,12 @@ impl Frontend {
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for byte in frame.iter().step_by(32) {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+            self.source_hash = hash;
             self.probe_freeze(&frame);
             // FBNeo hands TATE boards a landscape frame with the game lying on
             // its side.  Measured against the real core: a board that asks for
@@ -4159,6 +4169,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn pause_reason(&self) -> Option<&'static str> {
         self.session.pause_reason()
+    }
+
+    /// Hash of the last game frame this frontend composed.
+    pub fn source_hash(&self) -> u64 {
+        self.source_hash
     }
 
     pub fn frame_counters(&self) -> (u64, u64) {
