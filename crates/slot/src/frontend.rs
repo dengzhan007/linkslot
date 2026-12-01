@@ -3487,12 +3487,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     /// Render (or re-use) the generic manual-mod choice modal.  It is drawn
     /// after the conflict page and network overlays so it is always on top.
-    fn draw_mod_choice(&mut self, compositor: &mut Compositor) {
-        let Some(ui) = self.session.app().mod_choice_ui() else {
+    fn draw_mod_choice(&mut self, compositor: &mut Compositor) {        let Some(ui) = self.session.app().mod_choice_ui() else {
             self.mod_choice_shown = None;
             return;
         };
         let view = slot_ui::mod_choice::ModChoiceView {
+            kind: mod_choice_kind(ui.kind),
             title: ui.title,
             body: ui.body,
             options: ui.options,
@@ -3531,6 +3531,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             return;
         };
         let view = slot_ui::mod_choice::ModChoiceView {
+            kind: mod_choice_kind(ui.kind),
             title: ui.title,
             body: ui.body,
             options: ui.options,
@@ -5487,6 +5488,15 @@ fn conflict_view(ui: &crate::app::ConflictUi) -> slot_ui::conflict::ConflictView
     }
 }
 
+/// The modal skin the app asked for.  `slot_ui` does not depend on `slot_mods`,
+/// so the two enums are mapped here instead of re-exporting one from the other.
+fn mod_choice_kind(kind: slot_mods::ChoiceKind) -> slot_ui::mod_choice::ModChoiceKind {
+    match kind {
+        slot_mods::ChoiceKind::Choice => slot_ui::mod_choice::ModChoiceKind::Choice,
+        slot_mods::ChoiceKind::Confirm => slot_ui::mod_choice::ModChoiceKind::Confirm,
+        slot_mods::ChoiceKind::Message => slot_ui::mod_choice::ModChoiceKind::Message,
+    }
+}
 
 #[cfg(test)]
 mod faces_lang_tests {

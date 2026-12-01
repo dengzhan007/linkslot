@@ -1012,6 +1012,9 @@ impl ModChoiceState {
 /// The labels the frontend renders for [`ShelfSync::Choice`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModChoiceUi {
+    /// What the modal is for: a 2–4 option question, a yes/no confirmation, or
+    /// a message with one way out.  The renderer picks its skin from this.
+    pub kind: slot_mods::ChoiceKind,
     pub title: String,
     pub body: String,
     pub options: Vec<String>,
@@ -10418,8 +10421,10 @@ impl App {
     pub fn upgrade_ui(&self) -> Option<ModChoiceUi> {
         let lang = self.language;
         let ui = self.upgrade_ui.as_ref()?;
-        let (title, body, options) = match &ui.state {
+        let (kind, title, body, options) = match &ui.state {
             UpgradeUiState::Confirm => (
+                // One action pill plus B to cancel: the same skin as a confirm.
+                slot_mods::ChoiceKind::Confirm,
                 slot_i18n::t(lang, "device.app.upgrade.title"),
                 if ui.target == slot_ui::PROJECT_VERSION {
                     slot_i18n::t_args(
@@ -10440,11 +10445,14 @@ impl App {
                 vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()],
             ),
             UpgradeUiState::Applying => (
+                // Progress: no key works, so the modal shows no pill and no hints.
+                slot_mods::ChoiceKind::Message,
                 slot_i18n::t(lang, "device.app.upgrade.running_title"),
                 slot_i18n::t(lang, "device.app.upgrade.running_body").to_string(),
                 Vec::new(),
             ),
             UpgradeUiState::Rebooting => (
+                slot_mods::ChoiceKind::Message,
                 slot_i18n::t(lang, "device.app.upgrade.done_title"),
                 slot_i18n::t(lang, "device.app.upgrade.done_body").to_string(),
                 Vec::new(),
@@ -10456,6 +10464,8 @@ impl App {
                     .take(240)
                     .collect();
                 (
+                    // One "back" pill; A and B both close it.
+                    slot_mods::ChoiceKind::Message,
                     slot_i18n::t(lang, "device.app.upgrade.failed_title"),
                     slot_i18n::t_args(
                         lang,
@@ -10467,6 +10477,7 @@ impl App {
             }
         };
         Some(ModChoiceUi {
+            kind,
             title: title.to_string(),
             body,
             options,
@@ -19196,6 +19207,7 @@ impl App {
             return None;
         };
         Some(ModChoiceUi {
+            kind: state.request.kind,
             title: state.request.title.clone(),
             body: state.request.body.clone(),
             options: state
