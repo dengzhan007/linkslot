@@ -24683,6 +24683,32 @@ mod notice_tests {
         assert!(!app.arcade_link(), "the same stem on another platform");
     }
 
+    /// A whitelisted cabinet opens the host/join screen; anything else is
+    /// refused with the "this game cannot link" toast and no menu.
+    #[test]
+    fn the_link_menu_follows_the_arcade_whitelist() {
+        let mut app = App::new(Vec::new());
+        app.platform = Platform::Arcade;
+        app.core = Core::Fbneo;
+        app.phase = Phase::Playing {
+            cart: "ffightj".into(),
+        };
+        app.open_game_menu();
+        assert!(
+            matches!(app.game_menu, Some(GameMenu::Pick(_))),
+            "a whitelisted set opens the pick screen"
+        );
+
+        let mut app = App::new(Vec::new());
+        app.platform = Platform::Arcade;
+        app.core = Core::Fbneo;
+        app.phase = Phase::Playing {
+            cart: "sf2".into(),
+        };
+        app.open_game_menu();
+        assert!(app.game_menu.is_none(), "an unlisted set stays solo");
+    }
+
     #[test]
     fn an_ordinary_notice_dismisses_on_any_button() {
         let mut app = app();
