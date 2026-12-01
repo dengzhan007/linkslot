@@ -45,13 +45,16 @@ P2 / P3 / P4：
 
 日志
 ----
-- 联机日志：instances\PC*\linkSlot\Logs\linkSlot.log
+- 一键收集：双击 `collect-logs.bat`，会在包目录生成
+  `linkSlot-4p-logs-<时间>.zip`，里面含四台的：
+  host_trace.log、linkSlot/Logs/*.log、设备名等配置。
+  直接把 zip 发出来即可。
+- 联机日志：instances\PC*\linkSlot\Logs\linkSlot.log（本包默认 debug 级别）
 - 主机状态：instances\PC*\host_trace.log（每 2 秒一行：
-  t / published / taken / pause / room / client / size）
+  t / published / taken / pause / room / client / cap / peers / ready / paired / size）
 
-如果出现「主机窗口停在旧画面」，把出问题那台的 `host_trace.log`
-最后 20 行发出来即可：`pause=` 说明核心是否被暂停，`published/taken`
-说明帧有没有在产出和消费。
+如果出现「主机窗口停在旧画面」，跑一次 `collect-logs.bat` 发 zip 即可：
+`pause=` 说明核心是否被暂停，`published/taken` 说明帧有没有在产出和消费。
 
 版本
 ----

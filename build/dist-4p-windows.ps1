@@ -70,9 +70,13 @@ $stem = [System.IO.Path]::GetFileNameWithoutExtension($Rom)
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $sd 'linkSlot\Config\last-run.txt'), "cart=$stem`r`nlinked=0`r`n", $utf8)
 [System.IO.File]::WriteAllText((Join-Path $sd 'linkSlot\Config\device_name.txt'), "PC1`r`n", $utf8)
+# 测试包默认开 debug 日志，联机过程的问题才能从日志里看出来。
+[System.IO.File]::WriteAllText((Join-Path $sd 'linkSlot\Config\log_level.txt'), "debug`r`n", $utf8)
 
 Copy-Item 'build\4p\start-4p.ps1' $out
 Copy-Item 'build\4p\start-4p.bat' $out
+Copy-Item 'build\4p\collect-logs.ps1' $out
+Copy-Item 'build\4p\collect-logs.bat' $out
 Copy-Item 'build\4p\README-四开.txt' $out
 
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'licenses') | Out-Null

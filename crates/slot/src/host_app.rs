@@ -126,14 +126,19 @@ impl Slot {
             return;
         };
         let (published, taken) = self.frontend.frame_counters();
+        let app = self.frontend.app();
         let line = format!(
-            "t={} published={} taken={} pause={:?} room={} client={:?} size={:?}",
+            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} size={:?}",
             self.ticks,
             published,
             taken,
             self.frontend.pause_reason(),
             self.frontend.room_started(),
-            self.frontend.app().link_client_id(),
+            app.link_client_id(),
+            app.link_capacity(),
+            app.room_peers().len(),
+            app.room_ready_count(),
+            app.link_paired(),
             window
         );
         let path = std::path::PathBuf::from(root).join("host_trace.log");
