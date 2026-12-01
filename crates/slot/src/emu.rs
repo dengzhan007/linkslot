@@ -1408,7 +1408,8 @@ impl Worker {
                 flush_outbound(&mut transport, &link);
                 self.publish(&*core, core.video_xrgb8888());
                 let linked_now = self.shared.linked.load(Ordering::Relaxed);
-                if linked_now != 0 && linked_now % 120 == 0 {
+                let published_now = self.shared.published.load(Ordering::Relaxed);
+                if published_now % 120 == 0 {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
                     for byte in video.iter().step_by(64) {
@@ -1418,7 +1419,7 @@ impl Worker {
                     crate::link_log::debug(format!(
                         "room: video sig={sig:016x} bytes={} linked={linked_now} published={}",
                         video.len(),
-                        self.shared.published.load(Ordering::Relaxed)
+                        published_now
                     ));
                 }
                 self.frame_done(served);
