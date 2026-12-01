@@ -1119,6 +1119,7 @@ impl Worker {
                 let began = Instant::now();
                 let mut ran = 0u32;
                 let (mut skipped, mut drawn) = (None::<Duration>, Duration::ZERO);
+                let mut video_probe = 0u32;
                 loop {
                     ran += 1;
                     let last = ran >= ceiling || cost.last(began.elapsed(), budget);
@@ -1407,6 +1408,20 @@ impl Worker {
                 }
                 flush_outbound(&mut transport, &link);
                 self.publish(&*core, core.video_xrgb8888());
+                video_probe = video_probe.wrapping_add(1);
+                if video_probe % 120 == 0 {
+                    let video = core.video_xrgb8888();
+                    let mut sig = 0xcbf2_9ce4_8422_2325u64;
+                    for byte in video.iter().step_by(64) {
+                        sig ^= *byte as u64;
+                        sig = sig.wrapping_mul(0x100_0000_01b3);
+                    }
+                    crate::link_log::debug(format!(
+                        "room: video sig={sig:016x} bytes={} linked={}",
+                        video.len(),
+                        self.shared.linked.load(Ordering::Relaxed)
+                    ));
+                }
                 self.frame_done(served);
 
                 // Record during fast forward too.  This used to be gated on
