@@ -329,6 +329,11 @@ impl Session {
         self.emu.as_ref().map_or(0, EmuHandle::frames_taken)
     }
 
+    /// Why the core is currently paused, for the host trace log.
+    pub fn pause_reason(&self) -> Option<&'static str> {
+        self.speed_note
+    }
+
     /// Whether the hold-to-rewind key is down.  The emu thread is told this
     /// every frame; exposed for tests and diagnostics.
     pub fn rewinding(&self) -> bool {

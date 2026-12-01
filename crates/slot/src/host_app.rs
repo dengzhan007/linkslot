@@ -48,6 +48,7 @@ struct Slot {
     input: HostInput,
     last_frame: Instant,
     room_started_was: bool,
+    ticks: u64,
 }
 
 impl Slot {
@@ -58,6 +59,7 @@ impl Slot {
             input: HostInput::new(),
             last_frame: Instant::now(),
             room_started_was: false,
+            ticks: 0,
         }
     }
 
@@ -105,9 +107,42 @@ impl Slot {
             self.frontend.restart();
         }
         self.room_started_was = self.frontend.room_started();
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks % 120 == 0 {
+            self.trace(window);
+        }
         if self.frontend.powering_off() {
             self.frontend.poweroff();
             events.exit();
+        }
+    }
+
+    /// Append one status line to `<root>/host_trace.log` twice a second.  A
+    /// report of "the host window stopped" then carries the pause reason and
+    /// the frame counters instead of a guess.
+    fn trace(&self, window: (u32, u32)) {
+        use std::io::Write;
+        let Some(root) = std::env::var_os("SLOT_ROOT") else {
+            return;
+        };
+        let (published, taken) = self.frontend.frame_counters();
+        let line = format!(
+            "t={} published={} taken={} pause={:?} room={} client={:?} size={:?}",
+            self.ticks,
+            published,
+            taken,
+            self.frontend.pause_reason(),
+            self.frontend.room_started(),
+            self.frontend.app().link_client_id(),
+            window
+        );
+        let path = std::path::PathBuf::from(root).join("host_trace.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{line}");
         }
     }
 }

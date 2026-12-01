@@ -4157,6 +4157,17 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app().room_started()
     }
 
+    pub fn pause_reason(&self) -> Option<&'static str> {
+        self.session.pause_reason()
+    }
+
+    pub fn frame_counters(&self) -> (u64, u64) {
+        (
+            self.session.frames_published(),
+            self.session.frames_taken(),
+        )
+    }
+
     pub fn app(&self) -> &crate::app::App {
         self.session.app()
     }
