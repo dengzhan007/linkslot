@@ -1413,7 +1413,13 @@ impl Worker {
                 self.publish(&*core, core.video_xrgb8888());
                 let linked_now = self.shared.linked.load(Ordering::Relaxed);
                 let published_now = self.shared.published.load(Ordering::Relaxed);
-                if published_now % 120 == 0 {
+                // Sample on the shared linked frame, so every machine logs the
+                // same frame number and their state signatures can be compared.
+                static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(u64::MAX);
+                let bucket = linked_now / 120;
+                let sample = PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
+                if sample {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
                     for byte in video.iter().step_by(64) {
