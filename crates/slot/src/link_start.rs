@@ -80,6 +80,9 @@ pub enum LinkFail {
     /// The other end cannot switch right now (read-only card, write in
     /// flight, one-cart card).
     PeerBusy,
+    /// This end kept failing to open its own listener: another copy is almost
+    /// certainly already hosting on the same port.
+    HostBusy,
 }
 
 impl LinkStep {
@@ -105,7 +108,7 @@ impl LinkStep {
 }
 
 impl LinkFail {
-    pub const SHOWN: [LinkFail; 8] = [
+    pub const SHOWN: [LinkFail; 9] = [
         LinkFail::Radio,
         LinkFail::NobodyCame,
         LinkFail::PeerVanished,
@@ -114,6 +117,7 @@ impl LinkFail {
         LinkFail::MissingRom,
         LinkFail::PeerMissingRom,
         LinkFail::PeerDeclined,
+        LinkFail::HostBusy,
     ];
 
     pub fn shown(self) -> Option<usize> {
@@ -132,6 +136,7 @@ impl LinkFail {
             LinkFail::PeerMissingRom => "对方没有这张卡",
             LinkFail::PeerDeclined => "对方没有切换",
             LinkFail::PeerBusy => "对方现在无法切换",
+            LinkFail::HostBusy => "端口被占用：这台机器上可能已经有一个主机在等待",
         }
     }
 }

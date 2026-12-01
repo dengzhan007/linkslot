@@ -56,6 +56,15 @@ use crate::web::WebServer;
 use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
+/// How many times a host may fail to arm its listener before the pair is
+/// declared dead (a port another copy holds fails instantly, forever).
+const LINK_REARM_LIMIT: u8 = 5;
+
+/// Backoff before the next host arm: 500 ms doubling to 8 s.
+fn link_rearm_delay(fails: u8) -> Millis {
+    500u64 << (fails.saturating_sub(1).min(4))
+}
+
 const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
 /// Anything before 2020 is a dead RTC, not a real user clock.  Fall back to the
 /// firmware's build timestamp until Wi-Fi SNTP supplies the real time.
@@ -2235,6 +2244,9 @@ pub struct App {
     repairing: bool,
     act_at: Millis,
     last_input_at: Millis,
+    /// Consecutive host arm failures, and when the next attempt is due.
+    link_rearm_fails: u8,
+    link_rearm_at: Option<Millis>,
     /// The arcade link whitelist as loaded for this card: the built-in table
     /// plus the platform pack file and the whitelist mod. Hosting it here keeps
     /// `arcade_link()` (called every frame) off the filesystem.
@@ -3093,6 +3105,8 @@ impl App {
             link_band_faces: Vec::new(),
             link_band_blocks: Vec::new(),
             last_role: LinkRow::Host,
+            link_rearm_fails: 0,
+            link_rearm_at: None,
             arcade_links: slot_store::arcade_link::ArcadeLinks::builtin(),
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -22724,6 +22738,15 @@ impl App {
         if self.link_client_id() != Some(0) || !self.link_active() || self.starting.is_some() {
             return;
         }
+        // The session asks for a re-arm every frame while no transport is
+        // live; the backoff has to live here or it is bypassed.  Without it a
+        // port another copy holds re-arms at frame rate.
+        if let Some(at) = self.link_rearm_at {
+            if self.now() < at {
+                return;
+            }
+            self.link_rearm_at = None;
+        }
         crate::link_log::debug("host: re-arming the listener");
         // A two-machine cabinet keeps the transport it was linked over: the
         // desktop host sits on the LAN, and falling back to Hotspot here would
@@ -22876,6 +22899,8 @@ impl App {
         if !self.ensure_wifi_for_match() {
             return;
         }
+        self.link_rearm_fails = 0;
+        self.link_rearm_at = None;
         self.wifi_activity_started();
         // The single-machine path (FC/SFC/MD) first: its link is a session.
         // There is no core option to seed and no serial line to name, so the
@@ -23099,6 +23124,10 @@ impl App {
                         crate::link_log::debug(format!(
                             "transport established client_id={client_id}"
                         ));
+                        // A working pair starts with a clean slate for the
+                        // host re-arm budget.
+                        self.link_rearm_fails = 0;
+                        self.link_rearm_at = None;
                         let host_ready = client_id == 0 && self.link_active();
                         let (role, worked) = self.working_role(client_id);
                         self.game_menu = Some(GameMenu::Linked {
@@ -23128,9 +23157,33 @@ impl App {
                         ));
                         if client_id == 0 && self.link_active() {
                             // The host did not see a joiner (or the listener hit a
-                            // transient radio error).  The session is still open, so
-                            // keep the host badge and arm the next listener instead of
-                            // showing a dead "failed" page.
+                            // transient radio error).  Keep the host badge and arm
+                            // the next listener, but back off: a port another copy
+                            // already holds fails instantly, and re-arming at once
+                            // turned that into a once-per-frame storm.
+                            self.link_rearm_fails = self.link_rearm_fails.saturating_add(1);
+                            if self.link_rearm_fails > LINK_REARM_LIMIT {
+                                crate::link_log::warn(format!(
+                                    "host: giving up after {} arms",
+                                    self.link_rearm_fails
+                                ));
+                                self.link_rearm_fails = 0;
+                                self.link_rearm_at = None;
+                                self.end_link();
+                                let (role, worked) = self.working_role(0);
+                                self.game_menu = Some(GameMenu::Failed {
+                                    role,
+                                    fail: LinkFail::HostBusy,
+                                    worked,
+                                    since: self.now(),
+                                });
+                                return;
+                            }
+                            let delay = link_rearm_delay(self.link_rearm_fails);
+                            crate::link_log::debug(format!(
+                                "host: re-arm in {delay} ms (attempt {})",
+                                self.link_rearm_fails
+                            ));
                             let (role, worked) = self.working_role(0);
                             self.game_menu = Some(GameMenu::Linked {
                                 role,
@@ -23138,7 +23191,7 @@ impl App {
                                 since: self.now(),
                                 opened: false,
                             });
-                            self.ensure_host_waiting();
+                            self.link_rearm_at = Some(self.now() + delay);
                             return;
                         }
                         let (role, worked) = self.working_role(client_id);
@@ -24706,6 +24759,19 @@ mod notice_tests {
 
     /// A whitelisted cabinet opens the host/join screen; anything else is
     /// refused with the "this game cannot link" toast and no menu.
+    /// A host that cannot arm must back off instead of retrying every frame,
+    /// and give up with a readable reason rather than spinning for ever.
+    #[test]
+    fn a_host_rearm_backs_off_and_then_gives_up() {
+        assert_eq!(link_rearm_delay(1), 500);
+        assert_eq!(link_rearm_delay(2), 1_000);
+        assert_eq!(link_rearm_delay(3), 2_000);
+        assert_eq!(link_rearm_delay(4), 4_000);
+        assert_eq!(link_rearm_delay(5), 8_000);
+        assert_eq!(link_rearm_delay(9), 8_000, "the delay is capped");
+        assert!(LINK_REARM_LIMIT >= 3, "give up, do not spin");
+    }
+
     #[test]
     fn the_link_menu_follows_the_arcade_whitelist() {
         let mut app = App::new(Vec::new());
