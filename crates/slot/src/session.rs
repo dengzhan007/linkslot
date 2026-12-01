@@ -669,7 +669,10 @@ impl Session {
         // seconds, so a divergence shows up in the two logs instead of a
         // silently different picture.
         if let Some(emu) = &self.emu {
-            emu.set_link_probe(self.app.link_active() && self.app.arcade_link());
+            emu.set_link_probe(
+                self.app.link_active()
+                    && (self.app.arcade_link() || self.app.single_machine_link()),
+            );
         }
         self.bridge_link(|app| app.update(dt));
         if let Some(emu) = &self.emu {

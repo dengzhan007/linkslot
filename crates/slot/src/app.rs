@@ -22609,6 +22609,7 @@ impl App {
         match menu {
             GameMenu::Pick(role) => match action {
                 Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right) => {
+                    crate::link_log::debug(format!("menu: pick role {role:?} -> other"));
                     self.last_role = role.other();
                     self.game_menu = Some(GameMenu::Pick(role.other()));
                 }

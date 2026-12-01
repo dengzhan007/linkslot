@@ -1322,17 +1322,13 @@ impl Worker {
                                             // diverged and only a fresh state can bring
                                             // them back together.
                                             if let Some((frame, peer)) = cable::decode_sig(&buf) {
-                                                if let Some((_, ours)) =
-                                                    sig_history.iter().find(|(f, _)| *f == frame)
-                                                {
-                                                    if *ours != peer {
-                                                        crate::link_log::warn(format!(
-                                                            "link: desync at frame {frame}: ours={ours:016x} peer={peer:016x}"
-                                                        ));
-                                                        self.shared
-                                                            .link_resync
-                                                            .store(true, Ordering::Relaxed);
-                                                    }
+                                                if let Some(ours) = sig_conflict(&sig_history, frame, peer) {
+                                                    crate::link_log::warn(format!(
+                                                        "link: desync at frame {frame}: ours={ours:016x} peer={peer:016x}"
+                                                    ));
+                                                    self.shared
+                                                        .link_resync
+                                                        .store(true, Ordering::Relaxed);
                                                 }
                                                 continue;
                                             }
@@ -1519,7 +1515,14 @@ impl Worker {
                 // frames; taking the larger covers both.
                 static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(u64::MAX);
-                let bucket = linked_now.max(published_now) / 120;
+                // A live cable or room counts linked; solo play counts presents.
+                // Sampling on the shared counter is what makes two machines log
+                // the very same frame number.
+                let bucket = if linked_now != 0 {
+                    linked_now / 120
+                } else {
+                    published_now / 120
+                };
                 // Sample every frame for the first four seconds of a room, so a
                 // divergence can be pinned to the exact shared frame; afterwards
                 // sample twice a second.
@@ -2073,6 +2076,21 @@ impl TickRate {
     }
 }
 
+/// Our own signature for `frame`, when it disagrees with the peer's.  `None`
+/// means "either it matches or that frame is already out of history": only a
+/// known mismatch may pull the cable down.
+fn sig_conflict(
+    history: &std::collections::VecDeque<(u64, u64)>,
+    frame: u64,
+    peer: u64,
+) -> Option<u64> {
+    history
+        .iter()
+        .find(|(known, _)| *known == frame)
+        .map(|(_, ours)| *ours)
+        .filter(|ours| *ours != peer)
+}
+
 fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
     for _ in 0..cap {
         let Some(packet) = transport.try_recv() else {
@@ -2100,6 +2118,19 @@ fn frame_input(input: ButtonMask, turbo: bool, direct_xy: bool, frame: u32) -> B
 mod tests {
     use super::*;
     use slot_retro::LoopbackLink;
+
+    /// The desync check must fire on a real disagreement, and stay quiet for a
+    /// matching frame or one that already left the history.
+    #[test]
+    fn only_a_known_state_mismatch_counts_as_desync() {
+        let mut history = std::collections::VecDeque::new();
+        history.push_back((120u64, 0xaaaa_u64));
+        history.push_back((240, 0xbbbb));
+
+        assert_eq!(sig_conflict(&history, 240, 0xbbbb), None, "same signature");
+        assert_eq!(sig_conflict(&history, 240, 0xcccc), Some(0xbbbb), "mismatch");
+        assert_eq!(sig_conflict(&history, 999, 0xcccc), None, "unknown frame");
+    }
 
     const PANEL: Duration = Duration::from_micros(16_760);
 
