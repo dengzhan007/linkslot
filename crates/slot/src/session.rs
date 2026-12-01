@@ -1880,6 +1880,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 wire.send(NETPACKET_RELIABLE, &start_packet);
             }
             if let Some(emu) = &self.emu {
+                // The host has to run the same hardware as the joiners, or the
+                // two sides diverge on the very first frame: the joiners poll
+                // four Famicom pads while a host that never turned the extra
+                // ports on keeps reading two.
+                if self.app.link_capacity().is_four() {
+                    emu.enable_four_player(true);
+                }
                 emu.begin_room_host(ready, self.link_pairing());
                 self.room_attached = true;
                 self.link_attached = true;
