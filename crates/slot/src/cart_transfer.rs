@@ -1512,14 +1512,37 @@ mod tests {
     }
 
     fn pair() -> (Transfer, Transfer) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let host = std::thread::spawn(move || TcpLink::host("127.0.0.1", port));
-        std::thread::sleep(Duration::from_millis(80));
-        let client = TcpLink::join("127.0.0.1", port).unwrap();
-        let host = host.join().unwrap().unwrap();
-        (attached(host), attached(client))
+        // Port reuse races with the other tests' ephemeral sockets: the OS can
+        // hand the just-released port to someone else before our side binds,
+        // and the old helper then failed the whole test on `EADDRINUSE`.  Try
+        // a few fresh ports, each with a short accept bound so a lost race
+        // does not leave a thread waiting for the 60 s default.
+        for attempt in 0..20 {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let cancel = crate::link_net::Cancel::new();
+            let host = std::thread::spawn(move || {
+                TcpLink::host_until("127.0.0.1", port, Duration::from_millis(300), &cancel)
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            match TcpLink::join("127.0.0.1", port) {
+                Ok(client) => match host.join().expect("host thread") {
+                    Ok(host) => return (attached(host), attached(client)),
+                    // A stranger took the port between release and bind: the
+                    // client talked to them, so drop it and try a fresh one.
+                    Err(_) => continue,
+                },
+                Err(error) if attempt == 19 => {
+                    let _ = host.join();
+                    panic!("no local pair after 20 fresh ports: {error}");
+                }
+                Err(_) => {
+                    let _ = host.join();
+                }
+            }
+        }
+        unreachable!("the loop returns or panics")
     }
 
     fn source_cart(root: &Path) -> Cart {
