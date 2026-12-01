@@ -1418,7 +1418,11 @@ impl Worker {
                 static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(u64::MAX);
                 let bucket = linked_now / 120;
-                let sample = PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
+                // Sample every frame for the first four seconds of a room, so a
+                // divergence can be pinned to the exact shared frame; afterwards
+                // sample twice a second.
+                let sample = linked_now <= 240
+                    || PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
                 if sample {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
