@@ -22708,7 +22708,10 @@ impl App {
             return;
         }
         crate::link_log::debug("host: re-arming the listener");
-        let network = if self.single_machine_link() {
+        // A two-machine cabinet keeps the transport it was linked over: the
+        // desktop host sits on the LAN, and falling back to Hotspot here would
+        // re-arm on an interface the peer cannot reach.
+        let network = if self.single_machine_link() || self.arcade_link() {
             self.link_network
         } else {
             LinkTransport::Hotspot
