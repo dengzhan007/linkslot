@@ -1179,9 +1179,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         };
         let recorded = slot_store::core_for(&self.root, stem);
         let core = slot_store::core_for_platform(&self.root, stem, platform);
-        if recorded != core && !recorded.is_available(&self.root) {
-            // The selected_core record outlived its extension pack.  Keep the
-            // record (reinstall restores it) but say why this launch changed.
+        // Only a *recorded* core that no longer exists is worth a toast.  A
+        // fresh card has no record at all, and `core_for` then answers with the
+        // default core — which on an arcade/NeoGeo card is simply not installed,
+        // so warning there claimed "core missing" for a launch that was fine.
+        let has_record = slot_store::read_selected_cores(&self.root).contains_key(stem);
+        if has_record && recorded != core && !recorded.is_available(&self.root) {
             self.app.note_missing_core();
         }
         let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
