@@ -8200,9 +8200,11 @@ impl App {
 
     /// The live 2P/4P status page shown by the link admin screen.
     pub fn link_status_view(&self) -> Option<slot_ui::link_status::LinkStatusView> {
+        // Every linked pair gets the card page, not only the single-machine
+        // cables: GBA's netpacket link is just as much "two seats, one cart"
+        // and used to fall through to the plain text admin page.
         if self.link.is_none()
             || self.link_client_id().is_none()
-            || !self.single_machine_link()
             || !matches!(self.utility, Some((3, _)))
         {
             return None;
@@ -11489,7 +11491,7 @@ impl App {
             accent[2] as f32 / 255.0,
             alpha,
         ];
-        let edge = slot_ui::transfer_docket::PAPER_EDGE;
+        let edge = slot_ui::switch_style::surface_border();
         let edge = [
             edge[0] as f32 / 255.0,
             edge[1] as f32 / 255.0,
@@ -24615,6 +24617,19 @@ mod notice_tests {
         let joiner = linked_app(1).link_status_view().expect("joiner status");
         assert_eq!(joiner.seats[0].name, "客厅机");
         assert_eq!(joiner.seats[1].name, "本机 P2");
+    }
+
+    /// A GBA link is two seats on one cart just like the single-machine
+    /// cables; it used to fall through to the text admin page instead.
+    #[test]
+    fn a_gba_pair_gets_the_card_page_too() {
+        let mut app = linked_app(0);
+        app.platform = Platform::Gba;
+        app.core = Core::Mgba;
+        let view = app.link_status_view().expect("gba status");
+        assert_eq!(view.seats.len(), 2);
+        assert_eq!(view.seats[0].name, "本机 P1");
+        assert_eq!(view.seats[1].name, "客厅机");
     }
 
     #[test]
