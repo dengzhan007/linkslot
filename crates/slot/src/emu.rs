@@ -1423,7 +1423,7 @@ impl Worker {
                 // sample twice a second.
                 let sample = linked_now <= 240
                     || PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
-                if sample {
+                if sample && std::env::var_os("SLOT_LINK_PROBE").is_some() {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
                     for byte in video.iter().step_by(64) {

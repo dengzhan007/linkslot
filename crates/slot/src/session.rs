@@ -1711,9 +1711,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         self.room_announced = Some((own.rom, own.core));
-        if self.app.link_client_id() == Some(0) && !self.room_wires.is_empty() {
+        if self.app.link_client_id() == Some(0)
+            && !self.room_wires.is_empty()
+            && !self.app.room_started()
+        {
             // After a host cart switch the room page was closed by the eject;
-            // bring it back once the replacement cart is running.
+            // bring it back once the replacement cart is running.  Once the
+            // room has started it must stay closed: reopening it here ate the
+            // host's first in-game A press and made the host press twice.
             self.app.show_room_panel();
         }
         let device = self

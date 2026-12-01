@@ -51,10 +51,23 @@ P2 / P3 / P4：
   直接把 zip 发出来即可。
 - 联机日志：instances\PC*\linkSlot\Logs\linkSlot.log（本包默认 debug 级别）
 - 主机状态：instances\PC*\host_trace.log（每 2 秒一行：
-  t / published / taken / pause / room / client / cap / peers / ready / paired / size）
+  t / published / taken / pause / speed / room / client / cap / peers / ready / dib / src）
 
-如果出现「主机窗口停在旧画面」，跑一次 `collect-logs.bat` 发 zip 即可：
-`pause=` 说明核心是否被暂停，`published/taken` 说明帧有没有在产出和消费。
+深度排查
+--------
+需要逐帧比对联机帧时，先在命令行设置环境变量再启动：
+
+    set SLOT_LINK_PROBE=1
+    start-4p.bat
+
+开启后日志里会多出每帧的 `room: video sig=… state sig=…`（前 240 帧逐帧）。
+默认关闭，不写这些行。
+
+已知状态
+--------
+- 4 人联机：四台逐帧状态一致（1561 帧比对 0 差异）。
+- 主机按一次 A 即开始房间并进入游戏，不需要按两次。
+- 掌机端与本包共用同一套联机代码，修复同样生效（真机尚未实测）。
 
 版本
 ----
