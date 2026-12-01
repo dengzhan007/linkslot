@@ -122,6 +122,10 @@ pub trait RetroCore: Send {
     fn video_ptr(&self) -> usize {
         0
     }
+    /// Width, height and pitch of the last picture the core handed over.
+    fn video_geom(&self) -> (u32, u32, usize) {
+        (0, 0, 0)
+    }
     /// Turn the Famicom's third and fourth pads on after the core is loaded.
     ///
     /// A joiner may have opened the cart before the host told it this is a

@@ -1440,8 +1440,9 @@ impl Worker {
                         Err(_) => "err".to_string(),
                     };
                     crate::link_log::debug(format!(
-                        "room: video sig={sig:016x} state sig={state_sig} epoch={} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
+                        "room: video sig={sig:016x} state sig={state_sig} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
                         core.video_epoch(),
+                        core.video_geom(),
                         core.video_ptr()
                     ));
                 }
