@@ -1604,6 +1604,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         for (seat, frame) in frames {
             if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
+                // Once the room has started the seat is settled: a late SEAT
+                // must not knock the joiner back to the room page.
+                if self.room_remote_start || self.app.room_started() {
+                    crate::link_log::debug(format!(
+                        "room: ignoring seat packet assigned={assigned} after start"
+                    ));
+                    continue;
+                }
                 crate::link_log::debug(format!(
                     "room: seat packet assigned={assigned} capacity={capacity}"
                 ));
@@ -1737,6 +1745,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 .iter()
                 .map(|peer| crate::cable::RoomRosterEntry {
                     seat: peer.seat,
+                    ready: peer.ready,
                     name: peer.name.clone().unwrap_or_default(),
                     game: peer
                         .game

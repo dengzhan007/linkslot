@@ -269,6 +269,8 @@ pub fn decode_seat_lost(buf: &[u8]) -> Option<u8> {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RoomRosterEntry {
     pub seat: u8,
+    /// Whether this seat pressed A on its room page.
+    pub ready: bool,
     pub name: String,
     pub game: String,
 }
@@ -282,6 +284,7 @@ pub fn roster_packet(entries: &[RoomRosterEntry]) -> Vec<u8> {
     out.push(entries.len().min(4) as u8);
     for entry in entries.iter().take(4) {
         out.push(entry.seat);
+        out.push(u8::from(entry.ready));
         let name = entry.name.as_bytes();
         let name = &name[..name.len().min(ROSTER_NAME_MAX)];
         out.push(name.len() as u8);
@@ -304,6 +307,8 @@ pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
     for _ in 0..count {
         let seat = *buf.get(at)?;
         at += 1;
+        let ready = *buf.get(at)? != 0;
+        at += 1;
         let name_len = *buf.get(at)? as usize;
         at += 1;
         let name = std::str::from_utf8(buf.get(at..at + name_len)?).ok()?.to_string();
@@ -312,7 +317,12 @@ pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
         at += 1;
         let game = std::str::from_utf8(buf.get(at..at + game_len)?).ok()?.to_string();
         at += game_len;
-        out.push(RoomRosterEntry { seat, name, game });
+        out.push(RoomRosterEntry {
+            seat,
+            ready,
+            name,
+            game,
+        });
     }
     (at == buf.len()).then_some(out)
 }
@@ -844,11 +854,13 @@ mod tests {
         let entries = vec![
             RoomRosterEntry {
                 seat: 2,
+                ready: true,
                 name: "客厅机".into(),
                 game: "Mario".into(),
             },
             RoomRosterEntry {
                 seat: 3,
+                ready: false,
                 name: String::new(),
                 game: "Contra".into(),
             },

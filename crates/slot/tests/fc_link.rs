@@ -295,6 +295,7 @@ fn a_joiner_roster_fills_the_other_seats() {
     a.begin_link(2);
     a.apply_room_roster(&[slot::cable::RoomRosterEntry {
         seat: 1,
+        ready: true,
         name: "客厅机".into(),
         game: "Mario".into(),
     }]);

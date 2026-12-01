@@ -8595,22 +8595,24 @@ impl App {
 
     /// The joiner learned its seat and the host's room size.
     pub fn set_room_seat(&mut self, seat: u8, capacity: u8) {
-        if let Some(session) = &mut self.link {
-            session.client_id = seat as u16;
-            session.capacity = if capacity >= 4 {
-                LinkCapacity::Four
-            } else {
-                LinkCapacity::Two
-            };
-        }
-        self.link_client_id_set(seat);
-        self.link_capacity = if capacity >= 4 {
+        let next_capacity = if capacity >= 4 {
             LinkCapacity::Four
         } else {
             LinkCapacity::Two
         };
+        // The host keeps the SEAT packet on the wire; only a real change may
+        // reset the room.  Without this a SEAT arriving right after ROOM_START
+        // flipped `room_started` back to false and pinned the joiner on the
+        // room page while the host was already playing.
+        let changed = self.link_client_id() != Some(seat as u16) || self.link_capacity != next_capacity;
+        if let Some(session) = &mut self.link {
+            session.client_id = seat as u16;
+            session.capacity = next_capacity;
+        }
+        self.link_client_id_set(seat);
+        self.link_capacity = next_capacity;
         crate::link_log::debug(format!("room: seat assigned={seat} capacity={capacity}"));
-        if capacity >= 4 {
+        if capacity >= 4 && changed {
             self.room_ready = false;
             self.room_started = false;
             if self.link_active() && matches!(self.phase, Phase::Playing { .. }) {
@@ -8675,10 +8677,11 @@ impl App {
                 name: (!entry.name.is_empty()).then(|| entry.name.clone()),
                 game: None,
                 game_name: (!entry.game.is_empty()).then(|| entry.game.clone()),
-                ready: previous
-                    .iter()
-                    .find(|(seat, _)| *seat == entry.seat)
-                    .is_some_and(|(_, ready)| *ready),
+                ready: entry.ready
+                    || previous
+                        .iter()
+                        .find(|(seat, _)| *seat == entry.seat)
+                        .is_some_and(|(_, ready)| *ready),
             })
             .collect();
         session.peers.sort_by_key(|peer| peer.seat);
