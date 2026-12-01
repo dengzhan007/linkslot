@@ -186,6 +186,10 @@ struct Shared {
     /// Log a video/state signature every two seconds: set when a two-machine
     /// link wants the lockstep watchdog on (arcade), never for solo play.
     link_probe: AtomicBool,
+    /// The latest save-state signature, and the cable frame it belongs to.
+    /// Both ends number cable frames the same way, so the two can be compared.
+    sig_frame: AtomicU64,
+    sig_value: AtomicU64,
     locked: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
@@ -306,6 +310,8 @@ impl EmuHandle {
             peer_mismatch: AtomicBool::new(false),
             driven: AtomicBool::new(false),
         link_probe: AtomicBool::new(false),
+        sig_frame: AtomicU64::new(0),
+        sig_value: AtomicU64::new(0),
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
@@ -509,6 +515,13 @@ impl EmuHandle {
     pub fn set_driven(&self, driven: bool) {
         self.shared.driven.store(driven, Ordering::Relaxed);
         self.shared.clocked.notify_all();
+    }
+
+    /// The save-state signature this end last recorded, with its cable frame.
+    pub fn state_sig(&self) -> Option<(u64, u64)> {
+        let frame = self.shared.sig_frame.load(Ordering::Relaxed);
+        let value = self.shared.sig_value.load(Ordering::Relaxed);
+        (frame != 0 && value != 0).then_some((frame, value))
     }
 
     /// Turn the lockstep watchdog on while a two-machine link runs: it logs a
@@ -908,6 +921,11 @@ impl Worker {
         let mut cable_said = Instant::now();
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
+        // The last few state signatures we sent, so a peer's signature for the
+        // same frame can be compared after it arrives.
+        const SIG_HISTORY: usize = 8;
+        let mut sig_history: std::collections::VecDeque<(u64, u64)> =
+            std::collections::VecDeque::with_capacity(SIG_HISTORY);
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
@@ -1298,6 +1316,26 @@ impl Worker {
                                                 self.shared.link_resync.store(true, Ordering::Relaxed);
                                                 continue;
                                             }
+                                            // The peer's save-state signature: compare it
+                                            // with ours at the same cable frame.  A
+                                            // mismatch means the two cores have silently
+                                            // diverged and only a fresh state can bring
+                                            // them back together.
+                                            if let Some((frame, peer)) = cable::decode_sig(&buf) {
+                                                if let Some((_, ours)) =
+                                                    sig_history.iter().find(|(f, _)| *f == frame)
+                                                {
+                                                    if *ours != peer {
+                                                        crate::link_log::warn(format!(
+                                                            "link: desync at frame {frame}: ours={ours:016x} peer={peer:016x}"
+                                                        ));
+                                                        self.shared
+                                                            .link_resync
+                                                            .store(true, Ordering::Relaxed);
+                                                    }
+                                                }
+                                                continue;
+                                            }
                                             let accepted = c.accept(&buf);
                                             if cable_rx + cable_tx < 40 {
                                                 cable_rx += 1;
@@ -1505,16 +1543,32 @@ impl Worker {
                                 s ^= *byte as u64;
                                 s = s.wrapping_mul(0x100_0000_01b3);
                             }
-                            format!("{s:016x}")
+                            Some(s)
                         }
-                        Err(_) => "err".to_string(),
+                        Err(_) => None,
                     };
+                    let shown = state_sig.map_or("err".to_string(), |s| format!("{s:016x}"));
                     crate::link_log::debug(format!(
-                        "link: probe video={sig:016x} state={state_sig} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
+                        "link: probe video={sig:016x} state={shown} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
                         core.video_epoch(),
                         core.video_geom(),
                         core.video_ptr()
                     ));
+                    // A two-machine link swaps its state signature every two
+                    // seconds so the two ends can catch a silent divergence.
+                    if let Some(state) = state_sig {
+                        if linked_now != 0 && linked_now % 120 == 0 {
+                            self.shared.sig_frame.store(linked_now, Ordering::Relaxed);
+                            self.shared.sig_value.store(state, Ordering::Relaxed);
+                            sig_history.push_back((linked_now, state));
+                            while sig_history.len() > SIG_HISTORY {
+                                sig_history.pop_front();
+                            }
+                            if let Some(t) = transport.as_deref_mut() {
+                                t.send(NETPACKET_RELIABLE, &cable::sig_packet(linked_now, state));
+                            }
+                        }
+                    }
                 }
                 self.frame_done(served);
 

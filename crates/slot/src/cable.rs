@@ -58,6 +58,11 @@ const KIND_ROOM_START: u8 = 0x27;
 /// Host → joiner: a paused picture/state snapshot for the room page.  This is
 /// separate from the cable `KIND_STATE` stream, which belongs to a live link.
 const KIND_ROOM_PREVIEW: u8 = 0x28;
+/// Both ways, once every two seconds: the save-state signature at a lockstep
+/// frame.  Two ends that disagree there have silently diverged.
+const KIND_SIG: u8 = 0x29;
+/// `[kind, frame (8), signature (8)]`
+pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -571,6 +576,28 @@ pub fn is_resync(buf: &[u8]) -> bool {
     buf.first() == Some(&KIND_RESYNC)
 }
 
+/// One end's save-state signature at a lockstep frame.
+pub fn sig_packet(frame: u64, sig: u64) -> [u8; SIG_LEN] {
+    let mut out = [0u8; SIG_LEN];
+    out[0] = KIND_SIG;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    out[9..17].copy_from_slice(&sig.to_le_bytes());
+    out
+}
+
+pub fn is_sig(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_SIG)
+}
+
+pub fn decode_sig(buf: &[u8]) -> Option<(u64, u64)> {
+    if buf.len() != SIG_LEN || buf[0] != KIND_SIG {
+        return None;
+    }
+    let frame = u64::from_le_bytes(buf[1..9].try_into().ok()?);
+    let sig = u64::from_le_bytes(buf[9..17].try_into().ok()?);
+    Some((frame, sig))
+}
+
 pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = state
         .chunks(CHUNK)
@@ -847,6 +874,18 @@ mod tests {
 
         assert!(is_control(&room_end_packet()));
         assert!(is_room_end(&room_end_packet()));
+    }
+
+    #[test]
+    fn a_state_signature_round_trips() {
+        let packet = sig_packet(4321, 0x0123_4567_89ab_cdef);
+        assert!(is_sig(&packet));
+        assert!(
+            !is_control(&packet),
+            "a signature is cable traffic, not a session control frame"
+        );
+        assert_eq!(decode_sig(&packet), Some((4321, 0x0123_4567_89ab_cdef)));
+        assert!(decode_sig(&[KIND_SIG, 1, 2]).is_none());
     }
 
     #[test]

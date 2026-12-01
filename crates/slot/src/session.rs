@@ -2414,6 +2414,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 // that follows already starts from a fresh state, so replaying
                 // it would only make the new cable detach again.
                 crate::link_log::debug("link: dropped a stale re-arm request");
+            } else if crate::cable::is_sig(frame) {
+                // A live cable compares signatures itself; one that arrives
+                // between games describes a cable that no longer exists.
+                crate::link_log::debug("link: dropped a stale state signature");
             } else {
                 // A cable frame that beat the attach: keep it so the hand-over
                 // can replay it. Losing a one-shot hello used to freeze a
