@@ -1623,7 +1623,19 @@ impl Worker {
                 *cable = None;
                 *transport = None;
                 let payload = match core.serialize() {
-                    Ok(state) => cable::single_payload(&state, core.save_ram().as_deref()),
+                    Ok(state) => {
+                        let mut sig = 0xcbf2_9ce4_8422_2325u64;
+                        for byte in state.iter() {
+                            sig ^= *byte as u64;
+                            sig = sig.wrapping_mul(0x100_0000_01b3);
+                        }
+                        crate::link_log::debug(format!(
+                            "room: host state bytes={} sig={:016x}",
+                            state.len(),
+                            sig
+                        ));
+                        cable::single_payload(&state, core.save_ram().as_deref())
+                    }
                     Err(error) => {
                         crate::link_log::warn(format!(
                             "room: the core would not serialize: {error}"

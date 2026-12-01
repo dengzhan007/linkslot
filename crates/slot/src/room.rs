@@ -361,6 +361,15 @@ impl RoomClient {
                     self.failed = true;
                     return ClientStep::Failed;
                 };
+                let mut sig = 0xcbf2_9ce4_8422_2325u64;
+                for byte in cart_state.iter() {
+                    sig ^= *byte as u64;
+                    sig = sig.wrapping_mul(0x100_0000_01b3);
+                }
+                crate::link_log::debug(format!(
+                    "room: client seat={} state sig={:016x}",
+                    self.seat, sig
+                ));
                 if core.unserialize(&cart_state).is_err() {
                     self.failed = true;
                     return ClientStep::Failed;

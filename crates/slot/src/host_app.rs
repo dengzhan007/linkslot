@@ -169,11 +169,12 @@ impl Slot {
         let (published, taken) = self.frontend.frame_counters();
         let app = self.frontend.app();
         let line = format!(
-            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} dib={:016x} src={:016x} rebuilds={} size={:?}",
+            "t={} published={} taken={} pause={:?} speed={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} dib={:016x} src={:016x} rebuilds={} size={:?}",
             self.ticks,
             published,
             taken,
             self.frontend.pause_reason(),
+            self.frontend.observed_speed(),
             self.frontend.room_started(),
             app.link_client_id(),
             app.link_capacity(),

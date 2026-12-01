@@ -4176,6 +4176,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.source_hash
     }
 
+    /// The speed the emulator thread reports it is actually running at.
+    pub fn observed_speed(&self) -> Option<crate::emu::Speed> {
+        self.session.observed_speed()
+    }
+
     pub fn frame_counters(&self) -> (u64, u64) {
         (
             self.session.frames_published(),
