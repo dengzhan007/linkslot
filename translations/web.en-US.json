@@ -618,6 +618,7 @@
     "web.mod.category.info": "Game info",
     "web.mod.category.tool": "Data tools",
     "web.mod.category.theme": "Appearance",
+    "web.mod.category.config": "Configuration",
     "web.mod.category.other": "Other",
     "web.mods.summary": "Mods: {total} · Enabled: {enabled}",
     "web.mods.empty_summary": "No mods yet; press Import to install a complete mod package.",

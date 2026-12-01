@@ -618,6 +618,7 @@
     "web.mod.category.info": "游戏资料",
     "web.mod.category.tool": "数据维护",
     "web.mod.category.theme": "外观",
+    "web.mod.category.config": "配置",
     "web.mod.category.other": "其他",
     "web.mods.summary": "共 {total} 个 mod · 已启用 {enabled} 个",
     "web.mods.empty_summary": "还没有 mod；请点击「导入」安装完整 mod 包。",

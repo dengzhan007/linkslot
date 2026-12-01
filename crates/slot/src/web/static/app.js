@@ -8198,6 +8198,7 @@
     { key: 'info', labelKey: 'web.mod.category.info' },
     { key: 'tool', labelKey: 'web.mod.category.tool' },
     { key: 'theme', labelKey: 'web.mod.category.theme' },
+    { key: 'config', labelKey: 'web.mod.category.config' },
     { key: 'other', labelKey: 'web.mod.category.other' }
   ];
 

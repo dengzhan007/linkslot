@@ -236,6 +236,9 @@ struct DatSet {
 }
 
 fn parse(bytes: &[u8], platform: Platform) -> Result<Catalog, String> {
+    // Windows editors and PowerShell write a UTF-8 BOM by default; serde_json
+    // rejects it at column 1.  Strip it instead of degrading the whole catalog.
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let file: DatFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if file.sets.len() > MAX_SETS {
         return Err(format!(

@@ -2235,6 +2235,10 @@ pub struct App {
     repairing: bool,
     act_at: Millis,
     last_input_at: Millis,
+    /// The arcade link whitelist as loaded for this card: the built-in table
+    /// plus the platform pack file and the whitelist mod. Hosting it here keeps
+    /// `arcade_link()` (called every frame) off the filesystem.
+    arcade_links: slot_store::arcade_link::ArcadeLinks,
     root: Option<PathBuf>,
     state: SlotState,
     vol_before: Vec<(u8, bool, Millis)>,
@@ -3089,6 +3093,7 @@ impl App {
             link_band_faces: Vec::new(),
             link_band_blocks: Vec::new(),
             last_role: LinkRow::Host,
+            arcade_links: slot_store::arcade_link::ArcadeLinks::builtin(),
             link_choices: HashMap::new(),
             link_loaded: None,
             link_reload: None,
@@ -3358,6 +3363,7 @@ impl App {
         let mut app = App::new(carts);
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
+        app.reload_arcade_links();
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
@@ -6719,6 +6725,7 @@ impl App {
     /// browse sets, not only the cart labels.
     fn refresh_library_after_web(&mut self) {
         self.reload_shelves();
+        self.reload_arcade_links();
     }
 
     pub fn face_cart(&self, shelf: usize, index: usize) -> Option<&Cart> {
@@ -6941,7 +6948,17 @@ impl App {
             && self.core == Core::Fbneo
             && self
                 .seated()
-                .is_some_and(slot_store::arcade_link::supports_two_player)
+                .is_some_and(|stem| self.arcade_links.supports_two_player(stem))
+    }
+
+    /// Re-read the whitelist extensions (platform pack + whitelist mod).  Cheap
+    /// enough to call when packs or mods change, far too expensive per frame —
+    /// `arcade_link` reads the cached copy.
+    pub fn reload_arcade_links(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.arcade_links = slot_store::arcade_link::ArcadeLinks::load(&root);
     }
 
     pub fn link_kind(&self) -> LinkKind {
