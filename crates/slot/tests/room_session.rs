@@ -39,6 +39,14 @@ impl Queue {
             .unwrap_or_else(|error| error.into_inner())
             .len()
     }
+
+    fn any(&self, pred: impl Fn(&[u8]) -> bool) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|frame| pred(frame))
+    }
 }
 
 struct End {
@@ -393,7 +401,12 @@ fn two_sessions_share_a_four_pad_room() {
 }
 
 /// Hand the host a joiner wire, mark the seat ready and start the room, then
-/// step both ends until both have stepped frames.  Shared by the tests below.
+/// step both ends until the room is running on both sides.
+///
+/// "Running" is the armed flag, polled: the worker sets it from the room's
+/// state each iteration, and a finished room keeps it false until the next
+/// attach.  Frame counts are cumulative per worker, so a second room could
+/// pass an absolute-count check before it ever started.
 fn arm_room(host: &mut Pass, join: &mut Pass) {
     let (mut host_wire, join_wire) = wire_pair();
     host_wire.send(
@@ -406,15 +419,12 @@ fn arm_room(host: &mut Pass, join: &mut Pass) {
     host.session.app_mut().start_room();
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while host
-        .session
-        .emu()
-        .map_or(true, |emu| emu.linked_frames() < 10)
-        || join
-            .session
-            .emu()
-            .map_or(true, |emu| emu.linked_frames() < 10)
-    {
+    loop {
+        let armed = host.session.emu().is_some_and(|emu| emu.link_armed())
+            && join.session.emu().is_some_and(|emu| emu.link_armed());
+        if armed {
+            return;
+        }
         assert!(
             Instant::now() < deadline,
             "the room stalled at host {:?} / join {:?}",
@@ -424,6 +434,22 @@ fn arm_room(host: &mut Pass, join: &mut Pass) {
         host.step();
         host.session.app_mut().start_room();
         join.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Wait until the worker has really processed `end_link`: the armed flag
+/// belongs to the worker and a fresh session may otherwise read the previous
+/// room's value before the command lands.
+fn wait_unlinked(pass: &mut Pass, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pass.session.emu().is_some_and(|emu| emu.link_armed()) {
+        assert!(
+            Instant::now() < deadline,
+            "{what}: the emulator never released the room"
+        );
+        pass.step();
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -467,6 +493,10 @@ fn a_room_that_ended_from_the_menu_does_not_block_the_next_one() {
             host.step();
             join.step();
         }
+        // The worker owns the room; wait for it to actually let go before the
+        // next round, or the next room could read the previous one's flags.
+        wait_unlinked(&mut host, "the host");
+        wait_unlinked(&mut join, "the joiner");
     }
 
     if let Some(old) = old_core {
@@ -564,19 +594,24 @@ fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
     );
     host.session.app_mut().room_peer_ready(1);
     host.session.app_mut().start_room();
-    // One host pass announces the game and starts the room runtime, which
-    // sends its cable hello, seat and state down this wire.
+    // The joiner speaks first, so the host knows which cart the seat is on and
+    // really attaches; otherwise the host only repeats the announcement and
+    // has no room runtime yet.
+    join.step();
+    // Now one host pass starts the room and sends START plus the host's hello,
+    // seat and state down the joiner's wire — all before the joiner steps.
     host.step();
     let settle = Instant::now() + Duration::from_secs(5);
-    let mut seen = usize::MAX;
-    while seen != to_joiner.len() {
+    while !to_joiner.any(|frame| slot::cable::decode_hello(frame).is_some()) {
         assert!(
             Instant::now() < settle,
-            "the host never sent its cable traffic"
+            "the host never sent its cable hello"
         );
-        seen = to_joiner.len();
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(2));
     }
+    // The state chunks follow the hello from the same command; give them a
+    // moment to land so the whole batch is present when the joiner drains.
+    std::thread::sleep(Duration::from_millis(100));
 
     // Rebuild the joiner's batch so the start and the host's cable frames all
     // arrive in the same drain: exactly the window that used to lose them.
@@ -590,7 +625,12 @@ fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
         }
     }
     let game_start = game_start.expect("the host never announced the game");
-    assert!(!batch.is_empty(), "the host sent no cable frames to replay");
+    assert!(
+        batch
+            .iter()
+            .any(|frame| slot::cable::decode_hello(frame).is_some()),
+        "the host's room runtime never sent its hello"
+    );
     to_joiner.push(&game_start);
     to_joiner.push(&slot::cable::room_start_packet());
     for frame in &batch {
@@ -601,11 +641,7 @@ fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
     // hello/state to the room runtime, or both ends sit in `Waiting` forever.
     join.step();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while join
-        .session
-        .emu()
-        .map_or(true, |emu| emu.linked_frames() < 10)
-    {
+    while !join.session.emu().is_some_and(|emu| emu.link_armed()) {
         assert!(
             Instant::now() < deadline,
             "the start batch's cable frames never reached the room runtime"
