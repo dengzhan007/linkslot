@@ -2381,7 +2381,7 @@ impl Frontend {
                     &format!("{}%", view.percent),
                     140.0,
                     32.0,
-                    slot_ui::transfer_docket::PAPER_INK,
+                    slot_ui::switch_style::ink(),
                 );
                 if percent.w > 0 && percent.h > 0 {
                     let tex = compositor.create_texture(percent.w, percent.h, &percent.rgba);
@@ -2399,7 +2399,7 @@ impl Frontend {
                     ),
                     220.0,
                     10.0,
-                    slot_ui::transfer_docket::PAPER_DIM,
+                    slot_ui::switch_style::ink_dim(),
                 );
                 if bytes.w > 0 && bytes.h > 0 {
                     let tex = compositor.create_texture(bytes.w, bytes.h, &bytes.rgba);

@@ -155,7 +155,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
 fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
     let empty = seat.state == RoomSeatState::Empty;
     if empty {
-        sw::fill_round(face, x, y, CARD_W, CARD_H, CARD_RADIUS, [0x20, 0x20, 0x24, 0xFF]);
+        sw::fill_round(face, x, y, CARD_W, CARD_H, CARD_RADIUS, sw::surface());
         draw_empty_border(face, x, y);
     } else {
         // Two fills make a 2 px accent ring on the host / local seat without a
@@ -205,7 +205,7 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
         let fill = if seat.accent {
             seat_colour_dim(seat.seat)
         } else {
-            [0x3A, 0x3A, 0x42, 0xFF]
+            sw::surface_border()
         };
         sw::fill_round(face, tx, y + 18.0, w, 22.0, 11.0, fill);
         draw_centred(face, &seat.tag, 12.0, tx + w / 2.0, y + 29.0, sw::ink());
@@ -221,7 +221,7 @@ fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {
 }
 
 fn draw_empty_border(face: &mut UndoFace, x: f32, y: f32) {
-    let colour = [0x4A, 0x4A, 0x54, 0xFF];
+    let colour = sw::surface_border();
     let (dash, gap) = (7.0, 5.0);
     let mut px = x;
     while px < x + CARD_W {

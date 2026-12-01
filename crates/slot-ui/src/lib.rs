@@ -84,8 +84,7 @@ pub use cart::{
 };
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use conflict::{
-    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView, SAV_ACCENT,
-    STATE_ACCENT,
+    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;

@@ -38,12 +38,13 @@ pub const BADGE_CENTRE: (f32, f32) = (596.0, 140.0);
 pub const BADGE_PX: u32 = 24;
 pub const ARROW_PX: u32 = 8;
 
-pub const PAPER: [u8; 4] = [0x26, 0x26, 0x2b, 255];
-pub const PAPER_BORDER: [u8; 4] = [0x3a, 0x3a, 0x42, 255];
-pub const PAPER_EDGE: [u8; 4] = [0x3a, 0x3a, 0x42, 255];
-pub const PAPER_INK: [u8; 3] = [0xf4, 0xf4, 0xf1];
-pub const PAPER_DIM: [u8; 3] = [0xa6, 0xa6, 0xad];
-pub const PAPER_FAINT: [u8; 3] = [0x74, 0x74, 0x7c];
+/// 卡面底色、描边、正文全部走主题 token：这张卡以前自带一套写死的深炭色
+/// PAPER* 常量，浅色主题下会成为一块黑卡。
+const FAINT: [u8; 3] = [0x74, 0x74, 0x7c];
+
+fn rgba(c: [u8; 3]) -> [u8; 4] {
+    [c[0], c[1], c[2], 255]
+}
 pub const HOST_DOT: [u8; 4] = [0x66, 0xe2, 0xba, 255];
 pub const JOIN_DOT: [u8; 4] = [0x8a, 0xc8, 0xff, 255];
 
@@ -198,7 +199,7 @@ fn draw_device(face: &mut UndoFace, x: f32, host: bool) {
         18,
         4.0,
         [0x1a, 0x1a, 0x1e, 255],
-        Some([PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255]),
+        Some(rgba(sw::ink())),
     );
     blit(face, &icon, x as i32, 144);
     sw::fill_round(
@@ -208,7 +209,7 @@ fn draw_device(face: &mut UndoFace, x: f32, host: bool) {
         15.0,
         1.0,
         0.0,
-        [PAPER_INK[0], PAPER_INK[1], PAPER_INK[2], 255],
+        rgba(sw::ink()),
     );
     sw::fill_round(
         face,
@@ -217,7 +218,7 @@ fn draw_device(face: &mut UndoFace, x: f32, host: bool) {
         11.0,
         1.0,
         0.0,
-        [PAPER_DIM[0], PAPER_DIM[1], PAPER_DIM[2], 255],
+        rgba(sw::ink_dim()),
     );
     dot(
         face,
@@ -231,7 +232,7 @@ fn draw_device(face: &mut UndoFace, x: f32, host: bool) {
 /// The card, header and every line that does not change with the percentage.
 pub fn docket_face(view: &DocketView) -> crate::CartFace {
     let mut face = blank(DOCKET_W, DOCKET_H);
-    let card = sw::rounded_face(DOCKET_W, DOCKET_H, 12.0, PAPER, Some(PAPER_BORDER));
+    let card = sw::rounded_face(DOCKET_W, DOCKET_H, 12.0, sw::surface(), Some(sw::surface_border()));
     blit(&mut face, &card, 0, 0);
 
     // Header: red spine, title, content chip, hairline.
@@ -247,9 +248,9 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         36.0,
         12.0,
         26.0,
-        PAPER_INK,
+        sw::ink(),
     );
-    let chip = sw::rounded_face(80, 20, 10.0, sw::surface(), Some(PAPER_BORDER));
+    let chip = sw::rounded_face(80, 20, 10.0, sw::surface(), Some(sw::surface_border()));
     blit(&mut face, &chip, 456, 16);
     crate::keyboard::draw_box(
         &mut face,
@@ -260,9 +261,9 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         16.0,
         80.0,
         20.0,
-        PAPER_DIM,
+        sw::ink_dim(),
     );
-    sw::fill_round(&mut face, 24.0, 48.0, 512.0, 1.0, 0.0, PAPER_EDGE);
+    sw::fill_round(&mut face, 24.0, 48.0, 512.0, 1.0, 0.0, sw::surface_border());
 
     // Status, role, and the waiting sub-line.
     dot(&mut face, 27.0, 70.0, 3.0, accent4);
@@ -275,7 +276,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         38.0,
         62.0,
         20.0,
-        PAPER_INK,
+        sw::ink(),
     );
     if matches!(view.flow, DocketFlow::Waiting) {
         crate::keyboard::draw_left(
@@ -287,12 +288,12 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
             40.0,
             80.0,
             14.0,
-            PAPER_DIM,
+            sw::ink_dim(),
         );
     }
 
     // Game thumbnail frame (the app pastes the cart face inside) and name.
-    let frame = sw::rounded_face(64, 38, 4.0, [0x1d, 0x1d, 0x22, 255], Some(PAPER_EDGE));
+    let frame = sw::rounded_face(64, 38, 4.0, [0x1d, 0x1d, 0x22, 255], Some(sw::surface_border()));
     blit(&mut face, &frame, 24, 98);
     crate::keyboard::draw_left(
         &mut face,
@@ -303,7 +304,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         100.0,
         96.0,
         24.0,
-        PAPER_INK,
+        sw::ink(),
     );
     crate::keyboard::draw_left(
         &mut face,
@@ -314,32 +315,32 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         100.0,
         120.0,
         16.0,
-        PAPER_DIM,
+        sw::ink_dim(),
     );
 
     // Two devices, one link, and the role dots.  The app paints the direction
     // arrow and the moving data dot on this line.
     draw_device(&mut face, 24.0, view.host);
     draw_device(&mut face, 506.0, !view.host);
-    crate::keyboard::draw_text(&mut face, view.role_local, 9.5, 24.0, 166.0, PAPER_DIM);
-    draw_right(&mut face, view.role_peer, 9.5, 536.0, 166.0, PAPER_DIM);
+    crate::keyboard::draw_text(&mut face, view.role_local, 9.5, 24.0, 166.0, sw::ink_dim());
+    draw_right(&mut face, view.role_peer, 9.5, 536.0, 166.0, sw::ink_dim());
     if matches!(view.flow, DocketFlow::Waiting) {
-        dashed(&mut face, 62.0, 153.0, 436.0, PAPER_EDGE);
+        dashed(&mut face, 62.0, 153.0, 436.0, sw::surface_border());
     } else {
-        sw::fill_round(&mut face, 62.0, 153.0, 436.0, 1.0, 0.0, PAPER_EDGE);
+        sw::fill_round(&mut face, 62.0, 153.0, 436.0, 1.0, 0.0, sw::surface_border());
     }
 
     // Progress track; the app paints the red fill on top.
     if matches!(view.flow, DocketFlow::Waiting) {
-        dashed(&mut face, 116.0, 191.5, 420.0, PAPER_EDGE);
+        dashed(&mut face, 116.0, 191.5, 420.0, sw::surface_border());
     } else {
-        sw::fill_round(&mut face, 116.0, 190.0, 420.0, 4.0, 2.0, PAPER_EDGE);
+        sw::fill_round(&mut face, 116.0, 190.0, 420.0, 4.0, 2.0, sw::surface_border());
     }
 
     // Manifest: two explicit, equal-width groups.
-    sw::fill_round(&mut face, 24.0, 234.0, 512.0, 1.0, 0.0, PAPER_EDGE);
-    crate::keyboard::draw_text(&mut face, view.group_cart, 9.5, 24.0, 222.0, PAPER_FAINT);
-    crate::keyboard::draw_text(&mut face, view.group_save, 9.5, 300.0, 222.0, PAPER_FAINT);
+    sw::fill_round(&mut face, 24.0, 234.0, 512.0, 1.0, 0.0, sw::surface_border());
+    crate::keyboard::draw_text(&mut face, view.group_cart, 9.5, 24.0, 222.0, FAINT);
+    crate::keyboard::draw_text(&mut face, view.group_save, 9.5, 300.0, 222.0, FAINT);
 
     let cart_note = if view.cart.is_empty() {
         if view.partial_note.is_empty() {
@@ -361,7 +362,7 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
     ];
     for (assets, x, right, note) in groups {
         if let Some(note) = note {
-            crate::keyboard::draw_text(&mut face, note, 10.0, x + 16.0, 242.0, PAPER_FAINT);
+            crate::keyboard::draw_text(&mut face, note, 10.0, x + 16.0, 242.0, FAINT);
             continue;
         }
         for (index, asset) in assets.iter().take(4).enumerate() {
@@ -375,9 +376,9 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
                 x + 16.0,
                 y - 1.0,
                 16.0,
-                PAPER_DIM,
+                sw::ink_dim(),
             );
-            draw_right(&mut face, asset.size, 9.5, right, y + 1.0, PAPER_FAINT);
+            draw_right(&mut face, asset.size, 9.5, right, y + 1.0, FAINT);
         }
     }
 
@@ -391,9 +392,9 @@ pub fn docket_face(view: &DocketView) -> crate::CartFace {
         24.0,
         320.0,
         12.0,
-        PAPER_FAINT,
+        FAINT,
     );
-    draw_right(&mut face, "LINKSLOT", 8.0, 536.0, 320.0, PAPER_FAINT);
+    draw_right(&mut face, "LINKSLOT", 8.0, 536.0, 320.0, FAINT);
 
     cart(face)
 }
@@ -406,7 +407,7 @@ pub fn check_face() -> crate::CartFace {
         &mut face,
         &[(2.5, 5.2), (4.4, 7.2), (8.0, 3.2)],
         1.25,
-        PAPER_INK,
+        sw::ink(),
     );
     cart(face)
 }
@@ -425,7 +426,7 @@ pub fn badge_face() -> crate::CartFace {
         n as f32 / 2.0,
         [accent[0], accent[1], accent[2], 255],
     );
-    stroke(&mut face, &[(6.5, 12.5), (10.5, 17.0), (18.0, 7.5)], 1.6, PAPER_INK);
+    stroke(&mut face, &[(6.5, 12.5), (10.5, 17.0), (18.0, 7.5)], 1.6, sw::ink());
     cart(face)
 }
 
@@ -485,7 +486,9 @@ mod tests {
         assert_eq!((face.w, face.h), (DOCKET_W, DOCKET_H));
         assert_eq!(alpha(&face, 0, 0), 0);
         let at = ((160 * face.w + 280) * 4) as usize;
-        assert_eq!(&face.rgba[at..at + 3], &PAPER[..3]);
+        // 卡面必须是主题的 surface（浅色主题下会自动变成近白的纸面）。
+        let surface = sw::surface();
+        assert_eq!(&face.rgba[at..at + 3], &surface[..3]);
     }
 
     #[test]

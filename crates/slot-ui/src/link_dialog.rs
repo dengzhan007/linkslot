@@ -205,24 +205,31 @@ mod tests {
     }
 
     /// The keys belong to the bar at the bottom, not to the button labels: a
-    /// cream keycap row must be there (it was missing, and the A/B letters were
-    /// baked into the buttons instead).
+    /// keycap row must be there (it was missing, and the A/B letters were baked
+    /// into the buttons instead).  The cap fill is the theme's `ink()`, so the
+    /// row also survives a light theme.
     #[test]
     fn the_dialog_ends_in_a_keycap_bar() {
         let face = end_link(Language::ZhCn);
         let top = ((OUT_H - DIALOG_H as u32) / 2 + 250) as usize;
-        let mut cream = 0;
+        let ink = sw::ink();
+        let mut caps = 0;
         for y in top..top + 24 {
             for x in 0..OUT_W as usize {
                 let at = (y * OUT_W as usize + x) * 4;
-                if face.rgba[at] == 0xf6 && face.rgba[at + 1] == 0xf4 && face.rgba[at + 3] > 0 {
-                    cream += 1;
+                if face.rgba[at] == ink[0] && face.rgba[at + 1] == ink[1] && face.rgba[at + 3] > 0 {
+                    caps += 1;
                 }
             }
         }
         assert!(
-            cream > 400,
-            "the dialog has no keycap bar at its bottom edge: {cream} cream pixels"
+            caps > 400,
+            "the dialog has no keycap bar at its bottom edge: {caps} cap pixels"
         );
+        // 而且键帽必须和卡片区分得开：纸本主题下 ink() 是深色、surface() 是近白。
+        let surface = sw::surface();
+        let contrast = (ink[0] as i32 - surface[0] as i32).abs()
+            + (ink[1] as i32 - surface[1] as i32).abs();
+        assert!(contrast > 60, "the keycap fill is too close to the card: {contrast}");
     }
 }

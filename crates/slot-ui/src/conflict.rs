@@ -14,10 +14,16 @@ use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
 
-/// Console Flat conflict accent; no second green state colour.
-pub const SAV_ACCENT: [u8; 4] = [0xc4, 0x3b, 0x32, 0xff];
-/// Red accent of the instant-save (state) conflict page.
-pub const STATE_ACCENT: [u8; 4] = [0xc4, 0x3b, 0x32, 0xff];
+/// 强调色走主题：Warm 下就是原来的 `#C43B32`，Paper 下换成黄铜。
+fn sav_accent() -> [u8; 4] {
+    let [r, g, b] = sw::accent();
+    [r, g, b, 0xff]
+}
+
+/// 即时存档页用同一支强调色（Console Flat 不引入第二种绿）。
+fn state_accent() -> [u8; 4] {
+    sav_accent()
+}
 
 /// One conflict page.  `All` is the unified two-unit page shown only when both
 /// units conflict.
@@ -139,8 +145,8 @@ impl ConflictView {
     fn accent(&self) -> [u8; 4] {
         match self.page {
             ConflictPage::All => sw::surface_border(),
-            ConflictPage::State => STATE_ACCENT,
-            ConflictPage::Sav => SAV_ACCENT,
+            ConflictPage::State => state_accent(),
+            ConflictPage::Sav => sav_accent(),
         }
     }
 
@@ -185,8 +191,7 @@ const SIDE: f32 = CARD_X;
 /// must never show through a conflict page.
 pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
-    kb::fill(&mut face, 0.0, 0.0, OUT_W as f32, OUT_H as f32, [0x0d, 0x0d, 0x0f, 255]);
-    let x = 48.0;
+        let x = 48.0;
     let y = 32.0;
     let w = 624.0;
     let h = 400.0;
@@ -368,11 +373,11 @@ fn draw_direction_choices(
 }
 
 fn accent_ink() -> [u8; 4] {
-    SAV_ACCENT
+    sav_accent()
 }
 
 fn accent_rgb() -> [u8; 3] {
-    [SAV_ACCENT[0], SAV_ACCENT[1], SAV_ACCENT[2]]
+    [sav_accent()[0], sav_accent()[1], sav_accent()[2]]
 }
 
 fn modal_unit_row(
@@ -385,7 +390,7 @@ fn modal_unit_row(
     unit: &ConflictUnitView,
 ) {
     sw::fill_round(face, x, y, w, h, 10.0, sw::surface_border());
-    sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, [0x1d, 0x1d, 0x22, 0xff]);
+    sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, sw::surface());
     sw::fill_round(face, x + 10.0, y + (h - 30.0) / 2.0, 3.0, 30.0, 2.0, accent_ink());
     kb::draw_left(face, label, 22.0, 16.0, 132.0, x + 24.0, y, h, sw::ink());
     // The two info lines share the row's left inset and are centred as a block,
@@ -421,7 +426,7 @@ fn draw_tabs(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         }
         kb::draw_box(face, text, 18.0, 12.0, x + check, TAB_Y, w - check, TAB_H, ink);
         if *page == view.page {
-            let colour = if locked { sw::surface_border() } else { STATE_ACCENT };
+            let colour = if locked { sw::surface_border() } else { state_accent() };
             sw::fill_round(face, x + 8.0, TAB_UNDERLINE_Y, w - 16.0, 3.0, 1.5, colour);
         }
         x += w + 4.0;
@@ -494,9 +499,9 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
     for (index, page) in [ConflictPage::State, ConflictPage::Sav].into_iter().enumerate() {
         let y = CONTENT_Y + index as f32 * 132.0;
         let accent = if matches!(page, ConflictPage::State) {
-            STATE_ACCENT
+            state_accent()
         } else {
-            SAV_ACCENT
+            sav_accent()
         };
         card(face, SIDE, y, CARD_W, 118.0, accent, false);
         let Some(unit) = view.unit(page) else {
@@ -565,7 +570,7 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
 }
 
 fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
-    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, STATE_ACCENT, true);
+    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, state_accent(), true);
     let y = CONTENT_Y;
     kb::draw_left(
         face,
@@ -631,7 +636,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         SIDE + CARD_W - 150.0,
         y + 30.0,
         view.direction,
-        STATE_ACCENT,
+        state_accent(),
     );
     kb::draw_box(
         face,
@@ -647,7 +652,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
 }
 
 fn draw_sav_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
-    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, SAV_ACCENT, true);
+    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, sav_accent(), true);
     let y = CONTENT_Y;
     draw_sav_icon(face, SIDE + 24.0, y + 36.0);
     let text_x = SIDE + 172.0;
@@ -715,7 +720,7 @@ fn draw_sav_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         SIDE + CARD_W - 150.0,
         y + 30.0,
         view.direction,
-        SAV_ACCENT,
+        sav_accent(),
     );
     kb::draw_box(
         face,
@@ -736,9 +741,9 @@ fn draw_sav_icon(face: &mut UndoFace, x: f32, y: f32) {
     sw::fill_round(face, x, y, 118.0, 124.0, 12.0, [0x0b, 0x3b, 0x34, 0xff]);
     sw::fill_round(face, x + 1.0, y + 1.0, 116.0, 122.0, 11.0, [0x08, 0x2a, 0x26, 0xff]);
     // Battery shell.
-    sw::fill_round(face, x + 22.0, y + 18.0, 54.0, 28.0, 5.0, SAV_ACCENT);
+    sw::fill_round(face, x + 22.0, y + 18.0, 54.0, 28.0, 5.0, sav_accent());
     sw::fill_round(face, x + 25.0, y + 21.0, 48.0, 22.0, 4.0, [0x08, 0x2a, 0x26, 0xff]);
-    sw::fill_round(face, x + 78.0, y + 26.0, 7.0, 12.0, 2.0, SAV_ACCENT);
+    sw::fill_round(face, x + 78.0, y + 26.0, 7.0, 12.0, 2.0, sav_accent());
     // Charge bars.
     for i in 0..3 {
         sw::fill_round(
@@ -748,7 +753,7 @@ fn draw_sav_icon(face: &mut UndoFace, x: f32, y: f32) {
             10.0,
             14.0,
             2.0,
-            SAV_ACCENT,
+            sav_accent(),
         );
     }
     kb::draw_box(

@@ -171,13 +171,13 @@ fn dot_row(face: &mut UndoFace, x0: f32, y: f32, x1: f32) {
     let mut x = x0;
     while x < x1 {
         let end = (x + 6.0).min(x1);
-        line(face, x, y, end, y, [0x4A, 0x4A, 0x54, 0xFF]);
+        line(face, x, y, end, y, sw::surface_border());
         x += 11.0;
     }
 }
 
 fn info_block(face: &mut UndoFace, view: &LinkStatusView, y: f32, h: f32, columns: usize) {
-    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, h, 12.0, [0x1F, 0x1F, 0x25, 0xFF]);
+    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, h, 12.0, sw::surface());
     kb::draw_text(face, "连接信息", 13.0, SIDE + 18.0, y + 16.0, sw::ink_dim());
     let col_w = 326.0;
     for (index, (label, value)) in view.info.iter().take(4).enumerate() {
@@ -191,7 +191,7 @@ fn info_block(face: &mut UndoFace, view: &LinkStatusView, y: f32, h: f32, column
 }
 
 fn info_strip(face: &mut UndoFace, view: &LinkStatusView, y: f32) {
-    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, 48.0, 12.0, [0x1F, 0x1F, 0x25, 0xFF]);
+    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, 48.0, 12.0, sw::surface());
     kb::draw_text(face, "连接信息", 11.0, SIDE + 18.0, y + 17.0, sw::ink_dim());
     let mut x = SIDE + 112.0;
     for (label, value) in view.info.iter().take(4) {
@@ -203,7 +203,7 @@ fn info_strip(face: &mut UndoFace, view: &LinkStatusView, y: f32) {
 
 fn status_line(face: &mut UndoFace, view: &LinkStatusView, y: f32) {
     sw::fill_round(face, SIDE + 2.0, y + 5.0, 6.0, 6.0, 3.0, [0x5B, 0xD6, 0xA2, 0xFF]);
-    kb::draw_text(face, &view.status, 13.0, SIDE + 18.0, y, [0xCD, 0xCD, 0xD4]);
+    kb::draw_text(face, &view.status, 13.0, SIDE + 18.0, y, sw::ink_dim());
 }
 
 fn action_button(face: &mut UndoFace, view: &LinkStatusView, y: f32) {

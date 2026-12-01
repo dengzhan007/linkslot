@@ -1464,7 +1464,7 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
     quick_text_face_at(
         row.label(lang),
         if lit {
-            [0x1B, 0x1B, 0x1E]
+            switch_style::ink_selected()
         } else {
             switch_style::ink()
         },
@@ -1480,9 +1480,9 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
     quick_text_face_at(
         text,
         if lit {
-            [0x3A, 0x3A, 0x40]
+            switch_style::ink_selected_dim()
         } else {
-            [0xA6, 0xA6, 0xAD]
+            switch_style::ink_dim()
         },
         17.0,
         13.0,
@@ -1536,7 +1536,7 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
 /// a design preview can ask for 136px and get the same edges the panel shows at
 /// 34px instead of an enlargement of a small raster.
 pub fn quick_icon_face_at(row: QuickRow, lit: bool, size: u32) -> crate::cart::CartFace {
-    let ink = if lit { [0x1B, 0x1B, 0x1E] } else { switch_style::ink() };
+    let ink = if lit { switch_style::ink_selected() } else { switch_style::ink() };
     let tile = crate::menu_icon::glyph(row.menu_icon(), row.menu_badge(), ink, size);
     crate::cart::CartFace {
         rgba: tile.rgba,
@@ -1578,9 +1578,9 @@ pub fn quick_caret_face(right: bool) -> UndoFace {
 pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
     let glyph = if right { '\u{f0da}' } else { '\u{f0d9}' };
     let ink = if lit {
-        [0x6C, 0x6C, 0x72]
+        switch_style::ink_selected_dim()
     } else {
-        [0xA6, 0xA6, 0xAD]
+        switch_style::ink_dim()
     };
     let (Some(symbols), Some(label)) = (crate::icon::symbols_font(), text::label_font()) else {
         return UndoFace {
@@ -1639,7 +1639,7 @@ pub fn quick_background_face() -> UndoFace {
         h: OUT_H,
     };
     for px in face.rgba.chunks_exact_mut(4) {
-        px.copy_from_slice(&[0x1B, 0x1B, 0x1E, 0xFF]);
+        px.copy_from_slice(&switch_style::bg());
     }
     face
 }
@@ -1699,7 +1699,7 @@ impl QuickMenu<'_> {
             y: 40.0,
             w: OUT_W as f32 - 56.0,
             h: 1.0,
-            colour: colour([0x3A, 0x3A, 0x42, 255]),
+            colour: colour(switch_style::surface_border()),
         });
         let Some(faces) = self.faces else {
             return;
@@ -1744,7 +1744,7 @@ impl QuickMenu<'_> {
                     y: y + 14.0,
                     w: 3.0,
                     h: 26.0,
-                    colour: colour([0xC4, 0x3B, 0x32, 255]),
+                    colour: colour([switch_style::accent()[0], switch_style::accent()[1], switch_style::accent()[2], 255]),
                 });
             }
             if let Some(&(tex, w, h)) = faces.icons.get(row.index()).map(|f| &f[state]) {
