@@ -49,6 +49,9 @@ struct Slot {
     last_frame: Instant,
     room_started_was: bool,
     ticks: u64,
+    /// Cheap hash of the last presented bitmap, so the trace can tell a stale
+    /// window from a stale composition.
+    frame_hash: u64,
 }
 
 impl Slot {
@@ -60,6 +63,7 @@ impl Slot {
             last_frame: Instant::now(),
             room_started_was: false,
             ticks: 0,
+            frame_hash: 0,
         }
     }
 
@@ -89,6 +93,12 @@ impl Slot {
             let began = Instant::now();
             let pixels = compositor.read_default_frame(window);
             surface.present_rgba(window.0, window.1, &pixels);
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for byte in pixels.iter().step_by(32) {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+            self.frame_hash = hash;
             slot::latency::swapped(began.elapsed().as_secs_f64() * 1000.0);
         }
         #[cfg(not(windows))]
@@ -128,7 +138,7 @@ impl Slot {
         let (published, taken) = self.frontend.frame_counters();
         let app = self.frontend.app();
         let line = format!(
-            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} size={:?}",
+            "t={} published={} taken={} pause={:?} room={} client={:?} cap={:?} peers={} ready={} paired={} dib={:016x} size={:?}",
             self.ticks,
             published,
             taken,
@@ -139,6 +149,7 @@ impl Slot {
             app.room_peers().len(),
             app.room_ready_count(),
             app.link_paired(),
+            self.frame_hash,
             window
         );
         let path = std::path::PathBuf::from(root).join("host_trace.log");

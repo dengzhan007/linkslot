@@ -215,6 +215,8 @@ mod gdi {
         fn EndPaint(hwnd: Hwnd, paint: *const PaintStruct) -> i32;
         fn InvalidateRect(hwnd: Hwnd, rect: *const [i32; 4], erase: i32) -> i32;
         fn UpdateWindow(hwnd: Hwnd) -> i32;
+        fn GetDC(hwnd: Hwnd) -> isize;
+        fn ReleaseDC(hwnd: Hwnd, hdc: isize) -> i32;
     }
 
     #[link(name = "comctl32")]
@@ -377,6 +379,13 @@ mod gdi {
                 *guard = Some(Frame { w, h, pixels });
             }
             unsafe {
+                // Paint straight to the window DC every frame.  Relying on
+                // WM_PAINT alone left the host window showing an older frame
+                // while its core kept running; the hook still answers every
+                // exposure, but the screen no longer waits for a paint cycle.
+                let hdc = GetDC(self.hwnd);
+                blit(hdc);
+                ReleaseDC(self.hwnd, hdc);
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
                 UpdateWindow(self.hwnd);
             }
