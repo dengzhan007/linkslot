@@ -1,4 +1,4 @@
-use std::ffi::{c_void, CStr};
+use std::ffi::c_void;
 use std::fmt::Write;
 
 const SIGNALS: [(i32, &str); 5] = [
@@ -9,7 +9,41 @@ const SIGNALS: [(i32, &str); 5] = [
     (libc::SIGABRT, "SIGABRT"),
 ];
 
+/// A dedicated signal stack: without it `SA_ONSTACK` does nothing, and a
+/// crash caused by stack exhaustion faults again *inside* the handler — with
+/// `SA_RESETHAND` already having restored the default disposition, the
+/// process then dies before a single log line is written.
+const ALT_STACK_BYTES: usize = 128 * 1024;
+
+/// glibc only names the anonymous-mmap flag `MAP_ANONYMOUS`, the macOS
+/// bindings only carry `MAP_ANON`; bind one constant per OS so the device
+/// (linux) and the desktop check (macOS) both compile.
+#[cfg(target_os = "macos")]
+const MAP_ANON_LOCAL: libc::c_int = libc::MAP_ANON;
+#[cfg(not(target_os = "macos"))]
+const MAP_ANON_LOCAL: libc::c_int = libc::MAP_ANONYMOUS;
+
 pub fn install() {
+    unsafe {
+        let mem = libc::mmap(
+            std::ptr::null_mut(),
+            ALT_STACK_BYTES,
+            libc::PROT_READ | libc::PROT_WRITE,
+            // `MAP_ANON_LOCAL` is the anonymous flag that exists on both
+            // glibc and the macOS bindings (they disagree on the name).
+            libc::MAP_PRIVATE | MAP_ANON_LOCAL,
+            -1,
+            0,
+        );
+        if mem != libc::MAP_FAILED {
+            let mut alt: libc::stack_t = std::mem::zeroed();
+            // `ss_sp` is `*mut c_void` on Linux, `*mut c_char` on macOS.
+            alt.ss_sp = mem as _;
+            alt.ss_size = ALT_STACK_BYTES;
+            alt.ss_flags = 0;
+            libc::sigaltstack(&alt, std::ptr::null_mut());
+        }
+    }
     for (sig, _) in SIGNALS {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -35,6 +69,14 @@ impl Write for Line {
     }
 }
 
+/// Async-signal-safe on purpose. The previous version called `dladdr` (which
+/// takes the dynamic-loader lock) and formatted thread/library names through
+/// `CStr::to_string_lossy` (which allocates when the bytes are not UTF-8).
+/// This app dlopens libretro cores constantly, so a crash *inside* the
+/// loader or the allocator would have deadlocked its own crash report.
+/// Everything below only reads the ucontext, formats into a fixed buffer and
+/// writes to a descriptor: symbolise offline with `addr2line` against the
+/// logged addresses.
 extern "C" fn on_crash(sig: i32, info: *mut libc::siginfo_t, ctx: *mut c_void) {
     let mut line = Line {
         buf: [0; 1024],
@@ -45,52 +87,25 @@ extern "C" fn on_crash(sig: i32, info: *mut libc::siginfo_t, ctx: *mut c_void) {
         .find(|(s, _)| *s == sig)
         .map_or("signal", |(_, n)| n);
     let addr = unsafe { fault_address(info) };
-    let mut thread = [0 as libc::c_char; 32];
-    unsafe {
-        libc::pthread_getname_np(libc::pthread_self(), thread.as_mut_ptr(), thread.len());
-    }
-    let thread = unsafe { CStr::from_ptr(thread.as_ptr()) }.to_string_lossy();
+    let (pc, lr) = unsafe { registers(ctx) };
+    // `pthread_self` is a plain value read (safe in a handler) and identifies
+    // the crashed thread well enough to line up with the per-thread logs.
+    let tid = unsafe { libc::pthread_self() } as usize;
     let _ = write!(
         line,
-        "slot: crash: {name} in thread {thread} addr {addr:#x} "
+        "slot: crash: {name} in thread {tid:#x} addr {addr:#x} pc {pc:#x}"
     );
-    let (pc, lr) = unsafe { registers(ctx) };
-    let _ = write!(line, "pc ");
-    locate(&mut line, pc);
     if let Some(lr) = lr {
-        let _ = write!(line, " lr ");
-        locate(&mut line, lr);
+        let _ = write!(line, " lr {lr:#x}");
     }
+    let _ = write!(
+        line,
+        " (symbolise offline: addr2line -fCe <exe-or-core> {pc:#x})"
+    );
     let _ = writeln!(line);
     unsafe {
         libc::write(2, line.buf.as_ptr() as *const c_void, line.len);
         libc::raise(sig);
-    }
-}
-
-fn locate(line: &mut Line, addr: usize) {
-    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-    if addr == 0 || unsafe { libc::dladdr(addr as *const c_void, &mut info) } == 0 {
-        let _ = write!(line, "{addr:#x}");
-        return;
-    }
-    let file = if info.dli_fname.is_null() {
-        "?".into()
-    } else {
-        unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy()
-    };
-    let _ = write!(
-        line,
-        "{addr:#x} {file}+{:#x}",
-        addr.wrapping_sub(info.dli_fbase as usize)
-    );
-    if !info.dli_sname.is_null() {
-        let sym = unsafe { CStr::from_ptr(info.dli_sname) }.to_string_lossy();
-        let _ = write!(
-            line,
-            " ({sym}+{:#x})",
-            addr.wrapping_sub(info.dli_saddr as usize)
-        );
     }
 }
 
