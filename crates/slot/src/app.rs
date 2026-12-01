@@ -8928,6 +8928,12 @@ impl App {
             .find(|cart| cart.platform == platform && cart.stem == stem)
     }
 
+    /// A seated arcade set that is not on the whitelist: the menu still shows
+    /// the link row, but it must read as unavailable instead of pretending.
+    fn link_row_blocked(&self) -> bool {
+        self.platform == Platform::Arcade && !self.link_active() && !self.arcade_link()
+    }
+
     fn game_menu_rows(&self) -> Vec<GameMenuRow> {
         GameMenuRow::ALL.to_vec()
     }
@@ -9702,10 +9708,20 @@ impl App {
             }
             0 => {
                 let rows = self.game_menu_rows();
+                let link_blocked = self.link_row_blocked();
                 (
                     slot_i18n::t(lang, "device.app.menu.title").into(),
                     rows.iter()
-                        .map(|row| row.label(lang).to_string())
+                        .map(|row| {
+                            if *row == GameMenuRow::Link && link_blocked {
+                                // Say it on the row: an arcade set outside the
+                                // whitelist has no link surface, and pressing A
+                                // there only ever got a toast.
+                                slot_i18n::t(lang, "device.app.menu.link_off").to_string()
+                            } else {
+                                row.label(lang).to_string()
+                            }
+                        })
                         .collect(),
                     index.min(rows.len().saturating_sub(1)),
                 )
@@ -24780,6 +24796,7 @@ mod notice_tests {
         app.phase = Phase::Playing {
             cart: "ffightj".into(),
         };
+        assert!(!app.link_row_blocked(), "a whitelisted row stays available");
         app.open_game_menu();
         assert!(
             matches!(app.game_menu, Some(GameMenu::Pick(_))),
@@ -24792,6 +24809,7 @@ mod notice_tests {
         app.phase = Phase::Playing {
             cart: "sf2".into(),
         };
+        assert!(app.link_row_blocked(), "an unlisted row reads as unavailable");
         app.open_game_menu();
         assert!(app.game_menu.is_none(), "an unlisted set stays solo");
     }

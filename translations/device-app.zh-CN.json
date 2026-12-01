@@ -153,6 +153,7 @@
     "device.app.menu.guide": "查看攻略",
     "device.app.menu.keys_title": "游戏快捷键",
     "device.app.menu.link": "联机",
+  "device.app.menu.link_off": "联机（此卡不支持）",
     "device.app.menu.press_chord": "按住 SELECT 再按 = 组合键",
     "device.app.menu.press_end": "按 M 结束",
     "device.app.toast.controls_picked": "已选好，按 M 结束",

@@ -153,6 +153,7 @@
     "device.app.menu.guide": "Guide",
     "device.app.menu.keys_title": "Game Shortcuts",
     "device.app.menu.link": "Link",
+  "device.app.menu.link_off": "Link (this game cannot)",
     "device.app.menu.press_chord": "Hold SELECT and press another key for a chord",
     "device.app.menu.press_end": "Press M to finish",
     "device.app.toast.controls_picked": "Key picked, press M to finish",
