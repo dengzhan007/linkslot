@@ -238,6 +238,12 @@ impl RoomHost {
         let packet = cable::pads_packet(frame, pads);
         self.send_all(&packet);
         core.run_frame_pads(pads);
+        if frame <= 8 {
+            crate::link_log::debug(format!(
+                "room: host step frame={frame} pads={:?}",
+                pads.map(|pad| pad.0)
+            ));
+        }
         for seat in &mut self.seats {
             seat.cable.advance();
         }
@@ -404,6 +410,13 @@ impl RoomClient {
         if self.cable.ready().is_some() {
             if let Some(pads) = self.pads.remove(&frame) {
                 core.run_frame_pads(pads);
+                if frame <= 8 {
+                    crate::link_log::debug(format!(
+                        "room: client step seat={} frame={frame} pads={:?}",
+                        self.seat,
+                        pads.map(|pad| pad.0)
+                    ));
+                }
                 self.cable.advance();
                 self.last_sent = None;
                 return ClientStep::Ran { frame, pads };
