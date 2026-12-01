@@ -113,12 +113,7 @@ impl ApplicationHandler<()> for Slot {
         self.tick(events);
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let Some((surface, _)) = &self.gfx {
-            if id != surface.window_id() {
-                return;
-            }
-        }
+    fn window_event(&mut self, events: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.input.on_window_event(&event);
         match event {
             WindowEvent::CloseRequested => events.exit(),
