@@ -32,6 +32,13 @@ impl Queue {
             .unwrap_or_else(|error| error.into_inner())
             .pop_front()
     }
+
+    fn len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
 }
 
 struct End {
@@ -375,6 +382,238 @@ fn two_sessions_share_a_four_pad_room() {
         !join.session.app().room_panel_open(),
         "the joiner room page stayed over the running game"
     );
+
+    host.session.app_mut().end_link();
+    join.session.app_mut().end_link();
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+/// Hand the host a joiner wire, mark the seat ready and start the room, then
+/// step both ends until both have stepped frames.  Shared by the tests below.
+fn arm_room(host: &mut Pass, join: &mut Pass) {
+    let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
+    );
+    host.session.app_mut().accept_room_wire(1, host_wire);
+    host.session.app_mut().room_peer_ready(1);
+    join.session.app_mut().accept_room_wire(1, join_wire);
+    host.session.app_mut().start_room();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host
+        .session
+        .emu()
+        .map_or(true, |emu| emu.linked_frames() < 10)
+        || join
+            .session
+            .emu()
+            .map_or(true, |emu| emu.linked_frames() < 10)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the room stalled at host {:?} / join {:?}",
+            host.session.emu().map(|emu| emu.linked_frames()),
+            join.session.emu().map(|emu| emu.linked_frames())
+        );
+        host.step();
+        host.session.app_mut().start_room();
+        join.step();
+    }
+}
+
+#[test]
+fn a_room_that_ended_from_the_menu_does_not_block_the_next_one() {
+    // H1: `App::end_link()` (peer timeout, cancel, shutdown) never went through
+    // the session's room teardown, so a stale `room_attached` made the next
+    // room stall before it ever assembled.  Walk one room, end the link the
+    // way the menu does, then assemble a second one.
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+    join.playing();
+
+    for round in 1..=2 {
+        host.session.app_mut().set_link_capacity(LinkCapacity::Four);
+        host.session.app_mut().begin_link(0);
+        join.session.app_mut().set_link_capacity(LinkCapacity::Four);
+        join.session.app_mut().begin_link(1);
+        arm_room(&mut host, &mut join);
+
+        assert!(
+            host.session.emu().is_some_and(|emu| emu.link_armed()),
+            "round {round}: the host room never armed"
+        );
+        assert!(
+            join.session.emu().is_some_and(|emu| emu.link_armed()),
+            "round {round}: the joiner room never armed"
+        );
+
+        // Leave the way the game menu / a peer timeout does.
+        host.session.app_mut().end_link();
+        join.session.app_mut().end_link();
+        for _ in 0..3 {
+            host.step();
+            join.step();
+        }
+    }
+
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+#[test]
+fn a_room_locks_the_time_machines_even_when_the_link_opened_first() {
+    // H4: a joiner that opened the session before its cart was seated used to
+    // enter the room with `paired == false`, so rewind / load-state stayed
+    // live and desynchronised the locked frame stream.
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+
+    // The joiner opens the session before its cart is seated; whatever the
+    // app inferred then is forced off here so the room starts unpaired,
+    // exactly like a session opened from the shelf.
+    join.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    join.session.app_mut().begin_link(1);
+    join.playing();
+    join.session.app_mut().link_paired_now(false);
+
+    host.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    arm_room(&mut host, &mut join);
+
+    assert!(
+        join.session.emu().is_some_and(|emu| emu.link_armed()),
+        "the joiner room never armed"
+    );
+    assert!(
+        join.session.app().link_paired(),
+        "the room attach left rewind / load-state live for the joiner"
+    );
+    assert!(
+        host.session.app().link_paired(),
+        "the room attach left the time machines live for the host"
+    );
+
+    host.session.app_mut().end_link();
+    join.session.app_mut().end_link();
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+#[test]
+fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
+    // H3: the assembly drain knows only room-level packets; the host's cable
+    // hello/state that arrived in the same pass as START used to be dropped,
+    // so the joiner never saw the host and both ends froze in `Waiting`.
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+    join.playing();
+
+    host.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    join.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    join.session.app_mut().begin_link(1);
+
+    let to_host = Queue::default();
+    let to_joiner = Queue::default();
+    host.session.app_mut().accept_room_wire(
+        1,
+        Box::new(End {
+            inbound: to_host.clone(),
+            outbound: to_joiner.clone(),
+        }),
+    );
+    join.session.app_mut().accept_room_wire(
+        1,
+        Box::new(End {
+            inbound: to_joiner.clone(),
+            outbound: to_host.clone(),
+        }),
+    );
+    host.session.app_mut().room_peer_ready(1);
+    host.session.app_mut().start_room();
+    // One host pass announces the game and starts the room runtime, which
+    // sends its cable hello, seat and state down this wire.
+    host.step();
+    let settle = Instant::now() + Duration::from_secs(5);
+    let mut seen = usize::MAX;
+    while seen != to_joiner.len() {
+        assert!(
+            Instant::now() < settle,
+            "the host never sent its cable traffic"
+        );
+        seen = to_joiner.len();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Rebuild the joiner's batch so the start and the host's cable frames all
+    // arrive in the same drain: exactly the window that used to lose them.
+    let mut batch = Vec::new();
+    let mut game_start = None;
+    while let Some(frame) = to_joiner.pop() {
+        if slot::cable::decode_game_start(&frame).is_some() {
+            game_start = Some(frame);
+        } else {
+            batch.push(frame);
+        }
+    }
+    let game_start = game_start.expect("the host never announced the game");
+    assert!(!batch.is_empty(), "the host sent no cable frames to replay");
+    to_joiner.push(&game_start);
+    to_joiner.push(&slot::cable::room_start_packet());
+    for frame in &batch {
+        to_joiner.push(frame);
+    }
+
+    // The joiner attaches while consuming the start and has to hand the host's
+    // hello/state to the room runtime, or both ends sit in `Waiting` forever.
+    join.step();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while join
+        .session
+        .emu()
+        .map_or(true, |emu| emu.linked_frames() < 10)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the start batch's cable frames never reached the room runtime"
+        );
+        host.step();
+        join.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
 
     host.session.app_mut().end_link();
     join.session.app_mut().end_link();
