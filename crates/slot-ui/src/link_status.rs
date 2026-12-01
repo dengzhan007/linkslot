@@ -210,14 +210,12 @@ fn action_button(face: &mut UndoFace, view: &LinkStatusView, y: f32) {
     if view.action.is_empty() {
         return;
     }
-    sw::fill_round(face, 424.0, y, 268.0, 46.0, 23.0, [0x2E, 0x1C, 0x1E, 0xFF]);
-    // 1 px danger edge, then the label.
-    let frame = [0xC9, 0x4A, 0x43, 0xFF];
-    line(face, 424.0, y + 2.0, 692.0, y + 2.0, frame);
-    line(face, 424.0, y + 44.0, 692.0, y + 44.0, frame);
-    line(face, 424.0, y + 2.0, 424.0, y + 44.0, frame);
-    line(face, 692.0, y + 2.0, 692.0, y + 44.0, frame);
-    draw_centred(face, &view.action, 15.0, 558.0, y + 12.0, sw::ink());
+    // The same flat accent pill as the four-seat room page and the end-link
+    // dialog.  It used to be a hardcoded maroon block with four 1 px straight
+    // lines acting as a frame: straight lines cannot follow the pill's corners,
+    // so the capsule read as a rounded square and the colour ignored the theme.
+    sw::fill_round(face, 424.0, y, 268.0, 46.0, 23.0, rgba(sw::accent()));
+    draw_centred(face, &view.action, 16.0, 558.0, y + 12.0, sw::ink());
 }
 
 fn footer(face: &mut UndoFace, view: &LinkStatusView, y: f32) {

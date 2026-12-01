@@ -8196,6 +8196,7 @@ impl App {
             return None;
         }
         let host = self.link_client_id() == Some(0);
+        let lang = self.language;
         let own_seat: u8 = if host {
             1
         } else {
@@ -8323,9 +8324,9 @@ impl App {
             } else {
                 "画面已跟随主机，锁步运行中".into()
             },
-            action: "A  断开联机".into(),
+            action: format!("A  {}", slot_i18n::t(lang, "device.app.link.disconnect")),
             hint: if host {
-                "B  返回游戏".into()
+                slot_i18n::t(lang, "device.app.link.room_panel.hint").to_string()
             } else {
                 slot_i18n::t(self.language, "device.app.link.room_panel.hint_leave").to_string()
             },

@@ -87,6 +87,72 @@ fn the_sync_menu_gate_is_visible_as_grey_and_white_states() {
 }
 
 #[test]
+fn the_sync_actions_put_the_primary_action_on_accent() {
+    use slot_ui::switch_style as sw;
+    let rows = [SyncMenuRow {
+        name: "家里",
+        detail: "https://home.example/dav · /home",
+        active: false,
+        password_set: true,
+    }];
+    let view = SyncMenuView {
+        rows: &rows,
+        selected: 0,
+        test_ready: true,
+        testing: false,
+        active: false,
+        can_switch: false,
+        status: None,
+        error: None,
+        needs_setup: false,
+    };
+    let face = slot_ui::sync_menu::sync_menu_face(&view, Language::ZhCn);
+    let at = |x: u32, y: u32| {
+        let i = ((y * face.w + x) * 4) as usize;
+        [face.rgba[i], face.rgba[i + 1], face.rgba[i + 2]]
+    };
+    // Test card (A, primary, enabled) sits at y 330..378: it must be the accent
+    // block, not a bare outline.
+    assert_eq!(
+        at(664, 354),
+        sw::accent(),
+        "the primary A action is not the accent block"
+    );
+    // Switch card (X) is gated off, so it is the page ground with a faded edge,
+    // never a hardcoded near-black slab.
+    assert_eq!(
+        at(664, 412),
+        [sw::bg()[0], sw::bg()[1], sw::bg()[2]],
+        "a locked action is not the neutral disabled card"
+    );
+    assert_ne!(
+        at(664, 412),
+        [0x1a, 0x1a, 0x1f],
+        "the locked action is back on the hardcoded near-black fill"
+    );
+
+    // Once the gate opens, the switch card becomes a normal surface card — the
+    // primary action keeps the accent, so the hierarchy does not invert.
+    let unlocked = slot_ui::sync_menu::sync_menu_face(
+        &SyncMenuView {
+            can_switch: true,
+            ..view
+        },
+        Language::ZhCn,
+    );
+    let at = |x: u32, y: u32| {
+        let i = ((y * unlocked.w + x) * 4) as usize;
+        [unlocked.rgba[i], unlocked.rgba[i + 1], unlocked.rgba[i + 2]]
+    };
+    assert_eq!(at(664, 354), sw::accent(), "the primary action lost its fill");
+    assert_eq!(
+        at(664, 412),
+        [sw::surface()[0], sw::surface()[1], sw::surface()[2]],
+        "the enabled switch card is not a neutral surface card"
+    );
+}
+
+#[test]
 fn the_backdrop_fallback_draws_a_ground_and_collection_wash() {
     let mut out = Vec::new();
     slot_ui::draw_backdrop(
