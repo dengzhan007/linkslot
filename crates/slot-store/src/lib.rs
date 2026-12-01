@@ -1,4 +1,5 @@
 pub mod arcade_dat;
+pub mod arcade_link;
 mod atomic;
 pub mod bindings;
 pub mod cart_color;

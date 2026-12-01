@@ -6930,6 +6930,20 @@ impl App {
         matches!(self.platform, Platform::Fc | Platform::Sfc | Platform::Md)
     }
 
+    /// Whether this arcade cabinet can be linked between two machines.
+    ///
+    /// Only whitelisted FBNeo sets qualify (see `slot_store::arcade_link`):
+    /// the two ends run the same set in lockstep and swap two joystick masks,
+    /// so a "2P" that really takes turns, or a board whose save state is
+    /// incomplete, must stay single-player.
+    pub fn arcade_link(&self) -> bool {
+        self.platform == Platform::Arcade
+            && self.core == Core::Fbneo
+            && self
+                .seated()
+                .is_some_and(slot_store::arcade_link::supports_two_player)
+    }
+
     pub fn link_kind(&self) -> LinkKind {
         self.link_hardware
     }
@@ -6948,7 +6962,7 @@ impl App {
         if !self.link_active() {
             return false;
         }
-        self.single_machine_link() || self.link_player.is_some()
+        self.single_machine_link() || self.arcade_link() || self.link_player.is_some()
     }
 
     pub fn begin_link(&mut self, client_id: u16) {
@@ -6972,7 +6986,7 @@ impl App {
         // A session knows which half of the cable it is as soon as it opens:
         // the cable path needs that before the next cart opens its core, and
         // gpSP's netpacket half has no such notion.
-        if self.core == Core::Mgba || self.single_machine_link() {
+        if self.core == Core::Mgba || self.single_machine_link() || self.arcade_link() {
             self.link_player = Some(client_id as u8);
         }
         self.sync_link_badge();
@@ -7312,7 +7326,7 @@ impl App {
     /// Whether the cart in the slot can use a link at all on the core it is
     /// running on. Session bookkeeping asks this before announcing a game.
     pub fn game_can_link(&self) -> bool {
-        if self.single_machine_link() {
+        if self.single_machine_link() || self.arcade_link() {
             return true;
         }
         if self.platform != Platform::Gba {
@@ -17764,7 +17778,9 @@ impl App {
                     tex,
                     alpha: 1.0,
                 });
-                if self.single_machine_link() && self.link_network == LinkTransport::Hotspot {
+                if (self.single_machine_link() || self.arcade_link())
+                    && self.link_network == LinkTransport::Hotspot
+                {
                     let band_index = usize::from(self.link_band == linkcfg::LinkBand::TwoPointFourGhz);
                     if let Some((band_tex, band_w, band_h)) = self.link_band_faces.get(band_index).copied() {
                         if band_h > 0 {
@@ -17793,7 +17809,7 @@ impl App {
                 menu,
                 self.link_hardware,
                 self.link_network,
-                self.single_machine_link(),
+                self.single_machine_link() || self.arcade_link(),
                 self.now(),
                 sprites,
                 out,
@@ -17842,6 +17858,7 @@ impl App {
             });
         }
         let switchable = self.single_machine_link()
+            || self.arcade_link()
             || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
             GameMenu::Pick(LinkRow::Host)
@@ -18584,7 +18601,7 @@ impl App {
             self.open_link_admin();
             return;
         }
-        if self.link_client_id().is_some() && self.single_machine_link() {
+        if self.link_client_id().is_some() && (self.single_machine_link() || self.arcade_link()) {
             self.utility = Some((3, 0));
             return;
         }
@@ -18596,13 +18613,22 @@ impl App {
             return;
         }
         if self.link_active() {
-            if self.single_machine_link() {
+            if self.single_machine_link() || self.arcade_link() {
                 self.open_link_admin();
                 return;
             }
             return self.refuse();
         }
         self.wifi_activity_started();
+        if self.arcade_link() {
+            // A whitelisted cabinet links like a Famicom: one machine, two
+            // joystick ports, both ends running the same set in lockstep.  The
+            // ports are plain joysticks, so there is no adapter to choose.
+            self.link_hardware = LinkKind::Cable;
+            self.radio.ask(RadioJob::Warm);
+            self.game_menu = Some(GameMenu::Pick(self.last_role));
+            return;
+        }
         if self.single_machine_link() {
             // A Famicom, Super Famicom or Mega Drive has no link hardware to
             // choose between — no cable, no wireless adapter — so the hotspot
@@ -18707,7 +18733,7 @@ impl App {
         let Some(client_id) = self.link_client_id() else {
             return self.open_game_menu();
         };
-        if self.single_machine_link() {
+        if self.single_machine_link() || self.arcade_link() {
             // The live status page replaces the old one-line "已连接" card.
             self.utility = Some((3, 0));
             self.game_menu = None;
@@ -22587,7 +22613,7 @@ impl App {
                     self.game_menu = Some(GameMenu::Pick(role.other()));
                 }
                 Action::GbaDown(Btn::Select) => {
-                    if self.single_machine_link() {
+                    if self.single_machine_link() || self.arcade_link() {
                         self.switch_link_network();
                     } else {
                         self.switch_hardware();
@@ -22835,7 +22861,7 @@ impl App {
         // seated cart is not part of the decision at all. (The session is
         // opened from the in-game link menu; the shelf has no link entry any
         // more.)
-        if self.single_machine_link() {
+        if self.single_machine_link() || self.arcade_link() {
             self.link_player = Some(role.client_id() as u8);
             crate::link_log::debug(format!(
                 "request role={role:?} single-machine session port={} seated={:?} wifi_connected={}",
@@ -24630,6 +24656,31 @@ mod notice_tests {
         assert_eq!(view.seats.len(), 2);
         assert_eq!(view.seats[0].name, "本机 P1");
         assert_eq!(view.seats[1].name, "客厅机");
+    }
+
+    /// An arcade cabinet may link only when its set is whitelisted; a
+    /// non-listed board keeps the single-player "no link" path.
+    #[test]
+    fn only_a_whitelisted_cabinet_can_link() {
+        let mut app = linked_app(0);
+        app.platform = Platform::Arcade;
+        app.core = Core::Fbneo;
+        app.link = None;
+        app.phase = Phase::Playing {
+            cart: "ffightj".into(),
+        };
+        assert!(app.arcade_link(), "final fight is whitelisted");
+
+        app.phase = Phase::Playing {
+            cart: "sf2".into(),
+        };
+        assert!(!app.arcade_link(), "a non-whitelisted set stays solo");
+
+        app.platform = Platform::Gba;
+        app.phase = Phase::Playing {
+            cart: "ffightj".into(),
+        };
+        assert!(!app.arcade_link(), "the same stem on another platform");
     }
 
     #[test]

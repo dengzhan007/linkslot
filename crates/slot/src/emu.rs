@@ -74,6 +74,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(2);
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a four-pad room may stay un-armed (a seat not primed or not
+/// ready) before both ends treat the shared cable as lost.  Generous: a joiner
+/// loading a fresh cart legitimately sits in `Waiting` for seconds.
+const ROOM_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Speed {
     Paused,
@@ -178,6 +183,9 @@ struct Shared {
     /// than `bios_mismatch` for a machine that has no BIOS to disagree about.
     peer_mismatch: AtomicBool,
     driven: AtomicBool,
+    /// Log a video/state signature every two seconds: set when a two-machine
+    /// link wants the lockstep watchdog on (arcade), never for solo play.
+    link_probe: AtomicBool,
     locked: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
@@ -297,6 +305,7 @@ impl EmuHandle {
             bios_mismatch: AtomicBool::new(false),
             peer_mismatch: AtomicBool::new(false),
             driven: AtomicBool::new(false),
+        link_probe: AtomicBool::new(false),
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
@@ -409,9 +418,11 @@ impl EmuHandle {
     pub fn release_transport(&self) -> Option<Box<dyn LinkChannel>> {
         let (tx, rx) = channel();
         request(&self.cmds, &self.shared, Cmd::ReleaseTransport(tx));
-        rx.recv_timeout(Duration::from_millis(500))
-            .ok()
-            .flatten()
+        // The worker answers between commands; a big `unserialize` of a freshly
+        // received room state can hold it for a second. 500 ms used to drop the
+        // socket here while the worker still held it, leaving a half-dead
+        // session whose keepalive then quietly stopped.
+        rx.recv_timeout(Duration::from_millis(2000)).ok().flatten()
     }
 
     /// Session frames the worker saw while a cable was open.
@@ -498,6 +509,13 @@ impl EmuHandle {
     pub fn set_driven(&self, driven: bool) {
         self.shared.driven.store(driven, Ordering::Relaxed);
         self.shared.clocked.notify_all();
+    }
+
+    /// Turn the lockstep watchdog on while a two-machine link runs: it logs a
+    /// video/state signature every two seconds so the two ends' logs can be
+    /// diffed for a divergence.
+    pub fn set_link_probe(&self, on: bool) {
+        self.shared.link_probe.store(on, Ordering::Relaxed);
     }
 
     pub fn locked(&self) -> bool {
@@ -876,6 +894,11 @@ impl Worker {
         let mut cable: Option<Cable> = None;
         let mut room: Option<RoomRuntime> = None;
         let mut room_armed = false;
+        // When the room last reported `Waiting` on a step. The room refuses
+        // to step until every seat is primed and ready; if that never
+        // happens (a frame lost during assembly, a peer stuck on its menu)
+        // the old code waited forever with both screens frozen.
+        let mut room_wait = None::<Instant>;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_tx = 0u32;
@@ -890,6 +913,12 @@ impl Worker {
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
+            }
+            // A command may have started or stopped the room runtime on this
+            // very iteration; a stale wait timer must not make the next
+            // `Waiting` look overdue.
+            if room.is_none() {
+                room_wait = None;
             }
             if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
                 if let Some(cheevos) = cheevos.as_mut() {
@@ -1091,6 +1120,11 @@ impl Worker {
                 Speed::Normal => 1,
                 Speed::Fast => self.shared.fast_steps.load(Ordering::Relaxed),
             };
+            // A paused or rewinding pass never consults the room runtime;
+            // the watchdog must not age while nobody is waiting on a step.
+            if rewinding || ceiling == 0 {
+                room_wait = None;
+            }
             if rewinding {
                 if let Some(state) = rewind.pop() {
                     // P2: achievement runtime reset point (rewind).
@@ -1147,6 +1181,7 @@ impl Worker {
                         match runtime {
                             RoomRuntime::Host(room) => match room.step(&mut *core, input) {
                                 HostStep::Ran { frame, pads } => {
+                                    room_wait = None;
                                     let linked =
                                         self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
                                     if linked % 60 == 0 {
@@ -1159,9 +1194,24 @@ impl Worker {
                                 HostStep::Waiting => {
                                     room_waiting = true;
                                     stalled = true;
+                                    // A room that cannot arm in time is lost, not
+                                    // merely slow: without this the screens stayed
+                                    // frozen forever when a prime frame went missing.
+                                    match room_wait {
+                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
+                                        Some(_) => {
+                                            crate::link_log::warn(
+                                                "room: the host never saw every seat arm; ending the wait",
+                                            );
+                                            self.shared.link_lost.store(true, Ordering::Relaxed);
+                                            room_wait = None;
+                                        }
+                                        None => room_wait = Some(Instant::now()),
+                                    }
                                     break;
                                 }
                                 HostStep::SeatLost(seat) => {
+                                    room_wait = None;
                                     crate::link_log::warn(format!(
                                         "room: host seat {seat} was lost"
                                     ));
@@ -1174,6 +1224,7 @@ impl Worker {
                             },
                             RoomRuntime::Client(room) => match room.step(&mut *core, input) {
                                 ClientStep::Ran { frame, pads } => {
+                                    room_wait = None;
                                     let linked =
                                         self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
                                     if linked % 60 == 0 {
@@ -1187,6 +1238,17 @@ impl Worker {
                                 ClientStep::Waiting => {
                                     room_waiting = true;
                                     stalled = true;
+                                    match room_wait {
+                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
+                                        Some(_) => {
+                                            crate::link_log::warn(
+                                                "room: the joiner never got its prime from the host; ending the wait",
+                                            );
+                                            self.shared.link_lost.store(true, Ordering::Relaxed);
+                                            room_wait = None;
+                                        }
+                                        None => room_wait = Some(Instant::now()),
+                                    }
                                     break;
                                 }
                                 ClientStep::Ended => {
@@ -1413,17 +1475,21 @@ impl Worker {
                 self.publish(&*core, core.video_xrgb8888());
                 let linked_now = self.shared.linked.load(Ordering::Relaxed);
                 let published_now = self.shared.published.load(Ordering::Relaxed);
-                // Sample on the shared linked frame, so every machine logs the
-                // same frame number and their state signatures can be compared.
+                // Sample on the shared frame counter, so two machines log the
+                // same number and their state signatures can be compared.  A
+                // room counts `linked`, a two-machine cable counts published
+                // frames; taking the larger covers both.
                 static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(u64::MAX);
-                let bucket = linked_now / 120;
+                let bucket = linked_now.max(published_now) / 120;
                 // Sample every frame for the first four seconds of a room, so a
                 // divergence can be pinned to the exact shared frame; afterwards
                 // sample twice a second.
                 let sample = linked_now <= 240
                     || PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
-                if sample && std::env::var_os("SLOT_LINK_PROBE").is_some() {
+                let probing = std::env::var_os("SLOT_LINK_PROBE").is_some()
+                    || self.shared.link_probe.load(Ordering::Relaxed);
+                if sample && probing {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
                     for byte in video.iter().step_by(64) {
@@ -1444,7 +1510,7 @@ impl Worker {
                         Err(_) => "err".to_string(),
                     };
                     crate::link_log::debug(format!(
-                        "room: video sig={sig:016x} state sig={state_sig} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
+                        "link: probe video={sig:016x} state={state_sig} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
                         core.video_epoch(),
                         core.video_geom(),
                         core.video_ptr()

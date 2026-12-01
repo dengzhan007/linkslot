@@ -55,6 +55,11 @@ pub struct Session {
     /// Room wires while a four-pad room is being assembled.  The pair-wise
     /// `link_wire` above stays untouched, so the 2P path cannot see them.
     room_wires: Vec<(u8, Box<dyn LinkChannel>)>,
+    /// Cable-level frames (hello, state, masks) that the assembly-time drain
+    /// read off a room wire.  The room runtime must see them once the wire is
+    /// handed over: START and the host's hello/state routinely arrive in the
+    /// same batch, and dropping them used to wedge both ends in `Waiting`.
+    room_cable_buffer: Vec<(u8, Vec<Vec<u8>>)>,
     /// The room runtime owns the wires and both sides are stepping together.
     room_attached: bool,
     /// The last game this side announced into a room.
@@ -180,6 +185,7 @@ impl Session {
             cheevos: None,
             link_wire: None,
             room_wires: Vec::new(),
+            room_cable_buffer: Vec::new(),
             room_attached: false,
             room_announced: None,
             room_remote_start: false,
@@ -658,6 +664,13 @@ impl Session {
     }
 
     pub fn update(&mut self, dt: f32) {
+        // An arcade link is a two-machine lockstep with no protocol-level
+        // desync check yet: at least record a video/state signature every two
+        // seconds, so a divergence shows up in the two logs instead of a
+        // silently different picture.
+        if let Some(emu) = &self.emu {
+            emu.set_link_probe(self.app.link_active() && self.app.arcade_link());
+        }
         self.bridge_link(|app| app.update(dt));
         if let Some(emu) = &self.emu {
             emu.set_volume(self.app.output_volume());
@@ -681,9 +694,15 @@ impl Session {
         if let Some(pending) = self.pending_seat.take() {
             let mut pending = pending;
             let mut seat = None;
-            while pending.first.len() < 8 {
+            // Read up to eight frames per pass, but keep reading on later
+            // passes: capping on the collected total stopped looking once
+            // eight unrelated frames had piled up, and a SEAT trailing them
+            // was never seen before the fallback fired.
+            let mut budget = 8usize;
+            while budget > 0 {
                 match pending.transport.try_recv() {
                     Some(frame) => {
+                        budget -= 1;
                         if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
                             seat = Some((assigned, capacity));
                             break;
@@ -1268,7 +1287,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// two carts apart, and it is read once, here, on the frame the transport
     /// arrives.
     fn link_pairing(&self) -> Pairing {
-        if !self.app.single_machine_link() {
+        if !(self.app.single_machine_link() || self.app.arcade_link()) {
             return Pairing::PairedGba;
         }
         let cart = self.app.seated_cart();
@@ -1281,9 +1300,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             version: HELLO_VERSION,
             platform: self.app.platform().index() as u8,
             core: self.app.core().index() as u8,
-            rom: cart.map_or([0u8; 32], |cart| {
-                crate::rom_id::digest_file(&cart.rom).unwrap_or([0u8; 32])
-            }),
+            // Same cached hash `current_game` uses: the background index or
+            // the per-stem cache answers instantly, and only a cold cart pays
+            // for the full read.
+            rom: cart.map_or([0u8; 32], |cart| self.app.cart_hash(&cart.stem, &cart.rom)),
             device: [0; crate::cable::HELLO_DEVICE],
         }
         .named(&device);
@@ -1309,7 +1329,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// netpacket hooks, and one console with two pads is exactly what the
     /// cable models.
     fn cable_link(&self) -> bool {
-        self.app.single_machine_link() || self.app.core() == slot_store::Core::Mgba
+        self.app.single_machine_link()
+            || self.app.arcade_link()
+            || self.app.core() == slot_store::Core::Mgba
     }
 
     /// The game this side is in right now, as the other end has to see it.
@@ -1345,6 +1367,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// socket would otherwise die with.
     fn sync_link(&mut self) {
         if !self.app.link_active() {
+            // The app ended the session through one of its own exits (menu,
+            // peer timeout, bios mismatch, cancel, shutdown). Tear the room
+            // state down here as well: `sync_room` is only ever reached while
+            // the link is active, so its own cleanup branch can no longer run,
+            // and a stale `room_attached` used to wedge every later room
+            // assembly (and make a fresh 2P handshake kill the whole session).
+            if self.room_attached {
+                self.stop_room_runtime();
+            }
             // No session: whatever socket is still around is stale.
             if self.link_attached {
                 if let Some(emu) = &self.emu {
@@ -1358,6 +1389,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.core_noted = None;
             self.link_wire = None;
             self.room_wires.clear();
+            self.room_cable_buffer.clear();
+            self.room_remote_start = false;
             return;
         }
         if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
@@ -1470,33 +1503,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.stop_room_runtime();
             return;
         }
-        if !self.app.link_active() {
-            if self.room_attached {
-                if let Some(emu) = &self.emu {
-                    emu.end_link();
-                }
-            }
-            self.room_attached = false;
-            self.link_attached = false;
-            self.link_handshake = None;
-            self.room_wires.clear();
-            self.room_announced = None;
-            self.room_join_at = None;
-            self.room_roster_sent = None;
-            self.room_name_sent = None;
-            self.room_ready_sent = false;
-            for name in self.room_seen_name.iter_mut() {
-                *name = None;
-            }
-            for ready in self.room_seen_ready.iter_mut() {
-                *ready = false;
-            }
-            self.room_status_at = None;
-            self.room_remote_start = false;
-            self.room_preview_rx = None;
-            self.room_preview_sent.clear();
-            return;
-        }
+        // An ended link never reaches here: `sync_link` cleans the room up
+        // before it stops calling us, so the old inactive-session branch that
+        // lived here was unreachable. Keep that invariant loud.
+        debug_assert!(self.app.link_active());
 
         if self
             .room_status_at
@@ -1677,6 +1687,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     return;
                 }
                 self.app.room_peer_lost(seat);
+            } else {
+                // A cable frame (hello, state chunks, the first pads) landed on
+                // a room wire before the attach.  Hold it for the runtime that
+                // gets the socket; dropping it left both sides waiting forever.
+                self.buffer_room_frame(seat, frame);
             }
         }
 
@@ -1881,9 +1896,28 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             for (_, wire) in &mut ready {
                 wire.send(NETPACKET_RELIABLE, &start_packet);
             }
-            for (_, wire) in &mut self.room_wires {
-                wire.send(NETPACKET_RELIABLE, &start_packet);
+            // Wires that never agreed on the cart must not get START: the
+            // joiner would close its room page for a room it cannot enter,
+            // and after the attach nobody reads that socket again, so the
+            // frame inbox just piles up and the peer hangs.  Tell them the
+            // room started without them and drop the sockets instead; the
+            // joiner sees an honest "late" and can wait for the next room.
+            if !self.room_wires.is_empty() {
+                let end_packet = crate::cable::room_end_packet();
+                for (_, wire) in &mut self.room_wires {
+                    wire.send(NETPACKET_RELIABLE, &end_packet);
+                    wire.send_end();
+                }
+                self.room_wires.clear();
             }
+            // Wrap the ready wires with any pre-attach cable frames *before*
+            // borrowing `self.emu`, so the replay builder's `&mut self` does
+            // not collide with the emulator borrow.
+            let ready: Vec<(u8, Box<dyn LinkChannel>)> = ready
+                .into_iter()
+                .map(|(seat, wire)| (seat, self.take_room_replay(seat, wire)))
+                .collect();
+            self.room_cable_buffer.clear();
             if let Some(emu) = &self.emu {
                 // The host has to run the same hardware as the joiners, or the
                 // two sides diverge on the very first frame: the joiners poll
@@ -1895,6 +1929,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 emu.begin_room_host(ready, self.link_pairing());
                 self.room_attached = true;
                 self.link_attached = true;
+                // A room is a paired run just like the 2P cable: rewind, load
+                // state and fast-forward must stay locked while seats share it,
+                // or this side desynchronises from the locked frame stream.
+                self.app.link_paired_now(true);
                 // The room runtime itself refuses to step until every cable is
                 // armed, so it does not need the 2P handshake pause: that pause
                 // would also stop the state/READY exchange it is waiting for.
@@ -1913,6 +1951,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 return;
             }
             let (seat, wire) = self.room_wires.remove(0);
+            let wire = self.take_room_replay(seat, wire);
+            self.room_cable_buffer.clear();
             crate::link_log::debug(format!(
                 "room: joiner start seat={seat} capacity={} host_game={:?} own={}",
                 self.app.link_capacity().count(),
@@ -1930,6 +1970,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 );
                 self.room_attached = true;
                 self.link_attached = true;
+                // See the host branch: the room locks its frames, so the
+                // solo-only time machines must stay off.
+                self.app.link_paired_now(true);
                 self.link_handshake = None;
             }
         }
@@ -1943,6 +1986,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.link_attached = false;
         self.link_handshake = None;
         self.room_wires.clear();
+        self.room_cable_buffer.clear();
+        self.app.link_paired_now(false);
         self.room_announced = None;
         self.room_join_at = None;
         self.room_roster_sent = None;
@@ -1959,6 +2004,42 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_preview_rx = None;
         self.room_preview_sent.clear();
         crate::link_log::debug("room: runtime stopped");
+    }
+
+    /// Hold a cable-level frame read off a room wire during assembly so the
+    /// room runtime can still read it after the handover.
+    fn buffer_room_frame(&mut self, seat: u8, frame: Vec<u8>) {
+        // A pre-attach window is normally a handful of frames; only a wire
+        // left unread for a long time reaches this cap. Replaying a long
+        // stale window would only deliver out-of-date pads, so drop it and
+        // let the room's wait watchdog handle the failed prime.
+        const ROOM_BUFFER_FRAMES: usize = 1024;
+        let total: usize = self.room_cable_buffer.iter().map(|(_, f)| f.len()).sum();
+        if total >= ROOM_BUFFER_FRAMES {
+            crate::link_log::warn("room: pre-attach frame buffer overflow; dropping it");
+            self.room_cable_buffer.clear();
+            return;
+        }
+        if let Some((_, frames)) = self.room_cable_buffer.iter_mut().find(|(s, _)| *s == seat) {
+            frames.push(frame);
+        } else {
+            self.room_cable_buffer.push((seat, vec![frame]));
+        }
+    }
+
+    /// Put the frames a seat sent before its attach back in front of the wire,
+    /// mirroring the `ReplayLink` the 2P attach uses.
+    fn take_room_replay(&mut self, seat: u8, wire: Box<dyn LinkChannel>) -> Box<dyn LinkChannel> {
+        let at = self.room_cable_buffer.iter().position(|(s, _)| *s == seat);
+        let frames = at.map_or_else(Vec::new, |at| self.room_cable_buffer.remove(at).1);
+        if frames.is_empty() {
+            return wire;
+        }
+        crate::link_log::debug(format!(
+            "room: replaying {} cable frames that arrived before the attach",
+            frames.len()
+        ));
+        Box::new(ReplayLink::new(frames, wire))
     }
 
     fn end_room(&mut self) {
@@ -2276,8 +2357,21 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     fn detach_link(&mut self, tell_peer: bool) {
         if self.link_attached {
             if let Some(emu) = &self.emu {
-                if let Some(wire) = emu.release_transport() {
-                    self.link_wire = Some(wire);
+                match emu.release_transport() {
+                    Some(wire) => self.link_wire = Some(wire),
+                    // A room holds its wires inside the runtime, never in the
+                    // transport slot: an empty answer there is normal.
+                    None if self.room_attached => {}
+                    None => {
+                        // The worker never handed the socket back: it is gone
+                        // with the transport, and a session whose persistent
+                        // link died must not sit with a stopped keepalive.
+                        crate::link_log::warn(
+                            "link: the transport did not come back on detach; the session is gone",
+                        );
+                        self.link_wire = None;
+                        self.app.peer_lost();
+                    }
                 }
             }
             self.link_attached = false;
@@ -2417,7 +2511,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// and retry.
     fn hello_overdue(&self) -> bool {
         const HELLO_WAIT: Duration = Duration::from_secs(2);
-        if !self.app.single_machine_link() {
+        if !(self.app.single_machine_link() || self.app.arcade_link()) {
             return false;
         }
         let Some(at) = self.attached_at else {
