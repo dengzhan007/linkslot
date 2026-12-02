@@ -4669,13 +4669,34 @@ impl App {
         self.arcade_return = Some(screen.parked());
         self.state.cart = None;
         self.state.cart_platform = None;
+        // 服务门里的「自动加载存档」：关着就是冷启动（默认关）。
+        let clean = !self
+            .arcade_resume(ResumeKind::Load)
+            .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
         self.phase = Phase::Inserting {
             cart: stem,
             t: 0.0,
             core_ready: false,
             resumed: false,
-            clean: false,
+            clean,
         };
+    }
+
+    /// 机台（Arcade / NeoGeo）的两个续玩开关，存在 `Config/arcade.ini`。
+    ///
+    /// `None` = 不是机台，调用方走通用的 `state.resume`（卡带那套按机种的开关）。
+    /// 机台自己带开关，是因为服务门才是玩街机的人会去的地方：默认两个都关，
+    /// "开机即玩"，要不要续玩/退出存档由玩家在门里自己开。
+    fn arcade_resume(&self, kind: ResumeKind) -> Option<bool> {
+        if !matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            return None;
+        }
+        let root = self.root.as_deref()?;
+        let records = crate::service::read_records(root);
+        Some(match kind {
+            ResumeKind::Load => records.auto_load,
+            ResumeKind::Save => records.auto_save,
+        })
     }
 
     /// 把机台面板上投的币补给核心：FBNeo 的投币输入就是 SELECT，所以这里按
@@ -4807,6 +4828,16 @@ impl App {
                     "{}: {}",
                     t(lang, "device.app.arcade.service.free_play"),
                     on_off(state.free_play())
+                ));
+                rows.push(format!(
+                    "{}: {}",
+                    t(lang, "device.app.arcade.service.auto_load"),
+                    on_off(state.records.auto_load)
+                ));
+                rows.push(format!(
+                    "{}: {}",
+                    t(lang, "device.app.arcade.service.auto_save"),
+                    on_off(state.records.auto_save)
                 ));
                 rows.push(format!("{}: {}", t(lang, "device.app.arcade.service.jamma"), ""));
                 note = Some(t(lang, "device.app.arcade.service.free_play_note"));
@@ -18415,7 +18446,11 @@ impl App {
     /// Drop the resume state when this platform opted out of automatic
     /// saving. The battery save is never filtered here.
     fn resume_wanted(&self, state: Option<Vec<u8>>) -> Option<Vec<u8>> {
-        state.filter(|_| self.state.resume(self.platform, ResumeKind::Save))
+        // 机台看服务门里的「退出保存存档」（默认关）；卡带走按机种的通用开关。
+        let on = self
+            .arcade_resume(ResumeKind::Save)
+            .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Save));
+        state.filter(|_| on)
     }
 
     fn flush_eject(&mut self, stem: &str) {
@@ -26323,6 +26358,7 @@ mod arcade_launch_tests {
         app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
         app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = true;
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
@@ -26356,6 +26392,7 @@ mod arcade_launch_tests {
         app.arcade_boards = app.library.clone();
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
         screen.index = 1;
+        screen.free_play = true;
         screen.stage = crate::arcade::Stage::Attract {
             credits: 0,
             coin_t: 0.0,
@@ -26392,6 +26429,7 @@ mod arcade_launch_tests {
         app.shelf_at = 8; // 停在 Arcade 柜子上
         app.arcade_boards = vec![cart(Platform::Arcade, "sf2")];
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = true;
         screen.stage = crate::arcade::Stage::Attract {
             credits: 2,
             coin_t: 0.0,
@@ -28049,5 +28087,52 @@ mod arcade_attract_coin_tests {
             !painted(&attract_draw(true), 31),
             "免费游玩时不该再闪「投币」"
         );
+    }
+}
+#[cfg(test)]
+mod arcade_state_switch_tests {
+    use super::*;
+
+    /// 服务门里的两个存档开关从 `Config/arcade.ini` 来；卡带机种不看它们。
+    #[test]
+    fn the_cabinet_state_switches_come_from_the_service_door() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.platform = Platform::Arcade;
+
+        // 新卡：两个都关。
+        assert_eq!(app.arcade_resume(ResumeKind::Load), Some(false));
+        assert_eq!(app.arcade_resume(ResumeKind::Save), Some(false));
+
+        // 门里打开之后，两个开关都跟上。
+        let mut records = crate::service::read_records(dir.path());
+        records.auto_load = true;
+        records.auto_save = true;
+        crate::service::write_records(dir.path(), &records).expect("write records");
+        assert_eq!(app.arcade_resume(ResumeKind::Load), Some(true));
+        assert_eq!(app.arcade_resume(ResumeKind::Save), Some(true));
+
+        // 卡带机种走通用的按机种开关，不看街机 ini。
+        app.platform = Platform::Gba;
+        assert_eq!(app.arcade_resume(ResumeKind::Load), None);
+        assert_eq!(app.arcade_resume(ResumeKind::Save), None);
+    }
+
+    /// 「退出保存存档」关着时，退出不写续玩状态（电池存档照旧）。
+    #[test]
+    fn a_closed_save_switch_drops_the_resume_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.platform = Platform::Arcade;
+        let state = vec![1u8, 2, 3];
+
+        assert_eq!(app.resume_wanted(Some(state.clone())), None, "默认不写续玩状态");
+
+        let mut records = crate::service::read_records(dir.path());
+        records.auto_save = true;
+        crate::service::write_records(dir.path(), &records).expect("write records");
+        assert_eq!(app.resume_wanted(Some(state.clone())), Some(state));
     }
 }

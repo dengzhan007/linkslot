@@ -23,7 +23,8 @@ use crate::arcade::ArcadeStage;
 use crate::service::{
     bump_launch, door_opens, read_records, records_from, records_path, records_text, write_records,
     Records, ServiceConfirm, ServicePage, ServiceState, SetRecord, BOARD_ROWS, CONFIRM_CHOICES,
-    OVERVIEW_FREE_PLAY_ROW, OVERVIEW_ROWS, SERVICE_PAGES,
+    OVERVIEW_AUTO_LOAD_ROW, OVERVIEW_AUTO_SAVE_ROW, OVERVIEW_FREE_PLAY_ROW, OVERVIEW_ROWS,
+    SERVICE_PAGES,
 };
 
 fn temp_root() -> tempfile::TempDir {
@@ -53,14 +54,19 @@ fn a_missing_or_unparsable_file_falls_back_to_defaults() {
     let dir = temp_root();
     let empty = read_records(dir.path());
     assert!(empty.sets.is_empty(), "没有文件时不该有记录");
-    assert!(empty.free_play, "街机默认 FREE PLAY 打开");
+    assert!(!empty.free_play, "街机默认投币游玩");
+    assert!(!empty.auto_load && !empty.auto_save, "两个存档开关默认关");
     assert!(empty.extras.is_empty());
 
     // 垃圾内容：坏行忽略，不 panic。
     std::fs::create_dir_all(dir.path().join("Config")).unwrap();
     std::fs::write(dir.path().join("Config/arcade.ini"), "这不是 ini\n\u{0}\u{0}\n").unwrap();
     let broken = read_records(dir.path());
-    assert!(broken.free_play, "坏文件也要退回默认 FREE PLAY");
+    assert!(!broken.free_play, "坏文件也要退回默认（投币）");
+    assert!(
+        !broken.auto_load && !broken.auto_save,
+        "坏文件下两个存档开关也是关"
+    );
     assert!(broken.sets.is_empty(), "坏文件不该解析出记录");
 }
 
@@ -73,6 +79,8 @@ fn the_records_survive_a_round_trip() {
     let mut records = Records {
         sets: BTreeMap::new(),
         free_play: false,
+        auto_load: false,
+        auto_save: false,
         extras: vec![
             ("nvram".to_string(), "foo".to_string(), "bar".to_string()),
             ("settings".to_string(), "future_key".to_string(), "1".to_string()),
@@ -145,6 +153,8 @@ fn writing_a_bare_record_set_does_not_flush_the_disk_extras() {
     let bare = Records {
         sets: BTreeMap::new(),
         free_play: false,
+        auto_load: false,
+        auto_save: false,
         extras: Vec::new(),
     };
     write_records(dir.path(), &bare).unwrap();
@@ -328,28 +338,33 @@ fn closing_with_changes_asks_before_saving() {
     assert_eq!(CONFIRM_CHOICES.len(), 3);
 }
 
-/// 保存后重读，FREE PLAY 的新值必须落到磁盘（临时目录，真卡读写属真机项）。
+/// 保存后重读，三个开关的新值必须落到磁盘（临时目录，真卡读写属真机项）。
 #[test]
-fn saving_writes_the_free_play_value() {
+fn saving_writes_the_three_switches() {
     let dir = temp_root();
     let mut door = state(Records::default());
-    assert!(door.free_play(), "默认 FREE PLAY 打开");
+    assert!(!door.free_play(), "默认投币游玩");
     door.focus = OVERVIEW_FREE_PLAY_ROW;
     assert!(!door.activate());
-    assert!(!door.free_play(), "翻过之后应当关闭");
+    assert!(door.free_play(), "翻过之后应当免费游玩");
+    door.focus = OVERVIEW_AUTO_LOAD_ROW;
+    assert!(!door.activate());
+    door.focus = OVERVIEW_AUTO_SAVE_ROW;
+    assert!(!door.activate());
     door.save(dir.path());
 
     let from_disk = read_records(dir.path());
-    assert!(!from_disk.free_play, "保存后磁盘上仍是旧值");
+    assert!(from_disk.free_play, "免费游玩没落到磁盘");
+    assert!(from_disk.auto_load, "自动读档没落到磁盘");
+    assert!(from_disk.auto_save, "退出存档没落到磁盘");
     assert!(!door.dirty, "save() 之后 dirty 应当清掉");
 
     // reload 会把内存里的值退回磁盘。
-    door.focus = OVERVIEW_FREE_PLAY_ROW;
-    let mut door = state(Records::default());
-    assert!(!door.activate());
-    door.reload(dir.path());
-    assert!(!door.free_play(), "reload 应当读回磁盘上的 false");
-    assert!(!door.dirty);
+    let mut fresh = state(Records::default());
+    fresh.reload(dir.path());
+    assert!(fresh.free_play(), "reload 应当读回免费游玩");
+    assert!(fresh.records.auto_load && fresh.records.auto_save);
+    assert!(!fresh.dirty);
 }
 
 // ---------------------------------------------------------------- ⑦ 自研 section-aware 解析器（恶意输入）
@@ -386,7 +401,8 @@ fn a_value_containing_equals_is_kept_whole() {
 fn a_file_without_the_settings_section_keeps_the_default() {
     let records = records_from("[records]\nmslug.launches = 2\n");
     assert_eq!(records.set("mslug").launches, 2);
-    assert!(records.free_play, "缺 [settings] 时应当保持默认 FREE PLAY");
+    assert!(!records.free_play, "缺 [settings] 时应当保持默认（投币）");
+    assert!(!records.auto_load && !records.auto_save);
 }
 
 /// CRLF、空行、`#` 与 `;` 注释混在一起也能读（真卡上的文件可能被别的编辑器改过）。

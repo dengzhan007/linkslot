@@ -578,6 +578,8 @@
     "device.app.arcade.service.dip": "DIP 开关",
     "device.app.arcade.service.selected_core": "当前核心",
     "device.app.arcade.service.free_play": "免费游玩",
+    "device.app.arcade.service.auto_load": "自动加载存档",
+    "device.app.arcade.service.auto_save": "退出保存存档",
     "device.app.arcade.service.free_play_note": "免费游玩：开=不投币也能开始；关=每局扣 1 枚币",
     "device.app.arcade.service.set": "基板",
     "device.app.arcade.service.title": "标题",

@@ -411,7 +411,8 @@ impl ArcadeScreen {
             filter: ArcadeFilter::All,
             index: 0,
             stage: Stage::Main,
-            free_play: true,
+            // 默认投币：新卡/新机台先按"每局一枚币"，免费游玩要在服务门里开。
+            free_play: false,
             core_missing: false,
             intro_focus: false,
             intro_scroll: 0,
@@ -1173,6 +1174,7 @@ mod tests {
     #[test]
     fn core_missing_is_recorded_and_cleared_by_the_next_action() {
         let mut screen = attracted();
+        screen.free_play = true;
         screen.note_core_missing();
         assert!(screen.core_missing, "失败要留一行红字");
         // START 成功（FREE PLAY）就清掉。
@@ -1524,7 +1526,8 @@ mod tests {
     #[test]
     fn free_play_starts_without_a_credit() {
         let mut screen = attracted();
-        assert!(screen.free_play(), "默认 FREE PLAY");
+        screen.free_play = true;
+        assert!(screen.free_play(), "免费游玩已开");
         assert!(screen.start(), "FREE PLAY 下不投币也能开");
         match screen.stage {
             Stage::Attract { credits, .. } => assert_eq!(credits, 0, "FREE PLAY 不扣币"),
@@ -1588,7 +1591,7 @@ mod tests {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         assert!(screen.accepts_input(), "Main 收输入");
         assert_eq!(screen.credits(), 0);
-        assert!(screen.free_play(), "默认 FREE PLAY");
+        assert!(!screen.free_play(), "默认投币游玩");
 
         // 插卡：Dock + Inserting 全程不收输入，落定后（Attract）收。
         assert!(screen.insert(2));
