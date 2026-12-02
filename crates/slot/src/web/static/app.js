@@ -47,7 +47,7 @@
     exportPlan: null,
     exportPlanBusy: false,
     batchImport: null,
-    addGameFile: null,
+    addGameFiles: [],
     savesView: null,
     selectedRom: null,
     frontEditor: null,
@@ -4362,7 +4362,7 @@
       });
     }
     // A file picked for the previous platform may not fit the new one.
-    state.addGameFile = null;
+    state.addGameFiles = [];
     if ($('addGameName')) $('addGameName').value = '';
     if (input) input.value = '';
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
@@ -4383,40 +4383,100 @@
     if (dialog && dialog.open) dialog.close();
   }
 
-  function pickAddGameFile(file) {
-    state.addGameFile = file || null;
-    if ($('addGameName')) $('addGameName').value = file ? file.name : '';
-    if ($('addGameSubmit')) $('addGameSubmit').disabled = !file;
+  // 一个机种可以一次选多个 ROM：选中项存成数组，名栏显示"已选 N 个文件"。
+  function pickAddGameFiles(files) {
+    state.addGameFiles = files || [];
+    var name = $('addGameName');
+    if (name) {
+      if (!state.addGameFiles.length) {
+        name.value = '';
+      } else if (state.addGameFiles.length === 1) {
+        name.value = state.addGameFiles[0].name;
+      } else {
+        name.value = t('web.addGame.selected_many', { count: state.addGameFiles.length });
+      }
+    }
+    if ($('addGameSubmit')) $('addGameSubmit').disabled = !state.addGameFiles.length;
   }
 
   function submitAddGame() {
-    var file = state.addGameFile;
-    if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.addGame.too_large', { limit: uploadLimitText() }), 'warn');
-      return;
+    var files = state.addGameFiles;
+    if (!files || !files.length) return;
+    // 一个文件超限就整批拒绝：比"悄悄少传几个"更好预期。
+    for (var i = 0; i < files.length; i += 1) {
+      if (files[i].size > MAX_UPLOAD_BYTES) {
+        toast(t('web.addGame.too_large', { limit: uploadLimitText() }), 'warn');
+        return;
+      }
     }
     var platform = addGamePlatform();
-    if (!beginUpload(t('web.addGame.uploading', { platform: platform }), file.name)) return;
+    var title =
+      files.length === 1
+        ? t('web.addGame.uploading', { platform: platform })
+        : t('web.addGame.uploading_many', { count: files.length, platform: platform });
+    if (!beginUpload(title, files[0].name)) return;
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
-    uploadWithProgress(
-      'POST',
-      '/api/rom/add?platform=' + encodeURIComponent(platform) + '&name=' + encodePath(file.name),
-      file,
-      'application/octet-stream',
-      setUploadProgress
-    )
-      .then(function (data) {
+    var ok = 0;
+    var failed = 0;
+    var firstAdded = '';
+    var lastError = '';
+    var chain = Promise.resolve();
+    files.forEach(function (file, index) {
+      chain = chain.then(function () {
+        // 一次只传一个；进度条复用它自己的那两个节点，文件名换成"第 i/N 个"。
+        var row = inlineUploadRow();
+        if (row) {
+          var label = row.querySelector('[data-upload-file]');
+          if (label) {
+            label.textContent =
+              files.length === 1
+                ? file.name
+                : t('web.addGame.uploading_nth', {
+                    index: index + 1,
+                    total: files.length,
+                    name: file.name
+                  });
+          }
+        }
+        setUploadProgress(0, 0);
+        return uploadWithProgress(
+          'POST',
+          '/api/rom/add?platform=' + encodeURIComponent(platform) + '&name=' + encodePath(file.name),
+          file,
+          'application/octet-stream',
+          setUploadProgress
+        ).then(
+          function (data) {
+            ok += 1;
+            if (index === 0) firstAdded = (data && (data.stem || data.rom)) || file.name;
+          },
+          function (error) {
+            failed += 1;
+            lastError = (error && error.message) || t('web.addGame.failed');
+          }
+        );
+      });
+    });
+    chain
+      .then(function () {
+        if (files.length === 1) {
+          // 单文件保留原来的报错文案（服务端会说清是重名还是格式不对）。
+          if (failed) toast(lastError || t('web.addGame.failed'), 'warn');
+          else toast(t('web.addGame.added', { name: firstAdded || files[0].name }));
+        } else {
+          toast(
+            t('web.addGame.added_many', { ok: ok, failed: failed }),
+            failed ? 'warn' : 'ok'
+          );
+        }
+        if (!ok) {
+          // 一个都没成功：留着对话框，换个文件就能重试。
+          if ($('addGameSubmit')) $('addGameSubmit').disabled = false;
+          return;
+        }
         closeAddGame();
-        toast(t('web.addGame.added', {
-          name: (data && (data.stem || data.rom)) || file.name
-        }));
         state.romFilter = '';
         return loadRoms();
-      })
-      .catch(function (error) {
-        toast((error && error.message) || t('web.addGame.failed'), 'warn');
-        if ($('addGameSubmit')) $('addGameSubmit').disabled = !state.addGameFile;
       })
       .then(endUpload);
   }
@@ -6385,9 +6445,9 @@
     var addFile = $('addGameFile');
     if (addFile) {
       addFile.addEventListener('change', function () {
-        var file = this.files && this.files[0] ? this.files[0] : null;
+        var files = this.files ? Array.prototype.slice.call(this.files) : [];
         this.value = '';
-        pickAddGameFile(file);
+        pickAddGameFiles(files);
       });
     }
     var addSubmit = $('addGameSubmit');
