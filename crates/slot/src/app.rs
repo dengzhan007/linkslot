@@ -8697,10 +8697,6 @@ impl App {
                 self.utility = Some((ROOM_PANEL, 0));
                 self.room_selected = 0;
                 self.room_kick = None;
-                // Taking a seat is the readiness signal: a machine that just
-                // joined and already has the cabinet's game running has nothing
-                // left to confirm, and the host would wait for it forever.
-                self.set_room_ready();
             }
         }
     }
@@ -9998,6 +9994,18 @@ impl App {
 
     pub fn apply(&mut self, action: Action) {
         self.last_input_at = self.now();
+        if std::env::var_os("SLOT_KEY_PROBE").is_some() {
+            crate::link_log::debug(format!(
+                "key probe: {action:?} phase={} utility={:?} menu_open={} client={:?} capacity={:?} ready={} panel={}",
+                self.phase_name(),
+                self.utility,
+                self.game_menu.is_some(),
+                self.link_client_id(),
+                self.link_capacity,
+                self.room_ready,
+                self.room_panel_open()
+            ));
+        }
         // START and SELECT presses are the ones that keep getting mixed up in
         // reports: name them in the log with the phase they landed in.
         if matches!(action, Action::GbaDown(Btn::Start) | Action::GbaDown(Btn::Select))
@@ -18702,13 +18710,10 @@ impl App {
             // joystick ports, both ends running the same set in lockstep.  The
             // ports are plain joysticks, so there is no adapter to choose.
             self.link_hardware = LinkKind::Cable;
-            // A cabinet that really seats four defaults to a four-pad room;
-            // X still switches back to the two-machine pair.
-            self.set_link_capacity(if self.arcade_room() {
-                LinkCapacity::Four
-            } else {
-                LinkCapacity::Two
-            });
+            // Two machines first, exactly like any other arcade set: a cabinet
+            // that seats four does not force a room, or two players could not
+            // pair up on it.  X switches to the four-pad room when wanted.
+            self.set_link_capacity(LinkCapacity::Two);
             self.radio.ask(RadioJob::Warm);
             self.game_menu = Some(GameMenu::Pick(self.last_role));
             return;
@@ -22949,9 +22954,19 @@ impl App {
     }
 
     fn pick_link(&mut self, role: LinkRow) {
+        let probe = (
+            role,
+            self.arcade_link(),
+            self.single_machine_link(),
+            self.seated().map(str::to_string),
+            self.core,
+            self.link_capacity,
+        );
         if !self.ensure_wifi_for_match() {
+            crate::link_log::debug(format!("pick_link refused by wifi: {probe:?}"));
             return;
         }
+        crate::link_log::debug(format!("pick_link {probe:?}"));
         self.link_rearm_fails = 0;
         self.link_rearm_at = None;
         self.wifi_activity_started();
