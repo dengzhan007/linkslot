@@ -1967,9 +1967,9 @@ impl Frontend {
             faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         // attract 阶段的三张字：INSERT COIN（闪烁只改 alpha）、CREDIT {n}、FREE PLAY。
-        if let Some(face) = arcade_text_face(
+        // 三张都按字宽贴合：CRT 上的居中/右上对齐用的是面片宽度。
+        if let Some(face) = arcade_text_face_tight(
             slot_i18n::t(lang, "device.app.arcade.insert_coin"),
-            240,
             18,
             14.0,
             [255, 236, 160],
@@ -1978,13 +1978,12 @@ impl Frontend {
         }
         let credit = slot_i18n::t(lang, "device.app.arcade.credit")
             .replace("{n}", &format!("{:02}", view.credits));
-        if let Some(face) = arcade_text_face(&credit, 160, 14, 12.0, [255, 236, 160]) {
+        if let Some(face) = arcade_text_face_tight(&credit, 14, 12.0, [255, 236, 160]) {
             faces.credit = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if view.free_play {
-            if let Some(face) = arcade_text_face(
+            if let Some(face) = arcade_text_face_tight(
                 slot_i18n::t(lang, "device.app.arcade.free_play"),
-                160,
                 14,
                 12.0,
                 [120, 220, 150],
@@ -4317,6 +4316,25 @@ fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Opt
         return None;
     }
     let font = slot_ui::text::label_font()?;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
+    Some(UndoFace { rgba, w, h })
+}
+
+/// [`arcade_text_face`] 的"贴合字宽"版本：面片宽度刚好等于这行字。
+///
+/// CRT 上的 OSD 是按面片宽度做居中/右对齐的（`INSERT COIN` 居中、`FREE PLAY`
+/// 贴右上角），而 `arcade_text_face` 是左对齐画进一个固定宽的画布——用固定宽
+/// 时字其实偏在画布左边，于是 `FREE PLAY` 会跑到屏幕中间偏左、`INSERT COIN`
+/// 也没真正居中。这里改成按字宽开画布，调用方的算术才对得上。
+fn arcade_text_face_tight(text: &str, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let font = slot_ui::text::label_font()?;
+    let ink = slot_ui::text::line_width(font, text, px, slot_ui::text::tracking(px));
+    let w = (ink.ceil() as u32 + 6).max(8);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
     slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
