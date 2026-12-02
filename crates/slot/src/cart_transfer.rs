@@ -10,12 +10,31 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::rom_id::{self, Digest};
 use slot_retro::LinkChannel;
 use slot_store::{Cart, Core, Outline, Platform, ShellChoice, ShellFinish};
-use crate::rom_id::{self, Digest};
 
 use crate::link_radio::LinkRole;
 use crate::link_start::{LinkFail, LinkProgress, LinkStarter, LinkTransport};
+
+/// 卡带传输支持的机种白名单。
+///
+/// 这条链路只搬"卡带"：一张 ROM + 外壳 + 存档。街机 / NeoGeo 是 JAMMA 板，
+/// 没有卡带可搬（它们的双机玩法是联机锁步，走 `slot_store::arcade_link` 那套
+/// 另一张白名单），所以这里明确只留六个卡带机种。
+pub const TRANSFER_PLATFORMS: [Platform; 6] = [
+    Platform::Gb,
+    Platform::Gbc,
+    Platform::Gba,
+    Platform::Fc,
+    Platform::Sfc,
+    Platform::Md,
+];
+
+/// 这个机种能不能用卡带传输。
+pub fn supports(platform: Platform) -> bool {
+    TRANSFER_PLATFORMS.contains(&platform)
+}
 
 const MAGIC: &[u8; 4] = b"SCX4";
 const KIND_OFFER: u8 = 1;
@@ -447,6 +466,9 @@ impl Transfer {
         if self.stage != Stage::Shelf || self.wire.is_none() {
             return Err("对方还没有就绪".into());
         }
+        if !supports(cart.platform) {
+            return Err("这个机种没有卡带可传".into());
+        }
         let extension = cart
             .rom
             .extension()
@@ -523,6 +545,10 @@ impl Transfer {
             .ok_or_else(|| "没有待接收的卡带".to_string())?;
         if offer.size > 64 * 1024 * 1024 {
             return Err("卡带超过 64MB 上限".into());
+        }
+        // 白名单在接收侧也要挡一次：对端可能是旧版本，会把机台板当卡带发过来。
+        if !supports(offer.platform) {
+            return Err("对方发来的机种不支持卡带传输".into());
         }
         // `offer.size` is the sender's own claim: it has to equal the sum of
         // the per-asset sizes, or a peer could declare a small total and then
@@ -2272,5 +2298,28 @@ mod tests {
         assert!(assets.iter().all(|asset| asset.progress == 1000));
         assert_eq!(transfer.view_bytes(), (672_000, 672_000));
     }
+}
 
+#[cfg(test)]
+mod platform_whitelist_tests {
+    use super::{supports, TRANSFER_PLATFORMS};
+    use slot_store::Platform;
+
+    /// 只有六个卡带机种能走卡带传输：机台（街机 / NeoGeo）没有卡带可搬。
+    #[test]
+    fn only_cartridge_platforms_can_transfer() {
+        for platform in [
+            Platform::Gb,
+            Platform::Gbc,
+            Platform::Gba,
+            Platform::Fc,
+            Platform::Sfc,
+            Platform::Md,
+        ] {
+            assert!(supports(platform), "{platform:?} 应当在白名单里");
+        }
+        assert!(!supports(Platform::Arcade), "街机不走卡带传输");
+        assert!(!supports(Platform::Neogeo), "NeoGeo 也不走卡带传输");
+        assert_eq!(TRANSFER_PLATFORMS.len(), 6, "白名单就六个机种");
+    }
 }

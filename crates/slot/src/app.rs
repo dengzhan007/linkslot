@@ -10788,6 +10788,11 @@ impl App {
             self.hud.toast(Toast::NoLink, self.now());
             return;
         }
+        // 卡带传输是白名单机种的功能：机台（街机 / NeoGeo）没有卡带可搬。
+        if !crate::cart_transfer::supports(self.platform) {
+            self.hud.toast(Toast::TransferUnsupported, self.now());
+            return;
+        }
         // Stay on the quick-menu page we came from: the matching screen is a
         // dialog, and B / 返回 must land back on that page instead of dropping
         // the player onto the shelf.  Picking 创建 / 加入 moves to the shelf
@@ -28145,11 +28150,38 @@ mod arcade_state_switch_tests {
         app.platform = Platform::Arcade;
         let state = vec![1u8, 2, 3];
 
-        assert_eq!(app.resume_wanted(Some(state.clone())), None, "默认不写续玩状态");
+        assert_eq!(
+            app.resume_wanted(Some(state.clone())),
+            None,
+            "默认不写续玩状态"
+        );
 
         let mut records = crate::service::read_records(dir.path());
         records.auto_save = true;
         crate::service::write_records(dir.path(), &records).expect("write records");
         assert_eq!(app.resume_wanted(Some(state.clone())), Some(state));
+    }
+}
+
+#[cfg(test)]
+mod transfer_whitelist_tests {
+    use super::*;
+
+    /// 卡带传输只对白名单机种开放：街机 / NeoGeo 按 A 只会得到一句提示。
+    #[test]
+    fn the_cart_transfer_page_is_closed_to_the_cabinets() {
+        let mut app = App::new(Vec::new());
+        app.platform = Platform::Arcade;
+        app.phase = Phase::Shelf;
+        app.open_cart_transfer();
+        assert!(app.utility.is_none(), "街机不该打开卡带传输页");
+
+        app.platform = Platform::Neogeo;
+        app.open_cart_transfer();
+        assert!(app.utility.is_none(), "NeoGeo 同样不开");
+
+        app.platform = Platform::Gba;
+        app.open_cart_transfer();
+        assert_eq!(app.utility, Some((5, 0)), "GBA 应当能打开卡带传输页");
     }
 }

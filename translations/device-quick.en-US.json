@@ -348,6 +348,7 @@
     "device.toast.cheats_no_ach": "Cheats on: no achievements this run",
     "device.toast.no_link": "Link not supported",
     "device.toast.core_no_link": "This core can't link",
+    "device.toast.transfer_unsupported": "This machine has no cartridge to send (link for arcade)",
     "device.toast.core_missing": "Extension core removed",
     "device.toast.packs_changed": "Extension pack changed",
     "device.toast.repair_clean": "Card check: all good",

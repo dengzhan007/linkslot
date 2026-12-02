@@ -17,6 +17,8 @@ pub enum Toast {
     NoLink,
     /// The selected core (armGBA) has no linkslot-compatible link.
     CoreNoLink,
+    /// 机台（街机 / NeoGeo）没有卡带可搬，卡带传输只对白名单机种开放。
+    TransferUnsupported,
     /// The extension core disappeared while the picker was open.
     CoreMissing,
     /// An extension pack was installed/removed through the Web page.
@@ -88,12 +90,13 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 52] = [
+    const FIXED: [Toast; 53] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
         Toast::NoLink,
         Toast::CoreNoLink,
+        Toast::TransferUnsupported,
         Toast::CoreMissing,
         Toast::PacksChanged,
         Toast::LinkEnded,
@@ -219,6 +222,9 @@ impl Toast {
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
+            Toast::TransferUnsupported => {
+                slot_i18n::t(lang, "device.toast.transfer_unsupported")
+            }
             Toast::CoreMissing => slot_i18n::t(lang, "device.toast.core_missing"),
             Toast::PacksChanged => slot_i18n::t(lang, "device.toast.packs_changed"),
             Toast::ServiceBusy => slot_i18n::t(lang, "device.toast.service_busy"),
