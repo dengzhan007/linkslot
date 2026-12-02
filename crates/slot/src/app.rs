@@ -21639,8 +21639,23 @@ impl App {
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
             let selected = *board == screen.index;
             if cart_out && selected {
-                // 卡带已经离开这一格：留一个空位轮廓。
-                slot_ui::cabinet::draw_empty_slot(out, *rect);
+                // 卡带已经离开这一格：留一个空槽（底板同色系 + 压暗的标题 + 插槽触点），
+                // 而不是一块黑洞——否则插卡后右侧会凭空少一格。
+                let selection = [
+                    (accent_f[0] * 1.7 + 0.12).min(1.0),
+                    (accent_f[1] * 1.7 + 0.12).min(1.0),
+                    (accent_f[2] * 1.7 + 0.12).min(1.0),
+                    1.0,
+                ];
+                slot_ui::cabinet::draw_empty_slot(
+                    out,
+                    *rect,
+                    selected_title,
+                    true,
+                    selection,
+                    surface,
+                    border,
+                );
             } else if selected {
                 // 选中框：先铺一圈呼吸的外发光，再把卡片向外撑 2px，配上
                 // `draw_grid_card` 里的双线描边和四角刻度——足够显眼。
