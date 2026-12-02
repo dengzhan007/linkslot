@@ -717,8 +717,12 @@ impl Session {
             }
             if let Some((assigned, capacity)) = seat {
                 self.app.set_room_seat(assigned, capacity);
-                if let Some(emu) = &self.emu {
-                    emu.enable_four_player(true);
+                if self.app.platform() == Platform::Fc {
+                    // fceumm needs the Four Score device on its extra ports;
+                    // FBNeo already polls four ports for a four-player set.
+                    if let Some(emu) = &self.emu {
+                        emu.enable_four_player(true);
+                    }
                 }
                 self.room_wires.push((
                     assigned,
@@ -740,7 +744,7 @@ impl Session {
                 self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
             }
         }
-        if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
+        if self.app.link_capacity().is_four() && self.four_pad_room() {
             let wires = self.app.take_link_transports();
             if !wires.is_empty() {
                 crate::link_log::debug(format!(
@@ -771,8 +775,12 @@ impl Session {
             }
             if let Some((assigned, capacity)) = seat {
                 self.app.set_room_seat(assigned, capacity);
-                if let Some(emu) = &self.emu {
-                    emu.enable_four_player(true);
+                if self.app.platform() == Platform::Fc {
+                    // fceumm needs the Four Score device on its extra ports;
+                    // FBNeo already polls four ports for a four-player set.
+                    if let Some(emu) = &self.emu {
+                        emu.enable_four_player(true);
+                    }
                 }
                 self.room_wires.push((
                     assigned,
@@ -1334,6 +1342,13 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// Super Famicom or Mega Drive always runs on the cable: its core has no
     /// netpacket hooks, and one console with two pads is exactly what the
     /// cable models.
+    /// A four-pad room runs on the Famicom (Four Score) or on an arcade cabinet
+    /// whose set really seats four; both feed `run_frame_pads`, the only
+    /// difference is that FBNeo polls the extra ports by itself.
+    fn four_pad_room(&self) -> bool {
+        matches!(self.app.platform(), Platform::Fc) || self.app.arcade_room()
+    }
+
     fn cable_link(&self) -> bool {
         self.app.single_machine_link()
             || self.app.arcade_link()
@@ -1399,7 +1414,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_remote_start = false;
             return;
         }
-        if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
+        if self.app.link_capacity().is_four() && self.four_pad_room() {
             self.sync_room();
             return;
         }
@@ -1929,7 +1944,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 // two sides diverge on the very first frame: the joiners poll
                 // four Famicom pads while a host that never turned the extra
                 // ports on keeps reading two.
-                if self.app.link_capacity().is_four() {
+                if self.app.link_capacity().is_four() && self.app.platform() == Platform::Fc {
+                    // Only the Famicom has to be told: FBNeo already polls
+                    // four ports for a four-player set.
                     emu.enable_four_player(true);
                 }
                 emu.begin_room_host(ready, self.link_pairing());

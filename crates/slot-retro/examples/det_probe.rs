@@ -158,7 +158,8 @@ fn main() {
     let fps = if elapsed > 0.0 { frames as f64 / elapsed } else { 0.0 };
     let video = fnv(core.video_xrgb8888());
     println!(
-        "done frames={frames} video={video:016x} fps={fps:.0} geom={:?}",
-        core.video_geom()
+        "done frames={frames} video={video:016x} fps={fps:.0} geom={:?} polled={:#04x}",
+        core.video_geom(),
+        core.polled_ports()
     );
 }

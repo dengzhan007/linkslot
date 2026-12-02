@@ -474,6 +474,12 @@ impl ArcadeLinks {
         self.sets.contains_key(stem)
     }
 
+    /// Whether the cabinet really seats four players at once (a four-pad
+    /// room needs that, and FBNeo only polls ports 2/3 for those sets).
+    pub fn seats_four(&self, stem: &str) -> bool {
+        self.two_player(stem).is_some_and(|link| link.players >= 4)
+    }
+
     pub fn two_player(&self, stem: &str) -> Option<ArcadeLink> {
         self.sets.get(stem).copied()
     }

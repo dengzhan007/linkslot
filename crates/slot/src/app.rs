@@ -6968,6 +6968,26 @@ impl App {
                 .is_some_and(|stem| self.arcade_links.supports_two_player(stem))
     }
 
+    /// Whether the host/join screen may offer a 2-vs-4 seat choice: the
+    /// Famicom needs the Four Score, an arcade set needs four real seats.
+    fn four_pad_pick(&self) -> bool {
+        (self.platform == Platform::Fc && self.core == Core::Nes) || self.arcade_room()
+    }
+
+    /// Whether this arcade cabinet can host a four-pad room.
+    ///
+    /// Same FBNeo path as the two-machine cable, but the cabinet must really
+    /// seat four: FBNeo polls all four ports for those sets (checked with
+    /// `polled_ports()`), so a room is only offered where a fourth player has
+    /// something to do.
+    pub fn arcade_room(&self) -> bool {
+        self.platform == Platform::Arcade
+            && self.core == Core::Fbneo
+            && self
+                .seated()
+                .is_some_and(|stem| self.arcade_links.seats_four(stem))
+    }
+
     /// Re-read the whitelist extensions (platform pack + whitelist mod).  Cheap
     /// enough to call when packs or mods change, far too expensive per frame —
     /// `arcade_link` reads the cached copy.
@@ -17866,8 +17886,7 @@ impl App {
             );
         }
         if matches!(menu, GameMenu::Pick(LinkRow::Host))
-            && self.platform == Platform::Fc
-            && self.core == Core::Nes
+            && ((self.platform == Platform::Fc && self.core == Core::Nes) || self.arcade_room())
         {
             if let Some((tex, w, h)) = self
                 .link_capacity_faces
@@ -17911,8 +17930,7 @@ impl App {
             || self.arcade_link()
             || self.seated().is_some_and(|stem| self.link_switchable(stem));
         let keys: &[LinkLegend] = match menu {
-            GameMenu::Pick(LinkRow::Host)
-                if switchable && self.platform == Platform::Fc && self.core == Core::Nes =>
+            GameMenu::Pick(LinkRow::Host) if switchable && self.four_pad_pick() =>
             {
                 &[
                     LinkLegend::Cancel,
@@ -17928,8 +17946,7 @@ impl App {
                 LinkLegend::Swap,
                 LinkLegend::Link,
             ],
-            GameMenu::Pick(LinkRow::Host)
-                if self.platform == Platform::Fc && self.core == Core::Nes =>
+            GameMenu::Pick(LinkRow::Host) if self.four_pad_pick() =>
             {
                 &[
                     LinkLegend::Cancel,
@@ -18675,6 +18692,13 @@ impl App {
             // joystick ports, both ends running the same set in lockstep.  The
             // ports are plain joysticks, so there is no adapter to choose.
             self.link_hardware = LinkKind::Cable;
+            // A cabinet that really seats four defaults to a four-pad room;
+            // X still switches back to the two-machine pair.
+            self.set_link_capacity(if self.arcade_room() {
+                LinkCapacity::Four
+            } else {
+                LinkCapacity::Two
+            });
             self.radio.ask(RadioJob::Warm);
             self.game_menu = Some(GameMenu::Pick(self.last_role));
             return;
@@ -22672,8 +22696,8 @@ impl App {
                 }
                 Action::GbaDown(Btn::X)
                     if role == LinkRow::Host
-                        && self.platform == Platform::Fc
-                        && self.core == Core::Nes =>
+                        && ((self.platform == Platform::Fc && self.core == Core::Nes)
+                            || self.arcade_room()) =>
                 {
                     let capacity = if self.link_capacity.is_four() {
                         LinkCapacity::Two
@@ -22775,7 +22799,7 @@ impl App {
         } else {
             LinkTransport::Hotspot
         };
-        if self.link_capacity.is_four() && self.single_machine_link() {
+        if self.link_capacity.is_four() && (self.single_machine_link() || self.arcade_room()) {
             self.starting = Some(LinkStarting::Room {
                 starter: RoomStarter::spawn(link_port(), network),
                 capacity: 4,
@@ -24780,6 +24804,33 @@ mod notice_tests {
     /// refused with the "this game cannot link" toast and no menu.
     /// A host that cannot arm must back off instead of retrying every frame,
     /// and give up with a readable reason rather than spinning for ever.
+    /// Only a cabinet that really seats four may open a four-pad room, and
+    /// only the Famicom and those cabinets get the 2/4 seat switch.
+    #[test]
+    fn a_four_seat_cabinet_can_host_a_room() {
+        let cabinet = |stem: &str| {
+            let mut app = App::new(Vec::new());
+            app.platform = Platform::Arcade;
+            app.core = Core::Fbneo;
+            app.phase = Phase::Playing {
+                cart: stem.to_string(),
+            };
+            app
+        };
+        let room = cabinet("captcomm");
+        assert!(room.arcade_link(), "four seats still link two machines");
+        assert!(room.arcade_room(), "captain commando seats four");
+        assert!(room.four_pad_pick());
+
+        let pair = cabinet("ffightj");
+        assert!(pair.arcade_link());
+        assert!(!pair.arcade_room(), "final fight seats two");
+        assert!(!pair.four_pad_pick(), "no 2/4 switch on a two-seat board");
+
+        let three = cabinet("dino");
+        assert!(!three.arcade_room(), "three seats are not four");
+    }
+
     #[test]
     fn a_host_rearm_backs_off_and_then_gives_up() {
         assert_eq!(link_rearm_delay(1), 500);
