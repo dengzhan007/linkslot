@@ -256,6 +256,113 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("xmultipl", entry(2)),
     ("zeroteam", entry(2)),
     ("zerowing", entry(2)),
+
+    // ---- NeoGeo（横版 + 格斗 + 体育，2026-12-02 全库探测：135 个 set，132 个通过）
+    // NeoGeo 与街机共用一条 FBNeo 机台链路，1/2 号口都是普通摇杆。
+    // 只收"同时双人以上"的横版游戏：竖版射击、单人游戏和益智对战不在内。
+    // 未通过：kof2003（无法序列化）、s1945p（签名分叉）、sonicwi（无法序列化）。
+    ("2020bb", entry(2)),
+    ("3countb", entry(2)),
+    ("androdun", entry(2)),
+    ("aodk", entry(2)),
+    ("aof", entry(2)),
+    ("aof2", entry(2)),
+    ("aof3", entry(2)),
+    ("bangbead", entry(2)),
+    ("bjourney", entry(2)),
+    ("blazstar", entry(2)),
+    ("breakers", entry(2)),
+    ("breakrev", entry(2)),
+    ("bstars", entry(2)),
+    ("bstars2", entry(2)),
+    ("burningf", entry(2)),
+    ("crswd2bl", entry(2)),
+    ("crsword", entry(2)),
+    ("doubledr", entry(2)),
+    ("fatfursp", entry(2)),
+    ("fatfury1", entry(2)),
+    ("fatfury2", entry(2)),
+    ("fatfury3", entry(2)),
+    ("fbfrenzy", entry(2)),
+    ("galaxyfg", entry(2)),
+    ("ganryu", entry(2)),
+    ("garou", entry(2)),
+    ("goalx3", entry(2)),
+    ("gowcaizr", entry(2)),
+    ("ironclad", entry(2)),
+    ("kabukikl", entry(2)),
+    ("karnovr", entry(2)),
+    ("kf2k5uni", entry(2)),
+    ("kizuna", entry(2)),
+    ("kof2000", entry(2)),
+    ("kof2001", entry(2)),
+    ("kof2002", entry(2)),
+    ("kof94", entry(2)),
+    ("kof95", entry(2)),
+    ("kof96", entry(2)),
+    ("kof97", entry(2)),
+    ("kof97plc", entry(2)),
+    ("kof98", entry(2)),
+    ("kof98ult", entry(2)),
+    ("kof99", entry(2)),
+    ("kotm", entry(2)),
+    ("kotm2", entry(2)),
+    ("lastblad", entry(2)),
+    ("lastbld2", entry(2)),
+    ("lbowling", entry(2)),
+    ("matrim", entry(2)),
+    ("mslug", entry(2)),
+    ("mslug2", entry(2)),
+    ("mslug3", entry(2)),
+    ("mslug4", entry(2)),
+    ("mslug5", entry(2)),
+    ("mslugx", entry(2)),
+    ("mutnat", entry(2)),
+    ("ncombat", entry(2)),
+    ("ninjamas", entry(2)),
+    ("nitd", entry(2)),
+    ("overtop", entry(2)),
+    ("ragnagrd", entry(2)),
+    ("rbff1", entry(2)),
+    ("rbff2", entry(2)),
+    ("rbffspec", entry(2)),
+    ("ridhero", entry(2)),
+    ("roboarmy", entry(2)),
+    ("rotd", entry(2)),
+    ("samsh5sp", entry(2)),
+    ("samsho", entry(2)),
+    ("samsho2", entry(2)),
+    ("samsho3", entry(2)),
+    ("samsho4", entry(2)),
+    ("samsho5", entry(2)),
+    ("savagere", entry(2)),
+    ("sdodgeb", entry(2)),
+    ("sengoku", entry(2)),
+    ("sengoku2", entry(2)),
+    ("sengoku3", entry(2)),
+    ("shocktr2", entry(2)),
+    ("shocktro", entry(2)),
+    ("socbrawl", entry(2)),
+    ("spinmast", entry(2)),
+    ("ssideki", entry(2)),
+    ("ssideki2", entry(2)),
+    ("ssideki3", entry(2)),
+    ("stakwin", entry(2)),
+    ("stakwin2", entry(2)),
+    ("strhoop", entry(2)),
+    ("svc", entry(2)),
+    ("svcsplus", entry(2)),
+    ("tophuntr", entry(2)),
+    ("tpgolf", entry(2)),
+    ("trally", entry(2)),
+    ("turfmast", entry(2)),
+    ("wakuwak7", entry(2)),
+    ("wh1", entry(2)),
+    ("wh2", entry(2)),
+    ("wh2j", entry(2)),
+    ("whp", entry(2)),
+    ("wjammers", entry(2)),
+    ("zupapa", entry(2)),
 ];
 
 /// The whitelist entry for an arcade set short name, if it may be linked.
@@ -530,12 +637,12 @@ mod tests {
                 .path()
                 .join("System/linkSlot/extensions/platforms/cps1/metadata/arcade-link.json"),
             r#"{"schema":1,"sets":[
-                {"set":"mslug","players":2,"verified":"2026-12-01"},
+                {"set":"mylinkgame","players":2,"verified":"2026-12-01"},
                 {"set":"ffightj","disabled":true}
             ]}"#,
         );
         let links = ArcadeLinks::load(dir.path());
-        assert!(links.supports_two_player("mslug"), "pack adds a set");
+        assert!(links.supports_two_player("mylinkgame"), "pack adds a set");
         assert!(!links.supports_two_player("ffightj"), "disabled builtin goes");
         assert!(links.supports_two_player("dino"), "untouched builtins stay");
     }
@@ -550,15 +657,15 @@ mod tests {
         );
         write(
             &dir.path().join("linkSlot/mods/arcade-link/arcade-link.json"),
-            r#"{"schema":1,"sets":[{"set":"mslug","players":2}]}"#,
+            r#"{"schema":1,"sets":[{"set":"mylinkgame","players":2}]}"#,
         );
-        assert!(ArcadeLinks::load(dir.path()).supports_two_player("mslug"));
+        assert!(ArcadeLinks::load(dir.path()).supports_two_player("mylinkgame"));
 
         write(
             &dir.path().join("linkSlot/mods/arcade-link/mod.json"),
             r#"{"schema":2,"id":"arcade-link","name":"白名单","version":"1.0.0","enabled":false}"#,
         );
-        assert!(!ArcadeLinks::load(dir.path()).supports_two_player("mslug"));
+        assert!(!ArcadeLinks::load(dir.path()).supports_two_player("mylinkgame"));
     }
 
     #[test]
@@ -595,9 +702,9 @@ mod tests {
         );
         write(
             &dir.path().join("linkSlot/mods/arcade-link/arcade-link.json"),
-            "\u{feff}{\"schema\":1,\"sets\":[{\"set\":\"mslug\",\"players\":2}]}",
+            "\u{feff}{\"schema\":1,\"sets\":[{\"set\":\"mylinkgame\",\"players\":2}]}",
         );
-        assert!(ArcadeLinks::load(dir.path()).supports_two_player("mslug"));
+        assert!(ArcadeLinks::load(dir.path()).supports_two_player("mylinkgame"));
     }
 
     #[test]

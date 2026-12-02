@@ -63,6 +63,7 @@ fn main() {
     let mut at: u64 = 120;
     let mut save: Option<PathBuf> = None;
     let mut load: Option<PathBuf> = None;
+    let mut canvas: Option<(u32, u32)> = None;
     let mut i = 4;
     while i < args.len() {
         match args[i].as_str() {
@@ -78,6 +79,16 @@ fn main() {
             }
             "--load" => {
                 load = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            "--canvas" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Some((w, h)) = v.split_once('x') {
+                        if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
+                            canvas = Some((w, h));
+                        }
+                    }
+                }
                 i += 2;
             }
             other => {
@@ -96,6 +107,9 @@ fn main() {
             return;
         }
     };
+    if let Some((w, h)) = canvas {
+        core.set_canvas(w, h);
+    }
     if let Err(error) = core.load(&rom) {
         println!("load_error rom: {error}");
         return;

@@ -983,6 +983,12 @@ impl RetroCore for LibretroCore {
             unsafe { (self.api.serialize_size)() }
         };
         if size == 0 {
+            eprintln!(
+                "slot: core: serialize_size=0 loaded={} rom={:?} geom={:?}",
+                self.loaded,
+                self.rom_path.is_some(),
+                self.host.video_geom
+            );
             return Err(CoreError::State("core reports no state".into()));
         }
         self.serialize_at(size)

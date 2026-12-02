@@ -6957,6 +6957,12 @@ impl App {
     /// the two ends run the same set in lockstep and swap two joystick masks,
     /// so a "2P" that really takes turns, or a board whose save state is
     /// incomplete, must stay single-player.
+    ///
+    /// NeoGeo shares every step of that path, and its sets are already screened
+    /// and listed; the gate stays closed for it because the in-app session
+    /// reports no save state right after load (`serialize_size()` is 0) even
+    /// though the same open path serializes 416 KiB headlessly.  A NeoGeo pair
+    /// cannot exchange the host state until that is fixed.
     pub fn arcade_link(&self) -> bool {
         self.platform == Platform::Arcade
             && self.core == Core::Fbneo
