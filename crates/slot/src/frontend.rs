@@ -2028,6 +2028,22 @@ impl Frontend {
                 h: face.h,
             };
             faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        } else {
+            // 没有封面也没有视频：给机台画一张自己的标题卡，而不是留在霓虹占位上
+            // （那块占位和整个 Console Flat 调色板不是一套，插板后停在 attract 上
+            // 看着像没做完的占位图）。
+            let face = slot_ui::cabinet::crt_idle_face(
+                &view.title,
+                view.meta.as_deref(),
+                ARCADE_CRT_W,
+                ARCADE_CRT_H,
+            );
+            let face = UndoFace {
+                rgba: face.rgba,
+                w: face.w,
+                h: face.h,
+            };
+            faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(fx) = self.arcade_fx {
             faces.coin = Some((fx.0, fx.1, fx.2));

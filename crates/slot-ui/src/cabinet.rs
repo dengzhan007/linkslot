@@ -910,6 +910,142 @@ pub fn crt_video_frame(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> 
     crt_ground(&art, w, h)
 }
 
+/// 没有封面也没有视频时的 CRT 画面：一张**标题卡**，不是霓虹占位。
+///
+/// 之前这块玻璃在没有封面时画的是设计稿的霓虹城市（紫底 + 两个彩色小人），
+/// 它和整个 Console Flat 调色板不是一套，插板后停在 attract 上显得像占位图。
+/// 这里改成机台自己的待机画面：深底 + 顶部一条 accent 光带 + 居中标题 +
+/// 一行 `系统 · 年份`，压上扫描线——和网格里那张「NO COVER」卡是同一套语气，
+/// 但读起来是"这台机台正在等着投币"，而不是"贴了张海报"。
+pub fn crt_idle_face(title: &str, meta: Option<&str>, w: u32, h: u32) -> crate::cart::CartFace {
+    let (lw, lh) = (w.max(32), h.max(24));
+    let mut rgba = vec![0u8; (lw * lh * 4) as usize];
+    // 竖向渐变：上深蓝灰、下近黑（显像管没信号时的底色）。
+    let top = [0x11u8, 0x14, 0x1c];
+    let bottom = [0x05u8, 0x06, 0x09];
+    for y in 0..lh {
+        let t = y as f32 / lh as f32;
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            for c in 0..3 {
+                rgba[at + c] = (top[c] as f32 * (1.0 - t) + bottom[c] as f32 * t) as u8;
+            }
+            rgba[at + 3] = 255;
+        }
+    }
+    // 顶部 2px 的 accent 光带，和网格卡面同一套边。
+    let accent = crate::switch_style::accent();
+    for y in 0..2u32 {
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            rgba[at..at + 3].copy_from_slice(&accent);
+        }
+    }
+    let Some(font) = crate::text::label_font() else {
+        return crate::cart::CartFace { rgba, w: lw, h: lh };
+    };
+    let cream = [0xf2, 0xf0, 0xea];
+    let muted = [0x9a, 0x9c, 0xa6];
+    // 标题：最多三行，按玻璃宽度折行，整块压在玻璃上方 1/3——下半留给
+    // INSERT COIN / CREDIT 那几行 OSD（它们自带 45% 黑底，压在字上会打架）。
+    let title_layout = crate::text::fit_box(
+        font,
+        title,
+        lw as f32 * 0.84,
+        lh as f32 * 0.50,
+        3,
+        24.0,
+        14.0,
+    );
+    let line_h = crate::text::line_height(title_layout.px);
+    let block_h = line_h * title_layout.lines.len() as f32;
+    let title_top = ((lh as f32 * 0.30) - block_h * 0.5).max(lh as f32 * 0.12);
+    paint_lines(&mut rgba, lw, lh, &title_layout, cream, title_top);
+    // 标题下的一条细 accent 线。
+    let rule_w = (lw as f32 * 0.24).max(24.0);
+    let rule_y = (title_top + block_h + 10.0).min(lh as f32 - 30.0);
+    for y in 0..2u32 {
+        let py = rule_y.round() as u32 + y;
+        if py >= lh {
+            break;
+        }
+        for x in 0..rule_w.round() as u32 {
+            let px = ((lw as f32 - rule_w) * 0.5).round() as u32 + x;
+            if px >= lw {
+                continue;
+            }
+            let at = ((py * lw + px) * 4) as usize;
+            rgba[at..at + 3].copy_from_slice(&accent);
+        }
+    }
+    // 系统 · 年份（灰色小字），贴着底边上方一行。
+    if let Some(meta) = meta.filter(|text| !text.trim().is_empty()) {
+        let meta_layout = crate::text::fit(font, meta, lw as f32 * 0.80, 1, 14.0, 10.0);
+        let meta_top = (rule_y + 14.0).min(lh as f32 - 20.0);
+        paint_lines(&mut rgba, lw, lh, &meta_layout, muted, meta_top);
+    }
+    // 扫描线：每三行压一档，和封面/视频走的 `crt_ground` 一致。
+    for y in (0..lh).step_by(3) {
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            for c in 0..3 {
+                rgba[at + c] = (rgba[at + c] as f32 * 0.86) as u8;
+            }
+        }
+    }
+    crate::cart::CartFace { rgba, w: lw, h: lh }
+}
+
+/// 把一行行文字居中画进 RGBA 面片，`top` 是第一行的顶边。
+fn paint_lines(
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    layout: &crate::text::Layout,
+    colour: [u8; 3],
+    top: f32,
+) {
+    let Some(font) = crate::text::label_font() else {
+        return;
+    };
+    let Some(vm) = font.horizontal_line_metrics(layout.px) else {
+        return;
+    };
+    let mut baseline = top + vm.ascent;
+    for line in &layout.lines {
+        let width = crate::text::line_width(font, line, layout.px, layout.tracking);
+        let mut pen = ((dw as f32 - width) * 0.5).max(0.0);
+        for ch in line.chars() {
+            let (m, cov) = font.rasterize(ch, layout.px);
+            let gx = (pen + m.xmin as f32).round() as i32;
+            let gy = (baseline - (m.height as f32 + m.ymin as f32)).round() as i32;
+            for y in 0..m.height as i32 {
+                for x in 0..m.width as i32 {
+                    let alpha = cov[(y * m.width as i32 + x) as usize];
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let px = gx + x;
+                    let py = gy + y;
+                    if px < 0 || py < 0 || px as u32 >= dw || py as u32 >= dh {
+                        continue;
+                    }
+                    let at = ((py as u32 * dw + px as u32) * 4) as usize;
+                    let a = alpha as u32;
+                    let inv = 255 - a;
+                    for c in 0..3 {
+                        dst[at + c] =
+                            ((colour[c] as u32 * a + dst[at + c] as u32 * inv + 127) / 255) as u8;
+                    }
+                    dst[at + 3] = 255;
+                }
+            }
+            pen += m.advance_width + layout.tracking;
+        }
+        baseline += vm.new_line_size;
+    }
+}
+
 /// CRT 玻璃底色 + 扫描线：`art` 是已经 contain 好的 `w x h` RGBA（留白处透明）。
 fn crt_ground(art: &[u8], w: u32, h: u32) -> Vec<u8> {
     // CRT ground: the glass colour the cabinet uses, so the letterbox margins
@@ -1799,5 +1935,62 @@ mod tests {
             _ => false,
         });
         assert!(has_accent, "选中态缺 accent 色条");
+    }
+}
+
+#[cfg(test)]
+mod crt_idle_tests {
+    use super::crt_idle_face;
+
+    /// 没有封面/视频时玻璃上要是一张**标题卡**：深底 + 顶部 accent 光带 + 浅色标题，
+    /// 而不是一片空白或旧那套霓虹占位。
+    #[test]
+    fn the_idle_card_prints_the_title_on_a_dark_tube() {
+        let face = crt_idle_face(
+            "TEENAGE MUTANT NINJA TURTLES",
+            Some("KONAMI · 1991 · 4P"),
+            320,
+            240,
+        );
+        assert_eq!((face.w, face.h), (320, 240));
+        let accent = crate::switch_style::accent();
+        // 顶部 2px 是 accent 光带；第 0 行被扫描线压暗，取第 1 行看原色。
+        let bar = ((1 * face.w + 16) * 4) as usize;
+        assert_eq!(&face.rgba[bar..bar + 3], &accent[..], "顶部要有 accent 光带");
+        let ground = ((200 * face.w + 16) * 4) as usize;
+        assert!(
+            face.rgba[ground] < 40,
+            "玻璃底子不该是亮的：{}",
+            face.rgba[ground]
+        );
+        let bright = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] > 200 && px[1] > 200 && px[2] > 190)
+            .count();
+        assert!(bright > 800, "标题没画出来：{bright} 个亮像素");
+    }
+
+    /// 长标题要折行、短标题不折；两种情况都不能画到玻璃外面（越界会被柜子边框截断）。
+    #[test]
+    fn a_long_title_wraps_and_a_short_one_does_not() {
+        let long = crt_idle_face("TEENAGE MUTANT NINJA TURTLES: TURTLES IN TIME", None, 320, 240);
+        let short = crt_idle_face("DINO", None, 320, 240);
+        let rows_with_ink = |face: &crate::cart::CartFace| {
+            (0..face.h)
+                .filter(|y| {
+                    (0..face.w).any(|x| {
+                        let at = ((y * face.w + x) * 4) as usize;
+                        face.rgba[at] > 200
+                    })
+                })
+                .count()
+        };
+        assert!(
+            rows_with_ink(&long) > rows_with_ink(&short),
+            "长标题应当占更多行"
+        );
+        // 不留黑边以外的越界（整张面的 alpha 必须全不透明）。
+        assert!(long.rgba.chunks_exact(4).all(|px| px[3] == 255));
     }
 }
