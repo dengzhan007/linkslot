@@ -143,6 +143,56 @@ pub const DEFAULT_BIOS_DIR: &str = "BIOS";
 /// The BIOS file FBNeo must find in the system directory to run NeoGeo at all.
 const NEOGEO_BIOS_FILE: &str = "neogeo.zip";
 
+/// The file a cabinet set lives in.
+///
+/// The shelf walks `Games/<platform>` recursively, so a card may keep sets flat
+/// (`Games/Arcade/<stem>.zip`) or sorted into category folders
+/// (`Games/Arcade/4P/<stem>.zip`).  The core gets whatever the scan would have
+/// found, and a missing file still resolves to the flat path so the error
+/// message names the usual place.
+pub fn rom_path(root: &Path, platform: Platform, stem: &str) -> PathBuf {
+    let flat = root
+        .join("Games")
+        .join(platform.dir_name())
+        .join(format!("{stem}.zip"));
+    if flat.is_file() {
+        return flat;
+    }
+    match find_rom(&root.join("Games").join(platform.dir_name()), stem) {
+        Some(found) => found,
+        None => flat,
+    }
+}
+
+/// Depth-first search for `<stem>.zip` under a platform folder.
+fn find_rom(dir: &Path, stem: &str) -> Option<PathBuf> {
+    let want = format!("{stem}.zip");
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                // Sub-folders are the point: a sorted card must still launch.
+                Ok(kind) if kind.is_dir() => pending.push(path),
+                Ok(_) => {
+                    let matches = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&want));
+                    if matches {
+                        return Some(path);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    None
+}
+
 pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> LaunchPlan {
     // 选 system 目录不能只看"目录是否存在"：FBNeo 自己会在 system 目录下建
     // `fbneo/{cheats,ips,romdata,samples}`，于是第二次开机时 `BIOS/fbneo` 就
@@ -170,7 +220,7 @@ pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> 
         cart: Cart {
             platform,
             stem: stem.to_string(),
-            rom: root.join("Games").join(platform.dir_name()).join(format!("{stem}.zip")),
+            rom: rom_path(root, platform, stem),
             label: None,
             title,
             code: String::new(),
@@ -783,6 +833,41 @@ mod tests {
                 entry("dino", "CPS-1"),
             ],
         )
+    }
+
+    /// A sorted card keeps sets in category folders; the launch path has to
+    /// find the same file the shelf walks to.
+    #[test]
+    fn a_categorised_rom_is_found_under_its_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "linkslot-rom-find-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let folder = root.join("Games/Arcade/4P");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("captcomm.zip");
+        std::fs::write(&file, b"rom").unwrap();
+
+        let found = rom_path(&root, Platform::Arcade, "captcomm");
+        assert_eq!(found, file, "分类目录里的游戏也要能找到");
+        assert_eq!(launch_plan(&root, Platform::Arcade, "captcomm", "").cart.rom, file);
+
+        // Flat still wins, and a set that is nowhere keeps the usual path.
+        std::fs::write(root.join("Games/Arcade/dino.zip"), b"rom").unwrap();
+        assert_eq!(
+            rom_path(&root, Platform::Arcade, "dino"),
+            root.join("Games/Arcade/dino.zip")
+        );
+        assert_eq!(
+            rom_path(&root, Platform::Arcade, "missing"),
+            root.join("Games/Arcade/missing.zip")
+        );
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
