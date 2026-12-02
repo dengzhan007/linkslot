@@ -24932,6 +24932,24 @@ mod notice_tests {
         assert!(!three.arcade_room(), "three seats are not four");
     }
 
+    /// NeoGeo stays a two-machine link: FBNeo polls only two joypads for every
+    /// NeoGeo set (`polled=0x03`, checked on lbowling, kizuna, mslug and kof98),
+    /// so a four-pad room would seat players the cabinet never reads.
+    #[test]
+    fn a_neogeo_cabinet_never_opens_a_room() {
+        let mut app = App::new(Vec::new());
+        app.platform = Platform::Neogeo;
+        app.core = Core::Fbneo;
+        app.phase = Phase::Playing {
+            cart: "mslug".to_string(),
+        };
+        app.link_capacity = LinkCapacity::Four;
+        assert!(app.arcade_link(), "the two-machine link still works");
+        assert!(!app.arcade_room(), "NeoGeo is two players only");
+        assert!(!app.four_pad_pick(), "no 2/4 switch on NeoGeo");
+        assert!(!app.link_four_player(), "the room path must stay closed");
+    }
+
     #[test]
     fn a_host_rearm_backs_off_and_then_gives_up() {
         assert_eq!(link_rearm_delay(1), 500);
