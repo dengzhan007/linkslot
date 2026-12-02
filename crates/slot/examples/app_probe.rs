@@ -24,6 +24,20 @@ fn main() {
     let resume = args.get(4).map(std::fs::read).and_then(Result::ok);
 
     let system = Some(root.join("BIOS"));
+    if std::env::var_os("PROBE_DOUBLE").is_some() {
+        // Open a throw-away instance of the same DLL first.
+        let _other = slot::core::open_core_with_system_dir(
+            &root,
+            Core::Fbneo,
+            platform,
+            "",
+            false,
+            None,
+            None,
+            system.as_deref(),
+        );
+        println!("second instance opened");
+    }
     let mut core = slot::core::open_core_with_system_dir(
         &root,
         Core::Fbneo,
@@ -42,6 +56,8 @@ fn main() {
         .join(format!("{stem}.zip"));
     // The app opens the core on the session thread and loads it on the worker
     // thread; do the same here.
+    let _rumble = core.rumble();
+    let _net = core.net();
     let worker = std::thread::spawn(move || {
     if let Err(error) = core.load(&rom_path) {
         eprintln!("load failed: {error}");
