@@ -2896,6 +2896,8 @@ pub struct ArcadeFaces {
     pub dock_hint: Option<(TexId, u32, u32)>,
     /// 右侧 `JAMMA PCB 架` 标题。
     pub rack: Option<(TexId, u32, u32)>,
+    /// 卡带在机器里时，架位上那枚「已插卡」角标。
+    pub seated_badge: Option<(TexId, u32, u32)>,
     /// CRT attract picture = the selected board's own cover, already fitted to
     /// the 4:3 glass.  `None` keeps the generated placeholder.
     pub crt: Option<(TexId, u32, u32)>,
@@ -21638,25 +21640,7 @@ impl App {
             let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
             let selected = *board == screen.index;
-            if cart_out && selected {
-                // 卡带已经离开这一格：留一个空槽（底板同色系 + 压暗的标题 + 插槽触点），
-                // 而不是一块黑洞——否则插卡后右侧会凭空少一格。
-                let selection = [
-                    (accent_f[0] * 1.7 + 0.12).min(1.0),
-                    (accent_f[1] * 1.7 + 0.12).min(1.0),
-                    (accent_f[2] * 1.7 + 0.12).min(1.0),
-                    1.0,
-                ];
-                slot_ui::cabinet::draw_empty_slot(
-                    out,
-                    *rect,
-                    selected_title,
-                    true,
-                    selection,
-                    surface,
-                    border,
-                );
-            } else if selected {
+            if selected {
                 // 选中框：先铺一圈呼吸的外发光，再把卡片向外撑 2px，配上
                 // `draw_grid_card` 里的双线描边和四角刻度——足够显眼。
                 // Warm 主题的 accent 是暗黄铜，直接画框会糊在深灰里，提亮后再用。
@@ -21676,19 +21660,35 @@ impl App {
                     h: rect.h + 8.0,
                     colour: [selection[0], selection[1], selection[2], pulse.max(0.12)],
                 });
+                let card = rect.inset(-2.0);
+                // 卡带已经插进机器：卡面**留在架上**，封面压到 20% 再压一枚
+                // 「已插卡」角标——比把整格画成空槽更容易一眼对上位置。
                 slot_ui::cabinet::draw_grid_card(
                     out,
-                    rect.inset(-2.0),
+                    card,
                     cover,
                     title,
                     true,
                     selection,
                     surface,
                     border,
+                    if cart_out { 0.20 } else { 1.0 },
                 );
+                if cart_out {
+                    if let Some((tex, w, h)) = self.arcade_faces.seated_badge {
+                        out.push(Draw::Tex {
+                            x: card.right() - w as f32 - 7.0,
+                            y: card.y + 7.0,
+                            w: w as f32,
+                            h: h as f32,
+                            tex,
+                            alpha: 0.95,
+                        });
+                    }
+                }
             } else {
                 slot_ui::cabinet::draw_grid_card(
-                    out, *rect, cover, title, selected, accent_f, surface, border,
+                    out, *rect, cover, title, selected, accent_f, surface, border, 1.0,
                 );
             }
         }
@@ -21730,6 +21730,7 @@ impl App {
                     accent_f,
                     surface,
                     border,
+                    1.0,
                 );
             }
         }

@@ -556,6 +556,7 @@
     "device.app.arcade.enter": "进入",
     "device.app.arcade.service": "服务",
     "device.app.arcade.free_play": "免费游玩",
+    "device.app.arcade.in_slot": "已插卡",
     "device.app.arcade.filter_all": "全部",
     "device.app.arcade.bios_missing": "BIOS 缺失：需要 neogeo.zip",
     "device.app.arcade.orientation_h": "横屏 4:3",

@@ -1991,6 +1991,17 @@ impl Frontend {
                 faces.free_play = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
+        // 卡带在机器里时，架位上那枚「已插卡」角标（accent 胶囊 + ink 字）。
+        if let Some(face) =
+            slot_ui::cabinet::seated_badge_face(slot_i18n::t(lang, "device.app.arcade.in_slot"), 11.0)
+        {
+            let face = UndoFace {
+                rgba: face.rgba,
+                w: face.w,
+                h: face.h,
+            };
+            faces.seated_badge = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
         if view.core_missing {
             if let Some(face) = arcade_text_face(
                 slot_i18n::t(lang, "device.app.arcade.core_missing"),

@@ -556,6 +556,7 @@
     "device.app.arcade.enter": "ENTER",
     "device.app.arcade.service": "SERVICE",
     "device.app.arcade.free_play": "FREE PLAY",
+    "device.app.arcade.in_slot": "In slot",
     "device.app.arcade.filter_all": "ALL",
     "device.app.arcade.bios_missing": "BIOS MISSING: neogeo.zip",
     "device.app.arcade.orientation_h": "4:3 LANDSCAPE",

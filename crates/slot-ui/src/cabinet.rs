@@ -1398,6 +1398,7 @@ pub fn draw_grid_card(
     accent: [f32; 4],
     surface: [f32; 4],
     border: [f32; 4],
+    cover_alpha: f32,
 ) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
@@ -1409,7 +1410,7 @@ pub fn draw_grid_card(
     let cover_h = (rect.h - title_h - fingers_h).max(1.0);
     let cover_rect = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, cover_h);
     match cover {
-        Some(tex) => tex_in(out, rect, cover_rect, tex, 1.0),
+        Some(tex) => tex_in(out, rect, cover_rect, tex, cover_alpha),
         None => fill_in(out, rect, cover_rect, [0.10, 0.11, 0.13, 1.0]),
     }
     let title_rect = Rect::new(rect.x + 1.0, rect.y + cover_h, rect.w - 2.0, title_h);
@@ -1478,105 +1479,6 @@ pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     }
 }
 
-/// 架位上的空槽：卡带被插进机器后，这一格**不能变成一个黑洞**。
-///
-/// 它是"卡不在架上"，不是"格子坏了"：所以底板和卡面同色系（`surface` 压暗一档）、
-/// 内圈一条暗描边、底部留一条金手指反光和五个插槽触点，标题压暗留在原位；选中时
-/// 仍然画和卡面同一套的"外粗内细 + 四角刻度"红框，位置一眼能对上。
-pub fn draw_empty_slot(
-    out: &mut Vec<Draw>,
-    rect: Rect,
-    title: Option<TexId>,
-    selected: bool,
-    accent: [f32; 4],
-    surface: [f32; 4],
-    border: [f32; 4],
-) {
-    if rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    let fingers_h = 3.0;
-    let title_h = (rect.h * 0.11).clamp(8.0, 12.0);
-    // 底板和普通卡面**同色**：这一格还在架上，只是里面空了。
-    fill_in(out, rect, rect, surface);
-    // 内凹的槽口：比卡面暗一档，四周留出一圈卡框，读作"框里是个槽"而不是"框是黑的"。
-    let socket = Rect::new(
-        rect.x + 4.0,
-        rect.y + 4.0,
-        (rect.w - 8.0).max(1.0),
-        (rect.h - title_h - fingers_h - 8.0).max(1.0),
-    );
-    fill_in(
-        out,
-        rect,
-        socket,
-        [surface[0] * 0.42, surface[1] * 0.42, surface[2] * 0.42, 1.0],
-    );
-    frame_in(
-        out,
-        rect,
-        socket,
-        1.0,
-        [border[0] * 0.7, border[1] * 0.7, border[2] * 0.7, 0.9],
-    );
-    // 槽口里的五个触点（空插槽的针脚位）。
-    for index in 0..5 {
-        fill_in(
-            out,
-            rect,
-            Rect::new(
-                socket.x + socket.w * (0.10 + 0.19 * index as f32),
-                socket.bottom() - 12.0,
-                (rect.w * 0.06).max(1.0),
-                7.0,
-            ),
-            [border[0] * 0.55, border[1] * 0.55, border[2] * 0.55, 0.9],
-        );
-    }
-    // 槽口下沿的金手指反光。
-    fill_in(
-        out,
-        rect,
-        Rect::new(
-            rect.x + 1.0,
-            rect.bottom() - fingers_h,
-            (rect.w - 2.0).max(1.0),
-            fingers_h,
-        ),
-        [0.42, 0.36, 0.20, 0.9],
-    );
-    // 标题条：位置和普通卡面一致，字压到 45% 透明度——读得出是哪块板，又不抢眼。
-    let title_rect = Rect::new(
-        rect.x + 1.0,
-        rect.bottom() - title_h - fingers_h,
-        rect.w - 2.0,
-        title_h,
-    );
-    fill_in(
-        out,
-        rect,
-        title_rect,
-        [surface[0] * 1.35, surface[1] * 1.35, surface[2] * 1.35, 1.0],
-    );
-    if let Some(tex) = title {
-        tex_in(out, rect, title_rect.inset_each(2.0, 0.0, 2.0, 0.0), tex, 0.45);
-    }
-    // 选中：和 `draw_grid_card` 同一套双线 + 四角刻度。
-    if selected {
-        frame_in(out, rect, rect, 2.0, accent);
-        frame_in(out, rect, rect.inset(2.0), 1.0, [1.0, 1.0, 1.0, 0.45]);
-        for (x, y) in [
-            (rect.x, rect.y),
-            (rect.right() - 7.0, rect.y),
-            (rect.x, rect.bottom() - 2.0),
-            (rect.right() - 7.0, rect.bottom() - 2.0),
-        ] {
-            fill_in(out, rect, Rect::new(x, y, 7.0, 2.0), [1.0, 1.0, 1.0, 0.70]);
-        }
-    } else {
-        frame_in(out, rect, rect, 1.0, border);
-    }
-}
 
 pub fn draw_pcb(
     out: &mut Vec<Draw>,
@@ -2072,22 +1974,42 @@ mod crt_idle_tests {
         assert!(long.rgba.chunks_exact(4).all(|px| px[3] == 255));
     }
 }
+
+
+/// 「已插卡」角标：accent 胶囊 + 主题的 ink 字。
+///
+/// 卡带插进机器后，架位上那一格仍然画卡面（封面压暗），这枚角标负责说清
+/// "它在机器里，不在架上"——比把整格画成空槽更容易一眼对上位置。
+pub fn seated_badge_face(text: &str, px: f32) -> Option<crate::cart::CartFace> {
+    let font = crate::text::label_font()?;
+    let layout = crate::text::fit(font, text, px * 14.0, 1, px, px * 0.7);
+    let text_w = layout.lines.first().map_or(0.0, |line| {
+        crate::text::line_width(font, line, layout.px, layout.tracking)
+    });
+    let pad = (px * 0.75).round().max(3.0);
+    let w = (text_w.ceil() as u32 + (pad * 2.0) as u32).max(14);
+    let h = (px * 1.7).round().max(9.0) as u32;
+    let accent = crate::switch_style::accent();
+    let mut face = crate::switch_style::rounded_face(
+        w,
+        h,
+        h as f32 / 2.0,
+        [accent[0], accent[1], accent[2], 255],
+        None,
+    );
+    crate::text::draw_centred(&mut face.rgba, w, h, &layout, crate::switch_style::ink());
+    Some(crate::cart::CartFace {
+        rgba: face.rgba,
+        w,
+        h,
+    })
+}
 #[cfg(test)]
-mod empty_slot_tests {
-    use super::{draw_empty_slot, Rect};
-    use slot_gfx::Draw;
+mod seated_card_tests {
+    use super::{draw_grid_card, seated_badge_face, Rect};
+    use slot_gfx::{Draw, TexId};
 
-    fn rects(list: &[Draw]) -> Vec<(Rect, [f32; 4])> {
-        list.iter()
-            .filter_map(|item| match *item {
-                Draw::Rect { x, y, w, h, colour } => Some((Rect::new(x, y, w, h), colour)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn surface() -> [f32; 4] {
-        let c = crate::switch_style::surface();
+    fn theme_rgba(c: [u8; 4]) -> [f32; 4] {
         [
             c[0] as f32 / 255.0,
             c[1] as f32 / 255.0,
@@ -2096,62 +2018,59 @@ mod empty_slot_tests {
         ]
     }
 
-    fn accent() -> [f32; 4] {
-        let c = crate::switch_style::accent();
-        [
-            c[0] as f32 / 255.0,
-            c[1] as f32 / 255.0,
-            c[2] as f32 / 255.0,
-            1.0,
-        ]
-    }
-
-    fn border() -> [f32; 4] {
-        let c = crate::switch_style::surface_border();
-        [
-            c[0] as f32 / 255.0,
-            c[1] as f32 / 255.0,
-            c[2] as f32 / 255.0,
-            1.0,
-        ]
-    }
-
-    /// 卡带插进机器后那一格是**槽**，不是黑洞：底板和卡面同色，里面才是暗的凹槽。
+    /// 卡带在机器里时卡面还在：只是封面那张贴图的 alpha 被压到 0.2。
     #[test]
-    fn the_empty_slot_keeps_the_card_body_and_recesses_the_socket() {
-        let rect = Rect::new(100.0, 100.0, 150.0, 300.0);
+    fn the_seated_card_keeps_the_face_with_a_dimmed_cover() {
+        let rect = Rect::new(10.0, 10.0, 150.0, 300.0);
         let mut list = Vec::new();
-        draw_empty_slot(&mut list, rect, None, false, accent(), surface(), border());
-        let items = rects(&list);
-        // 整块底板 = 卡面颜色（不能被画成近黑）。
-        assert!(
-            items.iter().any(|(r, c)| *r == rect
-                && (c[0] - surface()[0]).abs() < 0.01
-                && c[3] > 0.5),
-            "空槽底板应当和卡面同色"
+        draw_grid_card(
+            &mut list,
+            rect,
+            Some(TexId::from_raw(7)),
+            None,
+            true,
+            theme_rgba([0xff, 0x00, 0x00, 0xff]),
+            theme_rgba(crate::switch_style::surface()),
+            theme_rgba(crate::switch_style::surface_border()),
+            0.20,
         );
-        // 中间那块凹槽比底板暗一档。
-        let socket = items
-            .iter()
-            .find(|(r, c)| r.w < rect.w - 2.0 && r.h < rect.h - 2.0 && c[0] < surface()[0] * 0.6)
-            .expect("没有凹槽");
-        assert!(socket.0.w > rect.w * 0.8, "凹槽应当基本铺满卡宽");
+        let cover = list.iter().find_map(|item| match *item {
+            Draw::Tex { tex, alpha, .. } if tex == TexId::from_raw(7) => Some(alpha),
+            _ => None,
+        });
+        let alpha = cover.expect("封面贴图没画");
+        assert!(
+            (alpha - 0.20).abs() < 0.001,
+            "插卡后封面应当压到 20%，实际 {alpha}"
+        );
+        // 卡片本身还在（不是黑洞）。
+        assert!(
+            list.iter().any(|item| matches!(
+                *item,
+                Draw::Rect { w, .. } if (w - 150.0).abs() < 0.01
+            )),
+            "卡面底板不该消失"
+        );
     }
 
-    /// 选中时仍然是和卡面同一套的双线框（外 2px accent + 内 1px 白线）。
+    /// 「已插卡」角标：accent 胶囊 + ink 字，字要真画出来。
     #[test]
-    fn the_selected_empty_slot_keeps_the_double_frame() {
-        let rect = Rect::new(100.0, 100.0, 150.0, 300.0);
-        let mut list = Vec::new();
-        draw_empty_slot(&mut list, rect, None, true, accent(), surface(), border());
-        let items = rects(&list);
-        let outer = items
-            .iter()
-            .find(|(r, c)| (r.w - rect.w).abs() < 0.01 && (c[0] - accent()[0]).abs() < 0.01);
-        assert!(outer.is_some(), "选中空槽没有 accent 外框");
-        let inner = items
-            .iter()
-            .find(|(r, c)| r.w < rect.w && r.w > rect.w - 6.0 && c[0] > 0.9 && c[1] > 0.9);
-        assert!(inner.is_some(), "选中空槽没有内圈白线");
+    fn the_badge_is_an_accent_pill_with_ink_text() {
+        let face = seated_badge_face("已插卡", 11.0).expect("badge");
+        assert!(face.w > 20 && face.h >= 16, "角标尺寸不对: {}x{}", face.w, face.h);
+        let accent = crate::switch_style::accent();
+        let ink = crate::switch_style::ink();
+        let has_accent = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200 && (px[0] as i32 - accent[0] as i32).abs() < 6)
+            .count();
+        let has_ink = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200 && (px[0] as i32 - ink[0] as i32).abs() < 24)
+            .count();
+        assert!(has_accent > 100, "胶囊底色没画出来: {has_accent}");
+        assert!(has_ink > 20, "accent 胶囊上没有字: {has_ink}");
     }
 }
