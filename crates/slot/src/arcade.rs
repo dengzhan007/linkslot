@@ -135,16 +135,28 @@ pub struct LaunchPlan {
 }
 
 /// 街机包把 BIOS 放在 `BIOS/fbneo/`（`neogeo.zip` 等），模拟器默认目录是
-/// `BIOS/`。目录在就用前者，否则退回后者（**总要给一个**，让核心自己报缺）。
+/// `BIOS/`。
 pub const FBNEO_BIOS_DIR: &str = "BIOS/fbneo";
 /// 模拟器的默认 system 目录。
 pub const DEFAULT_BIOS_DIR: &str = "BIOS";
 
+/// The BIOS file FBNeo must find in the system directory to run NeoGeo at all.
+const NEOGEO_BIOS_FILE: &str = "neogeo.zip";
+
 pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> LaunchPlan {
-    // `metadata()` 对**文件**也返回 Ok：卡上若有个叫 `BIOS/fbneo` 的文件
-    // （手滑重命名、包解压出同名文件），`system_dir` 就会指到那个文件上，
-    // 核心找不到 BIOS。契约说的是"`BIOS/fbneo/` **目录**存在"，所以用 `is_dir()`。
-    let folder = if root.join(FBNEO_BIOS_DIR).is_dir() {
+    // 选 system 目录不能只看"目录是否存在"：FBNeo 自己会在 system 目录下建
+    // `fbneo/{cheats,ips,romdata,samples}`，于是第二次开机时 `BIOS/fbneo` 就
+    // 存在了——但它里面没有 `neogeo.zip`（那个在 `BIOS/` 根上）。以前据此
+    // 切到 `BIOS/fbneo`，NeoGeo 就变成"没有 BIOS 的机台"：游戏能跑，但
+    // `retro_serialize_size()` 永远是 0，存档和联机状态交换全部失效。
+    //
+    // 所以按"哪个目录真的有 BIOS"来选，都没有时才沿用旧的目录存在规则。
+    let has_neogeo = |dir: &str| root.join(dir).join(NEOGEO_BIOS_FILE).is_file();
+    let folder = if has_neogeo(FBNEO_BIOS_DIR) {
+        FBNEO_BIOS_DIR
+    } else if has_neogeo(DEFAULT_BIOS_DIR) {
+        DEFAULT_BIOS_DIR
+    } else if root.join(FBNEO_BIOS_DIR).is_dir() {
         FBNEO_BIOS_DIR
     } else {
         DEFAULT_BIOS_DIR
@@ -1026,6 +1038,35 @@ mod tests {
             launch_plan(root, Platform::Arcade, "sf2", "").system_dir,
             Some(root.join("BIOS/fbneo")),
             "街机与 NeoGeo 共用 FBNeo 的 BIOS 目录"
+        );
+    }
+
+    /// FBNeo 自己会在 system 目录下建 `fbneo/{cheats,ips,romdata,samples}`。
+    /// 于是第二次开机时 `BIOS/fbneo` 就存在了，但里面**没有** `neogeo.zip`
+    /// （那个在 `BIOS/` 根上）。以前据此切到 `BIOS/fbneo`，NeoGeo 就成了
+    /// "没有 BIOS 的机台"：游戏能跑，但 `retro_serialize_size()` 恒为 0，
+    /// 存档与联机状态交换全部失效。
+    #[test]
+    fn an_auto_created_fbneo_folder_does_not_hide_the_bios_zip() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        std::fs::create_dir_all(root.join("BIOS")).unwrap();
+        std::fs::write(root.join("BIOS/neogeo.zip"), b"PK").unwrap();
+        // 核心第一次运行后自己建出来的目录，只有子文件夹，没有 BIOS。
+        for sub in ["cheats", "ips", "romdata", "samples"] {
+            std::fs::create_dir_all(root.join("BIOS/fbneo").join(sub)).unwrap();
+        }
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS")),
+            "有 BIOS 的那一层才是 system 目录"
+        );
+
+        // 真把 BIOS 放进 `BIOS/fbneo/` 了，就按旧的偏好用它。
+        std::fs::write(root.join("BIOS/fbneo/neogeo.zip"), b"PK").unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS/fbneo"))
         );
     }
 

@@ -2116,52 +2116,6 @@ mod tests {
     use super::*;
     use slot_retro::LoopbackLink;
 
-    /// Dev-machine reproduction of the NeoGeo state bug: the real worker must
-    /// hand over a save state for a NeoGeo set, and today it does not.  The
-    /// headless probe serialises the same core fine (`det_probe`, 415819
-    /// bytes), so the difference lives in the worker's start-up path.  Ignored
-    /// so the suite stays green until it is fixed.
-    #[test]
-    #[ignore = "reproduces the NeoGeo in-app save-state bug"]
-    fn a_neogeo_worker_hands_over_a_state() {
-        let root = std::path::Path::new(r"D:\workspace\linkslot\tmp\win4\ne1");
-        let rom = root.join("Games/NeoGeo/mslug.zip");
-        if !rom.exists() {
-            return;
-        }
-        let opened = crate::core::open_core_with_system_dir(
-            root,
-            slot_store::Core::Fbneo,
-            slot_store::Platform::Neogeo,
-            "auto",
-            false,
-            None,
-            None,
-            Some(&root.join("BIOS")),
-        );
-        let ring = std::sync::Arc::new(crate::audio::Ring::new(0));
-        let emu = EmuHandle::spawn_with_cheevos(opened.core, rom, ring, None, None, None);
-        for _ in 0..200 {
-            if emu.state() == CoreState::Ready {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        let published_at_ready = emu.published_count();
-        let paused = emu.snapshot().state().map(|s| s.len());
-        emu.set_speed(Speed::Normal);
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        let running = emu.snapshot().state().map(|s| s.len());
-        eprintln!(
-            "published ready={published_at_ready} now={} paused={paused:?} running={running:?}",
-            emu.published_count()
-        );
-        assert!(
-            running.is_some_and(|len| len > 1000),
-            "the worker must hand over a save state once frames run"
-        );
-    }
-
     /// The desync check must fire on a real disagreement, and stay quiet for a
     /// matching frame or one that already left the history.
     #[test]
