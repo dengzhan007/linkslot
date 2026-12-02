@@ -53,7 +53,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("knights", entry(3)),   // 圆桌骑士
     ("kod", entry(3)),       // 龙王战士
     ("avspj", entry(3)),     // 异形大战铁血战士
-    ("captcomm", entry(4)),  // 上尉指挥官
+    ("captcomm", entry(3)),  // 上尉指挥官（三人机台）
     ("nbbatman", entry(4)),  // 忍者棒球
     ("batcirj", entry(4)),   // 战斗回路
     ("19xx", entry(2)),      // 19XX 命运之战
@@ -114,11 +114,11 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("darkseal2", entry(2)),
     ("darksealj", entry(2)),
     ("dbreed", entry(2)),
-    ("ddcrewj", entry(2)),
+    ("ddcrewj", entry(4)),
     ("ddragon3j", entry(2)),
     ("ddragonj", entry(2)),
-    ("ddsom", entry(2)),
-    ("ddtod", entry(2)),
+    ("ddsom", entry(4)),
+    ("ddtod", entry(4)),
     ("denjinmk", entry(2)),
     ("devilw", entry(2)),
     ("djboyj", entry(2)),
@@ -212,7 +212,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("shadfrcej", entry(2)),
     ("shdancer", entry(2)),
     ("sidearms", entry(2)),
-    ("simpsons", entry(2)),
+    ("simpsons", entry(4)),
     ("skullxbo", entry(2)),
     ("smashtv", entry(2)),
     ("snowboar", entry(2)),
@@ -223,7 +223,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("spang", entry(2)),
     ("spidman", entry(2)),
     ("splatterj", entry(2)),
-    ("ssriders", entry(2)),
+    ("ssriders", entry(4)),
     ("stdragon", entry(2)),
     ("stlforce", entry(2)),
     ("stratof", entry(2)),
@@ -238,13 +238,13 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("tigeroad", entry(2)),
     ("tinklpit", entry(2)),
     ("tknight", entry(2)),
-    ("tmnt2", entry(2)),
-    ("tmntj", entry(2)),
+    ("tmnt2", entry(4)),
+    ("tmntj", entry(4)),
     ("totcarn", entry(2)),
     ("tumblep", entry(2)),
     ("uccops", entry(2)),
     ("unsquad", entry(2)),
-    ("vendetta", entry(2)),
+    ("vendetta", entry(4)),
     ("viostormj", entry(2)),
     ("wb3", entry(2)),
     ("willow", entry(2)),

@@ -24842,10 +24842,16 @@ mod notice_tests {
             };
             app
         };
-        let room = cabinet("captcomm");
+        let room = cabinet("nbbatman");
         assert!(room.arcade_link(), "four seats still link two machines");
-        assert!(room.arcade_room(), "captain commando seats four");
+        assert!(room.arcade_room(), "ninja baseball bat man seats four");
         assert!(room.four_pad_pick());
+
+        // Captain Commando is a three-seat cabinet: no room, no 2/4 switch.
+        let three_seat = cabinet("captcomm");
+        assert!(three_seat.arcade_link());
+        assert!(!three_seat.arcade_room());
+        assert!(!three_seat.four_pad_pick());
 
         let pair = cabinet("ffightj");
         assert!(pair.arcade_link());
