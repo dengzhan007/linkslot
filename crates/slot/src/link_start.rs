@@ -262,6 +262,7 @@ impl RoomStarter {
     }
 
     pub fn cancel(&mut self) {
+        crate::link_log::debug("room starter: cancelled explicitly");
         self.done = true;
         self.cancel.cancel();
     }
@@ -269,6 +270,7 @@ impl RoomStarter {
 
 impl Drop for RoomStarter {
     fn drop(&mut self) {
+        crate::link_log::debug("room starter: dropped");
         self.cancel.cancel();
     }
 }

@@ -72,14 +72,23 @@ pub fn advertise(port: u16, cancel: Cancel) {
             }
         };
         let _ = socket.set_read_timeout(Some(Duration::from_millis(POLL_MS)));
+        crate::link_log::debug(format!("link wifi: advertising on udp {port}"));
+        let mut replies = 0u32;
         let mut buf = [0u8; 64];
         while !cancel.is_cancelled() {
             let Ok((len, from)) = socket.recv_from(&mut buf) else {
                 continue;
             };
             if len == MAGIC.len() && &buf[..len] == MAGIC {
+                replies += 1;
+                crate::link_log::debug(format!(
+                    "link wifi: discovery reply {replies} to {from}"
+                ));
                 let _ = socket.send_to(REPLY, from);
             }
         }
+        crate::link_log::debug(format!(
+            "link wifi: advertiser on udp {port} stopped after {replies} replies"
+        ));
     });
 }

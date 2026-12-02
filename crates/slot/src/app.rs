@@ -8080,8 +8080,7 @@ impl App {
     /// Whether this session should open the Famicom for four pads.
     pub fn link_four_player(&self) -> bool {
         self.link_capacity.is_four()
-            && self.platform == Platform::Fc
-            && self.core == Core::Nes
+            && ((self.platform == Platform::Fc && self.core == Core::Nes) || self.arcade_room())
     }
 
     pub fn room_peers(&self) -> &[RoomPeerView] {
