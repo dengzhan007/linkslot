@@ -1769,6 +1769,16 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             self.room_name_sent = Some(name_packet.clone());
         }
+        // A joiner that took its seat before the app considered the link live
+        // never ran the seat-time ready hook; catch that here so the host is
+        // not left waiting for a machine that has nothing left to confirm.
+        if self.app.link_client_id().is_some_and(|id| id != 0)
+            && self.app.link_capacity().is_four()
+            && !self.app.room_ready()
+        {
+            self.app.set_room_ready();
+        }
+
         // Readiness is a one-shot packet, but only once a wire exists: a joiner
         // that readied on its SEAT can still be waiting for the transport to be
         // handed to the session, and marking it "sent" there lost the packet

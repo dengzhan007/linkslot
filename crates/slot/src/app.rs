@@ -8052,6 +8052,13 @@ impl App {
 
     /// The host pressed A on the room page.
     pub fn start_room(&mut self) {
+        crate::link_log::debug(format!(
+            "room: start requested client={:?} capacity={:?} all_ready={} panel={:?}",
+            self.link_client_id(),
+            self.link_capacity,
+            self.room_all_ready(),
+            self.utility
+        ));
         let client = self.link_client_id();
         let capacity = self.link_capacity.count();
         let all_ready = self.room_all_ready();
@@ -8141,7 +8148,7 @@ impl App {
         ));
     }
 
-    fn set_room_ready(&mut self) {
+    pub fn set_room_ready(&mut self) {
         self.room_ready = true;
         crate::link_log::debug(format!(
             "room: joiner ready (capacity={})",
