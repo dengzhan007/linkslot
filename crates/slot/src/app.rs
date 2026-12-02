@@ -4734,8 +4734,12 @@ impl App {
             }
         };
         let bios = match self.root.as_deref().map(|root| state.bios(root)) {
-            Some(crate::arcade::BiosState::Present) => "Present".to_string(),
-            Some(crate::arcade::BiosState::Missing) => "Missing".to_string(),
+            Some(crate::arcade::BiosState::Present) => {
+                t(lang, "device.app.arcade.service.present")
+            }
+            Some(crate::arcade::BiosState::Missing) => {
+                t(lang, "device.app.arcade.service.missing")
+            }
             _ => "—".to_string(),
         };
         let record = state.records.set(&state.set);
@@ -4755,19 +4759,23 @@ impl App {
         match state.page {
             crate::service::ServicePage::Overview => {
                 rows.push(format!("{}: FBNeo", t(lang, "device.app.arcade.service.selected_core")));
-                rows.push(format!("BIOS: {bios}"));
+                rows.push(format!("{}: {bios}", t(lang, "device.app.arcade.service.bios")));
                 rows.push(format!(
                     "{}: {}",
                     t(lang, "device.app.arcade.service.free_play"),
                     on_off(state.free_play())
                 ));
                 rows.push(format!("{}: {}", t(lang, "device.app.arcade.service.jamma"), ""));
+                note = Some(t(lang, "device.app.arcade.service.free_play_note"));
             }
             crate::service::ServicePage::Board => {
                 let (title, system, year) = meta.unwrap_or_default();
-                rows.push(format!("SET: {}", state.set));
-                rows.push(format!("TITLE: {title}"));
-                rows.push(format!("SYSTEM: {system} · {year}"));
+                rows.push(format!("{}: {}", t(lang, "device.app.arcade.service.set"), state.set));
+                rows.push(format!("{}: {title}", t(lang, "device.app.arcade.service.title")));
+                rows.push(format!(
+                    "{}: {system} · {year}",
+                    t(lang, "device.app.arcade.service.system")
+                ));
                 rows.push(format!(
                     "{}: {}",
                     t(lang, "device.app.arcade.service.launches"),
@@ -4794,7 +4802,12 @@ impl App {
             crate::service::ServicePage::Dip => match state.dips() {
                 Some(bits) => {
                     for (index, on) in bits.iter().enumerate() {
-                        rows.push(format!("DIP {}: {}", index + 1, on_off(*on)));
+                        rows.push(format!(
+                            "{} {}: {}",
+                            t(lang, "device.app.arcade.service.dip_item"),
+                            index + 1,
+                            on_off(*on)
+                        ));
                     }
                     note = Some(t(lang, "device.app.arcade.service.dip_note"));
                 }
@@ -5137,7 +5150,11 @@ impl App {
         }
         let play = self.arcade_play.as_ref()?;
         let meta = if play.free_play {
-            format!("{} · FREE PLAY", play.meta)
+            format!(
+                "{} · {}",
+                play.meta,
+                slot_i18n::t(self.language, "device.app.arcade.free_play")
+            )
         } else {
             play.meta.clone()
         };
