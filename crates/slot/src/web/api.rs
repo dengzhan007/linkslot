@@ -547,6 +547,8 @@ fn settings_info(shared: &Shared) -> Response {
             "default_max_upload_mb": super::settings::DEFAULT_UPLOAD_MB,
             "min_upload_mb": super::settings::MIN_UPLOAD_MB,
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
+            // 单次请求（整包一次 POST）还有一道内存硬顶：分块上传不受它限制。
+            "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
             "upload_limit_bytes": shared.upload_limit(),
             "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
             "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
@@ -638,6 +640,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             json!({
                 "ok": true,
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
+                "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
                 "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,

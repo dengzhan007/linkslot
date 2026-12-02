@@ -1639,25 +1639,43 @@ fn sync_info_shape() {
 }
 
 #[test]
-fn web_upload_limit_defaults_to_32_and_is_saved_per_game_card() {
+fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
 
     let value = body_json(&get(&shared, "/api/settings", ""));
-    assert_eq!(value["max_upload_mb"], 32);
+    assert_eq!(value["max_upload_mb"], 512);
     assert_eq!(value["min_upload_mb"], 1);
-    assert_eq!(value["max_limit_mb"], 256);
-    assert_eq!(shared.upload_limit(), 32 * 1024 * 1024);
+    assert_eq!(value["max_limit_mb"], 4096);
+    // 单次请求的内存硬顶：分块上传（游戏包 / 整合包）不受它限制。
+    assert_eq!(value["max_body_mb"], 256);
+    assert_eq!(shared.upload_limit(), 512 * 1024 * 1024);
 
-    let refused = post(&shared, "/api/settings", serde_json::json!({"max_upload_mb": 48}), false);
+    let refused = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"max_upload_mb": 48}),
+        false,
+    );
     assert_eq!(refused.status, 403);
-    let saved = post(&shared, "/api/settings", serde_json::json!({"max_upload_mb": 48}), true);
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"max_upload_mb": 48}),
+        true,
+    );
     assert_eq!(saved.status, 200, "{}", body_text(&saved));
     assert!(dir.path().join("linkSlot/Config/web.toml").is_file());
     assert_eq!(shared.upload_limit(), 48 * 1024 * 1024);
-    assert_eq!(body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"], 48);
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"],
+        48
+    );
 
-    for bad in [serde_json::json!({"max_upload_mb": 0}), serde_json::json!({"max_upload_mb": 257})] {
+    for bad in [
+        serde_json::json!({"max_upload_mb": 0}),
+        serde_json::json!({"max_upload_mb": 4097}),
+    ] {
         assert_eq!(post(&shared, "/api/settings", bad, true).status, 400);
     }
 }

@@ -8,8 +8,8 @@
   'use strict';
 
   var WRITE_HEADERS = { 'X-Slot-Web': '1' };
-  var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
-  var MAX_UPLOAD_MB = 32;
+  var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+  var MAX_UPLOAD_MB = 512;
   var STATUS_POLL_MS = 30000;
   var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
@@ -256,14 +256,33 @@
     return Math.max(1, Math.floor(value % 60)) + 's';
   }
 
+  // 服务端读请求体是一次性进内存的，另有一道硬顶（http.rs 的 MAX_BODY_BYTES）。
+  // 分块上传（游戏包 / 整合包）按块走，不受它影响；只有"整包一次 POST"的路径受。
+  var MAX_BODY_MB = 256;
+  var MAX_BODY_BYTES = MAX_BODY_MB * 1024 * 1024;
+
+  // 单次请求路径真正能用到的上限。
+  function singleUploadCap() {
+    return Math.min(MAX_UPLOAD_BYTES, MAX_BODY_BYTES);
+  }
+
+  function singleUploadLimitText() {
+    return Math.min(MAX_UPLOAD_MB, MAX_BODY_MB) + ' MB';
+  }
+
   function uploadLimitText() {
     return MAX_UPLOAD_MB + ' MB';
   }
 
-  function useUploadLimit(mb) {
+  function useUploadLimit(mb, bodyMb) {
     if (!mb || mb < 1) return;
     MAX_UPLOAD_MB = mb;
     MAX_UPLOAD_BYTES = mb * 1024 * 1024;
+    // 服务端报的单次请求内存硬顶（分块上传不受它限制）。
+    if (bodyMb && bodyMb > 0) {
+      MAX_BODY_MB = bodyMb;
+      MAX_BODY_BYTES = bodyMb * 1024 * 1024;
+    }
   }
 
   function fmtTime(seconds) {
@@ -1317,8 +1336,8 @@
       toast(t('web.upgrade.not_zip'), 'error');
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.upgrade.too_large', { limit: uploadLimitText() }), 'error');
+    if (file.size > singleUploadCap()) {
+      toast(t('web.upgrade.too_large', { limit: singleUploadLimitText() }), 'error');
       return;
     }
     var button = $('upgradeUpload');
@@ -4174,8 +4193,8 @@
         toast(t('web.rom.video_must_mp4'), 'warn');
         return;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        toast(t('web.rom.video_too_large', { limit: uploadLimitText() }), 'warn');
+      if (file.size > singleUploadCap()) {
+        toast(t('web.rom.video_too_large', { limit: singleUploadLimitText() }), 'warn');
         return;
       }
     } else {
@@ -4404,8 +4423,8 @@
     if (!files || !files.length) return;
     // 一个文件超限就整批拒绝：比"悄悄少传几个"更好预期。
     for (var i = 0; i < files.length; i += 1) {
-      if (files[i].size > MAX_UPLOAD_BYTES) {
-        toast(t('web.addGame.too_large', { limit: uploadLimitText() }), 'warn');
+      if (files[i].size > singleUploadCap()) {
+        toast(t('web.addGame.too_large', { limit: singleUploadLimitText() }), 'warn');
         return;
       }
     }
@@ -6364,8 +6383,8 @@
   function replaceRom(file) {
     var game = state.selectedRom;
     if (!game || !file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.rom.replace_too_large', { limit: uploadLimitText() }), 'error', 5000);
+    if (file.size > singleUploadCap()) {
+      toast(t('web.rom.replace_too_large', { limit: singleUploadLimitText() }), 'error', 5000);
       return;
     }
     var extension = String(file.name || '').split('.').pop().toLowerCase();
@@ -7298,10 +7317,10 @@
   }
 
   function uploadBrowserFile(file, onProgress) {
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > singleUploadCap()) {
       return Promise.reject(new Error(t('web.files.too_large', {
         name: file.name,
-        limit: uploadLimitText()
+        limit: singleUploadLimitText()
       })));
     }
     var target = (state.files.path ? state.files.path + '/' : '') + file.name;
@@ -10459,7 +10478,7 @@
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
-        useUploadLimit(Number(data.max_upload_mb));
+        useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webSettingsStatus')) {
@@ -10809,9 +10828,9 @@
         }
         target.save = null;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
+      if (file.size > singleUploadCap()) {
         toast(
-          t('web.saves.upload_too_large', { limit: uploadLimitText() }),
+          t('web.saves.upload_too_large', { limit: singleUploadLimitText() }),
           'error',
           5000
         );
