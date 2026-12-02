@@ -918,6 +918,8 @@ impl Worker {
         let mut cable_rx = 0u32;
         let mut cable_waits = 0u32;
         let mut hello_resent = Instant::now();
+        let mut state_resent = Instant::now();
+        let mut state_resends = 0u8;
         let mut cable_said = Instant::now();
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
@@ -1021,6 +1023,23 @@ impl Worker {
                                 crate::link_log::debug(
                                     "cable: resending our hello (the peer has not answered yet)",
                                 );
+                            }
+                        }
+                        // A state transfer is a handful of large packets; if the
+                        // peer never answers READY, repeat the same packets rather
+                        // than leaving the pair stuck at frame 0.
+                        if c.player() == 0 && !c.peer_ready() {
+                            if state_resent.elapsed() >= Duration::from_millis(1200) {
+                                if state_resends < 4 && !c.state_packets_to_resend().is_empty() {
+                                    for p in c.state_packets_to_resend() {
+                                        t.send(NETPACKET_RELIABLE, p);
+                                    }
+                                    state_resends += 1;
+                                    state_resent = Instant::now();
+                                    crate::link_log::debug(format!(
+                                        "cable: resent the host state ({state_resends})"
+                                    ));
+                                }
                             }
                         }
                         if !drop_link && !waiting_for_hello {
@@ -1768,9 +1787,14 @@ impl Worker {
                                 "slot: cable: sending {} bytes of state",
                                 payload.len()
                             );
-                            for p in cable::state_packets(&payload) {
-                                wire.send(NETPACKET_RELIABLE, &p);
+                            let packets = cable::state_packets(&payload);
+                            for p in &packets {
+                                wire.send(NETPACKET_RELIABLE, p);
                             }
+                            // Keep them: a chunk lost in the hand-over leaves the
+                            // peer stuck at frame 0, and only the same state can
+                            // bring it in at the host's cable frame 0.
+                            c.remember_state(packets);
                         }
                         Err(e) => eprintln!("slot: cable: the core would not serialize: {e}"),
                     }

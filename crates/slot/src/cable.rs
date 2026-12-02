@@ -599,18 +599,23 @@ pub fn decode_sig(buf: &[u8]) -> Option<(u64, u64)> {
 }
 
 pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
+    // Each chunk carries its index, and a chunk 0 starts a new transfer: a
+    // piece lost in the hand-over (or a resend) then re-assembles instead of
+    // gluing half a state to a whole one.
     let mut out: Vec<Vec<u8>> = state
         .chunks(CHUNK)
-        .map(|c| {
-            let mut p = Vec::with_capacity(c.len() + 1);
+        .enumerate()
+        .map(|(index, c)| {
+            let mut p = Vec::with_capacity(c.len() + 2);
             p.push(KIND_STATE);
+            p.push(index as u8);
             p.extend_from_slice(c);
             p
         })
         .collect();
     match out.last_mut() {
         Some(last) => last[0] = KIND_STATE_END,
-        None => out.push(vec![KIND_STATE_END]),
+        None => out.push(vec![KIND_STATE_END, 0]),
     }
     out
 }
@@ -644,6 +649,8 @@ pub struct Cable {
     peer_hello: Option<Hello>,
     /// This cable has already asked for one re-arm.
     resync_sent: bool,
+    /// The host state packets, kept so a lost chunk can be sent again.
+    state_out: Vec<Vec<u8>>,
 }
 
 impl Cable {
@@ -663,6 +670,7 @@ impl Cable {
             peer_ready: player != 0,
             peer_hello: None,
             resync_sent: false,
+            state_out: Vec::new(),
         }
     }
 
@@ -688,6 +696,16 @@ impl Cable {
             Pairing::PairedGba => true,
             Pairing::SingleMachine(mine) => self.peer_hello.is_some_and(|peer| mine.agrees(&peer)),
         }
+    }
+
+    /// Keep the state packets the host sent, so they can be repeated when the
+    /// peer never reports READY (a lost chunk leaves it stuck at frame 0).
+    pub fn remember_state(&mut self, packets: Vec<Vec<u8>>) {
+        self.state_out = packets;
+    }
+
+    pub fn state_packets_to_resend(&self) -> &[Vec<u8>] {
+        &self.state_out
     }
 
     pub fn primed(&self) -> bool {
@@ -775,13 +793,21 @@ impl Cable {
                 }
                 return false;
             }
-            Some(&KIND_STATE) => {
-                self.incoming.extend_from_slice(&buf[1..]);
-                return true;
-            }
-            Some(&KIND_STATE_END) => {
-                self.incoming.extend_from_slice(&buf[1..]);
-                self.complete = true;
+            Some(&KIND_STATE) | Some(&KIND_STATE_END) => {
+                let end = buf[0] == KIND_STATE_END;
+                // `buf[1]` is the chunk index; 0 means "a new transfer starts",
+                // so anything half-received before it is dropped.
+                let Some((&index, data)) = buf.split_first().and_then(|(_, rest)| rest.split_first())
+                else {
+                    return false;
+                };
+                if index == 0 {
+                    self.incoming.clear();
+                }
+                self.incoming.extend_from_slice(data);
+                if end {
+                    self.complete = true;
+                }
                 return true;
             }
             _ => {}

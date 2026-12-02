@@ -2441,8 +2441,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// Buffer a cable frame from the session window, with a bound so a peer
     /// that screams masks cannot grow the session without limit.
     fn keep_cable_frame(&mut self, frame: &[u8]) {
-        const MAX_FRAMES: usize = 256;
-        const MAX_BYTES: usize = 256 * 1024;
+        // A single-machine hand-over carries the host's whole save state, and an
+        // arcade/NeoGeo state runs to several hundred KiB.  The old 256 KiB
+        // ceiling truncated exactly that transfer, so the joiner could never
+        // prime (and the retry then glued two partial states together).
+        const MAX_FRAMES: usize = 512;
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
         let bytes: usize = self.pending_wire.iter().map(Vec::len).sum();
         if self.pending_wire.len() >= MAX_FRAMES || bytes + frame.len() > MAX_BYTES {
             return;
