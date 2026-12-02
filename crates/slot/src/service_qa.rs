@@ -22,7 +22,8 @@ use slot_store::Platform;
 use crate::arcade::ArcadeStage;
 use crate::service::{
     bump_launch, door_opens, read_records, records_from, records_path, records_text, write_records,
-    Records, ServiceConfirm, ServicePage, ServiceState, SetRecord, CONFIRM_CHOICES, SERVICE_PAGES,
+    Records, ServiceConfirm, ServicePage, ServiceState, SetRecord, BOARD_ROWS, CONFIRM_CHOICES,
+    OVERVIEW_FREE_PLAY_ROW, OVERVIEW_ROWS, SERVICE_PAGES,
 };
 
 fn temp_root() -> tempfile::TempDir {
@@ -221,6 +222,7 @@ fn only_the_free_play_row_dirties_the_door() {
         door.prev_page();
     }
     let before = door.free_play();
+    door.focus = OVERVIEW_FREE_PLAY_ROW;
     let leave = door.activate();
     assert!(!leave, "Overview 按 A 只是翻开关，不该离开");
     assert_ne!(door.free_play(), before, "FREE PLAY 没被翻转");
@@ -234,7 +236,8 @@ fn only_the_editable_pages_have_rows() {
     for page in SERVICE_PAGES {
         door.page = page;
         let expected = match page {
-            ServicePage::Overview | ServicePage::Board => 1,
+            ServicePage::Overview => OVERVIEW_ROWS,
+            ServicePage::Board => BOARD_ROWS,
             // 还没记下 DIP 布局时，这一页也没有行。
             _ => 0,
         };
@@ -287,7 +290,8 @@ fn closing_with_changes_asks_before_saving() {
     let mut door = state(Records::default());
     assert!(door.request_close(), "没有改动时应当直接关");
 
-    // 弄脏。
+    // 弄脏（A 只对「FREE PLAY」那一行有效）。
+    door.focus = OVERVIEW_FREE_PLAY_ROW;
     assert!(!door.activate(), "Overview 的 A 只是翻开关");
     assert!(door.dirty);
     assert!(!door.request_close(), "有改动时不该直接关");
@@ -312,6 +316,7 @@ fn closing_with_changes_asks_before_saving() {
     assert!(!door.dirty, "放弃之后 dirty 应当清掉");
 
     // 保存：返回 Some(true)。
+    door.focus = OVERVIEW_FREE_PLAY_ROW;
     assert!(!door.activate());
     assert!(door.dirty);
     assert!(!door.request_close());
@@ -329,6 +334,7 @@ fn saving_writes_the_free_play_value() {
     let dir = temp_root();
     let mut door = state(Records::default());
     assert!(door.free_play(), "默认 FREE PLAY 打开");
+    door.focus = OVERVIEW_FREE_PLAY_ROW;
     assert!(!door.activate());
     assert!(!door.free_play(), "翻过之后应当关闭");
     door.save(dir.path());
@@ -338,6 +344,7 @@ fn saving_writes_the_free_play_value() {
     assert!(!door.dirty, "save() 之后 dirty 应当清掉");
 
     // reload 会把内存里的值退回磁盘。
+    door.focus = OVERVIEW_FREE_PLAY_ROW;
     let mut door = state(Records::default());
     assert!(!door.activate());
     door.reload(dir.path());

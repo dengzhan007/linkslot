@@ -4861,6 +4861,9 @@ impl App {
         if let Phase::Arcade { screen } = &self.phase {
             self.arcade_door = Some(screen.parked());
         }
+        // 门是模态的：开门那一刻还没松开的 B（长按看简介）不能留到关门之后再
+        // 触发一次，否则回来会莫名其妙进了简介框，看着像"按键全失效"。
+        self.arcade_b_held = None;
         let records = match self.root.as_deref() {
             Some(root) => crate::service::read_records(root),
             None => crate::service::Records::default(),
@@ -4889,6 +4892,8 @@ impl App {
             .unwrap_or_else(|| crate::arcade::ArcadeScreen::new(platform));
         screen.free_play = free_play;
         self.phase = Phase::Arcade { screen };
+        // 门里按过的键不带回机台：长按 B 的计时、简介框都清掉，回来是一次干净的待机。
+        self.arcade_b_held = None;
         self.reseat_arcade();
     }
 
@@ -27536,5 +27541,101 @@ mod turbo_row_tests {
         app.change_setting(QuickRow::ControlPreset, true); // → XyShoulders
         assert_eq!(app.state.button_layout, slot_store::ButtonLayout::XyShoulders);
         assert!(!app.state.turbo, "XY替代LR 应当自动关掉连发");
+    }
+}
+
+#[cfg(test)]
+mod service_door_tests {
+    use super::*;
+    use crate::service::{Records, ServiceState, BOARD_EJECT_ROW, OVERVIEW_ROWS, SERVICE_PAGES};
+
+    fn door_app() -> App {
+        let mut app = App::new(Vec::new());
+        let state = ServiceState::open(
+            Records::default(),
+            Platform::Arcade,
+            "batcirj".to_string(),
+        );
+        app.phase = Phase::Service { state };
+        app
+    }
+
+    fn state_rows(app: &App) -> usize {
+        match &app.phase {
+            Phase::Service { state } => state.rows(),
+            _ => unreachable!("door must be open"),
+        }
+    }
+
+    /// 门里**画出来的行数**必须等于**光标能走的行数**：两边一旦漂了，光标指着
+    /// 第一行、按 A 却执行了最后一行——「基板」页按 A 直接退板就是这么来的。
+    /// 只读页（BIOS / 核心）没有光标，行数为 0，只把内容印出来。
+    #[test]
+    fn the_printed_rows_match_the_focus_rows() {
+        let mut app = door_app();
+        for page in SERVICE_PAGES {
+            if let Phase::Service { state } = &mut app.phase {
+                state.page = page;
+                state.focus = 0;
+            }
+            let view = app.service_view().expect("door open");
+            if page.is_read_only() {
+                assert_eq!(state_rows(&app), 0, "{page:?} 是只读页，不该有光标行");
+                continue;
+            }
+            assert_eq!(
+                view.rows.len(),
+                state_rows(&app),
+                "{page:?} 打印行数与光标行数不一致"
+            );
+        }
+        // 两个可操作页的行数写死在这里，改页面排版时要一起改。
+        let mut app = door_app();
+        if let Phase::Service { state } = &mut app.phase {
+            state.page = crate::service::ServicePage::Overview;
+        }
+        assert_eq!(state_rows(&app), OVERVIEW_ROWS);
+        if let Phase::Service { state } = &mut app.phase {
+            state.page = crate::service::ServicePage::Board;
+        }
+        assert_eq!(state_rows(&app), crate::service::BOARD_ROWS);
+    }
+
+    /// 端到端：「基板」页在只读行按 A 不关门，只有走到「退板」行按 A 才关。
+    #[test]
+    fn a_on_a_read_only_board_row_keeps_the_door_open() {
+        let mut app = door_app();
+        app.service_input(Action::GbaDown(Btn::Right)); // → 基板页
+        assert!(matches!(app.phase, Phase::Service { .. }));
+        app.service_input(Action::GbaUp(Btn::A)); // 光标还在第一行（基板）
+        assert!(
+            matches!(app.phase, Phase::Service { .. }),
+            "在「基板」行按 A 不该把门关掉"
+        );
+        // 走到最后一行（退板）再按 A。
+        for _ in 0..BOARD_EJECT_ROW {
+            app.service_input(Action::GbaDown(Btn::Down));
+        }
+        app.service_input(Action::GbaUp(Btn::A));
+        assert!(
+            !matches!(app.phase, Phase::Service { .. }),
+            "在「退板」行按 A 应当关门"
+        );
+    }
+
+    /// 开门/关门都要把"长按 B"的计时清掉：否则回来会立刻进简介框，看着像死机。
+    #[test]
+    fn the_door_forgets_a_half_held_b() {
+        let mut app = door_app();
+        app.arcade_b_held = Some(app.now());
+        app.service_input(Action::GbaUp(Btn::A)); // 基板页第一行：不关门
+        assert!(app.arcade_b_held.is_some());
+        // 直接关一次门（B 关闭）。
+        app.service_input(Action::GbaUp(Btn::B));
+        assert!(
+            !matches!(app.phase, Phase::Service { .. }),
+            "干净的门按 B 应当关"
+        );
+        assert!(app.arcade_b_held.is_none(), "关门后不该留着长按计时");
     }
 }

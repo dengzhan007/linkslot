@@ -268,6 +268,15 @@ pub fn door_opens(stage: ArcadeStage) -> bool {
     stage == ArcadeStage::Main
 }
 
+/// `Overview` 页印出来的行数：核心 / BIOS / FREE PLAY / JAMMA。
+pub const OVERVIEW_ROWS: usize = 4;
+/// 其中唯一可操作的那行（FREE PLAY）在下标 2。
+pub const OVERVIEW_FREE_PLAY_ROW: usize = 2;
+/// `Board` 页印出来的行数：基板 / 标题 / 系统 / 开机次数 / 上次开机 / 退板。
+pub const BOARD_ROWS: usize = 6;
+/// 其中唯一可操作的那行（退板）是最后一行。
+pub const BOARD_EJECT_ROW: usize = BOARD_ROWS - 1;
+
 /// 门的运行态。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ServiceState {
@@ -321,13 +330,29 @@ impl ServiceState {
         self.focus = (((self.focus as i32 + delta) % rows + rows) % rows) as usize;
     }
 
-    /// 当前页的可执行行数（只读页为 0）。
+    /// 当前页印出来的行数（光标能走到每一行）。
+    ///
+    /// 这里返回的是**打印出来的行数**，不是"可执行行数"：页面把整页都画出来，
+    /// 光标框也画在其中的某一行上，所以光标必须能停在每一行；哪一行真的能做
+    /// 事由 [`ServiceState::activate`] 判断。以前这里对 `Board`/`Overview` 都
+    /// 返回 1，结果光标永远停在第一行（基板 / 核心），按 A 却执行了第三行/最后
+    /// 一行的动作——看着像"按 A 就退出去、光标还动不了"。
     pub fn rows(&self) -> usize {
         match self.page {
-            ServicePage::Overview => 1, // FREE PLAY
-            ServicePage::Board => 1,    // 退板
+            ServicePage::Overview => OVERVIEW_ROWS,
+            ServicePage::Board => BOARD_ROWS,
             ServicePage::Dip => self.dips().map_or(0, |dips| dips.len()),
             _ => 0,
+        }
+    }
+
+    /// 焦点这一行是不是可执行的（只读行按 A 什么也不做）。
+    pub fn focus_is_actionable(&self) -> bool {
+        match self.page {
+            ServicePage::Overview => self.focus == OVERVIEW_FREE_PLAY_ROW,
+            ServicePage::Board => self.focus == BOARD_EJECT_ROW,
+            ServicePage::Dip => self.focus < self.rows(),
+            _ => false,
         }
     }
 
@@ -358,16 +383,21 @@ impl ServiceState {
     }
 
     /// A：执行焦点行。返回 `true` 表示"要离开门"（退板）。
+    ///
+    /// 只读行（基板 / 标题 / 系统 / 开机次数 / 上次开机 / 核心 / BIOS）按 A
+    /// **什么也不做**：光标停在哪儿就只执行那一行，不再"按 A 一律退板"。
     pub fn activate(&mut self) -> bool {
         match self.page {
             // 唯一可编辑项：FREE PLAY。翻转即 dirty。
             ServicePage::Overview => {
-                self.records.free_play = !self.records.free_play;
-                self.dirty = true;
+                if self.focus == OVERVIEW_FREE_PLAY_ROW {
+                    self.records.free_play = !self.records.free_play;
+                    self.dirty = true;
+                }
                 false
             }
             // 退板：交给 app 关掉门并回 PCB 架。
-            ServicePage::Board => true,
+            ServicePage::Board => self.focus == BOARD_EJECT_ROW,
             // DIP：翻焦点那一格开关。
             ServicePage::Dip => {
                 self.toggle_dip();
@@ -463,6 +493,7 @@ mod tests {
         assert_eq!(clean.confirm, None);
 
         let mut dirty = state();
+        dirty.focus = OVERVIEW_FREE_PLAY_ROW;
         dirty.activate(); // 翻 FREE PLAY
         assert!(dirty.dirty);
         assert!(!dirty.request_close(), "有改动 → 先进确认");
@@ -485,9 +516,68 @@ mod tests {
 
         // 保存并关闭 → Some(true)。
         let mut save = state();
+        save.focus = OVERVIEW_FREE_PLAY_ROW;
         save.activate();
         save.request_close();
         assert_eq!(save.resolve_confirm(), Some(true));
+    }
+
+    #[test]
+    fn the_focus_can_walk_every_printed_row() {
+        let mut door = state();
+        // Overview 印 4 行，光标要能走到第 4 行再绕回第 1 行。
+        assert_eq!(door.page, ServicePage::Overview);
+        assert_eq!(door.rows(), OVERVIEW_ROWS);
+        for want in [1usize, 2, 3, 0] {
+            door.move_focus(1);
+            assert_eq!(door.focus, want, "Overview 光标走不动");
+        }
+        // Board 印 6 行，同样要能走满一圈。
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Board);
+        assert_eq!(door.rows(), BOARD_ROWS);
+        for want in [1usize, 2, 3, 4, 5, 0] {
+            door.move_focus(1);
+            assert_eq!(door.focus, want, "Board 光标走不动");
+        }
+        door.move_focus(-1);
+        assert_eq!(door.focus, BOARD_EJECT_ROW, "↑ 从第一行绕到退板");
+    }
+
+    /// 只读行按 A 什么也不做——尤其是**不能**把「基板」页的 A 当成退板。
+    #[test]
+    fn only_the_eject_row_leaves_the_board_page() {
+        let mut door = state();
+        door.next_page(); // Board
+        assert_eq!(door.page, ServicePage::Board);
+        for row in 0..BOARD_ROWS {
+            door.focus = row;
+            let leaves = door.activate();
+            assert_eq!(
+                leaves,
+                row == BOARD_EJECT_ROW,
+                "第 {row} 行的 A 行为不对（只有退板该离开门）"
+            );
+            assert!(!door.dirty, "基板页任何一个 A 都不该置 dirty");
+        }
+    }
+
+    #[test]
+    fn free_play_only_toggles_on_its_own_row() {
+        let mut door = state();
+        for row in 0..OVERVIEW_ROWS {
+            door.focus = row;
+            door.activate();
+            assert_eq!(
+                door.dirty,
+                row == OVERVIEW_FREE_PLAY_ROW,
+                "第 {row} 行不该翻 FREE PLAY"
+            );
+            if row == OVERVIEW_FREE_PLAY_ROW {
+                door.dirty = false;
+                door.records.free_play = true;
+            }
+        }
     }
 
     #[test]
@@ -509,6 +599,7 @@ mod tests {
 
         // 唯一的 dirty 源：FREE PLAY。
         door.page = ServicePage::Overview;
+        door.focus = OVERVIEW_FREE_PLAY_ROW;
         door.activate();
         assert!(door.dirty);
         assert!(!door.free_play(), "默认 FREE PLAY 打开，翻一次就关掉");
