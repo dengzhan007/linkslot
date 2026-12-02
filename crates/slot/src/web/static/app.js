@@ -5470,7 +5470,7 @@
   }
 
 
-  // ------------------------------------------------------- 批量导入
+  // ------------------------------------------------------- 整合包批量导入
   function openBatchImportPick() {
     if (!isWritable()) {
       toast(t('web.collection.readonly_import'), 'warn');
@@ -6401,9 +6401,15 @@
     var collectionImportFile = $('collectionImportFile');
     if (collectionImportFile) {
       collectionImportFile.addEventListener('change', function () {
-        var file = this.files && this.files[0];
+        var files = this.files ? Array.prototype.slice.call(this.files) : [];
         this.value = '';
-        uploadCollection(file);
+        // 一个就是普通的单包导入（走列表下方的进度条）；多选直接交给批量导入，
+        // 逐个上传、逐个导入，每个文件都有自己的结果。
+        if (files.length > 1) {
+          startBatchImport(files);
+        } else {
+          uploadCollection(files[0]);
+        }
       });
     }
     var collectionCancel = $('collectionCancel');
