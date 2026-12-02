@@ -2587,7 +2587,16 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             ));
             return;
         }
-        if since.elapsed() >= Duration::from_secs(3) {
+        // A room joiner has to wait for the host to start the room, which
+        // cannot happen until every seat has readied up; three seconds is a
+        // pair-shaped expectation and made joiners drop back to solo while the
+        // host was still collecting seats.
+        let wait = if self.app.four_pad_capable() {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(3)
+        };
+        if since.elapsed() >= wait {
             crate::link_log::warn(format!(
                 "link: the {} never armed after {} ms, back to solo",
                 if self.room_attached { "room" } else { "pair" },

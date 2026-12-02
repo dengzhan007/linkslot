@@ -27347,6 +27347,9 @@ mod arcade_key_tests {
     #[test]
     fn the_arcade_plaque_only_shows_while_a_cabinet_game_runs() {
         let mut app = cabinet_app();
+        // The plaque follows the UI language; pin it or the assertion depends
+        // on the host locale.
+        app.language = Language::EnUs;
         assert!(app.arcade_plaque().is_none(), "no game is running yet");
 
         app.arcade_play = Some(ArcadePlay {            title: "DINO".to_string(),
