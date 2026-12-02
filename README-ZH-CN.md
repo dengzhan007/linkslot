@@ -1629,6 +1629,20 @@ python3 build/pack_lsp.py \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp
 ```
 
+街机平台包（Arcade + NeoGeo）除了核心与 DAT，还可以把 BIOS / 依赖文件放进
+`BIOS/fbneo/` 一起装（`neogeo.zip`、`pgm.zip`、`hiscore.dat` …）：
+
+```sh
+python3 build/pack_lsp.py \
+  --meta packs/arcade-neogeo/pack.json \
+  --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --payload BIOS/fbneo/neogeo.zip=<BIOS 目录>/neogeo.zip \
+  --payload BIOS/fbneo/pgm.zip=<BIOS 目录>/pgm.zip \
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
+```
+
 成就包使用独立工具 `linkslot-ra` 生成，详见
 [EXTENSION-PACKS-ZH-CN.md](EXTENSION-PACKS-ZH-CN.md)。
 

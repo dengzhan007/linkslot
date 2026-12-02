@@ -1,9 +1,11 @@
 # FBNeo 核心（Arcade / NeoGeo 平台包）
 
 一份 `fbneo_libretro.so` 同时服务 `arcade` 与 `neogeo` 两个平台。核心**不随卡包
-分发**，由 `linkslot-pack-arcade-neogeo-v1.0.0.lsp` 平台包安装（`manifest/cores.toml`
-里标 `optional`）。ROM / BIOS 不进包；`neogeo.zip` 由用户放
-`BIOS/fbneo/neogeo.zip`（或 `BIOS/neogeo.zip`）。
+分发**，由 `linkslot-pack-arcade-neogeo-v1.1.0.lsp` 平台包安装（`manifest/cores.toml`
+里标 `optional`）。平台包会把街机运行所需的 BIOS/依赖（`neogeo.zip`、`pgm.zip`、
+`hiscore.dat` …）一起装到 `BIOS/fbneo/`；用户也可以自己把 `neogeo.zip` 放在
+`BIOS/fbneo/neogeo.zip`（或 `BIOS/neogeo.zip`）。安装器只补缺的文件，卡上已有的
+同名 BIOS/依赖一律保留、不覆盖。
 
 ## 许可证（先读）
 

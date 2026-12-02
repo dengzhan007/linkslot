@@ -10,7 +10,7 @@
 | `linkslot-pack-nestopia-v1.0.0.lsp` | FC | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
 | `linkslot-pack-armgba-v1.0.0.lsp` | GBA | 第三个 GBA 核心（AArch64 重编译器）；netpacket 联机（Link Mode Separate，电缆/无线） |
 | `linkslot-pack-contra-1447-v1.0.0.lsp` | FC | 《魂斗罗》RA 中文化成就 + 徽章 |
-| `linkslot-pack-arcade-neogeo-v1.0.0.lsp` | Arcade + NeoGeo | 平台包：一次激活两台机种，带一个 FBNeo |
+| `linkslot-pack-arcade-neogeo-v1.1.0.lsp` | Arcade + NeoGeo | 平台包：一次激活两台机种，带一个 FBNeo，并携带 `neogeo.zip` / `pgm.zip` 等街机依赖 |
 
 > `armGBA` 的 libretro 核心通过 netpacket 提供联机（`Link Mode = Separate`，
 > 电缆或无线适配器）；linkSlot 的 2 人会话走这条接口（Together 不接，两端需同一构建）。
@@ -123,17 +123,23 @@ python3 build/pack_lsp.py \
 
 - `pack.json` 模板里的 `files` 留空，脚本按实际文件填 `size`/`sha256`；
 - 可重复 `--payload` 添加多个文件（核心包目前只支持一个 `.so`；平台包必须
-  带核心 `.so`，DAT/资产可多份）；
-- 平台包（schema 2）示例，DAT 由 Phase 3 的生成器产在 `dist/platforms/`：
+  带核心 `.so`，DAT/资产/BIOS 依赖可多份）；
+- 平台包（schema 2）示例，DAT 由 Phase 3 的生成器产在 `dist/platforms/`；
+  `--bios-dir` 会把 FBNeo 的 BIOS 目录收进包（`BIOS/*.zip` →
+  `BIOS/fbneo/<name>.zip`，`BIOS/fbneo/**` 原样保留）：
 
 ```bash
 python3 build/pack_lsp.py \
   --meta packs/arcade-neogeo/pack.json \
-  --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=target/cores/fbneo_libretro.so \
+  --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
-  --out dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp
+  --bios-dir "<BIOS 目录>" \
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ```
+
+- 也可以不用 `--bios-dir`，逐个写 `--payload BIOS/fbneo/neogeo.zip=<本地文件>`；
+  例如只带两个 BIOS 集合：`neogeo.zip`、`pgm.zip`；
 - 固定 `SOURCE_DATE_EPOCH` 时，同样的输入产生同样的 `.lsp`；
 - 发布时把 `.lsp` 作为独立附件，不放进卡包；
 - `armGBA` 是 GPL-2.0：发布它的 `.lsp` 时，同时附上
@@ -147,18 +153,22 @@ python3 build/pack_lsp.py \
 没有街机入口。手动把 `fbneo_libretro.so` 拷进卡里不算安装。
 
 一个包同时激活两台机种（`arcade` + `neogeo`），共用一个 FBNeo；卸载一次两台
-一起消失，ROM / BIOS / 存档 / 记录都保留。
+一起消失。ROM / 存档 / 记录保留；BIOS 只删除本包装进去的那几份，用户自己
+放的 BIOS 不动。
 
 ### 格式：schema 2 + 多文件
 
 ```text
-linkslot-pack-arcade-neogeo-v1.0.0.lsp
+linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ├─ pack.json
 ├─ System/linkSlot/cores/fbneo/fbneo_libretro.so
-└─ System/linkSlot/extensions/platforms/arcade-neogeo/
-   ├─ metadata/arcade.dat.json
-   ├─ metadata/neogeo.dat.json
-   └─ assets/...                      # 可选，静态图片
+├─ System/linkSlot/extensions/platforms/arcade-neogeo/
+│  ├─ metadata/arcade.dat.json
+│  ├─ metadata/neogeo.dat.json
+│  └─ assets/...                      # 可选，静态图片
+└─ BIOS/fbneo/                        # 可选，街机运行依赖（BIOS、hiscore.dat 等）
+   ├─ neogeo.zip
+   └─ pgm.zip
 ```
 
 `pack.json`（模板见 `packs/arcade-neogeo/pack.json`）：
@@ -178,18 +188,41 @@ linkslot-pack-arcade-neogeo-v1.0.0.lsp
 - `scanner` 只能是 `arcade_zip_v1`；
 - `ui` 只能是 `arcade_cabinet_v1`，`ui_profile` 必须等于平台 id；
 - `input` 只能是 `arcade_6button_v1`；
-- `bios` 只允许 `neogeo.zip`，且只有 `neogeo` 可以非空（BIOS 由用户放在
-  `BIOS/fbneo/neogeo.zip`，包不携带）。
+- `bios` 是"这台机种要哪些 BIOS"的说明，只接受 `neogeo.zip`、`pgm.zip`、
+  `skns.zip`；Arcade 也可以声明 `pgm.zip`（PGM 板子需要）；
+- BIOS 文件可以随包放在 `BIOS/fbneo/` 下（见下节），也可以由用户自己放。
 
-### 路径白名单（只有这三类）
+### 路径白名单（只有这四类）
 
 | 卡内路径 | 说明 |
 |---|---|
 | `System/linkSlot/cores/<core>/<core>_libretro.so` | 必须是声明的那个核心 |
 | `System/linkSlot/extensions/platforms/<包 id>/metadata/<平台>.dat.json` | 必须是声明的平台 |
 | `System/linkSlot/extensions/platforms/<包 id>/assets/<1–4 层>` | 只接受 `png/jpg/jpeg/webp`，单张 ≤ 4 MiB |
+| `BIOS/fbneo/<1–4 层>/<文件>` | FBNeo 的 BIOS / 依赖；扩展名见下，单文件 ≤ 16 MiB |
 
-`bin/`、`Config/`、别的包 id、别的核心目录一律拒绝。
+`bin/`、`Config/`、别的包 id、别的核心目录、`BIOS/` 根目录（如
+`BIOS/gba_bios.bin`）一律拒绝。`BIOS/fbneo/` 下接受：
+
+- BIOS 集合：`zip`（`neogeo.zip`、`pgm.zip`、`skns.zip` …）；
+- 数据：`dat`（`hiscore.dat` 等）、`xml`、`ips`、`bin`、`json`；
+- 样例音效：`wav`；
+- 少量按 set 命名的 NVRAM / Flash 文件：`nv`、`fs`。
+
+可执行文件（`.so` / `.sh` / `.exe` …）一律拒绝。
+
+**安装时不覆盖用户已有的 BIOS**：
+
+- 卡上已有同名普通文件（无论是包里的同一份，还是用户自己的版本）：保留它，
+  不重写、也不记成包的文件，卸载时保留；
+- 符号链接 / 目录：拒装（不能确认它是不是用户真放的文件）；
+- 扩展包只"补齐缺的那几份"。要换用包里的版本，先删掉卡上的同名文件再装；
+- 包真正安装的 BIOS 文件会记进安装记录，卸载时删除；用户自己放的其它 BIOS /
+  依赖文件（例如自己的 `hiscore.dat`）不受影响。
+
+> BIOS 与 ROM 一样是第三方版权内容。仓库只提供"能装"的机制，不随包分发
+> BIOS；只有你确认自己有权分发某个 BIOS 文件时，才把它打进扩展包。
+
 
 ### DAT（set → 标题 / 机板）
 
@@ -292,13 +325,15 @@ FBNeo 加载时用 `RETRO_ENVIRONMENT_SET_ROTATION` 给出每块板的真实转�
 ### 限制与规则
 
 - 单文件 ≤ 96 MiB、解压总量 ≤ 128 MiB（FBNeo 的 aarch64 `.so` 是 79.6 MiB）；
-  其中 96 MiB 只用于扩展包；128 MiB 与升级包的解压总量上限是同一个数值，
-  但两者的校验入口独立，Web 上传设置里的默认 32 MB 不受影响；
+  BIOS 文件另有 16 MiB 的单文件上限；96 MiB 只用于扩展包；128 MiB 与升级包
+  的解压总量上限是同一个数值，但两者的校验入口独立，Web 上传设置里的默认
+  32 MB 不受影响；
 - **一个平台只能属于一个包**：第二个声明 `arcade` 的包会被拒（否则卸载任一个
   都会删掉另一个的核心）；要换包请先卸载旧的；
 - 安装/卸载后立刻重扫游戏库，不需要重启；
-- 卸载只删记录里的文件与因此变空的目录，绝不碰 `Games/`、`BIOS/`、`Saves/`、
-  `States/`、`Cheats/`、`selected_core.txt`。
+- 卸载只删记录里的文件与因此变空的目录，不碰 `Games/`、`Saves/`、`States/`、
+  `Cheats/`、`selected_core.txt`；`BIOS/` 下只删本包装进去的那几份，用户自己
+  放的 BIOS / 依赖文件保持原样。
 
 ## 后续扩展
 

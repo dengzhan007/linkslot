@@ -70,6 +70,15 @@ python3 build/pack_lsp.py \
   --meta packs/supafaust/pack.json \
   --payload System/linkSlot/cores/supafaust/supafaust_libretro.so=vendor/supafaust_libretro.so \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp --bundle
+
+# 街机平台包：核心 + DAT + BIOS/依赖（BIOS/*.zip 与 BIOS/fbneo/** → BIOS/fbneo/）
+python3 build/pack_lsp.py \
+  --meta packs/arcade-neogeo/pack.json \
+  --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --bios-dir "<BIOS 目录>" \
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 # 发布时可固定时间戳，保证同样输入得到同样的 ZIP：
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 build/modpack.py --bundle
 

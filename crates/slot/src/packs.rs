@@ -13,7 +13,8 @@
 //! - `core`：只允许写入 `System/linkSlot/cores/<id>/<id>_libretro.so`；
 //! - `achievements`：只允许写入 `linkSlot/Achievements/defs|badges/`；
 //! - `platform`（schema 2）：平台扩展包，写一个核心 `.so` + 该包的 DAT/资产，
-//!   并把"已激活哪些平台"记进安装记录。见 [`validate_platform_pack`]。
+//!   以及街机运行所需的 BIOS/依赖文件（`BIOS/fbneo/...`），并把"已激活哪些
+//!   平台"记进安装记录。见 [`validate_platform_pack`]。
 //!
 //! 任何一种都不碰 `bin/`、`shell/`、`Config/` 或用户数据。安装记录写在
 //! `linkSlot/Config/packs/installed.json`（裸数组）。
@@ -58,6 +59,27 @@ const INPUT_ARCADE_6BUTTON: &str = "arcade_6button_v1";
 const ASSET_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// 单张资产上限：铭牌/封面是贴图，不该比一张照片大。
 const MAX_ASSET_BYTES: usize = 4 * 1024 * 1024;
+
+/// 平台包携带 BIOS/依赖文件的目录（FBNeo 的 system 目录）。
+///
+/// 只认 `BIOS/fbneo/`：这是 `arcade::launch_plan` 交给 FBNeo 的目录，也是
+/// `arcade::bios_state` 检查 `neogeo.zip` 的位置。`BIOS/` 根目录不开放——
+/// 不同机种（GBA 的 `gba_bios.bin` 等）共用它，扩展包不该往那里撒文件。
+const BIOS_PREFIX: [&str; 2] = ["BIOS", "fbneo"];
+/// BIOS 目录下允许的扩展名。
+///
+/// 覆盖真正会被 FBNeo 读取的几类：BIOS 集合（`zip`）、hiscore/cheat/romdata
+/// 数据（`dat` / `xml` / `ips` / `bin` / `json`）、样例音效（`wav`），以及
+/// 极少数按 set 命名的 NVRAM/Flash 文件（`nv` / `fs`）。可执行文件一律拒绝。
+const BIOS_EXTENSIONS: [&str; 9] = ["zip", "dat", "nv", "fs", "xml", "ips", "wav", "bin", "json"];
+/// BIOS 单文件上限。BIOS 集合通常只有几 MiB，16 MiB 留足余量；它不占核心
+/// 那条 96 MiB 的额度，但同样计入整个包的解压总量。
+const MAX_BIOS_BYTES: usize = 16 * 1024 * 1024;
+/// 平台包声明 `bios` 时认识的文件名。
+///
+/// 只做"点名"用：app 不会因为这份声明去下载任何东西，它只用来告诉用户
+/// 这台机种需要哪几个 BIOS。`pgm.zip` 是 PGM 板子的 BIOS，Arcade 也需要。
+const KNOWN_BIOS_SETS: [&str; 3] = ["neogeo.zip", "pgm.zip", "skns.zip"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PackFile {
@@ -136,7 +158,8 @@ pub(crate) struct CoreDecl {
     pub license: String,
     #[serde(default)]
     pub source: String,
-    /// 该核心的 BIOS 目录（`BIOS/fbneo`）；包本身不带 BIOS。
+    /// 该核心的 BIOS 目录（`BIOS/fbneo`）。平台包可以把 BIOS/依赖文件放在
+    /// 这个目录下（见 [`BIOS_PREFIX`]），也可以由用户自己放。
     #[serde(default)]
     pub system_dir: String,
 }
@@ -239,7 +262,15 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
                         file.path
                     ));
                 }
-                PlatformFile::Asset | PlatformFile::Metadata(_) => {}
+                // BIOS 是运行依赖，比贴图宽，但也不该拿 96 MiB 的核心额度来装。
+                PlatformFile::Bios if file.size > MAX_BIOS_BYTES => {
+                    return Err(format!(
+                        "平台包 BIOS 文件超过 {} MiB：{}",
+                        MAX_BIOS_BYTES / (1024 * 1024),
+                        file.path
+                    ));
+                }
+                PlatformFile::Asset | PlatformFile::Metadata(_) | PlatformFile::Bios => {}
             }
         }
         if !seen.insert(file.path.clone()) {
@@ -424,13 +455,10 @@ fn validate_platform_decl(
         ));
     }
     for bios in &decl.bios {
-        if bios.trim() != "neogeo.zip" {
+        let name = bios.trim().to_ascii_lowercase();
+        if !KNOWN_BIOS_SETS.contains(&name.as_str()) {
             return Err(format!("平台 {id} 不接受 BIOS 文件：{}", bios.trim()));
         }
-    }
-    // CPS 板子不需要 BIOS；只有 NeoGeo 允许声明 neogeo.zip。
-    if platform != slot_model::Platform::Neogeo && !decl.bios.is_empty() {
-        return Err(format!("平台 {id} 不允许声明 BIOS"));
     }
     Ok(())
 }
@@ -444,7 +472,7 @@ fn known_platform(raw: &str) -> Result<slot_model::Platform, String> {
     }
 }
 
-/// 平台包允许写入的三类文件。
+/// 平台包允许写入的四类文件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlatformFile<'a> {
     /// 核心动态库；参数是核心 id。
@@ -453,15 +481,18 @@ enum PlatformFile<'a> {
     Metadata(&'a str),
     /// 封面 / 铭牌等静态贴图。
     Asset,
+    /// FBNeo 的 BIOS / 依赖文件（`BIOS/fbneo/...`）。
+    Bios,
 }
 
 /// 平台包的路径白名单。
 ///
-/// 三类，别的一律拒绝（`bin/`、`Config/`、别人的 pack 目录、别的核心目录）：
+/// 四类，别的一律拒绝（`bin/`、`Config/`、别人的 pack 目录、别的核心目录）：
 ///
 /// - `System/linkSlot/cores/<core>/<core>_libretro.so`
 /// - `System/linkSlot/extensions/platforms/<pack_id>/metadata/<platform>.dat.json`
 /// - `System/linkSlot/extensions/platforms/<pack_id>/assets/<1..4 段图片>`
+/// - `BIOS/fbneo/<1..4 段>/<文件>`，扩展名见 [`BIOS_EXTENSIONS`]
 fn platform_file<'a>(
     pack_id: &str,
     platforms: &'a [String],
@@ -479,6 +510,24 @@ fn platform_file<'a>(
             return Err(format!("核心文件名必须是 {expected}：{path}"));
         }
         return Ok(PlatformFile::Core(id));
+    }
+    if segments.len() >= 3 && segments[..2] == BIOS_PREFIX {
+        // `BIOS/fbneo/<文件>`，允许 1–4 层子目录（samples/… 之类）。
+        if segments.len() > 6 {
+            return Err(format!("平台包 BIOS 目录层级过深：{path}"));
+        }
+        let file = segments.last().expect("segments is not empty");
+        let extension = file
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !BIOS_EXTENSIONS.contains(&extension.as_str()) {
+            return Err(format!(
+                "平台包 BIOS 只接受 {}：{path}",
+                BIOS_EXTENSIONS.join("/")
+            ));
+        }
+        return Ok(PlatformFile::Bios);
     }
     if segments.len() >= 6 && segments[..4] == PLATFORM_PREFIX {
         if segments[4] != pack_id {
@@ -514,7 +563,7 @@ fn platform_file<'a>(
         }
     }
     Err(format!(
-        "平台包只允许核心库、metadata/<platform>.dat.json 与 assets/ 下的图片：{path}"
+        "平台包只允许核心库、metadata/<platform>.dat.json、assets/ 图片与 BIOS/fbneo/ 依赖：{path}"
     ))
 }
 
@@ -577,6 +626,10 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
     if meta.kind == "platform" {
         ensure_platforms_are_free(root, &meta.id, &platforms)?;
     }
+    // BIOS 会写进 `BIOS/`——用户自己也往里放东西。这里先做一遍预检：卡上已有
+    // 的同名文件一律保留（不写、也不归包所有），只补齐缺的那几份。
+    // 必须放在任何落盘动作之前，否则中途失败会在卡上留下一半文件。
+    let adopted_bios = preflight_bios(root, &meta)?;
 
     let stage = record_dir(root).join(STAGE_DIR).join(&meta.id);
     if stage.exists() {
@@ -584,6 +637,9 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
     }
     std::fs::create_dir_all(&stage).map_err(|error| format!("创建暂存目录失败：{error}"))?;
     for file in &meta.files {
+        if adopted_bios.contains(&file.path) {
+            continue;
+        }
         let name = file
             .path
             .rsplit('/')
@@ -595,6 +651,9 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
     }
 
     for file in &meta.files {
+        if adopted_bios.contains(&file.path) {
+            continue;
+        }
         let segments = normalize_segments(&file.path)?;
         let parent = ensure_plain_dirs(root, &segments[..segments.len() - 1])?;
         let target = parent.join(&segments[segments.len() - 1]);
@@ -622,12 +681,64 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
         min_app: meta.min_app.clone(),
         platforms,
         cores,
-        files: meta.files.iter().map(|file| file.path.clone()).collect(),
+        files: meta
+            .files
+            .iter()
+            .filter(|file| !adopted_bios.contains(&file.path))
+            .map(|file| file.path.clone())
+            .collect(),
     };
     packs.push(installed.clone());
     packs.sort_by(|left, right| left.id.cmp(&right.id));
     write_installed(root, &packs)?;
     Ok(installed)
+}
+
+/// 预检平台包里的 BIOS 文件，返回"卡上已有、保持原样"的路径。
+///
+/// 普通包文件按包语义覆盖；BIOS 不同——它和用户自己的 BIOS 混在同一个目录里，
+/// 而且 `hiscore.dat` / `.nv` / `.fs` 还会被核心在游戏过程中改写。静默覆盖等于
+/// 删掉用户手里的文件。所以这里只做一件事：
+///
+/// - 卡上已有同名普通文件：保留它，安装不写、记录也不归包所有，卸载时保留；
+/// - 符号链接 / 目录：拒装（不能确认它是不是用户真放的文件）。
+///
+/// 扩展包因此只"补齐缺的那几份"。要换用包里的版本，先删掉卡上的同名文件再装。
+fn preflight_bios(
+    root: &Path,
+    meta: &PackMeta,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut adopted = std::collections::BTreeSet::new();
+    if meta.kind != "platform" {
+        return Ok(adopted);
+    }
+    for file in &meta.files {
+        if !is_bios_path(&file.path)? {
+            continue;
+        }
+        let target = root.join(&file.path);
+        let metadata = match std::fs::symlink_metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!("无法读取 {}：{error}", target.display()));
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(format!("BIOS 路径是符号链接，拒绝覆盖：{}", file.path));
+        }
+        if !metadata.is_file() {
+            return Err(format!("BIOS 路径不是普通文件：{}", file.path));
+        }
+        adopted.insert(file.path.clone());
+    }
+    Ok(adopted)
+}
+
+/// 这个路径是不是平台包允许携带的 BIOS 文件。
+fn is_bios_path(path: &str) -> Result<bool, String> {
+    let segments = normalize_segments(path)?;
+    Ok(segments.len() >= 3 && segments[..2] == BIOS_PREFIX)
 }
 
 /// 一个平台只能属于一个包。
@@ -685,8 +796,9 @@ pub(crate) fn uninstall(root: &Path, id: &str) -> Result<InstalledPack, String> 
 /// 清掉卸载后留下的空目录。
 ///
 /// 只删**空**目录（`remove_dir` 对非空目录直接失败，我们忽略失败），所以用户
-/// 自己往 `assets/` 里放的文件、或者另一个包共用的父目录都安然无恙。绝不靠近
-/// `Games/`、`BIOS/`、`Saves/`、`States/`、`Cheats/` 或 `selected_core.txt`。
+/// 自己往 `assets/` 里放的文件、或者另一个包共用的父目录都安然无恙。`BIOS/`
+/// 也按同一条规则处理：包里带的 BIOS 文件删掉后，只收掉因此变空的目录，
+/// 用户自己的 BIOS 文件一定还在。
 fn prune_empty_dirs(root: &Path, pack: &InstalledPack) {
     if pack.kind == "platform" {
         let base = root.join(PLATFORM_PREFIX[0]).join(PLATFORM_PREFIX[1]);
@@ -700,6 +812,10 @@ fn prune_empty_dirs(root: &Path, pack: &InstalledPack) {
         for core in &pack.cores {
             let _ = std::fs::remove_dir(root.join(CORE_PREFIX[0]).join(CORE_PREFIX[1]).join(CORE_PREFIX[2]).join(core));
         }
+        // BIOS 文件删完后，只收掉因此变空的目录；用户自己放在 `BIOS/` 或
+        // `BIOS/fbneo/` 里的文件会让 `remove_dir` 自然失败，不会被碰到。
+        prune_empty_tree(&root.join(BIOS_PREFIX[0]).join(BIOS_PREFIX[1]));
+        let _ = std::fs::remove_dir(root.join(BIOS_PREFIX[0]));
         return;
     }
     if pack.kind == "core" {
@@ -1882,6 +1998,149 @@ pub(crate) mod tests {
         assert!(root.path().join(asset("marquee/sf2.png")).is_file());
     }
 
+    // ----- 平台包：BIOS / 依赖文件 ----------------------------------------
+
+    const BIOS: &str = "BIOS/fbneo/neogeo.zip";
+
+    fn platform_files_with_bios(core: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut files = platform_files(core);
+        files.push((BIOS.to_string(), b"PK\x03\x04 neogeo bios".to_vec()));
+        files
+    }
+
+    #[test]
+    fn installs_bios_files_and_uninstalls_only_the_pack_owned_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let files = platform_files_with_bios(b"\x7fELF fake fbneo");
+        let meta = platform_meta(&files);
+        let zip = build(&meta, &files);
+        let installed = install(root.path(), &zip).unwrap();
+
+        assert!(installed.files.iter().any(|path| path == BIOS));
+        assert_eq!(
+            std::fs::read(root.path().join(BIOS)).unwrap(),
+            b"PK\x03\x04 neogeo bios"
+        );
+        assert_eq!(
+            crate::arcade::bios_state(root.path(), slot_model::Platform::Neogeo),
+            crate::arcade::BiosState::Present,
+            "包里的 neogeo.zip 落地后，NeoGeo 不该再显示缺 BIOS"
+        );
+
+        // 用户自己放进去的另一个依赖文件：卸载只删记录里的文件。
+        let hiscore = root.path().join("BIOS/fbneo/hiscore.dat");
+        std::fs::write(&hiscore, b"user hiscore").unwrap();
+
+        uninstall(root.path(), PACK).unwrap();
+        assert!(!root.path().join(BIOS).exists(), "包带的 BIOS 没删掉");
+        assert!(hiscore.is_file(), "卸载删了用户的 BIOS/依赖文件");
+        assert_eq!(
+            crate::arcade::bios_state(root.path(), slot_model::Platform::Neogeo),
+            crate::arcade::BiosState::Missing
+        );
+    }
+
+    #[test]
+    fn a_different_bios_file_on_the_card_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let files = platform_files_with_bios(b"core");
+        let meta = platform_meta(&files);
+        let zip = build(&meta, &files);
+        let target = root.path().join(BIOS);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"user bios, different bytes").unwrap();
+
+        let installed = install(root.path(), &zip).unwrap();
+        assert!(
+            !installed.files.iter().any(|path| path == BIOS),
+            "已有的 BIOS 是用户的文件，不该记成包所有"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"user bios, different bytes",
+            "安装不能覆盖用户已有的 BIOS"
+        );
+
+        uninstall(root.path(), PACK).unwrap();
+        assert!(target.is_file(), "卸载删了用户原有的 BIOS");
+    }
+
+    #[test]
+    fn an_identical_bios_file_is_adopted_and_kept_on_uninstall() {
+        let root = tempfile::tempdir().unwrap();
+        let files = platform_files_with_bios(b"core");
+        let meta = platform_meta(&files);
+        let zip = build(&meta, &files);
+        let target = root.path().join(BIOS);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"PK\x03\x04 neogeo bios").unwrap();
+
+        let installed = install(root.path(), &zip).unwrap();
+        assert!(
+            !installed.files.iter().any(|path| path == BIOS),
+            "内容相同的 BIOS 是用户的文件，不该记成包所有"
+        );
+
+        uninstall(root.path(), PACK).unwrap();
+        assert!(target.is_file(), "卸载删了用户原有的同内容 BIOS");
+    }
+
+    #[test]
+    fn accepts_bios_files_in_nested_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = platform_files(b"core");
+        for path in [
+            "BIOS/fbneo/pgm.zip",
+            "BIOS/fbneo/hiscore.dat",
+            "BIOS/fbneo/samples/neogeo/q1.wav",
+        ] {
+            files.push((path.to_string(), b"data".to_vec()));
+        }
+        let meta = platform_meta(&files);
+        let zip = build(&meta, &files);
+        install(root.path(), &zip).unwrap();
+        for path in [
+            "BIOS/fbneo/pgm.zip",
+            "BIOS/fbneo/hiscore.dat",
+            "BIOS/fbneo/samples/neogeo/q1.wav",
+        ] {
+            assert!(root.path().join(path).is_file(), "{path} 没落地");
+        }
+    }
+
+    #[test]
+    fn rejects_bios_paths_and_extensions_outside_the_whitelist() {
+        for (path, expected) in [
+            ("BIOS/neogeo.zip", "BIOS"),
+            ("BIOS/gba_bios.bin", "BIOS"),
+            ("BIOS/fbneo/run.sh", "BIOS"),
+            ("BIOS/fbneo/sub/evil.exe", "BIOS"),
+            ("BIOS/fbneo/a/b/c/d/e.wav", "层级过深"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut files = platform_files(b"core");
+            files.push((path.to_string(), b"payload".to_vec()));
+            let meta = platform_meta(&files);
+            let zip = build(&meta, &files);
+            let error = install(root.path(), &zip).unwrap_err();
+            assert!(error.contains(expected), "{path}: {error}");
+            assert_nothing_written(root.path());
+        }
+    }
+
+    #[test]
+    fn rejects_an_oversized_bios_file() {
+        let root = tempfile::tempdir().unwrap();
+        let files = platform_files_with_bios(b"core");
+        let mut meta = platform_meta(&files);
+        let index = files.iter().position(|(path, _)| path == BIOS).unwrap();
+        meta["files"][index]["size"] = json!(20 * 1024 * 1024);
+        let zip = build(&meta, &files);
+        let error = install(root.path(), &zip).unwrap_err();
+        assert!(error.contains("BIOS"), "{error}");
+        assert_nothing_written(root.path());
+    }
+
     /// 仓库里那份 `packs/arcade-neogeo/pack.json` 模板必须真的能过校验。
     ///
     /// 它是 Phase 7 打包脚本的输入：模板和 app 的白名单一旦漂移（改了 folder
@@ -2006,3 +2265,32 @@ pub(crate) mod tests {
         }
         assert!(checked > 0, "build a pack with build/pack_lsp.py first");
     }
+
+/// 本地验证真实街机包：核心 + DAT + BIOS 一起装的形状。
+///
+/// ```text
+/// python3 build/pack_lsp.py ... --bios-dir <BIOS> --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
+/// cargo test -p slot --lib packs::the_real_arcade_pack_installs_with_bios -- --ignored
+/// ```
+#[test]
+#[ignore = "needs dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp built by build/pack_lsp.py"]
+fn the_real_arcade_pack_installs_with_bios() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp");
+    let bytes = std::fs::read(&path).expect("先用 build/pack_lsp.py 打街机包");
+    let bios = "BIOS/fbneo/neogeo.zip";
+    let root = tempfile::tempdir().unwrap();
+    let record = install(root.path(), &bytes).expect("真实街机包必须能装");
+    assert_eq!(record.id, "arcade-neogeo");
+    assert_eq!(record.kind, "platform");
+    assert!(record.files.iter().any(|file| file.as_str() == bios));
+    assert!(root.path().join(bios).is_file());
+    assert_eq!(
+        crate::arcade::bios_state(root.path(), slot_model::Platform::Neogeo),
+        crate::arcade::BiosState::Present
+    );
+
+    uninstall(root.path(), "arcade-neogeo").unwrap();
+    assert!(!root.path().join(bios).exists());
+    assert!(installed(root.path()).is_empty());
+}

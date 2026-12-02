@@ -9,6 +9,8 @@
 
 - `--payload` 可以重复，格式是「卡内相对路径=本地文件」；平台包（schema 2）
   需要多份 payload（核心 + DAT + 可选资产）；
+- `--bios-dir` 可以把 FBNeo 的 BIOS 目录一次收进 `BIOS/fbneo/`（`BIOS/*.zip`
+  与 `BIOS/fbneo/**`），不必逐个写 `--payload`；
 - `pack.json` 里的 `files` 由脚本按实际文件计算（大小 + sha256）；
 - ZIP 内层就是卡内目标路径，安装器只接受白名单目录；
 - 时间戳跟随 `SOURCE_DATE_EPOCH`，同样的输入产生同样的包。
@@ -42,14 +44,19 @@ def sha256(data: bytes) -> str:
 
 PLATFORM_PREFIX = "System/linkSlot/extensions/platforms/"
 ASSET_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+# 街机运行依赖：FBNeo 的 system 目录（`BIOS/fbneo/`）。
+BIOS_PREFIX = "BIOS/fbneo/"
+BIOS_EXTENSIONS = (".zip", ".dat", ".nv", ".fs", ".xml", ".ips", ".wav", ".bin", ".json")
+MAX_BIOS_BYTES = 16 * 1024 * 1024
 
 
 def check_platform_path(meta: dict, card_path: str) -> None:
     """平台包的轻量白名单（真校验在 app 里，这里只挡住明显的错）。
 
-    三类：核心 `.so`、`metadata/<platform>.dat.json`、`assets/` 下的图片。
-    脚本不做 schema 全面校验——那是 `packs.rs::validate_platform_pack` 的事，
-    两边重复实现只会让两边一起漂移。
+    四类：核心 `.so`、`metadata/<platform>.dat.json`、`assets/` 下的图片，
+    以及 `BIOS/fbneo/` 下 FBNeo 的 BIOS/依赖文件。脚本不做 schema 全面校验
+    ——那是 `packs.rs::validate_platform_pack` 的事，两边重复实现只会让两边
+    一起漂移。
     """
     pack_id = str(meta.get("id") or "")
     cores = [str(core.get("id") or "") for core in meta.get("cores") or []]
@@ -58,6 +65,13 @@ def check_platform_path(meta: dict, card_path: str) -> None:
     for core in cores:
         if card_path == f"{CORE_PREFIX}{core}/{core}_libretro.so":
             return
+    if card_path.startswith(BIOS_PREFIX):
+        rest = card_path[len(BIOS_PREFIX):]
+        if rest and rest.count("/") <= 3 and rest.lower().endswith(BIOS_EXTENSIONS):
+            return
+        raise SystemExit(
+            f"平台包 BIOS 只接受 {BIOS_PREFIX}<1–4 层>/{BIOS_EXTENSIONS}：{card_path}"
+        )
     own_prefix = f"{PLATFORM_PREFIX}{pack_id}/"
     if card_path.startswith(f"{own_prefix}metadata/"):
         name = card_path[len(f"{own_prefix}metadata/"):]
@@ -70,7 +84,7 @@ def check_platform_path(meta: dict, card_path: str) -> None:
             return
         raise SystemExit(f"平台包 assets 只接受 1–4 层、{ASSET_EXTENSIONS} 图片：{card_path}")
     raise SystemExit(
-        f"平台包只允许核心库、{own_prefix}metadata/ 与 {own_prefix}assets/：{card_path}"
+        f"平台包只允许核心库、{own_prefix}metadata/、{own_prefix}assets/ 与 {BIOS_PREFIX}：{card_path}"
     )
 
 
@@ -92,10 +106,47 @@ def load_payloads(specs: list[str]) -> dict[str, bytes]:
     return payloads
 
 
+def load_bios_payloads(source: Path) -> dict[str, bytes]:
+    """把 FBNeo 的 BIOS 目录收进 `BIOS/fbneo/`。
+
+    - `BIOS/*.zip`（`neogeo.zip` / `pgm.zip`）→ `BIOS/fbneo/<name>.zip`；
+    - `BIOS/fbneo/**` 原样保留（`hiscore.dat`、`cheats/`、`samples/`、DAT …）。
+
+    其它目录（例如给 GBA 用的 `BIOS/gba_bios.bin`）不会被打进街机包。
+    """
+    if not source.is_dir():
+        raise SystemExit(f"--bios-dir 不是目录：{source}")
+    payloads: dict[str, bytes] = {}
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        parts = relative.parts
+        if parts[0].lower() == "fbneo" and len(parts) >= 2:
+            card_path = BIOS_PREFIX + "/".join(parts[1:])
+        elif len(parts) == 1 and path.suffix.lower() == ".zip":
+            card_path = BIOS_PREFIX + path.name
+        else:
+            continue
+        if path.suffix.lower() not in BIOS_EXTENSIONS:
+            raise SystemExit(f"BIOS 目录里有不支持的扩展名：{path}")
+        data = path.read_bytes()
+        if len(data) > MAX_BIOS_BYTES:
+            raise SystemExit(f"平台包 BIOS 文件超过 {MAX_BIOS_BYTES // (1024 * 1024)} MiB：{path}")
+        payloads[card_path] = data
+    if not payloads:
+        raise SystemExit(f"{source} 里没有可打包的 BIOS/依赖文件")
+    return payloads
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Build a .lsp extension pack")
     parser.add_argument("--meta", required=True, help="pack.json 模板")
     parser.add_argument("--payload", action="append", default=[], help="卡内路径=本地文件")
+    parser.add_argument(
+        "--bios-dir",
+        help="从 FBNeo 的 BIOS 目录收集依赖：BIOS/*.zip 与 BIOS/fbneo/** → BIOS/fbneo/",
+    )
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
@@ -112,6 +163,13 @@ def main(argv: list[str]) -> int:
         raise SystemExit("pack.json 缺少 id")
 
     payloads = load_payloads(args.payload)
+    if args.bios_dir:
+        if kind != "platform":
+            raise SystemExit("--bios-dir 只适用于平台包")
+        for card_path, data in load_bios_payloads(Path(args.bios_dir)).items():
+            if card_path in payloads:
+                raise SystemExit(f"重复的目标路径：{card_path}")
+            payloads[card_path] = data
     files = []
     for card_path, data in sorted(payloads.items()):
         if kind == "core":
@@ -122,6 +180,10 @@ def main(argv: list[str]) -> int:
                 raise SystemExit(f"核心文件名必须是 {pack_id}_libretro.so：{card_path}")
         elif kind == "platform":
             check_platform_path(meta, card_path)
+            if card_path.startswith(BIOS_PREFIX) and len(data) > MAX_BIOS_BYTES:
+                raise SystemExit(
+                    f"平台包 BIOS 文件超过 {MAX_BIOS_BYTES // (1024 * 1024)} MiB：{card_path}"
+                )
         else:
             if not card_path.startswith("linkSlot/Achievements/"):
                 raise SystemExit(
