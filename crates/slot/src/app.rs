@@ -18380,8 +18380,24 @@ impl App {
         self.pending = None;
         self.refusal = None;
         self.refused_from = None;
-        self.restart_clean = true;
         self.restart_pending = true;
+        // 机台（街机 / NeoGeo）：不能黑屏原位重启。改走插板那条载入相位——
+        // 屏幕上就是黑场 + 顶部红条 + 载入进度条 + 「载入 <板名>」，核心重开的
+        // 那几秒有反馈，而不是让用户盯着一张纯黑屏等。
+        if self.arcade_return.is_some() {
+            self.arcade_coins = 0;
+            self.arcade_coin_down = false;
+            // `clean` 由相位自己带着，不在局尾留一个 restart_clean。
+            self.phase = Phase::Inserting {
+                cart,
+                t: 0.0,
+                core_ready: false,
+                resumed: false,
+                clean: true,
+            };
+        } else {
+            self.restart_clean = true;
+        }
     }
 
     /// One-shot: the session takes it when it drops the core of a restart.
@@ -28183,5 +28199,68 @@ mod transfer_whitelist_tests {
         app.platform = Platform::Gba;
         app.open_cart_transfer();
         assert_eq!(app.utility, Some((5, 0)), "GBA 应当能打开卡带传输页");
+    }
+}
+
+#[cfg(test)]
+mod arcade_restart_tests {
+    use super::*;
+
+    fn app_with_cart(platform: Platform, stem: &str) -> App {
+        let mut app = App::new(Vec::new());
+        app.platform = platform;
+        app.state.cart = Some(stem.to_string());
+        app.state.cart_platform = Some(platform);
+        app.phase = Phase::Playing {
+            cart: stem.to_string(),
+        };
+        app
+    }
+
+    /// 街机「重新开始」要走插板那条载入相位：黑屏上有进度条和「载入 xxx」，
+    /// 而不是原地重启、对着纯黑屏干等。
+    #[test]
+    fn restarting_an_arcade_game_shows_the_loading_phase() {
+        let mut app = app_with_cart(Platform::Arcade, "sf2");
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = true;
+        app.arcade_return = Some(screen.parked());
+        app.arcade_coins = 2;
+        // 真实流程里这局是从机台开的，小牌（含板名）一直在。
+        app.arcade_play = Some(ArcadePlay {
+            title: "街头霸王 II".into(),
+            meta: "CAPCOM · 1991 · 2P".into(),
+            free_play: true,
+            vertical: false,
+        });
+
+        app.restart_game();
+
+        match &app.phase {
+            Phase::Inserting { cart, t, clean, .. } => {
+                assert_eq!(cart, "sf2");
+                assert_eq!(*t, 0.0, "从 0 开始跑进度条");
+                assert!(*clean, "重新开始就是从头开，不读存档");
+            }
+            _ => panic!("街机重开应当进 Inserting，实际 {}", app.phase_name()),
+        }
+        assert_eq!(app.arcade_coins, 0, "重开不保留没补完的币");
+        // 载入文案（黑屏上那行字）此时应当是有的。
+        assert!(
+            app.arcade_loading_label().is_some(),
+            "载入阶段应当有「载入 xxx」那行字"
+        );
+    }
+
+    /// 卡带机种仍然原位重启：相位不变、走 `restart_pending`。
+    #[test]
+    fn restarting_a_card_game_stays_in_place() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.restart_game();
+        assert!(
+            matches!(app.phase, Phase::Playing { .. }),
+            "卡带回原位重启，实际 {}",
+            app.phase_name()
+        );
     }
 }

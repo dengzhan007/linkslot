@@ -1089,9 +1089,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         if Self::no_core() {
             return;
         }
-        // An in-place restart drops the old worker and opens a fresh one while
-        // the app stays in `Playing`; no eject/insert animation is involved.
-        if matches!(self.app.phase(), Phase::Playing { .. }) && self.app.take_restart_pending() {
+        // A restart drops the old worker and opens a fresh one.  A card restarts
+        // in place (`Playing`, no animation); a cabinet restarts through
+        // `Inserting` so the loading bar is on screen while the core re-opens.
+        if matches!(
+            self.app.phase(),
+            Phase::Playing { .. } | Phase::Inserting { .. }
+        ) && self.app.take_restart_pending()
+        {
             if self.link_attached {
                 self.detach_link(true);
             }
@@ -1106,7 +1111,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 .collect();
             self.app.cheat_pending = Some(codes);
             self.drop_core();
-            self.restart_in_place = true;
+            // 机台重开走的是 Inserting：核心要是开不起来，得按"开不了机"处理
+            // （红字 + 回 attract），不能当原位重启静默失败。
+            self.restart_in_place = matches!(self.app.phase(), Phase::Playing { .. });
         }
         let stem = match self.app.phase() {
             Phase::Shelf => {
