@@ -1907,6 +1907,47 @@ pub struct WifiUi {
     pub radio_job: Option<WifiJob>,
     pub radio_pending: Option<bool>,
     pub auto_off_minutes: u16,
+    /// 已保存网络的管理弹窗（改密码 / 忘记网络 / 取消）。
+    pub prompt: Option<WifiPrompt>,
+}
+
+/// 对一条已保存网络的三种操作，和面板上的弹窗一一对应。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiManage {
+    ChangePassword,
+    Forget,
+    Cancel,
+}
+
+const WIFI_MANAGE: [WifiManage; 3] = [
+    WifiManage::ChangePassword,
+    WifiManage::Forget,
+    WifiManage::Cancel,
+];
+
+/// 「已保存：{ssid}」弹窗的运行时状态。
+pub struct WifiPrompt {
+    pub ssid: String,
+    pub question: String,
+    pub choices: Vec<String>,
+    pub selected: usize,
+}
+
+impl WifiPrompt {
+    fn choice(&self) -> WifiManage {
+        WIFI_MANAGE[self.selected.min(WIFI_MANAGE.len() - 1)]
+    }
+}
+
+impl Default for WifiPrompt {
+    fn default() -> Self {
+        WifiPrompt {
+            ssid: String::new(),
+            question: String::new(),
+            choices: Vec::new(),
+            selected: 0,
+        }
+    }
 }
 
 pub enum WebPopup {
@@ -12229,6 +12270,7 @@ impl App {
                 radio_job: None,
                 radio_pending: None,
                 auto_off_minutes,
+                prompt: None,
             });
             return;
         };
@@ -12260,6 +12302,7 @@ impl App {
             radio_job: Some(wifi_job::spawn_radio_status(root)),
             radio_pending: None,
             auto_off_minutes,
+            prompt: None,
         });
     }
 
@@ -12782,6 +12825,31 @@ impl App {
         if ui.connecting.is_some() {
             return;
         }
+        // 弹窗打开时只认弹窗的键，别让后面的列表跟着动。
+        if ui.prompt.is_some() {
+            match action {
+                Action::GbaDown(Btn::Up) => {
+                    if let Some(prompt) = self.wifi_ui.as_mut().and_then(|ui| ui.prompt.as_mut()) {
+                        let len = WIFI_MANAGE.len();
+                        prompt.selected = (prompt.selected + len - 1) % len;
+                    }
+                }
+                Action::GbaDown(Btn::Down) => {
+                    if let Some(prompt) = self.wifi_ui.as_mut().and_then(|ui| ui.prompt.as_mut()) {
+                        let len = WIFI_MANAGE.len();
+                        prompt.selected = (prompt.selected + 1) % len;
+                    }
+                }
+                Action::GbaDown(Btn::A) => self.wifi_manage_apply(),
+                Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                    if let Some(ui) = &mut self.wifi_ui {
+                        ui.prompt = None;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let count = if !ui.radio_known {
             1
         } else {
@@ -12870,7 +12938,90 @@ impl App {
             return;
         }
         let ssid = row.ssid.clone();
-        self.open_wifi_password(ssid);
+        let lang = self.language;
+        // 已保存的网络：先问"要做什么"，再决定改密码还是忘记。
+        // （以前 X 直接弹密码键盘，忘记网络只能靠 Web 端。）
+        let question = slot_i18n::t_args(lang, "device.quick.wifi.manage_title", &[("ssid", &ssid)]);
+        let choices = vec![
+            slot_i18n::t(lang, "device.quick.wifi.key_password").to_string(),
+            slot_i18n::t(lang, "device.quick.wifi.forget").to_string(),
+            slot_i18n::t(lang, "device.quick.wifi.cancel").to_string(),
+        ];
+        if let Some(ui) = &mut self.wifi_ui {
+            ui.prompt = Some(WifiPrompt {
+                ssid,
+                question,
+                choices,
+                selected: 0,
+            });
+        }
+    }
+
+    /// 弹窗里按 A：执行选中的那一项。
+    fn wifi_manage_apply(&mut self) {
+        let Some(prompt) = self.wifi_ui.as_ref().and_then(|ui| ui.prompt.as_ref()) else {
+            return;
+        };
+        let choice = prompt.choice();
+        let ssid = prompt.ssid.clone();
+        if let Some(ui) = &mut self.wifi_ui {
+            ui.prompt = None;
+        }
+        match choice {
+            WifiManage::ChangePassword => self.open_wifi_password(ssid),
+            WifiManage::Forget => self.forget_wifi(&ssid),
+            WifiManage::Cancel => {}
+        }
+    }
+
+    /// 忘记一条已保存的网络：写回 `Config/link.ini`，再刷新列表与状态行。
+    fn forget_wifi(&mut self, ssid: &str) {
+        let lang = self.language;
+        let Some(root) = self.root.clone() else {
+            if let Some(ui) = &mut self.wifi_ui {
+                ui.error =
+                    Some(slot_i18n::t(lang, "device.app.power.no_card_root").to_string());
+            }
+            return;
+        };
+        match linkcfg::forget_saved_wifi(&root, ssid) {
+            Ok(true) => {
+                crate::diag::write(
+                    &root,
+                    linkcfg::LogLevel::Info,
+                    "wifi",
+                    format!("forgot saved network {ssid}"),
+                );
+                let saved = linkcfg::read_saved_wifi(&root);
+                let rows = saved_wifi_rows(&saved);
+                if let Some(ui) = &mut self.wifi_ui {
+                    ui.saved = saved;
+                    ui.rows = rows;
+                    ui.selected = ui.selected.min(ui.rows.len() + 2);
+                    ui.status = slot_i18n::t_args(
+                        lang,
+                        "device.quick.wifi.forgotten",
+                        &[("name", ssid)],
+                    );
+                    ui.error = None;
+                }
+                self.wifi_scroll();
+            }
+            Ok(false) => {
+                if let Some(ui) = &mut self.wifi_ui {
+                    ui.error = Some(slot_i18n::t(lang, "device.quick.wifi.forget_missing").to_string());
+                }
+            }
+            Err(message) => {
+                if let Some(ui) = &mut self.wifi_ui {
+                    ui.error = Some(slot_i18n::t_args(
+                        lang,
+                        "device.quick.wifi.forget_failed",
+                        &[("message", &message)],
+                    ));
+                }
+            }
+        }
     }
 
     fn adjust_wifi_auto_off(&mut self, right: bool) {
@@ -27653,5 +27804,90 @@ mod service_door_tests {
             "干净的门按 B 应当关"
         );
         assert!(app.arcade_b_held.is_none(), "关门后不该留着长按计时");
+    }
+}
+#[cfg(test)]
+mod wifi_forget_tests {
+    use super::*;
+    use crate::linkcfg;
+
+    fn wifi_app(dir: &std::path::Path) -> App {
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.to_path_buf());
+        let saved = linkcfg::read_saved_wifi(dir);
+        let rows = saved_wifi_rows(&saved);
+        app.wifi_ui = Some(WifiUi {
+            status: String::new(),
+            connected: None,
+            error: None,
+            rows,
+            saved,
+            // 第一行网络（0 = 开关，1 = 自动关闭）。
+            selected: 2,
+            offset: 0,
+            manual: false,
+            connecting: None,
+            job: None,
+            status_job: None,
+            radio_on: true,
+            radio_known: true,
+            radio_job: None,
+            radio_pending: None,
+            auto_off_minutes: 10,
+            prompt: None,
+        });
+        app
+    }
+
+    /// 已保存网络按 X：先给"改密码 / 忘记 / 取消"三选一，而不是直接弹密码键盘。
+    #[test]
+    fn x_on_a_saved_network_offers_change_or_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        linkcfg::write_wifi(dir.path(), "home", "secret123").expect("write wifi");
+        let mut app = wifi_app(dir.path());
+        assert!(app.wifi_ui.as_ref().unwrap().rows[0].saved);
+
+        app.edit_saved_wifi();
+        let prompt = app
+            .wifi_ui
+            .as_ref()
+            .unwrap()
+            .prompt
+            .as_ref()
+            .expect("prompt opened");
+        assert_eq!(prompt.choices.len(), 3, "应当是 改密码 / 忘记 / 取消");
+        assert_eq!(prompt.ssid, "home");
+        assert_eq!(prompt.selected, 0, "默认停在改密码，误按 A 不会删网");
+
+        // B 取消：弹窗关掉，网络还在。
+        app.wifi_input(Action::GbaDown(Btn::B));
+        assert!(app.wifi_ui.as_ref().unwrap().prompt.is_none());
+        assert_eq!(linkcfg::read_saved_wifi(dir.path()).len(), 1);
+    }
+
+    /// 选中「忘记网络」再按 A：从保存列表里删掉，并说一声。
+    #[test]
+    fn choosing_forget_removes_the_saved_network() {
+        let dir = tempfile::tempdir().unwrap();
+        linkcfg::write_wifi(dir.path(), "home", "secret123").expect("write wifi");
+        let mut app = wifi_app(dir.path());
+
+        app.edit_saved_wifi();
+        app.wifi_input(Action::GbaDown(Btn::Down)); // 改密码 → 忘记网络
+        assert_eq!(app.wifi_ui.as_ref().unwrap().prompt.as_ref().unwrap().selected, 1);
+        app.wifi_input(Action::GbaDown(Btn::A));
+
+        let ui = app.wifi_ui.as_ref().unwrap();
+        assert!(ui.prompt.is_none(), "选完应当关掉弹窗");
+        assert!(ui.saved.is_empty(), "保存列表里应当没有这条了");
+        assert!(
+            ui.status.contains("home"),
+            "状态行应当说清忘了哪条：{}",
+            ui.status
+        );
+        assert!(
+            linkcfg::read_saved_wifi(dir.path()).iter().all(|s| s.ssid != "home"),
+            "磁盘上也不该再有这条"
+        );
     }
 }

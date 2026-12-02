@@ -3626,6 +3626,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 ui.radio_pending,
                 ui.auto_off_minutes
             );
+            if let Some(prompt) = &ui.prompt {
+                key.push_str(&format!("|prompt:{}:{}:{}", prompt.ssid, prompt.selected, prompt.question));
+            }
             for row in &ui.rows {
                 key.push_str(&format!(
                     "|{}:{}:{}:{}",
@@ -3644,6 +3647,14 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 radio_on: ui.radio_on,
                 radio_known: ui.radio_known,
                 auto_off_label: crate::linkcfg::auto_off_label(ui.auto_off_minutes),
+                prompt: ui
+                    .prompt
+                    .as_ref()
+                    .map(|prompt| slot_ui::network::WifiPromptView {
+                        question: &prompt.question,
+                        choices: &prompt.choices,
+                        selected: prompt.selected,
+                    }),
             };
             (key, slot_ui::network::wifi_panel(&view, lang))
         });
