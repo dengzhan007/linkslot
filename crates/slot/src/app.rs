@@ -8046,6 +8046,16 @@ impl App {
         }
     }
 
+    /// Hand a seat back to the room listener.  A closed wire frees the seat in
+    /// the session, but the listener keeps it marked occupied unless it is told,
+    /// and a room with a leaked seat answers "room is full" to the next joiner.
+    pub fn release_room_seat(&mut self, seat: u8) {
+        if let Some(LinkStarting::Room { starter, .. }) = &self.starting {
+            starter.release(seat);
+            crate::link_log::debug(format!("room: seat {seat} released back to the listener"));
+        }
+    }
+
     pub fn room_started(&self) -> bool {
         self.room_started
     }

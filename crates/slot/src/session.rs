@@ -1581,6 +1581,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                             wire.send(NETPACKET_RELIABLE, &lost);
                         }
                         self.app.room_peer_lost(seat);
+                        self.app.release_room_seat(seat);
                         self.room_roster_sent = None;
                         self.room_join_at = if self.room_wires.is_empty() {
                             None
@@ -1607,6 +1608,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 if let Some(seat) = emu.take_room_seat_lost() {
                     crate::link_log::warn(format!("room: seat {seat} left after the grace"));
                     self.app.room_peer_lost(seat);
+                    self.app.release_room_seat(seat);
                 }
                 if emu.peer_ended()
                     && self.app.link_capacity().is_four()
@@ -1725,6 +1727,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                         wire.send(NETPACKET_RELIABLE, &lost);
                     }
                     self.app.room_peer_lost(seat);
+                    self.app.release_room_seat(seat);
                     self.room_roster_sent = None;
                     self.room_join_at = if self.room_wires.is_empty() {
                         None
