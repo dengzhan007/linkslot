@@ -2549,6 +2549,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// and retry.
     fn hello_overdue(&self) -> bool {
         const HELLO_WAIT: Duration = Duration::from_secs(2);
+        // A room joiner cannot know its seat until the host sends SEAT, and the
+        // host may still be wiring the seats before it.  Two seconds made a
+        // fourth joiner tear the socket down and re-attach several times.
+        const ROOM_HELLO_WAIT: Duration = Duration::from_secs(8);
+        let wait = if self.app.four_pad_capable() {
+            ROOM_HELLO_WAIT
+        } else {
+            HELLO_WAIT
+        };
         if !(self.app.single_machine_link() || self.app.arcade_link()) {
             return false;
         }
@@ -2559,7 +2568,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             .emu
             .as_ref()
             .is_some_and(|emu| emu.peer_hello().is_none());
-        missing && at.elapsed() >= HELLO_WAIT
+        missing && at.elapsed() >= wait
     }
 
     fn poll_handshake(&mut self) {

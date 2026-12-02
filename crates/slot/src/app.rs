@@ -6968,6 +6968,13 @@ impl App {
                 .is_some_and(|stem| self.arcade_links.supports_two_player(stem))
     }
 
+    /// Whether this machine can end up in a four-pad room at all.  A joiner
+    /// does not know its capacity until the host hands out a SEAT, so the
+    /// handshake has to be patient on these machines.
+    pub fn four_pad_capable(&self) -> bool {
+        (self.platform == Platform::Fc && self.core == Core::Nes) || self.arcade_room()
+    }
+
     /// Whether the host/join screen may offer a 2-vs-4 seat choice: the
     /// Famicom needs the Four Score, an arcade set needs four real seats.
     fn four_pad_pick(&self) -> bool {
