@@ -2147,11 +2147,15 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        let published_at_ready = emu.published_count();
         let paused = emu.snapshot().state().map(|s| s.len());
         emu.set_speed(Speed::Normal);
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let running = emu.snapshot().state().map(|s| s.len());
-        eprintln!("paused={paused:?} running={running:?}");
+        eprintln!(
+            "published ready={published_at_ready} now={} paused={paused:?} running={running:?}",
+            emu.published_count()
+        );
         assert!(
             running.is_some_and(|len| len > 1000),
             "the worker must hand over a save state once frames run"

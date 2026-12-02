@@ -56,6 +56,27 @@ fn main() {
         .join(format!("{stem}.zip"));
     // The app opens the core on the session thread and loads it on the worker
     // thread; do the same here.
+    if std::env::var_os("PROBE_WORKER").is_some() {
+        // Same start-up through the real EmuHandle, which is what the app uses.
+        let ring = std::sync::Arc::new(slot::audio::Ring::new(0));
+        let emu = slot::emu::EmuHandle::spawn_with_cheevos(core, rom_path.clone(), ring, None, None, None);
+        for _ in 0..200 {
+            if emu.state() == slot::emu::CoreState::Ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        emu.set_speed(slot::emu::Speed::Normal);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        use slot::persist::Snapshot as _;
+        let state = emu.snapshot().state();
+        println!(
+            "worker state: {:?} published={}",
+            state.as_ref().map(|s| s.len()),
+            emu.published_count()
+        );
+        return;
+    }
     let _rumble = core.rumble();
     let _net = core.net();
     let worker = std::thread::spawn(move || {
@@ -69,6 +90,7 @@ fn main() {
             Err(error) => println!("resume failed: {error}"),
         }
     }
+    eprintln!("after load: {:?}", core.serialize().map(|s| s.len()));
     for frame in 0..180u32 {
         let pads = if frame % 120 < 20 {
             [ButtonMask(ButtonMask::A), ButtonMask(0), ButtonMask(0), ButtonMask(0)]
