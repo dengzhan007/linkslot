@@ -8820,6 +8820,36 @@ impl App {
         self.state.gb_palettes.then_some(self.state.gb_palette)
     }
 
+    /// Whether the running cart can take a forced DMG palette.  GBC-only carts
+    /// ignore `mgba_gb_colors`; a link session also owns the core options.
+    fn gb_palette_possible(&self) -> bool {
+        if self.link_active() || !matches!(self.platform, Platform::Gb | Platform::Gbc) {
+            return false;
+        }
+        self.seated_cart()
+            .is_some_and(|cart| crate::core::dmg_only(&cart.rom))
+    }
+
+    /// The palette shortcut is advertised in the help page even while the
+    /// GbPalettes feature is off (the default).  Turn it on with the first
+    /// press instead of silently swallowing SELECT+L2/R2.
+    fn enable_gb_palette(&mut self, next: bool) -> bool {
+        if !self.gb_palette_possible() {
+            return false;
+        }
+        self.state.gb_palettes = true;
+        self.state.gb_palette = if next {
+            GbPalette::at(0)
+        } else {
+            GbPalette::at(GbPalette::COUNT - 1)
+        };
+        self.palette_live = true;
+        self.palette_pending = Some(self.state.gb_palette);
+        self.persist();
+        self.hud.toast(Toast::Palette(self.state.gb_palette), self.now());
+        true
+    }
+
     pub fn set_palette_live(&mut self, live: bool) {
         self.palette_live = live;
     }
@@ -14097,7 +14127,13 @@ impl App {
             return true;
         }
         if let Action::PaletteNext | Action::PalettePrev = action {
-            if self.palette_live && matches!(self.phase, Phase::Playing { .. }) {
+            if matches!(self.phase, Phase::Playing { .. }) {
+                if !self.palette_live {
+                    // First press turns the feature on (and applies the first /
+                    // last palette); later presses cycle.
+                    self.enable_gb_palette(action == Action::PaletteNext);
+                    return true;
+                }
                 let to = match action {
                     Action::PalettePrev => self.state.gb_palette.prev(),
                     _ => self.state.gb_palette.next(),
