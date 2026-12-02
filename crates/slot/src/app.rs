@@ -8690,6 +8690,10 @@ impl App {
                 self.utility = Some((ROOM_PANEL, 0));
                 self.room_selected = 0;
                 self.room_kick = None;
+                // Taking a seat is the readiness signal: a machine that just
+                // joined and already has the cabinet's game running has nothing
+                // left to confirm, and the host would wait for it forever.
+                self.set_room_ready();
             }
         }
     }

@@ -1769,8 +1769,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             self.room_name_sent = Some(name_packet.clone());
         }
+        // Readiness is a one-shot packet, but only once a wire exists: a joiner
+        // that readied on its SEAT can still be waiting for the transport to be
+        // handed to the session, and marking it "sent" there lost the packet
+        // for good (the host then waited for that seat forever).
         if self.app.link_client_id() != Some(0) && self.app.room_ready() {
-            if !self.room_ready_sent {
+            if !self.room_ready_sent && !self.room_wires.is_empty() {
                 let ready = crate::cable::room_ready_packet(true);
                 for (_, wire) in &mut self.room_wires {
                     wire.send(NETPACKET_RELIABLE, &ready);
