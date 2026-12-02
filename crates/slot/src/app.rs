@@ -21691,7 +21691,10 @@ impl App {
                         colour: [0.0, 0.0, 0.0, 0.45],
                     });
                 };
-                if let Some((tex, w, h)) = self.arcade_faces.insert_coin {
+                if self.arcade_view().map(|view| view.free_play).unwrap_or(false) {
+                    // 免费游玩：CRT 上只说「免费游玩」，别再闪「投币」——
+                    // 一边说免费一边要钱是同一个开关的自相矛盾。
+                } else if let Some((tex, w, h)) = self.arcade_faces.insert_coin {
                     let on = if blink < 0.5 { 1.0 } else { 0.0 };
                     let x = parts.screen.x + (parts.screen.w - w as f32) / 2.0;
                     let y = parts.screen.y + parts.screen.h * 0.62;
@@ -22096,7 +22099,16 @@ impl App {
                 | crate::arcade::ArcadeStage::Inserting => None,
             };
             if let Some(legend) = legend {
-                draw_shelf_legend(&legend.0, &legend.1, out);
+                // 右下角那枚「免费游玩」是**开关状态**，不是固定的说明文字：
+                // 服务门里关掉 FREE PLAY 之后它还挂着，等于骗人。只在真的开着
+                // 的时候画；关掉时右下角留空（要不要投币，CRT 上会说）。
+                let right: &[(TexId, u32)] =
+                    if matches!(stage, crate::arcade::ArcadeStage::Main) && !screen.free_play {
+                        &[]
+                    } else {
+                        &legend.1
+                    };
+                draw_shelf_legend(&legend.0, right, out);
             }
         }
     }
@@ -27394,7 +27406,9 @@ mod arcade_key_tests {
     fn the_attract_labels_sit_on_their_own_scrims() {
         let mut app = cabinet_app();
         if let Phase::Arcade { screen } = &mut app.phase {
-            screen.free_play = true;
+            // 要投币的机台：CRT 上是「投币」+ 左下 CREDIT 两块字。
+            // （免费游玩时「投币」不画，见 arcade_attract_coin_tests。）
+            screen.free_play = false;
             screen.stage = crate::arcade::Stage::Attract {
                 credits: 2,
                 coin_t: 0.0,
@@ -27420,7 +27434,7 @@ mod arcade_key_tests {
                 _ => false,
             })
             .count();
-        assert_eq!(scrims, 3, "each attract label needs its own scrim: {scrims}");
+        assert_eq!(scrims, 2, "each attract label needs its own scrim: {scrims}");
     }
 
     #[test]
@@ -27951,6 +27965,89 @@ mod arcade_exit_tests {
             matches!(app.phase, Phase::Ejecting { .. }),
             "卡带应当走 Ejecting（书架动画），实际是 {:?}",
             app.phase_name()
+        );
+    }
+}
+#[cfg(test)]
+mod arcade_free_play_legend_tests {
+    use super::*;
+    use slot_gfx::{Draw, TexId};
+
+    fn draw_with(free_play: bool) -> Vec<Draw> {
+        let mut app = App::new(Vec::new());
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = free_play;
+        app.phase = Phase::Arcade { screen };
+        // 底栏两段用假贴图：左边 11、右边 22，只看有没有画出去。
+        app.arcade_legend = (vec![(TexId::from_raw(11), 8)], vec![(TexId::from_raw(22), 8)]);
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        out
+    }
+
+    fn painted(out: &[Draw], tex: usize) -> bool {
+        out.iter().any(|item| {
+            matches!(*item, Draw::Tex { tex: id, .. } if id == TexId::from_raw(tex))
+        })
+    }
+
+    /// 右下角的「免费游玩」跟着开关走：服务门里关掉之后不能再挂着。
+    #[test]
+    fn the_free_play_badge_follows_the_switch() {
+        let on = draw_with(true);
+        assert!(painted(&on, 11), "左边的按键提示应当一直在");
+        assert!(painted(&on, 22), "FREE PLAY 开着时右下角要有「免费游玩」");
+
+        let off = draw_with(false);
+        assert!(painted(&off, 11), "关掉 FREE PLAY 不能把左边的提示也吞了");
+        assert!(
+            !painted(&off, 22),
+            "FREE PLAY 关掉之后右下角不该还有「免费游玩」"
+        );
+    }
+}
+#[cfg(test)]
+mod arcade_attract_coin_tests {
+    use super::*;
+    use slot_gfx::{Draw, TexId};
+
+    fn attract_draw(free_play: bool) -> Vec<Draw> {
+        let mut app = App::new(Vec::new());
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = free_play;
+        // 插板 → 落槽 → 消磁，走到 Attract。
+        screen.insert(1);
+        // 	ick 会把 dt 夹到 MAX_TICK 以内，得一小步一小步推。
+        for _ in 0..60 {
+            screen.tick(0.02);
+        }
+        assert_eq!(
+            screen.stage(),
+            crate::arcade::ArcadeStage::Attract,
+            "插板后应当是 attract"
+        );
+        app.phase = Phase::Arcade { screen };
+        app.arcade_faces.insert_coin = Some((TexId::from_raw(31), 8, 8));
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        out
+    }
+
+    fn painted(out: &[Draw], tex: usize) -> bool {
+        out.iter()
+            .any(|item| matches!(*item, Draw::Tex { tex: id, .. } if id == TexId::from_raw(tex)))
+    }
+
+    /// 免费游玩时 CRT 上不该再闪「投币」：一边说免费一边要钱是自相矛盾。
+    #[test]
+    fn a_free_play_cabinet_does_not_blink_insert_coin() {
+        assert!(
+            painted(&attract_draw(false), 31),
+            "要投币的机台，attract 上应当闪「投币」"
+        );
+        assert!(
+            !painted(&attract_draw(true), 31),
+            "免费游玩时不该再闪「投币」"
         );
     }
 }
