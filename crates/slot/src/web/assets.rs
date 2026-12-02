@@ -966,3 +966,26 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod toast_layer_tests {
+    use super::APP_JS;
+
+    /// 模态弹窗在浏览器的顶层（top layer）里，普通元素的 z-index 压不过它：
+    /// 提示必须跟着弹窗进顶层，否则用户要先关掉弹窗才看得到"上传超限"。
+    #[test]
+    fn the_toast_moves_into_the_open_dialog() {
+        assert!(
+            APP_JS.contains("function toastHost()"),
+            "提示没有跟着弹窗进顶层"
+        );
+        assert!(
+            APP_JS.contains("document.querySelectorAll('dialog[open]')"),
+            "提示没有去找当前打开的弹窗"
+        );
+        assert!(
+            APP_JS.contains("host.appendChild(element)"),
+            "提示节点没有被挪进顶层"
+        );
+    }
+}

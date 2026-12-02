@@ -332,9 +332,19 @@
     return String(iso).replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '');
   }
 
+  // 模态 <dialog> 打开时它整个在浏览器的顶层（top layer）里，普通元素的
+  // z-index 再高也压不过它——提示会躲在弹窗后面，用户关掉弹窗才看得到。
+  // 把提示节点挪进当前最上层的那个 dialog，它就落在同一个顶层里，画在弹窗之上。
+  function toastHost() {
+    var dialogs = document.querySelectorAll('dialog[open]');
+    return dialogs.length ? dialogs[dialogs.length - 1] : document.body;
+  }
+
   function toast(message, kind, duration) {
     var element = $('toast');
     if (!element) return;
+    var host = toastHost();
+    if (host && element.parentElement !== host) host.appendChild(element);
     element.textContent = message;
     element.className = 'toast ' + (kind || 'ok');
     if (state.toastTimer) {
@@ -344,6 +354,10 @@
     var shown = duration || 3200;
     state.toastTimer = setTimeout(function () {
       element.classList.add('hidden');
+      // 弹窗要是先关了，别把提示遗留在里面：下一条提示自己会挪回去，
+      // 这里顺手挪回 body，免得一直挂在已关闭的 dialog 上。
+      var home = toastHost();
+      if (home && element.parentElement !== home) home.appendChild(element);
     }, shown);
   }
 
