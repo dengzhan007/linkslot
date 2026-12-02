@@ -114,7 +114,7 @@
     "device.app.link.room_empty": "P{seat} · waiting",
     "device.app.link.room_linked": "P{seat} · connected",
     "device.app.link.room_seat": "P{seat} · {name}",
-    "device.app.link.room_panel.title": "FC 4-Player Room",
+    "device.app.link.room_panel.title": "4-Player Room",
     "device.app.link.room_panel.subtitle_host": "Host P1 · same cart · {n}/4 connected",
     "device.app.link.room_panel.subtitle_joiner": "Joiner P{seat} · waiting for the host",
     "device.app.link.room_panel.badge_joiner": "4P",

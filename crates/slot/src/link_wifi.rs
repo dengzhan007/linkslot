@@ -14,7 +14,9 @@ const MAGIC: &[u8] = b"SLOTLINK?";
 const REPLY: &[u8] = b"SLOTLINK!";
 const POLL_MS: u64 = 120;
 const BROADCAST_EVERY: Duration = Duration::from_millis(500);
-const DISCOVERY_BOUND: Duration = Duration::from_secs(12);
+// Three machines can join one room; the third one may start its search while
+// the host is still wiring the first two, so the window has to be generous.
+const DISCOVERY_BOUND: Duration = Duration::from_secs(20);
 
 /// The host address the peer should use. The source address of the UDP reply
 /// is used, not anything in the packet, so a multi-homed host still answers
