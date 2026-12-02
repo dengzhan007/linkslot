@@ -1116,9 +1116,16 @@ impl Frontend {
             compositor,
             &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
         );
+        let arcade_right_paid = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.pay_play"))],
+        );
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        self.session
+            .app_mut()
+            .set_arcade_legend_paid_faces(arcade_right_paid);
         // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
         let intro_left = sized_legend_faces(
             compositor,
@@ -1583,16 +1590,26 @@ impl Frontend {
                 // 筛选 chips 在屏幕上，但没有按键提示玩家不知道能切——把 X 写回
                 // 底栏（和上面那份底栏保持一致）。
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
-                ("START", slot_i18n::t(lang, "device.app.arcade.legend_service")),
+                (
+                    "START",
+                    slot_i18n::t(lang, "device.app.arcade.legend_service"),
+                ),
             ],
         );
         let arcade_right = sized_legend_faces(
             compositor,
             &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
         );
+        let arcade_right_paid = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.pay_play"))],
+        );
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        self.session
+            .app_mut()
+            .set_arcade_legend_paid_faces(arcade_right_paid);
         // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
         let intro_left = sized_legend_faces(
             compositor,

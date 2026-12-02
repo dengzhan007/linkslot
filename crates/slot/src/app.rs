@@ -2452,6 +2452,8 @@ pub struct App {
     core_rotation: Option<u32>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 主界面右下角那枚状态标签的另一个版本：服务门里关掉免费游玩时显示「投币游玩」。
+    arcade_legend_paid: Vec<(TexId, u32)>,
     /// 进简介框之后的底栏：↑↓ 逐行 / B 退出（其余键全隐藏）。
     arcade_intro_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
@@ -3305,6 +3307,7 @@ impl App {
             arcade_coin_down: false,
             core_rotation: None,
             arcade_legend: (Vec::new(), Vec::new()),
+            arcade_legend_paid: Vec::new(),
             arcade_intro_legend: (Vec::new(), Vec::new()),
             arcade_attract_legend: (Vec::new(), Vec::new()),
             cabinet_legend: (Vec::new(), Vec::new()),
@@ -6528,6 +6531,11 @@ impl App {
     /// 主界面底栏：B 返回 / ←→ 选板 / A 插板 / Y 收藏 / X 筛选 / START 服务。
     pub fn set_arcade_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.arcade_legend = (left, right);
+    }
+
+    /// 主界面右下角那枚标签的「投币游玩」版本（免费游玩关掉时用）。
+    pub fn set_arcade_legend_paid_faces(&mut self, right: Vec<(TexId, u32)>) {
+        self.arcade_legend_paid = right;
     }
 
     /// 简介框的底栏：`↑/↓ 逐行` + `B 退出`（进简介时只显示这两项）。
@@ -22134,15 +22142,16 @@ impl App {
                 | crate::arcade::ArcadeStage::Inserting => None,
             };
             if let Some(legend) = legend {
-                // 右下角那枚「免费游玩」是**开关状态**，不是固定的说明文字：
-                // 服务门里关掉 FREE PLAY 之后它还挂着，等于骗人。只在真的开着
-                // 的时候画；关掉时右下角留空（要不要投币，CRT 上会说）。
-                let right: &[(TexId, u32)] =
-                    if matches!(stage, crate::arcade::ArcadeStage::Main) && !screen.free_play {
-                        &[]
-                    } else {
-                        &legend.1
-                    };
+                // 右下角那枚标签是**开关状态**，不是固定的说明文字：免费游玩
+                // 开着写「免费游玩」、关着写「投币游玩」，两个版本各自烘一张。
+                let paid = matches!(stage, crate::arcade::ArcadeStage::Main)
+                    && !screen.free_play
+                    && !screen.intro_focus;
+                let right: &[(TexId, u32)] = if paid {
+                    &self.arcade_legend_paid
+                } else {
+                    &legend.1
+                };
                 draw_shelf_legend(&legend.0, right, out);
             }
         }
@@ -28016,31 +28025,39 @@ mod arcade_free_play_legend_tests {
         let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
         screen.free_play = free_play;
         app.phase = Phase::Arcade { screen };
-        // 底栏两段用假贴图：左边 11、右边 22，只看有没有画出去。
-        app.arcade_legend = (vec![(TexId::from_raw(11), 8)], vec![(TexId::from_raw(22), 8)]);
+        // 底栏三张假贴图：左边 11、右边「免费游玩」22、右边「投币游玩」33。
+        app.arcade_legend = (
+            vec![(TexId::from_raw(11), 8)],
+            vec![(TexId::from_raw(22), 8)],
+        );
+        app.arcade_legend_paid = vec![(TexId::from_raw(33), 8)];
         let mut out = Vec::new();
         app.draw(&mut out);
         out
     }
 
     fn painted(out: &[Draw], tex: usize) -> bool {
-        out.iter().any(|item| {
-            matches!(*item, Draw::Tex { tex: id, .. } if id == TexId::from_raw(tex))
-        })
+        out.iter()
+            .any(|item| matches!(*item, Draw::Tex { tex: id, .. } if id == TexId::from_raw(tex)))
     }
 
-    /// 右下角的「免费游玩」跟着开关走：服务门里关掉之后不能再挂着。
+    /// 右下角那枚标签跟着开关走：开着写「免费游玩」，关掉写「投币游玩」。
     #[test]
     fn the_free_play_badge_follows_the_switch() {
         let on = draw_with(true);
         assert!(painted(&on, 11), "左边的按键提示应当一直在");
         assert!(painted(&on, 22), "FREE PLAY 开着时右下角要有「免费游玩」");
+        assert!(!painted(&on, 33), "免费游玩时不该同时写着「投币游玩」");
 
         let off = draw_with(false);
         assert!(painted(&off, 11), "关掉 FREE PLAY 不能把左边的提示也吞了");
         assert!(
             !painted(&off, 22),
             "FREE PLAY 关掉之后右下角不该还有「免费游玩」"
+        );
+        assert!(
+            painted(&off, 33),
+            "FREE PLAY 关掉之后右下角应当写「投币游玩」"
         );
     }
 }
