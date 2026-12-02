@@ -14743,11 +14743,7 @@ impl App {
             }
             self.refused_from = None;
             if matches!(self.phase, Phase::Arcade { .. } | Phase::Shelf) {
-                self.arcade_return = None;
-                self.arcade_play = None;
-                // 机台断电：还没补完的币随这一局作废（不能带到下一块板）。
-                self.arcade_coins = 0;
-                self.arcade_coin_down = false;
+                self.settle_arcade_play();
             }
             let seated = match &self.phase {
                 Phase::Playing { cart } => Some(cart.clone()),
@@ -18390,10 +18386,30 @@ impl App {
         self.pending = None;
         self.refusal = None;
         self.refused_from = None;
+        // 从机台（Arcade / NeoGeo）启动的游戏：退出时**直接回机台**，不走出卡
+        // 动画。出卡动画画的是书架，而书架还停在上一次浏览的那一架（比如 GBC）
+        // ——退个街机游戏先闪一下 GBC 界面再跳回机台，看着像"退错地方"。
+        // 快照是开局时拍的（`arcade_start`），这里原样落回出发那块板。
+        if let Some(screen) = self.arcade_return.take() {
+            self.settle_arcade_play();
+            self.sfx = Some(Sfx::Eject);
+            self.phase = Phase::Arcade { screen };
+            self.reseat_arcade();
+            return;
+        }
         self.phase = Phase::Ejecting {
             cart,
             t: -EJECT_HOLD_S,
         };
+    }
+
+    /// 机台断电：清掉这一局的街机临时状态（回机台快照 / 左下小牌 / 未补完的币）。
+    fn settle_arcade_play(&mut self) {
+        self.arcade_return = None;
+        self.arcade_play = None;
+        self.arcade_coins = 0;
+        self.arcade_coin_down = false;
+        self.link_loaded = None;
     }
 
     /// Drop the resume state when this platform opted out of automatic
@@ -27888,6 +27904,53 @@ mod wifi_forget_tests {
         assert!(
             linkcfg::read_saved_wifi(dir.path()).iter().all(|s| s.ssid != "home"),
             "磁盘上也不该再有这条"
+        );
+    }
+}
+#[cfg(test)]
+mod arcade_exit_tests {
+    use super::*;
+
+    /// 从机台退出街机游戏：直接回机台，**不能**先走一遍出卡动画。
+    ///
+    /// 出卡动画画的是书架，而书架还停在上一次浏览的那一架（比如 GBC）——
+    /// 于是退个街机游戏会先闪一下 GBC，再跳回机台。
+    #[test]
+    fn leaving_an_arcade_game_returns_to_the_cabinet_without_the_shelf() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "kov".to_string(),
+        };
+        let mut screen = crate::arcade::ArcadeScreen::new(Platform::Arcade);
+        screen.free_play = true;
+        app.arcade_return = Some(screen.parked());
+        app.arcade_coins = 2;
+        // 机台得装着（平台包在）才不会关门回书架。
+        app.hosted = vec![Platform::Arcade];
+
+        app.eject();
+
+        assert!(
+            matches!(app.phase, Phase::Arcade { .. }),
+            "退出街机应当直接回机台，实际是 {:?}",
+            app.phase_name()
+        );
+        assert!(app.arcade_return.is_none(), "快照应当已经用掉");
+        assert_eq!(app.arcade_coins, 0, "机台断电，没补完的币作废");
+    }
+
+    /// 卡带机种仍然走原来的出卡动画（书架）。
+    #[test]
+    fn leaving_a_card_game_still_plays_the_eject_animation() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "pokemon".to_string(),
+        };
+        app.eject();
+        assert!(
+            matches!(app.phase, Phase::Ejecting { .. }),
+            "卡带应当走 Ejecting（书架动画），实际是 {:?}",
+            app.phase_name()
         );
     }
 }
