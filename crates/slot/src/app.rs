@@ -4419,6 +4419,7 @@ impl App {
         self.arcade_door = None;
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_b_held = None;
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
@@ -4430,9 +4431,38 @@ impl App {
     /// 这样街机界面里的 L1/R1 和其他机种的手感完全一样。
     fn switch_arcade_machine(&mut self, by: i32) {
         let Some(to) = self.next_shelf(by) else {
+            // 只有一台柜子（典型：单 ROM）时 L1/R1 没有相邻架可去；直接回
+            // 卡带架，而不是让按键看起来坏了。
+            self.exit_arcade_to_shelf();
             return;
         };
         // 先离开街机相位；`show_shelf` 遇到柜子会直接进入另一个街机机种。
+        self.phase = Phase::Shelf;
+        self.show_shelf(to);
+    }
+
+    /// 退出街机主界面，回到有卡带架的货架主界面。
+    ///
+    /// 优先落到**有卡带的普通平台架**；没有就落到第一个普通平台架（哪怕空），
+    /// 不再回到柜子（否则 `show_shelf` 会再次进入街机）。
+    fn exit_arcade_to_shelf(&mut self) {
+        self.arcade_filter_ui = None;
+        self.arcade_carousel_slide = None;
+        self.arcade_b_held = None;
+        self.arcade_return = None;
+        self.arcade_door = None;
+        let to = self
+            .shelves
+            .iter()
+            .enumerate()
+            .find(|(_, (rack, shelf))| matches!(rack, Rack::Of(_)) && !shelf.carts.is_empty())
+            .map(|(at, _)| at)
+            .or_else(|| {
+                self.shelves
+                    .iter()
+                    .position(|(rack, _)| matches!(rack, Rack::Of(_)))
+            })
+            .unwrap_or(0);
         self.phase = Phase::Shelf;
         self.show_shelf(to);
     }
@@ -4571,18 +4601,18 @@ impl App {
                         return;
                     }
                     Action::GbaDown(Btn::B) => {
-                        // 没有简介的板：长按本来什么都不会发生，直接说一声，
-                        // 别让手感像"按键坏了"。（简介还没读出来时按原样走长按。）
-                        if self.arcade_intro.is_some() && !self.arcade_has_intro() {
-                            self.hud.toast(Toast::NoIntro, self.now());
-                            return;
-                        }
+                        // 按下先计时：短按 = 返回卡带架；按满 650ms 才进简介。
+                        // 没有简介的提示放到 update，短按返回时不会先弹“没有简介”。
                         self.arcade_b_held = Some(self.now());
                         return;
                     }
                     Action::GbaUp(Btn::B) => {
-                        // 没走满进度条就松手 = 普通 B（主界面本来就没有动作）。
-                        self.arcade_b_held = None;
+                        // 短按 B：回卡带架（单 ROM 也能退）；长按交给 update 进简介。
+                        if let Some(at) = self.arcade_b_held.take() {
+                            if self.now().saturating_sub(at) < ARCADE_INTRO_HOLD_MS {
+                                self.exit_arcade_to_shelf();
+                            }
+                        }
                         return;
                     }
                     _ => {}
@@ -14947,16 +14977,20 @@ impl App {
         // 长按 B 到时间就切进简介框；松手不再触发（press / release 分离）。
         if let Some(at) = self.arcade_b_held {
             let now = self.now();
-            let has_intro = self.arcade_has_intro();
-            if has_intro
-                && now.saturating_sub(at) >= ARCADE_INTRO_HOLD_MS
+            if now.saturating_sub(at) >= ARCADE_INTRO_HOLD_MS
                 && matches!(&self.phase, Phase::Arcade { screen } if !screen.intro_focus)
             {
-                if let Phase::Arcade { screen } = &mut self.phase {
-                    screen.intro_focus = true;
-                    screen.intro_scroll = 0;
+                if self.arcade_has_intro() {
+                    if let Phase::Arcade { screen } = &mut self.phase {
+                        screen.intro_focus = true;
+                        screen.intro_scroll = 0;
+                    }
+                    // 保留 `arcade_b_held`：这次长按的松手要被忽略（见上面的 Up 分支）。
+                } else if self.arcade_intro.is_some() {
+                    // 简介已经读出来，只是空的：长按才有反馈；短按 B 直接返回。
+                    self.hud.toast(Toast::NoIntro, now);
+                    self.arcade_b_held = None;
                 }
-                // 保留 `arcade_b_held`：这次长按的松手要被忽略（见上面的 Up 分支）。
             }
         }
         // 柜子不再单独占一页：停在柜子上就直接进街机主界面（快速菜单暂停时除外）。
@@ -27744,9 +27778,9 @@ mod arcade_key_tests {
         );
     }
 
-    /// 空槽里 B 不再退出街机：换机种走 L1/R1（柜子页已经不再单独显示）。
+    /// 没有按下时刻的 B 松手不做事；短按返回见下一个测试。
     #[test]
-    fn b_does_nothing_on_the_empty_arcade_screen() {
+    fn b_release_without_a_press_does_nothing() {
         let mut app = cabinet_app();
         app.hosted = vec![Platform::Arcade];
         app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
@@ -27761,12 +27795,51 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaUp(Btn::B));
         assert!(
             matches!(app.phase, Phase::Arcade { .. }),
-            "B left the arcade: {:?}",
+            "a lone B release left the arcade: {:?}",
             app.phase
         );
     }
 
-    /// 没有简介的板：长按 B 什么也不会发生，所以按下就要说一句，不能闷着。
+    #[test]
+    fn b_short_press_leaves_the_arcade() {
+        let mut app = cabinet_app();
+        app.arcade_input(Action::GbaDown(Btn::B));
+        app.arcade_input(Action::GbaUp(Btn::B));
+        assert!(
+            matches!(app.phase, Phase::Shelf),
+            "short B did not return to the cartridge shelf: {:?}",
+            app.phase
+        );
+    }
+
+    #[test]
+    fn one_rom_can_still_exit_with_the_shoulders() {
+        let mut app = cabinet_app();
+        app.library = vec![cart(Platform::Arcade, "sf2")];
+        app.hosted = vec![Platform::Arcade];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, _)| rack.cabinet() == Some(Platform::Arcade))
+            .expect("the arcade cabinet rack");
+        app.phase = Phase::Arcade {
+            screen: crate::arcade::ArcadeScreen::new(Platform::Arcade),
+        };
+
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        assert!(
+            matches!(app.phase, Phase::Shelf),
+            "single-ROM cabinet got stuck: {:?}",
+            app.phase
+        );
+        assert!(
+            app.shelves[app.shelf_at].0.platform().is_some(),
+            "did not land on a cartridge rack"
+        );
+    }
+
+    /// 没有简介的板：长按 B 才提示，短按 B 直接返回。
     #[test]
     fn b_says_so_when_the_board_has_no_intro() {
         let mut app = cabinet_app();
@@ -27774,14 +27847,22 @@ mod arcade_key_tests {
         app.arcade_intro = Some((Platform::Arcade, 0, Vec::new()));
 
         app.arcade_input(Action::GbaDown(Btn::B));
+        assert!(app.arcade_b_held.is_some(), "按下就开始计时");
+        assert_eq!(app.toast(), None, "短按不该先弹提示");
 
+        app.clock += (ARCADE_INTRO_HOLD_MS + 1) as f64;
+        app.update(0.0);
         assert_eq!(app.toast(), Some(Toast::NoIntro), "长按 B 在无简介的板上没有反馈");
         assert!(
             app.arcade_b_held.is_none(),
-            "没有简介就别开始计时，进度条会骗人"
+            "没有简介时提示一次就结束计时"
         );
         app.arcade_input(Action::GbaUp(Btn::B));
         assert_eq!(app.toast(), Some(Toast::NoIntro), "松手不该把提示吃掉");
+        assert!(
+            matches!(app.phase, Phase::Arcade { .. }),
+            "长按没有简介时不该退出街机"
+        );
     }
 
     /// 有简介的板照旧：按下开始计时，不弹提示。
