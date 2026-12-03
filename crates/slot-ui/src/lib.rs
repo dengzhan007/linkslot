@@ -151,9 +151,8 @@ pub use theme::{current as theme, set_theme};
 pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_lines, about_thanks_face, draw_about, thanks_lines, AboutFields, AboutPage,
-    ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, ORIGINAL_AUTHOR, ORIGINAL_LICENSE,
-    TESTER,
-    ORIGINAL_URL, ORIGINAL_VERSION, PROJECT_VERSION, TEST_WARNING, THANKS,
+    ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
+    TESTER, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
