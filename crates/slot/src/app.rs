@@ -2862,6 +2862,8 @@ pub struct ArcadeView {
     /// 当前柜子的机种（默认封面按它取机种色）。
     pub platform: Platform,
     pub title: String,
+    /// 柜子灯箱上的展示名：中文界面优先用 set→中文映射，其余情况等同 `title`。
+    pub marquee_title: String,
     pub meta: Option<String>,
     pub set: Option<String>,
     pub bios_missing: bool,
@@ -5496,14 +5498,25 @@ impl App {
             }
         });
 
+        let title = current
+            .map(|cart| cart.title.clone())
+            .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string());
+        let marquee_title = if lang == slot_i18n::Language::ZhCn {
+            current
+                .and_then(|cart| slot_store::arcade_titles::marquee(&cart.stem))
+                .map(str::to_string)
+                .unwrap_or_else(|| title.clone())
+        } else {
+            title.clone()
+        };
+
         Some(ArcadeView {
             header,
             platform,
             carousel,
             modal,
-            title: current
-                .map(|cart| cart.title.clone())
-                .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string()),
+            title,
+            marquee_title,
             meta,
             set,
             bios_missing,
@@ -27293,6 +27306,22 @@ mod arcade_key_tests {
             Phase::Arcade { screen } => screen.index,
             other => panic!("not on the cabinet screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_marquee_uses_the_chinese_table_but_the_info_card_does_not() {
+        let mut app = cabinet_app();
+        app.arcade_boards = vec![cart(Platform::Arcade, "nbbatman")];
+        app.arcade_systems = Vec::new();
+        app.language = Language::ZhCn;
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.title, "NBBATMAN");
+        assert_eq!(view.marquee_title, "忍者棒球");
+        assert_eq!(view.carousel[0].title, "NBBATMAN");
+
+        app.language = Language::EnUs;
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(view.marquee_title, "NBBATMAN");
     }
 
     #[test]

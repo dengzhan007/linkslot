@@ -1919,7 +1919,13 @@ impl Frontend {
         } else {
             [0x10, 0x14, 0x18]
         };
-        if let Some(face) = arcade_text_face(&slot_ui::clean_label(&view.title), 250, 24, 16.0, marquee_ink) {
+        if let Some(face) = arcade_text_face(
+            &slot_ui::clean_label(&view.marquee_title),
+            250,
+            24,
+            16.0,
+            marquee_ink,
+        ) {
             faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
