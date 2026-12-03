@@ -687,7 +687,8 @@ pub fn decode_sig(buf: &[u8]) -> Option<(u64, u64)> {
 pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
     // Each chunk carries its index, and a chunk 0 starts a new transfer: a
     // piece lost in the hand-over (or a resend) then re-assembles instead of
-    // gluing half a state to a whole one.
+    // gluing half a state to a whole one.  The final chunk also carries a FNV-1a
+    // checksum so a truncated/mixed assembly is never handed to the core.
     let mut out: Vec<Vec<u8>> = state
         .chunks(CHUNK)
         .enumerate()
@@ -699,11 +700,28 @@ pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
             p
         })
         .collect();
+    let checksum = state_checksum(state).to_le_bytes();
     match out.last_mut() {
-        Some(last) => last[0] = KIND_STATE_END,
-        None => out.push(vec![KIND_STATE_END, 0]),
+        Some(last) => {
+            last[0] = KIND_STATE_END;
+            last.extend_from_slice(&checksum);
+        }
+        None => {
+            let mut empty = vec![KIND_STATE_END, 0];
+            empty.extend_from_slice(&checksum);
+            out.push(empty);
+        }
     }
     out
+}
+
+fn state_checksum(state: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5u32;
+    for byte in state {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// How the two ends of a cable link are shaped.
@@ -897,9 +915,26 @@ impl Cable {
                     // `decode_single_payload` fails on the truncated payload.
                     self.complete = false;
                 }
-                self.incoming.extend_from_slice(data);
                 if end {
-                    self.complete = true;
+                    // `data` carries the four checksum bytes after the payload.
+                    if data.len() < 4 {
+                        self.complete = false;
+                        return false;
+                    }
+                    let (payload, tail) = data.split_at(data.len() - 4);
+                    self.incoming.extend_from_slice(payload);
+                    let expected =
+                        u32::from_le_bytes(tail.try_into().unwrap_or([0u8; 4]));
+                    if state_checksum(&self.incoming) == expected {
+                        self.complete = true;
+                    } else {
+                        crate::link_log::warn(
+                            "cable: state checksum mismatch; waiting for a full resend",
+                        );
+                        self.complete = false;
+                    }
+                } else {
+                    self.incoming.extend_from_slice(data);
                 }
                 return true;
             }
@@ -1066,6 +1101,27 @@ mod tests {
         assert!(is_roster(&packet));
         assert_eq!(decode_roster(&packet), Some(entries));
         assert!(decode_roster(&[KIND_ROSTER, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn a_corrupt_state_transfer_is_not_taken() {
+        let payload = vec![0x5a; CHUNK + 32];
+        let packets = state_packets(&payload);
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+        for packet in &packets[..packets.len() - 1] {
+            assert!(cable.accept(packet));
+        }
+        let mut corrupt = packets.last().expect("last state packet").clone();
+        *corrupt.last_mut().expect("checksum") ^= 0x80;
+        assert!(cable.accept(&corrupt));
+        assert!(
+            cable.take_state().is_none(),
+            "a corrupt transfer was handed to the core"
+        );
+        for packet in &packets {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
     }
 
     #[test]
