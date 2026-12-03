@@ -25837,6 +25837,13 @@ mod notice_tests {
         assert!(room.arcade_room(), "ninja baseball bat man seats four");
         assert!(room.four_pad_pick());
 
+        // Snow Bros. 2 needs the four-player harness, but FBNeo exposes
+        // P1-P4, so it can use the same four-seat room.
+        let snow = cabinet("snowbro2");
+        assert!(snow.arcade_link());
+        assert!(snow.arcade_room(), "snow bros 2 seats four");
+        assert!(snow.four_pad_pick());
+
         // Captain Commando is a three-seat cabinet: no room, no 2/4 switch.
         let three_seat = cabinet("captcomm");
         assert!(three_seat.arcade_link());

@@ -216,7 +216,9 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("skullxbo", entry(2)),
     ("smashtv", entry(2)),
     ("snowboar", entry(2)),
-    ("snowbro2", entry(2)),
+    // The cabinet needs a four-player harness for P3/P4; the FBNeo driver
+    // exposes all four inputs, so the four-seat room is valid.
+    ("snowbro2", entry(4)),
     ("snowbro3", entry(2)),
     ("snowbros", entry(2)),
     ("soldivid", entry(2)),
