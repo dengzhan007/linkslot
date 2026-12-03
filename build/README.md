@@ -81,7 +81,7 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
   --bios-dir "<BIOS 目录>" \
-  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp
 # 发布时可固定时间戳，保证同样输入得到同样的 ZIP：
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 build/modpack.py --bundle
 

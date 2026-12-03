@@ -415,7 +415,7 @@ fn the_python_builder_output_installs_activates_and_scans() {
     let bios_file = work.path().join("neogeo.zip");
     let bios = b"PK\x03\x04 neogeo bios";
     std::fs::write(&bios_file, bios).unwrap();
-    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.1.0.lsp");
+    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.0.0.lsp");
 
     let repo = repo_root();
     let output = Command::new(python)
@@ -472,7 +472,7 @@ fn the_python_builder_output_installs_activates_and_scans() {
         vec!["arcade".to_string(), "neogeo".to_string()]
     );
     assert_eq!(installed_pack.cores, vec!["fbneo".to_string()]);
-    assert_eq!(installed_pack.version, "1.1.0");
+    assert_eq!(installed_pack.version, "1.0.0");
     assert_eq!(installed_pack.min_app, "1.1.24");
 
     // 落盘位置与字节。
