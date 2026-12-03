@@ -35,6 +35,7 @@ pub mod frames;
 pub mod frontend;
 pub mod game_search;
 pub mod gbastation;
+pub mod import_packs;
 pub mod input;
 pub mod label_cache;
 pub mod latency;

@@ -132,6 +132,7 @@
     "device.quick.label.control_platform_arcade": "街机",
     "device.quick.label.control_platform_neogeo": "NEO GEO",
     "device.quick.label.lid_timeout": "合盖自动关机",
+    "device.quick.label.import_packs": "导入整合包",
     "device.quick.label.load_gb": "GB 插入时加载",
     "device.quick.label.load_gba": "GBA 插入时加载",
     "device.quick.label.load_gbc": "GBC 插入时加载",

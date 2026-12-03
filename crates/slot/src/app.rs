@@ -2059,6 +2059,15 @@ struct ControlCapture {
     held: Vec<Btn>,
 }
 
+/// 一次 `linkSlot/import/` 批量导入的后台任务。
+struct ImportPacksTask {
+    status: Arc<Mutex<crate::collection::Status>>,
+    result: Arc<Mutex<Option<crate::import_packs::Report>>>,
+    /// Last time the notice line was refreshed.
+    last_notice: Millis,
+    last_done: usize,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -2297,6 +2306,8 @@ pub struct App {
     /// plus the platform pack file and the whitelist mod. Hosting it here keeps
     /// `arcade_link()` (called every frame) off the filesystem.
     arcade_links: slot_store::arcade_link::ArcadeLinks,
+    /// Running one-click import from `linkSlot/import/`.
+    import_packs: Option<ImportPacksTask>,
     root: Option<PathBuf>,
     state: SlotState,
     vol_before: Vec<(u8, bool, Millis)>,
@@ -3195,6 +3206,7 @@ impl App {
             link_rearm_fails: 0,
             link_rearm_at: None,
             arcade_links: slot_store::arcade_link::ArcadeLinks::default(),
+            import_packs: None,
             link_choices: HashMap::new(),
             link_loaded: None,
             link_reload: None,
@@ -3468,6 +3480,7 @@ impl App {
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
         app.reload_arcade_links();
+        app.ensure_import_dir();
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
@@ -6693,7 +6706,7 @@ impl App {
             | QuickRow::Game | QuickRow::Network | QuickRow::ShelfKeys | QuickRow::ShortcutMap
             | QuickRow::Wifi | QuickRow::Web | QuickRow::SyncStorage | QuickRow::Shelf
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
-            | QuickRow::Masks => None,
+            | QuickRow::Masks | QuickRow::ImportPacks => None,
         }
     }
 
@@ -7380,6 +7393,153 @@ impl App {
     fn refresh_library_after_web(&mut self) {
         self.reload_shelves();
         self.reload_arcade_links();
+    }
+
+    fn ensure_import_dir(&self) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        if let Err(error) = crate::import_packs::ensure_dir(root) {
+            eprintln!("slot: create {}: {error}", crate::import_packs::IMPORT_DIR);
+        }
+    }
+
+    /// 「系统 → 导入整合包」: import every pack in `linkSlot/import/` in the
+    /// background, then refresh the shelves.
+    fn open_import_packs(&mut self) {
+        let lang = self.language;
+        let title = slot_i18n::t(lang, "device.app.import_packs.title");
+        if self.import_packs.is_some() {
+            self.say_notice(title, slot_i18n::t(lang, "device.app.import_packs.busy"));
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            self.say_notice(title, slot_i18n::t(lang, "device.app.import_packs.empty"));
+            return;
+        };
+        if let Err(error) = crate::import_packs::ensure_dir(&root) {
+            let detail = slot_i18n::t_args(
+                lang,
+                "device.app.import_packs.failed",
+                &[("message", &error.to_string())],
+            );
+            self.say_notice(title, detail);
+            return;
+        }
+        let packs = match crate::import_packs::scan(&root) {
+            Ok(packs) => packs,
+            Err(error) => {
+                let detail = slot_i18n::t_args(
+                    lang,
+                    "device.app.import_packs.failed",
+                    &[("message", &error)],
+                );
+                self.say_notice(title, detail);
+                return;
+            }
+        };
+        if packs.is_empty() {
+            self.say_notice(title, slot_i18n::t(lang, "device.app.import_packs.empty"));
+            return;
+        }
+        let total = packs.len();
+        let count = total.to_string();
+        let detail =
+            slot_i18n::t_args(lang, "device.app.import_packs.start", &[("count", count.as_str())]);
+        let status = Arc::new(Mutex::new(crate::collection::Status {
+            running: true,
+            kind: "import".to_string(),
+            total,
+            ..Default::default()
+        }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result: Arc<Mutex<Option<crate::import_packs::Report>>> = Arc::new(Mutex::new(None));
+        let (task_status, task_cancel, task_result) =
+            (status.clone(), cancel.clone(), result.clone());
+        std::thread::spawn(move || {
+            let report = crate::import_packs::run(&root, &packs, &task_status, &task_cancel);
+            if let Ok(mut slot) = task_result.lock() {
+                *slot = Some(report);
+            }
+        });
+        self.import_packs = Some(ImportPacksTask {
+            status,
+            result,
+            last_notice: self.now(),
+            last_done: 0,
+        });
+        self.say_notice(title, detail);
+    }
+
+    fn poll_import_packs(&mut self) {
+        let Some((result, status, last_notice, last_done)) =
+            self.import_packs.as_ref().map(|task| {
+                (
+                    task.result.clone(),
+                    task.status.clone(),
+                    task.last_notice,
+                    task.last_done,
+                )
+            })
+        else {
+            return;
+        };
+        let finished = result.lock().ok().and_then(|mut slot| slot.take());
+        let lang = self.language;
+        let title = slot_i18n::t(lang, "device.app.import_packs.title");
+        if let Some(report) = finished {
+            self.import_packs = None;
+            let detail = if !report.conflicts.is_empty() {
+                let count = report.conflicts.len().to_string();
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.import_packs.conflict",
+                    &[("count", count.as_str())],
+                )
+            } else {
+                let imported = report.imported.to_string();
+                let skipped = report.skipped.to_string();
+                let failed = report.failed.len().to_string();
+                let mut detail = slot_i18n::t_args(
+                    lang,
+                    "device.app.import_packs.done",
+                    &[
+                        ("imported", imported.as_str()),
+                        ("skipped", skipped.as_str()),
+                        ("failed", failed.as_str()),
+                    ],
+                );
+                if let Some(first) = report.failed.first() {
+                    detail.push('\n');
+                    detail.push_str(first);
+                }
+                detail
+            };
+            self.say_notice(title, detail);
+            self.refresh_library_after_web();
+            return;
+        }
+        let (done, total, file) = status
+            .lock()
+            .map(|status| (status.done, status.total, status.file.clone()))
+            .unwrap_or((0, 0, None));
+        let now = self.now();
+        if now.saturating_sub(last_notice) < 700 && done == last_done {
+            return;
+        }
+        let done_text = done.to_string();
+        let total_text = total.to_string();
+        let name = file.unwrap_or_default();
+        let detail = slot_i18n::t_args(
+            lang,
+            "device.app.import_packs.progress",
+            &[("done", &done_text), ("total", &total_text), ("name", &name)],
+        );
+        if let Some(task) = self.import_packs.as_mut() {
+            task.last_notice = now;
+            task.last_done = done;
+        }
+        self.say_notice(title, detail);
     }
 
     pub fn face_cart(&self, shelf: usize, index: usize) -> Option<&Cart> {
@@ -12736,6 +12896,7 @@ impl App {
                 self.about_page = slot_ui::AboutPage::Main;
             }
             QuickRow::SystemUpgrade => self.open_system_upgrade(),
+            QuickRow::ImportPacks => self.open_import_packs(),
             QuickRow::Mods => self.open_mods(),
             QuickRow::Shortcuts => self.utility=Some((2,0)),
             QuickRow::Network => {
@@ -14731,6 +14892,7 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::ControlReset => {}
+            QuickRow::ImportPacks => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {
@@ -15594,6 +15756,7 @@ impl App {
             self.refresh_sync_storage_from_disk();
         }
         self.poll_upgrade();
+        self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
             self.poll_web_clock();

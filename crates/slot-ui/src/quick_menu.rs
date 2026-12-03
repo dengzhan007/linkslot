@@ -238,13 +238,15 @@ pub enum QuickRow {
     ControlReset,
     /// 竖屏（TATE）街机板的画面朝哪边转。
     TateFlip,
+    /// 系统 → 导入整合包: import every pack dropped in `linkSlot/import/`.
+    ImportPacks,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 99] = [
+    pub const ALL: [QuickRow; 100] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -344,6 +346,7 @@ impl QuickRow {
         QuickRow::ShelfJump,
         QuickRow::ControlReset,
         QuickRow::TateFlip,
+        QuickRow::ImportPacks,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -401,10 +404,11 @@ impl QuickRow {
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
     /// 语言 comes second so it is one press below the date, the row people
     /// reach for first when the screen is in a language they cannot read.
-    pub const SYSTEM_SETTINGS: [QuickRow; 6] = [
+    pub const SYSTEM_SETTINGS: [QuickRow; 7] = [
         QuickRow::DateTime,
         QuickRow::Language,
         QuickRow::LidTimeout,
+        QuickRow::ImportPacks,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
         QuickRow::About,
@@ -583,6 +587,7 @@ impl QuickRow {
             QuickRow::DateTime
             | QuickRow::Language
             | QuickRow::LidTimeout
+            | QuickRow::ImportPacks
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
@@ -712,6 +717,7 @@ impl QuickRow {
             QuickRow::RomTitle => MenuIcon::Text,
             QuickRow::FallbackCover | QuickRow::ShelfLook => MenuIcon::Cover,
             QuickRow::LidTimeout => MenuIcon::Calendar,
+            QuickRow::ImportPacks => MenuIcon::Transfer,
             QuickRow::SystemSettings => MenuIcon::Gear,
             QuickRow::Shortcuts => MenuIcon::Keyboard,
             QuickRow::Network => MenuIcon::Router,
@@ -822,6 +828,7 @@ impl QuickRow {
             QuickRow::RomTitle => "device.quick.label.rom_title",
             QuickRow::FallbackCover => "device.quick.label.fallback_cover",
             QuickRow::LidTimeout => "device.quick.label.lid_timeout",
+            QuickRow::ImportPacks => "device.quick.label.import_packs",
             QuickRow::ButtonSettings => "device.quick.label.button_settings",
             QuickRow::SystemSettings => "device.quick.label.system_settings",
             QuickRow::Shortcuts => "device.quick.label.shortcuts",
@@ -1023,6 +1030,7 @@ impl QuickRow {
             QuickRow::DateTime
             | QuickRow::Language
             | QuickRow::LidTimeout
+            | QuickRow::ImportPacks
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => Some(QuickRow::SystemSettings),
