@@ -1357,6 +1357,18 @@ pub(crate) mod tests {
         build(&platform_meta(&files), &files)
     }
 
+    /// A platform pack carrying `dat` instead of the empty test DAT, so a test
+    /// can exercise the set list without the vendor DAT.
+    pub(crate) fn platform_pack_with_dat(core: &[u8], dat: &str) -> Vec<u8> {
+        let mut files = platform_files(core);
+        for (path, data) in &mut files {
+            if path.ends_with(".dat.json") {
+                *data = dat.as_bytes().to_vec();
+            }
+        }
+        build(&platform_meta(&files), &files)
+    }
+
     /// 被拒的包不许在卡上留下任何痕迹（连目录都不该出现）。
     fn assert_nothing_written(root: &Path) {
         assert!(

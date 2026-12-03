@@ -306,6 +306,47 @@ fn adds_an_arcade_set_to_the_arcade_directory() {
 }
 
 #[test]
+fn arcade_games_show_their_readable_title_in_the_library() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let dat = r#"{"schema":1,"platform":"arcade","sets":[
+        {"set":"nbbatman","title":"Ninja Baseball Bat Man (World)","system":"Irem","year":"1993","parent":"","is_bios":false}
+    ]}"#;
+    let mut install = with_slot_header(request(Method::Post, "/api/packs/install", ""));
+    install.body = crate::packs::tests::platform_pack_with_dat(b"\x7fELF fbneo", dat);
+    let response = route(&shared, &install);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    write_file(dir.path(), "Games/Arcade/nbbatman.zip", b"PK\x03\x04 set");
+
+    let library = response_json(&get(&shared, "/api/roms", ""));
+    let game = library["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["stem"] == "nbbatman")
+        .expect("the arcade set is missing from the library");
+    assert_eq!(
+        game["rom"], "Games/Arcade/nbbatman.zip",
+        "the Web still needs the real path for every edit"
+    );
+    assert_eq!(
+        game["title"], "忍者棒球",
+        "the Chinese page should show the short Chinese title, not the set name"
+    );
+
+    // The same table is Chinese-only: an English page keeps the DAT title.
+    slot_store::write_language(dir.path(), slot_i18n::Language::EnUs).unwrap();
+    let library = response_json(&get(&shared, "/api/roms", ""));
+    let game = library["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["stem"] == "nbbatman")
+        .expect("the cached answer was reused after the language changed");
+    assert_eq!(game["title"], "Ninja Baseball Bat Man (World)");
+}
+
+#[test]
 fn renames_a_rom_and_moves_its_sidecars() {
     let dir = rom_fixture();
     let root = dir.path();

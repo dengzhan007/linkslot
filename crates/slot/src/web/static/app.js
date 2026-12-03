@@ -233,6 +233,14 @@
     );
   }
 
+  // The name shown for a game.  Cartridges are named by their file stem;
+  // arcade sets get a display title from the server — the short Chinese name
+  // on a Chinese page, the DAT title otherwise — so `nbbatman` reads as
+  // 忍者棒球 instead of a set name.
+  function gameName(game) {
+    return (game && (game.title || game.stem)) || '';
+  }
+
   function pad2(number) {
     return number < 10 ? '0' + number : String(number);
   }
@@ -911,7 +919,7 @@
         rows.push(
           '<div class="ov-game">' +
             '<span class="ov-cover ' + overviewCoverClass(game.platform) + '"></span>' +
-            '<span><div class="ov-game-name">' + esc(game.stem || t('web.roms.unnamed')) + '</div>' +
+            '<span><div class="ov-game-name">' + esc(gameName(game) || t('web.roms.unnamed')) + '</div>' +
             '<div class="ov-game-meta">' + esc((game.platform || '—') + ' · ' + t('web.overview.local')) + '</div></span>' +
             '<span class="ov-game-time">' + esc(fmtBytes(game.size)) + '</span>' +
           '</div>'
@@ -1571,6 +1579,7 @@
       if (state.romFilter && game.platform !== state.romFilter) return false;
       if (!query) return true;
       return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.file || '').toLowerCase().indexOf(query) >= 0
       );
@@ -1651,7 +1660,7 @@
     var ratio = (game.cover_width || 532) + ' / ' + (game.cover_height || 276);
     var cover = game.has_cover
       ? '<img loading="lazy" decoding="async" alt="' +
-        esc(t('web.roms.cover_alt', { name: game.stem })) +
+        esc(t('web.roms.cover_alt', { name: gameName(game) })) +
         '" src="' +
         esc(romCoverUrl(game)) +
         '">'
@@ -1667,7 +1676,7 @@
       '</span>' +
       '<span class="rom-card-info">' +
       '<strong>' +
-      esc(game.stem || t('web.roms.unnamed')) +
+      esc(gameName(game) || t('web.roms.unnamed')) +
       '</strong>' +
       '<span class="rom-meta">' +
       '<span class="pill">' +
@@ -4965,6 +4974,7 @@
       if (platform && game.platform !== platform) return false;
       if (!query) return true;
       return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.file || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.rom || '').toLowerCase().indexOf(query) >= 0
@@ -5006,7 +5016,7 @@
       html.push(
         '<label class="export-plan-row">' +
           '<input type="checkbox" data-bulk-delete-rom="' + esc(game.rom) + '"' + checked + '>' +
-          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-name">' + esc(gameName(game) || game.rom) + '</span>' +
           '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
         '</label>'
       );
@@ -5091,7 +5101,7 @@
           })[0];
           return (
             '<div class="export-plan-row">' +
-            '<span class="plan-name">' + esc((game && game.stem) || rom) + '</span>' +
+            '<span class="plan-name">' + esc((game && gameName(game)) || rom) + '</span>' +
             '<span class="plan-meta">' + esc(rom) + '</span>' +
             '</div>'
           );
@@ -5151,7 +5161,7 @@
       html.push(
         '<label class="export-plan-row">' +
           '<input type="checkbox" data-plan-rom="' + esc(game.rom) + '"' + checked + '>' +
-          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-name">' + esc(gameName(game) || game.rom) + '</span>' +
           '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
         '</label>'
       );
@@ -6068,7 +6078,7 @@
     if (!game) return;
     state.selectedRom = game;
     $('romDialogPlatform').textContent = game.platform;
-    $('romDialogTitle').textContent = game.stem || t('web.rom.detail');
+    $('romDialogTitle').textContent = gameName(game) || t('web.rom.detail');
     $('romDialogPlatformText').value = game.platform;
     $('romDialogFile').value = game.file || '';
     $('romDialogPath').value = game.rom || '';
