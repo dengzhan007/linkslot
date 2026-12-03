@@ -45,6 +45,40 @@ pub struct TcpLink {
     ended: Arc<AtomicBool>,
 }
 
+/// Enable TCP keepalive so a half-open Wi-Fi peer is detected even when the
+/// application is not sending game packets (for example while both room pages
+/// are idle).  The app-level ping still covers peers older than the socket
+/// timeout; this is the lower-level safety net.
+#[cfg(target_os = "linux")]
+fn tune_keepalive(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+
+    unsafe fn set_int(fd: libc::c_int, level: libc::c_int, name: libc::c_int, value: libc::c_int) {
+        let _ = libc::setsockopt(
+            fd,
+            level,
+            name,
+            &value as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+
+    let fd = stream.as_raw_fd();
+    let enable: libc::c_int = 1;
+    unsafe {
+        // ~10 s idle, then 5 s probes, 3 probes: a dead peer is reported to
+        // the reader thread in roughly 25 s instead of waiting for a game frame
+        // to fail or the app-level keepalive timeout.
+        set_int(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 10);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tune_keepalive(_stream: &TcpStream) {}
+
 impl TcpLink {
     pub fn host_until(
         addr: &str,
@@ -162,6 +196,7 @@ impl TcpLink {
         let local = stream.local_addr().ok();
         let peer = stream.peer_addr().ok();
         stream.set_nodelay(true)?;
+        tune_keepalive(&stream);
         crate::link_log::debug(format!(
             "tcp connected local={local:?} peer={peer:?} nodelay=true"
         ));
