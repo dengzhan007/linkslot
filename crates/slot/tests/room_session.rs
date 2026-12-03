@@ -206,8 +206,7 @@ fn a_joiner_rejects_a_host_without_link_mode() {
     }
 }
 
-#[test]
-fn a_host_and_three_joiners_share_a_four_pad_room() {
+fn room_with_joiners(joiners: u8) {
     let _g = common::core_lock();
     let old_core = std::env::var_os("SLOT_CORE");
     std::env::set_var("SLOT_CORE", "slots-test-no-core");
@@ -220,12 +219,12 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         .set_link_capacity(LinkCapacity::Four);
     host.session.app_mut().begin_link(0);
 
-    let mut joiners = Vec::new();
+    let mut joined = Vec::new();
     // Keep the temporary roots alive: the cart hash is read when the joiner
     // announces its game, so dropping the TempDir here would turn it into an
     // all-zero ROM hash.
     let mut roots = Vec::new();
-    for seat in 1..=3u8 {
+    for seat in 1..=joiners {
         let root = fc_root("Mario");
         let mut pass = Pass::boot(root.path());
         pass.playing();
@@ -245,7 +244,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         host.session.app_mut().accept_room_wire(seat, host_wire);
         host.session.app_mut().room_peer_ready(seat);
         pass.session.app_mut().accept_room_wire(seat, join_wire);
-        joiners.push(pass);
+        joined.push(pass);
         roots.push(root);
     }
     host.session.app_mut().start_room();
@@ -256,7 +255,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
             .session
             .emu()
             .is_some_and(|emu| emu.link_armed() && emu.linked_frames() >= 10);
-        let joins_ready = joiners.iter().all(|pass| {
+        let joins_ready = joined.iter().all(|pass| {
             pass.session
                 .emu()
                 .is_some_and(|emu| emu.link_armed() && emu.linked_frames() >= 10)
@@ -268,21 +267,22 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
             Instant::now() < deadline,
             "the four-pad room stalled at host {:?} / joiners {:?}",
             host.session.emu().map(|emu| emu.linked_frames()),
-            joiners
+            joined
                 .iter()
                 .map(|pass| pass.session.emu().map(|emu| emu.linked_frames()))
                 .collect::<Vec<_>>()
         );
         host.step();
         host.session.app_mut().start_room();
-        for pass in &mut joiners {
+        for pass in &mut joined {
             pass.step();
         }
     }
 
-    for pass in &joiners {
+    let min_roster = joiners.saturating_sub(1) as usize;
+    for pass in &joined {
         assert!(
-            pass.session.app().room_peers().len() >= 2,
+            pass.session.app().room_peers().len() >= min_roster,
             "a joiner did not receive the host's roster: {:?}",
             pass.session
                 .app()
@@ -293,7 +293,7 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         );
     }
     host.session.app_mut().end_link();
-    for pass in &mut joiners {
+    for pass in &mut joined {
         pass.session.app_mut().end_link();
     }
     if let Some(old) = old_core {
@@ -301,6 +301,16 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
     } else {
         std::env::remove_var("SLOT_CORE");
     }
+}
+
+#[test]
+fn a_host_and_three_joiners_share_a_four_pad_room() {
+    room_with_joiners(3);
+}
+
+#[test]
+fn three_players_can_start_a_four_pad_room() {
+    room_with_joiners(2);
 }
 
 #[test]
