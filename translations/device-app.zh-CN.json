@@ -550,7 +550,7 @@
     "device.app.arcade.slot": "卡槽",
     "device.app.arcade.no_cartridge": "未插入卡带",
     "device.app.arcade.dock_hint": "←/→ 选游戏 · A 插入",
-    "device.app.arcade.legend_intro": "返回 / 长按简介",
+    "device.app.arcade.legend_intro": "长按看简介",
     "device.app.arcade.legend_scroll": "逐行",
     "device.app.arcade.legend_exit": "退出",
     "device.app.arcade.enter": "进入",

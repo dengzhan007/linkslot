@@ -4629,12 +4629,8 @@ impl App {
                         return;
                     }
                     Action::GbaUp(Btn::B) => {
-                        // 短按 B：回卡带架（单 ROM 也能退）；长按交给 update 进简介。
-                        if let Some(at) = self.arcade_b_held.take() {
-                            if self.now().saturating_sub(at) < ARCADE_INTRO_HOLD_MS {
-                                self.exit_arcade_to_shelf();
-                            }
-                        }
+                        // 短按 B 不再离开机台；长按仍由 update 进简介。
+                        self.arcade_b_held = None;
                         return;
                     }
                     _ => {}
@@ -15120,7 +15116,7 @@ impl App {
                     }
                     // 保留 `arcade_b_held`：这次长按的松手要被忽略（见上面的 Up 分支）。
                 } else if self.arcade_intro.is_some() {
-                    // 简介已经读出来，只是空的：长按才有反馈；短按 B 直接返回。
+                    // 简介已经读出来，只是空的：长按才有反馈；短按 B 不再退出。
                     self.hud.toast(Toast::NoIntro, now);
                     self.arcade_b_held = None;
                 }
@@ -28269,15 +28265,16 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn b_short_press_leaves_the_arcade() {
+    fn b_short_press_stays_in_the_arcade() {
         let mut app = cabinet_app();
         app.arcade_input(Action::GbaDown(Btn::B));
         app.arcade_input(Action::GbaUp(Btn::B));
         assert!(
-            matches!(app.phase, Phase::Shelf),
-            "short B did not return to the cartridge shelf: {:?}",
+            matches!(app.phase, Phase::Arcade { .. }),
+            "short B left the cabinet: {:?}",
             app.phase
         );
+        assert!(app.arcade_b_held.is_none(), "short B should end the hold timer");
     }
 
     #[test]

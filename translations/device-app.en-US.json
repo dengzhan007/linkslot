@@ -550,7 +550,7 @@
     "device.app.arcade.slot": "SLOT",
     "device.app.arcade.no_cartridge": "NO CARTRIDGE",
     "device.app.arcade.dock_hint": "←/→ picks a game · A inserts",
-    "device.app.arcade.legend_intro": "BACK / HOLD: INTRO",
+    "device.app.arcade.legend_intro": "HOLD: INTRO",
     "device.app.arcade.legend_scroll": "LINE",
     "device.app.arcade.legend_exit": "EXIT",
     "device.app.arcade.enter": "ENTER",
