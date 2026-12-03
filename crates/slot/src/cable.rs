@@ -67,6 +67,10 @@ const KIND_LINK_MODE: u8 = 0x2a;
 /// Joiner → host: the joiner's protocol revision and four-pad capability.  The
 /// host uses it to reject an old client before it can occupy a room seat.
 const KIND_LINK_JOIN: u8 = 0x2b;
+/// Joiner → host: the joiner is leaving the room cleanly before START.  The
+/// host can release the seat immediately instead of waiting for the socket
+/// close grace.
+const KIND_ROOM_LEAVE: u8 = 0x2c;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -218,6 +222,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_ROOM_PREVIEW)
             | Some(&KIND_LINK_MODE)
             | Some(&KIND_LINK_JOIN)
+            | Some(&KIND_ROOM_LEAVE)
     )
 }
 
@@ -491,6 +496,15 @@ pub fn decode_link_join(buf: &[u8]) -> Option<(u8, u8)> {
         return None;
     }
     Some((buf[1], buf[2]))
+}
+
+/// `[kind]`.
+pub fn room_leave_packet() -> [u8; 1] {
+    [KIND_ROOM_LEAVE]
+}
+
+pub fn is_room_leave(buf: &[u8]) -> bool {
+    buf.len() == 1 && buf[0] == KIND_ROOM_LEAVE
 }
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
@@ -1014,6 +1028,9 @@ mod tests {
 
         assert!(is_control(&room_end_packet()));
         assert!(is_room_end(&room_end_packet()));
+        assert!(is_control(&room_leave_packet()));
+        assert!(is_room_leave(&room_leave_packet()));
+        assert!(!is_room_leave(&room_end_packet()));
     }
 
     #[test]

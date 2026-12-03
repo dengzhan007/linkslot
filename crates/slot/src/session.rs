@@ -1864,6 +1864,25 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                         emu.request_load(state.to_vec());
                     }
                 }
+            } else if crate::cable::is_room_leave(&frame) {
+                if self.app.link_client_id() == Some(0) {
+                    crate::link_log::debug(format!("room: seat {seat} left cleanly"));
+                    if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
+                        self.room_wires.remove(at);
+                    }
+                    let lost = crate::cable::seat_lost_packet(seat);
+                    for (_, wire) in &mut self.room_wires {
+                        wire.send(NETPACKET_RELIABLE, &lost);
+                    }
+                    self.app.room_peer_lost(seat);
+                    self.app.release_room_seat(seat);
+                    self.room_roster_sent = None;
+                    self.room_join_at = if self.room_wires.is_empty() {
+                        None
+                    } else {
+                        self.room_join_at
+                    };
+                }
             } else if crate::cable::is_room_start(&frame) {
                 crate::link_log::debug(format!("room: start packet from seat {seat}"));
                 self.room_remote_start = true;
@@ -2185,6 +2204,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     fn stop_room_runtime(&mut self) {
         if let Some(emu) = &self.emu {
             emu.end_link();
+        }
+        if self.app.link_client_id() != Some(0) {
+            // A clean joiner exit is not a half-open network glitch: tell the
+            // host before dropping the wire so it can free the seat now.
+            let leave = crate::cable::room_leave_packet();
+            for (_, wire) in &mut self.room_wires {
+                wire.send(NETPACKET_RELIABLE, &leave);
+            }
         }
         self.room_attached = false;
         self.link_attached = false;
