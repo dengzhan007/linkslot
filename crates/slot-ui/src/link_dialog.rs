@@ -173,6 +173,17 @@ pub fn cart_delete(lang: Language) -> UndoFace {
     )
 }
 
+/// Confirm queueing a full library rescan for the next boot.
+pub fn library_rescan(lang: Language) -> UndoFace {
+    face(
+        slot_i18n::t(lang, "device.app.library_rescan.title"),
+        slot_i18n::t(lang, "device.app.library_rescan.heading"),
+        slot_i18n::t(lang, "device.app.library_rescan.body"),
+        slot_i18n::t(lang, "device.app.library_rescan.confirm"),
+        slot_i18n::t(lang, "device.app.library_rescan.cancel"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

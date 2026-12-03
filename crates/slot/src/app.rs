@@ -1962,10 +1962,12 @@ pub enum WebPopup {
 }
 
 /// A modal on top of a live link session: `EndLink` asks before a long M ends
-/// the session.  Disconnects are told with a notice, not a dialog.
+/// the session.  `LibraryRescan` is the system-menu confirmation that runs
+/// before the one-shot rescan marker is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkPopup {
     EndLink,
+    LibraryRescan,
 }
 
 pub struct SyncUi {
@@ -2230,6 +2232,7 @@ pub struct App {
     link_mode_faces: Vec<(TexId, u32, u32)>,
     link_linked_face: Option<(TexId, u32, u32)>,
     link_confirm_face: Option<(TexId, u32, u32)>,
+    library_rescan_face: Option<(TexId, u32, u32)>,
     cart_delete_face: Option<(TexId, u32, u32)>,
     cart_delete_confirm: bool,
     link_step_faces: Vec<(TexId, u32, u32)>,
@@ -3216,6 +3219,7 @@ impl App {
             link_mode_faces: Vec::new(),
             link_linked_face: None,
             link_confirm_face: None,
+            library_rescan_face: None,
             cart_delete_face: None,
             cart_delete_confirm: false,
             link_step_faces: Vec::new(),
@@ -12917,7 +12921,9 @@ impl App {
             }
             QuickRow::SystemUpgrade => self.open_system_upgrade(),
             QuickRow::ImportPacks => self.open_import_packs(),
-            QuickRow::LibraryRescan => self.request_library_rescan(),
+            QuickRow::LibraryRescan => {
+                self.link_popup = Some(LinkPopup::LibraryRescan);
+            }
             QuickRow::Mods => self.open_mods(),
             QuickRow::Shortcuts => self.utility=Some((2,0)),
             QuickRow::Network => {
@@ -16829,7 +16835,11 @@ impl App {
         self.draw_cart_transfer(out);
         self.hud.draw(out);
         if self.link_popup_open() {
-            if let Some((tex, _, _)) = self.link_confirm_face {
+            let face = match self.link_popup {
+                Some(LinkPopup::LibraryRescan) => self.library_rescan_face,
+                _ => self.link_confirm_face,
+            };
+            if let Some((tex, _, _)) = face {
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
@@ -17175,6 +17185,10 @@ impl App {
 
     pub fn set_link_dialog_faces(&mut self, confirm: (TexId, u32, u32)) {
         self.link_confirm_face = Some(confirm);
+    }
+
+    pub fn set_library_rescan_face(&mut self, face: (TexId, u32, u32)) {
+        self.library_rescan_face = Some(face);
     }
 
     pub fn set_cart_delete_face(&mut self, face: (TexId, u32, u32)) {
@@ -23864,16 +23878,27 @@ impl App {
         let Some(popup) = self.link_popup else {
             return;
         };
-        let LinkPopup::EndLink = popup;
-        match action {
-            Action::GbaDown(Btn::A) => {
-                self.link_popup = None;
-                self.end_link_from_menu();
-            }
-            Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
-                self.link_popup = None;
-            }
-            _ => {}
+        match popup {
+            LinkPopup::EndLink => match action {
+                Action::GbaDown(Btn::A) => {
+                    self.link_popup = None;
+                    self.end_link_from_menu();
+                }
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
+                    self.link_popup = None;
+                }
+                _ => {}
+            },
+            LinkPopup::LibraryRescan => match action {
+                Action::GbaDown(Btn::A) => {
+                    self.link_popup = None;
+                    self.request_library_rescan();
+                }
+                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
+                    self.link_popup = None;
+                }
+                _ => {}
+            },
         }
     }
 
@@ -29591,6 +29616,39 @@ mod arcade_restart_tests {
             matches!(app.phase, Phase::Playing { .. }),
             "卡带回原位重启，实际 {}",
             app.phase_name()
+        );
+    }
+}
+#[cfg(test)]
+mod library_rescan_tests {
+    use super::*;
+
+    #[test]
+    fn the_rescan_row_confirms_before_queueing_the_next_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::LibraryRescan,
+        };
+
+        app.quick_menu_input(QuickRow::LibraryRescan, Action::GbaDown(Btn::A));
+        assert_eq!(app.link_popup, Some(LinkPopup::LibraryRescan));
+        assert!(
+            !slot_store::rescan_requested(dir.path()),
+            "A on the row queued a scan without the confirmation"
+        );
+
+        app.link_popup_input(Action::GbaDown(Btn::B));
+        assert_eq!(app.link_popup, None);
+        assert!(!slot_store::rescan_requested(dir.path()));
+
+        app.quick_menu_input(QuickRow::LibraryRescan, Action::GbaDown(Btn::A));
+        app.link_popup_input(Action::GbaDown(Btn::A));
+        assert_eq!(app.link_popup, None);
+        assert!(
+            slot_store::rescan_requested(dir.path()),
+            "confirming the dialog did not write the marker"
         );
     }
 }
