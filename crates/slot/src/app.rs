@@ -22384,7 +22384,8 @@ impl App {
         }
         // 落槽 / 升出的卡带：从选中卡的位置飞向卡槽；不画红框。
         let card = slot_ui::cabinet::Rect::new(348.0, 320.0, 364.0, 108.0);
-        let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
+        // 落定时整块卡带收进槽口：槽内只留 3px 接触边，槽外不再挂一截卡带。
+        let seat_y = card.y + 2.0;
         let seat_x = card.x + (card.w - selected_rect.w) / 2.0;
         if carousel_view.iter().any(|card| card.selected) {
             let from = selected_rect;
@@ -22422,6 +22423,15 @@ impl App {
                     border,
                     1.0,
                 );
+                // 卡带滑向槽口时，槽口以下的部分应被机台吃掉；否则会从
+                // 信息卡底部露出一大截。这里的背景块和槽口卡同色。
+                out.push(Draw::Rect {
+                    x,
+                    y: card.bottom(),
+                    w: from.w,
+                    h: from.h,
+                    colour: bg,
+                });
             }
         }
 
@@ -22443,7 +22453,7 @@ impl App {
                 alpha: 0.9,
             });
         }
-        // 落定后槽口外只露卡带顶边（标签 + 金手指反光线）。
+        // 落定后槽口里只留卡带接触边，不再露出整块卡带。
         if matches!(
             stage,
             crate::arcade::ArcadeStage::Inserting | crate::arcade::ArcadeStage::Attract
@@ -22455,9 +22465,9 @@ impl App {
                     seat_x,
                     seat_y,
                     selected_rect.w,
-                    slot_ui::cabinet::SEAT_LIP,
+                    slot_ui::cabinet::SEAT_EDGE,
                 ),
-                self.arcade_faces.seat_label.map(|(tex, _, _)| tex),
+                None,
             );
         }
         // 内容淡入/淡出：落槽 280–340ms 淡入，退卡前 80ms 淡出。
@@ -27257,10 +27267,10 @@ mod arcade_launch_tests {
             matches!(draw, Draw::Rect { w, h, colour, .. }
                 if *w <= 5.0 && *h <= 5.0 && colour[2] >= colour[0] && colour[0] < 0.35 && colour[1] < 0.35)
         };
-        // 咬合条 = 卡带顶边（13px 高），不是架位上 PCB 的金手指。
+        // 咬合条 = 槽口内露出的 3px 卡带接触边，不再挂整块卡带。
         let seated_lip = |draw: &Draw| {
             matches!(draw, Draw::Rect { y, h, .. }
-                if (*y - 307.0).abs() < 0.5 && (*h - 13.0).abs() < 0.5)
+                if (*y - 322.0).abs() < 0.5 && (*h - 3.0).abs() < 0.5)
         };
 
         // 咬合：槽口 + 绿 LED + 咬合条（就绪态 = attract）。

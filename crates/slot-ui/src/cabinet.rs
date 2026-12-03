@@ -1272,8 +1272,8 @@ pub fn default_cover(w: u32, h: u32, base: [u8; 3], on_dark: [u8; 3]) -> Vec<u8>
 /// 卡槽口高度（信息卡顶部）。
 pub const SLOT_MOUTH_H: f32 = 20.0;
 
-/// 卡带落定后露在槽口外的顶边高度。
-pub const SEAT_LIP: f32 = 13.0;
+/// 卡带落定后留在槽口里的接触边高度（不再露出整块卡带）。
+pub const SEAT_EDGE: f32 = 3.0;
 
 /// 插槽卡的槽口指示灯。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1452,21 +1452,32 @@ pub fn draw_grid_card(
     }
 }
 
-/// 咬合条：槽口外露出的卡带顶边（PCB 条 + 奶油标签 + 金手指反光线）。
+/// 咬合条：槽口里露出的卡带接触边（PCB 边 + 金手指反光线）。
+///
+/// 只在槽口内部画一条很窄的边，不再把整块 PCB/奶油标签露在信息卡外面。
 pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     if seat.w <= 0.0 || seat.h <= 0.0 {
         return;
     }
     fill_in(out, seat, seat, [0.078, 0.090, 0.082, 1.0]);
     frame_in(out, seat, seat, 1.0, [0.42, 0.43, 0.40, 1.0]);
-    // 槽口里金手指的反光线（卡带底沿）。
+    // 槽口里金手指的反光线（卡带底沿）。窄边时只取 2px，避免画出槽口。
+    let gold_h = seat.h.min(2.0);
     fill_in(
         out,
         seat,
-        Rect::new(seat.x + 1.0, seat.bottom() - 4.0, (seat.w - 2.0).max(1.0), 2.0),
+        Rect::new(
+            seat.x + 1.0,
+            seat.bottom() - gold_h,
+            (seat.w - 2.0).max(1.0),
+            gold_h,
+        ),
         [0.60, 0.50, 0.26, 1.0],
     );
     if let Some(tex) = label {
+        if seat.h < 8.0 {
+            return;
+        }
         let tab = Rect::new(
             seat.x + seat.w * 0.15,
             seat.y + 1.0,
