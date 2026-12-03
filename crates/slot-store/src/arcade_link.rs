@@ -66,6 +66,9 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     // 同一输入脚本跑 600 帧，每 60 帧比对状态签名，全部一致才算通过。
     // 未通过：26 个签名分叉（驱动本身不确定），7 个无法序列化（无法接管状态），
     // 2 个在 PC 上也只有约 2 倍实机速度（akatana / mushitam），掌机顶不住。
+    // 2026-12-03 追加：「街机横版游戏甄选」批次 34 个 set 用同一探针复测，
+    // cyborgforce / lightbrj / slapshot 通过；kov 全家与多数 PGM 板签名分叉，
+    // akatana / mushitam 依旧太慢，knightsch / f1lap 只有一人，都不收。
     ("3on3dunk", entry(2)),
     ("3wonders", entry(2)),
     ("64streetj", entry(2)),
@@ -108,6 +111,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("crimec", entry(2)),
     ("crossbld", entry(2)),
     ("ctribej", entry(2)),
+    ("cyborgforce", entry(2)),
     ("darius2", entry(2)),
     ("dariusg", entry(2)),
     ("dariusgx", entry(2)),
@@ -164,6 +168,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("kbash2", entry(2)),
     ("legendoh", entry(2)),
     ("legionna", entry(2)),
+    ("lightbrj", entry(4)),
     ("liquidk", entry(2)),
     ("macross2", entry(2)),
     ("madmotor", entry(2)),
@@ -214,6 +219,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("sidearms", entry(2)),
     ("simpsons", entry(4)),
     ("skullxbo", entry(2)),
+    ("slapshot", entry(2)),
     ("smashtv", entry(2)),
     ("snowboar", entry(2)),
     // The cabinet needs a four-player harness for P3/P4; the FBNeo driver
