@@ -1890,6 +1890,7 @@ impl Frontend {
                     filters: &modal.filters,
                     selected: modal.selected,
                     select_label: &modal.select_label,
+                    filter_label: &modal.filter_label,
                     apply_label: &modal.apply_label,
                     cancel_label: &modal.cancel_label,
                 },

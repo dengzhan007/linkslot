@@ -3,7 +3,7 @@
 //! module only owns the chrome, so selecting a filter only rebakes this one face.
 
 use crate::keyboard as kb;
-use crate::plate::{arrows_hint_face, hint_face_sized, stamp, UndoFace, HINT_EDGE};
+use crate::plate::{hint_face_sized, stamp, UndoFace, HINT_EDGE};
 use crate::switch_style as sw;
 
 pub const CARD_W: u32 = 680;
@@ -25,6 +25,7 @@ pub struct FilterModalFaceView<'a> {
     pub filters: &'a [String],
     pub selected: usize,
     pub select_label: &'a str,
+    pub filter_label: &'a str,
     pub apply_label: &'a str,
     pub cancel_label: &'a str,
 }
@@ -171,7 +172,8 @@ fn header(face: &mut UndoFace, view: &FilterModalFaceView) {
 
 fn footer(face: &mut UndoFace, view: &FilterModalFaceView) {
     let hints = [
-        arrows_hint_face(view.select_label),
+        hint_face_sized("↑↓←→", view.select_label, 16.0),
+        hint_face_sized("L1/R1", view.filter_label, 16.0),
         hint_face_sized("A", view.apply_label, 16.0),
         hint_face_sized("B", view.cancel_label, 16.0),
     ];
@@ -228,10 +230,30 @@ mod tests {
             preview: "实时预览",
             filters,
             selected,
-            select_label: "选择机板",
-            apply_label: "应用",
+            select_label: "选卡带",
+            filter_label: "分类",
+            apply_label: "选择",
             cancel_label: "取消",
         }
+    }
+
+    #[test]
+    fn the_four_footer_hints_fit_one_row() {
+        let view = view(0);
+        let hints = [
+            hint_face_sized("↑↓←→", view.select_label, 16.0),
+            hint_face_sized("L1/R1", view.filter_label, 16.0),
+            hint_face_sized("A", view.apply_label, 16.0),
+            hint_face_sized("B", view.cancel_label, 16.0),
+        ];
+        let mut right = 24.0f32;
+        for hint in hints {
+            right += hint.w as f32 - HINT_EDGE as f32 + 14.0;
+        }
+        assert!(
+            right <= CARD_W as f32 - 24.0,
+            "footer hints run off the card: {right}"
+        );
     }
 
     #[test]
@@ -286,8 +308,9 @@ mod tests {
             preview: "实时预览",
             filters,
             selected: 4,
-            select_label: "选择机板",
-            apply_label: "应用",
+            select_label: "选卡带",
+            filter_label: "分类",
+            apply_label: "选择",
             cancel_label: "取消",
         });
         let file = std::fs::File::create(path).expect("create preview");

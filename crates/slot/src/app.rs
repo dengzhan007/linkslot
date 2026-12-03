@@ -2915,18 +2915,29 @@ pub struct ArcadeFilterModalView {
     pub count: String,
     pub preview: String,
     pub select_label: String,
+    pub filter_label: String,
     pub apply_label: String,
     pub cancel_label: String,
     pub filters: Vec<String>,
     pub selected: usize,
     pub titles: Vec<String>,
     pub covers: Vec<Option<PathBuf>>,
+    /// Selected card slot in the visible 4×2 window (0..7).
+    pub card: usize,
+    /// First visible board index.
+    pub scroll: usize,
+    pub total: usize,
 }
 
 /// 弹窗的高亮项（`0` = 全部，`1..` = 机板）。应用前不改真正的 `screen.filter`。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ArcadeFilterUi {
+    /// Highlighted category (0 = 全部, 1.. = a system).
     pub selected: usize,
+    /// Highlighted board in that category.
+    pub card: usize,
+    /// First visible board index (a multiple of 4).
+    pub scroll: usize,
 }
 
 /// 主界面轮播的一次 160ms 横移。只让选中卡从邻卡位置滑进中心，
@@ -4694,43 +4705,94 @@ impl App {
         }
     }
 
+    fn arcade_filter_category(&self, selected: usize) -> crate::arcade::ArcadeFilter {
+        if selected == 0 {
+            crate::arcade::ArcadeFilter::All
+        } else {
+            self.arcade_systems
+                .get(selected - 1)
+                .cloned()
+                .map(crate::arcade::ArcadeFilter::System)
+                .unwrap_or(crate::arcade::ArcadeFilter::All)
+        }
+    }
+
+    fn arcade_filter_previews(&self, selected: usize) -> Vec<Cart> {
+        let Phase::Arcade { screen } = &self.phase else {
+            return Vec::new();
+        };
+        let mut preview = screen.clone();
+        preview.filter = self.arcade_filter_category(selected);
+        self.arcade_catalog
+            .as_ref()
+            .map(|catalog| {
+                preview
+                    .boards(catalog, &self.library)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keep `card` inside a two-row window starting at `scroll`.
+    fn arcade_filter_scroll(card: usize, scroll: usize, total: usize) -> usize {
+        if total == 0 {
+            return 0;
+        }
+        let card = card.min(total - 1);
+        let rows = (total + 3) / 4;
+        let max_scroll = rows.saturating_sub(2) * 4;
+        let mut scroll = scroll.min(max_scroll);
+        if card < scroll {
+            scroll = (card / 4) * 4;
+        } else if card >= scroll + 8 {
+            scroll = (card / 4).saturating_sub(1) * 4;
+        }
+        scroll.min(max_scroll)
+    }
+
     /// X 打开的筛选弹窗：只改 `arcade_filter_ui`，A 才写回真正的筛选。
     fn open_arcade_filter(&mut self) {
-        let Some(screen) = (match &self.phase {
-            Phase::Arcade { screen } => Some(screen),
-            _ => None,
-        }) else {
-            return;
+        let (selected, current_stem) = {
+            let Phase::Arcade { screen } = &self.phase else {
+                return;
+            };
+            if screen.stage.kind() != crate::arcade::ArcadeStage::Main {
+                return;
+            }
+            let selected = match screen.filter.system() {
+                None => 0,
+                Some(system) => self
+                    .arcade_systems
+                    .iter()
+                    .position(|name| name == system)
+                    .map(|index| index + 1)
+                    .unwrap_or(0),
+            };
+            let current_stem = self
+                .arcade_boards
+                .get(screen.index)
+                .map(|cart| cart.stem.clone());
+            (selected, current_stem)
         };
-        if screen.stage.kind() != crate::arcade::ArcadeStage::Main {
-            return;
-        }
-        let selected = match screen.filter.system() {
-            None => 0,
-            Some(system) => self
-                .arcade_systems
-                .iter()
-                .position(|name| name == system)
-                .map(|index| index + 1)
-                .unwrap_or(0),
-        };
-        self.arcade_filter_ui = Some(ArcadeFilterUi { selected });
+        let previews = self.arcade_filter_previews(selected);
+        let card = current_stem
+            .and_then(|stem| previews.iter().position(|cart| cart.stem == stem))
+            .unwrap_or(0);
+        let scroll = Self::arcade_filter_scroll(card, 0, previews.len());
+        self.arcade_filter_ui = Some(ArcadeFilterUi {
+            selected,
+            card,
+            scroll,
+        });
     }
 
     fn apply_arcade_filter(&mut self) {
         let Some(ui) = self.arcade_filter_ui.take() else {
             return;
         };
-        let systems = self.arcade_systems.clone();
-        let filter = if ui.selected == 0 {
-            crate::arcade::ArcadeFilter::All
-        } else {
-            systems
-                .get(ui.selected - 1)
-                .cloned()
-                .map(crate::arcade::ArcadeFilter::System)
-                .unwrap_or(crate::arcade::ArcadeFilter::All)
-        };
+        let filter = self.arcade_filter_category(ui.selected);
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
         };
@@ -4739,28 +4801,75 @@ impl App {
         self.arcade_carousel_slide = None;
         self.arcade_launch_zoom = None;
         self.refresh_arcade_boards();
+        let len = self.arcade_boards.len();
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.set_index(ui.card, len);
+        }
     }
 
-    /// 弹窗内：←/→ 换高亮，A 应用，B 取消；X 和其它键一律吞掉。
+    fn move_arcade_filter_card(&mut self, step: i32) {
+        let Some(ui) = self.arcade_filter_ui.as_ref() else {
+            return;
+        };
+        let previews = self.arcade_filter_previews(ui.selected);
+        let total = previews.len();
+        if total == 0 {
+            if let Some(ui) = self.arcade_filter_ui.as_mut() {
+                ui.card = 0;
+                ui.scroll = 0;
+            }
+            return;
+        }
+        let card = ui.card.min(total - 1);
+        let col = card % 4;
+        let row = card / 4;
+        let next = match step {
+            -1 if col > 0 => card - 1,
+            1 if col < 3 && card + 1 < total => card + 1,
+            -4 if row > 0 => card - 4,
+            4 if card + 4 < total => card + 4,
+            _ => card,
+        };
+        let scroll = Self::arcade_filter_scroll(next, ui.scroll, total);
+        if let Some(ui) = self.arcade_filter_ui.as_mut() {
+            ui.card = next;
+            ui.scroll = scroll;
+        }
+    }
+
+    fn switch_arcade_filter_category(&mut self, by: i32) {
+        let Some(ui) = self.arcade_filter_ui.as_ref() else {
+            return;
+        };
+        let max = self.arcade_systems.len();
+        let next = (ui.selected as i32 + by).clamp(0, max as i32) as usize;
+        if next == ui.selected {
+            return;
+        }
+        let total = self.arcade_filter_previews(next).len();
+        let scroll = Self::arcade_filter_scroll(0, 0, total);
+        if let Some(ui) = self.arcade_filter_ui.as_mut() {
+            ui.selected = next;
+            ui.card = 0;
+            ui.scroll = scroll;
+        }
+    }
+
+    /// 弹窗内：十字键选卡带，L1/R1 切分类，A 选择，B 取消。
     fn arcade_filter_input(&mut self, action: Action) {
         match action {
-            Action::GbaDown(Btn::Left) => {
-                if let Some(ui) = self.arcade_filter_ui.as_mut() {
-                    ui.selected = ui.selected.saturating_sub(1);
-                }
+            Action::GbaDown(Btn::Left) => self.move_arcade_filter_card(-1),
+            Action::GbaDown(Btn::Right) => self.move_arcade_filter_card(1),
+            Action::GbaDown(Btn::Up) => self.move_arcade_filter_card(-4),
+            Action::GbaDown(Btn::Down) => self.move_arcade_filter_card(4),
+            Action::GbaDown(Btn::L1) | Action::ShelfLeft => {
+                self.switch_arcade_filter_category(-1)
             }
-            Action::GbaDown(Btn::Right) => {
-                let max = self.arcade_systems.len();
-                if let Some(ui) = self.arcade_filter_ui.as_mut() {
-                    ui.selected = (ui.selected + 1).min(max);
-                }
+            Action::GbaDown(Btn::R1) | Action::ShelfRight => {
+                self.switch_arcade_filter_category(1)
             }
-            Action::GbaUp(Btn::A) => {
-                self.apply_arcade_filter();
-            }
-            Action::GbaUp(Btn::B) => {
-                self.arcade_filter_ui = None;
-            }
+            Action::GbaUp(Btn::A) => self.apply_arcade_filter(),
+            Action::GbaUp(Btn::B) => self.arcade_filter_ui = None,
             // X in the modal is deliberately swallowed: it neither closes nor
             // applies, and must not reach the rack underneath.
             _ => {}
@@ -5516,37 +5625,36 @@ impl App {
                 vec![slot_i18n::t(lang, "device.app.arcade.filter_all").to_string()];
             filters.extend(self.arcade_systems.iter().cloned());
             let selected = ui.selected.min(filters.len().saturating_sub(1));
-            let preview_filter = if selected == 0 {
-                crate::arcade::ArcadeFilter::All
-            } else {
-                self.arcade_systems
-                    .get(selected - 1)
-                    .map(|system| crate::arcade::ArcadeFilter::System(system.clone()))
-                    .unwrap_or(crate::arcade::ArcadeFilter::All)
-            };
             let mut preview_screen = screen.clone();
-            preview_screen.filter = preview_filter;
+            preview_screen.filter = self.arcade_filter_category(selected);
             let previews = self
                 .arcade_catalog
                 .as_ref()
                 .map(|catalog| preview_screen.boards(catalog, &self.library))
                 .unwrap_or_default();
-            let preview_count = previews.len();
-            let previews: Vec<&Cart> = previews.into_iter().take(8).collect();
+            let total = previews.len();
+            let card = ui.card.min(total.saturating_sub(1));
+            let scroll = Self::arcade_filter_scroll(card, ui.scroll, total);
+            let visible: Vec<&Cart> = previews.into_iter().skip(scroll).take(8).collect();
             ArcadeFilterModalView {
                 title: slot_i18n::t(lang, "device.app.arcade.filter_modal.title").to_string(),
                 service: slot_i18n::t(lang, "device.app.arcade.filter_modal.service").to_string(),
-                count: slot_i18n::t(lang, "device.app.arcade.boards")
-                    .replace("{n}", &preview_count.to_string()),
+                count: slot_i18n::t(lang, "device.app.arcade.filter_modal.count")
+                    .replace("{n}", &total.to_string()),
                 preview: slot_i18n::t(lang, "device.app.arcade.filter_modal.preview").to_string(),
                 select_label: slot_i18n::t(lang, "device.app.arcade.filter_modal.select")
+                    .to_string(),
+                filter_label: slot_i18n::t(lang, "device.app.arcade.filter_modal.filter")
                     .to_string(),
                 apply_label: slot_i18n::t(lang, "device.app.arcade.filter_modal.apply").to_string(),
                 cancel_label: slot_i18n::t(lang, "device.app.common.cancel").to_string(),
                 filters,
                 selected,
-                titles: previews.iter().map(|cart| cart.title.clone()).collect(),
-                covers: previews
+                card: card.saturating_sub(scroll),
+                scroll,
+                total,
+                titles: visible.iter().map(|cart| cart.title.clone()).collect(),
+                covers: visible
                     .iter()
                     .map(|cart| self.arcade_cover_for(cart))
                     .collect(),
@@ -22692,12 +22800,35 @@ impl App {
                     ),
                     cover,
                     title,
-                    false,
+                    slot == modal.card,
                     accent_f,
                     surface,
                     border,
                     1.0,
                 );
+            }
+            // Two-row window with more results: a slim scrollbar on the
+            // modal's right edge tells the player there is another row.
+            if modal.total > 8 {
+                let track = slot_ui::cabinet::Rect::new(674.0, 116.0, 3.0, 304.0);
+                out.push(Draw::Rect {
+                    x: track.x,
+                    y: track.y,
+                    w: track.w,
+                    h: track.h,
+                    colour: border,
+                });
+                let thumb_h = (track.h * 8.0 / modal.total as f32).max(18.0);
+                let max_scroll =
+                    (((modal.total + 3) / 4).saturating_sub(2) * 4).max(1);
+                let p = (modal.scroll as f32 / max_scroll as f32).clamp(0.0, 1.0);
+                out.push(Draw::Rect {
+                    x: track.x,
+                    y: track.y + (track.h - thumb_h) * p,
+                    w: track.w,
+                    h: thumb_h,
+                    colour: accent_f,
+                });
             }
         }
     }
@@ -27540,6 +27671,92 @@ mod arcade_key_tests {
         }
     }
 
+    /// Ten arcade boards across two systems: enough for a two-row window and
+    /// for a second page of results.
+    fn filter_modal_app() -> App {
+        use slot_store::arcade_dat::{Catalog, Entry, Orientation};
+
+        let mut app = cabinet_app();
+        let mut library = Vec::new();
+        let mut entries = Vec::new();
+        for index in 0..10 {
+            let stem = format!("game{index}");
+            let system = if index < 5 { "CPS-1" } else { "CPS-2" };
+            library.push(cart(Platform::Arcade, &stem));
+            entries.push(Entry {
+                set: stem.clone(),
+                title: stem.to_uppercase(),
+                system: system.to_string(),
+                year: "1990".to_string(),
+                players: 1,
+                orientation: Orientation::Horizontal,
+                parent: String::new(),
+                is_bios: false,
+            });
+        }
+        app.library = library;
+        app.arcade_catalog = Some(Catalog::from_entries(Platform::Arcade, entries));
+        app.arcade_systems = vec!["CPS-1".to_string(), "CPS-2".to_string()];
+        app.refresh_arcade_boards();
+        app
+    }
+
+    #[test]
+    fn the_filter_modal_dpad_selects_cards_and_scrolls_the_grid() {
+        let mut app = filter_modal_app();
+        app.arcade_input(Action::GbaUp(Btn::X));
+        assert_eq!(
+            app.arcade_filter_ui
+                .as_ref()
+                .map(|ui| (ui.selected, ui.card, ui.scroll)),
+            Some((0, 0, 0))
+        );
+
+        // Row 1 → row 2; the next down starts a new visible page.
+        app.arcade_input(Action::GbaDown(Btn::Down));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| (ui.card, ui.scroll)), Some((4, 0)));
+        app.arcade_input(Action::GbaDown(Btn::Down));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| (ui.card, ui.scroll)), Some((8, 4)));
+        let modal = app.arcade_view().and_then(|view| view.modal).expect("no modal");
+        assert_eq!((modal.card, modal.scroll, modal.total), (4, 4, 10));
+
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.card), Some(9));
+        app.arcade_input(Action::GbaDown(Btn::Up));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.card), Some(5));
+        app.arcade_input(Action::GbaDown(Btn::Up));
+        assert_eq!(
+            app.arcade_filter_ui.as_ref().map(|ui| (ui.card, ui.scroll)),
+            Some((1, 0))
+        );
+
+        app.arcade_input(Action::GbaUp(Btn::A));
+        assert!(app.arcade_filter_ui.is_none());
+        assert_eq!(board_index(&app), 1, "A did not select the highlighted cart");
+    }
+
+    #[test]
+    fn the_filter_modal_shoulders_switch_categories() {
+        let mut app = filter_modal_app();
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(1));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.card), Some(0));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(2));
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(1));
+
+        app.arcade_input(Action::GbaUp(Btn::A));
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(
+                screen.filter,
+                crate::arcade::ArcadeFilter::System("CPS-1".to_string())
+            ),
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
+    }
+
     #[test]
     fn an_arcade_game_uses_the_same_600x450_frame_as_the_zoom() {
         let mut app = cabinet_app();
@@ -27638,8 +27855,11 @@ mod arcade_key_tests {
         assert!(app.arcade_filter_ui.is_some());
         assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(0));
 
-        app.arcade_input(Action::GbaDown(Btn::Right));
+        // L1/R1 switch the category tabs; the D-pad is reserved for cards.
+        app.arcade_input(Action::GbaDown(Btn::R1));
         assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(1));
+        app.arcade_input(Action::GbaDown(Btn::L1));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(0));
         // B cancels without touching the screen filter.
         app.arcade_input(Action::GbaUp(Btn::B));
         assert!(app.arcade_filter_ui.is_none());
@@ -27648,9 +27868,9 @@ mod arcade_key_tests {
             other => panic!("not on the cabinet screen: {other:?}"),
         }
 
-        // Reopen, move one right and apply.
+        // Reopen, switch to CPS-1 and apply.
         app.arcade_input(Action::GbaUp(Btn::X));
-        app.arcade_input(Action::GbaDown(Btn::Right));
+        app.arcade_input(Action::GbaDown(Btn::R1));
         app.arcade_input(Action::GbaUp(Btn::A));
         assert!(app.arcade_filter_ui.is_none());
         match &app.phase {
