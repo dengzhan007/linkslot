@@ -2328,6 +2328,9 @@ pub struct App {
     link_capacity: LinkCapacity,
     /// Host asked the four-pad room to start; joiners wait for this.
     room_started: bool,
+    /// A WiFi discovery reply may arrive before the TCP connection is ready.
+    /// Keep it until `begin_link` picks the right capacity.
+    host_link_hint: Option<crate::link_wifi::HostAdvert>,
     /// Selected seat card on the four-seat page, 0 = P1.
     room_selected: usize,
     /// Host asked the session to drop this joiner seat.
@@ -3272,6 +3275,7 @@ impl App {
             palette_pending: None,
             link_player: None,
             link_capacity: LinkCapacity::Two,
+            host_link_hint: None,
             room_started: false,
             room_selected: 0,
             room_kick: None,
@@ -7874,6 +7878,25 @@ impl App {
     pub fn begin_link(&mut self, client_id: u16) {
         crate::link_log::debug(format!("link active client_id={client_id}"));
         self.wifi_activity_started();
+        if client_id != 0 {
+            if let Some(hint) = self.host_link_hint.take() {
+                match hint.mode {
+                    crate::cable::LinkMode::Pair => {
+                        self.link_capacity = LinkCapacity::Two;
+                    }
+                    crate::cable::LinkMode::Room
+                        if self.four_pad_capable() && hint.capacity >= 4 =>
+                    {
+                        self.link_capacity = LinkCapacity::Four;
+                    }
+                    crate::cable::LinkMode::Room => {
+                        // Discovery is only a hint; the LINK_MODE packet below
+                        // is authoritative.  Leave the pair capacity in place
+                        // and let that handshake reject an incompatible room.
+                    }
+                }
+            }
+        }
         // The card is about to be used by a game: never let a sync outlive it.
         self.cancel_shelf_sync();
         self.link = Some(LinkSession {
@@ -8478,6 +8501,7 @@ impl App {
         self.link = None;
         self.link_player = None;
         self.link_capacity = LinkCapacity::Two;
+        self.host_link_hint = None;
         self.room_started = false;
         self.room_rehost = false;
         self.link_transports.clear();
@@ -24461,6 +24485,25 @@ impl App {
                         if let Some(GameMenu::Working { role, since, .. }) = self.game_menu {
                             self.game_menu = Some(GameMenu::Working { role, step, since });
                         }
+                        self.starting = Some(starting);
+                    }
+                    Some(LinkProgress::Host(advert)) => {
+                        crate::link_log::debug(format!(
+                            "discovery: host mode={:?} capacity={}",
+                            advert.mode, advert.capacity
+                        ));
+                        if advert.mode == crate::cable::LinkMode::Room
+                            && !self.four_pad_capable()
+                        {
+                            crate::link_log::warn(
+                                "discovery: host is a 4P room but this machine cannot join it",
+                            );
+                            self.host_link_hint = None;
+                            self.starting = None;
+                            self.link_incompatible(false);
+                            return;
+                        }
+                        self.host_link_hint = Some(advert);
                         self.starting = Some(starting);
                     }
                     Some(LinkProgress::Ready(mut link)) => {

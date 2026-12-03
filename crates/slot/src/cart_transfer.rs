@@ -296,6 +296,7 @@ impl Transfer {
             match starter.poll() {
                 None => return,
                 Some(LinkProgress::At(_)) => return,
+                Some(LinkProgress::Host(_)) => return,
                 Some(LinkProgress::Ready(wire)) => {
                     self.wire = Some(Box::new(wire));
                     self.starter = None;

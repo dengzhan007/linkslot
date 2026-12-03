@@ -1,8 +1,10 @@
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Instant;
 
+use crate::cable::LinkMode;
 use crate::link_net::{Cancel, TcpLink, HOST_BOUND};
 use crate::link_radio::{self, LinkRole, RadioFail};
+use crate::link_wifi::HostAdvert;
 
 #[cfg(feature = "device")]
 pub const HOST_ADDR: &str = "10.42.0.1";
@@ -143,6 +145,8 @@ impl LinkFail {
 
 pub enum LinkProgress {
     At(LinkStep),
+    /// The WiFi discovery reply told us the host's mode before TCP connect.
+    Host(HostAdvert),
     Ready(TcpLink),
     Failed(LinkFail),
 }
@@ -189,7 +193,12 @@ impl RoomStarter {
         let flag = cancel.clone();
         std::thread::spawn(move || {
             let _ = tx.send(RoomProgress::At(LinkStep::Radio));
-            crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+            crate::link_wifi::advertise(
+                port.saturating_add(1),
+                flag.clone(),
+                LinkMode::Room,
+                4,
+            );
             let _ = tx.send(RoomProgress::At(LinkStep::Waiting));
             run_room_listener(tx, flag, release_rx, "0.0.0.0", port, Box::new(|| {}));
         });
@@ -371,10 +380,17 @@ impl LinkStarter {
             ));
             let _ = tx.send(LinkProgress::At(LinkStep::Radio));
             let host = if role == LinkRole::Host {
-                crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+                crate::link_wifi::advertise(
+                    port.saturating_add(1),
+                    flag.clone(),
+                    LinkMode::Pair,
+                    2,
+                );
                 None
             } else {
-                let Some(ip) = crate::link_wifi::discover(port.saturating_add(1), &flag) else {
+                let Some((ip, advert)) =
+                    crate::link_wifi::discover(port.saturating_add(1), &flag)
+                else {
                     let fail = if flag.is_cancelled() {
                         LinkFail::Cancelled
                     } else {
@@ -388,9 +404,12 @@ impl LinkStarter {
                     return;
                 };
                 crate::link_log::debug(format!(
-                    "link wifi role={role:?}: host={ip} after {} ms",
+                    "link wifi role={role:?}: host={ip} mode={:?} capacity={} after {} ms",
+                    advert.mode,
+                    advert.capacity,
                     started.elapsed().as_millis()
                 ));
+                let _ = tx.send(LinkProgress::Host(advert));
                 Some(ip)
             };
             let _ = tx.send(LinkProgress::At(LinkStep::Waiting));
