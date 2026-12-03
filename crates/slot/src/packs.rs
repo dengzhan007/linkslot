@@ -189,6 +189,10 @@ pub(crate) struct InstalledPack {
     #[serde(default)]
     pub cores: Vec<String>,
     pub files: Vec<String>,
+    /// BIOS/依赖文件在安装时已存在、因此仍归用户所有的路径。只用于 Web
+    /// 说明"为什么文件数比 .lsp 少"，卸载时不会碰这些文件。
+    #[serde(default)]
+    pub adopted: Vec<String>,
 }
 
 /// 校验 `pack.json` 并返回解析结果（不读写卡片）。
@@ -707,6 +711,7 @@ pub(crate) fn install(root: &Path, bytes: &[u8]) -> Result<InstalledPack, String
             .filter(|file| !adopted_bios.contains(&file.path))
             .map(|file| file.path.clone())
             .collect(),
+        adopted: adopted_bios.iter().cloned().collect(),
     };
     packs.push(installed.clone());
     packs.sort_by(|left, right| left.id.cmp(&right.id));
@@ -2106,6 +2111,7 @@ pub(crate) mod tests {
         let installed = install(root.path(), &zip).unwrap();
 
         assert!(installed.files.iter().any(|path| path == BIOS));
+        assert!(installed.adopted.is_empty());
         assert_eq!(
             std::fs::read(root.path().join(BIOS)).unwrap(),
             b"PK\x03\x04 neogeo bios"
@@ -2168,6 +2174,10 @@ pub(crate) mod tests {
         assert!(
             !installed.files.iter().any(|path| path == BIOS),
             "内容相同的 BIOS 是用户的文件，不该记成包所有"
+        );
+        assert!(
+            installed.adopted.contains(&BIOS.to_string()),
+            "adopted BIOS was not recorded for the Web explanation"
         );
 
         uninstall(root.path(), PACK).unwrap();

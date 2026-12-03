@@ -29,6 +29,8 @@
     "web.about.packsFilterAria": "扩展包类型筛选",
     "web.about.packsFilterCore": "核心包",
     "web.about.packsFiles": "{count} 个文件",
+    "web.about.packsAdopted": "另有 {count} 个 BIOS/依赖文件使用卡上已有版本",
+    "web.about.packsBiosKept": "BIOS/依赖文件若卡上已有会保留，不列入上面的清单",
     "web.about.packsKindAchievements": "成就",
     "web.about.packsKindCore": "核心",
     "web.about.packsKindOther": "其他",

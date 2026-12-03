@@ -29,6 +29,8 @@
     "web.about.packsFilterAria": "Extension pack type filter",
     "web.about.packsFilterCore": "Cores",
     "web.about.packsFiles": "{count} file(s)",
+    "web.about.packsAdopted": "{count} BIOS/dependency file(s) use the versions already on the card",
+    "web.about.packsBiosKept": "BIOS/dependency files already on the card are kept and are not listed above",
     "web.about.packsKindAchievements": "Achievements",
     "web.about.packsKindCore": "Core",
     "web.about.packsKindOther": "Other",

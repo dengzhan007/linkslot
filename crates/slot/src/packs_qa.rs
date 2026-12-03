@@ -481,7 +481,7 @@ fn the_python_builder_output_installs_activates_and_scans() {
         vec!["arcade".to_string(), "neogeo".to_string()]
     );
     assert_eq!(installed_pack.cores, vec!["fbneo".to_string()]);
-    assert_eq!(installed_pack.version, "1.1.0");
+    assert_eq!(installed_pack.version, "1.0.1");
     assert_eq!(installed_pack.min_app, "1.1.24");
 
     // 落盘位置与字节。

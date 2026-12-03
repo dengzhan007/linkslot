@@ -11568,6 +11568,15 @@
         });
         filesBox.appendChild(filesList);
         text.appendChild(filesBox);
+        var adopted = pack.adopted || [];
+        if (adopted.length || pack.kind === 'platform') {
+          var adoptedNote = document.createElement('p');
+          adoptedNote.className = 'muted small';
+          adoptedNote.textContent = adopted.length
+            ? t('web.about.packsAdopted', { count: adopted.length })
+            : t('web.about.packsBiosKept');
+          text.appendChild(adoptedNote);
+        }
       }
       var remove = document.createElement('button');
       remove.type = 'button';
