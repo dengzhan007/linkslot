@@ -3194,7 +3194,7 @@ impl App {
             last_role: LinkRow::Host,
             link_rearm_fails: 0,
             link_rearm_at: None,
-            arcade_links: slot_store::arcade_link::ArcadeLinks::builtin(),
+            arcade_links: slot_store::arcade_link::ArcadeLinks::default(),
             link_choices: HashMap::new(),
             link_loaded: None,
             link_reload: None,
@@ -25742,6 +25742,22 @@ mod notice_tests {
         App::new(Vec::new())
     }
 
+    /// The arcade link whitelist is pack data now: install the shipped payload
+    /// as the dev mod so these tests see the real list.
+    fn with_links(mut app: App) -> App {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("linkSlot/mods/arcade-link");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("mod.json"), r#"{"enabled":true}"#).unwrap();
+        std::fs::write(
+            mods.join("arcade-link.json"),
+            include_str!("../../../packs/arcade-neogeo/arcade-link.json"),
+        )
+        .unwrap();
+        app.arcade_links = slot_store::arcade_link::ArcadeLinks::load(dir.path());
+        app
+    }
+
     fn linked_app(client_id: u16) -> App {
         let mut app = app();
         app.platform = Platform::Fc;
@@ -25790,7 +25806,7 @@ mod notice_tests {
     /// non-listed board keeps the single-player "no link" path.
     #[test]
     fn only_a_whitelisted_cabinet_can_link() {
-        let mut app = linked_app(0);
+        let mut app = with_links(linked_app(0));
         app.platform = Platform::Arcade;
         app.core = Core::Fbneo;
         app.link = None;
@@ -25820,7 +25836,7 @@ mod notice_tests {
     #[test]
     fn a_four_seat_cabinet_can_host_a_room() {
         let cabinet = |stem: &str| {
-            let mut app = App::new(Vec::new());
+            let mut app = with_links(App::new(Vec::new()));
             app.platform = Platform::Arcade;
             app.core = Core::Fbneo;
             app.phase = Phase::Playing {
@@ -25892,7 +25908,7 @@ mod notice_tests {
     /// so a four-pad room would seat players the cabinet never reads.
     #[test]
     fn a_neogeo_cabinet_never_opens_a_room() {
-        let mut app = App::new(Vec::new());
+        let mut app = with_links(App::new(Vec::new()));
         app.platform = Platform::Neogeo;
         app.core = Core::Fbneo;
         app.phase = Phase::Playing {
@@ -25918,7 +25934,7 @@ mod notice_tests {
 
     #[test]
     fn the_link_menu_follows_the_arcade_whitelist() {
-        let mut app = App::new(Vec::new());
+        let mut app = with_links(App::new(Vec::new()));
         app.platform = Platform::Arcade;
         app.core = Core::Fbneo;
         app.phase = Phase::Playing {
@@ -25931,7 +25947,7 @@ mod notice_tests {
             "a whitelisted set opens the pick screen"
         );
 
-        let mut app = App::new(Vec::new());
+        let mut app = with_links(App::new(Vec::new()));
         app.platform = Platform::Arcade;
         app.core = Core::Fbneo;
         app.phase = Phase::Playing {

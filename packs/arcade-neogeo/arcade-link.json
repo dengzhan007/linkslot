@@ -1,14 +1,1610 @@
 {
   "schema": 1,
   "sets": [
-    { "set": "kov", "players": 4 },
-    { "set": "kovplus", "players": 4 },
-    { "set": "kov2", "players": 4 },
-    { "set": "kovsh", "players": 4 },
-    { "set": "theglad", "players": 4 },
-    { "set": "orlegend", "players": 4 },
-    { "set": "olds", "players": 4 },
-    { "set": "oldsplusok", "players": 4 },
-    { "set": "dmnfrnt", "players": 4 }
+    {
+      "set": "19xx",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "2020bb",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "3countb",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "3on3dunk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "3wonders",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "64streetj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "airbustr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "airwolf",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aliens",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aligator",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "altbeastj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "androdun",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aodk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aof",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aof2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aof3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aoh",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aquario",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "arabfgtj",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "arabianm",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "asterix",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "astormj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "astyanax",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "aurail",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "avspj",
+      "players": 3,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bangbead",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "batcirj",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "batman",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bayroute",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bbmanw",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bchopper",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "berabohm",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bigkarnk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "biomtoy",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bjourney",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "blazeon",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "blazstar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "blktiger",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bloodbro",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bonkadv",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "boogwing",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "brapboyspj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "breakers",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "breakrev",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bstars",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bstars2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bucky",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "bullet",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "burningf",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "candance",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "captaven",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "captcomm",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cawing",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cbombers",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "charlien",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "chukatai",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cninja",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cosmccop",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cotton",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cphd",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "crazywar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "crimec",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "crossbld",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "crswd2bl",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "crsword",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ctribej",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "cyborgforce",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "darius2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dariusg",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dariusgx",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "darkseal2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "darksealj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dbreed",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddcrewj",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddragon2j",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddragon3j",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddragonj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddsom",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ddtod",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "denjinmk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "devilw",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dino",
+      "players": 3,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "djboyj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dmnfrnt",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "doubledr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "drgnunit",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "drifto94",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "dynwarj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ecofghtr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "edf",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "edrandyj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "esckids",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "extdwnhl",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "exzisus",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "fatfursp",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "fatfury1",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "fatfury2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "fatfury3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "fbfrenzy",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ffightj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "finehour",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "forgottn",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ga2j",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gaia",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gaialast",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "galaxyfg",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ganryu",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "garou",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "garyoret",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ghostb",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ghouls",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gigawing",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gijoe",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "goalx3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "goldnaxej",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gowcaizr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gradius3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "grainbow",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gratia",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "grdians",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gunforc2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gunforce",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "gunmast",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hangzo",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hellfire",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hook",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hotchase",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hvysmsh",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hvyunit",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "hyprduel",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ichir",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "insectx",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "inthunt",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ironclad",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "jdreddp",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "jjsquawk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "joemacr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kabukikl",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "karnovr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kbash",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kbash2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kf2k5uni",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kizuna",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "knights",
+      "players": 3,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kod",
+      "players": 3,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof2000",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof2001",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof2002",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof94",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof95",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof96",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof97",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof97plc",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof98",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof98ult",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kof99",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kotm",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kotm2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "kov",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "kov2",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "kovplus",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "kovsh",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "lastblad",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "lastbld2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "lbowling",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "legendoh",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "legionna",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "liquidk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "macross2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "madmotor",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "matrim",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mercs",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "metamrph",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "midres",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mirninja",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mmatrix",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mmaze",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "moomesa",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslug",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslug2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslug3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslug4",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslug5",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mslugx",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "msword",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mtwins",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mutnat",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mwalk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mysticri",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "mystwarr",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "nastar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "nbbatman",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ncombat",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "nemo",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ninjamas",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "nitd",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "nslasherj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "olds",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "oldsplusok",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "ordyne",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "orlegend",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "oscar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "overtop",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "p47",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "p47aces",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "parodius",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "pastelis",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "pbobbl2n",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "pbobble3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "pbobble4",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "pgear",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "prehisle",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "preisle2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "punisher",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ragnagrd",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rbff1",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rbff2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rbffspec",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "recalh",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rezon",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ridhero",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "riotcity",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "roboarmy",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "robocop",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "robocop2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "robokid",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rodlandj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rohga",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rotd",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rthun2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rthunder",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rtype",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "rtype2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sailormn",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "saiyugou",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsh5sp",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsho",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsho2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsho3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsho4",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "samsho5",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "savagere",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sdgndmps",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sdodgeb",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "secretag",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sengoku",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sengoku2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sengoku3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "shadfrcej",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "shdancer",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "shocktr2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "shocktro",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "sidearms",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "simpsons",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "skullxbo",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "slapshot",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "smashtv",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "snowboar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "snowbro2",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "snowbro3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "snowbros",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "socbrawl",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "soldivid",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "spang",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "spidman",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "spinmast",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "splatterj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ssideki",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ssideki2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ssideki3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "ssriders",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "stakwin",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "stakwin2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "stdragon",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "stlforce",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "stratof",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "strhoop",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "striderj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "supbtime",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "suratk",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "svc",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "svcsplus",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tengaij",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tfrceac",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "theglad",
+      "players": 4,
+      "verified": "2026-12-03"
+    },
+    {
+      "set": "theroes",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "thndrx2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "thunderx",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tigeroad",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tinklpit",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tknight",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tmnt2",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tmntj",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tophuntr",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "totcarn",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tpgolf",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "trally",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "tumblep",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "turfmast",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "uccops",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "unsquad",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "vendetta",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "viostormj",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wakuwak7",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wb3",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wh1",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wh2",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wh2j",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "whp",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "willow",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wjammers",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wof",
+      "players": 3,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wwfmania",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wwfsstar",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "wwfwfest",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "xexex",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "xmen",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "xmultipl",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "zeroteam",
+      "players": 4,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "zerowing",
+      "players": 2,
+      "verified": "2026-12-01"
+    },
+    {
+      "set": "zupapa",
+      "players": 2,
+      "verified": "2026-12-01"
+    }
   ]
 }

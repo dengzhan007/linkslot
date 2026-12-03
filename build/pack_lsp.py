@@ -77,7 +77,13 @@ def check_platform_path(meta: dict, card_path: str) -> None:
         name = card_path[len(f"{own_prefix}metadata/"):]
         if name.endswith(".dat.json") and name[: -len(".dat.json")] in platforms:
             return
-        raise SystemExit(f"平台包 DAT 必须是 {own_prefix}metadata/<platform>.dat.json：{card_path}")
+        # The arcade link whitelist ships with the platform pack so the list
+        # and the FBNeo core it was measured against update together.
+        if name == "arcade-link.json":
+            return
+        raise SystemExit(
+            f"平台包 metadata 只接受 <platform>.dat.json 和 arcade-link.json：{card_path}"
+        )
     if card_path.startswith(f"{own_prefix}assets/"):
         rest = card_path[len(f"{own_prefix}assets/"):]
         if rest.count("/") <= 3 and rest.lower().endswith(ASSET_EXTENSIONS):
