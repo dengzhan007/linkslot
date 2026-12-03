@@ -158,13 +158,13 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         slot_i18n::t(lang, "device.quick.about.free_use"),
         44.0,
-        172.0,
+        162.0,
         632.0,
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 192.0, 632.0);
+    rule(&mut face, 44.0, 188.0, 632.0);
 
     // Author and the actual machine name.
     line(
@@ -182,21 +182,21 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         slot_i18n::t(lang, "device.quick.about.label_device"),
         44.0,
-        228.0,
+        232.0,
         74.0,
         11.0,
         8.0,
         sw::ink_dim(),
     );
-    line(&mut face, f.device, 128.0, 223.0, 548.0, 11.0, 9.0, sw::ink());
-    rule(&mut face, 44.0, 244.0, 632.0);
+    line(&mut face, f.device, 128.0, 227.0, 548.0, 11.0, 9.0, sw::ink());
+    rule(&mut face, 44.0, 250.0, 632.0);
 
     // Thanks list entry.
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_list"),
         44.0,
-        260.0,
+        270.0,
         360.0,
         16.0,
         12.0,
@@ -206,20 +206,20 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         slot_i18n::t(lang, "device.quick.about.tap_a"),
         540.0,
-        264.0,
+        274.0,
         136.0,
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 282.0, 632.0);
+    rule(&mut face, 44.0, 292.0, 632.0);
 
     // Where this build lives.
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.project_title"),
         44.0,
-        296.0,
+        312.0,
         632.0,
         16.0,
         12.0,
@@ -229,12 +229,13 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         PROJECT_URL,
         44.0,
-        318.0,
+        336.0,
         632.0,
         11.0,
         8.0,
         sw::ink_dim(),
     );
+    rule(&mut face, 44.0, 352.0, 632.0);
 
     // Build footer and key hints.
     line(
