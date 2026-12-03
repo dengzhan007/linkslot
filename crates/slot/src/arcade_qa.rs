@@ -487,6 +487,18 @@ fn systems_rank_by_count_then_name_and_stop_at_five() {
         ],
         "按出现次数降序、同频按名字升序，且最多 5 个（TAITO 被截掉）"
     );
+    assert_eq!(
+        screen.systems_all(&catalog, &carts),
+        vec![
+            "CPS-1".to_string(),
+            "CPS-2".to_string(),
+            "NEOGEO".to_string(),
+            "KONAMI".to_string(),
+            "SEGA".to_string(),
+            "TAITO".to_string(),
+        ],
+        "X 筛选弹窗要全部机板，不再截断"
+    );
 }
 
 // ---------------------------------------------------------------- ⑥ BIOS 两个路径
@@ -560,9 +572,13 @@ fn only_left_and_right_move_the_selection() {
     assert_eq!(screen.key(ArcadeKey::Right, boards, &systems), ArcadeAction::None);
     assert_eq!(screen.index, 2);
     assert_eq!(screen.key(ArcadeKey::Right, boards, &systems), ArcadeAction::None);
-    assert_eq!(screen.index, 0, "3 块板要循环回第一块");
+    assert_eq!(screen.index, 2, "最后一块再按 → 停在原地");
     assert_eq!(screen.key(ArcadeKey::Left, boards, &systems), ArcadeAction::None);
-    assert_eq!(screen.index, 2, "往回也要循环");
+    assert_eq!(screen.index, 1, "从末尾往回走一格");
+
+    let mut first = ArcadeScreen::new(Platform::Arcade);
+    assert_eq!(first.key(ArcadeKey::Left, boards, &systems), ArcadeAction::None);
+    assert_eq!(first.index, 0, "第一块再按 ← 停在原地");
 
     for (key, expected) in [
         // B 不再退出街机（换机种走 L1/R1），只吞掉按键。

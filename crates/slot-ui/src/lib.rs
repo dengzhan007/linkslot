@@ -7,6 +7,7 @@ mod barcode;
 mod battery;
 mod board;
 mod cart;
+pub mod arcade_filter_modal;
 mod clock;
 pub mod conflict;
 pub mod collection_style;

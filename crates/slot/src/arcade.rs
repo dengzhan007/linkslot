@@ -454,6 +454,15 @@ impl ArcadeScreen {
     /// 筛选条上的机板名：按出现次数降序，同频按名字升序（结果稳定），最多
     /// [`MAX_SYSTEMS`] 个。`全部` 不在这里——它永远是第一项，由调用方加。
     pub fn systems(&self, catalog: &Catalog, carts: &[Cart]) -> Vec<String> {
+        self.systems_all(catalog, carts)
+            .into_iter()
+            .take(MAX_SYSTEMS)
+            .collect()
+    }
+
+    /// 和 [`Self::systems`] 同一套排序，但不截断。X 筛选弹窗要展示全部机板，
+    /// 主界面不再常驻筛选条，所以弹窗可以用全量列表。
+    pub fn systems_all(&self, catalog: &Catalog, carts: &[Cart]) -> Vec<String> {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for cart in carts.iter().filter(|cart| cart.platform == self.platform) {
             let entry = catalog
@@ -469,7 +478,6 @@ impl ArcadeScreen {
         ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
         ranked
             .into_iter()
-            .take(MAX_SYSTEMS)
             .map(|(system, _)| system.to_string())
             .collect()
     }
@@ -506,7 +514,10 @@ impl ArcadeScreen {
             self.index = 0;
             return;
         }
-        self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
+        // 卡带轮播不绕回另一端：第一块再按 ← 停在原地，最后一块再按 →
+        // 也停在原地。旧网格的循环选板只在两页之间方便，轮播里会让首尾
+        // 视觉跳一大段。
+        self.index = (self.index as isize + step).clamp(0, len as isize - 1) as usize;
     }
 
     /// 夹到 `0..len`；列表变短后（换筛选、库刷新）不会越界。
@@ -904,14 +915,18 @@ mod tests {
     }
 
     #[test]
-    fn selection_wraps_at_both_ends() {
+    fn selection_stops_at_both_ends() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         screen.select_prev(3);
-        assert_eq!(screen.index, 2, "从第一块往回走要绕到末尾");
-        screen.select_next(3);
-        assert_eq!(screen.index, 0, "从末尾往前走要绕回第一块");
+        assert_eq!(screen.index, 0, "从第一块往回走停在原地");
         screen.select_next(3);
         assert_eq!(screen.index, 1);
+        screen.select_next(3);
+        assert_eq!(screen.index, 2);
+        screen.select_next(3);
+        assert_eq!(screen.index, 2, "从末尾往前走停在原地");
+        screen.select_next(3);
+        assert_eq!(screen.index, 2);
         // 空列表不 panic，下标保持 0。
         screen.set_index(5, 0);
         assert_eq!(screen.index, 0);

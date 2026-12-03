@@ -1780,6 +1780,25 @@ impl Frontend {
         self.arcade_plaque_shown = Some(key);
     }
 
+    /// 街机封面卡的大图（轮播选中卡 + X 弹窗预览共用）。按路径缓存；同一张
+    /// 封面在轮播和弹窗里被选中/预览时不再重解码。
+    fn arcade_cover_tex(
+        &mut self,
+        compositor: &mut Compositor,
+        path: &std::path::Path,
+        wanted: &mut HashSet<PathBuf>,
+    ) -> Option<(TexId, u32, u32)> {
+        wanted.insert(path.to_path_buf());
+        if let Some(hit) = self.arcade_cover_cache.get(path) {
+            return Some(*hit);
+        }
+        let rgba = slot_ui::cover_trimmed(path, 185, 185)?;
+        let id = compositor.create_texture(185, 185, &rgba);
+        let entry = (id, 185, 185);
+        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
+        Some(entry)
+    }
+
     fn sync_arcade(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().arcade_view();
         if view.is_none() {
@@ -1807,55 +1826,77 @@ impl Frontend {
         if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
             faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
-        // 筛选 chip 按各自的字宽做面片：固定 150px 会把四块 chip 撑到盖住页眉。
-        let ink_selected = slot_ui::switch_style::ink_selected();
-        for (index, label) in view.filters.iter().enumerate() {
-            let width = chip_width(label);
-            if let Some(face) = arcade_text_face(label, width, 16, 13.0, dim) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
-                faces.filters.push((index, tex, w, h));
-            }
-            if let Some(face) = arcade_text_face(label, width, 16, 13.0, ink_selected) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
-                faces.filters_lit.push((index, tex, w, h));
-            }
-        }
-        // 封面网格：一页最多 6 张卡，标题 + 封面贴图。封面按路径缓存，
-        // 页内换选中项时不再重解码 PNG。
+        // 卡带轮播：最多 3 张（左邻 / 选中 / 右邻）。选中卡用更大的封面和
+        // 标题面，邻卡缩小即可，不需要重烘一张整页。
         let mut wanted: HashSet<PathBuf> = HashSet::new();
-        for (slot, title) in view.titles.iter().enumerate() {
+        for (slot, card_view) in view.carousel.iter().enumerate() {
             let mut card = crate::app::ArcadeGridCard {
                 slot,
                 ..Default::default()
             };
-            if let Some(face) = arcade_text_face(title, 93, 10, 8.5, ink) {
+            let (title_w, title_h, title_px) = if card_view.selected {
+                (148, 14, 10.0)
+            } else {
+                (88, 10, 8.5)
+            };
+            if let Some(face) =
+                arcade_text_face(&card_view.title, title_w, title_h, title_px, ink)
+            {
                 card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
-            if let Some(path) = view.covers.get(slot).and_then(|path| path.as_deref()) {
-                wanted.insert(path.to_path_buf());
-                let hit = if let Some(hit) = self.arcade_cover_cache.get(path) {
-                    Some(*hit)
-                } else {
-                    slot_ui::cover_trimmed(path, 95, 95).map(|rgba| {
-                        let id = compositor.create_texture(95, 95, &rgba);
-                        let entry = (id, 95, 95);
-                        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
-                        entry
-                    })
-                };
-                card.cover = hit;
+            if let Some(path) = card_view.cover.as_deref() {
+                card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
             } else {
-                // 没有封面：沿用卡带默认封面的版式（暖纸 + 机种码 + 标题 +
-                // JAMMA PCB），按街机封面卡的尺寸烘一张。
-                let default_title = slot_ui::clean_label(title);
+                let default_title = slot_ui::clean_label(&card_view.title);
                 let rgba =
-                    slot_ui::arcade_default_cover(&default_title, view.platform, 95, 95);
-                let face = UndoFace { rgba, w: 95, h: 95 };
+                    slot_ui::arcade_default_cover(&default_title, view.platform, 185, 185);
+                let face = UndoFace { rgba, w: 185, h: 185 };
                 card.cover = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
             faces.grid.push(card);
         }
-        // 只保留当前页的封面，翻页后旧页的纹理立刻释放。
+
+        // X 筛选弹窗：整张卡片/筛选条/底栏烘一张 680×456 脸，8 张封面卡
+        // 由 app 叠在上面。
+        if let Some(modal) = &view.modal {
+            for (slot, title) in modal.titles.iter().enumerate() {
+                if slot >= slot_ui::arcade_filter_modal::GRID_X.len() * 2 {
+                    break;
+                }
+                let mut card = crate::app::ArcadeGridCard {
+                    slot,
+                    ..Default::default()
+                };
+                if let Some(face) = arcade_text_face(title, 132, 12, 9.5, ink) {
+                    card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+                }
+                if let Some(path) = modal.covers.get(slot).and_then(|path| path.as_deref()) {
+                    card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
+                } else {
+                    let default_title = slot_ui::clean_label(title);
+                    let rgba =
+                        slot_ui::arcade_default_cover(&default_title, view.platform, 185, 185);
+                    let face = UndoFace { rgba, w: 185, h: 185 };
+                    card.cover = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+                }
+                faces.modal_grid.push(card);
+            }
+            let modal_face = slot_ui::arcade_filter_modal::filter_modal_face(
+                &slot_ui::arcade_filter_modal::FilterModalFaceView {
+                    title: &modal.title,
+                    service: &modal.service,
+                    count: &modal.count,
+                    preview: &modal.preview,
+                    filters: &modal.filters,
+                    selected: modal.selected,
+                    select_label: &modal.select_label,
+                    apply_label: &modal.apply_label,
+                    cancel_label: &modal.cancel_label,
+                },
+            );
+            faces.filter_modal = Some(upload_sized(compositor, &mut self.arcade_texs, modal_face));
+        }
+        // 只保留当前轮播/弹窗要用的封面，换筛选后旧图立刻释放。
         let stale: Vec<PathBuf> = self
             .arcade_cover_cache
             .keys()

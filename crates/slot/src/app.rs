@@ -2419,8 +2419,10 @@ pub struct App {
     library: Vec<Cart>,
     /// 主界面的 DAT（set → 标题/机板）。进入 Arcade 时加载一次，库刷新时重载。
     arcade_catalog: Option<slot_store::arcade_dat::Catalog>,
-    /// 主界面筛选条（机板名，按频次降序），与 `arcade_catalog` 一起重算。
+    /// 主界面筛选（机板名，按频次降序），与 `arcade_catalog` 一起重算。
     arcade_systems: Vec<String>,
+    /// X 打开的筛选弹窗；`None` = 关着。打开时主界面的 ←/→ 不再选板。
+    arcade_filter_ui: Option<ArcadeFilterUi>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
     /// The cabinet screen, parked while the quick menu is open over it.  M on
@@ -2857,10 +2859,6 @@ pub struct ArcadeView {
     pub header: String,
     /// 当前柜子的机种（默认封面按它取机种色）。
     pub platform: Platform,
-    /// 筛选 chip：`[0]` 是"全部"，其余是机板名。
-    pub filters: Vec<String>,
-    /// 当前筛选项（`filters` 的下标）。
-    pub filter_index: usize,
     pub title: String,
     pub meta: Option<String>,
     pub set: Option<String>,
@@ -2876,9 +2874,10 @@ pub struct ArcadeView {
     pub stage: crate::arcade::ArcadeStage,
     pub credits: u8,
     pub free_play: bool,
-    /// 封面网格当前这一页的板名（页内顺序）；`covers` 是同一批板的封面路径。
-    pub titles: Vec<String>,
-    pub covers: Vec<Option<PathBuf>>,
+    /// 卡带轮播当前要画的 1–3 张卡（左邻 / 选中 / 右邻）。
+    pub carousel: Vec<ArcadeCarouselCard>,
+    /// X 筛选弹窗；`None` = 弹窗关着。
+    pub modal: Option<ArcadeFilterModalView>,
     pub index: usize,
     pub count: usize,
     /// 选中的板子的简介（按卡宽折行；空 = 没有简介）。
@@ -2889,6 +2888,38 @@ pub struct ArcadeView {
     pub intro_scroll: usize,
     /// 简介框一次能显示的行数。
     pub intro_visible: usize,
+}
+
+/// 主界面轮播里的一张卡。`index` 是当前筛选下的全局下标，用来判断它在选中项
+/// 左边还是右边；`selected` 只决定尺寸/位置，**不画红色选中框**。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArcadeCarouselCard {
+    pub index: usize,
+    pub title: String,
+    pub cover: Option<PathBuf>,
+    pub selected: bool,
+}
+
+/// X 筛选弹窗的数据：顶部筛选条 + 最多 8 张预览卡。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArcadeFilterModalView {
+    pub title: String,
+    pub service: String,
+    pub count: String,
+    pub preview: String,
+    pub select_label: String,
+    pub apply_label: String,
+    pub cancel_label: String,
+    pub filters: Vec<String>,
+    pub selected: usize,
+    pub titles: Vec<String>,
+    pub covers: Vec<Option<PathBuf>>,
+}
+
+/// 弹窗的高亮项（`0` = 全部，`1..` = 机板）。应用前不改真正的 `screen.filter`。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArcadeFilterUi {
+    pub selected: usize,
 }
 
 /// 从机台 START 进游戏后要记住的一小片机台信息：机台相位已经被 `Playing`
@@ -2914,15 +2945,15 @@ pub struct ArcadeGridCard {
 #[derive(Clone, Default)]
 pub struct ArcadeFaces {
     pub header: Option<(TexId, u32, u32)>,
-    /// `(chip 下标, 纹理, 宽, 高)`；未选中时的灰字版本。
-    pub filters: Vec<(usize, TexId, u32, u32)>,
-    /// 同一批 chip 的深色字版本，画在奶油胶囊上（当前筛选）。
-    pub filters_lit: Vec<(usize, TexId, u32, u32)>,
     pub title: Option<(TexId, u32, u32)>,
     /// marquee 上的大字：按 270x34 的灯箱宽度排，不是信息卡那一行。
     pub marquee: Option<(TexId, u32, u32)>,
-    /// 封面网格这一页的卡片（页内槽位 → 封面 + 标题）。
+    /// 主界面轮播的 1–3 张卡（槽位顺序与 `ArcadeView::carousel` 一致）。
     pub grid: Vec<ArcadeGridCard>,
+    /// X 筛选弹窗的 8 张预览卡。
+    pub modal_grid: Vec<ArcadeGridCard>,
+    /// 弹窗的卡片/标题/筛选条/底栏整脸；封面卡由 `modal_grid` 叠在上面。
+    pub filter_modal: Option<(TexId, u32, u32)>,
     /// 游戏中左下小牌的两行字（机台相位不在时也要有）。
     pub plaque_title: Option<(TexId, u32, u32)>,
     pub plaque_meta: Option<(TexId, u32, u32)>,
@@ -3273,6 +3304,7 @@ impl App {
             hosted: Vec::new(),
             arcade_catalog: None,
             arcade_systems: Vec::new(),
+            arcade_filter_ui: None,
             arcade_boards: Vec::new(),
             arcade_paused: None,
             arcade_play: None,
@@ -4369,6 +4401,7 @@ impl App {
         // 从货架进柜是**全新机台**：上一局留下的快照（退出 / 服务门）不该带进来。
         self.arcade_return = None;
         self.arcade_door = None;
+        self.arcade_filter_ui = None;
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
@@ -4390,6 +4423,7 @@ impl App {
     /// 加载主界面用的 DAT 与筛选条。只在进入 Arcade / 切平台 / 库刷新时调用，
     /// 不能每帧调：一张 8039 条的 DAT release 也要 13 ms。
     fn reload_arcade_catalog(&mut self, platform: Platform) {
+        self.arcade_filter_ui = None;
         let Some(root) = self.root.clone() else {
             self.arcade_catalog = None;
             self.arcade_systems = Vec::new();
@@ -4397,7 +4431,7 @@ impl App {
         };
         let catalog = slot_store::arcade_dat::Catalog::load(&root, platform);
         let screen = crate::arcade::ArcadeScreen::new(platform);
-        self.arcade_systems = screen.systems(&catalog, &self.library);
+        self.arcade_systems = screen.systems_all(&catalog, &self.library);
         self.arcade_catalog = Some(catalog);
     }
 
@@ -4465,6 +4499,10 @@ impl App {
     /// 主界面的按键：全部在这里消化，**绝不**落到书架的翻架/启动/返回分支。
     fn arcade_input(&mut self, action: Action) {
         use crate::arcade::{ArcadeAction, ArcadeKey, ArcadeStage};
+        if self.arcade_filter_ui.is_some() {
+            self.arcade_filter_input(action);
+            return;
+        }
         let stage = match &self.phase {
             Phase::Arcade { screen } => screen.stage(),
             _ => return,
@@ -4510,6 +4548,10 @@ impl App {
                     return;
                 }
                 match action {
+                    Action::GbaUp(Btn::X) => {
+                        self.open_arcade_filter();
+                        return;
+                    }
                     Action::GbaDown(Btn::B) => {
                         // 没有简介的板：长按本来什么都不会发生，直接说一声，
                         // 别让手感像"按键坏了"。（简介还没读出来时按原样走长按。）
@@ -4530,11 +4572,9 @@ impl App {
             }
         }
         let key = match action {
-            // 封面网格：←/→ 选游戏、↑/↓ 换行。
+            // 卡带轮播：只认 ←/→；↑/↓ 不再跨行（旧网格的三列步进已经删掉）。
             Action::GbaDown(Btn::Left) => ArcadeKey::Left,
             Action::GbaDown(Btn::Right) => ArcadeKey::Right,
-            Action::GbaDown(Btn::Up) => ArcadeKey::Up,
-            Action::GbaDown(Btn::Down) => ArcadeKey::Down,
             // L1/R1：换机种（和书架一致：退出柜子，切到相邻机种）。
             Action::GbaDown(Btn::L1) | Action::ShelfLeft => {
                 self.switch_arcade_machine(-1);
@@ -4548,7 +4588,6 @@ impl App {
                 self.pause_arcade_into_menu();
                 return;
             }
-            Action::GbaUp(Btn::X) => ArcadeKey::Filter,
             Action::GbaUp(Btn::B) => ArcadeKey::Back,
             Action::GbaUp(Btn::A) | Action::Insert => ArcadeKey::Insert,
             // Main 下 START 开门；Attract 的 START 走 `arcade_start()`（已在上面的
@@ -4583,9 +4622,81 @@ impl App {
         }
     }
 
+    /// X 打开的筛选弹窗：只改 `arcade_filter_ui`，A 才写回真正的筛选。
+    fn open_arcade_filter(&mut self) {
+        let Some(screen) = (match &self.phase {
+            Phase::Arcade { screen } => Some(screen),
+            _ => None,
+        }) else {
+            return;
+        };
+        if screen.stage.kind() != crate::arcade::ArcadeStage::Main {
+            return;
+        }
+        let selected = match screen.filter.system() {
+            None => 0,
+            Some(system) => self
+                .arcade_systems
+                .iter()
+                .position(|name| name == system)
+                .map(|index| index + 1)
+                .unwrap_or(0),
+        };
+        self.arcade_filter_ui = Some(ArcadeFilterUi { selected });
+    }
+
+    fn apply_arcade_filter(&mut self) {
+        let Some(ui) = self.arcade_filter_ui.take() else {
+            return;
+        };
+        let systems = self.arcade_systems.clone();
+        let filter = if ui.selected == 0 {
+            crate::arcade::ArcadeFilter::All
+        } else {
+            systems
+                .get(ui.selected - 1)
+                .cloned()
+                .map(crate::arcade::ArcadeFilter::System)
+                .unwrap_or(crate::arcade::ArcadeFilter::All)
+        };
+        let Phase::Arcade { screen } = &mut self.phase else {
+            return;
+        };
+        screen.filter = filter;
+        screen.index = 0;
+        self.refresh_arcade_boards();
+    }
+
+    /// 弹窗内：←/→ 换高亮，A 应用，B 取消；X 和其它键一律吞掉。
+    fn arcade_filter_input(&mut self, action: Action) {
+        match action {
+            Action::GbaDown(Btn::Left) => {
+                if let Some(ui) = self.arcade_filter_ui.as_mut() {
+                    ui.selected = ui.selected.saturating_sub(1);
+                }
+            }
+            Action::GbaDown(Btn::Right) => {
+                let max = self.arcade_systems.len();
+                if let Some(ui) = self.arcade_filter_ui.as_mut() {
+                    ui.selected = (ui.selected + 1).min(max);
+                }
+            }
+            Action::GbaUp(Btn::A) => {
+                self.apply_arcade_filter();
+            }
+            Action::GbaUp(Btn::B) => {
+                self.arcade_filter_ui = None;
+            }
+            // X in the modal is deliberately swallowed: it neither closes nor
+            // applies, and must not reach the rack underneath.
+            _ => {}
+        }
+    }
+
     /// M on the cabinet screen: park the screen and open the quick menu over it.
     /// Closing the menu comes back here instead of to the shelf.
     fn pause_arcade_into_menu(&mut self) {
+        self.arcade_filter_ui = None;
         let Phase::Arcade { screen } = std::mem::replace(&mut self.phase, Phase::Shelf) else {
             return;
         };
@@ -5091,6 +5202,7 @@ impl App {
 
     /// 开门（`Main` + START）。记录从 `Config/arcade.ini` 读；FREE PLAY 也从那里来。
     fn open_service(&mut self) {
+        self.arcade_filter_ui = None;
         let (stage, platform, index) = match &self.phase {
             Phase::Arcade { screen } => (screen.stage(), screen.platform, screen.index),
             _ => return,
@@ -5207,18 +5319,6 @@ impl App {
         let count = boards.len();
         let current = boards.get(screen.index);
 
-        let mut filters = vec![slot_i18n::t(lang, "device.app.arcade.filter_all").to_string()];
-        filters.extend(self.arcade_systems.iter().cloned());
-        let filter_index = match screen.filter.system() {
-            None => 0,
-            Some(system) => self
-                .arcade_systems
-                .iter()
-                .position(|name| name == system)
-                .map(|index| index + 1)
-                .unwrap_or(0),
-        };
-
         let title = match platform {
             Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
             _ => slot_i18n::t(lang, "device.app.arcade.title"),
@@ -5294,20 +5394,81 @@ impl App {
             Platform::Neogeo => Some("304×224 · 2x".to_string()),
             _ => None,
         };
-        let page = crate::arcade::grid_window(screen.index, count);
-        let page_boards: Vec<&Cart> = page.clone().filter_map(|at| boards.get(at)).collect();
-        let titles: Vec<String> = page_boards.iter().map(|cart| cart.title.clone()).collect();
-        let covers: Vec<Option<PathBuf>> = page_boards
-            .iter()
-            .map(|cart| self.arcade_cover_for(cart))
-            .collect();
+        let mut carousel = Vec::new();
+        if let Some(at) = screen.index.checked_sub(1) {
+            if let Some(cart) = boards.get(at) {
+                carousel.push(ArcadeCarouselCard {
+                    index: at,
+                    title: cart.title.clone(),
+                    cover: self.arcade_cover_for(cart),
+                    selected: false,
+                });
+            }
+        }
+        if let Some(cart) = current {
+            carousel.push(ArcadeCarouselCard {
+                index: screen.index,
+                title: cart.title.clone(),
+                cover: self.arcade_cover_for(cart),
+                selected: true,
+            });
+        }
+        if let Some(cart) = boards.get(screen.index.saturating_add(1)) {
+            carousel.push(ArcadeCarouselCard {
+                index: screen.index.saturating_add(1),
+                title: cart.title.clone(),
+                cover: self.arcade_cover_for(cart),
+                selected: false,
+            });
+        }
+
+        let modal = self.arcade_filter_ui.as_ref().map(|ui| {
+            let mut filters =
+                vec![slot_i18n::t(lang, "device.app.arcade.filter_all").to_string()];
+            filters.extend(self.arcade_systems.iter().cloned());
+            let selected = ui.selected.min(filters.len().saturating_sub(1));
+            let preview_filter = if selected == 0 {
+                crate::arcade::ArcadeFilter::All
+            } else {
+                self.arcade_systems
+                    .get(selected - 1)
+                    .map(|system| crate::arcade::ArcadeFilter::System(system.clone()))
+                    .unwrap_or(crate::arcade::ArcadeFilter::All)
+            };
+            let mut preview_screen = screen.clone();
+            preview_screen.filter = preview_filter;
+            let previews = self
+                .arcade_catalog
+                .as_ref()
+                .map(|catalog| preview_screen.boards(catalog, &self.library))
+                .unwrap_or_default();
+            let preview_count = previews.len();
+            let previews: Vec<&Cart> = previews.into_iter().take(8).collect();
+            ArcadeFilterModalView {
+                title: slot_i18n::t(lang, "device.app.arcade.filter_modal.title").to_string(),
+                service: slot_i18n::t(lang, "device.app.arcade.filter_modal.service").to_string(),
+                count: slot_i18n::t(lang, "device.app.arcade.boards")
+                    .replace("{n}", &preview_count.to_string()),
+                preview: slot_i18n::t(lang, "device.app.arcade.filter_modal.preview").to_string(),
+                select_label: slot_i18n::t(lang, "device.app.arcade.filter_modal.select")
+                    .to_string(),
+                apply_label: slot_i18n::t(lang, "device.app.arcade.filter_modal.apply").to_string(),
+                cancel_label: slot_i18n::t(lang, "device.app.common.cancel").to_string(),
+                filters,
+                selected,
+                titles: previews.iter().map(|cart| cart.title.clone()).collect(),
+                covers: previews
+                    .iter()
+                    .map(|cart| self.arcade_cover_for(cart))
+                    .collect(),
+            }
+        });
+
         Some(ArcadeView {
             header,
             platform,
-            filters,
-            filter_index,
-            titles,
-            covers,
+            carousel,
+            modal,
             title: current
                 .map(|cart| cart.title.clone())
                 .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string()),
@@ -21666,7 +21827,6 @@ impl App {
         let bg = switch_colour(slot_ui::switch_style::bg());
         let surface = switch_colour(slot_ui::switch_style::surface());
         let border = switch_colour(slot_ui::switch_style::surface_border());
-        let selected = switch_colour(slot_ui::switch_style::selected());
 
         // 底色 + 顶部一条 accent 光带 + 顶栏下的一条发丝线。
         out.push(Draw::Rect {
@@ -21691,7 +21851,7 @@ impl App {
             colour: border,
         });
 
-        // 顶栏：标题 + 右侧筛选 chip。
+        // 顶栏只留标题；筛选 chip 已移到 X 弹窗，主界面右上角不再画胶囊。
         if let Some((tex, w, h)) = self.arcade_faces.header {
             out.push(Draw::Tex {
                 x: 20.0,
@@ -21702,57 +21862,6 @@ impl App {
                 alpha: 1.0,
             });
         }
-        let active_chip = self
-            .arcade_view()
-            .map(|view| view.filter_index)
-            .unwrap_or(0);
-        let lit_labels: std::collections::HashMap<usize, (TexId, u32, u32)> = self
-            .arcade_faces
-            .filters_lit
-            .iter()
-            .map(|(index, tex, w, h)| (*index, (*tex, *w, *h)))
-            .collect();
-        let mut chip_x = OUT_W as f32 - 20.0;
-        for (index, tex, w, h) in self.arcade_faces.filters.iter().rev() {
-            let width = *w as f32 + 16.0;
-            chip_x -= width;
-            let lit = *index == active_chip;
-            // 未选中：surface 胶囊；当前项：奶油胶囊 + 深色字，和菜单里
-            // 被选中那一行是同一套「奶油块 + 深字」。
-            out.push(Draw::Rect {
-                x: chip_x,
-                y: 10.0,
-                w: width,
-                h: *h as f32 + 6.0,
-                colour: if lit { selected } else { surface },
-            });
-            out.push(Draw::Rect {
-                x: chip_x,
-                y: 10.0,
-                w: width,
-                h: 1.0,
-                colour: if lit {
-                    [1.0, 1.0, 1.0, 0.55]
-                } else {
-                    border
-                },
-            });
-            let face = if lit {
-                lit_labels.get(index).copied().unwrap_or((*tex, *w, *h))
-            } else {
-                (*tex, *w, *h)
-            };
-            out.push(Draw::Tex {
-                x: chip_x + 8.0,
-                y: 13.0,
-                w: face.1 as f32,
-                h: face.2 as f32,
-                tex: face.0,
-                alpha: if lit { 1.0 } else { 0.9 },
-            });
-            chip_x -= 6.0;
-        }
-
         // 左侧：柜内预览（marquee = 选中板标题，CRT = attract 占位）。
         let kind = if screen.platform == Platform::Neogeo {
             slot_ui::cabinet::CabinetKind::Neogeo
@@ -21891,7 +22000,8 @@ impl App {
             | crate::arcade::Stage::Undock { .. } => {}
         }
 
-        // 右侧：封面网格（柜子作背景，选中的游戏直接落进下方卡槽）。
+        // 右侧：卡带轮播。选中卡居中放大，左右各一张邻卡压暗；不再画网格，
+        // 也不再用红色选中框——尺寸和位置本身就是焦点。
         if let Some((tex, w, h)) = self.arcade_faces.rack {
             out.push(Draw::Tex {
                 x: 348.0,
@@ -21902,109 +22012,75 @@ impl App {
                 alpha: 0.9,
             });
         }
-        let area = slot_ui::cabinet::Rect::new(348.0, 84.0, 364.0, 226.0);
-        let len = self.arcade_boards.len();
-        let page = crate::arcade::grid_window(screen.index, len);
         let stage = screen.stage();
-        // 卡带是否已经离开网格（在槽里 / 正在下落 / 正在升出 / 通电 / 待机）。
         let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
-        let cards: Vec<(usize, slot_ui::cabinet::Rect)> = slot_ui::cabinet::grid_rects(
-            area,
-            page.clone(),
-            len,
-            crate::arcade::GRID_COLS,
-            crate::arcade::GRID_ROWS,
-        )
-        .into_iter()
-        .map(|(board, cell)| {
-            // 竖着放的卡带：格子横向居中，卡片比格子窄，封面才能保持方形。
-            let card_w = crate::arcade::GRID_CARD_W;
-            (
-                board,
-                slot_ui::cabinet::Rect::new(
-                    cell.x + (cell.w - card_w) / 2.0,
-                    cell.y,
-                    card_w,
-                    cell.h,
-                ),
-            )
-        })
-        .collect();
-        let selected_rect = cards
-            .iter()
-            .find(|(board, _)| *board == screen.index)
-            .map(|(_, rect)| *rect);
-        let selected_slot = screen.index.saturating_sub(page.start);
+        let carousel_view = self.arcade_view().map(|view| view.carousel).unwrap_or_default();
+        let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0, 150.0, 200.0);
         let selected_face = self
             .arcade_faces
             .grid
             .iter()
-            .find(|card| card.slot == selected_slot);
+            .find(|card| {
+                card.slot
+                    == carousel_view
+                        .iter()
+                        .position(|view| view.selected)
+                        .unwrap_or(0)
+            });
         let selected_cover = selected_face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
         let selected_title = selected_face.and_then(|card| card.title).map(|(tex, _, _)| tex);
-        for (slot, (board, rect)) in cards.iter().enumerate() {
+        for (slot, card_view) in carousel_view.iter().enumerate() {
             let face = self.arcade_faces.grid.iter().find(|card| card.slot == slot);
             let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
-            let selected = *board == screen.index;
-            if selected {
-                // 选中框：先铺一圈呼吸的外发光，再把卡片向外撑 2px，配上
-                // `draw_grid_card` 里的双线描边和四角刻度——足够显眼。
-                // Warm 主题的 accent 是暗黄铜，直接画框会糊在深灰里，提亮后再用。
-                let selection = [
-                    (accent_f[0] * 1.7 + 0.12).min(1.0),
-                    (accent_f[1] * 1.7 + 0.12).min(1.0),
-                    (accent_f[2] * 1.7 + 0.12).min(1.0),
-                    1.0,
-                ];
-                let pulse = 0.34
-                    + 0.14
-                        * ((self.now() as f32 / 700.0) * std::f32::consts::TAU).sin();
-                out.push(Draw::Rect {
-                    x: rect.x - 4.0,
-                    y: rect.y - 4.0,
-                    w: rect.w + 8.0,
-                    h: rect.h + 8.0,
-                    colour: [selection[0], selection[1], selection[2], pulse.max(0.12)],
-                });
-                let card = rect.inset(-2.0);
-                // 卡带已经插进机器：卡面**留在架上**，封面压到 20% 再压一枚
-                // 「已插卡」角标——比把整格画成空槽更容易一眼对上位置。
-                slot_ui::cabinet::draw_grid_card(
-                    out,
-                    card,
-                    cover,
-                    title,
-                    true,
-                    selection,
-                    surface,
-                    border,
-                    if cart_out { 0.20 } else { 1.0 },
-                );
-                if cart_out {
-                    if let Some((tex, w, h)) = self.arcade_faces.seated_badge {
-                        out.push(Draw::Tex {
-                            x: card.right() - w as f32 - 7.0,
-                            y: card.y + 7.0,
-                            w: w as f32,
-                            h: h as f32,
-                            tex,
-                            alpha: 0.95,
-                        });
-                    }
-                }
+            let rect = if card_view.selected {
+                selected_rect
+            } else if card_view.index < screen.index {
+                slot_ui::cabinet::Rect::new(357.0, 114.0, 90.0, 140.0)
             } else {
-                slot_ui::cabinet::draw_grid_card(
-                    out, *rect, cover, title, selected, accent_f, surface, border, 1.0,
-                );
+                slot_ui::cabinet::Rect::new(613.0, 114.0, 90.0, 140.0)
+            };
+            slot_ui::cabinet::draw_grid_card(
+                out,
+                rect,
+                cover,
+                title,
+                false,
+                accent_f,
+                surface,
+                border,
+                if card_view.selected && cart_out { 0.20 } else { 1.0 },
+            );
+            if !card_view.selected {
+                // Dim the whole neighbour, not just the cover: the title strip
+                // and border should recede too. No red frame on the selected
+                // card — its larger rect and centre position are the focus.
+                out.push(Draw::Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                    colour: [0.0, 0.0, 0.0, 0.34],
+                });
+            } else if cart_out {
+                if let Some((tex, w, h)) = self.arcade_faces.seated_badge {
+                    out.push(Draw::Tex {
+                        x: rect.right() - w as f32 - 7.0,
+                        y: rect.y + 7.0,
+                        w: w as f32,
+                        h: h as f32,
+                        tex,
+                        alpha: 0.95,
+                    });
+                }
             }
         }
-        // 落槽 / 升出的卡带：画在信息卡之前（下层），卡片上沿自然裁掉
-        // 进入槽内的部分；金手指先消失，最后只剩顶边。
+        // 落槽 / 升出的卡带：从选中卡的位置飞向卡槽；不画红框。
         let card = slot_ui::cabinet::Rect::new(348.0, 320.0, 364.0, 108.0);
         let seat_y = card.y - slot_ui::cabinet::SEAT_LIP;
-        let seat_x = selected_rect.map(|from| card.x + (card.w - from.w) / 2.0);
-        if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
+        let seat_x = card.x + (card.w - selected_rect.w) / 2.0;
+        if carousel_view.iter().any(|card| card.selected) {
+            let from = selected_rect;
             // 落槽：架位 → 槽口；退卡：槽口 → 架位。两个方向别用同一个插值
             // （否则取消时卡带会反向"插进去"）。
             let fly = match screen.stage {
@@ -22033,7 +22109,7 @@ impl App {
                     rect,
                     selected_cover,
                     selected_title,
-                    true,
+                    false,
                     accent_f,
                     surface,
                     border,
@@ -22064,14 +22140,18 @@ impl App {
         if matches!(
             stage,
             crate::arcade::ArcadeStage::Inserting | crate::arcade::ArcadeStage::Attract
-        ) {
-            if let (Some(from), Some(seat_x)) = (selected_rect, seat_x) {
-                slot_ui::cabinet::draw_seated_cart(
-                    out,
-                    slot_ui::cabinet::Rect::new(seat_x, seat_y, from.w, slot_ui::cabinet::SEAT_LIP),
-                    self.arcade_faces.seat_label.map(|(tex, _, _)| tex),
-                );
-            }
+        ) && carousel_view.iter().any(|card| card.selected)
+        {
+            slot_ui::cabinet::draw_seated_cart(
+                out,
+                slot_ui::cabinet::Rect::new(
+                    seat_x,
+                    seat_y,
+                    selected_rect.w,
+                    slot_ui::cabinet::SEAT_LIP,
+                ),
+                self.arcade_faces.seat_label.map(|(tex, _, _)| tex),
+            );
         }
         // 内容淡入/淡出：落槽 280–340ms 淡入，退卡前 80ms 淡出。
         let content_alpha = match screen.stage {
@@ -22218,7 +22298,10 @@ impl App {
             }
         }
 
-        if self.core_picker_shown().is_none() && self.game_menu.is_none() && self.utility.is_none()
+        if self.core_picker_shown().is_none()
+            && self.game_menu.is_none()
+            && self.utility.is_none()
+            && self.arcade_filter_ui.is_none()
         {
             // 底栏随阶段变：Main 是 PCB 架的键（进简介后只剩 ↑↓/B），
             // Attract 是投币/开始，Inserting 不画。
@@ -22247,6 +22330,57 @@ impl App {
                     &legend.1
                 };
                 draw_shelf_legend(&legend.0, right, out);
+            }
+        }
+
+        // X 筛选弹窗：整屏压暗，叠 680×456 卡 + 8 张封面卡。弹窗自己的
+        // 页脚已经烘在脸里，所以这里不再画主界面底栏。
+        if let Some(modal) = self.arcade_view().and_then(|view| view.modal) {
+            out.push(Draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: OUT_W as f32,
+                h: OUT_H as f32,
+                colour: [0.0, 0.0, 0.0, 168.0 / 255.0],
+            });
+            if let Some((tex, w, h)) = self.arcade_faces.filter_modal {
+                out.push(Draw::Tex {
+                    x: slot_ui::arcade_filter_modal::CARD_X,
+                    y: slot_ui::arcade_filter_modal::CARD_Y,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+            for slot in 0..modal.titles.len().min(8) {
+                let col = slot % 4;
+                let row = slot / 4;
+                let x = slot_ui::arcade_filter_modal::GRID_X[col];
+                let y = slot_ui::arcade_filter_modal::GRID_Y[row];
+                let face = self
+                    .arcade_faces
+                    .modal_grid
+                    .iter()
+                    .find(|card| card.slot == slot);
+                let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
+                let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
+                slot_ui::cabinet::draw_grid_card(
+                    out,
+                    slot_ui::cabinet::Rect::new(
+                        x,
+                        y,
+                        slot_ui::arcade_filter_modal::CARD_W_PX,
+                        slot_ui::arcade_filter_modal::CARD_H_PX,
+                    ),
+                    cover,
+                    title,
+                    false,
+                    accent_f,
+                    surface,
+                    border,
+                    1.0,
+                );
             }
         }
     }
@@ -27090,6 +27224,47 @@ mod arcade_key_tests {
     }
 
     #[test]
+    fn x_opens_the_filter_modal_and_inside_x_is_swallowed() {
+        let mut app = cabinet_app();
+        app.arcade_systems = vec!["CPS-1".to_string(), "CPS-2".to_string()];
+        app.arcade_input(Action::GbaUp(Btn::X));
+        assert_eq!(
+            app.arcade_filter_ui.as_ref().map(|ui| ui.selected),
+            Some(0),
+            "X should open the filter page with 全部 highlighted"
+        );
+
+        // X must stay swallowed: it neither closes the modal nor moves the
+        // selection or reaches the rack.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        assert!(app.arcade_filter_ui.is_some());
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(0));
+
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(app.arcade_filter_ui.as_ref().map(|ui| ui.selected), Some(1));
+        // B cancels without touching the screen filter.
+        app.arcade_input(Action::GbaUp(Btn::B));
+        assert!(app.arcade_filter_ui.is_none());
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(screen.filter, crate::arcade::ArcadeFilter::All),
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
+
+        // Reopen, move one right and apply.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        app.arcade_input(Action::GbaUp(Btn::A));
+        assert!(app.arcade_filter_ui.is_none());
+        match &app.phase {
+            Phase::Arcade { screen } => assert_eq!(
+                screen.filter,
+                crate::arcade::ArcadeFilter::System("CPS-1".to_string())
+            ),
+            other => panic!("not on the cabinet screen: {other:?}"),
+        }
+    }
+
+    #[test]
     fn the_xy_shoulder_layout_never_eats_real_x_y_buttons() {
         use slot_store::{ButtonLayout, Platform};
 
@@ -27388,13 +27563,13 @@ mod arcade_key_tests {
         app.arcade_input(Action::GbaDown(Btn::Left));
         assert_eq!(board_index(&app), 0, "← did not move the selection back");
 
-        // ↑/↓ 换行：一次跨 GRID_COLS（3）格；5 块板时 0 + 3 = 3。
+        // ↑/↓ 不再跨行：轮播只有一条横排，按上下就停在原地。
         app.arcade_boards.push(cart(Platform::Arcade, "extra1"));
         app.arcade_boards.push(cart(Platform::Arcade, "extra2"));
         app.arcade_input(Action::GbaDown(Btn::Down));
-        assert_eq!(board_index(&app), 3, "↓ did not move a row");
+        assert_eq!(board_index(&app), 0, "↓ should not move the carousel");
         app.arcade_input(Action::GbaDown(Btn::Up));
-        assert_eq!(board_index(&app), 0, "↑ did not move a row back");
+        assert_eq!(board_index(&app), 0, "↑ should not move the carousel");
 
         // L1/R1：和书架一致——切到相邻机种；相邻是另一台柜子时直接进那台街机。
         let mut app = cabinet_app();
@@ -27783,45 +27958,66 @@ mod arcade_key_tests {
     }
 
     #[test]
-    fn the_grid_names_the_current_page() {
+    fn the_carousel_shows_the_selected_board_and_its_neighbours() {
         let mut app = cabinet_app();
         let view = app.arcade_view().expect("no arcade view");
-        assert_eq!(view.titles, ["SF2", "DINO", "FFIGHT"]);
+        assert_eq!(
+            view.carousel.iter().map(|card| card.index).collect::<Vec<_>>(),
+            vec![0, 1],
+            "index 0 has no left neighbour"
+        );
+        assert!(view.carousel[0].selected);
         assert_eq!(view.index, 0);
 
-        // Four boards still fit on the first page of eight.
-        app.arcade_boards.push(cart(Platform::Arcade, "1944"));
         app.arcade_input(Action::GbaDown(Btn::Right));
         app.arcade_input(Action::GbaDown(Btn::Right));
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 2);
-        assert_eq!(view.titles, ["SF2", "DINO", "FFIGHT", "1944"]);
+        assert_eq!(
+            view.carousel.iter().map(|card| card.index).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(view.carousel[1].selected);
+
+        app.arcade_boards.push(cart(Platform::Arcade, "1944"));
+        let view = app.arcade_view().expect("no arcade view");
+        assert_eq!(
+            view.carousel.iter().map(|card| card.index).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(view.carousel[1].selected);
         assert_eq!(view.count, 4);
     }
 
     #[test]
-    fn the_grid_pages_six_at_a_time() {
+    fn the_carousel_follows_the_selection_without_paging() {
         let mut app = cabinet_app();
         for n in 4..=11 {
             app.arcade_boards.push(cart(Platform::Arcade, &format!("b{n}")));
         }
         assert_eq!(app.arcade_boards.len(), 11);
 
-        // 一页 6 张：右键翻过第 6 格时页跟随选中项。
         for _ in 0..6 {
             app.arcade_input(Action::GbaDown(Btn::Right));
         }
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 6);
-        assert_eq!(view.titles.len(), 5, "page 2 holds the last five");
-        assert_eq!(view.titles[0], "B7");
+        assert_eq!(
+            view.carousel.iter().map(|card| card.index).collect::<Vec<_>>(),
+            vec![5, 6, 7],
+            "the carousel is a moving three-card window, not a page"
+        );
+        assert!(view.carousel[1].selected);
 
         for _ in 0..6 {
             app.arcade_input(Action::GbaDown(Btn::Left));
         }
         let view = app.arcade_view().expect("no arcade view");
         assert_eq!(view.index, 0);
-        assert_eq!(view.titles.len(), 6, "page 1 holds six");
+        assert_eq!(
+            view.carousel.iter().map(|card| card.index).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
     }
 
     #[test]
