@@ -8579,6 +8579,24 @@ impl App {
         self.end_link();
     }
 
+    /// A room host rejects one seat without tearing down the other seats.
+    pub fn room_incompatible(&mut self, seat: u8, old_protocol: bool) {
+        let lang = self.language;
+        if old_protocol {
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.link.protocol_old_title"),
+                slot_i18n::t(lang, "device.app.link.protocol_old_detail"),
+            );
+        } else {
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.link.room_unsupported_title"),
+                slot_i18n::t(lang, "device.app.link.room_unsupported_detail"),
+            );
+        }
+        self.room_peer_lost(seat);
+        self.release_room_seat(seat);
+    }
+
     pub fn bios_mismatch(&mut self) {
         let lang = self.language;
         if !self.link_active() {

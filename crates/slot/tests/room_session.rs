@@ -134,6 +134,44 @@ impl Pass {
 }
 
 #[test]
+fn a_room_host_rejects_a_joiner_without_link_join() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let root = fc_root("Mario");
+    let mut host = Pass::boot(root.path());
+    host.playing();
+    host.session
+        .app_mut()
+        .set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+
+    let (host_wire, _join_wire) = wire_pair();
+    host.session.app_mut().accept_room_wire(1, host_wire);
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !host.session.app().room_peers().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the host kept a joiner that never sent LINK_JOIN"
+        );
+        host.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        host.session.app().link_active(),
+        "rejecting one old seat should not kill the room host"
+    );
+
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+#[test]
 fn a_joiner_rejects_a_host_without_link_mode() {
     let _g = common::core_lock();
     let old_core = std::env::var_os("SLOT_CORE");
@@ -668,8 +706,9 @@ fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
     // One pass consumes LINK_MODE, the next consumes SEAT and joins the room.
     join.step();
     join.step();
-    // Now one host pass starts the room and sends START plus the host's hello,
+    // Now host passes start the room and send START plus the host's hello,
     // seat and state down the joiner's wire — all before the joiner steps.
+    host.step();
     host.step();
     let settle = Instant::now() + Duration::from_secs(5);
     while !to_joiner.any(|frame| slot::cable::decode_hello(frame).is_some()) {

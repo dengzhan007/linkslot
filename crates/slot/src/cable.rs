@@ -64,6 +64,9 @@ const KIND_SIG: u8 = 0x29;
 /// Host → joiner: the host's link mode and protocol revision, sent before any
 /// pair/room decision.
 const KIND_LINK_MODE: u8 = 0x2a;
+/// Joiner → host: the joiner's protocol revision and four-pad capability.  The
+/// host uses it to reject an old client before it can occupy a room seat.
+const KIND_LINK_JOIN: u8 = 0x2b;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -214,6 +217,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_ROOM_START)
             | Some(&KIND_ROOM_PREVIEW)
             | Some(&KIND_LINK_MODE)
+            | Some(&KIND_LINK_JOIN)
     )
 }
 
@@ -468,6 +472,25 @@ pub fn decode_link_mode(buf: &[u8]) -> Option<(u8, LinkMode, u8)> {
     }
     let mode = LinkMode::from_wire(buf[2])?;
     Some((buf[1], mode, buf[3]))
+}
+
+/// `[kind, protocol_version, flags]`.  Bit 0 is the four-pad capability.
+pub const LINK_JOIN_LEN: usize = 3;
+pub const LINK_JOIN_FOUR_PAD: u8 = 0x01;
+
+pub fn link_join_packet(four_pad: bool) -> [u8; LINK_JOIN_LEN] {
+    [
+        KIND_LINK_JOIN,
+        LINK_PROTOCOL_VERSION,
+        if four_pad { LINK_JOIN_FOUR_PAD } else { 0 },
+    ]
+}
+
+pub fn decode_link_join(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() != LINK_JOIN_LEN || buf[0] != KIND_LINK_JOIN {
+        return None;
+    }
+    Some((buf[1], buf[2]))
 }
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
@@ -927,6 +950,22 @@ mod tests {
         assert!(is_resync(&resync_packet()));
         assert!(decode(&resync_packet()).is_none());
         assert!(!is_control(&resync_packet()));
+    }
+
+    #[test]
+    fn link_join_control_round_trips() {
+        let join = link_join_packet(true);
+        assert!(is_control(&join));
+        assert_eq!(
+            decode_link_join(&join),
+            Some((LINK_PROTOCOL_VERSION, LINK_JOIN_FOUR_PAD))
+        );
+        let pair = link_join_packet(false);
+        assert_eq!(
+            decode_link_join(&pair),
+            Some((LINK_PROTOCOL_VERSION, 0))
+        );
+        assert!(decode_link_join(&[KIND_LINK_JOIN, 1]).is_none());
     }
 
     #[test]

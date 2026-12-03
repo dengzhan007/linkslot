@@ -42,6 +42,14 @@ struct PendingSeat {
     since: Instant,
 }
 
+struct PendingJoin {
+    seat: Option<u8>,
+    client_id: u16,
+    transport: Box<dyn LinkChannel>,
+    first: Vec<Vec<u8>>,
+    since: Instant,
+}
+
 pub struct Session {
     root: PathBuf,
     app: App,
@@ -88,6 +96,9 @@ pub struct Session {
     room_ready_sent: bool,
     /// A just-connected joiner's socket waiting for the host's LINK_MODE.
     pending_mode: Option<PendingMode>,
+    /// Host-side wires waiting for the joiner's LINK_JOIN before they enter a
+    /// pair cable or a room seat.
+    pending_joins: Vec<PendingJoin>,
     /// Last name and ready flag seen per seat, to ignore the repeats.
     room_seen_name: Vec<Option<String>>,
     room_seen_ready: Vec<bool>,
@@ -203,6 +214,7 @@ impl Session {
             room_name_sent: None,
             room_ready_sent: false,
             pending_mode: None,
+            pending_joins: Vec::new(),
             room_seen_name: vec![None; crate::room::MAX_SEATS as usize],
             room_seen_ready: vec![false; crate::room::MAX_SEATS as usize],
             room_status_at: None,
@@ -696,6 +708,81 @@ impl Session {
         false
     }
 
+    /// Validate the joiner's LINK_JOIN before handing its wire to a host pair or
+    /// a room seat.  This is what lets a new host reject an old client too,
+    /// instead of only the other way around.
+    fn poll_pending_joins(&mut self) {
+        if self.pending_joins.is_empty() {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.pending_joins);
+        let mut keep = Vec::new();
+        for mut join in pending.drain(..) {
+            let mut hello = None;
+            let mut budget = 8usize;
+            while budget > 0 {
+                match join.transport.try_recv() {
+                    Some(frame) => {
+                        budget -= 1;
+                        if let Some(decoded) = crate::cable::decode_link_join(&frame) {
+                            hello = Some(decoded);
+                            break;
+                        }
+                        join.first.push(frame);
+                    }
+                    None => break,
+                }
+            }
+            match hello {
+                Some((version, flags)) => {
+                    if version != crate::cable::LINK_PROTOCOL_VERSION {
+                        crate::link_log::warn(format!(
+                            "link: joiner protocol version {version} != {}; refusing it",
+                            crate::cable::LINK_PROTOCOL_VERSION
+                        ));
+                        if let Some(seat) = join.seat {
+                            self.app.room_incompatible(seat, true);
+                        } else {
+                            self.app.link_incompatible(true);
+                        }
+                        continue;
+                    }
+                    if let Some(seat) = join.seat {
+                        if flags & crate::cable::LINK_JOIN_FOUR_PAD == 0 {
+                            crate::link_log::warn(format!(
+                                "room: seat {seat} is not four-pad capable; refusing it"
+                            ));
+                            self.app.room_incompatible(seat, false);
+                            continue;
+                        }
+                        self.room_wires.push((
+                            seat,
+                            Box::new(ReplayLink::new(join.first, join.transport)),
+                        ));
+                        crate::link_log::debug(format!(
+                            "room: seat {seat} protocol verified"
+                        ));
+                    } else {
+                        self.begin_pair_wire(join.client_id, join.first, join.transport);
+                    }
+                }
+                None => {
+                    if join.since.elapsed() < LINK_MODE_WAIT {
+                        keep.push(join);
+                    } else {
+                        crate::link_log::warn("link: no LINK_JOIN from the joiner; refusing it");
+                        if let Some(seat) = join.seat {
+                            self.app.room_incompatible(seat, true);
+                        } else {
+                            self.app.link_incompatible(true);
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_joins = keep;
+    }
+
     /// Start the ordinary pair-wise session on a socket that did not announce
     /// a four-pad room.
     fn begin_pair_wire(
@@ -770,8 +857,10 @@ impl Session {
         self.app.set_achievement_progress(progress);
         if !self.app.link_active() {
             self.pending_mode = None;
+            self.pending_joins.clear();
             self.pending_seat = None;
         }
+        self.poll_pending_joins();
         if self.poll_pending_mode() {
             return;
         }
@@ -843,16 +932,35 @@ impl Session {
                     "room: session accepted {} wire(s)",
                     wires.len()
                 ));
-                for (seat, wire) in wires {
-                    self.room_wires.push((seat as u8, wire));
+                for (seat, transport) in wires {
+                    self.pending_joins.push(PendingJoin {
+                        seat: Some(seat as u8),
+                        client_id: 0,
+                        transport,
+                        first: Vec::new(),
+                        since: Instant::now(),
+                    });
                 }
             }
-        } else if let Some((client_id, transport)) = self.app.take_link_transport() {
+        } else if let Some((client_id, mut transport)) = self.app.take_link_transport() {
             if client_id == 0 {
-                // A host pair has already sent LINK_MODE before handing the
-                // socket over; there is no SEAT to wait for.
-                self.begin_pair_wire(client_id, Vec::new(), transport);
+                // The host has already sent LINK_MODE; wait for the joiner's
+                // LINK_JOIN before starting the pair cable, so an old client is
+                // rejected on this side too.
+                self.pending_joins.push(PendingJoin {
+                    seat: None,
+                    client_id,
+                    transport,
+                    first: Vec::new(),
+                    since: Instant::now(),
+                });
             } else {
+                // Announce our protocol/capability first.  The host validates
+                // it before assigning a room seat.
+                transport.send(
+                    NETPACKET_RELIABLE,
+                    &crate::cable::link_join_packet(self.app.four_pad_capable()),
+                );
                 // Never guess pair vs room from a timeout.  The host sends
                 // LINK_MODE as the first frame on every accepted socket.
                 self.pending_mode = Some(PendingMode {
