@@ -25840,19 +25840,51 @@ mod notice_tests {
         assert!(snow.arcade_room(), "snow bros 2 seats four");
         assert!(snow.four_pad_pick());
 
-        // Captain Commando is a three-seat cabinet: no room, no 2/4 switch.
-        let three_seat = cabinet("captcomm");
-        assert!(three_seat.arcade_link());
-        assert!(!three_seat.arcade_room());
-        assert!(!three_seat.four_pad_pick());
+        // Other four-seat sets that were mistakenly listed as two/three
+        // seats.  Their FBNeo drivers expose P3/P4 and the four-seat room is
+        // valid; the list is kept here so a future table edit cannot silently
+        // take the option away again.
+        for stem in [
+            "arabfgtj",
+            "bucky",
+            "captaven",
+            "captcomm",
+            "esckids",
+            "ga2j",
+            "gijoe",
+            "hook",
+            "metamrph",
+            "moomesa",
+            "mystwarr",
+            "spidman",
+            "wwfwfest",
+            "xmen",
+            "zeroteam",
+        ] {
+            let four = cabinet(stem);
+            assert!(four.arcade_link(), "{stem} should still link");
+            assert!(four.arcade_room(), "{stem} seats four");
+            assert!(four.four_pad_pick(), "{stem} should offer 2/4");
+        }
+
+        // Smash T.V. and Total Carnage expose four joypad masks in the driver,
+        // but only two players actually play at once; keep them pair-only.
+        for stem in ["smashtv", "totcarn"] {
+            let pair = cabinet(stem);
+            assert!(pair.arcade_link(), "{stem} should still link");
+            assert!(!pair.arcade_room(), "{stem} is two players at once");
+            assert!(!pair.four_pad_pick(), "{stem} needs no 2/4 switch");
+        }
+
+        // Dino is a three-seat cabinet: no 2/4 switch, no four-seat room.
+        let three = cabinet("dino");
+        assert!(!three.arcade_room(), "three seats are not four");
+        assert!(!three.four_pad_pick());
 
         let pair = cabinet("ffightj");
         assert!(pair.arcade_link());
         assert!(!pair.arcade_room(), "final fight seats two");
         assert!(!pair.four_pad_pick(), "no 2/4 switch on a two-seat board");
-
-        let three = cabinet("dino");
-        assert!(!three.arcade_room(), "three seats are not four");
     }
 
     /// NeoGeo stays a two-machine link: FBNeo polls only two joypads for every

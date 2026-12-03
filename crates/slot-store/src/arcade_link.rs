@@ -45,7 +45,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("ffightj", entry(2)),   // 快打旋风
     ("ddragon2j", entry(2)), // 双截龙 2
     ("punisher", entry(2)),  // 惩罚者
-    ("captaven", entry(2)),  // 美国队长
+    ("captaven", entry(4)),  // 美国队长
     ("mercs", entry(2)),     // 战场之狼 2
     ("aliens", entry(2)),    // 异形
     ("dino", entry(3)),      // 恐龙快打（三人机台，双人取两席）
@@ -53,7 +53,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("knights", entry(3)),   // 圆桌骑士
     ("kod", entry(3)),       // 龙王战士
     ("avspj", entry(3)),     // 异形大战铁血战士
-    ("captcomm", entry(3)),  // 上尉指挥官（三人机台）
+    ("captcomm", entry(4)),  // 上尉指挥官
     ("nbbatman", entry(4)),  // 忍者棒球
     ("batcirj", entry(4)),   // 战斗回路
     ("19xx", entry(2)),      // 19XX 命运之战
@@ -75,7 +75,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("altbeastj", entry(2)),
     ("aoh", entry(2)),
     ("aquario", entry(2)),
-    ("arabfgtj", entry(2)),
+    ("arabfgtj", entry(4)),
     ("arabianm", entry(2)),
     ("asterix", entry(2)),
     ("astormj", entry(2)),
@@ -94,7 +94,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("bonkadv", entry(2)),
     ("boogwing", entry(2)),
     ("brapboyspj", entry(2)),
-    ("bucky", entry(2)),
+    ("bucky", entry(4)),
     ("bullet", entry(2)),
     ("candance", entry(2)),
     ("cbombers", entry(2)),
@@ -127,18 +127,18 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("dynwarj", entry(2)),
     ("edf", entry(2)),
     ("edrandyj", entry(2)),
-    ("esckids", entry(2)),
+    ("esckids", entry(4)),
     ("extdwnhl", entry(2)),
     ("exzisus", entry(2)),
     ("finehour", entry(2)),
     ("forgottn", entry(2)),
-    ("ga2j", entry(2)),
+    ("ga2j", entry(4)),
     ("gaia", entry(2)),
     ("gaialast", entry(2)),
     ("garyoret", entry(2)),
     ("ghostb", entry(2)),
     ("ghouls", entry(2)),
-    ("gijoe", entry(2)),
+    ("gijoe", entry(4)),
     ("goldnaxej", entry(2)),
     ("gradius3", entry(2)),
     ("grainbow", entry(2)),
@@ -149,7 +149,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("gunmast", entry(2)),
     ("hangzo", entry(2)),
     ("hellfire", entry(2)),
-    ("hook", entry(2)),
+    ("hook", entry(4)),
     ("hotchase", entry(2)),
     ("hvysmsh", entry(2)),
     ("hvyunit", entry(2)),
@@ -167,17 +167,17 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("liquidk", entry(2)),
     ("macross2", entry(2)),
     ("madmotor", entry(2)),
-    ("metamrph", entry(2)),
+    ("metamrph", entry(4)),
     ("midres", entry(2)),
     ("mirninja", entry(2)),
     ("mmatrix", entry(2)),
     ("mmaze", entry(2)),
-    ("moomesa", entry(2)),
+    ("moomesa", entry(4)),
     ("msword", entry(2)),
     ("mtwins", entry(2)),
     ("mwalk", entry(2)),
     ("mysticri", entry(2)),
-    ("mystwarr", entry(2)),
+    ("mystwarr", entry(4)),
     ("nastar", entry(2)),
     ("nemo", entry(2)),
     ("nslasherj", entry(2)),
@@ -223,7 +223,7 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("snowbros", entry(2)),
     ("soldivid", entry(2)),
     ("spang", entry(2)),
-    ("spidman", entry(2)),
+    ("spidman", entry(4)),
     ("splatterj", entry(2)),
     ("ssriders", entry(4)),
     ("stdragon", entry(2)),
@@ -252,11 +252,11 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("willow", entry(2)),
     ("wwfmania", entry(2)),
     ("wwfsstar", entry(2)),
-    ("wwfwfest", entry(2)),
+    ("wwfwfest", entry(4)),
     ("xexex", entry(2)),
-    ("xmen", entry(2)),
+    ("xmen", entry(4)),
     ("xmultipl", entry(2)),
-    ("zeroteam", entry(2)),
+    ("zeroteam", entry(4)),
     ("zerowing", entry(2)),
 
     // ---- NeoGeo（横版 + 格斗 + 体育，2026-12-02 全库探测：135 个 set，132 个通过）
