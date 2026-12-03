@@ -63,6 +63,8 @@ struct HostSeat {
     cable: Cable,
     transport: Box<dyn LinkChannel>,
     closed: bool,
+    /// The joiner sent an explicit ROOM_LEAVE; do not wait out LOST_GRACE.
+    left_clean: bool,
     lost_at: Option<Instant>,
 }
 
@@ -106,6 +108,7 @@ impl RoomHost {
                 cable,
                 transport,
                 closed: false,
+                left_clean: false,
                 lost_at: None,
             });
         }
@@ -168,6 +171,11 @@ impl RoomHost {
         let now = Instant::now();
         for seat in &mut self.seats {
             while let Some(frame) = seat.transport.try_recv() {
+                if cable::is_room_leave(&frame) {
+                    seat.closed = true;
+                    seat.left_clean = true;
+                    continue;
+                }
                 if cable::is_control(&frame) {
                     continue;
                 }
@@ -181,9 +189,10 @@ impl RoomHost {
         let mut lost = None;
         let mut keep = Vec::with_capacity(self.seats.len());
         for seat in self.seats.drain(..) {
-            let gone = seat
-                .lost_at
-                .is_some_and(|at| at.elapsed() >= LOST_GRACE);
+            let gone = seat.left_clean
+                || seat
+                    .lost_at
+                    .is_some_and(|at| at.elapsed() >= LOST_GRACE);
             if gone {
                 lost.get_or_insert(seat.seat);
             } else {
@@ -489,6 +498,49 @@ mod tests {
         std::thread::sleep(LOST_GRACE + Duration::from_millis(20));
         assert_eq!(host.pump(), Some(1), "the closed seat was not removed");
         assert_eq!(host.seat_count(), 1);
+    }
+
+    #[test]
+    fn a_clean_leave_removes_the_seat_without_waiting_for_the_grace() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(hello),
+            vec![
+                (1, Box::new(LeaveWire::default())),
+                (2, Box::new(LoopbackWire)),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            host.pump(),
+            Some(1),
+            "a clean ROOM_LEAVE waited for the lost grace"
+        );
+        assert_eq!(host.seat_count(), 1);
+    }
+
+    #[derive(Default)]
+    struct LeaveWire {
+        sent: bool,
+    }
+
+    impl LinkChannel for LeaveWire {
+        fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            if self.sent {
+                None
+            } else {
+                self.sent = true;
+                Some(cable::room_leave_packet().to_vec())
+            }
+        }
     }
 
     #[derive(Default)]
