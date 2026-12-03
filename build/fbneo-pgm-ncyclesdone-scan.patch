@@ -1,0 +1,19 @@
+--- a/src/burn/drv/pgm/pgm_run.cpp
++++ b/src/burn/drv/pgm/pgm_run.cpp
+@@ -1305,6 +1305,16 @@
+ 		SekScan(nAction);
+ 		ZetScan(nAction);
+ 
++		// linkSlot patch: the per-CPU cycle carry is live emulation state —
++		// pgmFrame() feeds it back through SekIdle/ZetIdle/Arm7Idle to phase
++		// the interrupt timing of the next frame.  Without it in the state a
++		// restored machine runs out of phase with the saver and the PGM sets
++		// (kov family and friends) desync within a second of a savestate
++		// load, which breaks savestate-based netplay.
++		SCAN_VAR(nCyclesDone[0]);
++		SCAN_VAR(nCyclesDone[1]);
++		SCAN_VAR(nCyclesDone[2]);
++
+ 		v3021Scan();
+ 
+ 		hold_coin.scan();

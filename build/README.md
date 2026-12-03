@@ -72,11 +72,14 @@ python3 build/pack_lsp.py \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp --bundle
 
 # 街机平台包：核心 + DAT + BIOS/依赖（BIOS/*.zip 与 BIOS/fbneo/** → BIOS/fbneo/）
+# 注意：FBNeo 核心必须用上游 commit + build/fbneo-pgm-ncyclesdone-scan.patch 重编，
+# 否则 PGM 家族（kov / kov2 / kovsh / olds / theglad …）联机接管存档后必然脱步。
 python3 build/pack_lsp.py \
   --meta packs/arcade-neogeo/pack.json \
   --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
   --bios-dir "<BIOS 目录>" \
   --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 # 发布时可固定时间戳，保证同样输入得到同样的 ZIP：
@@ -120,6 +123,11 @@ artifacts/linkslot/
 - `kind = "build"`：用 `cores/<id>/build.sh` 现场编译（源码/补丁随仓库）；
 - `kind = "vendor"`：从 `vendor/<dylib>` 取预编译产物并校验 sha256；缺失时回退
   `card/System/<dylib>`（仅开发机，不入库）；
+- FBNeo 是 `vendor` 核心，但源码带本地补丁 `build/fbneo-pgm-ncyclesdone-scan.patch`：
+  给 `pgmScan()` 补扫每帧 CPU 周期余量 `nCyclesDone[3]`。重编核心时必须先打补丁，
+  否则 PGM 家族（kov / kov2 / kovsh / olds / theglad / dmnfrnt …）联机接管存档后
+  立刻脱步；补丁后的联机白名单随街机平台包 `packs/arcade-neogeo/arcade-link.json`
+  一起下发。
 - **发布门槛**：`verify.sh --release` 会拒绝缺许可证、缺对应源码、GLIBC > 2.31 的核心。
   `supafaust` 标记为 `optional = true`：**不随发布包分发**（许可证未知、要求 GLIBC 2.34），
   因此不会阻断发布；需要 SFC 的用户自行把核心放进 `System/linkSlot/cores/supafaust/`。

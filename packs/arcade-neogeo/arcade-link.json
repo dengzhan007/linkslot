@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "sets": [
+    { "set": "kov", "players": 4 },
+    { "set": "kovplus", "players": 4 },
+    { "set": "kov2", "players": 4 },
+    { "set": "kovsh", "players": 4 },
+    { "set": "theglad", "players": 4 },
+    { "set": "orlegend", "players": 4 },
+    { "set": "olds", "players": 4 },
+    { "set": "oldsplusok", "players": 4 },
+    { "set": "dmnfrnt", "players": 4 }
+  ]
+}
