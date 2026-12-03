@@ -4479,6 +4479,7 @@
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
     var ok = 0;
     var failed = 0;
+    var failures = [];
     var firstAdded = '';
     var lastError = '';
     var chain = Promise.resolve();
@@ -4514,6 +4515,7 @@
           function (error) {
             failed += 1;
             lastError = (error && error.message) || t('web.addGame.failed');
+            failures.push(file.name + ': ' + lastError);
           }
         );
       });
@@ -4522,13 +4524,12 @@
       .then(function () {
         if (files.length === 1) {
           // 单文件保留原来的报错文案（服务端会说清是重名还是格式不对）。
-          if (failed) toast(lastError || t('web.addGame.failed'), 'warn');
+          if (failed) toast(lastError || t('web.addGame.failed'), 'warn', 12000);
           else toast(t('web.addGame.added', { name: firstAdded || files[0].name }));
         } else {
-          toast(
-            t('web.addGame.added_many', { ok: ok, failed: failed }),
-            failed ? 'warn' : 'ok'
-          );
+          var summary = t('web.addGame.added_many', { ok: ok, failed: failed });
+          if (failures.length) summary += ' ' + failures.join('；');
+          toast(summary, failed ? 'warn' : 'ok', failed ? 12000 : 3200);
         }
         if (!ok) {
           // 一个都没成功：留着对话框，换个文件就能重试。
