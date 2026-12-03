@@ -2423,6 +2423,8 @@ pub struct App {
     arcade_systems: Vec<String>,
     /// X 打开的筛选弹窗；`None` = 关着。打开时主界面的 ←/→ 不再选板。
     arcade_filter_ui: Option<ArcadeFilterUi>,
+    /// 主界面轮播的 160ms 横移；`None` = 已经停在选中位。
+    arcade_carousel_slide: Option<ArcadeCarouselSlide>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
     /// The cabinet screen, parked while the quick menu is open over it.  M on
@@ -2922,6 +2924,17 @@ pub struct ArcadeFilterUi {
     pub selected: usize,
 }
 
+/// 主界面轮播的一次 160ms 横移。只让选中卡从邻卡位置滑进中心，
+/// 邻卡保持不动，所以不需要给右侧子面板加 scissor。
+#[derive(Clone, PartialEq, Debug)]
+pub struct ArcadeCarouselSlide {
+    pub from: usize,
+    pub to: usize,
+    pub t: f32,
+}
+
+pub const ARCADE_CAROUSEL_SECS: f32 = 0.160;
+
 /// 从机台 START 进游戏后要记住的一小片机台信息：机台相位已经被 `Playing`
 /// 换掉了，左下那块小牌还要靠它写 SET / 机板 / 币。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3305,6 +3318,7 @@ impl App {
             arcade_catalog: None,
             arcade_systems: Vec::new(),
             arcade_filter_ui: None,
+            arcade_carousel_slide: None,
             arcade_boards: Vec::new(),
             arcade_paused: None,
             arcade_play: None,
@@ -4402,6 +4416,7 @@ impl App {
         self.arcade_return = None;
         self.arcade_door = None;
         self.arcade_filter_ui = None;
+        self.arcade_carousel_slide = None;
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
@@ -4424,6 +4439,7 @@ impl App {
     /// 不能每帧调：一张 8039 条的 DAT release 也要 13 ms。
     fn reload_arcade_catalog(&mut self, platform: Platform) {
         self.arcade_filter_ui = None;
+        self.arcade_carousel_slide = None;
         let Some(root) = self.root.clone() else {
             self.arcade_catalog = None;
             self.arcade_systems = Vec::new();
@@ -4601,10 +4617,20 @@ impl App {
         };
         let boards = self.arcade_boards.len();
         let systems = self.arcade_systems.clone();
+        let before = match &self.phase {
+            Phase::Arcade { screen } => screen.index,
+            _ => return,
+        };
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
         };
         let outcome = screen.key(key, boards, &systems);
+        let after = screen.index;
+        let moved = if matches!(key, ArcadeKey::Left | ArcadeKey::Right) && after != before {
+            Some((before, after))
+        } else {
+            None
+        };
         match outcome {
             ArcadeAction::Insert => {
                 // A：把选中的板插进 JAMMA 槽，进入消磁/attract（5b 才启动核心）。
@@ -4619,6 +4645,9 @@ impl App {
                     self.refresh_arcade_boards();
                 }
             }
+        }
+        if let Some((from, to)) = moved {
+            self.arcade_carousel_slide = Some(ArcadeCarouselSlide { from, to, t: 0.0 });
         }
     }
 
@@ -4664,6 +4693,7 @@ impl App {
         };
         screen.filter = filter;
         screen.index = 0;
+        self.arcade_carousel_slide = None;
         self.refresh_arcade_boards();
     }
 
@@ -4697,6 +4727,7 @@ impl App {
     /// Closing the menu comes back here instead of to the shelf.
     fn pause_arcade_into_menu(&mut self) {
         self.arcade_filter_ui = None;
+        self.arcade_carousel_slide = None;
         let Phase::Arcade { screen } = std::mem::replace(&mut self.phase, Phase::Shelf) else {
             return;
         };
@@ -5203,6 +5234,7 @@ impl App {
     /// 开门（`Main` + START）。记录从 `Config/arcade.ini` 读；FREE PLAY 也从那里来。
     fn open_service(&mut self) {
         self.arcade_filter_ui = None;
+        self.arcade_carousel_slide = None;
         let (stage, platform, index) = match &self.phase {
             Phase::Arcade { screen } => (screen.stage(), screen.platform, screen.index),
             _ => return,
@@ -14878,6 +14910,15 @@ impl App {
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
         }
+        let slide_done = if let Some(slide) = &mut self.arcade_carousel_slide {
+            slide.t += dt;
+            slide.t >= ARCADE_CAROUSEL_SECS
+        } else {
+            false
+        };
+        if slide_done {
+            self.arcade_carousel_slide = None;
+        }
         // 面板上投的币要补给核心（FBNeo 的投币输入就是 SELECT）。
         self.tick_arcade_coins();
         // 简介卡的内容跟着选中板走。
@@ -22029,17 +22070,59 @@ impl App {
             });
         let selected_cover = selected_face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
         let selected_title = selected_face.and_then(|card| card.title).map(|(tex, _, _)| tex);
+        let slide_dx = self
+            .arcade_carousel_slide
+            .as_ref()
+            .filter(|slide| slide.to == screen.index)
+            .map(|slide| {
+                let p = (slide.t / ARCADE_CAROUSEL_SECS).clamp(0.0, 1.0);
+                let eased = slot_ui::ease(p);
+                let direction = if slide.to > slide.from { 1.0 } else { -1.0 };
+                direction * (1.0 - eased) * 90.0
+            })
+            .unwrap_or(0.0);
+
+        // Draw neighbours first; the sliding selected card is painted last so it
+        // can pass over the neighbour it replaces without a scissor.
         for (slot, card_view) in carousel_view.iter().enumerate() {
+            if card_view.selected {
+                continue;
+            }
             let face = self.arcade_faces.grid.iter().find(|card| card.slot == slot);
             let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
-            let rect = if card_view.selected {
-                selected_rect
-            } else if card_view.index < screen.index {
+            let rect = if card_view.index < screen.index {
                 slot_ui::cabinet::Rect::new(357.0, 114.0, 90.0, 140.0)
             } else {
                 slot_ui::cabinet::Rect::new(613.0, 114.0, 90.0, 140.0)
             };
+            slot_ui::cabinet::draw_grid_card(
+                out, rect, cover, title, false, accent_f, surface, border, 1.0,
+            );
+            // Dim the whole neighbour, not just the cover: the title strip and
+            // border should recede too.
+            out.push(Draw::Rect {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                colour: [0.0, 0.0, 0.0, 0.34],
+            });
+        }
+        if let Some((slot, _)) = carousel_view
+            .iter()
+            .enumerate()
+            .find(|(_, card)| card.selected)
+        {
+            let face = self.arcade_faces.grid.iter().find(|card| card.slot == slot);
+            let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
+            let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
+            let rect = slot_ui::cabinet::Rect::new(
+                selected_rect.x + slide_dx,
+                selected_rect.y,
+                selected_rect.w,
+                selected_rect.h,
+            );
             slot_ui::cabinet::draw_grid_card(
                 out,
                 rect,
@@ -22049,20 +22132,9 @@ impl App {
                 accent_f,
                 surface,
                 border,
-                if card_view.selected && cart_out { 0.20 } else { 1.0 },
+                if cart_out { 0.20 } else { 1.0 },
             );
-            if !card_view.selected {
-                // Dim the whole neighbour, not just the cover: the title strip
-                // and border should recede too. No red frame on the selected
-                // card — its larger rect and centre position are the focus.
-                out.push(Draw::Rect {
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                    colour: [0.0, 0.0, 0.0, 0.34],
-                });
-            } else if cart_out {
+            if cart_out {
                 if let Some((tex, w, h)) = self.arcade_faces.seated_badge {
                     out.push(Draw::Tex {
                         x: rect.right() - w as f32 - 7.0,
@@ -27221,6 +27293,28 @@ mod arcade_key_tests {
             Phase::Arcade { screen } => screen.index,
             other => panic!("not on the cabinet screen: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_carousel_slide_is_a_160ms_state() {
+        let mut app = cabinet_app();
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        let slide = app.arcade_carousel_slide.as_ref().expect("no slide");
+        assert_eq!((slide.from, slide.to), (0, 1));
+        app.update(0.08);
+        assert!(app.arcade_carousel_slide.is_some());
+        app.update(0.09);
+        assert!(
+            app.arcade_carousel_slide.is_none(),
+            "160ms slide should be done"
+        );
+    }
+
+    #[test]
+    fn the_carousel_slide_does_not_start_at_a_clamped_end() {
+        let mut app = cabinet_app();
+        app.arcade_input(Action::GbaDown(Btn::Left));
+        assert!(app.arcade_carousel_slide.is_none(), "already at index 0");
     }
 
     #[test]
