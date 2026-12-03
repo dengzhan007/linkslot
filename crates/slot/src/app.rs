@@ -11,7 +11,7 @@ use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
-    format_stamp, read_slot_state, scan, write_slot_state, Binding, CarouselAction, CarouselKeys,
+    format_stamp, read_slot_state, scan_cached, write_slot_state, Binding, CarouselAction, CarouselKeys,
     Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
     Platform, Recent,
     ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
@@ -3385,9 +3385,9 @@ impl App {
     }
 
     /// Start the cartridge scan while the EGL context is still coming up.
-    /// The scan is the slowest disk walk of the boot path (~0.4 s for ~570
-    /// games) and it only needs the card root, so it can run underneath
-    /// `eglInitialize`/compositor setup.
+    /// The cache-aware scan is the slowest disk walk of the boot path; a warm
+    /// cache avoids the thousands of directory entries, but it still needs the
+    /// card root, so the check can run underneath the compositor setup.
     pub fn prefetch_scan_async(root: PathBuf) {
         let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
         let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
@@ -3397,7 +3397,7 @@ impl App {
         let key = root.clone();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
-            .spawn(move || scan(&root).unwrap_or_default());
+            .spawn(move || scan_cached(&root).unwrap_or_default());
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
         }
@@ -3464,7 +3464,7 @@ impl App {
         crate::boot_time::mark("root and theme");
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
-            .unwrap_or_else(|| scan(root).unwrap_or_default());
+            .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
         crate::boot_time::mark("scan: list");
         let rom_index = RomIndex::load(root);
         crate::boot_time::mark("scan: index");
@@ -6706,7 +6706,7 @@ impl App {
             | QuickRow::Game | QuickRow::Network | QuickRow::ShelfKeys | QuickRow::ShortcutMap
             | QuickRow::Wifi | QuickRow::Web | QuickRow::SyncStorage | QuickRow::Shelf
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
-            | QuickRow::Masks | QuickRow::ImportPacks => None,
+            | QuickRow::Masks | QuickRow::ImportPacks | QuickRow::LibraryRescan => None,
         }
     }
 
@@ -7401,6 +7401,26 @@ impl App {
         };
         if let Err(error) = crate::import_packs::ensure_dir(root) {
             eprintln!("slot: create {}: {error}", crate::import_packs::IMPORT_DIR);
+        }
+    }
+
+    /// 「系统 → 重新扫描游戏库」: queue a one-shot full scan for the next boot.
+    /// The current cache stays in place as a fallback until that scan succeeds.
+    fn request_library_rescan(&mut self) {
+        let lang = self.language;
+        let title = slot_i18n::t(lang, "device.app.library_rescan.title");
+        let Some(root) = self.root.clone() else {
+            self.say_notice(title, slot_i18n::t(lang, "device.app.library_rescan.failed"));
+            return;
+        };
+        match slot_store::request_rescan(&root) {
+            Ok(()) => {
+                self.say_notice(title, slot_i18n::t(lang, "device.app.library_rescan.queued"));
+            }
+            Err(error) => {
+                eprintln!("slot: library rescan: {error}");
+                self.say_notice(title, slot_i18n::t(lang, "device.app.library_rescan.failed"));
+            }
         }
     }
 
@@ -12897,6 +12917,7 @@ impl App {
             }
             QuickRow::SystemUpgrade => self.open_system_upgrade(),
             QuickRow::ImportPacks => self.open_import_packs(),
+            QuickRow::LibraryRescan => self.request_library_rescan(),
             QuickRow::Mods => self.open_mods(),
             QuickRow::Shortcuts => self.utility=Some((2,0)),
             QuickRow::Network => {
@@ -14893,6 +14914,7 @@ impl App {
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::ControlReset => {}
             QuickRow::ImportPacks => {}
+            QuickRow::LibraryRescan => {}
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {

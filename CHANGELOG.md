@@ -29,6 +29,8 @@
 
 - **GB / GBC 色板快捷键可直接开启**：色板功能默认关闭，之前 SELECT+L2/R2 在 `palette_live=false` 时被静默吞掉，玩家会以为快捷键失效。现在第一次按 SELECT+L2/R2 会打开色板并应用第一个/最后一个调色板，之后继续按即可前后切换；只对 DMG 兼容的 GB/GBC ROM 生效，真正的 GBC-only 游戏仍使用自身调色板。
 - **街机服务门中文化**：`SELECTED CORE`、`FREE PLAY`、`SET`、`TITLE`、`SYSTEM`、`BIOS` 的 `Present/Missing`、`DIP n` 等原本直接显示英文的字段改成中文（英文系统仍保留英文），并在概览页补了一行免费游玩说明，玩家能直接看懂免费/扣币规则。
+- **开机游戏库缓存**：启动时优先读取 `linkSlot/Metadata/library.cache`，用 Games/Labels 目录树的文件名、大小、mtime 和平台包状态做签名；签名一致就直接用缓存，缓存损坏、文件变化或平台包变化才回退全盘扫描。缓存命中仍重写 `slot-library.log`，并保留全盘扫描作为兜底。
+- **系统 → 重新扫描游戏库**：新增一次性标记，不删除缓存；下次开机强制全盘扫描，成功后清标记并写回新缓存，扫描失败则保留标记和旧缓存。普通开机仍走缓存优先。
 - **街机四人房**：FBNeo 对四人对战套会轮询全部四个端口（`det_probe` 报 `polled=0x0f`），所以四人房的门槛从「只限 Famicom」放宽到街机：`arcade_room()` 要求白名单内且 `players >= 4`，联机页随之出现 2 人 / 4 人切换并默认开房间；Four Score 设备仍只属于 Famicom。测试钉住 captcomm（可开房）与 ffightj / dino（不可开房）。
 - **NeoGeo 白名单**：135 套 NeoGeo 跑了同一套 host-state 探针——132 套锁步一致（kof2003 与 sonicwi 无法序列化，s1945p 有分歧），其中 102 套是两人以上且横版，进入白名单；NeoGeo 暂时仍不开放联机门槛。`app_probe` 可以无头复现 App 自己开核心的路径，`serialize_size` 为 0 时会明确报出来。
 - **大存档状态能完整送到**：状态交接缓冲原来上限 256 KiB，NeoGeo 的 415 KB 状态被截断，副机永远「预热」不成功。现在状态分块带索引、chunk 0 会重启整次传输（重发不会把半个状态粘到完整状态后面），主机在没收到 READY 时重发同一组包；实测 mslug 与 kof98 都能锁步 72 秒、签名一致无失步，街机 ffightj 仍然通过。

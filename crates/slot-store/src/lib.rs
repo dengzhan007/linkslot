@@ -48,7 +48,10 @@ pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
 pub use slot_model::{Machine, MachineId, Platform};
 pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, is_hidden, listing, scan, scan_quiet, sort_key, Cart, StoreError};
+pub use scan::{
+    initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_quiet,
+    sort_key, Cart, StoreError,
+};
 pub use slot_state::{
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
     BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,

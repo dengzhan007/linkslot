@@ -132,6 +132,7 @@
     "device.quick.label.control_platform_arcade": "Arcade",
     "device.quick.label.control_platform_neogeo": "NEO GEO",
     "device.quick.label.import_packs": "Import Packs",
+    "device.quick.label.library_rescan": "Rescan game library",
     "device.quick.label.lid_timeout": "Lid Auto Power-Off",
     "device.quick.label.load_gb": "GB Load on Insert",
     "device.quick.label.load_gba": "GBA Load on Insert",

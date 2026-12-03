@@ -8,9 +8,10 @@
 //! - `Platform::BUILTIN` 是「出厂就在卡上、永远是货架」的前六个机种；
 //!   Arcade / Neogeo 虽然也是合法机种，但要靠平台包激活才出现，因此不在 BUILTIN 里。
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum Platform {
     #[default]
     Gba,
