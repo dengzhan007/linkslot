@@ -53,10 +53,10 @@ MAX_BIOS_BYTES = 16 * 1024 * 1024
 def check_platform_path(meta: dict, card_path: str) -> None:
     """平台包的轻量白名单（真校验在 app 里，这里只挡住明显的错）。
 
-    四类：核心 `.so`、`metadata/<platform>.dat.json`、`assets/` 下的图片，
-    以及 `BIOS/fbneo/` 下 FBNeo 的 BIOS/依赖文件。脚本不做 schema 全面校验
-    ——那是 `packs.rs::validate_platform_pack` 的事，两边重复实现只会让两边
-    一起漂移。
+    四类：核心 `.so`、`metadata/`（`<platform>.dat.json`、`arcade-link.json`、
+    `arcade-titles.zh-CN.json`）、`assets/` 下的图片，以及 `BIOS/fbneo/` 下
+    FBNeo 的 BIOS/依赖文件。脚本不做 schema 全面校验——那是
+    `packs.rs::validate_platform_pack` 的事，两边重复实现只会让两边一起漂移。
     """
     pack_id = str(meta.get("id") or "")
     cores = [str(core.get("id") or "") for core in meta.get("cores") or []]
@@ -81,8 +81,13 @@ def check_platform_path(meta: dict, card_path: str) -> None:
         # and the FBNeo core it was measured against update together.
         if name == "arcade-link.json":
             return
+        # The Chinese marquee table is pack data for the same reason: a title
+        # fix must not need a new app build.
+        if name == "arcade-titles.zh-CN.json":
+            return
         raise SystemExit(
-            f"平台包 metadata 只接受 <platform>.dat.json 和 arcade-link.json：{card_path}"
+            "平台包 metadata 只接受 <platform>.dat.json、arcade-link.json "
+            f"和 arcade-titles.zh-CN.json：{card_path}"
         )
     if card_path.startswith(f"{own_prefix}assets/"):
         rest = card_path[len(f"{own_prefix}assets/"):]

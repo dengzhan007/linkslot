@@ -134,6 +134,8 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-titles.zh-CN.json=packs/arcade-neogeo/arcade-titles.zh-CN.json \
   --bios-dir "<BIOS 目录>" \
   --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ```
@@ -165,6 +167,8 @@ linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ├─ System/linkSlot/extensions/platforms/arcade-neogeo/
 │  ├─ metadata/arcade.dat.json
 │  ├─ metadata/neogeo.dat.json
+│  ├─ metadata/arcade-link.json       # 可选，联机白名单
+│  ├─ metadata/arcade-titles.zh-CN.json  # 可选，机柜 marquee 中文名表
 │  └─ assets/...                      # 可选，静态图片
 └─ BIOS/fbneo/                        # 可选，街机运行依赖（BIOS、hiscore.dat 等）
    ├─ neogeo.zip
@@ -192,12 +196,14 @@ linkslot-pack-arcade-neogeo-v1.1.0.lsp
   `skns.zip`；Arcade 也可以声明 `pgm.zip`（PGM 板子需要）；
 - BIOS 文件可以随包放在 `BIOS/fbneo/` 下（见下节），也可以由用户自己放。
 
-### 路径白名单（只有这四类）
+### 路径白名单（只有这六类）
 
 | 卡内路径 | 说明 |
 |---|---|
 | `System/linkSlot/cores/<core>/<core>_libretro.so` | 必须是声明的那个核心 |
 | `System/linkSlot/extensions/platforms/<包 id>/metadata/<平台>.dat.json` | 必须是声明的平台 |
+| `System/linkSlot/extensions/platforms/<包 id>/metadata/arcade-link.json` | 可选，联机白名单（见 `packs/arcade-neogeo/arcade-link.md`） |
+| `System/linkSlot/extensions/platforms/<包 id>/metadata/arcade-titles.zh-CN.json` | 可选，机柜 marquee 中文名表 |
 | `System/linkSlot/extensions/platforms/<包 id>/assets/<1–4 层>` | 只接受 `png/jpg/jpeg/webp`，单张 ≤ 4 MiB |
 | `BIOS/fbneo/<1–4 层>/<文件>` | FBNeo 的 BIOS / 依赖；扩展名见下，单文件 ≤ 16 MiB |
 
@@ -307,6 +313,30 @@ FBNeo 加载时用 `RETRO_ENVIRONMENT_SET_ROTATION` 给出每块板的真实转�
   集合可能作为普通游戏出现）。包作者应始终随包提供两份 DAT；
 - 某个 set 不在 DAT 里 → 照常出现在书架，标题用文件名；
 - 因此 DAT 可以后补：装好平台包先玩，DAT 到了再刷新一次库就有标题和机板。
+
+### 中文 marquee 名表（`arcade-titles.zh-CN.json`）
+
+机柜灯箱（marquee）要显示中文短名，但 FBNeo DAT 只有英文标题。这张表是**平台包
+数据**，随包发布、不编进主程序：改一个中文名与改 DAT 一样，重打一个 `.lsp` 就
+能生效，不需要发新版本 app。
+
+```json
+{
+  "schema": 1,
+  "language": "zh-CN",
+  "titles": {
+    "nbbatman": "忍者棒球",
+    "ddtod": "龙与地下城 毁灭之塔"
+  }
+}
+```
+
+- 键是 set 名（zip 文件名，不区分大小写），值是最多 80 字的中文短名；
+- 只影响中文界面的机柜灯箱；机台页、信息卡与英文界面仍用 DAT 标题；
+- 没收录的 set、文件缺失或 JSON 损坏都只回退到 DAT 标题，不影响扫描和启动；
+- 仓库里的源文件是 `packs/arcade-neogeo/arcade-titles.zh-CN.json`，打包时按上面
+  的 `--payload` 收进包；
+- 包里没有这张表时，中文机柜显示 DAT 英文标题。
 
 ### ROM 布局（zip 里怎么放）
 

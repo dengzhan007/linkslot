@@ -2305,10 +2305,14 @@ pub struct App {
     /// Consecutive host arm failures, and when the next attempt is due.
     link_rearm_fails: u8,
     link_rearm_at: Option<Millis>,
-    /// The arcade link whitelist as loaded for this card: the built-in table
-    /// plus the platform pack file and the whitelist mod. Hosting it here keeps
-    /// `arcade_link()` (called every frame) off the filesystem.
+    /// The arcade link whitelist as loaded for this card: the platform pack
+    /// file plus the whitelist mod. Hosting it here keeps `arcade_link()`
+    /// (called every frame) off the filesystem.
     arcade_links: slot_store::arcade_link::ArcadeLinks,
+    /// The arcade marquee's set → 中文名 tables, loaded from the same platform
+    /// pack as the DAT.  Held here so the per-frame cabinet view never reads
+    /// the card.
+    arcade_titles: slot_store::arcade_titles::ArcadeTitles,
     /// Running one-click import from `linkSlot/import/`.
     import_packs: Option<ImportPacksTask>,
     root: Option<PathBuf>,
@@ -3209,6 +3213,7 @@ impl App {
             link_rearm_fails: 0,
             link_rearm_at: None,
             arcade_links: slot_store::arcade_link::ArcadeLinks::default(),
+            arcade_titles: slot_store::arcade_titles::ArcadeTitles::default(),
             import_packs: None,
             link_choices: HashMap::new(),
             link_loaded: None,
@@ -5679,7 +5684,7 @@ impl App {
             .unwrap_or_else(|| slot_i18n::t(lang, "device.app.arcade.no_boards").to_string());
         let marquee_title = if lang == slot_i18n::Language::ZhCn {
             current
-                .and_then(|cart| slot_store::arcade_titles::marquee(&cart.stem))
+                .and_then(|cart| self.arcade_titles.marquee(platform, &cart.stem))
                 .map(str::to_string)
                 .unwrap_or_else(|| title.clone())
         } else {
@@ -7834,14 +7839,15 @@ impl App {
                 .is_some_and(|stem| self.arcade_links.seats_four(stem))
     }
 
-    /// Re-read the whitelist extensions (platform pack + whitelist mod).  Cheap
+    /// Re-read the arcade data files (link whitelist and marquee titles).  Cheap
     /// enough to call when packs or mods change, far too expensive per frame —
-    /// `arcade_link` reads the cached copy.
+    /// both loaders keep the parsed copy on the App.
     pub fn reload_arcade_links(&mut self) {
         let Some(root) = self.root.clone() else {
             return;
         };
         self.arcade_links = slot_store::arcade_link::ArcadeLinks::load(&root);
+        self.arcade_titles = slot_store::arcade_titles::ArcadeTitles::load(&root);
     }
 
     pub fn link_kind(&self) -> LinkKind {
@@ -28128,7 +28134,28 @@ mod arcade_key_tests {
 
     #[test]
     fn the_marquee_uses_the_chinese_table_but_the_info_card_does_not() {
+        // The table is pack data: an installed platform pack with the titles
+        // file is what makes the marquee Chinese.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("linkSlot/Config/packs")).unwrap();
+        std::fs::write(
+            dir.path().join("linkSlot/Config/packs/installed.json"),
+            r#"[{"kind":"platform","platforms":["arcade"],"cores":["fbneo"],"id":"arcade-neogeo"}]"#,
+        )
+        .unwrap();
+        let metadata = dir
+            .path()
+            .join("System/linkSlot/extensions/platforms/arcade-neogeo/metadata");
+        std::fs::create_dir_all(&metadata).unwrap();
+        std::fs::write(
+            metadata.join("arcade-titles.zh-CN.json"),
+            r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#,
+        )
+        .unwrap();
+
         let mut app = cabinet_app();
+        app.root = Some(dir.path().to_path_buf());
+        app.reload_arcade_links();
         app.arcade_boards = vec![cart(Platform::Arcade, "nbbatman")];
         app.arcade_systems = Vec::new();
         app.language = Language::ZhCn;

@@ -899,9 +899,12 @@ pub(super) fn list(shared: &Shared) -> Response {
     }
     match collect(&shared.root) {
         Ok(entries) => {
+            // The Chinese marquee table ships with the arcade platform pack;
+            // one read per built answer keeps it out of the per-tile path.
+            let titles = slot_store::arcade_titles::ArcadeTitles::load(&shared.root);
             let games: Vec<Value> = entries
                 .iter()
-                .map(|entry| entry_value(entry, language))
+                .map(|entry| entry_value(entry, language, &titles))
                 .collect();
             let body = match serde_json::to_vec(&json!({ "games": games })) {
                 Ok(body) => body,
@@ -2307,14 +2310,18 @@ pub(super) fn rom_put(shared: &Shared, request: &Request) -> Response {
 ///
 /// Cartridge machines are named by their file stem, which is the ROM's own
 /// name.  Arcade sets are named after their MAME/FBNeo set (`nbbatman`), so the
-/// Chinese UI gets the short Chinese marquee title and both languages fall back
-/// to the DAT title before the raw set name.
-fn display_title(entry: &Entry, language: slot_i18n::Language) -> Option<String> {
+/// Chinese UI gets the short Chinese marquee title (shipped by the platform
+/// pack) and both languages fall back to the DAT title before the raw set name.
+fn display_title(
+    entry: &Entry,
+    language: slot_i18n::Language,
+    titles: &slot_store::arcade_titles::ArcadeTitles,
+) -> Option<String> {
     if !slot_store::platform_packs::is_hosted(entry.cart.platform) {
         return None;
     }
     if language == slot_i18n::Language::ZhCn {
-        if let Some(title) = slot_store::arcade_titles::marquee(&entry.cart.stem) {
+        if let Some(title) = titles.marquee(entry.cart.platform, &entry.cart.stem) {
             return Some(title.to_string());
         }
     }
@@ -2322,13 +2329,17 @@ fn display_title(entry: &Entry, language: slot_i18n::Language) -> Option<String>
     (!title.is_empty()).then(|| title.to_string())
 }
 
-fn entry_value(entry: &Entry, language: slot_i18n::Language) -> Value {
+fn entry_value(
+    entry: &Entry,
+    language: slot_i18n::Language,
+    titles: &slot_store::arcade_titles::ArcadeTitles,
+) -> Value {
     let cover = format!("/api/rom/cover?rom={}", util::encode_query(&entry.rom));
     json!({
         "rom": &entry.rom,
         "platform": entry.cart.platform.dir_name(),
         "stem": &entry.cart.stem,
-        "title": display_title(entry, language),
+        "title": display_title(entry, language, titles),
         "model": entry.cart.model.to_value(),
         "file": entry.cart.rom.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         "size": entry.size,

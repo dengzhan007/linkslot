@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use slot_model::Platform;
 
-/// 平台包内 DAT 的目录（`System/linkSlot/extensions/platforms/<pack>/metadata`）。
-const PLATFORM_EXTENSIONS: [&str; 4] = ["System", "linkSlot", "extensions", "platforms"];
-
 /// 一张 8.7k 条的 DAT 才 1 MB；20 万条已经远超任何已知 DAT，按损坏处理——免得
 /// 一张坏文件把设备内存吃光。
 const MAX_SETS: usize = 200_000;
@@ -182,26 +179,8 @@ fn degraded_message(platform: Platform, path: &Path, reason: &str) -> String {
 /// 只认 `kind=="platform"` 且 `platforms[]` 点名了这台机种的记录——与激活门
 /// 同一份数据源，不会出现"扫描说激活了、DAT 却来自另一个包"的情况。
 fn dat_path(root: &Path, platform: Platform) -> Option<PathBuf> {
-    let name = platform.dir_name();
-    let record = crate::platform_packs::records(root)
-        .into_iter()
-        .find(|record| {
-            record.kind.trim().eq_ignore_ascii_case("platform")
-                && record
-                    .platforms
-                    .iter()
-                    .any(|declared| declared.trim().eq_ignore_ascii_case(name))
-        })?;
-    let file = format!("{}.dat.json", name.to_ascii_lowercase());
-    let base = root.join(PLATFORM_EXTENSIONS[0]);
-    let base = base.join(PLATFORM_EXTENSIONS[1]);
-    Some(
-        base.join(PLATFORM_EXTENSIONS[2])
-            .join(PLATFORM_EXTENSIONS[3])
-            .join(record.id)
-            .join("metadata")
-            .join(file),
-    )
+    let file = format!("{}.dat.json", platform.dir_name().to_ascii_lowercase());
+    crate::platform_packs::metadata_path(root, platform, &file)
 }
 
 #[derive(Deserialize)]

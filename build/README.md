@@ -71,7 +71,7 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/cores/supafaust/supafaust_libretro.so=vendor/supafaust_libretro.so \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp --bundle
 
-# 街机平台包：核心 + DAT + BIOS/依赖（BIOS/*.zip 与 BIOS/fbneo/** → BIOS/fbneo/）
+# 街机平台包：核心 + DAT + 联机白名单 + 中文名表 + BIOS/依赖（BIOS/*.zip 与 BIOS/fbneo/** → BIOS/fbneo/）
 # 注意：FBNeo 核心必须用上游 commit + build/fbneo-pgm-ncyclesdone-scan.patch 重编，
 # 否则 PGM 家族（kov / kov2 / kovsh / olds / theglad …）联机接管存档后必然脱步。
 python3 build/pack_lsp.py \
@@ -80,8 +80,9 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-titles.zh-CN.json=packs/arcade-neogeo/arcade-titles.zh-CN.json \
   --bios-dir "<BIOS 目录>" \
-  --out dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 # 发布时可固定时间戳，保证同样输入得到同样的 ZIP：
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 build/modpack.py --bundle
 

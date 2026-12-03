@@ -14,7 +14,7 @@
 //! 第 2 条是防"半装"：包记录写进去了但 `.so` 拷贝没完成（拔卡、空间不足）时，
 //! 平台保持沉默，而不是在货架上放一堆点开就报缺核心的游戏。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use slot_model::Platform;
@@ -113,6 +113,42 @@ pub fn active(root: &Path, platform: Platform) -> bool {
                 })
             })
     })
+}
+
+/// 已安装平台包里 `metadata/<file>` 的卡内路径。
+///
+/// 只认 `kind=="platform"` 且 `platforms[]` 点名了该机种的记录——与激活门
+/// 同一份数据源，不会出现"扫描说激活了、元数据却来自另一个包"的情况。
+/// `file` 只是一个文件名（DAT、白名单、中文名表），带路径分隔符的输入直接拒绝。
+pub fn metadata_path(root: &Path, platform: Platform, file: &str) -> Option<PathBuf> {
+    if file.is_empty()
+        || file.contains('/')
+        || file.contains('\\')
+        || file == "."
+        || file == ".."
+    {
+        return None;
+    }
+    let name = platform.dir_name();
+    let record = records(root).into_iter().find(|record| {
+        record.kind.trim().eq_ignore_ascii_case(KIND_PLATFORM)
+            && record
+                .platforms
+                .iter()
+                .any(|declared| declared.trim().eq_ignore_ascii_case(name))
+    })?;
+    // The record comes from a JSON file on the card; a crafted id must not walk
+    // out of the pack directory.
+    let id = record.id.trim();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        return None;
+    }
+    Some(
+        root.join("System/linkSlot/extensions/platforms")
+            .join(id)
+            .join("metadata")
+            .join(file),
+    )
 }
 
 /// 已激活的平台包机种（顺序固定，便于测试与日志）。

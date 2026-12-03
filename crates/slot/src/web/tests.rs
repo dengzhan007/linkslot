@@ -351,8 +351,10 @@ fn arcade_games_show_their_readable_title_in_the_library() {
     let dat = r#"{"schema":1,"platform":"arcade","sets":[
         {"set":"nbbatman","title":"Ninja Baseball Bat Man (World)","system":"Irem","year":"1993","parent":"","is_bios":false}
     ]}"#;
+    let titles = r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#;
     let mut install = with_slot_header(request(Method::Post, "/api/packs/install", ""));
-    install.body = crate::packs::tests::platform_pack_with_dat(b"\x7fELF fbneo", dat);
+    install.body =
+        crate::packs::tests::platform_pack_with_dat(b"\x7fELF fbneo", dat, Some(titles));
     let response = route(&shared, &install);
     assert_eq!(response.status, 200, "{}", body_text(&response));
     write_file(dir.path(), "Games/Arcade/nbbatman.zip", b"PK\x03\x04 set");

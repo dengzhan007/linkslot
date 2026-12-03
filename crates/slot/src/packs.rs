@@ -270,7 +270,11 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
                         file.path
                     ));
                 }
-                PlatformFile::Asset | PlatformFile::Metadata(_) | PlatformFile::Link | PlatformFile::Bios => {}
+                PlatformFile::Asset
+                | PlatformFile::Metadata(_)
+                | PlatformFile::Link
+                | PlatformFile::Titles
+                | PlatformFile::Bios => {}
             }
         }
         if !seen.insert(file.path.clone()) {
@@ -472,7 +476,7 @@ fn known_platform(raw: &str) -> Result<slot_model::Platform, String> {
     }
 }
 
-/// 平台包允许写入的五类文件。
+/// 平台包允许写入的六类文件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlatformFile<'a> {
     /// 核心动态库；参数是核心 id。
@@ -481,6 +485,8 @@ enum PlatformFile<'a> {
     Metadata(&'a str),
     /// 街机联机白名单（`metadata/arcade-link.json`）。
     Link,
+    /// 街机机柜 marquee 的中文名表（`metadata/arcade-titles.zh-CN.json`）。
+    Titles,
     /// 封面 / 铭牌等静态贴图。
     Asset,
     /// FBNeo 的 BIOS / 依赖文件（`BIOS/fbneo/...`）。
@@ -489,11 +495,12 @@ enum PlatformFile<'a> {
 
 /// 平台包的路径白名单。
 ///
-/// 五类，别的一律拒绝（`bin/`、`Config/`、别人的 pack 目录、别的核心目录）：
+/// 六类，别的一律拒绝（`bin/`、`Config/`、别人的 pack 目录、别的核心目录）：
 ///
 /// - `System/linkSlot/cores/<core>/<core>_libretro.so`
 /// - `System/linkSlot/extensions/platforms/<pack_id>/metadata/<platform>.dat.json`
 /// - `System/linkSlot/extensions/platforms/<pack_id>/metadata/arcade-link.json`
+/// - `System/linkSlot/extensions/platforms/<pack_id>/metadata/arcade-titles.zh-CN.json`
 /// - `System/linkSlot/extensions/platforms/<pack_id>/assets/<1..4 段图片>`
 /// - `BIOS/fbneo/<1..4 段>/<文件>`，扩展名见 [`BIOS_EXTENSIONS`]
 fn platform_file<'a>(
@@ -544,9 +551,13 @@ fn platform_file<'a>(
             if file == "arcade-link.json" {
                 return Ok(PlatformFile::Link);
             }
+            if file == slot_store::arcade_titles::PACK_FILE {
+                return Ok(PlatformFile::Titles);
+            }
             let Some(name) = file.strip_suffix(".dat.json") else {
                 return Err(format!(
-                    "metadata 文件名必须是 <platform>.dat.json 或 arcade-link.json：{path}"
+                    "metadata 文件名必须是 <platform>.dat.json、arcade-link.json 或 {}：{path}",
+                    slot_store::arcade_titles::PACK_FILE
                 ));
             };
             let name = name.to_ascii_lowercase();
@@ -571,7 +582,8 @@ fn platform_file<'a>(
         }
     }
     Err(format!(
-        "平台包只允许核心库、metadata/<platform>.dat.json、assets/ 图片与 BIOS/fbneo/ 依赖：{path}"
+        "平台包只允许核心库、metadata/<platform>.dat.json、arcade-link.json、{}、assets/ 图片与 BIOS/fbneo/ 依赖：{path}",
+        slot_store::arcade_titles::PACK_FILE
     ))
 }
 
@@ -1242,7 +1254,8 @@ pub(crate) mod tests {
 
     // ----- 平台包夹具 -----------------------------------------------------
     // 平台包只有一个核心（FBNeo）+ 两份 DAT，和 build/pack_lsp.py 打出来的
-    // 形状一致；下面每个用例都从这里出发，只改一处再断言。
+    // 形状一致；下面每个用例都从这里出发，只改一处再断言。可选的中文
+    // marquee 名表也走同一条 metadata 路径（`arcade-titles.zh-CN.json`）。
 
     const PACK: &str = "arcade-neogeo";
     const SO: &str = "System/linkSlot/cores/fbneo/fbneo_libretro.so";
@@ -1357,14 +1370,27 @@ pub(crate) mod tests {
         build(&platform_meta(&files), &files)
     }
 
-    /// A platform pack carrying `dat` instead of the empty test DAT, so a test
-    /// can exercise the set list without the vendor DAT.
-    pub(crate) fn platform_pack_with_dat(core: &[u8], dat: &str) -> Vec<u8> {
+    /// A platform pack carrying `dat` instead of the empty test DAT, plus an
+    /// optional Chinese marquee table, so a test can exercise the set list and
+    /// its titles without the vendor DAT.
+    pub(crate) fn platform_pack_with_dat(
+        core: &[u8],
+        dat: &str,
+        titles: Option<&str>,
+    ) -> Vec<u8> {
         let mut files = platform_files(core);
         for (path, data) in &mut files {
             if path.ends_with(".dat.json") {
                 *data = dat.as_bytes().to_vec();
             }
+        }
+        if let Some(titles) = titles {
+            files.push((
+                format!(
+                    "System/linkSlot/extensions/platforms/{PACK}/metadata/arcade-titles.zh-CN.json"
+                ),
+                titles.as_bytes().to_vec(),
+            ));
         }
         build(&platform_meta(&files), &files)
     }
@@ -1738,6 +1764,30 @@ pub(crate) mod tests {
 
         uninstall(root.path(), PACK).unwrap();
         assert!(!root.path().join(&link).exists(), "卸载没删掉白名单");
+    }
+
+    #[test]
+    fn a_platform_pack_ships_the_arcade_title_table() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = platform_files(b"\x7fELF fake fbneo");
+        let titles = format!(
+            "System/linkSlot/extensions/platforms/{PACK}/metadata/{}",
+            slot_store::arcade_titles::PACK_FILE
+        );
+        files.push((
+            titles.clone(),
+            r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#
+                .as_bytes()
+                .to_vec(),
+        ));
+        let meta = platform_meta(&files);
+        let installed = install(root.path(), &build(&meta, &files)).unwrap();
+
+        assert!(installed.files.iter().any(|path| path == &titles));
+        assert!(root.path().join(&titles).is_file(), "中文名表没有落地");
+
+        uninstall(root.path(), PACK).unwrap();
+        assert!(!root.path().join(&titles).exists(), "卸载没删掉中文名表");
     }
 
     #[test]
@@ -2308,14 +2358,14 @@ pub(crate) mod tests {
 /// 本地验证真实街机包：核心 + DAT + BIOS 一起装的形状。
 ///
 /// ```text
-/// python3 build/pack_lsp.py ... --bios-dir <BIOS> --out dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp
+/// python3 build/pack_lsp.py ... --bios-dir <BIOS> --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 /// cargo test -p slot --lib packs::the_real_arcade_pack_installs_with_bios -- --ignored
 /// ```
 #[test]
-#[ignore = "needs dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp built by build/pack_lsp.py"]
+#[ignore = "needs dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp built by build/pack_lsp.py"]
 fn the_real_arcade_pack_installs_with_bios() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../dist/packs/linkslot-pack-arcade-neogeo-v1.0.0.lsp");
+        .join("../../dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp");
     let bytes = std::fs::read(&path).expect("先用 build/pack_lsp.py 打街机包");
     let bios = "BIOS/fbneo/neogeo.zip";
     let root = tempfile::tempdir().unwrap();

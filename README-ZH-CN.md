@@ -1629,8 +1629,9 @@ python3 build/pack_lsp.py \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp
 ```
 
-街机平台包（Arcade + NeoGeo）除了核心与 DAT，还可以把 BIOS / 依赖文件放进
-`BIOS/fbneo/` 一起装（`neogeo.zip`、`pgm.zip`、`hiscore.dat` …）：
+街机平台包（Arcade + NeoGeo）除了核心与 DAT，还带着联机白名单、机柜中文名表，
+也可以把 BIOS / 依赖文件放进 `BIOS/fbneo/` 一起装（`neogeo.zip`、`pgm.zip`、
+`hiscore.dat` …）：
 
 ```sh
 python3 build/pack_lsp.py \
@@ -1638,6 +1639,8 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
   --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-titles.zh-CN.json=packs/arcade-neogeo/arcade-titles.zh-CN.json \
   --payload BIOS/fbneo/neogeo.zip=<BIOS 目录>/neogeo.zip \
   --payload BIOS/fbneo/pgm.zip=<BIOS 目录>/pgm.zip \
   --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp

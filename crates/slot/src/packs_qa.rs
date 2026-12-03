@@ -411,11 +411,15 @@ fn the_python_builder_output_installs_activates_and_scans() {
     std::fs::write(&arcade_file, dat_json("arcade")).unwrap();
     let neogeo_file = work.path().join("neogeo.dat.json");
     std::fs::write(&neogeo_file, dat_json("neogeo")).unwrap();
+    // 中文 marquee 名表是平台包数据：随包发布，不编进主程序。
+    let titles_file = work.path().join("arcade-titles.zh-CN.json");
+    let titles = r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#;
+    std::fs::write(&titles_file, titles).unwrap();
     // 街机依赖：BIOS 也走同一个打包脚本进包。
     let bios_file = work.path().join("neogeo.zip");
     let bios = b"PK\x03\x04 neogeo bios";
     std::fs::write(&bios_file, bios).unwrap();
-    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.0.0.lsp");
+    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.1.0.lsp");
 
     let repo = repo_root();
     let output = Command::new(python)
@@ -439,6 +443,11 @@ fn the_python_builder_output_installs_activates_and_scans() {
         ))
         .arg("--payload")
         .arg(format!("BIOS/fbneo/neogeo.zip={}", bios_file.display()))
+        .arg("--payload")
+        .arg(format!(
+            "System/linkSlot/extensions/platforms/{PACK}/metadata/arcade-titles.zh-CN.json={}",
+            titles_file.display()
+        ))
         .arg("--out")
         .arg(&out)
         .output()
@@ -472,7 +481,7 @@ fn the_python_builder_output_installs_activates_and_scans() {
         vec!["arcade".to_string(), "neogeo".to_string()]
     );
     assert_eq!(installed_pack.cores, vec!["fbneo".to_string()]);
-    assert_eq!(installed_pack.version, "1.0.0");
+    assert_eq!(installed_pack.version, "1.1.0");
     assert_eq!(installed_pack.min_app, "1.1.24");
 
     // 落盘位置与字节。
@@ -493,6 +502,20 @@ fn the_python_builder_output_installs_activates_and_scans() {
         std::fs::read(card.path().join("BIOS/fbneo/neogeo.zip")).unwrap(),
         bios,
         "包里的 BIOS 字节与打包前不一致"
+    );
+    let titles_path = format!(
+        "System/linkSlot/extensions/platforms/{PACK}/metadata/arcade-titles.zh-CN.json"
+    );
+    assert_eq!(
+        std::fs::read(card.path().join(&titles_path)).unwrap(),
+        titles.as_bytes(),
+        "中文名表字节与打包前不一致"
+    );
+    assert_eq!(
+        slot_store::arcade_titles::ArcadeTitles::load(card.path())
+            .marquee(Platform::Arcade, "nbbatman"),
+        Some("忍者棒球"),
+        "装完包后机柜 marquee 没有读到中文名"
     );
     assert_eq!(
         crate::arcade::bios_state(card.path(), Platform::Neogeo),

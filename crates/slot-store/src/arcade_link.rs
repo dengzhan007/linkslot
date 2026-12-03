@@ -57,8 +57,6 @@ pub struct ArcadeLink {
 // skipped with one log line; a bad file must never make linking impossible, it
 // can only fail to add games.
 
-/// Where a platform pack keeps its metadata.
-const PACK_METADATA: &str = "System/linkSlot/extensions/platforms";
 /// The whitelist mod's id and its data file inside the card.
 pub const MOD_ID: &str = "arcade-link";
 const MODS_DIR: &str = "linkSlot/mods";
@@ -236,19 +234,7 @@ impl ArcadeLinks {
 
 /// The arcade platform pack's optional whitelist file.
 fn pack_file(root: &Path) -> Option<std::path::PathBuf> {
-    let record = crate::platform_packs::records(root).into_iter().find(|record| {
-        record.kind.trim().eq_ignore_ascii_case("platform")
-            && record
-                .platforms
-                .iter()
-                .any(|name| name.trim().eq_ignore_ascii_case("arcade"))
-    })?;
-    Some(
-        root.join(PACK_METADATA)
-            .join(record.id)
-            .join("metadata")
-            .join(MOD_FILE),
-    )
+    crate::platform_packs::metadata_path(root, slot_model::Platform::Arcade, MOD_FILE)
 }
 
 /// The whitelist mod's data file, when the mod is installed and enabled.
