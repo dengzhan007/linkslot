@@ -143,6 +143,45 @@ fn adds_a_rom_to_the_chosen_platform() {
     assert_eq!(added["platform"], "GBA");
 }
 
+#[test]
+fn a_deleted_rom_row_does_not_block_reuploading_the_same_bytes() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let body = b"same-rom-bytes-after-delete";
+    let query = add_query("GBA", "Reload.gba");
+    let first = post_bytes(&shared, "/api/rom/add", &query, body, true);
+    assert_eq!(first.status, 200, "{}", body_text(&first));
+
+    let path = dir.path().join("Games/GBA/Reload.gba");
+    assert!(path.is_file());
+    let digest = crate::rom_id::sha256_hex(body);
+    assert!(
+        slot_store::cart_meta::read_by_sha(
+            dir.path(),
+            slot_store::Platform::Gba,
+            &digest
+        )
+        .is_some(),
+        "the first add did not leave a metadata row"
+    );
+
+    // Delete the file only, as the Web delete endpoint does.  The metadata row
+    // remains as a tombstone and must not reject the replacement.
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        slot_store::cart_meta::read_by_sha(
+            dir.path(),
+            slot_store::Platform::Gba,
+            &digest
+        )
+        .is_some(),
+        "the stale row disappeared too early to exercise the bug"
+    );
+    let second = post_bytes(&shared, "/api/rom/add", &query, body, true);
+    assert_eq!(second.status, 200, "{}", body_text(&second));
+    assert!(path.is_file());
+}
+
 fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write as _;
 

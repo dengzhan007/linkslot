@@ -2150,12 +2150,24 @@ fn duplicate_content(
     size: u64,
 ) -> Option<String> {
     if let Some(meta) = slot_store::cart_meta::read_by_sha(root, platform, digest) {
-        return Some(meta.rom);
+        // Metadata intentionally survives a ROM delete (covers, shells, saves).
+        // A missing file means the row is only a tombstone; it must not block a
+        // fresh upload of the same bytes.
+        if root.join(&meta.rom).is_file() {
+            return Some(meta.rom);
+        }
+        crate::link_log::warn(format!(
+            "rom add: ignoring stale metadata for missing {}",
+            meta.rom
+        ));
     }
     const HASH_BUDGET: u64 = 32 * 1024 * 1024;
     const HASH_LIMIT: usize = 4;
     let mut spent = 0;
     for candidate in slot_store::cart_meta::candidates_by_size(root, platform, size) {
+        if !root.join(&candidate.rom).is_file() {
+            continue;
+        }
         if let Some(sha) = candidate.sha256.as_deref() {
             if sha.eq_ignore_ascii_case(digest) {
                 return Some(candidate.rom);
