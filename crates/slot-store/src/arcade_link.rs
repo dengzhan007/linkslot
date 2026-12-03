@@ -168,7 +168,6 @@ const TWO_PLAYER: &[(&str, ArcadeLink)] = &[
     ("kbash2", entry(2)),
     ("legendoh", entry(2)),
     ("legionna", entry(2)),
-    ("lightbrj", entry(4)),
     ("liquidk", entry(2)),
     ("macross2", entry(2)),
     ("madmotor", entry(2)),
