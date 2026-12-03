@@ -2875,6 +2875,7 @@ impl Frontend {
         compositor.set_frame_lift(self.session.app().frame_lift());
         compositor.set_frame_split(self.session.app().frame_split());
         compositor.set_game_source_rect(self.session.app().source_rect());
+        compositor.set_game_target_rect(self.session.app().arcade_game_rect());
         compositor.begin_frame();
         if self.draw_rebuild(compositor) {
             return;

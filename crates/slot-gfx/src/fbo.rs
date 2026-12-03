@@ -278,6 +278,11 @@ impl Compositor {
         self.game.set_source_rect(rect);
     }
 
+    /// Optional output rectangle for the game picture (arcade launch zoom).
+    pub fn set_game_target_rect(&mut self, rect: Option<[f32; 4]>) {
+        self.game.set_target_rect(rect);
+    }
+
     pub fn set_shake(&mut self, dx: f32) {
         self.shake = dx;
     }

@@ -2425,6 +2425,9 @@ pub struct App {
     arcade_filter_ui: Option<ArcadeFilterUi>,
     /// 主界面轮播的 160ms 横移；`None` = 已经停在选中位。
     arcade_carousel_slide: Option<ArcadeCarouselSlide>,
+    /// 街机开局的 CRT 放大：`None` 关着；`-0.30` 是 100% 准备停顿，
+    /// 0..0.42 是放大进度。
+    arcade_launch_zoom: Option<f32>,
     /// 当前筛选下的板子（缓存：按键与绘制都用它，避免每帧重扫整库）。
     arcade_boards: Vec<Cart>,
     /// The cabinet screen, parked while the quick menu is open over it.  M on
@@ -2936,6 +2939,10 @@ pub struct ArcadeCarouselSlide {
 }
 
 pub const ARCADE_CAROUSEL_SECS: f32 = 0.160;
+/// 开局载入 100% 后先停一下，再开始放大。
+const ARCADE_LAUNCH_READY_HOLD: f32 = 0.300;
+/// 柜内 CRT 放大到游戏屏的时长。
+const ARCADE_LAUNCH_ZOOM_SECS: f32 = 0.420;
 
 /// 从机台 START 进游戏后要记住的一小片机台信息：机台相位已经被 `Playing`
 /// 换掉了，左下那块小牌还要靠它写 SET / 机板 / 币。
@@ -3321,6 +3328,7 @@ impl App {
             arcade_systems: Vec::new(),
             arcade_filter_ui: None,
             arcade_carousel_slide: None,
+            arcade_launch_zoom: None,
             arcade_boards: Vec::new(),
             arcade_paused: None,
             arcade_play: None,
@@ -4419,6 +4427,7 @@ impl App {
         self.arcade_door = None;
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         self.arcade_b_held = None;
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
@@ -4448,6 +4457,7 @@ impl App {
     fn exit_arcade_to_shelf(&mut self) {
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         self.arcade_b_held = None;
         self.arcade_return = None;
         self.arcade_door = None;
@@ -4472,6 +4482,7 @@ impl App {
     fn reload_arcade_catalog(&mut self, platform: Platform) {
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         let Some(root) = self.root.clone() else {
             self.arcade_catalog = None;
             self.arcade_systems = Vec::new();
@@ -4726,6 +4737,7 @@ impl App {
         screen.filter = filter;
         screen.index = 0;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         self.refresh_arcade_boards();
     }
 
@@ -4760,6 +4772,7 @@ impl App {
     fn pause_arcade_into_menu(&mut self) {
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         let Phase::Arcade { screen } = std::mem::replace(&mut self.phase, Phase::Shelf) else {
             return;
         };
@@ -4827,6 +4840,7 @@ impl App {
         let clean = !self
             .arcade_resume(ResumeKind::Load)
             .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
+        self.arcade_launch_zoom = None;
         self.phase = Phase::Inserting {
             cart: stem,
             t: 0.0,
@@ -5267,6 +5281,7 @@ impl App {
     fn open_service(&mut self) {
         self.arcade_filter_ui = None;
         self.arcade_carousel_slide = None;
+        self.arcade_launch_zoom = None;
         let (stage, platform, index) = match &self.phase {
             Phase::Arcade { screen } => (screen.stage(), screen.platform, screen.index),
             _ => return,
@@ -5374,9 +5389,19 @@ impl App {
     /// `app` 只会用已上传的纹理，不能自己排版；所以这里把字符串算好，前端只负责
     /// "把这段字做成贴图"。返回值同样被前端当作签名：相等就复用旧纹理。
     pub fn arcade_view(&self) -> Option<ArcadeView> {
-        let Phase::Arcade { screen } = &self.phase else {
-            return None;
-        };
+        match &self.phase {
+            Phase::Arcade { screen } => Some(self.arcade_view_for(screen)),
+            // During an arcade launch the parked screen still owns the cabinet
+            // and right-hand rack; keep their faces alive while the CRT loads.
+            Phase::Inserting { .. } => self
+                .arcade_return
+                .as_ref()
+                .map(|screen| self.arcade_view_for(screen)),
+            _ => None,
+        }
+    }
+
+    fn arcade_view_for(&self, screen: &crate::arcade::ArcadeScreen) -> ArcadeView {
         let lang = self.language;
         let platform = screen.platform;
         let boards = &self.arcade_boards;
@@ -5540,7 +5565,7 @@ impl App {
             title.clone()
         };
 
-        Some(ArcadeView {
+        ArcadeView {
             header,
             platform,
             carousel,
@@ -5577,7 +5602,7 @@ impl App {
                     .min(lines.saturating_sub(arcade_intro_visible_lines()))
             },
             intro_visible: arcade_intro_visible_lines(),
-        })
+        }
     }
 
     /// The selected board's artwork for the cabinet CRT: `slot_store` resolves
@@ -15122,6 +15147,7 @@ impl App {
         let mut fresh_launch = false;
         let mut back_to_cabinet = false;
         let at = self.shelf_at;
+        let arcade_launch = self.arcade_return.is_some();
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(view) = &mut self.folder_view {
@@ -15153,16 +15179,42 @@ impl App {
                     if fresh_launch {
                         self.cheats_used = false;
                     }
-                    if self.arcade_return.is_some() {
+                    if arcade_launch {
                         self.arcade_play_at = now;
                         // 核心这会儿才真正起跑：面板上投过的币从现在开始补给它，
                         // 先等它过完开机自检（那时机器还不收币）。
                         self.arcade_coin_at = now.saturating_add(ARCADE_COIN_DELAY_MS);
                     }
                 }
-                started.then(|| Phase::Playing {
-                    cart: std::mem::take(cart),
-                })
+                if !started {
+                    None
+                } else if !arcade_launch {
+                    Some(Phase::Playing {
+                        cart: std::mem::take(cart),
+                    })
+                } else {
+                    // 街机：100% 后先停 300ms，再花 420ms 放大 CRT；放大
+                    // 结束才把输入交给游戏。
+                    let z = match self.arcade_launch_zoom {
+                        None => Some(-ARCADE_LAUNCH_READY_HOLD),
+                        Some(z) => {
+                            let z = z + dt;
+                            if z >= ARCADE_LAUNCH_ZOOM_SECS {
+                                None
+                            } else {
+                                Some(z)
+                            }
+                        }
+                    };
+                    self.arcade_launch_zoom = z;
+                    if z.is_none() {
+                        Some(Phase::Playing {
+                            cart: std::mem::take(cart),
+                        })
+                    } else {
+                        None
+                    }
+                }
             }
             Phase::Ejecting { t, .. } => {
                 if self.screen <= 0.0 {
@@ -15348,6 +15400,21 @@ impl App {
 
     pub fn game_ready(&self) -> bool {
         self.game_ready
+    }
+
+    /// 街机游戏的大屏矩形。开局放大和之后的游戏画面共用同一块 600×450，
+    /// 避免从柜内 CRT 放大到 600×450 后又跳回满屏。
+    pub fn arcade_game_rect(&self) -> Option<[f32; 4]> {
+        if self.arcade_return.is_none()
+            || !matches!(
+                self.phase,
+                Phase::Playing { .. } | Phase::Polaroids { .. }
+            )
+            || self.tate()
+        {
+            return None;
+        }
+        Some([60.0, 20.0, 600.0, 450.0])
     }
 
     pub fn game_visible(&self) -> bool {
@@ -16352,87 +16419,17 @@ impl App {
                 return;
             }
             Phase::Inserting {
-                cart, resumed, t, ..
+                cart,
+                resumed,
+                t,
+                core_ready,
+                ..
             } => {
-                // 街机不是卡带：不画"卡带滑入 + 机种牌"，只做 180ms 的黑场 +
-                // 顶部一条 accent 闪（等价于 CRT 消磁），然后交给 `chrome` 起亮。
-                if self.arcade_return.is_some() {
-                    // 和街机界面同一支红强调（原来是机种青绿，和新的纸白柜不搭）。
-                    let accent = slot_ui::switch_style::accent();
-                    let elapsed = *t;
-                    let open = ease(self.seat());
-                    out.push(Draw::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: OUT_W as f32,
-                        h: OUT_H as f32,
-                        colour: [0.0, 0.0, 0.0, 1.0],
-                    });
-                    out.push(Draw::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: OUT_W as f32,
-                        h: 3.0,
-                        colour: [
-                            accent[0] as f32 / 255.0,
-                            accent[1] as f32 / 255.0,
-                            accent[2] as f32 / 255.0,
-                            open,
-                        ],
-                    });
-                    // 载入条：核心装 ROM 的时候这里是唯一反馈。
-                    // 进度是"爬升"的（0.73 s 内到 95%），核心就绪那一刻相位直接
-                    // 换到 Playing，所以不会停在 95%；流光表示它还在干活。
-                    let track = slot_ui::cabinet::Rect::new(180.0, 296.0, 360.0, 6.0);
-                    let track_colour = switch_colour(slot_ui::switch_style::surface_border());
-                    out.push(Draw::Rect {
-                        x: track.x,
-                        y: track.y,
-                        w: track.w,
-                        h: track.h,
-                        colour: track_colour,
-                    });
-                    let fill = ((elapsed / crate::app::INSERT_S) * 0.95).clamp(0.0, 0.95);
-                    let accent_f = [
-                        accent[0] as f32 / 255.0,
-                        accent[1] as f32 / 255.0,
-                        accent[2] as f32 / 255.0,
-                        1.0,
-                    ];
-                    if fill > 0.0 {
-                        out.push(Draw::Rect {
-                            x: track.x,
-                            y: track.y,
-                            w: track.w * fill,
-                            h: track.h,
-                            colour: accent_f,
-                        });
-                        // 流光：沿已填充部分来回扫，证明没有卡死。
-                        let span = track.w * fill;
-                        let sweep = 56.0_f32;
-                        if span > sweep {
-                            let travel = (span - sweep).max(1.0);
-                            let phase = (self.now() as f32 / 900.0).fract();
-                            let x = track.x + (phase * travel).min(travel);
-                            out.push(Draw::Rect {
-                                x,
-                                y: track.y,
-                                w: sweep,
-                                h: track.h,
-                                colour: [1.0, 1.0, 1.0, 0.22],
-                            });
-                        }
-                    }
-                    if let Some((tex, w, h)) = self.arcade_faces.loading {
-                        out.push(Draw::Tex {
-                            x: track.x + (track.w - w as f32) / 2.0,
-                            y: track.y - h as f32 - 12.0,
-                            w: w as f32,
-                            h: h as f32,
-                            tex,
-                            alpha: 1.0,
-                        });
-                    }
+                // 街机开局仍留在机台页：左侧 CRT 载入，右侧压暗；核心
+                // ready 后 `draw_arcade_launch` 再把柜内屏幕放大。
+                if let Some(screen) = self.arcade_return.as_ref() {
+                    self.draw_arcade_screen(screen, out);
+                    self.draw_arcade_launch(out, screen, *t, *core_ready);
                     self.hud.draw(out);
                     return;
                 }
@@ -16470,6 +16467,25 @@ impl App {
             Phase::Playing { cart } if self.screen < 1.0 => self.chrome(cart, 0.0, out),
             Phase::Playing { .. } => {
                 self.push_game(out);
+                if let Some([x, y, w, h]) = self.arcade_game_rect() {
+                    // The game is rendered into this 600×450 target; a thin
+                    // edge keeps the dark surround reading as a bezel.
+                    let edge = switch_colour(slot_ui::switch_style::surface_border());
+                    for (bx, by, bw, bh) in [
+                        (x, y, w, 1.0),
+                        (x, y + h - 1.0, w, 1.0),
+                        (x, y, 1.0, h),
+                        (x + w - 1.0, y, 1.0, h),
+                    ] {
+                        out.push(Draw::Rect {
+                            x: bx,
+                            y: by,
+                            w: bw,
+                            h: bh,
+                            colour: edge,
+                        });
+                    }
+                }
                 if self.arcade_playing() {
                     self.draw_arcade_plaque(out);
                 }
@@ -21903,6 +21919,178 @@ impl App {
         let Phase::Arcade { screen } = &self.phase else {
             return;
         };
+        self.draw_arcade_screen(screen, out);
+    }
+
+    /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
+    /// 换成载入玻璃，右侧压暗。核心 ready 后先用选中封面把 CRT 推到
+    /// 600×450，再交给 `Playing` 的游戏画面。
+    fn draw_arcade_launch(
+        &self,
+        out: &mut Vec<Draw>,
+        screen: &crate::arcade::ArcadeScreen,
+        started: f32,
+        core_ready: bool,
+    ) {
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+            1.0,
+        ];
+        let kind = if screen.platform == Platform::Neogeo {
+            slot_ui::cabinet::CabinetKind::Neogeo
+        } else {
+            slot_ui::cabinet::CabinetKind::Arcade
+        };
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
+        let parts = slot_ui::cabinet::preview_parts(cabinet, kind);
+        let screen_rect = parts.screen;
+
+        // The rest of the rack recedes while the CRT boots.
+        out.push(Draw::Rect {
+            x: 348.0,
+            y: 44.0,
+            w: 364.0,
+            h: 396.0,
+            colour: [0.0, 0.0, 0.0, 0.45],
+        });
+
+        if let Some(z) = self.arcade_launch_zoom.filter(|z| *z > 0.0) {
+            let p = (z / ARCADE_LAUNCH_ZOOM_SECS).clamp(0.0, 1.0);
+            let k = ease(p);
+            out.push(Draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: OUT_W as f32,
+                h: OUT_H as f32,
+                colour: [0.0, 0.0, 0.0, 0.55 * k],
+            });
+            let x = parts.screen.x + (60.0 - parts.screen.x) * k;
+            let y = parts.screen.y + (20.0 - parts.screen.y) * k;
+            let w = parts.screen.w + (600.0 - parts.screen.w) * k;
+            let h = parts.screen.h + (450.0 - parts.screen.h) * k;
+            if let Some((tex, _, _)) = self.arcade_faces.crt {
+                out.push(Draw::Tex {
+                    x,
+                    y,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            } else {
+                out.push(Draw::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    colour: [0.05, 0.07, 0.08, 1.0],
+                });
+            }
+            // A thin printed edge so the growing screen still reads as glass.
+            for (x0, y0, w0, h0) in [
+                (x, y, w, 2.0),
+                (x, y + h - 2.0, w, 2.0),
+                (x, y, 2.0, h),
+                (x + w - 2.0, y, 2.0, h),
+            ] {
+                out.push(Draw::Rect {
+                    x: x0,
+                    y: y0,
+                    w: w0,
+                    h: h0,
+                    colour: [0xE6 as f32 / 255.0, 0xDE as f32 / 255.0, 0xCB as f32 / 255.0, 0.85],
+                });
+            }
+            return;
+        }
+
+        // Loading glass. The bar creeps to 85% while the core is not ready;
+        // the phase flips to 100% only when it reports ready.
+        out.push(Draw::Rect {
+            x: screen_rect.x,
+            y: screen_rect.y,
+            w: screen_rect.w,
+            h: screen_rect.h,
+            colour: [0.027, 0.063, 0.080, 1.0],
+        });
+        let mut sy = screen_rect.y + 3.0;
+        while sy < screen_rect.bottom() {
+            out.push(Draw::Rect {
+                x: screen_rect.x,
+                y: sy,
+                w: screen_rect.w,
+                h: 1.0,
+                colour: [0.0, 0.0, 0.0, 0.16],
+            });
+            sy += 4.0;
+        }
+        let progress = if core_ready && self.arcade_launch_zoom.is_none() {
+            0.85
+        } else if core_ready {
+            1.0
+        } else {
+            (started / crate::app::INSERT_S * 0.85).clamp(0.0, 0.85)
+        };
+        let bar = slot_ui::cabinet::Rect::new(
+            screen_rect.x + 22.0,
+            screen_rect.y + screen_rect.h - 36.0,
+            (screen_rect.w - 44.0).max(1.0),
+            5.0,
+        );
+        out.push(Draw::Rect {
+            x: bar.x,
+            y: bar.y,
+            w: bar.w,
+            h: bar.h,
+            colour: [0.12, 0.16, 0.17, 1.0],
+        });
+        if progress > 0.0 {
+            out.push(Draw::Rect {
+                x: bar.x,
+                y: bar.y,
+                w: bar.w * progress,
+                h: bar.h,
+                colour: accent_f,
+            });
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.title {
+            let max_w = (screen_rect.w - 22.0).max(1.0);
+            let scale = (max_w / w as f32).min(1.0);
+            let tw = w as f32 * scale;
+            let th = h as f32 * scale;
+            out.push(Draw::Tex {
+                x: screen_rect.x + (screen_rect.w - tw) / 2.0,
+                y: screen_rect.y + 30.0,
+                w: tw,
+                h: th,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if let Some((tex, w, h)) = self.arcade_faces.loading {
+            let max_w = (screen_rect.w - 22.0).max(1.0);
+            let scale = (max_w / w as f32).min(1.0);
+            let tw = w as f32 * scale;
+            let th = h as f32 * scale;
+            out.push(Draw::Tex {
+                x: screen_rect.x + (screen_rect.w - tw) / 2.0,
+                y: bar.y - th - 8.0,
+                w: tw,
+                h: th,
+                tex,
+                alpha: 0.75,
+            });
+        }
+    }
+
+    fn draw_arcade_screen(
+        &self,
+        screen: &crate::arcade::ArcadeScreen,
+        out: &mut Vec<Draw>,
+    ) {
         // The arcade screen uses the console's own accent (the alert red) and
         // ground instead of the coin-op teal: one palette for the whole UI.
         let accent = slot_ui::switch_style::accent();
@@ -22025,7 +22213,7 @@ impl App {
                         colour: [0.0, 0.0, 0.0, 0.45],
                     });
                 };
-                if self.arcade_view().map(|view| view.free_play).unwrap_or(false) {
+                if self.arcade_view_for(screen).free_play {
                     // 免费游玩：CRT 上只说「免费游玩」，别再闪「投币」——
                     // 一边说免费一边要钱是同一个开关的自相矛盾。
                 } else if let Some((tex, w, h)) = self.arcade_faces.insert_coin {
@@ -22064,7 +22252,7 @@ impl App {
                         });
                     }
                 }
-                if self.arcade_view().map(|view| view.free_play).unwrap_or(false) {
+                if self.arcade_view_for(screen).free_play {
                     if let Some((tex, w, h)) = self.arcade_faces.free_play {
                         let (x, y) = (
                             parts.screen.right() - w as f32 - 6.0,
@@ -22102,7 +22290,7 @@ impl App {
         }
         let stage = screen.stage();
         let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
-        let carousel_view = self.arcade_view().map(|view| view.carousel).unwrap_or_default();
+        let carousel_view = self.arcade_view_for(screen).carousel;
         let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0, 150.0, 200.0);
         let selected_face = self
             .arcade_faces
@@ -22454,7 +22642,7 @@ impl App {
 
         // X 筛选弹窗：整屏压暗，叠 680×456 卡 + 8 张封面卡。弹窗自己的
         // 页脚已经烘在脸里，所以这里不再画主界面底栏。
-        if let Some(modal) = self.arcade_view().and_then(|view| view.modal) {
+        if let Some(modal) = self.arcade_view_for(screen).modal {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
@@ -27343,6 +27531,49 @@ mod arcade_key_tests {
     }
 
     #[test]
+    fn an_arcade_game_uses_the_same_600x450_frame_as_the_zoom() {
+        let mut app = cabinet_app();
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
+        app.phase = Phase::Playing {
+            cart: "dino".to_string(),
+        };
+        assert_eq!(app.arcade_game_rect(), Some([60.0, 20.0, 600.0, 450.0]));
+        // TATE boards keep the pipeline's portrait letterboxing; stretching
+        // their rotated frame into a 600×450 landscape would squash them.
+        app.set_core_rotation(Some(1));
+        assert_eq!(app.arcade_game_rect(), None);
+        app.phase = Phase::Shelf;
+        assert_eq!(app.arcade_game_rect(), None);
+    }
+
+    #[test]
+    fn a_cabinet_launch_holds_ready_then_zooms_for_420ms() {
+        let mut app = cabinet_app();
+        app.arcade_return = Some(crate::arcade::ArcadeScreen::new(Platform::Arcade));
+        app.phase = Phase::Inserting {
+            cart: "dino".to_string(),
+            t: crate::app::INSERT_S,
+            core_ready: true,
+            resumed: false,
+            clean: false,
+        };
+
+        app.update(0.0);
+        assert_eq!(app.arcade_launch_zoom, Some(-ARCADE_LAUNCH_READY_HOLD));
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+
+        app.update(0.30);
+        assert_eq!(app.arcade_launch_zoom, Some(0.0));
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+
+        app.update(0.22);
+        assert!(matches!(app.phase, Phase::Inserting { .. }));
+        app.update(0.21);
+        assert!(matches!(app.phase, Phase::Playing { .. }));
+        assert!(app.arcade_launch_zoom.is_none());
+    }
+
+    #[test]
     fn the_marquee_uses_the_chinese_table_but_the_info_card_does_not() {
         let mut app = cabinet_app();
         app.arcade_boards = vec![cart(Platform::Arcade, "nbbatman")];
@@ -27998,8 +28229,8 @@ mod arcade_key_tests {
         let fill_at = |out: &[Draw]| {
             out.iter()
                 .filter_map(|draw| match draw {
-                    // The track itself is 360 wide; the fill is what grows.
-                    Draw::Rect { w, h, .. } if (*h - 6.0).abs() < 0.01 && *w < 359.0 => Some(*w),
+                    // The CRT track is about 180 wide; the fill is what grows.
+                    Draw::Rect { w, h, .. } if (*h - 5.0).abs() < 0.01 && *w < 179.0 => Some(*w),
                     _ => None,
                 })
                 .next()
@@ -28019,9 +28250,9 @@ mod arcade_key_tests {
             "the loading label was not drawn"
         );
         let early = fill_at(&out).expect("no loading track");
-        assert!(early > 0.0 && early < 360.0, "fill {early} is not partial");
+        assert!(early > 0.0 && early < 180.0, "fill {early} is not partial");
 
-        // A slower core (still loading past INSERT_S) keeps filling to ~95 %.
+        // A slower core (still loading past INSERT_S) keeps filling to ~85 %.
         app.phase = Phase::Inserting {
             cart: "dino".to_string(),
             t: 2.0,
@@ -28032,7 +28263,7 @@ mod arcade_key_tests {
         let out = frame(&mut app);
         let late = fill_at(&out).expect("no loading track");
         assert!(late > early, "the bar did not grow: {early} -> {late}");
-        assert!(late < 360.0, "the bar must not claim to be finished");
+        assert!(late < 180.0, "the bar must not claim to be finished");
 
         // A cartridge insert has its own feedback and no loading bar.
         app.arcade_return = None;
@@ -28144,7 +28375,11 @@ mod arcade_key_tests {
             app.draw(&mut out);
             out.iter()
                 .filter(|draw| match draw {
-                    Draw::Rect { colour, .. } => colour[3] > 0.05,
+                    Draw::Rect { w, h, colour, .. } => {
+                        colour[3] > 0.05
+                            && !(*w <= 1.1 && *h >= 449.0)
+                            && !(*h <= 1.1 && *w >= 599.0)
+                    }
                     _ => false,
                 })
                 .count()
