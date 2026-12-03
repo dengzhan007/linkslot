@@ -36,6 +36,7 @@ mod rebuild;
 mod refusal;
 pub mod search;
 pub mod service_dialog;
+pub mod service_panel;
 mod shelf;
 mod shelf_header;
 mod shell;

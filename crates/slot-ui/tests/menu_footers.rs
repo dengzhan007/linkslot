@@ -43,6 +43,7 @@ fn the_wifi_footer_is_a_keycap_bar() {
         radio_on: true,
         radio_known: true,
         auto_off_label: "10 分钟",
+        prompt: None,
     };
     let face = wifi_panel(&view, Language::ZhCn);
     // The old footer was one dim sentence (#8E8E96-ish): no cream pixels at all.

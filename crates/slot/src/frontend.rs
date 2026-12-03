@@ -1153,18 +1153,6 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
-        // 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
-        let service_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.arcade.service.close")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.service.choose")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.service.pages")),
-            ],
-        );
-        self.session
-            .app_mut()
-            .set_service_legend_faces(service_left, Vec::new());
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
@@ -1637,18 +1625,6 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
-        // 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
-        let service_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.arcade.service.close")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.service.choose")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.service.pages")),
-            ],
-        );
-        self.session
-            .app_mut()
-            .set_service_legend_faces(service_left, Vec::new());
         let transfer_left = sized_legend_faces(
             compositor,
             &[
@@ -2248,7 +2224,7 @@ impl Frontend {
         }
     }
 
-    /// 服务门的文字纹理：视图不变就复用，变了才重建（同 `sync_arcade`）。
+    /// 服务门整页贴图：视图不变就复用，变了才重建（同 `sync_arcade`）。
     fn sync_service(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().service_view();
         if view.is_none() {
@@ -2262,38 +2238,12 @@ impl Frontend {
         let Some(view) = view else {
             return;
         };
-        let ink = [236, 238, 242];
-        let dim = [150, 156, 168];
-        let mut faces = crate::app::ServiceFaces::default();
-        if let Some(face) = arcade_text_face(&view.title, 420, 20, 15.0, ink) {
-            faces.title = Some(upload_sized(compositor, &mut self.service_texs, face));
-        }
-        for row in &view.rows {
-            if let Some(face) = arcade_text_face(row, 560, 16, 13.0, ink) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
-                faces.rows.push((tex, w, h));
-            }
-        }
-        if let Some(note) = &view.note {
-            if let Some(face) = arcade_text_face(note, 560, 16, 12.0, dim) {
-                faces.note = Some(upload_sized(compositor, &mut self.service_texs, face));
-            }
-        }
-        if let Some(confirm) = &view.confirm {
-            // The confirmation is its own modal face (dim + rounded card +
-            // selected capsule + keycap bar), so it is baked whole instead of
-            // being hand-built from rects on the door page.
-            let face = slot_ui::service_dialog::service_confirm_face(
-                &slot_ui::service_dialog::ServiceConfirmView {
-                    question: &confirm.question,
-                    choices: &confirm.choices,
-                    selected: view.focus,
-                },
-                self.session.app().language(),
-            );
-            faces.confirm_dialog = Some(upload_sized(compositor, &mut self.service_texs, face));
-        }
-        self.session.app_mut().set_service_faces(faces);
+        let lang = self.session.app().language();
+        let face = slot_ui::service_panel::service_page_face(&view, lang);
+        let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
+        self.session
+            .app_mut()
+            .set_service_faces(crate::app::ServiceFaces { page: Some((tex, w, h)) });
         self.service_shown = Some(view);
     }
 

@@ -204,13 +204,11 @@ fn the_door_opens_only_from_the_pcb_rack() {
     assert!(!door_opens(ArcadeStage::Attract), "attract 中不该开门");
 }
 
-// ---------------------------------------------------------------- ⑤ dirty 只有一个来源
+// ---------------------------------------------------------------- ⑤ dirty 来源
 
-/// 翻页、移焦点、在只读页按 A 都不许置 `dirty`；只有 `Overview` 的 FREE PLAY 会。
-///
-/// `dirty` 一旦被别处置真，用户会被无关操作弹"要保存吗"，而保存的其实什么都没改。
+/// 翻页、移焦点、在只读页按 A 都不许置 `dirty`；只有三枚开关与 DIP 会。
 #[test]
-fn only_the_free_play_row_dirties_the_door() {
+fn only_the_switches_and_dip_dirty_the_door() {
     let mut door = state(Records::default());
     assert!(!door.dirty);
 
@@ -227,16 +225,21 @@ fn only_the_free_play_row_dirties_the_door() {
         door.next_page();
     }
 
-    // 回 Overview 翻 FREE PLAY：这才是唯一会脏的操作。
+    // 回 Overview：三枚开关各翻一次，每次都应当置 dirty。
     while door.page != ServicePage::Overview {
         door.prev_page();
     }
-    let before = door.free_play();
-    door.focus = OVERVIEW_FREE_PLAY_ROW;
-    let leave = door.activate();
-    assert!(!leave, "Overview 按 A 只是翻开关，不该离开");
-    assert_ne!(door.free_play(), before, "FREE PLAY 没被翻转");
-    assert!(door.dirty, "翻了 FREE PLAY 却没置 dirty");
+    for (row, label) in [
+        (OVERVIEW_FREE_PLAY_ROW, "免费游玩"),
+        (OVERVIEW_AUTO_LOAD_ROW, "自动加载存档"),
+        (OVERVIEW_AUTO_SAVE_ROW, "退出保存存档"),
+    ] {
+        door.focus = row;
+        let leave = door.activate();
+        assert!(!leave, "Overview 按 A 只是翻开关，不该离开");
+        assert!(door.dirty, "翻了「{label}」却没置 dirty");
+        door.dirty = false;
+    }
 }
 
 /// 只读页没有可执行行；`Overview` / `Board` 各一行，`Dip` 有多少开关多少行。

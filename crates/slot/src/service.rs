@@ -297,22 +297,20 @@ pub fn door_opens(stage: ArcadeStage) -> bool {
     stage == ArcadeStage::Main
 }
 
-/// `Overview` 页印出来的行数：核心 / BIOS / FREE PLAY / 自动读档 / 退出存档 / JAMMA。
-pub const OVERVIEW_ROWS: usize = 6;
-/// 其中可操作的三行：FREE PLAY、自动读档、退出存档。
-pub const OVERVIEW_FREE_PLAY_ROW: usize = 2;
-pub const OVERVIEW_AUTO_LOAD_ROW: usize = 3;
-pub const OVERVIEW_AUTO_SAVE_ROW: usize = 4;
-/// `Board` 页印出来的行数：基板 / 标题 / 系统 / 开机次数 / 上次开机 / 退板。
-pub const BOARD_ROWS: usize = 6;
-/// 其中唯一可操作的那行（退板）是最后一行。
-pub const BOARD_EJECT_ROW: usize = BOARD_ROWS - 1;
+/// `Overview` 页的三枚开关：免费游玩 / 自动加载存档 / 退出保存存档。
+pub const OVERVIEW_ROWS: usize = 3;
+pub const OVERVIEW_FREE_PLAY_ROW: usize = 0;
+pub const OVERVIEW_AUTO_LOAD_ROW: usize = 1;
+pub const OVERVIEW_AUTO_SAVE_ROW: usize = 2;
+/// `Board` 页只有一行可操作：关闭服务门。
+pub const BOARD_ROWS: usize = 1;
+pub const BOARD_CLOSE_ROW: usize = 0;
 
 /// 门的运行态。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ServiceState {
     pub page: ServicePage,
-    /// 有未保存改动（只有 FREE PLAY 会置真）。
+    /// 有未保存改动（三个开关或 DIP 会置真）。
     pub dirty: bool,
     /// 当前页的焦点行。
     pub focus: usize,
@@ -361,33 +359,20 @@ impl ServiceState {
         self.focus = (((self.focus as i32 + delta) % rows + rows) % rows) as usize;
     }
 
-    /// 当前页印出来的行数（光标能走到每一行）。
-    ///
-    /// 这里返回的是**打印出来的行数**，不是"可执行行数"：页面把整页都画出来，
-    /// 光标框也画在其中的某一行上，所以光标必须能停在每一行；哪一行真的能做
-    /// 事由 [`ServiceState::activate`] 判断。以前这里对 `Board`/`Overview` 都
-    /// 返回 1，结果光标永远停在第一行（基板 / 核心），按 A 却执行了第三行/最后
-    /// 一行的动作——看着像"按 A 就退出去、光标还动不了"。
+    /// 当前页的可操作行数。只读信息不再进光标链：概览 3 个开关、基板 1 行
+    /// （关闭服务门）、DIP 有多少位多少行、BIOS / 核心 0 行。
     pub fn rows(&self) -> usize {
         match self.page {
             ServicePage::Overview => OVERVIEW_ROWS,
             ServicePage::Board => BOARD_ROWS,
             ServicePage::Dip => self.dips().map_or(0, |dips| dips.len()),
-            _ => 0,
+            ServicePage::Bios | ServicePage::Core => 0,
         }
     }
 
-    /// 焦点这一行是不是可执行的（只读行按 A 什么也不做）。
+    /// 焦点这一行是不是可执行的（只读页没有焦点行）。
     pub fn focus_is_actionable(&self) -> bool {
-        match self.page {
-            ServicePage::Overview => matches!(
-                self.focus,
-                OVERVIEW_FREE_PLAY_ROW | OVERVIEW_AUTO_LOAD_ROW | OVERVIEW_AUTO_SAVE_ROW
-            ),
-            ServicePage::Board => self.focus == BOARD_EJECT_ROW,
-            ServicePage::Dip => self.focus < self.rows(),
-            _ => false,
-        }
+        self.rows() > 0 && self.focus < self.rows()
     }
 
     /// 这块板的 DIP 开关值，一位一个开关。`None` = 还没启动过，核心还没报过
@@ -416,10 +401,9 @@ impl ServiceState {
         self.dirty = true;
     }
 
-    /// A：执行焦点行。返回 `true` 表示"要离开门"（退板）。
+    /// A：执行焦点行。返回 `true` 表示"要离开门"（关闭服务门）。
     ///
-    /// 只读行（基板 / 标题 / 系统 / 开机次数 / 上次开机 / 核心 / BIOS）按 A
-    /// **什么也不做**：光标停在哪儿就只执行那一行，不再"按 A 一律退板"。
+    /// 只读页（BIOS / 核心）没有焦点行，按 A **什么也不做**。
     pub fn activate(&mut self) -> bool {
         match self.page {
             // Overview 的三个开关：FREE PLAY / 自动读档 / 退出存档。翻转即 dirty。
@@ -433,8 +417,8 @@ impl ServiceState {
                 self.dirty = true;
                 false
             }
-            // 退板：交给 app 关掉门并回 PCB 架。
-            ServicePage::Board => self.focus == BOARD_EJECT_ROW,
+            // 关闭门：交给 app 保存并回 PCB 架。
+            ServicePage::Board => self.focus == BOARD_CLOSE_ROW,
             // DIP：翻焦点那一格开关。
             ServicePage::Dip => {
                 self.toggle_dip();
@@ -473,6 +457,11 @@ impl ServiceState {
         self.confirm
             .and_then(|choice| CONFIRM_CHOICES.iter().position(|c| *c == choice))
             .unwrap_or(0)
+    }
+
+    /// 确认框当前选中的第几项（`service_view` 用它画高亮，而不是复用行焦点）。
+    pub fn confirm_index(&self) -> usize {
+        self.confirm_at()
     }
 
     /// 确认框里按 A。返回 `Some(true/false)` = 是否保存后关闭；`None` = 留在门里。
@@ -560,54 +549,67 @@ mod tests {
     }
 
     #[test]
-    fn the_focus_can_walk_every_printed_row() {
+    fn the_focus_walks_only_actionable_rows() {
         let mut door = state();
-        // Overview 印 6 行，光标要能走满一圈。
         assert_eq!(door.page, ServicePage::Overview);
         assert_eq!(door.rows(), OVERVIEW_ROWS);
-        for want in [1usize, 2, 3, 4, 5, 0] {
+        for want in [1usize, 2, 0] {
             door.move_focus(1);
             assert_eq!(door.focus, want, "Overview 光标走不动");
         }
-        // Board 印 6 行，同样要能走满一圈。
+        // 基板页只有一行：焦点不能离开「关闭服务门」。
         door.next_page();
         assert_eq!(door.page, ServicePage::Board);
         assert_eq!(door.rows(), BOARD_ROWS);
-        for want in [1usize, 2, 3, 4, 5, 0] {
-            door.move_focus(1);
-            assert_eq!(door.focus, want, "Board 光标走不动");
-        }
-        door.move_focus(-1);
-        assert_eq!(door.focus, BOARD_EJECT_ROW, "↑ 从第一行绕到退板");
+        assert_eq!(door.focus, 0);
+        door.move_focus(1);
+        assert_eq!(door.focus, BOARD_CLOSE_ROW, "Board 只有一行");
+        // 只读页没有行，移焦点也不动。
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Bios);
+        assert_eq!(door.rows(), 0);
+        door.move_focus(1);
+        assert_eq!(door.focus, 0, "BIOS 页不该有焦点行");
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Core);
+        assert_eq!(door.rows(), 0);
     }
 
-    /// 只读行按 A 什么也不做——尤其是**不能**把「基板」页的 A 当成退板。
+    /// 基板页唯一的一行就是关闭服务门；按 A 离开门，但绝不置 dirty。
     #[test]
-    fn only_the_eject_row_leaves_the_board_page() {
+    fn the_board_page_closes_on_its_only_row() {
         let mut door = state();
         door.next_page(); // Board
         assert_eq!(door.page, ServicePage::Board);
+        assert_eq!(door.rows(), BOARD_ROWS);
         for row in 0..BOARD_ROWS {
             door.focus = row;
-            let leaves = door.activate();
             assert_eq!(
-                leaves,
-                row == BOARD_EJECT_ROW,
-                "第 {row} 行的 A 行为不对（只有退板该离开门）"
+                door.activate(),
+                row == BOARD_CLOSE_ROW,
+                "第 {row} 行的 A 行为不对（只有关闭服务门该离开）"
             );
-            assert!(!door.dirty, "基板页任何一个 A 都不该置 dirty");
+            assert!(!door.dirty, "基板页的 A 不该置 dirty");
         }
     }
 
-    /// Overview 的三个开关各自只在自己那一行生效，只读行按 A 什么都不做。
+    /// Overview 的三枚开关各自只在自己那一行生效；每行都可执行。
     #[test]
     fn the_overview_switches_only_fire_on_their_own_row() {
         let mut door = state();
         for row in 0..OVERVIEW_ROWS {
             door.focus = row;
-            let before = (door.records.free_play, door.records.auto_load, door.records.auto_save);
+            let before = (
+                door.records.free_play,
+                door.records.auto_load,
+                door.records.auto_save,
+            );
             door.activate();
-            let after = (door.records.free_play, door.records.auto_load, door.records.auto_save);
+            let after = (
+                door.records.free_play,
+                door.records.auto_load,
+                door.records.auto_save,
+            );
             match row {
                 OVERVIEW_FREE_PLAY_ROW => assert_eq!(
                     (before.0, after.0),
@@ -620,13 +622,10 @@ mod tests {
                 OVERVIEW_AUTO_SAVE_ROW => {
                     assert_eq!(after, (before.0, before.1, !before.2), "退出存档该翻")
                 }
-                _ => assert_eq!(after, before, "只读行（{row}）不该动任何开关"),
+                _ => unreachable!("Overview 只有三枚开关"),
             }
-            assert_eq!(
-                door.dirty,
-                door.focus_is_actionable(),
-                "第 {row} 行的 dirty 与可操作性不一致"
-            );
+            assert!(door.focus_is_actionable(), "第 {row} 行应当可执行");
+            assert!(door.dirty, "第 {row} 行翻转后应当置 dirty");
             door.dirty = false;
         }
     }
@@ -640,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn the_free_play_toggle_is_the_only_dirty_source() {
+    fn only_the_switches_and_dip_dirty_the_door() {
         let mut door = state();
         door.next_page();
         door.next_page();
@@ -656,12 +655,31 @@ mod tests {
         door.activate();
         assert!(!door.dirty);
 
-        // 唯一的 dirty 来源：Overview 那三个开关。
+        // 三枚开关每一枚都能置 dirty。
         door.page = ServicePage::Overview;
-        door.focus = OVERVIEW_FREE_PLAY_ROW;
+        for row in [OVERVIEW_FREE_PLAY_ROW, OVERVIEW_AUTO_LOAD_ROW, OVERVIEW_AUTO_SAVE_ROW] {
+            door.focus = row;
+            door.activate();
+            assert!(door.dirty, "第 {row} 行翻转后应当置 dirty");
+            door.dirty = false;
+        }
+    }
+
+    /// 确认框的高亮跟着 `move_confirm` 走，不能复用行焦点（行焦点在开门时已复位）。
+    #[test]
+    fn the_confirm_cursor_is_independent_of_the_row_focus() {
+        let mut door = state();
+        door.focus = OVERVIEW_AUTO_SAVE_ROW;
         door.activate();
-        assert!(door.dirty);
-        assert!(door.free_play(), "默认投币，翻一次就变免费游玩");
+        assert!(!door.request_close());
+        assert_eq!(door.focus, 0, "打开确认时行焦点应当复位");
+        assert_eq!(door.confirm_index(), 0, "默认停在保存并关闭");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 1, "→ 应当到放弃");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 2, "→ 应当到取消");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 0, "→ 从取消绕回保存并关闭");
     }
 
     #[test]

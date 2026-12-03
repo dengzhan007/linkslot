@@ -68,6 +68,14 @@ pub(crate) enum MenuIcon {
     /// GBA / GB shader: wide vs tall screen, same scanline family.
     ShaderGba,
     ShaderGb,
+    /// Arcade service door: free play is a coin/token.
+    Coin,
+    /// Arcade service door: leave the board / close the door.
+    Eject,
+    /// Arcade service door: a core or BIOS chip.
+    Chip,
+    /// Arcade service door: a DIP bank.
+    Dip,
 }
 
 /// The small 6-9px badge drawn at the bottom-right of the glyph.
