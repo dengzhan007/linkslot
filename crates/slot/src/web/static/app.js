@@ -557,6 +557,25 @@
     }
   }
 
+  // Batch pack installs reuse one progress overlay; only its title/file line
+  // changes between files. Keep the bar itself where the last upload left it
+  // and reset it explicitly when the next file starts.
+  function setUploadLabels(title, fileLabel) {
+    if (state.uploadInline) {
+      var row = inlineUploadRow();
+      if (!row) return;
+      var label = row.querySelector('[data-upload-title]');
+      if (label) label.textContent = title || t('web.upload.uploading');
+      var file = row.querySelector('[data-upload-file]');
+      if (file) file.textContent = fileLabel || '';
+      return;
+    }
+    if ($('uploadProgressTitle')) {
+      $('uploadProgressTitle').textContent = title || t('web.upload.uploading');
+    }
+    if ($('uploadProgressFile')) $('uploadProgressFile').textContent = fileLabel || '';
+  }
+
   function endUpload() {
     var inline = state.uploadInline;
     state.uploadBusy = false;
@@ -11582,7 +11601,15 @@
   }
 
   function installPackFile(file) {
-    return uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null);
+    // The bar is the actual byte upload; the server-side unzip/validation
+    // finishes after the XHR has already hit 100%.
+    return uploadWithProgress(
+      'POST',
+      '/api/packs/install',
+      file,
+      'application/zip',
+      setUploadProgress
+    );
   }
 
   function installPack() {
@@ -11597,6 +11624,7 @@
       return;
     }
     if (!validPackFile(file)) return;
+    if (!beginUpload(t('web.about.packsInstalling'), file.name)) return;
     var status = $('packStatus');
     if (status) {
       status.className = 'hint';
@@ -11621,6 +11649,7 @@
         loadPacks();
       })
       .then(function () {
+        endUpload();
         setPackBusy(false);
         if (input) input.value = '';
       });
@@ -11674,9 +11703,20 @@
     var ok = 0;
     var failed = [];
     var total = files.length;
+    if (!beginUpload(
+      t('web.about.packsBatchRunning', {
+        index: 1,
+        total: total,
+        name: files[0].name
+      }),
+      files[0].name
+    )) {
+      return;
+    }
     setPackBusy(true);
     var next = function (index) {
       if (index >= total) {
+        endUpload();
         if (status) {
           status.className = failed.length ? 'hint warn' : 'hint';
           status.textContent =
@@ -11701,6 +11741,15 @@
           name: file.name
         });
       }
+      setUploadLabels(
+        t('web.about.packsBatchRunning', {
+          index: index + 1,
+          total: total,
+          name: file.name
+        }),
+        file.name
+      );
+      setUploadProgress(0, file.size);
       if (!validPackFile(file)) {
         failed.push(file.name);
         return next(index + 1);
