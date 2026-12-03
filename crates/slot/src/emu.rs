@@ -1027,9 +1027,12 @@ impl Worker {
                         }
                         // A state transfer is a handful of large packets; if the
                         // peer never answers READY, repeat the same packets rather
-                        // than leaving the pair stuck at frame 0.
+                        // than leaving the pair stuck at frame 0.  Give a large
+                        // arcade state (KOV2's is ~380 KB) time to finish before
+                        // restarting it; a 1.2 s repeat could interleave a new
+                        // chunk 0 with the previous transfer.
                         if c.player() == 0 && !c.peer_ready() {
-                            if state_resent.elapsed() >= Duration::from_millis(1200) {
+                            if state_resent.elapsed() >= Duration::from_millis(3000) {
                                 if state_resends < 4 && !c.state_packets_to_resend().is_empty() {
                                     for p in c.state_packets_to_resend() {
                                         t.send(NETPACKET_RELIABLE, p);

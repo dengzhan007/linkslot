@@ -789,11 +789,13 @@ impl Session {
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} from the SEAT packet"
                 ));
-            } else if self.app.platform() == Platform::Fc && self.app.core() == Core::Nes {
-                // The host announces a four-pad room with SEAT before any cable
+            } else if self.app.four_pad_capable() {
+                // A four-pad host announces the room with SEAT before any cable
                 // traffic, but the frame can trail the accepted socket by a
                 // frame or two.  Hold the wire briefly instead of committing to
-                // the pair-wise path too early.
+                // the pair-wise path too early.  This used to be Famicom-only,
+                // so an Arcade joiner still set to 2P started a pair cable,
+                // ignored the host's SEAT and sat on the link page forever.
                 self.pending_seat = Some(PendingSeat {
                     client_id,
                     transport,

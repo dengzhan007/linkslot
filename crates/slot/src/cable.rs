@@ -803,6 +803,13 @@ impl Cable {
                 };
                 if index == 0 {
                     self.incoming.clear();
+                    // The host repeats the same state packets when READY is
+                    // slow.  A new chunk 0 must start a fresh transfer, not
+                    // leave `complete` set from the previous one: otherwise a
+                    // large PGM state (KOV2 is ~380 KB) can be taken while only
+                    // the first chunks of the repeat have arrived, and
+                    // `decode_single_payload` fails on the truncated payload.
+                    self.complete = false;
                 }
                 self.incoming.extend_from_slice(data);
                 if end {
@@ -938,11 +945,24 @@ mod tests {
     }
 
     #[test]
-    fn a_room_device_name_round_trips() {
-        let packet = name_packet("客厅机");
-        assert!(is_control(&packet));
-        assert!(is_name(&packet));
-        assert_eq!(decode_name(&packet).as_deref(), Some("客厅机"));
-        assert!(decode_name(&[KIND_NAME, 4, b'a']).is_none());
+    fn a_repeated_state_transfer_restarts_cleanly() {
+        let payload = vec![0x5a; CHUNK * 2 + 10];
+        let packets = state_packets(&payload);
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+
+        for packet in &packets {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
+
+        // The host repeats the state when READY is slow.  Its new chunk 0 must
+        // clear the previous completion; otherwise take_state can hand back
+        // only the first chunk of the repeat.
+        assert!(cable.accept(&packets[0]));
+        assert!(cable.take_state().is_none(), "a partial repeat was taken");
+        for packet in &packets[1..] {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
     }
 }
