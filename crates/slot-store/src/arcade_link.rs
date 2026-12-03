@@ -25,6 +25,9 @@ pub struct ArcadeLink {
     pub players: u8,
     /// Whether the driver hands over a complete save state.
     pub state: bool,
+    /// SHA-256 of the ROM file the list was measured against.  `None` keeps
+    /// the name-only behaviour for entries whose ROM was not available.
+    pub sha256: Option<[u8; 32]>,
 }
 
 
@@ -39,8 +42,14 @@ pub struct ArcadeLink {
 // Both use the same shape:
 //
 // ```json
-// { "schema": 1, "sets": [ { "set": "mslug", "players": 2, "verified": "2026-12-01" } ] }
+// { "schema": 1, "sets": [ { "set": "mslug", "players": 2,
+//   "sha256": "…64 hex…", "verified": "2026-12-01" } ] }
 // ```
+//
+// When an entry carries `sha256`, the installed ROM file must hash to that
+// value before a link may start; a replaced/re-packed revision is then refused
+// instead of inheriting the set's measured capability.  Entries without it
+// (the ROM was not at hand when the list was generated) stay name-only.
 //
 // The pack is the shipped list; the mod can add/override/disable it for a
 // development card.  `"disabled": true` removes a set instead of adding it.
@@ -85,9 +94,27 @@ struct LinkSet {
     /// that passes the soak has them, so the field is optional.
     #[serde(default)]
     state: Option<bool>,
+    /// SHA-256 (lower-case hex) of the ROM file this entry was measured on.
+    #[serde(default)]
+    sha256: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
     verified: String,
+}
+
+/// Parse a 64-char lower/upper-case hex SHA-256.
+fn parse_sha256(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (index, pair) in text.as_bytes().chunks_exact(2).enumerate() {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        digest[index] = ((high << 4) | low) as u8;
+    }
+    Some(digest)
 }
 
 impl ArcadeLinks {
@@ -106,6 +133,15 @@ impl ArcadeLinks {
 
     pub fn supports_two_player(&self, stem: &str) -> bool {
         self.sets.contains_key(stem)
+    }
+
+    /// Whether the local ROM file is the content this entry was measured on.
+    /// Entries without a digest accept any file with the right set name; a
+    /// digest on the entry makes the check strict.
+    pub fn accepts_digest(&self, stem: &str, digest: &[u8; 32]) -> bool {
+        self.sets
+            .get(stem)
+            .is_some_and(|link| link.sha256.map_or(true, |want| &want == digest))
     }
 
     /// Whether the cabinet really seats four players at once (a four-pad
@@ -170,11 +206,22 @@ impl ArcadeLinks {
                 }
                 continue;
             }
+            let sha256 = match set.sha256.as_deref() {
+                Some(text) => match parse_sha256(text) {
+                    Some(digest) => Some(digest),
+                    None => {
+                        eprintln!("slot: arcade link: {name}: bad sha256, set skipped");
+                        continue;
+                    }
+                },
+                None => None,
+            };
             self.sets.insert(
                 name.to_string(),
                 ArcadeLink {
                     players: set.players.clamp(1, 4),
                     state: set.state.unwrap_or(true),
+                    sha256,
                 },
             );
             added += 1;
@@ -277,6 +324,33 @@ mod tests {
         assert!(links.supports_two_player("kov"));
         assert!(links.supports_two_player("nbbatman"));
         assert!(!links.supports_two_player("sf2"));
+
+        let want = links.two_player("ffightj").unwrap().sha256.unwrap();
+        assert!(links.accepts_digest("ffightj", &want));
+        assert!(
+            !links.accepts_digest("ffightj", &[0u8; 32]),
+            "a different file must not inherit the entry"
+        );
+    }
+
+    #[test]
+    fn an_entry_without_a_digest_keeps_the_name_only_behaviour() {
+        let dir = tempfile::tempdir().unwrap();
+        pack_record(dir.path());
+        pack_file(dir.path(), r#"{"schema":1,"sets":[{"set":"oldgame","players":2}]}"#);
+        let links = ArcadeLinks::load(dir.path());
+        assert!(links.accepts_digest("oldgame", &[0u8; 32]));
+    }
+
+    #[test]
+    fn a_bad_digest_skips_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        pack_record(dir.path());
+        pack_file(
+            dir.path(),
+            r#"{"schema":1,"sets":[{"set":"badgame","players":2,"sha256":"not-a-sha"}]}"#,
+        );
+        assert!(!ArcadeLinks::load(dir.path()).supports_two_player("badgame"));
     }
 
     /// The mod overrides the pack, and `disabled` removes a set.
@@ -348,6 +422,7 @@ mod tests {
         assert!(file.sets.len() >= 300, "the list shrank: {}", file.sets.len());
 
         let mut seen = std::collections::BTreeSet::new();
+        let mut hashed = 0usize;
         for set in &file.sets {
             let name = set.set.trim();
             assert!(!name.is_empty(), "empty set name");
@@ -362,7 +437,15 @@ mod tests {
                 set.state.unwrap_or(true),
                 "{name} must hand over a complete save state"
             );
+            if let Some(sha) = &set.sha256 {
+                assert!(parse_sha256(sha).is_some(), "{name} has a bad sha256");
+                hashed += 1;
+            }
             assert!(seen.insert(name.to_string()), "{name} is listed twice");
         }
+        assert!(
+            hashed >= 300,
+            "only {hashed} sets carry a content digest"
+        );
     }
 }

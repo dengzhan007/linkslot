@@ -131,6 +131,9 @@ artifacts/linkslot/
 - 街机联机白名单**只存在于平台包里**（app 没有内置表）：旧平台包 + 新 app 会没有
   联机入口，装上新包后恢复。改名单 = 改 `arcade-link.json` + 重打平台包，
   不用发 app 版本。
+- 白名单条目的 `sha256`（整 ROM 文件摘要，用于发起联机时校验）用
+  `python3 build/arcade_link_hashes.py --rom-dir <ROM 包根目录>` 生成，默认写回
+  `packs/arcade-neogeo/arcade-link.json`。
 - **发布门槛**：`verify.sh --release` 会拒绝缺许可证、缺对应源码、GLIBC > 2.31 的核心。
   `supafaust` 标记为 `optional = true`：**不随发布包分发**（许可证未知、要求 GLIBC 2.34），
   因此不会阻断发布；需要 SFC 的用户自行把核心放进 `System/linkSlot/cores/supafaust/`。

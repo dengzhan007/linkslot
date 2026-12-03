@@ -7608,6 +7608,21 @@ impl App {
                 .is_some_and(|stem| self.arcade_links.supports_two_player(stem))
     }
 
+    /// Whether the seated ROM is the exact file the whitelist was measured on.
+    ///
+    /// The link handshake already refuses two different files, but a same-name
+    /// re-pack could still inherit a set's "2P/4P" claim; the digest in the
+    /// whitelist makes that strict.  The file is hashed once when a link is
+    /// started (never per frame), so nothing can change between checks without
+    /// the digest changing too.
+    fn arcade_version_verified(&self) -> bool {
+        let Some(cart) = self.seated_cart() else {
+            return true;
+        };
+        let digest = crate::rom_id::digest_file(&cart.rom).unwrap_or([0u8; 32]);
+        self.arcade_links.accepts_digest(&cart.stem, &digest)
+    }
+
     /// Whether this machine can end up in a four-pad room at all.  A joiner
     /// does not know its capacity until the host hands out a SEAT, so the
     /// handshake has to be patient on these machines.
@@ -23948,6 +23963,11 @@ impl App {
             self.core,
             self.link_capacity,
         );
+        if self.arcade_link() && !self.arcade_version_verified() {
+            crate::link_log::debug("pick_link refused: arcade ROM is not the verified version");
+            self.hud.toast(Toast::NoLink, self.now());
+            return;
+        }
         if !self.ensure_wifi_for_match() {
             crate::link_log::debug(format!("pick_link refused by wifi: {probe:?}"));
             return;
@@ -25956,6 +25976,51 @@ mod notice_tests {
         assert!(app.link_row_blocked(), "an unlisted row reads as unavailable");
         app.open_game_menu();
         assert!(app.game_menu.is_none(), "an unlisted set stays solo");
+    }
+
+    #[test]
+    fn an_arcade_link_needs_the_verified_rom_digest() {
+        let work = tempfile::tempdir().unwrap();
+        let rom = work.path().join("kov.zip");
+        std::fs::write(&rom, b"a stand-in rom").unwrap();
+        let digest = crate::rom_id::digest_hex(
+            &crate::rom_id::digest_file(&rom).expect("hash the test rom"),
+        );
+
+        let links_dir = tempfile::tempdir().unwrap();
+        let mods = links_dir.path().join("linkSlot/mods/arcade-link");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("mod.json"), r#"{"enabled":true}"#).unwrap();
+        let entry = |sha: &str| {
+            format!(r#"{{"schema":1,"sets":[{{"set":"kov","players":4,"sha256":"{sha}"}}]}}"#)
+        };
+        std::fs::write(mods.join("arcade-link.json"), entry(&digest)).unwrap();
+
+        let mut app = App::new(vec![Cart {
+            platform: Platform::Arcade,
+            stem: "kov".into(),
+            rom,
+            label: None,
+            title: "KOV".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }]);
+        app.platform = Platform::Arcade;
+        app.core = Core::Fbneo;
+        app.phase = Phase::Playing {
+            cart: "kov".into(),
+        };
+        app.arcade_links = slot_store::arcade_link::ArcadeLinks::load(links_dir.path());
+        assert!(app.arcade_version_verified(), "the measured file passes");
+
+        std::fs::write(mods.join("arcade-link.json"), entry(&"00".repeat(32))).unwrap();
+        app.arcade_links = slot_store::arcade_link::ArcadeLinks::load(links_dir.path());
+        assert!(
+            !app.arcade_version_verified(),
+            "a same-name re-pack must not inherit the entry"
+        );
     }
 
     #[test]

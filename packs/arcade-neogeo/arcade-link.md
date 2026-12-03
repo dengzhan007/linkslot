@@ -32,6 +32,26 @@ System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json
 
 每个条目带 `verified` 日期；`players` 是机台座位数（4 人房要求 `players >= 4`）。
 
+## 内容校验（sha256）
+
+条目可以带 `sha256`：整 ROM 文件的 SHA-256，和联机握手用的是同一个摘要。
+
+- 发起联机时校验本地坐着的 ROM 文件：
+  - 匹配 → 允许；
+  - 不匹配（改版、重新打包、被替换）→ 拒绝开局（NoLink），不会继承该 set 的
+    2P/4P 能力；
+- 没有 `sha256` 的条目保持按名字兼容（用于生成名单时手上没有该 ROM 的 set）。
+
+生成/更新：
+
+```sh
+python3 build/arcade_link_hashes.py --rom-dir <ROM 包根目录>
+```
+
+默认写回 `packs/arcade-neogeo/arcade-link.json`。当前 321 条哈希对应 **66SLOT
+参考 ROM 包**；换 ROM 包（哪怕内容相同、重新压缩）都要重算，否则会被当成未验证
+版本拒绝。
+
 ## 修改方式
 
 - 正发布路径：改本文件 → 重打街机平台包（`build/README.md` 的 arcade 命令已带
