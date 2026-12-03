@@ -25,13 +25,18 @@ use crate::prefetch::Prefetch;
 
 /// A re-attach of the same cart within this window is a host restart.
 const RESTART_NOTE: Duration = Duration::from_secs(20);
-/// How long a Famicom joiner waits for the host's SEAT before assuming the
-/// older pair-wise path.  The host sends SEAT before the socket is handed over,
-/// but TCP can still deliver it a frame or two later.
-const SEAT_WAIT: Duration = Duration::from_millis(350);
+/// A new peer must announce pair/room mode before any cable decision.  No
+/// silent pair fallback: an old peer gets an explicit "update" notice.
+const LINK_MODE_WAIT: Duration = Duration::from_secs(3);
+
+struct PendingMode {
+    client_id: u16,
+    transport: Box<dyn LinkChannel>,
+    first: Vec<Vec<u8>>,
+    since: Instant,
+}
 
 struct PendingSeat {
-    client_id: u16,
     transport: Box<dyn LinkChannel>,
     first: Vec<Vec<u8>>,
     since: Instant,
@@ -81,6 +86,8 @@ pub struct Session {
     room_name_sent: Option<Vec<u8>>,
     /// Whether this joiner has already told the host it is ready.
     room_ready_sent: bool,
+    /// A just-connected joiner's socket waiting for the host's LINK_MODE.
+    pending_mode: Option<PendingMode>,
     /// Last name and ready flag seen per seat, to ignore the repeats.
     room_seen_name: Vec<Option<String>>,
     room_seen_ready: Vec<bool>,
@@ -195,6 +202,7 @@ impl Session {
             room_roster_sent: None,
             room_name_sent: None,
             room_ready_sent: false,
+            pending_mode: None,
             room_seen_name: vec![None; crate::room::MAX_SEATS as usize],
             room_seen_ready: vec![false; crate::room::MAX_SEATS as usize],
             room_status_at: None,
@@ -619,6 +627,75 @@ impl Session {
         self.sync_rumble();
     }
 
+    /// Read the host's first mode announcement.  Pair/room is a property of the
+    /// socket, not something the joiner may infer from a SEAT timeout.
+    fn poll_pending_mode(&mut self) -> bool {
+        let Some(mut pending) = self.pending_mode.take() else {
+            return false;
+        };
+        let mut mode = None;
+        let mut budget = 8usize;
+        while budget > 0 {
+            match pending.transport.try_recv() {
+                Some(frame) => {
+                    budget -= 1;
+                    if let Some(decoded) = crate::cable::decode_link_mode(&frame) {
+                        mode = Some(decoded);
+                        break;
+                    }
+                    pending.first.push(frame);
+                }
+                None => break,
+            }
+        }
+        if let Some((version, mode, capacity)) = mode {
+            if version != crate::cable::LINK_PROTOCOL_VERSION {
+                crate::link_log::warn(format!(
+                    "link: peer protocol version {version} != {}; refusing the link",
+                    crate::cable::LINK_PROTOCOL_VERSION
+                ));
+                self.app.link_incompatible(true);
+                return true;
+            }
+            match mode {
+                crate::cable::LinkMode::Pair => {
+                    // A joiner may still hold Four from an earlier room; the
+                    // host has explicitly said this socket is a pair cable.
+                    self.app.set_link_capacity(LinkCapacity::Two);
+                    crate::link_log::debug("link: host mode=pair");
+                    self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
+                }
+                crate::cable::LinkMode::Room => {
+                    if capacity < LinkCapacity::Four.count()
+                        || !self.app.four_pad_capable()
+                    {
+                        crate::link_log::warn(format!(
+                            "link: host mode=room capacity={capacity}, but this machine/game cannot join it"
+                        ));
+                        self.app.link_incompatible(false);
+                        return true;
+                    }
+                    crate::link_log::debug(format!(
+                        "link: host mode=room capacity={capacity}; waiting for SEAT"
+                    ));
+                    self.pending_seat = Some(PendingSeat {
+                        transport: pending.transport,
+                        first: pending.first,
+                        since: Instant::now(),
+                    });
+                }
+            }
+            return true;
+        }
+        if pending.since.elapsed() >= LINK_MODE_WAIT {
+            crate::link_log::warn("link: no LINK_MODE from the host; refusing an old protocol");
+            self.app.link_incompatible(true);
+            return true;
+        }
+        self.pending_mode = Some(pending);
+        false
+    }
+
     /// Start the ordinary pair-wise session on a socket that did not announce
     /// a four-pad room.
     fn begin_pair_wire(
@@ -692,7 +769,11 @@ impl Session {
             .unwrap_or_default();
         self.app.set_achievement_progress(progress);
         if !self.app.link_active() {
+            self.pending_mode = None;
             self.pending_seat = None;
+        }
+        if self.poll_pending_mode() {
+            return;
         }
         if let Some(pending) = self.pending_seat.take() {
             let mut pending = pending;
@@ -706,6 +787,13 @@ impl Session {
                 match pending.transport.try_recv() {
                     Some(frame) => {
                         budget -= 1;
+                        if crate::cable::is_room_end(&frame) {
+                            crate::link_log::debug(
+                                "room: host ended the room before a SEAT arrived",
+                            );
+                            self.app.end_link();
+                            return;
+                        }
                         if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
                             seat = Some((assigned, capacity));
                             break;
@@ -737,29 +825,18 @@ impl Session {
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));
-            } else if pending.since.elapsed() < if self.app.four_pad_capable() {
-                // A host room can take a second to accept the socket and send
-                // its first SEAT over a loaded Wi-Fi link.  The old 350 ms gave
-                // up before the host had even accepted the joiner, so a 4P
-                // Arcade/KOV room fell back to a pair cable and the host saw
-                // a nameless, unready seat forever.
-                Duration::from_secs(3)
-            } else {
-                SEAT_WAIT
-            } {
+            } else if pending.since.elapsed() < Duration::from_secs(3) {
                 self.pending_seat = Some(pending);
                 return;
             } else {
-                crate::link_log::debug("link: no SEAT arrived; falling back to the pair path");
-                // A joiner still set to 4-player mode from an earlier room
-                // would otherwise keep waiting for a room runtime that this
-                // pair host never opens, then drop to solo after the room arm
-                // timeout.  A host that sends no SEAT is a 2-player pair.
-                self.app.set_link_capacity(LinkCapacity::Two);
-                self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
+                crate::link_log::warn("link: host said room mode but never sent a SEAT");
+                self.app.link_incompatible(false);
             }
         }
-        if self.app.link_capacity().is_four() && self.four_pad_room() {
+        if self.app.link_capacity().is_four()
+            && self.four_pad_room()
+            && self.app.link_client_id() == Some(0)
+        {
             let wires = self.app.take_link_transports();
             if !wires.is_empty() {
                 crate::link_log::debug(format!(
@@ -770,62 +847,21 @@ impl Session {
                     self.room_wires.push((seat as u8, wire));
                 }
             }
-        } else if let Some((client_id, mut transport)) = self.app.take_link_transport() {
-            // A Famicom host announces the room with a SEAT packet before any
-            // cable traffic.  Read far enough to find it, then hand the rest
-            // of the frames back to the cable in their original order.
-            let mut first = Vec::new();
-            let mut seat = None;
-            while first.len() < 8 {
-                match transport.try_recv() {
-                    Some(frame) => {
-                        if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
-                            seat = Some((assigned, capacity));
-                            break;
-                        }
-                        first.push(frame);
-                    }
-                    None => break,
-                }
-            }
-            if let Some((assigned, capacity)) = seat {
-                // The wire is new even when this joiner was in a room before.
-                // Name and READY are one-shot on the session, so forgetting to
-                // reset these flags leaves the fresh host looking at a seat
-                // with `name=None` / not ready forever.
-                self.room_name_sent = None;
-                self.room_ready_sent = false;
-                self.app.set_room_seat(assigned, capacity);
-                if self.app.platform() == Platform::Fc {
-                    // fceumm needs the Four Score device on its extra ports;
-                    // FBNeo already polls four ports for a four-player set.
-                    if let Some(emu) = &self.emu {
-                        emu.enable_four_player(true);
-                    }
-                }
-                self.room_wires.push((
-                    assigned,
-                    Box::new(ReplayLink::new(first, transport)),
-                ));
-                crate::link_log::debug(format!(
-                    "room: joined seat {assigned} capacity {capacity} from the SEAT packet"
-                ));
-            } else if self.app.four_pad_capable() {
-                // A four-pad host announces the room with SEAT before any cable
-                // traffic, but the frame can trail the accepted socket by a
-                // frame or two.  Hold the wire briefly instead of committing to
-                // the pair-wise path too early.  This used to be Famicom-only,
-                // so an Arcade joiner still set to 2P started a pair cable,
-                // ignored the host's SEAT and sat on the link page forever.
-                self.pending_seat = Some(PendingSeat {
+        } else if let Some((client_id, transport)) = self.app.take_link_transport() {
+            if client_id == 0 {
+                // A host pair has already sent LINK_MODE before handing the
+                // socket over; there is no SEAT to wait for.
+                self.begin_pair_wire(client_id, Vec::new(), transport);
+            } else {
+                // Never guess pair vs room from a timeout.  The host sends
+                // LINK_MODE as the first frame on every accepted socket.
+                self.pending_mode = Some(PendingMode {
                     client_id,
                     transport,
-                    first,
+                    first: Vec::new(),
                     since: Instant::now(),
                 });
-                crate::link_log::debug("link: waiting for a room SEAT before the pair path");
-            } else {
-                self.begin_pair_wire(client_id, first, transport);
+                crate::link_log::debug("link: waiting for the host's LINK_MODE");
             }
         }
         if let Some(codes)=self.app.cheat_pending.take() { if let Some(emu)=&self.emu { emu.set_cheats(codes); } }

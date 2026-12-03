@@ -134,6 +134,41 @@ impl Pass {
 }
 
 #[test]
+fn a_joiner_rejects_a_host_without_link_mode() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let root = fc_root("Mario");
+    let mut join = Pass::boot(root.path());
+    join.playing();
+    join.session.app_mut().begin_link(1);
+
+    let (_host_wire, join_wire) = wire_pair();
+    join.session.app_mut().accept_room_wire(1, join_wire);
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while join.session.app().link_active() {
+        assert!(
+            Instant::now() < deadline,
+            "a joiner without LINK_MODE never gave up"
+        );
+        join.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !join.session.app().link_active(),
+        "the joiner accepted an old host without LINK_MODE"
+    );
+
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
+#[test]
 fn a_host_and_three_joiners_share_a_four_pad_room() {
     let _g = common::core_lock();
     let old_core = std::env::var_os("SLOT_CORE");
@@ -158,6 +193,13 @@ fn a_host_and_three_joiners_share_a_four_pad_room() {
         pass.playing();
         pass.session.app_mut().begin_link(seat as u16);
         let (mut host_wire, join_wire) = wire_pair();
+        host_wire.send(
+            NETPACKET_RELIABLE,
+            &slot::cable::link_mode_packet(
+                slot::cable::LinkMode::Room,
+                LinkCapacity::Four.count(),
+            ),
+        );
         host_wire.send(
             NETPACKET_RELIABLE,
             &slot::cable::seat_packet(seat, LinkCapacity::Four.count()),
@@ -233,7 +275,16 @@ fn a_room_end_sends_a_late_joiner_back_to_the_game() {
     join.session.app_mut().begin_link(1);
     let (mut host_wire, join_wire) = wire_pair();
     join.session.app_mut().accept_room_wire(1, join_wire);
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
     host_wire.send(NETPACKET_RELIABLE, &slot::cable::room_end_packet());
+    join.step();
+    join.step();
     join.step();
 
     assert!(
@@ -289,6 +340,10 @@ fn a_delayed_seat_still_joins_the_room() {
         host.step();
         join.step();
     }
+    to_joiner.push(&slot::cable::link_mode_packet(
+        slot::cable::LinkMode::Room,
+        LinkCapacity::Four.count(),
+    ));
     to_joiner.push(&slot::cable::seat_packet(1, LinkCapacity::Four.count()));
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -337,6 +392,13 @@ fn two_sessions_share_a_four_pad_room() {
     join.session.app_mut().begin_link(1);
 
     let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
     host_wire.send(
         NETPACKET_RELIABLE,
         &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
@@ -402,6 +464,13 @@ fn two_sessions_share_a_four_pad_room() {
 /// pass an absolute-count check before it ever started.
 fn arm_room(host: &mut Pass, join: &mut Pass) {
     let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
     host_wire.send(
         NETPACKET_RELIABLE,
         &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
@@ -587,9 +656,17 @@ fn a_hello_in_the_start_batch_reaches_the_room_runtime() {
     );
     host.session.app_mut().room_peer_ready(1);
     host.session.app_mut().start_room();
+    to_joiner.push(&slot::cable::link_mode_packet(
+        slot::cable::LinkMode::Room,
+        LinkCapacity::Four.count(),
+    ));
+    to_joiner.push(&slot::cable::seat_packet(1, LinkCapacity::Four.count()));
     // The joiner speaks first, so the host knows which cart the seat is on and
     // really attaches; otherwise the host only repeats the announcement and
     // has no room runtime yet.
+    join.step();
+    // One pass consumes LINK_MODE, the next consumes SEAT and joins the room.
+    join.step();
     join.step();
     // Now one host pass starts the room and sends START plus the host's hello,
     // seat and state down the joiner's wire — all before the joiner steps.

@@ -8560,12 +8560,30 @@ impl App {
         self.sync_link_badge();
     }
 
+    /// The peer does not speak the current link protocol, or cannot join the
+    /// host's room shape.  There is no compatibility path: tell the player to
+    /// update instead of silently falling back to a pair cable.
+    pub fn link_incompatible(&mut self, old_protocol: bool) {
+        let lang = self.language;
+        if old_protocol {
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.link.protocol_old_title"),
+                slot_i18n::t(lang, "device.app.link.protocol_old_detail"),
+            );
+        } else {
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.link.room_unsupported_title"),
+                slot_i18n::t(lang, "device.app.link.room_unsupported_detail"),
+            );
+        }
+        self.end_link();
+    }
+
     pub fn bios_mismatch(&mut self) {
         let lang = self.language;
         if !self.link_active() {
             return;
-        }
-        crate::link_log::warn("peer BIOS mismatch");
+        }        crate::link_log::warn("peer BIOS mismatch");
         let role = self
             .link_client_id()
             .map_or(self.last_role, LinkRow::from_client_id);
@@ -24427,10 +24445,22 @@ impl App {
                         }
                         self.starting = Some(starting);
                     }
-                    Some(LinkProgress::Ready(link)) => {
+                    Some(LinkProgress::Ready(mut link)) => {
                         crate::link_log::debug(format!(
                             "transport established client_id={client_id}"
                         ));
+                        if client_id == 0 {
+                            // Announce the mode before any cable traffic.  The
+                            // joiner must not have to guess pair vs room from a
+                            // SEAT timeout.
+                            link.send(
+                                NETPACKET_RELIABLE,
+                                &crate::cable::link_mode_packet(
+                                    crate::cable::LinkMode::Pair,
+                                    LinkCapacity::Two.count(),
+                                ),
+                            );
+                        }
                         // A working pair starts with a clean slate for the
                         // host re-arm budget.
                         self.link_rearm_fails = 0;
@@ -24527,6 +24557,17 @@ impl App {
                     }
                     Some(RoomProgress::Peer(seat, mut link)) => {
                         crate::link_log::debug(format!("room peer seat={seat}"));
+                        // Mode is the first frame on every accepted room wire,
+                        // including a late joiner that will immediately receive
+                        // ROOM_END.  Without it the joiner waits for a mode
+                        // announcement that never comes and reports an old peer.
+                        link.send(
+                            NETPACKET_RELIABLE,
+                            &crate::cable::link_mode_packet(
+                                crate::cable::LinkMode::Room,
+                                LinkCapacity::Four.count(),
+                            ),
+                        );
                         if self.room_started {
                             link.send(
                                 NETPACKET_RELIABLE,

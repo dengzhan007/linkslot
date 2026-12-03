@@ -61,6 +61,9 @@ const KIND_ROOM_PREVIEW: u8 = 0x28;
 /// Both ways, once every two seconds: the save-state signature at a lockstep
 /// frame.  Two ends that disagree there have silently diverged.
 const KIND_SIG: u8 = 0x29;
+/// Host → joiner: the host's link mode and protocol revision, sent before any
+/// pair/room decision.
+const KIND_LINK_MODE: u8 = 0x2a;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -210,6 +213,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_ROOM_READY)
             | Some(&KIND_ROOM_START)
             | Some(&KIND_ROOM_PREVIEW)
+            | Some(&KIND_LINK_MODE)
     )
 }
 
@@ -420,6 +424,51 @@ const CHUNK: usize = 60_000;
 /// The cable protocol's own version. Bumped when a packet's meaning changes;
 /// the single-machine handshake (FC/SFC/MD) requires the two ends to agree on it.
 pub const HELLO_VERSION: u8 = 2;
+
+/// Link-session protocol revision.  The host announces this in
+/// [`link_mode_packet`] before any cable traffic; a joiner that does not see a
+/// matching mode packet is told to update instead of silently falling back to
+/// the old pair path.
+pub const LINK_PROTOCOL_VERSION: u8 = 3;
+
+/// Which shape the host opened on this socket.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum LinkMode {
+    Pair,
+    Room,
+}
+
+impl LinkMode {
+    fn wire(self) -> u8 {
+        match self {
+            LinkMode::Pair => 0,
+            LinkMode::Room => 1,
+        }
+    }
+
+    fn from_wire(value: u8) -> Option<LinkMode> {
+        match value {
+            0 => Some(LinkMode::Pair),
+            1 => Some(LinkMode::Room),
+            _ => None,
+        }
+    }
+}
+
+/// `[kind, protocol_version, mode, capacity]`.
+pub const LINK_MODE_LEN: usize = 4;
+
+pub fn link_mode_packet(mode: LinkMode, capacity: u8) -> [u8; LINK_MODE_LEN] {
+    [KIND_LINK_MODE, LINK_PROTOCOL_VERSION, mode.wire(), capacity]
+}
+
+pub fn decode_link_mode(buf: &[u8]) -> Option<(u8, LinkMode, u8)> {
+    if buf.len() != LINK_MODE_LEN || buf[0] != KIND_LINK_MODE {
+        return None;
+    }
+    let mode = LinkMode::from_wire(buf[2])?;
+    Some((buf[1], mode, buf[3]))
+}
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
 pub const HELLO_DEVICE: usize = 16;
@@ -878,6 +927,25 @@ mod tests {
         assert!(is_resync(&resync_packet()));
         assert!(decode(&resync_packet()).is_none());
         assert!(!is_control(&resync_packet()));
+    }
+
+    #[test]
+    fn link_mode_control_round_trips() {
+        let pair = link_mode_packet(LinkMode::Pair, 2);
+        assert!(is_control(&pair));
+        assert_eq!(
+            decode_link_mode(&pair),
+            Some((LINK_PROTOCOL_VERSION, LinkMode::Pair, 2))
+        );
+
+        let room = link_mode_packet(LinkMode::Room, 4);
+        assert!(is_control(&room));
+        assert_eq!(
+            decode_link_mode(&room),
+            Some((LINK_PROTOCOL_VERSION, LinkMode::Room, 4))
+        );
+        assert!(decode_link_mode(&[KIND_LINK_MODE, LINK_PROTOCOL_VERSION, 9, 4]).is_none());
+        assert!(decode_link_mode(&[KIND_SEAT, 1, 4]).is_none());
     }
 
     #[test]
