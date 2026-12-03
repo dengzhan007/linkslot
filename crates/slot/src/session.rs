@@ -737,7 +737,16 @@ impl Session {
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));
-            } else if pending.since.elapsed() < SEAT_WAIT {
+            } else if pending.since.elapsed() < if self.app.four_pad_capable() {
+                // A host room can take a second to accept the socket and send
+                // its first SEAT over a loaded Wi-Fi link.  The old 350 ms gave
+                // up before the host had even accepted the joiner, so a 4P
+                // Arcade/KOV room fell back to a pair cable and the host saw
+                // a nameless, unready seat forever.
+                Duration::from_secs(3)
+            } else {
+                SEAT_WAIT
+            } {
                 self.pending_seat = Some(pending);
                 return;
             } else {

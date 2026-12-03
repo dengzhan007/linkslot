@@ -8528,7 +8528,12 @@ impl App {
         let Some(session) = &self.link else {
             return;
         };
-        if session.client_id == 0 {
+        let host = session.client_id == 0;
+        if host && (!session.peers.is_empty() || !self.link_transports.is_empty()) {
+            // A room host with live seats stays open for them.  With no seats
+            // left, keeping the listener/session alive made an exited KOV host
+            // look "linked" (and blocked Wi-Fi) until the player manually
+            // disconnected.
             return;
         }
         let Some(lost) = session.lost_at else {
@@ -8537,7 +8542,11 @@ impl App {
         if self.now().saturating_sub(lost) < slot_ui::notice::NOTICE_MS {
             return;
         }
-        crate::link_log::warn("link: the peer never came back; ending the session");
+        crate::link_log::warn(if host {
+            "link: the host has no peers left; ending the session"
+        } else {
+            "link: the peer never came back; ending the session"
+        });
         self.end_link();
     }
 
@@ -19186,7 +19195,15 @@ impl App {
         // eject that keeps it: the peer is deliberately moving this side into
         // the host's next cart.
         if self.link_active() && self.insert_after_eject.is_none() {
-            if self.link_capacity.is_four() && self.link_client_id() == Some(0) {
+            let host_has_peers = self
+                .link
+                .as_ref()
+                .is_some_and(|session| !session.peers.is_empty())
+                || !self.link_transports.is_empty();
+            if self.link_capacity.is_four()
+                && self.link_client_id() == Some(0)
+                && host_has_peers
+            {
                 // The host is leaving this cart, not the room.  Drop the room
                 // runtime but keep the listener alive; the joiners will come
                 // back when the next cart is running.
