@@ -8,7 +8,7 @@ LINK_SSID="${AGS_LINK_SSID:-slotlink}"
 LINK_PSK="${AGS_LINK_PSK:-slotlink0}"
 LINK_FREQ="${AGS_LINK_FREQ:-5745}"
 LINK_HOST_IP="${AGS_LINK_HOST_IP:-10.42.0.1/24}"
-LINK_PEER_IP="${AGS_LINK_PEER_IP:-10.42.0.2/24}"
+LINK_PEER_IP="${AGS_LINK_PEER_IP:-}"
 LINK_WAIT_S="${AGS_LINK_WAIT_S:-10}"
 LINK_PIN_WAIT_S="${AGS_LINK_PIN_WAIT_S:-20}"
 LINK_RESCAN="${AGS_LINK_RESCAN:-2}"
@@ -37,6 +37,24 @@ trace() {
 addr_of() {
 	[ -n "$LINK_TRACE" ] || return 0
 	$IP addr show dev "$1" 2>/dev/null | awk '/inet / { print $2; exit }'
+}
+
+# Hotspot mode has no DHCP server.  Give every joiner its own 10.42.0.x
+# address derived from its wlan0 MAC; otherwise two peers both use
+# 10.42.0.2 and the second one cannot take part in a 3/4-player room.
+link_peer_ip() {
+	if [ -n "$LINK_PEER_IP" ]; then
+		printf '%s\n' "$LINK_PEER_IP"
+		return 0
+	fi
+	mac=$(cat "$NET/wlan0/address" 2>/dev/null | tr -d ':\n' 2>/dev/null)
+	last=$(printf '%s' "$mac" | tail -c 4)
+	if [ -n "$last" ]; then
+		n=$(printf '%d' "0x$last" 2>/dev/null || printf '0')
+		printf '10.42.0.%d/24\n' $((n % 252 + 2))
+	else
+		printf '10.42.0.2/24\n'
+	fi
 }
 
 wpa_state() {
@@ -281,9 +299,10 @@ link_join() {
 			continue
 		fi
 		if link_wait "$CTRL_DIR" wlan0 "$bound" "$LINK_RESCAN" "$freq"; then
-			$IP addr add "$LINK_PEER_IP" dev wlan0 2>/dev/null
+			peer_ip=$(link_peer_ip)
+			$IP addr add "$peer_ip" dev wlan0 2>/dev/null
 			addr=$?
-			trace "join: addr add 10.42.0.2 exit=$addr addr=$(addr_of wlan0) freq=$(wpa_freq "$CTRL_DIR" wlan0)"
+			trace "join: addr add $peer_ip exit=$addr addr=$(addr_of wlan0) freq=$(wpa_freq "$CTRL_DIR" wlan0)"
 			trace "join: ready"
 			return 0
 		fi

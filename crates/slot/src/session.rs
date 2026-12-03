@@ -716,6 +716,12 @@ impl Session {
                 }
             }
             if let Some((assigned, capacity)) = seat {
+                // The wire is new even when this joiner was in a room before.
+                // Name and READY are one-shot on the session, so forgetting to
+                // reset these flags leaves the fresh host looking at a seat
+                // with `name=None` / not ready forever.
+                self.room_name_sent = None;
+                self.room_ready_sent = false;
                 self.app.set_room_seat(assigned, capacity);
                 if self.app.platform() == Platform::Fc {
                     // fceumm needs the Four Score device on its extra ports;
@@ -774,6 +780,12 @@ impl Session {
                 }
             }
             if let Some((assigned, capacity)) = seat {
+                // The wire is new even when this joiner was in a room before.
+                // Name and READY are one-shot on the session, so forgetting to
+                // reset these flags leaves the fresh host looking at a seat
+                // with `name=None` / not ready forever.
+                self.room_name_sent = None;
+                self.room_ready_sent = false;
                 self.app.set_room_seat(assigned, capacity);
                 if self.app.platform() == Platform::Fc {
                     // fceumm needs the Four Score device on its extra ports;
