@@ -9598,6 +9598,11 @@ impl App {
         let host = self.link_client_id() == Some(0);
         let capacity = self.link_capacity.pads();
         let pending_seat = self.pending_late_join_seat();
+        // A 2P pair has no room roster: the paired cable is the live peer.
+        let pair_connected = capacity == 2
+            && self.link_paired()
+            && matches!(self.link_badge(), LinkBadge::Hosting | LinkBadge::Joined);
+        let pair_name = self.link_peer().map(str::to_string);
         let own = self.seated_cart().map(|cart| cart.stem.as_str());
         let host_game = self.peer_game().cloned();
         let identity = self.host_game_start();
@@ -9606,7 +9611,13 @@ impl App {
                 .as_ref()
                 .is_some_and(|game| !identity.as_ref().is_some_and(|own| own.agrees(game)));
         let peers = self.room_peers();
-        let connected = if host { peers.len() + 1 } else { 1 };
+        let connected = if capacity == 2 {
+            1 + pair_connected as usize
+        } else if host {
+            peers.len() + 1
+        } else {
+            1
+        };
         let ready = self.room_ready_count();
         let own_seat = self.link_client_id().unwrap_or(1).clamp(1, 3) as u8;
         let own_card = if host { 1 } else { own_seat + 1 };
@@ -9653,6 +9664,22 @@ impl App {
                         },
                     })
                 }
+            } else if capacity == 2 && host && pair_connected {
+                Some(slot_ui::room_panel::RoomSeatView {
+                    seat,
+                    name: pair_name.clone().unwrap_or_else(|| {
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.link.room_panel.player",
+                            &[("seat", seat.to_string().as_str())],
+                        )
+                        .to_string()
+                    }),
+                    status: slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                    tag: String::new(),
+                    accent: false,
+                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                })
             } else if !host && seat == own_card {
                 Some(slot_ui::room_panel::RoomSeatView {
                     seat,
@@ -9783,7 +9810,9 @@ impl App {
             badge,
             badge_warm: host && connected < capacity,
             cards,
-            action: if capacity == 4 && host && pending_seat.is_some() {
+            action: if capacity == 2 {
+                slot_i18n::t(lang, "device.app.link.room_panel.action_continue_two").to_string()
+            } else if capacity == 4 && host && pending_seat.is_some() {
                 slot_i18n::t(lang, "device.app.link.room_panel.join_action").to_string()
             } else if capacity == 4 && host && self.room_all_ready() {
                 slot_i18n::t_args(
@@ -9801,10 +9830,11 @@ impl App {
             },
             status: if host {
                 if capacity == 2 {
-                    if peers.is_empty() {
-                        slot_i18n::t(lang, "device.app.link.room_panel.waiting_peer").to_string()
+                    if pair_connected {
+                        slot_i18n::t(lang, "device.app.link.room_panel.status_connected_two")
+                            .to_string()
                     } else {
-                        slot_i18n::t(lang, "device.app.link.room_panel.status_ready_two").to_string()
+                        slot_i18n::t(lang, "device.app.link.room_panel.waiting_peer").to_string()
                     }
                 } else if let Some(seat) = pending_seat {
                     slot_i18n::t_args(
@@ -9822,6 +9852,13 @@ impl App {
                     .to_string()
                 } else {
                     slot_i18n::t(lang, "device.app.link.room_panel.waiting_ready").to_string()
+                }
+            } else if capacity == 2 {
+                if pair_connected {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_connected_two").to_string()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.status_joiner_waiting_two")
+                        .to_string()
                 }
             } else if host_mismatch {
                 let name = host_game
@@ -10505,6 +10542,9 @@ impl App {
             match action {
                 Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right) => {
                     self.room_selected = 1 - self.room_selected.min(1);
+                }
+                Action::GbaDown(Btn::A) => {
+                    self.utility = None;
                 }
                 Action::GbaDown(Btn::Y) => {
                     self.utility = None;
@@ -30163,6 +30203,25 @@ mod arcade_restart_tests {
         assert!(!app.link_active(), "A did not close the empty room");
     }
 
+    /// 2P 已连接时房间页要显示对方，并能按 A 回到游戏。
+    #[test]
+    fn a_connected_two_player_room_shows_the_peer() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(0);
+        app.link_paired_now(true);
+        if let Some(session) = &mut app.link {
+            session.peer = Some("PC2".to_string());
+        }
+        app.show_room_panel();
+        let view = app.room_panel_view().expect("2P room page");
+        assert_eq!(view.cards[1].name, "PC2");
+        assert_eq!(view.cards[1].state, slot_ui::room_panel::RoomSeatState::Ready);
+        assert!(view.action.contains("继续"), "{view:?}");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.room_panel_open(), "A did not return to the game");
+        assert!(app.link_active(), "A ended the 2P session");
+    }
+
     /// 2P 联机也使用房间页，而不是旧的联机管理选项页。
     #[test]
     fn a_two_player_link_uses_the_room_page() {
@@ -30172,7 +30231,10 @@ mod arcade_restart_tests {
         let view = app.room_panel_view().expect("2P room page");
         assert_eq!(view.capacity, 2);
         assert_eq!(view.cards.len(), 2);
-        assert!(view.action.is_empty(), "2P room has no host start row");
+        assert!(
+            view.action.contains("继续"),
+            "2P room has no way back to the game: {view:?}"
+        );
     }
 
     /// 关房时还在等待确认的晚加入 wire 会收到 ROOM_REJECT_CLOSED。
