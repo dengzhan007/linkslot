@@ -74,6 +74,8 @@ const KIND_ROOM_LEAVE: u8 = 0x2c;
 /// Host → late joiner: the frame at which the new seat starts.  It precedes
 /// the late seat's state so both sides agree on the first pad frame.
 const KIND_ROOM_FRAME: u8 = 0x2d;
+/// Host → late joiner: the host denied or timed out the join request.
+const KIND_ROOM_REJECT: u8 = 0x2e;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -227,6 +229,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_LINK_JOIN)
             | Some(&KIND_ROOM_LEAVE)
             | Some(&KIND_ROOM_FRAME)
+            | Some(&KIND_ROOM_REJECT)
     )
 }
 
@@ -525,6 +528,26 @@ pub fn decode_room_frame(buf: &[u8]) -> Option<u64> {
         return None;
     }
     Some(u64::from_le_bytes(buf[1..9].try_into().ok()?))
+}
+
+pub const ROOM_REJECT_LEN: usize = 2;
+
+/// Reason byte on a room reject; the app uses it for the joiner's notice.
+pub const ROOM_REJECT_DENIED: u8 = 0;
+pub const ROOM_REJECT_TIMEOUT: u8 = 1;
+pub const ROOM_REJECT_FULL: u8 = 2;
+pub const ROOM_REJECT_BUSY: u8 = 3;
+pub const ROOM_REJECT_CLOSED: u8 = 4;
+
+pub fn room_reject_packet(reason: u8) -> [u8; ROOM_REJECT_LEN] {
+    [KIND_ROOM_REJECT, reason]
+}
+
+pub fn decode_room_reject(buf: &[u8]) -> Option<u8> {
+    if buf.len() != ROOM_REJECT_LEN || buf[0] != KIND_ROOM_REJECT {
+        return None;
+    }
+    Some(buf[1])
 }
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
@@ -1012,8 +1035,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_first_ask_on_a_cable_is_sent() {
-        let mut cable = Cable::new(0, Pairing::PairedGba);
+    fn a_room_reject_keeps_its_reason() {
+        let packet = room_reject_packet(ROOM_REJECT_FULL);
+        assert!(is_control(&packet));
+        assert_eq!(decode_room_reject(&packet), Some(ROOM_REJECT_FULL));
+        assert_eq!(decode_room_reject(&packet[..1]), None);
+    }
+
+    #[test]
+    fn only_the_first_ask_on_a_cable_is_sent() {        let mut cable = Cable::new(0, Pairing::PairedGba);
         assert!(cable.request_resync());
         assert!(!cable.request_resync());
         // The re-attach builds a fresh cable, which may ask once more.

@@ -959,6 +959,10 @@ impl Session {
                             ));
                             continue;
                         }
+                        if let Some(reason) = crate::cable::decode_room_reject(&frame) {
+                            self.app.room_join_rejected(reason);
+                            return;
+                        }
                         if crate::cable::is_room_end(&frame) {
                             crate::link_log::debug(
                                 "room: host ended the room before a SEAT arrived",

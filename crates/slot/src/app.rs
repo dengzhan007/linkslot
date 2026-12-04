@@ -9007,7 +9007,10 @@ impl App {
     pub fn offer_late_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
         if self.pending_late_join.is_some() {
             let mut wire = wire;
-            wire.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+            wire.send(
+                NETPACKET_RELIABLE,
+                &crate::cable::room_reject_packet(crate::cable::ROOM_REJECT_BUSY),
+            );
             return;
         }
         self.pending_late_join = Some((seat, wire));
@@ -9029,8 +9032,15 @@ impl App {
 
     /// Host pressed B/Y or the peer waited too long.
     pub fn deny_pending_late_join(&mut self) {
+        self.deny_pending_late_join_with(crate::cable::ROOM_REJECT_DENIED);
+    }
+
+    fn deny_pending_late_join_with(&mut self, reason: u8) {
         if let Some((_, mut wire)) = self.pending_late_join.take() {
-            wire.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+            wire.send(
+                NETPACKET_RELIABLE,
+                &crate::cable::room_reject_packet(reason),
+            );
         }
         self.pending_late_join_at = None;
         self.close_room_panel();
@@ -9042,8 +9052,28 @@ impl App {
         };
         if self.now().saturating_sub(at) >= LATE_JOIN_ASK_MS {
             crate::link_log::warn("room: the host did not answer the late join request");
-            self.deny_pending_late_join();
+            self.deny_pending_late_join_with(crate::cable::ROOM_REJECT_TIMEOUT);
         }
+    }
+
+    /// A joiner saw an explicit ROOM_REJECT from the host.
+    pub fn room_join_rejected(&mut self, reason: u8) {
+        let lang = self.language;
+        let detail = match reason {
+            crate::cable::ROOM_REJECT_TIMEOUT => {
+                "device.app.link.join_rejected_timeout"
+            }
+            crate::cable::ROOM_REJECT_FULL => "device.app.link.join_rejected_full",
+            crate::cable::ROOM_REJECT_BUSY => "device.app.link.join_rejected_busy",
+            crate::cable::ROOM_REJECT_CLOSED => "device.app.link.join_rejected_closed",
+            _ => "device.app.link.join_rejected_denied",
+        };
+        crate::link_log::warn(format!("room: join rejected reason={reason}"));
+        self.end_link();
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.join_rejected_title"),
+            slot_i18n::t(lang, detail),
+        );
     }
 
     pub fn take_link_reload(&mut self) -> Option<(String, &'static str)> {
@@ -24837,6 +24867,16 @@ impl App {
                             ),
                         );
                         if self.room_started || self.room_solo_open {
+                            if self.room_peers().len() >= 3 {
+                                link.send(
+                                    NETPACKET_RELIABLE,
+                                    &crate::cable::room_reject_packet(
+                                        crate::cable::ROOM_REJECT_FULL,
+                                    ),
+                                );
+                                self.starting = Some(starting);
+                                return;
+                            }
                             // The room is already running.  Do not send SEAT or
                             // ROOM_END here: the session snapshots the current
                             // frame and asks the emulator to add this wire as a
@@ -29987,6 +30027,16 @@ mod arcade_restart_tests {
         app.allow_pending_late_join();
         assert_eq!(app.pending_late_join_seat(), None);
         assert!(matches!(app.take_late_room_joiner(), Some((2, _))));
+    }
+
+    /// 主机拒绝后 joiner 结束等待并显示原因。
+    #[test]
+    fn a_rejected_joiner_gets_a_notice_and_loses_the_link() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.room_join_rejected(crate::cable::ROOM_REJECT_DENIED);
+        assert!(!app.link_active(), "the rejected joiner kept its link");
+        assert!(app.notice_view().is_some(), "the joiner got no reason");
     }
 
     /// 4P 已开局房间最后一席离开后，主机继续 solo，房间 listener 保留。
