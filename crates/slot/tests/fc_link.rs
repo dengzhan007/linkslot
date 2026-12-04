@@ -149,8 +149,8 @@ fn a_famicom_link_ends_when_leaving_the_game() {
     );
 }
 
-/// While linked, MENU is a question about the session: the link page, not the
-/// end-of-link prompt (which is what the Advance's cable gets).
+/// While linked, MENU opens the same room page as a 4P room instead of the
+/// old "联机管理" option list.
 #[test]
 fn the_link_page_reports_the_session() {
     let d = fc_root_with(&["Mario", "Contra"]);
@@ -160,19 +160,13 @@ fn the_link_page_reports_the_session() {
 
     a.apply(Action::GameMenu);
 
-    let (title, rows, _) = a.utility_text().expect("the link page did not open");
-    assert_eq!(title, "联机管理");
+    let view = a.room_panel_view().expect("the link page did not open");
+    assert_eq!(view.title, "双人联机");
+    assert_eq!(view.capacity, 2);
+    assert_eq!(view.cards.len(), 2);
     assert!(
-        rows.iter().any(|row| row.contains("主机")),
-        "the page does not say this device is the host: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row == "断开联机"),
-        "a linked session offers no way out: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row == "开始联机"),
-        "a linked session still offers to start another: {rows:?}"
+        view.hint.contains("断开联机"),
+        "a linked session offers no way out: {view:?}"
     );
 }
 

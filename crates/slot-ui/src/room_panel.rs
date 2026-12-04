@@ -50,6 +50,9 @@ pub struct RoomPanelView {
     pub hint: String,
     /// 0..=3, the card with the golden selection ring (host only).
     pub selected: usize,
+    /// 2 for a pair link, 4 for a Famicom room.  The page draws only this many
+    /// cards, so a 2P link no longer shows two phantom seats.
+    pub capacity: u8,
 }
 
 /// Each controller gets its own colour so the four cards can be told apart
@@ -104,7 +107,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
         draw_centred(&mut face, &view.badge, 13.0, x + w / 2.0, 27.0, ink);
     }
 
-    for index in 0..4 {
+    for index in 0..if view.capacity == 2 { 2 } else { 4 } {
         let col = index % 2;
         let row = index / 2;
         let x = SIDE + col as f32 * (CARD_W + CARD_GAP);

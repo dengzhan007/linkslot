@@ -184,8 +184,7 @@ fn a_peer_sfc_cart_is_found_on_the_local_card() {
     );
 }
 
-/// While linked, MENU is a question about the session: the link page, not the
-/// end-of-link prompt (which is what the Advance's cable gets).
+/// While linked, MENU opens the shared room page instead of the old admin list.
 #[test]
 fn the_sfc_link_page_reports_the_session() {
     let d = sfc_root(&["Mario", "Contra"]);
@@ -194,18 +193,12 @@ fn the_sfc_link_page_reports_the_session() {
 
     a.apply(Action::GameMenu);
 
-    let (title, rows, _) = a.utility_text().expect("the link page did not open");
-    assert_eq!(title, "联机管理");
+    let view = a.room_panel_view().expect("the link page did not open");
+    assert_eq!(view.title, "双人联机");
+    assert_eq!(view.capacity, 2);
+    assert_eq!(view.cards.len(), 2);
     assert!(
-        rows.iter().any(|row| row.contains("主机")),
-        "the page does not say this device is the host: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row == "断开联机"),
-        "a linked session offers no way out: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row == "开始联机"),
-        "a linked session still offers to start another: {rows:?}"
+        view.hint.contains("断开联机"),
+        "a linked session offers no way out: {view:?}"
     );
 }

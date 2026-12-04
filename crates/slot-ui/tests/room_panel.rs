@@ -27,6 +27,7 @@ fn render_sample() {
         status: "当前可开始：2 人".into(),
         hint: "B 返回游戏".into(),
         selected: 1,
+        capacity: 4,
     };
     let face = room_panel(&view);
     assert_eq!((face.w, face.h), (720, 480));

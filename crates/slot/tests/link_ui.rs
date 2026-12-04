@@ -462,16 +462,9 @@ fn a_ends_the_session_and_says_so() {
     let (mut app, _d) = playing_on(Core::Gpsp);
     app.begin_link(0);
     app.apply(Action::GameMenu);
-    // 联机 while linked opens the page; 断开联机 asks before dropping the peer.
-    let (_, rows, _) = app.utility_text().expect("the link page did not open");
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    for _ in 0..stop {
-        app.apply(Action::GbaDown(Btn::Down));
-    }
-    app.apply(Action::GbaDown(Btn::A));
+    // 联机 while linked opens the room page; Y asks before dropping the peer.
+    app.room_panel_view().expect("the link page did not open");
+    app.apply(Action::GbaDown(Btn::Y));
     let log = watched(&mut app);
     app.apply(Action::GbaDown(Btn::A));
     assert!(!app.link_active(), "A left the session running");
