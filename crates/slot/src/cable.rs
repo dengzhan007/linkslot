@@ -759,12 +759,19 @@ pub struct Cable {
 
 impl Cable {
     pub fn new(player: u8, pairing: Pairing) -> Self {
+        Self::new_at_frame(player, pairing, 0)
+    }
+
+    /// A cable whose first stepped frame is `frame`.  A late-joining room seat
+    /// must start at the host's current frame, not at zero.
+    pub(crate) fn new_at_frame(player: u8, pairing: Pairing, frame: u64) -> Self {
         let idle = ButtonMask::default();
-        let seed: BTreeMap<u64, ButtonMask> = (0..DELAY).map(|f| (f, idle)).collect();
+        let seed: BTreeMap<u64, ButtonMask> =
+            (frame..frame + DELAY as u64).map(|f| (f, idle)).collect();
         Cable {
             player,
             pairing,
-            frame: 0,
+            frame,
             local: seed.clone(),
             remote: seed,
             stalled: 0,

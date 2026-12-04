@@ -137,6 +137,55 @@ impl RoomHost {
         self.frame
     }
 
+    /// Add a seat to an existing room.  `state` must be a snapshot taken at the
+    /// host's current frame; the new cable is seeded to that frame so its pad
+    /// stream lines up with the existing seats.
+    pub fn add_seat(
+        &mut self,
+        seat: u8,
+        mut transport: Box<dyn LinkChannel>,
+        state: &[u8],
+    ) -> Result<(), RoomError> {
+        if !(1..MAX_SEATS).contains(&seat) {
+            return Err(RoomError::SeatOutOfRange(seat));
+        }
+        if self.seats.iter().any(|host| host.seat == seat) {
+            return Err(RoomError::DuplicateSeat(seat));
+        }
+        let Pairing::SingleMachine(hello) = self.pairing else {
+            return Err(RoomError::NotSingleMachine);
+        };
+        let mut cable = Cable::new_at_frame(0, self.pairing, self.frame);
+        cable.prime();
+        transport.send(NETPACKET_RELIABLE, &cable::hello_packet(hello));
+        transport.send(
+            NETPACKET_RELIABLE,
+            &cable::seat_packet(seat, MAX_SEATS),
+        );
+        for packet in cable::state_packets(state) {
+            transport.send(NETPACKET_RELIABLE, &packet);
+        }
+        self.seats.push(HostSeat {
+            seat,
+            cable,
+            transport,
+            closed: false,
+            left_clean: false,
+            lost_at: None,
+        });
+        self.last_sent = None;
+        Ok(())
+    }
+
+    /// Remove a seat without ending the room.  The caller owns the roster /
+    /// `SEAT_LOST` broadcast.
+    pub fn remove_seat(&mut self, seat: u8) -> bool {
+        let before = self.seats.len();
+        self.seats.retain(|host| host.seat != seat);
+        self.last_sent = None;
+        self.seats.len() != before
+    }
+
     pub fn seats(&self) -> impl Iterator<Item = u8> + '_ {
         self.seats.iter().map(|seat| seat.seat)
     }
@@ -541,6 +590,33 @@ mod tests {
                 Some(cable::room_leave_packet().to_vec())
             }
         }
+    }
+
+    #[test]
+    fn a_room_host_can_add_and_remove_a_late_seat() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(hello),
+            vec![(1, Box::new(LoopbackWire))],
+            b"state",
+        )
+        .unwrap();
+        host.add_seat(2, Box::new(LoopbackWire), b"state at late join")
+            .unwrap();
+        assert_eq!(host.seat_count(), 2);
+        assert!(matches!(
+            host.add_seat(2, Box::new(LoopbackWire), b"duplicate"),
+            Err(RoomError::DuplicateSeat(2))
+        ));
+        assert!(host.remove_seat(2));
+        assert_eq!(host.seat_count(), 1);
+        assert!(!host.remove_seat(2));
     }
 
     #[derive(Default)]
