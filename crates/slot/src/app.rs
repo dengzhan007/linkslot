@@ -8222,7 +8222,7 @@ impl App {
         match self.phase {
             Phase::Playing { .. } | Phase::Inserting { .. } => {
                 self.insert_after_eject = Some((stem.to_string(), want));
-                self.eject_inner(true);
+                self.eject_inner();
                 Ok(())
             }
             Phase::Shelf => {
@@ -10233,16 +10233,15 @@ impl App {
 
     /// Track the MENU press behind the "keep holding to leave" prompt.
     ///
-    /// Armed only in game, and only when leaving is actually possible: on a
-    /// card holding a single cart the eject is refused, so a progress bar
-    /// there would be a promise the app cannot keep. The SELECT+MENU chord
-    /// never arms either — that press was spent on the link screen before it
-    /// could become a hold.
+    /// Armed only in game.  Even a card holding a single cart can leave now:
+    /// the shelf is a valid destination with one cartridge on it, so there is
+    /// no reason to refuse the exit.  The SELECT+MENU chord never arms this
+    /// either — that press was spent on the link screen before it could become
+    /// a hold.
     fn track_hold_exit(&mut self, action: Action) {
         match action {
             Action::QuickMenu
                 if matches!(self.phase, Phase::Playing { .. })
-                    && !self.single_cart()
                     && !self.game_menu_open() =>
             {
                 self.hold_exit = Some(self.now());
@@ -19672,7 +19671,7 @@ impl App {
     }
 
     fn eject(&mut self) {
-        self.eject_inner(false);
+        self.eject_inner();
     }
 
     /// 「重新开始游戏」: reset the running core in place, without ejecting or
@@ -19733,10 +19732,7 @@ impl App {
         std::mem::take(&mut self.restart_pending)
     }
 
-    fn eject_inner(&mut self, allow_single: bool) {
-        if self.single_cart() && !allow_single {
-            return self.refuse();
-        }
+    fn eject_inner(&mut self) {
         self.flush_playtime_now();
         self.cancel_shelf_sync();
         let cart = match &mut self.phase {
@@ -28092,8 +28088,7 @@ mod arcade_launch_tests {
         app.phase = Phase::Playing {
             cart: "sf2".to_string(),
         };
-        // 单卡库会被 `eject()` 的"至少留一张卡"守卫拒绝，测试里直接放行。
-        app.eject_inner(true);
+        app.eject_inner();
         // 推进到 eject 动画结束。
         for _ in 0..240 {
             app.update(1.0 / 60.0);
@@ -28172,7 +28167,7 @@ mod arcade_launch_tests {
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };
-        app.eject_inner(true);
+        app.eject_inner();
         for _ in 0..240 {
             app.update(1.0 / 60.0);
             if !matches!(app.phase, Phase::Ejecting { .. }) {

@@ -610,15 +610,15 @@ fn the_eject_at_the_end_of_the_hold_takes_the_prompt_with_it() {
 }
 
 #[test]
-fn a_one_cart_card_never_promises_an_exit_it_would_refuse() {
+fn a_one_cart_card_still_offers_the_exit_prompt() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut a = playing(d.path(), "Emerald");
 
     a.apply(Action::QuickMenu);
     a.update(0.6);
     assert!(
-        a.hold_exit().is_none(),
-        "the prompt offered an exit a one-cart card refuses"
+        a.hold_exit().is_some(),
+        "a single-cart library still has a shelf to return to"
     );
 }
 
