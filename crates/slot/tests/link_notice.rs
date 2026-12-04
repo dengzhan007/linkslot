@@ -45,8 +45,8 @@ fn the_host_keeps_a_reconnect_window_after_the_last_peer_leaves() {
 
     app.update(5.1);
     assert!(
-        !app.link_active(),
-        "the host kept an empty room after the notice expired"
+        app.link_active(),
+        "the persistent 2P host ended after the notice expired"
     );
 }
 

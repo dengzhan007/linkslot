@@ -8567,6 +8567,12 @@ impl App {
             return;
         };
         let host = session.client_id == 0;
+        if host && !self.link_capacity.is_four() {
+            // The 2P host is a persistent room: keep the session/listener
+            // alive while the host plays solo so a later joiner can attach to
+            // the current game.  There is no separate 5 s teardown here.
+            return;
+        }
         if host && (!session.peers.is_empty() || !self.link_transports.is_empty()) {
             // A room host with live seats stays open for them.  With no seats
             // left, keeping the listener/session alive made an exited KOV host
@@ -29780,9 +29786,9 @@ mod arcade_restart_tests {
         );
     }
 
-    /// 主机失去最后一个 peer 后保留 5 秒重连窗口，之后才结束 session。
+    /// 2P 主机失去最后一个 peer 后继续保留 session，便于以后重新加入。
     #[test]
-    fn a_host_with_no_peers_keeps_a_reconnect_window() {
+    fn a_host_with_no_peers_keeps_a_persistent_session() {
         let mut app = app_with_cart(Platform::Gba, "emerald");
         app.begin_link(0);
         assert!(app.link_active());
@@ -29793,8 +29799,8 @@ mod arcade_restart_tests {
         );
         app.update(5.1);
         assert!(
-            !app.link_active(),
-            "the host kept a session after the reconnect window"
+            app.link_active(),
+            "the persistent 2P host ended after the notice window"
         );
     }
 

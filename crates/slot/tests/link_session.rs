@@ -1007,15 +1007,18 @@ fn a_long_m_while_linked_opens_the_page_and_ending_it_asks_first() {
 }
 
 #[test]
-fn a_host_can_start_a_fresh_link_after_the_reconnect_window() {
+fn a_host_keeps_the_session_after_the_notice_window() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
     assert!(app.link_active(), "the host skipped its reconnect window");
     app.update(5.1);
-    assert!(!app.link_active());
-    app.begin_link(0);
+    assert!(
+        app.link_active(),
+        "the persistent 2P host ended after the notice window"
+    );
+    app.link_reconnected();
     assert_eq!(app.link_badge(), LinkBadge::Hosting);
     assert!(!app.link_popup_open());
 }
