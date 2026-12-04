@@ -19198,6 +19198,19 @@ impl App {
         if !matches!(self.phase, Phase::Playing { .. }) {
             return;
         }
+        if self.link_active() {
+            // In-place restart drops the core and its room wires.  That looks
+            // like an abrupt peer loss to every joiner, so refuse it instead of
+            // silently disconnecting the room.
+            let lang = self.language;
+            self.utility = None;
+            self.close_game_menu();
+            self.say_notice(
+                slot_i18n::t(lang, "device.app.link.restart_blocked_title"),
+                slot_i18n::t(lang, "device.app.link.restart_blocked_detail"),
+            );
+            return;
+        }
         crate::link_log::debug("restart the seated cart in place");
         self.utility = None;
         self.close_game_menu();
@@ -29750,6 +29763,24 @@ mod arcade_restart_tests {
         assert!(
             app.arcade_loading_label().is_some(),
             "载入阶段应当有「载入 xxx」那行字"
+        );
+    }
+
+    /// 联机中不能原位重启：核心重建会同时关掉房间 wire，其他玩家只会看到
+    /// 一次突然的 peer loss。
+    #[test]
+    fn restarting_a_linked_game_is_refused() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(0);
+        app.restart_game();
+        assert!(
+            !app.restart_pending,
+            "a linked game armed an in-place core restart"
+        );
+        assert!(
+            matches!(app.phase, Phase::Playing { .. }),
+            "a linked restart left the game page: {}",
+            app.phase_name()
         );
     }
 
