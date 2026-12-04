@@ -948,17 +948,16 @@ fn a_live_session_shows_the_badge_for_its_role() {
 }
 
 #[test]
-fn a_host_stays_hosting_after_a_peer_leaves() {
+fn a_host_ends_the_session_after_its_peer_leaves() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
-    for _ in 0..122 {
-        app.update(1.0 / 60.0);
-    }
-    assert!(app.link_active(), "the host room ended with the peer");
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+    assert!(
+        !app.link_active(),
+        "the host kept an empty session after the peer left"
+    );
+    assert_eq!(app.link_badge(), LinkBadge::Off);
     assert!(!app.link_popup_open(), "a host should not sit behind a popup");
 }
 
@@ -1007,13 +1006,13 @@ fn a_long_m_while_linked_opens_the_page_and_ending_it_asks_first() {
 }
 
 #[test]
-fn a_host_reconnect_clears_the_lost_badge() {
+fn a_host_can_start_a_fresh_link_after_a_peer_leaves() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
-    app.link_reconnected();
+    assert!(!app.link_active());
+    app.begin_link(0);
     assert_eq!(app.link_badge(), LinkBadge::Hosting);
     assert!(!app.link_popup_open());
 }
@@ -1029,14 +1028,17 @@ fn a_session_ended_on_this_device_shows_no_broken_badge() {
 }
 
 #[test]
-fn a_peer_ending_the_link_keeps_the_host_open() {
+fn a_peer_ending_the_link_ends_the_empty_host_session() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_ended();
 
-    assert!(app.link_active(), "the host room ended with the peer");
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+    assert!(
+        !app.link_active(),
+        "the host kept an empty room after the peer ended the link"
+    );
+    assert_eq!(app.link_badge(), LinkBadge::Off);
     assert!(!app.link_popup_open(), "the host should keep its screen clear");
 }
 
