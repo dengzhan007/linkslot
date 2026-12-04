@@ -607,9 +607,20 @@ mod tests {
             b"state",
         )
         .unwrap();
-        host.add_seat(2, Box::new(LoopbackWire), b"state at late join")
+        let late = RecordWire::default();
+        host.add_seat(2, Box::new(late.clone()), b"state at late join")
             .unwrap();
         assert_eq!(host.seat_count(), 2);
+        let sent = late.sent.lock().unwrap();
+        assert!(sent.iter().any(|frame| cable::decode_hello(frame).is_some()));
+        assert!(sent.iter().any(|frame| cable::decode_seat(frame).is_some()));
+        assert!(
+            sent.iter().any(|frame| {
+                !cable::is_control(frame)
+                    && matches!(frame.first(), Some(1) | Some(2))
+            }),
+            "the late seat never received a state transfer"
+        );
         assert!(matches!(
             host.add_seat(2, Box::new(LoopbackWire), b"duplicate"),
             Err(RoomError::DuplicateSeat(2))
@@ -617,6 +628,21 @@ mod tests {
         assert!(host.remove_seat(2));
         assert_eq!(host.seat_count(), 1);
         assert!(!host.remove_seat(2));
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordWire {
+        sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl LinkChannel for RecordWire {
+        fn send(&mut self, _flags: i32, buf: &[u8]) {
+            self.sent.lock().unwrap().push(buf.to_vec());
+        }
+
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            None
+        }
     }
 
     #[derive(Default)]
