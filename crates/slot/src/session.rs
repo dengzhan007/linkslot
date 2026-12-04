@@ -1807,9 +1807,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 && self.app.room_peers().is_empty()
             {
                 // A live room with no seats is not a dead link: keep the host
-                // listener/room page and let the next player join the lobby.
+                // listener and let the host continue solo.
                 self.stop_room_runtime();
-                self.app.room_back_to_lobby();
+                self.app.room_back_to_solo();
                 return;
             }
             self.poll_handshake();

@@ -9199,6 +9199,20 @@ impl App {
         std::mem::take(&mut self.room_rehost)
     }
 
+    /// A live 4P room lost its last seat.  Keep the host listener but let the
+    /// host keep playing solo; the room page returns only when a new player
+    /// joins the lobby.
+    pub fn room_back_to_solo(&mut self) {
+        crate::link_log::warn("room: all peers left; host continues solo with the room open");
+        self.room_started = false;
+        self.room_kick = None;
+        self.room_rehost = false;
+        if let Some(session) = &mut self.link {
+            session.peers.clear();
+        }
+        self.close_room_panel();
+    }
+
     /// A live 4P room lost its last seat.  Keep the host listener and return
     /// to the lobby so a later joiner can still enter; only closing the room or
     /// leaving the game ends the session now.
@@ -29809,17 +29823,20 @@ mod arcade_restart_tests {
         );
     }
 
-    /// 4P 已开局房间最后一席离开后，回到可加入的 lobby，但保留 session。
+    /// 4P 已开局房间最后一席离开后，主机继续 solo，房间 listener 保留。
     #[test]
-    fn a_finished_room_returns_to_its_lobby() {
+    fn a_finished_room_returns_the_host_to_solo() {
         let mut app = app_with_cart(Platform::Gba, "emerald");
         app.set_link_capacity(LinkCapacity::Four);
         app.begin_link(0);
         app.show_room_panel();
-        app.room_back_to_lobby();
+        app.room_back_to_solo();
         assert!(app.link_active(), "the room session was lost");
         assert!(!app.room_started(), "the room stayed in the started state");
-        assert!(app.room_panel_open(), "the host did not return to the room page");
+        assert!(
+            !app.room_panel_open(),
+            "the host stayed on the room page instead of playing solo"
+        );
     }
 
     /// 4P 开房前的 lobby 也保持持久：最后一个 peer 走后房间页不关闭。
