@@ -732,6 +732,15 @@ impl Session {
             &crate::cable::game_start_packet(&game),
         );
         wire.send(NETPACKET_RELIABLE, &crate::cable::room_start_packet());
+        // The host's own name, so a late joiner's page names the host instead of
+        // falling back to "对方": the normal name packet only goes out while the
+        // room is still assembling, and this wire skipped that window.
+        let device = self
+            .app
+            .root()
+            .map(crate::linkcfg::read_device_name)
+            .unwrap_or_else(crate::linkcfg::default_device_name);
+        wire.send(NETPACKET_RELIABLE, &crate::cable::name_packet(&device));
         let Some(emu) = &self.emu else {
             crate::link_log::warn("room: late joiner without an emulator");
             wire.send_end();
@@ -1912,6 +1921,25 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     return;
                 }
             }
+            if self.app.link_client_id() == Some(0) {
+                // A late joiner's name arrives on the room runtime's wire (the
+                // session no longer owns it), so take it back from the worker
+                // and repaint before sending the roster out.
+                if let Some(emu) = &self.emu {
+                    let names = emu.take_room_names();
+                    for (seat, name) in names {
+                        crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
+                        self.app.room_peer_joined(seat, Some(&name));
+                    }
+                }
+                self.broadcast_room_roster();
+            } else if let Some(emu) = &self.emu {
+                if let Some(packet) = emu.take_room_roster() {
+                    if let Some(entries) = crate::cable::decode_roster(&packet) {
+                        self.app.apply_room_roster(&entries);
+                    }
+                }
+            }
             if self.app.link_client_id() == Some(0)
                 && self.app.link_active()
                 && self.app.room_peers().is_empty()
@@ -2327,6 +2355,41 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 self.link_handshake = None;
             }
         }
+    }
+
+    /// Send the current room roster to every seat.  The host calls this when
+    /// the roster changes (a late seat, a lost seat, a joiner's name); joiners
+    /// never answer — a miss is repaired by the next change.
+    fn broadcast_room_roster(&mut self) {
+        let Some(emu) = &self.emu else {
+            return;
+        };
+        let roster: Vec<crate::cable::RoomRosterEntry> = self
+            .app
+            .room_peers()
+            .iter()
+            .map(|peer| crate::cable::RoomRosterEntry {
+                seat: peer.seat,
+                ready: peer.ready,
+                name: peer.name.clone().unwrap_or_default(),
+                game: peer
+                    .game
+                    .as_ref()
+                    .map(|game| game.name.clone())
+                    .or_else(|| peer.game_name.clone())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        if self.room_roster_sent.as_ref() == Some(&roster) {
+            return;
+        }
+        let packet = crate::cable::roster_packet(&roster);
+        emu.broadcast_room(&packet);
+        crate::link_log::debug(format!(
+            "room: roster broadcast entries={}",
+            roster.len()
+        ));
+        self.room_roster_sent = Some(roster);
     }
 
     fn stop_room_runtime(&mut self) {

@@ -80,6 +80,9 @@ pub struct RoomHost {
     /// A late seat that has not armed yet, and when it was added.  If it
     /// never arms, only this seat is aborted; the existing room resumes.
     late_seat: Option<(u8, Instant)>,
+    /// Device names joiners sent after their seat was assigned.  The session
+    /// takes them for the room page; they never travel back over the cable.
+    names: Vec<(u8, String)>,
 }
 
 impl RoomHost {
@@ -126,6 +129,7 @@ impl RoomHost {
             frame: 0,
             last_sent: None,
             late_seat: None,
+            names: Vec::new(),
         };
         // The identity first: a single-machine cable must not accept a state
         // from a game it is not running.  Every joiner gets one copy.
@@ -202,6 +206,19 @@ impl RoomHost {
         self.seats.len() != before
     }
 
+    /// Device names received from joiners since the last poll.  The session
+    /// takes them for the host's room page; the room never answers them.
+    pub fn take_names(&mut self) -> Vec<(u8, String)> {
+        std::mem::take(&mut self.names)
+    }
+
+    /// Send one session-level packet (the room roster) to every live seat.
+    /// Nothing is awaited: a joiner that misses it keeps its last picture and
+    /// the next roster change sends another.
+    pub fn broadcast(&mut self, packet: &[u8]) {
+        self.send_all(packet);
+    }
+
     pub fn seats(&self) -> impl Iterator<Item = u8> + '_ {
         self.seats.iter().map(|seat| seat.seat)
     }
@@ -239,6 +256,13 @@ impl RoomHost {
                 if cable::is_room_leave(&frame) {
                     seat.closed = true;
                     seat.left_clean = true;
+                    continue;
+                }
+                if let Some(name) = cable::decode_name(&frame) {
+                    // The joiner's identity belongs to the room page, not the
+                    // cable: every other control frame is dropped here, so the
+                    // session would never learn a late joiner's name.
+                    self.names.push((seat.seat, name));
                     continue;
                 }
                 if cable::is_control(&frame) {
@@ -356,6 +380,9 @@ pub struct RoomClient {
     last_sent: Option<u64>,
     ended: bool,
     failed: bool,
+    /// The newest room roster the host sent, waiting for the session.  The
+    /// host never waits for an answer; the page just repaints.
+    roster: Option<Vec<u8>>,
 }
 
 impl RoomClient {
@@ -388,6 +415,7 @@ impl RoomClient {
             last_sent: None,
             ended: false,
             failed: false,
+            roster: None,
         })
     }
 
@@ -411,6 +439,11 @@ impl RoomClient {
         self.seat
     }
 
+    /// The newest roster packet the host sent, if the session has not taken it.
+    pub fn take_roster(&mut self) -> Option<Vec<u8>> {
+        self.roster.take()
+    }
+
     /// Read the host's hello, seat, state and per-frame pads.
     pub fn pump(&mut self) {
         while let Some(buf) = self.transport.try_recv() {
@@ -421,6 +454,12 @@ impl RoomClient {
             }
             if cable::is_room_end(&buf) {
                 self.ended = true;
+                continue;
+            }
+            if crate::cable::is_roster(&buf) {
+                // Keep only the newest roster; the session polls it once a
+                // frame and repaints the room page from it.
+                self.roster = Some(buf);
                 continue;
             }
             if let Some((frame, pads)) = cable::decode_pads(&buf) {
@@ -710,6 +749,100 @@ mod tests {
         fn try_recv(&mut self) -> Option<Vec<u8>> {
             None
         }
+    }
+
+    /// A wire the test feeds frames into and reads back what the room sent.
+    #[derive(Clone, Default)]
+    struct FeedWire {
+        inbox: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>>,
+        sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl FeedWire {
+        fn feed(&self, buf: &[u8]) {
+            self.inbox.lock().unwrap().push_back(buf.to_vec());
+        }
+    }
+
+    impl LinkChannel for FeedWire {
+        fn send(&mut self, _flags: i32, buf: &[u8]) {
+            self.sent.lock().unwrap().push(buf.to_vec());
+        }
+
+        fn try_recv(&mut self) -> Option<Vec<u8>> {
+            self.inbox.lock().unwrap().pop_front()
+        }
+    }
+
+    fn single_machine_hello() -> Hello {
+        Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        }
+    }
+
+    /// A joiner's name arrives on the room wire, where the session cannot read
+    /// it; the room host has to keep it for the room page.  The roster itself
+    /// is broadcast to every seat, without waiting for an answer.
+    #[test]
+    fn a_room_host_keeps_joiner_names_and_broadcasts_the_roster() {
+        let wire = FeedWire::default();
+        let sent = wire.sent.clone();
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(single_machine_hello()),
+            vec![(1, Box::new(wire.clone()))],
+            b"state",
+        )
+        .unwrap();
+        assert!(host.take_names().is_empty(), "a fresh room had names");
+
+        wire.feed(&cable::name_packet("客厅机"));
+        assert_eq!(host.pump(), None);
+        assert_eq!(
+            host.take_names(),
+            vec![(1, "客厅机".to_string())],
+            "the room host dropped the joiner's name"
+        );
+
+        sent.lock().unwrap().clear();
+        let roster = cable::roster_packet(&[cable::RoomRosterEntry {
+            seat: 1,
+            ready: true,
+            name: "客厅机".into(),
+            game: "Mario".into(),
+        }]);
+        host.broadcast(&roster);
+        assert!(
+            sent.lock().unwrap().iter().any(|packet| packet == &roster),
+            "the room host did not send the roster to its seat"
+        );
+    }
+
+    /// The joiner-side runtime has to surface the host's roster: the session
+    /// owns the app, the worker owns the wire, and the roster is one-way.
+    #[test]
+    fn a_room_client_surfaces_the_hosts_roster() {
+        let wire = FeedWire::default();
+        let mut client = RoomClient::new(
+            1,
+            4,
+            Pairing::SingleMachine(single_machine_hello()),
+            Box::new(wire.clone()),
+        )
+        .unwrap();
+        let roster = cable::roster_packet(&[cable::RoomRosterEntry {
+            seat: 2,
+            ready: false,
+            name: "PC3".into(),
+            game: String::new(),
+        }]);
+        wire.feed(&roster);
+        client.pump();
+        assert_eq!(client.take_roster(), Some(roster));
+        assert_eq!(client.take_roster(), None, "the roster was surfaced twice");
     }
 
     #[test]

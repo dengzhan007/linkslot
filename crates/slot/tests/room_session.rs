@@ -615,6 +615,73 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
         "the late joiner's room page came back over the running game"
     );
 
+    // The room roster now travels through the room runtime: the late joiner
+    // learns the seats already in the room, the seated joiner learns the late
+    // seat, and the host gets the late joiner's device name.  All of it is
+    // one-way (host -> joiner, joiner -> host); nobody waits for an answer.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let late_sees_old = join2
+            .session
+            .app()
+            .room_peers()
+            .iter()
+            .any(|peer| peer.seat == 1);
+        let old_sees_late = join1
+            .session
+            .app()
+            .room_peers()
+            .iter()
+            .any(|peer| peer.seat == 2);
+        let host_names_late = host
+            .session
+            .app()
+            .room_peers()
+            .iter()
+            .any(|peer| peer.seat == 2 && peer.name.is_some());
+        if late_sees_old && old_sees_late && host_names_late {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the room roster did not reach both sides: late_sees_old={late_sees_old} \
+             old_sees_late={old_sees_late} host_names_late={host_names_late}"
+        );
+        host.step();
+        join1.step();
+        join2.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        join2.session.app().link_peer().is_some(),
+        "the late joiner never learned the host's name"
+    );
+
+    // A seat that goes away is repainted on every machine with the next
+    // roster change.  `take_room_seat_lost` is what the real path uses; its
+    // app-side effect is the peer removal simulated here, and the broadcast
+    // has to carry it to the other seats.
+    host.session.app_mut().room_peer_lost(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let seated_forgot = !join1
+            .session
+            .app()
+            .room_peers()
+            .iter()
+            .any(|peer| peer.seat == 2);
+        if seated_forgot {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the seated joiner kept a departed seat in its roster"
+        );
+        host.step();
+        join1.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
     host.session.app_mut().end_link();
     join1.session.app_mut().end_link();
     join2.session.app_mut().end_link();

@@ -139,6 +139,9 @@ enum Cmd {
         transport: Box<dyn LinkChannel>,
         reply: Sender<Result<u64, String>>,
     },
+    /// Send one session-level packet (the room roster) to every room seat.
+    /// Fire-and-forget: the host never waits for the joiners.
+    RoomBroadcast(Vec<u8>),
     /// Hand the socket back to the session, which keeps it between games.
     ReleaseTransport(Sender<Option<Box<dyn LinkChannel>>>),
     SetOption(String, String),
@@ -187,6 +190,11 @@ struct Shared {
     linked: AtomicU64,
     peer_ended: AtomicBool,
     bios_mismatch: AtomicBool,
+    /// The newest room roster a joiner received from the host, waiting for the
+    /// session to repaint its room page.
+    room_roster: Mutex<Option<Vec<u8>>>,
+    /// Device names joiners sent to a room host, waiting for the session.
+    room_names: Mutex<Vec<(u8, String)>>,
     /// The two ends say they are different machines, cores or games. Simpler
     /// than `bios_mismatch` for a machine that has no BIOS to disagree about.
     peer_mismatch: AtomicBool,
@@ -315,6 +323,8 @@ impl EmuHandle {
             linked: AtomicU64::new(0),
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
+            room_roster: Mutex::new(None),
+            room_names: Mutex::new(Vec::new()),
             peer_mismatch: AtomicBool::new(false),
             driven: AtomicBool::new(false),
         link_probe: AtomicBool::new(false),
@@ -449,6 +459,25 @@ impl EmuHandle {
         std::mem::take(&mut *controls)
     }
 
+    /// The newest room roster a joiner received, if the session has not taken it.
+    pub fn take_room_roster(&self) -> Option<Vec<u8>> {
+        self.shared
+            .room_roster
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    /// Device names room joiners sent to the host since the last poll.
+    pub fn take_room_names(&self) -> Vec<(u8, String)> {
+        let mut names = self
+            .shared
+            .room_names
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *names)
+    }
+
     /// Both ends are ready: the joiner has the host's state and the host has
     /// the joiner's ready. The session holds the pause until this is true.
     pub fn link_armed(&self) -> bool {
@@ -535,6 +564,17 @@ impl EmuHandle {
             return None;
         }
         answer(rx, "room seat")
+    }
+
+    /// Send one session-level packet (the room roster) to every room seat.
+    /// Fire-and-forget: nothing is awaited and a miss is fixed by the next
+    /// roster change, so the host's frame loop never stalls on it.
+    pub fn broadcast_room(&self, packet: &[u8]) {
+        request(
+            &self.cmds,
+            &self.shared,
+            Cmd::RoomBroadcast(packet.to_vec()),
+        );
     }
 
     pub fn end_link(&self) {
@@ -986,6 +1026,33 @@ impl Worker {
             if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
                 if let Some(cheevos) = cheevos.as_mut() {
                     cheevos.reset();
+                }
+            }
+            // Session-level room traffic: names a joiner sent to the host, and
+            // the roster the host sent to a joiner.  The room runtime owns the
+            // transports, so it surfaces them here and the session polls the
+            // shared slots.  Nothing is answered.
+            if let Some(runtime) = room.as_mut() {
+                match runtime {
+                    RoomRuntime::Host(host) => {
+                        let names = host.take_names();
+                        if !names.is_empty() {
+                            self.shared
+                                .room_names
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .extend(names);
+                        }
+                    }
+                    RoomRuntime::Client(client) => {
+                        if let Some(packet) = client.take_roster() {
+                            *self
+                                .shared
+                                .room_roster
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = Some(packet);
+                        }
+                    }
                 }
             }
 
@@ -1751,6 +1818,20 @@ impl Worker {
         }
     }
 
+    /// Drop any session-level room traffic left from the previous room.
+    fn clear_room_notes(&self) {
+        *self
+            .shared
+            .room_roster
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        self.shared
+            .room_names
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+
     fn apply(
         &self,
         cmd: Cmd,
@@ -1850,6 +1931,7 @@ impl Worker {
                 *transport = Some(wire);
             }
             Cmd::BeginRoomHost(joiners, pairing) => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
@@ -1909,6 +1991,7 @@ impl Worker {
                 transport: wire,
                 frame,
             } => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
@@ -1957,12 +2040,18 @@ impl Worker {
                 };
                 let _ = reply.send(result);
             }
+            Cmd::RoomBroadcast(packet) => {
+                if let Some(RoomRuntime::Host(host)) = room.as_mut() {
+                    host.broadcast(&packet);
+                }
+            }
             Cmd::FourPlayer(on) => core.enable_four_player(on),
             Cmd::Cheats(codes) => core.set_cheats(&codes),
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
             }
             Cmd::EndLink => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
