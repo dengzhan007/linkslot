@@ -8547,6 +8547,14 @@ impl App {
             .as_ref()
             .is_some_and(|session| session.peers.is_empty())
             && self.link_transports.is_empty();
+        if host && no_peers {
+            // A 2P host (or a room host whose last seat vanished) has nobody
+            // to keep the session for.  End immediately so "开始联机" can
+            // create a fresh session instead of waiting out the notice timer.
+            crate::link_log::warn("link: host lost its last peer; ending the session");
+            self.end_link();
+            return;
+        }
         if no_peers && matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
             // A 2P host whose only peer left has no room to show.  Returning
             // to the game is less confusing than a stale "unlinked" admin page.
@@ -29777,6 +29785,20 @@ mod arcade_restart_tests {
         assert!(
             app.arcade_loading_label().is_some(),
             "载入阶段应当有「载入 xxx」那行字"
+        );
+    }
+
+    /// 主机失去最后一个 peer 后不应该继续占用 link session，否则“开始联机”
+    /// 会被旧的 active 状态挡住。
+    #[test]
+    fn a_host_with_no_peers_ends_the_session_immediately() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(0);
+        assert!(app.link_active());
+        app.peer_lost();
+        assert!(
+            !app.link_active(),
+            "the host kept a session with no peers"
         );
     }
 
