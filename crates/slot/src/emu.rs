@@ -130,6 +130,7 @@ enum Cmd {
         capacity: u8,
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
+        frame: u64,
     },
     /// Add one late seat to the already running host room, snapshotting the
     /// core at the room's current frame.
@@ -489,6 +490,18 @@ impl EmuHandle {
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
     ) {
+        self.begin_room_client_at(seat, capacity, pairing, transport, 0);
+    }
+
+    /// A late joiner starts at the frame announced by the host.
+    pub fn begin_room_client_at(
+        &self,
+        seat: u8,
+        capacity: u8,
+        pairing: cable::Pairing,
+        transport: Box<dyn LinkChannel>,
+        frame: u64,
+    ) {
         request(
             &self.cmds,
             &self.shared,
@@ -497,6 +510,7 @@ impl EmuHandle {
                 capacity,
                 pairing,
                 transport,
+                frame,
             },
         );
     }
@@ -1893,6 +1907,7 @@ impl Worker {
                 capacity,
                 pairing,
                 transport: wire,
+                frame,
             } => {
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
@@ -1903,9 +1918,9 @@ impl Worker {
                 *cable = None;
                 *transport = None;
                 crate::link_log::debug(format!(
-                    "room: joiner opening seat={seat} capacity={capacity}"
+                    "room: joiner opening seat={seat} capacity={capacity} frame={frame}"
                 ));
-                match RoomClient::new(seat, capacity, pairing, wire) {
+                match RoomClient::new_at_frame(seat, capacity, pairing, wire, frame) {
                     Ok(client) => {
                         crate::link_log::debug(format!("room: joiner runtime open seat={seat}"));
                         *room = Some(RoomRuntime::Client(client));

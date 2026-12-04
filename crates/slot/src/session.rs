@@ -80,6 +80,8 @@ pub struct Session {
     /// The host said every seat is ready; only then may a joiner hand its wire
     /// to `RoomClient`.
     room_remote_start: bool,
+    /// The frame announced by a late-join host before the SEAT.
+    room_join_frame: Option<u64>,
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
@@ -207,6 +209,7 @@ impl Session {
             room_attached: false,
             room_announced: None,
             room_remote_start: false,
+            room_join_frame: None,
             room_preview_rx: None,
             room_preview_sent: HashSet::new(),
             room_join_at: None,
@@ -876,6 +879,13 @@ impl Session {
                 match pending.transport.try_recv() {
                     Some(frame) => {
                         budget -= 1;
+                        if let Some(frame) = crate::cable::decode_room_frame(&frame) {
+                            self.room_join_frame = Some(frame);
+                            crate::link_log::debug(format!(
+                                "room: late join frame={frame}; waiting for SEAT"
+                            ));
+                            continue;
+                        }
                         if crate::cable::is_room_end(&frame) {
                             crate::link_log::debug(
                                 "room: host ended the room before a SEAT arrived",
@@ -1586,6 +1596,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_wires.clear();
             self.room_cable_buffer.clear();
             self.room_remote_start = false;
+            self.room_join_frame = None;
             return;
         }
         if self.app.link_capacity().is_four() && self.four_pad_room() {
@@ -2198,11 +2209,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             if let Some(emu) = &self.emu {
                 self.app.close_room_panel();
                 emu.enable_four_player(true);
-                emu.begin_room_client(
+                emu.begin_room_client_at(
                     seat,
                     self.app.link_capacity().count(),
                     self.link_pairing(),
                     wire,
+                    self.room_join_frame.take().unwrap_or(0),
                 );
                 self.room_attached = true;
                 self.link_attached = true;
@@ -2245,6 +2257,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         self.room_status_at = None;
         self.room_remote_start = false;
+        self.room_join_frame = None;
         self.room_preview_rx = None;
         self.room_preview_sent.clear();
         crate::link_log::debug("room: runtime stopped");

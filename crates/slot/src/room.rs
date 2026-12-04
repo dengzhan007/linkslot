@@ -339,13 +339,24 @@ impl RoomClient {
         pairing: Pairing,
         transport: Box<dyn LinkChannel>,
     ) -> Result<Self, RoomError> {
+        Self::new_at_frame(seat, capacity, pairing, transport, 0)
+    }
+
+    /// A late-joining client starts its cable at the host's current frame.
+    pub fn new_at_frame(
+        seat: u8,
+        capacity: u8,
+        pairing: Pairing,
+        transport: Box<dyn LinkChannel>,
+        frame: u64,
+    ) -> Result<Self, RoomError> {
         if !matches!(pairing, Pairing::SingleMachine(_)) {
             return Err(RoomError::NotSingleMachine);
         }
         Ok(RoomClient {
             seat,
             capacity,
-            cable: Cable::new(1, pairing),
+            cable: Cable::new_at_frame(1, pairing, frame),
             transport,
             pads: BTreeMap::new(),
             last_sent: None,
@@ -673,6 +684,27 @@ mod tests {
         fn try_recv(&mut self) -> Option<Vec<u8>> {
             None
         }
+    }
+
+    #[test]
+    fn a_late_room_client_starts_at_the_host_frame() {
+        let hello = Hello {
+            version: cable::HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; cable::HELLO_DEVICE],
+        };
+        let client = RoomClient::new_at_frame(
+            2,
+            4,
+            Pairing::SingleMachine(hello),
+            Box::new(LoopbackWire),
+            1234,
+        )
+        .unwrap();
+        assert_eq!(client.frame(), 1234);
+        assert!(!client.armed(), "a late client armed without a state");
     }
 
     #[test]
