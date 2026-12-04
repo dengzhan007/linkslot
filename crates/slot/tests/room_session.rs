@@ -584,6 +584,69 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
     }
 }
 
+#[test]
+fn a_solo_host_can_admit_a_late_joiner() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+    join.playing();
+
+    host.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    // Simulate the room having emptied: the host keeps the listener and is
+    // playing solo, without a RoomHost runtime.
+    host.session.app_mut().room_back_to_solo();
+
+    let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
+    join.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    join.session.app_mut().begin_link(2);
+    join.session.app_mut().accept_room_wire(2, join_wire);
+    host.session.app_mut().offer_late_room_wire(2, host_wire);
+    host.session.app_mut().allow_pending_late_join();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let host_armed = host.session.emu().is_some_and(|emu| emu.link_armed());
+        let join_armed = join.session.emu().is_some_and(|emu| emu.link_armed());
+        if host_armed && join_armed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the solo host never admitted the joiner: host={:?} join={:?}",
+            host.session.emu().map(|emu| emu.linked_frames()),
+            join.session.emu().map(|emu| emu.linked_frames())
+        );
+        host.step();
+        join.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(host.session.app().room_started());
+    assert!(host.session.app().room_peers().iter().any(|p| p.seat == 2));
+    assert!(join.session.app().room_started());
+
+    host.session.app_mut().end_link();
+    join.session.app_mut().end_link();
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
 /// Hand the host a joiner wire, mark the seat ready and start the room, then
 /// step both ends until the room is running on both sides.
 ///
