@@ -19212,10 +19212,10 @@ impl App {
         if !matches!(self.phase, Phase::Playing { .. }) {
             return;
         }
-        if self.link_active() {
-            // In-place restart drops the core and its room wires.  That looks
-            // like an abrupt peer loss to every joiner, so refuse it instead of
-            // silently disconnecting the room.
+        if self.link_active() && self.link_capacity.is_four() {
+            // An in-place restart drops the core and all room wires.  A 2P
+            // cable can recover enough for the user to keep playing, but a 4P
+            // room loses every seat at once, so only block the room case.
             let lang = self.language;
             self.utility = None;
             self.close_game_menu();
@@ -29780,20 +29780,37 @@ mod arcade_restart_tests {
         );
     }
 
-    /// 联机中不能原位重启：核心重建会同时关掉房间 wire，其他玩家只会看到
-    /// 一次突然的 peer loss。
+    /// 4P 房间不能原位重启：核心重建会同时关掉房间 wire。
     #[test]
-    fn restarting_a_linked_game_is_refused() {
+    fn restarting_a_linked_four_player_game_is_refused() {
         let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
         app.begin_link(0);
         app.restart_game();
         assert!(
             !app.restart_pending,
-            "a linked game armed an in-place core restart"
+            "a 4P room armed an in-place core restart"
         );
         assert!(
             matches!(app.phase, Phase::Playing { .. }),
-            "a linked restart left the game page: {}",
+            "a 4P restart left the game page: {}",
+            app.phase_name()
+        );
+    }
+
+    /// 2P 双人联机保留原来的原位重启行为。
+    #[test]
+    fn restarting_a_linked_two_player_game_is_allowed() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(0);
+        app.restart_game();
+        assert!(
+            app.restart_pending,
+            "a 2P link was blocked from restarting in place"
+        );
+        assert!(
+            matches!(app.phase, Phase::Playing { .. }),
+            "a 2P restart left the game page: {}",
             app.phase_name()
         );
     }
