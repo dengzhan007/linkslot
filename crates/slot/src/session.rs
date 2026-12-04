@@ -82,6 +82,9 @@ pub struct Session {
     room_remote_start: bool,
     /// The frame announced by a late-join host before the SEAT.
     room_join_frame: Option<u64>,
+    /// The host is holding the join request for its A/B confirmation.  Keep
+    /// waiting past the normal 3 s SEAT handshake.
+    room_join_pending: bool,
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
@@ -210,6 +213,7 @@ impl Session {
             room_announced: None,
             room_remote_start: false,
             room_join_frame: None,
+            room_join_pending: false,
             room_preview_rx: None,
             room_preview_sent: HashSet::new(),
             room_join_at: None,
@@ -720,6 +724,7 @@ impl Session {
         let Some(game) = self.current_game() else {
             crate::link_log::warn("room: late joiner has no current game; closing the wire");
             wire.send_end();
+            self.app.release_room_seat(seat);
             return;
         };
         wire.send(
@@ -730,6 +735,7 @@ impl Session {
         let Some(emu) = &self.emu else {
             crate::link_log::warn("room: late joiner without an emulator");
             wire.send_end();
+            self.app.release_room_seat(seat);
             return;
         };
         if !self.room_attached {
@@ -764,11 +770,13 @@ impl Session {
                     "room: could not add late seat {seat}: {error}"
                 ));
                 self.app.room_late_join_failed(seat);
+                self.app.release_room_seat(seat);
                 self.app.close_room_panel();
             }
             None => {
                 crate::link_log::warn("room: emulator did not answer the late-seat join");
                 self.app.room_late_join_failed(seat);
+                self.app.release_room_seat(seat);
                 self.app.close_room_panel();
             }
         }
@@ -956,6 +964,13 @@ impl Session {
                             self.app.room_remote_start();
                             continue;
                         }
+                        if crate::cable::is_room_pending(&frame) {
+                            self.room_join_pending = true;
+                            crate::link_log::debug(
+                                "room: host is holding the join for confirmation",
+                            );
+                            continue;
+                        }
                         if let Some(frame) = crate::cable::decode_room_frame(&frame) {
                             self.room_join_frame = Some(frame);
                             crate::link_log::debug(format!(
@@ -1005,10 +1020,16 @@ impl Session {
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));
-            } else if pending.since.elapsed() < Duration::from_secs(3) {
-                self.pending_seat = Some(pending);
-                return;
             } else {
+                let wait = if self.room_join_pending {
+                    Duration::from_secs(25)
+                } else {
+                    Duration::from_secs(3)
+                };
+                if pending.since.elapsed() < wait {
+                    self.pending_seat = Some(pending);
+                    return;
+                }
                 crate::link_log::warn("link: host said room mode but never sent a SEAT");
                 self.app.link_incompatible(false);
             }
@@ -1678,6 +1699,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_cable_buffer.clear();
             self.room_remote_start = false;
             self.room_join_frame = None;
+            self.room_join_pending = false;
             return;
         }
         if self.app.link_capacity().is_four() && self.four_pad_room() {
@@ -2339,6 +2361,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.room_status_at = None;
         self.room_remote_start = false;
         self.room_join_frame = None;
+        self.room_join_pending = false;
         self.room_preview_rx = None;
         self.room_preview_sent.clear();
         crate::link_log::debug("room: runtime stopped");

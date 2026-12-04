@@ -8511,18 +8511,21 @@ impl App {
     /// gone.  Without this, closing the room while the host prompt is open
     /// looks like a raw TCP drop to the waiting player.
     fn reject_waiting_late_joins(&mut self, reason: u8) {
-        if let Some((_, mut wire)) = self.pending_late_join.take() {
+        if let Some((seat, mut wire)) = self.pending_late_join.take() {
             wire.send(
                 NETPACKET_RELIABLE,
                 &crate::cable::room_reject_packet(reason),
             );
+            self.release_room_seat(seat);
         }
         self.pending_late_join_at = None;
-        for (_, mut wire) in self.late_room_joiners.drain(..) {
+        let queued: Vec<_> = self.late_room_joiners.drain(..).collect();
+        for (seat, mut wire) in queued {
             wire.send(
                 NETPACKET_RELIABLE,
                 &crate::cable::room_reject_packet(reason),
             );
+            self.release_room_seat(seat);
         }
     }
 
@@ -9031,6 +9034,7 @@ impl App {
                 NETPACKET_RELIABLE,
                 &crate::cable::room_reject_packet(crate::cable::ROOM_REJECT_FULL),
             );
+            self.release_room_seat(seat);
             return;
         }
         if self.pending_late_join.is_some() {
@@ -9039,8 +9043,17 @@ impl App {
                 NETPACKET_RELIABLE,
                 &crate::cable::room_reject_packet(crate::cable::ROOM_REJECT_BUSY),
             );
+            self.release_room_seat(seat);
             return;
         }
+        let mut wire = wire;
+        // The host is now looking at the confirmation prompt.  Keep the
+        // joiner waiting past the normal 3 s SEAT window; the prompt itself
+        // times out after 15 s and sends a ROOM_REJECT.
+        wire.send(
+            NETPACKET_RELIABLE,
+            &crate::cable::room_pending_packet(),
+        );
         self.pending_late_join = Some((seat, wire));
         self.pending_late_join_at = Some(self.now());
         self.show_room_panel();
@@ -9064,11 +9077,15 @@ impl App {
     }
 
     fn deny_pending_late_join_with(&mut self, reason: u8) {
-        if let Some((_, mut wire)) = self.pending_late_join.take() {
+        if let Some((seat, mut wire)) = self.pending_late_join.take() {
             wire.send(
                 NETPACKET_RELIABLE,
                 &crate::cable::room_reject_packet(reason),
             );
+            // The listener already reserved this seat when it accepted the
+            // socket.  A denied/timed-out request must hand it back, otherwise
+            // the next late joiner is told the room is full.
+            self.release_room_seat(seat);
         }
         self.pending_late_join_at = None;
         self.close_room_panel();
@@ -25132,6 +25149,7 @@ impl App {
                                         crate::cable::ROOM_REJECT_FULL,
                                     ),
                                 );
+                                self.release_room_seat(seat);
                                 self.starting = Some(starting);
                                 return;
                             }

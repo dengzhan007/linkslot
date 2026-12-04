@@ -539,6 +539,20 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
     join2.session.app_mut().accept_room_wire(2, join_wire);
     host.session.app_mut().offer_late_room_wire(2, host_wire);
     assert_eq!(host.session.app().pending_late_join_seat(), Some(2));
+    // The real bug: the host is still deciding, but the joiner used to give up
+    // after 3 s.  Keep the prompt open longer than that and make sure the
+    // joiner is still waiting, not rejected.
+    let wait_until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < wait_until {
+        host.step();
+        join2.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(host.session.app().pending_late_join_seat(), Some(2));
+    assert!(
+        join2.session.app().link_active(),
+        "the late joiner gave up while the host was still confirming"
+    );
     host.session.app_mut().allow_pending_late_join();
 
     let deadline = Instant::now() + Duration::from_secs(10);

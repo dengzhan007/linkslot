@@ -76,6 +76,9 @@ const KIND_ROOM_LEAVE: u8 = 0x2c;
 const KIND_ROOM_FRAME: u8 = 0x2d;
 /// Host → late joiner: the host denied or timed out the join request.
 const KIND_ROOM_REJECT: u8 = 0x2e;
+/// Host → late joiner: the request is waiting for the host's confirmation.
+/// This extends the joiner's SEAT wait past the normal 3 s handshake window.
+const KIND_ROOM_PENDING: u8 = 0x2f;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -230,6 +233,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_ROOM_LEAVE)
             | Some(&KIND_ROOM_FRAME)
             | Some(&KIND_ROOM_REJECT)
+            | Some(&KIND_ROOM_PENDING)
     )
 }
 
@@ -548,6 +552,14 @@ pub fn decode_room_reject(buf: &[u8]) -> Option<u8> {
         return None;
     }
     Some(buf[1])
+}
+
+pub fn room_pending_packet() -> [u8; 1] {
+    [KIND_ROOM_PENDING]
+}
+
+pub fn is_room_pending(buf: &[u8]) -> bool {
+    buf == [KIND_ROOM_PENDING]
 }
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
@@ -1040,6 +1052,14 @@ mod tests {
         assert!(is_control(&packet));
         assert_eq!(decode_room_reject(&packet), Some(ROOM_REJECT_FULL));
         assert_eq!(decode_room_reject(&packet[..1]), None);
+    }
+
+    #[test]
+    fn a_room_pending_packet_is_a_control_frame() {
+        let packet = room_pending_packet();
+        assert!(is_control(&packet));
+        assert!(is_room_pending(&packet));
+        assert!(!is_room_pending(&[]));
     }
 
     #[test]
