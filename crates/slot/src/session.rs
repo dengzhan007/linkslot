@@ -1808,11 +1808,6 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// has up to three sockets and its own seat/state barrier, and the 2P
     /// cable must not be disturbed by it.
     fn sync_room(&mut self) {
-        if self.app.take_room_rehost() {
-            crate::link_log::warn("room: host changed cart; stopping the runtime but keeping the listener");
-            self.stop_room_runtime();
-            return;
-        }
         // An ended link never reaches here: `sync_link` cleans the room up
         // before it stops calling us, so the old inactive-session branch that
         // lived here was unreachable. Keep that invariant loud.

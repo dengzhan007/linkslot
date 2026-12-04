@@ -2346,9 +2346,6 @@ pub struct App {
     room_selected: usize,
     /// Host asked the session to drop this joiner seat.
     room_kick: Option<u8>,
-    /// The host ejected while a four-pad room was live: stop the room runtime
-    /// but keep the link listener so the same joiners can come back.
-    room_rehost: bool,
     /// This joiner pressed A on the room page.
     room_ready: bool,
     /// The host is holding this join request for its A/B confirmation because
@@ -3298,7 +3295,6 @@ impl App {
             room_solo_open: false,
             room_selected: 0,
             room_kick: None,
-            room_rehost: false,
             room_ready: false,
             room_join_pending: false,
             platform: Platform::default(),
@@ -8549,7 +8545,6 @@ impl App {
         self.room_started = false;
         self.room_solo_open = false;
         self.room_join_pending = false;
-        self.room_rehost = false;
         self.link_transports.clear();
         self.late_room_joiners.clear();
         self.pending_late_join = None;
@@ -9404,10 +9399,6 @@ impl App {
         self.room_kick.take()
     }
 
-    pub fn take_room_rehost(&mut self) -> bool {
-        std::mem::take(&mut self.room_rehost)
-    }
-
     /// A live 4P room lost its last seat.  Keep the host listener but let the
     /// host keep playing solo; the room page returns only when a new player
     /// joins the lobby.
@@ -9416,7 +9407,6 @@ impl App {
         self.room_started = false;
         self.room_solo_open = true;
         self.room_kick = None;
-        self.room_rehost = false;
         if let Some(session) = &mut self.link {
             session.peers.clear();
         }
@@ -9431,16 +9421,15 @@ impl App {
         self.room_started = false;
         self.room_solo_open = false;
         self.room_kick = None;
-        self.room_rehost = false;
         if let Some(session) = &mut self.link {
             session.peers.clear();
         }
         self.show_room_panel();
     }
 
-    /// A joiner's room ended because the host changed cart.  Keep the link
-    /// session and start a fresh join attempt; the host's listener was kept by
-    /// its own rehost path.
+    /// A joiner's room dropped without a clean ROOM_END (a lost socket, a host
+    /// that is still listening).  Keep the link session and start a fresh join
+    /// attempt instead of ending the session on the first hiccup.
     pub fn reconnect_room(&mut self) {
         crate::link_log::debug("room: joiner reconnecting to the kept listener");
         self.room_started = false;
@@ -19797,32 +19786,14 @@ impl App {
         self.restart_pending = false;
         // The old fallback-cover refresh is gone; the default label is baked
         // into the cart face and does not depend on the exit screenshot.
-        // A host room lives with the current game.  A follow switch is the one
-        // eject that keeps it: the peer is deliberately moving this side into
-        // the host's next cart.
+        // A link lives with its game.  Ejecting ends the session, host and
+        // joiner alike: a kept four-pad listener re-armed the old room on the
+        // next game, so the host opened 联机 and got a stale 1/4 lobby instead
+        // of a clean link menu.  The follow switch is the one eject that keeps
+        // the link, because the peer deliberately moves this side into its
+        // next cart.
         if self.link_active() && self.insert_after_eject.is_none() {
-            let host_has_peers = self
-                .link
-                .as_ref()
-                .is_some_and(|session| !session.peers.is_empty())
-                || !self.link_transports.is_empty();
-            if self.link_capacity.is_four()
-                && self.link_client_id() == Some(0)
-                && host_has_peers
-            {
-                // The host is leaving this cart, not the room.  Drop the room
-                // runtime but keep the listener alive; the joiners will come
-                // back when the next cart is running.
-                self.room_rehost = true;
-                self.room_started = false;
-                self.room_kick = None;
-                self.close_room_panel();
-                if let Some(session) = &mut self.link {
-                    session.peers.clear();
-                }
-            } else {
-                self.end_link();
-            }
+            self.end_link();
         }
         self.close_game_menu();
         self.flush_eject(&cart);
