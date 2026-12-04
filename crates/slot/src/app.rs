@@ -9680,6 +9680,15 @@ impl App {
                     accent: false,
                     state: slot_ui::room_panel::RoomSeatState::Ready,
                 })
+            } else if capacity == 2 && !host && seat == own_card {
+                Some(slot_ui::room_panel::RoomSeatView {
+                    seat,
+                    name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
+                    status: slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string(),
+                    tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
+                    accent: true,
+                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                })
             } else if !host && seat == own_card {
                 Some(slot_ui::room_panel::RoomSeatView {
                     seat,
@@ -10549,6 +10558,10 @@ impl App {
                 Action::GbaDown(Btn::Y) => {
                     self.utility = None;
                     self.link_popup = Some(LinkPopup::EndLink);
+                }
+                Action::GbaDown(Btn::X) => {
+                    self.utility = None;
+                    self.eject();
                 }
                 Action::GbaDown(Btn::B)
                 | Action::GameMenu
@@ -30312,6 +30325,37 @@ mod arcade_restart_tests {
         app.update(15.1);
         assert_eq!(app.pending_late_join_seat(), None);
         assert!(app.take_late_room_joiner().is_none());
+    }
+
+    /// 2P 副机也能从房间页按 Y 断开、按 X 退出游戏。
+    #[test]
+    fn a_two_player_joiner_can_leave_and_exit_from_the_room_page() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.link_paired_now(true);
+        if let Some(session) = &mut app.link {
+            session.peer = Some("PC1".to_string());
+        }
+        app.show_room_panel();
+        let view = app.room_panel_view().expect("2P joiner room page");
+        assert_eq!(
+            view.cards[1].status,
+            slot_i18n::t(app.language, "device.app.link.room_panel.ready")
+        );
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(app.link_popup_open(), "Y did not ask to end the link");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.link_active(), "A did not end the joiner link");
+
+        let mut exited = app_with_cart(Platform::Gba, "emerald");
+        exited.begin_link(1);
+        exited.link_paired_now(true);
+        exited.show_room_panel();
+        exited.apply(Action::GbaDown(Btn::X));
+        assert!(
+            !matches!(exited.phase(), Phase::Playing { .. }),
+            "X did not leave the game"
+        );
     }
 
     /// 主机拒绝后 joiner 结束等待并显示原因。

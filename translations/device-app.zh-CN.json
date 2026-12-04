@@ -140,7 +140,7 @@
     "device.app.link.room_panel.status_connected_two": "已连接，按 A 继续游戏",
     "device.app.link.room_panel.status_joiner_waiting_two": "等待主机连接…",
     "device.app.link.room_panel.action_continue_two": "A 继续游戏",
-    "device.app.link.room_panel.hint_two": "A 继续游戏 · Y 断开联机 · B 返回游戏",
+    "device.app.link.room_panel.hint_two": "A 继续游戏 · Y 断开联机 · B 返回 · X 退出游戏",
     "device.app.link.room_panel.badge_joiner": "4 人",
     "device.app.link.room_panel.empty_name": "等待加入",
     "device.app.link.room_panel.empty_status": "空座位",
