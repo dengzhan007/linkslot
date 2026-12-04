@@ -8507,8 +8507,28 @@ impl App {
         self.state.ff_speed != 0 && !self.link_paired()
     }
 
+    /// Tell every wire still waiting for a late-join answer that the room is
+    /// gone.  Without this, closing the room while the host prompt is open
+    /// looks like a raw TCP drop to the waiting player.
+    fn reject_waiting_late_joins(&mut self, reason: u8) {
+        if let Some((_, mut wire)) = self.pending_late_join.take() {
+            wire.send(
+                NETPACKET_RELIABLE,
+                &crate::cable::room_reject_packet(reason),
+            );
+        }
+        self.pending_late_join_at = None;
+        for (_, mut wire) in self.late_room_joiners.drain(..) {
+            wire.send(
+                NETPACKET_RELIABLE,
+                &crate::cable::room_reject_packet(reason),
+            );
+        }
+    }
+
     pub fn end_link(&mut self) {
         crate::link_log::debug("end link requested");
+        self.reject_waiting_late_joins(crate::cable::ROOM_REJECT_CLOSED);
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: cancelling the pending listener");
             starting.cancel();
@@ -30145,6 +30165,31 @@ mod arcade_restart_tests {
         assert_eq!(view.capacity, 2);
         assert_eq!(view.cards.len(), 2);
         assert!(view.action.is_empty(), "2P room has no host start row");
+    }
+
+    /// 关房时还在等待确认的晚加入 wire 会收到 ROOM_REJECT_CLOSED。
+    #[test]
+    fn closing_the_room_rejects_a_waiting_late_joiner() {
+        struct RecordWire(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+        impl LinkChannel for RecordWire {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.offer_late_room_wire(2, Box::new(RecordWire(sent.clone())));
+        app.end_link();
+        let frames = sent.lock().unwrap();
+        assert!(frames.iter().any(|frame| {
+            crate::cable::decode_room_reject(frame) == Some(crate::cable::ROOM_REJECT_CLOSED)
+        }));
     }
 
     /// 主机不回应时，晚加入 slot 会在 15 秒后自动拒绝。
