@@ -160,6 +160,10 @@ impl RoomHost {
         transport.send(NETPACKET_RELIABLE, &cable::hello_packet(hello));
         transport.send(
             NETPACKET_RELIABLE,
+            &cable::room_frame_packet(self.frame),
+        );
+        transport.send(
+            NETPACKET_RELIABLE,
             &cable::seat_packet(seat, MAX_SEATS),
         );
         for packet in cable::state_packets(state) {
@@ -614,6 +618,10 @@ mod tests {
         let sent = late.sent.lock().unwrap();
         assert!(sent.iter().any(|frame| cable::decode_hello(frame).is_some()));
         assert!(sent.iter().any(|frame| cable::decode_seat(frame).is_some()));
+        assert_eq!(
+            sent.iter().find_map(|frame| cable::decode_room_frame(frame)),
+            Some(0)
+        );
         assert!(
             sent.iter().any(|frame| {
                 !cable::is_control(frame)

@@ -131,6 +131,13 @@ enum Cmd {
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
     },
+    /// Add one late seat to the already running host room, snapshotting the
+    /// core at the room's current frame.
+    RoomAddSeat {
+        seat: u8,
+        transport: Box<dyn LinkChannel>,
+        reply: Sender<Result<u64, String>>,
+    },
     /// Hand the socket back to the session, which keeps it between games.
     ReleaseTransport(Sender<Option<Box<dyn LinkChannel>>>),
     SetOption(String, String),
@@ -492,6 +499,28 @@ impl EmuHandle {
                 transport,
             },
         );
+    }
+
+    /// Add a late seat to a running host room.  Returns the host frame at
+    /// which the new seat must start.
+    pub fn add_room_seat(
+        &self,
+        seat: u8,
+        transport: Box<dyn LinkChannel>,
+    ) -> Option<Result<u64, String>> {
+        let (tx, rx) = channel();
+        if !request(
+            &self.cmds,
+            &self.shared,
+            Cmd::RoomAddSeat {
+                seat,
+                transport,
+                reply: tx,
+            },
+        ) {
+            return None;
+        }
+        answer(rx, "room seat")
     }
 
     pub fn end_link(&self) {
@@ -1888,6 +1917,30 @@ impl Worker {
                         self.shared.link_lost.store(true, Ordering::Relaxed);
                     }
                 }
+            }
+            Cmd::RoomAddSeat {
+                seat,
+                transport: wire,
+                reply,
+            } => {
+                let result = match room.as_mut() {
+                    Some(RoomRuntime::Host(host)) => match core.serialize() {
+                        Ok(state) => {
+                            let payload =
+                                cable::single_payload(&state, core.save_ram().as_deref());
+                            match host.add_seat(seat, wire, &payload) {
+                                Ok(()) => {
+                                    self.shared.link_armed.store(false, Ordering::Relaxed);
+                                    Ok(host.frame())
+                                }
+                                Err(error) => Err(format!("{error:?}")),
+                            }
+                        }
+                        Err(error) => Err(format!("the core would not serialize: {error}")),
+                    },
+                    _ => Err("the game is not running a host room".into()),
+                };
+                let _ = reply.send(result);
             }
             Cmd::FourPlayer(on) => core.enable_four_player(on),
             Cmd::Cheats(codes) => core.set_cheats(&codes),

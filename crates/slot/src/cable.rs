@@ -71,6 +71,9 @@ const KIND_LINK_JOIN: u8 = 0x2b;
 /// host can release the seat immediately instead of waiting for the socket
 /// close grace.
 const KIND_ROOM_LEAVE: u8 = 0x2c;
+/// Host → late joiner: the frame at which the new seat starts.  It precedes
+/// the late seat's state so both sides agree on the first pad frame.
+const KIND_ROOM_FRAME: u8 = 0x2d;
 /// `[kind, frame (8), signature (8)]`
 pub const SIG_LEN: usize = 17;
 pub const NAME_MAX: usize = 16;
@@ -223,6 +226,7 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_LINK_MODE)
             | Some(&KIND_LINK_JOIN)
             | Some(&KIND_ROOM_LEAVE)
+            | Some(&KIND_ROOM_FRAME)
     )
 }
 
@@ -505,6 +509,22 @@ pub fn room_leave_packet() -> [u8; 1] {
 
 pub fn is_room_leave(buf: &[u8]) -> bool {
     buf.len() == 1 && buf[0] == KIND_ROOM_LEAVE
+}
+
+pub const ROOM_FRAME_LEN: usize = 9;
+
+pub fn room_frame_packet(frame: u64) -> [u8; ROOM_FRAME_LEN] {
+    let mut out = [0u8; ROOM_FRAME_LEN];
+    out[0] = KIND_ROOM_FRAME;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    out
+}
+
+pub fn decode_room_frame(buf: &[u8]) -> Option<u64> {
+    if buf.len() != ROOM_FRAME_LEN || buf[0] != KIND_ROOM_FRAME {
+        return None;
+    }
+    Some(u64::from_le_bytes(buf[1..9].try_into().ok()?))
 }
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
