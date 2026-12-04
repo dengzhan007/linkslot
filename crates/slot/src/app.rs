@@ -9056,6 +9056,32 @@ impl App {
         }
     }
 
+    /// A late seat finished joining the running room.
+    pub fn room_late_joined(&mut self, seat: u8) {
+        let lang = self.language;
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.late_join_title"),
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.late_join_detail",
+                &[("seat", seat.to_string().as_str())],
+            ),
+        );
+    }
+
+    /// A late seat was added but never completed the state sync.
+    pub fn room_late_join_failed(&mut self, seat: u8) {
+        let lang = self.language;
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.late_join_failed_title"),
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.late_join_failed_detail",
+                &[("seat", seat.to_string().as_str())],
+            ),
+        );
+    }
+
     /// A joiner saw an explicit ROOM_REJECT from the host.
     pub fn room_join_rejected(&mut self, reason: u8) {
         let lang = self.language;
@@ -30119,6 +30145,27 @@ mod arcade_restart_tests {
         assert_eq!(view.capacity, 2);
         assert_eq!(view.cards.len(), 2);
         assert!(view.action.is_empty(), "2P room has no host start row");
+    }
+
+    /// 主机不回应时，晚加入 slot 会在 15 秒后自动拒绝。
+    #[test]
+    fn an_unanswered_late_join_prompt_times_out() {
+        struct NullWire;
+        impl LinkChannel for NullWire {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.show_room_panel();
+        app.offer_late_room_wire(2, Box::new(NullWire));
+        app.update(15.1);
+        assert_eq!(app.pending_late_join_seat(), None);
+        assert!(app.take_late_room_joiner().is_none());
     }
 
     /// 主机拒绝后 joiner 结束等待并显示原因。

@@ -743,6 +743,7 @@ impl Session {
             self.app.mark_room_started_from_join();
             self.app.link_paired_now(true);
             self.room_roster_sent = None;
+            self.app.room_late_joined(seat);
             crate::link_log::debug(format!(
                 "room: late seat {seat} started a room from the host's solo game"
             ));
@@ -756,15 +757,18 @@ impl Session {
                 self.app.room_peer_joined(seat, None);
                 self.room_roster_sent = None;
                 self.app.close_room_panel();
+                self.app.room_late_joined(seat);
             }
             Some(Err(error)) => {
                 crate::link_log::warn(format!(
                     "room: could not add late seat {seat}: {error}"
                 ));
+                self.app.room_late_join_failed(seat);
                 self.app.close_room_panel();
             }
             None => {
                 crate::link_log::warn("room: emulator did not answer the late-seat join");
+                self.app.room_late_join_failed(seat);
                 self.app.close_room_panel();
             }
         }

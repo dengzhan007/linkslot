@@ -537,7 +537,9 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
     join2.session.app_mut().set_link_capacity(LinkCapacity::Four);
     join2.session.app_mut().begin_link(2);
     join2.session.app_mut().accept_room_wire(2, join_wire);
-    host.session.app_mut().accept_late_room_wire(2, host_wire);
+    host.session.app_mut().offer_late_room_wire(2, host_wire);
+    assert_eq!(host.session.app().pending_late_join_seat(), Some(2));
+    host.session.app_mut().allow_pending_late_join();
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
