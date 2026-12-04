@@ -711,6 +711,49 @@ impl Session {
         false
     }
 
+    /// Hand a late room wire to the emulator, which snapshots the core at its
+    /// current room frame and adds the seat there.
+    fn poll_late_room_joiner(&mut self) {
+        let Some((seat, mut wire)) = self.app.take_late_room_joiner() else {
+            return;
+        };
+        let Some(game) = self.current_game() else {
+            crate::link_log::warn("room: late joiner has no current game; closing the wire");
+            wire.send_end();
+            return;
+        };
+        wire.send(
+            NETPACKET_RELIABLE,
+            &crate::cable::game_start_packet(&game),
+        );
+        wire.send(NETPACKET_RELIABLE, &crate::cable::room_start_packet());
+        let Some(emu) = &self.emu else {
+            crate::link_log::warn("room: late joiner without an emulator");
+            wire.send_end();
+            return;
+        };
+        match emu.add_room_seat(seat, wire) {
+            Some(Ok(frame)) => {
+                crate::link_log::debug(format!(
+                    "room: late seat {seat} added at frame {frame}"
+                ));
+                self.app.room_peer_joined(seat, None);
+                self.room_roster_sent = None;
+                self.app.close_room_panel();
+            }
+            Some(Err(error)) => {
+                crate::link_log::warn(format!(
+                    "room: could not add late seat {seat}: {error}"
+                ));
+                self.app.close_room_panel();
+            }
+            None => {
+                crate::link_log::warn("room: emulator did not answer the late-seat join");
+                self.app.close_room_panel();
+            }
+        }
+    }
+
     /// Validate the joiner's LINK_JOIN before handing its wire to a host pair or
     /// a room seat.  This is what lets a new host reject an old client too,
     /// instead of only the other way around.
@@ -867,6 +910,9 @@ impl Session {
         if self.poll_pending_mode() {
             return;
         }
+        if self.room_attached && self.app.link_client_id() == Some(0) {
+            self.poll_late_room_joiner();
+        }
         if let Some(pending) = self.pending_seat.take() {
             let mut pending = pending;
             let mut seat = None;
@@ -879,6 +925,15 @@ impl Session {
                 match pending.transport.try_recv() {
                     Some(frame) => {
                         budget -= 1;
+                        if let Some(start) = crate::cable::decode_game_start(&frame) {
+                            self.app.set_peer_game(Some(start));
+                            continue;
+                        }
+                        if crate::cable::is_room_start(&frame) {
+                            self.room_remote_start = true;
+                            self.app.room_remote_start();
+                            continue;
+                        }
                         if let Some(frame) = crate::cable::decode_room_frame(&frame) {
                             self.room_join_frame = Some(frame);
                             crate::link_log::debug(format!(

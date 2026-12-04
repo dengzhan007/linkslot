@@ -2242,6 +2242,8 @@ pub struct App {
     /// Accepted wires waiting for the session: one for a pair, up to three
     /// for a Famicom room.
     link_transports: Vec<(u16, Box<dyn LinkChannel>)>,
+    /// Late joiner wires accepted while the room is already running.
+    late_room_joiners: Vec<(u8, Box<dyn LinkChannel>)>,
     /// Cartridge transfer room.  This is independent of play-link sessions.
     transfer: Option<Transfer>,
     /// Normal shelf insert animation for the card being handed over.
@@ -3235,6 +3237,7 @@ impl App {
             link_legend_faces: Vec::new(),
             starting: None,
             link_transports: Vec::new(),
+            late_room_joiners: Vec::new(),
             transfer: None,
             transfer_insert_at: None,
             transfer_insert_stem: None,
@@ -8505,6 +8508,7 @@ impl App {
         self.room_started = false;
         self.room_rehost = false;
         self.link_transports.clear();
+        self.late_room_joiners.clear();
         if matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
             // The link-management page belongs to a live session.  Leaving it
             // open after the session ends shows "未联机 / 开始联机" over the
@@ -8961,11 +8965,26 @@ impl App {
         std::mem::take(&mut self.link_transports)
     }
 
+    /// Take a wire accepted while the room was already running.
+    pub fn take_late_room_joiner(&mut self) -> Option<(u8, Box<dyn LinkChannel>)> {
+        if self.late_room_joiners.is_empty() {
+            None
+        } else {
+            Some(self.late_room_joiners.remove(0))
+        }
+    }
+
     /// Hand a room wire to the app without a real socket.  The room host's
     /// listener and the tests both use this path.
     pub fn accept_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
         self.room_peer_joined(seat, None);
         self.link_transports.push((seat as u16, wire));
+        self.show_room_panel();
+    }
+
+    /// Hand a late joiner wire to the app without a real socket.
+    pub fn accept_late_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
+        self.late_room_joiners.push((seat, wire));
         self.show_room_panel();
     }
 
@@ -24700,11 +24719,15 @@ impl App {
                             ),
                         );
                         if self.room_started {
-                            link.send(
-                                NETPACKET_RELIABLE,
-                                &crate::cable::seat_packet(seat, LinkCapacity::Four.count()),
-                            );
-                            link.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+                            // The room is already running.  Do not send SEAT or
+                            // ROOM_END here: the session snapshots the current
+                            // frame and asks the emulator to add this wire as a
+                            // late seat.
+                            crate::link_log::debug(format!(
+                                "room: holding late joiner seat={seat}"
+                            ));
+                            self.late_room_joiners.push((seat, Box::new(link)));
+                            self.show_room_panel();
                             self.starting = Some(starting);
                             return;
                         }

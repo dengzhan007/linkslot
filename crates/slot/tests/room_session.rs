@@ -503,6 +503,85 @@ fn two_sessions_share_a_four_pad_room() {
     }
 }
 
+#[test]
+fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join1_root = fc_root("Mario");
+    let join2_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join1 = Pass::boot(join1_root.path());
+    let mut join2 = Pass::boot(join2_root.path());
+    host.playing();
+    join1.playing();
+    join2.playing();
+
+    host.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    join1.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    join1.session.app_mut().begin_link(1);
+    arm_room(&mut host, &mut join1);
+    assert!(host.session.app().room_started());
+
+    let (mut host_wire, join_wire) = wire_pair();
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
+    join2.session.app_mut().set_link_capacity(LinkCapacity::Four);
+    join2.session.app_mut().begin_link(2);
+    join2.session.app_mut().accept_room_wire(2, join_wire);
+    host.session.app_mut().accept_late_room_wire(2, host_wire);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let host_armed = host.session.emu().is_some_and(|emu| emu.link_armed());
+        let join_armed = join2.session.emu().is_some_and(|emu| emu.link_armed());
+        if host_armed && join_armed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the late seat never armed: host={:?} join={:?}",
+            host.session.emu().map(|emu| emu.linked_frames()),
+            join2.session.emu().map(|emu| emu.linked_frames())
+        );
+        host.step();
+        join1.step();
+        join2.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        join2
+            .session
+            .emu()
+            .map(|emu| emu.linked_frames())
+            .unwrap_or(0)
+            > 0,
+        "the late joiner never ran a linked frame"
+    );
+    assert!(
+        host.session.app().room_peers().iter().any(|peer| peer.seat == 2),
+        "the host did not register the late seat"
+    );
+
+    host.session.app_mut().end_link();
+    join1.session.app_mut().end_link();
+    join2.session.app_mut().end_link();
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
+}
+
 /// Hand the host a joiner wire, mark the seat ready and start the room, then
 /// step both ends until the room is running on both sides.
 ///
