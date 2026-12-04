@@ -1793,11 +1793,24 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     self.app.reconnect_room();
                     return;
                 }
-                if emu.link_lost() || emu.peer_ended() {
+                if (emu.link_lost() || emu.peer_ended())
+                    && !(self.app.link_client_id() == Some(0)
+                        && self.app.room_peers().is_empty())
+                {
                     crate::link_log::warn("room: the shared cable ended");
                     self.end_room();
                     return;
                 }
+            }
+            if self.app.link_client_id() == Some(0)
+                && self.app.link_active()
+                && self.app.room_peers().is_empty()
+            {
+                // A live room with no seats is not a dead link: keep the host
+                // listener/room page and let the next player join the lobby.
+                self.stop_room_runtime();
+                self.app.room_back_to_lobby();
+                return;
             }
             self.poll_handshake();
             return;

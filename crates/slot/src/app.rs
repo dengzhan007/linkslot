@@ -9199,6 +9199,20 @@ impl App {
         std::mem::take(&mut self.room_rehost)
     }
 
+    /// A live 4P room lost its last seat.  Keep the host listener and return
+    /// to the lobby so a later joiner can still enter; only closing the room or
+    /// leaving the game ends the session now.
+    pub fn room_back_to_lobby(&mut self) {
+        crate::link_log::warn("room: all peers left; keeping the lobby open");
+        self.room_started = false;
+        self.room_kick = None;
+        self.room_rehost = false;
+        if let Some(session) = &mut self.link {
+            session.peers.clear();
+        }
+        self.show_room_panel();
+    }
+
     /// A joiner's room ended because the host changed cart.  Keep the link
     /// session and start a fresh join attempt; the host's listener was kept by
     /// its own rehost path.
@@ -29793,6 +29807,19 @@ mod arcade_restart_tests {
             app.arcade_loading_label().is_some(),
             "载入阶段应当有「载入 xxx」那行字"
         );
+    }
+
+    /// 4P 已开局房间最后一席离开后，回到可加入的 lobby，但保留 session。
+    #[test]
+    fn a_finished_room_returns_to_its_lobby() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.show_room_panel();
+        app.room_back_to_lobby();
+        assert!(app.link_active(), "the room session was lost");
+        assert!(!app.room_started(), "the room stayed in the started state");
+        assert!(app.room_panel_open(), "the host did not return to the room page");
     }
 
     /// 4P 开房前的 lobby 也保持持久：最后一个 peer 走后房间页不关闭。
