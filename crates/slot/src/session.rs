@@ -966,6 +966,7 @@ impl Session {
                         }
                         if crate::cable::is_room_pending(&frame) {
                             self.room_join_pending = true;
+                            self.app.set_room_join_pending(true);
                             crate::link_log::debug(
                                 "room: host is holding the join for confirmation",
                             );
@@ -2310,7 +2311,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 own.name
             ));
             if let Some(emu) = &self.emu {
-                self.app.close_room_panel();
+                // The shared cable is live: this machine is in the room, even
+                // when the SEAT arrived after ROOM_START (late join).  Clearing
+                // the room page alone left `room_started` false, and the app
+                // update put the page back over the running game every frame.
+                self.app.mark_room_started_from_join();
                 emu.enable_four_player(true);
                 emu.begin_room_client_at(
                     seat,

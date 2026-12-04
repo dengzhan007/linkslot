@@ -535,7 +535,9 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
         ),
     );
     join2.session.app_mut().set_link_capacity(LinkCapacity::Four);
-    join2.session.app_mut().begin_link(2);
+    // A fresh joiner starts life as P2; the host's listener hands out the free
+    // seat later, so the late SEAT is a real identity change (1 -> 2).
+    join2.session.app_mut().begin_link(1);
     join2.session.app_mut().accept_room_wire(2, join_wire);
     host.session.app_mut().offer_late_room_wire(2, host_wire);
     assert_eq!(host.session.app().pending_late_join_seat(), Some(2));
@@ -586,6 +588,27 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
     assert!(
         host.session.app().room_peers().iter().any(|peer| peer.seat == 2),
         "the host did not register the late seat"
+    );
+
+    // A late join receives ROOM_START before its SEAT.  The seat handshake used
+    // to clear `room_started` again, so the joiner was put back on the room
+    // page while its core kept running the shared game behind it: the player
+    // saw "waiting for the host to start" forever and their pad never reached
+    // the game.  The started room has to survive the late SEAT.
+    assert!(
+        join2.session.app().room_started(),
+        "the late SEAT cleared room_started and pinned the room page"
+    );
+    for _ in 0..10 {
+        join2.step();
+    }
+    assert!(
+        !join2.session.app().room_panel_open(),
+        "the late joiner was sent back to the room page after the room started"
+    );
+    assert!(
+        join2.session.app().room_started(),
+        "the late joiner's room page came back over the running game"
     );
 
     host.session.app_mut().end_link();

@@ -2351,6 +2351,10 @@ pub struct App {
     room_rehost: bool,
     /// This joiner pressed A on the room page.
     room_ready: bool,
+    /// The host is holding this join request for its A/B confirmation because
+    /// the room was already running.  The room page has to say so instead of
+    /// claiming the host has not started yet.
+    room_join_pending: bool,
     platform: Platform,
     named_core: bool,
     video_mode: VideoMode,
@@ -3296,6 +3300,7 @@ impl App {
             room_kick: None,
             room_rehost: false,
             room_ready: false,
+            room_join_pending: false,
             platform: Platform::default(),
             named_core: false,
             video_mode: VideoMode::default(),
@@ -7927,6 +7932,7 @@ impl App {
             peers: Vec::new(),
         });
         self.room_started = false;
+        self.room_join_pending = false;
         // A session knows which half of the cable it is as soon as it opens:
         // the cable path needs that before the next cart opens its core, and
         // gpSP's netpacket half has no such notion.
@@ -8542,6 +8548,7 @@ impl App {
         self.host_link_hint = None;
         self.room_started = false;
         self.room_solo_open = false;
+        self.room_join_pending = false;
         self.room_rehost = false;
         self.link_transports.clear();
         self.late_room_joiners.clear();
@@ -9192,9 +9199,12 @@ impl App {
         self.room_solo_open
     }
 
-    /// A late joiner started a fresh room runtime from the host's solo game.
+    /// A late joiner started a fresh room runtime from the host's solo game, or
+    /// attached to a room that was already running.  Either way this machine is
+    /// in the room now and must not see the room page again.
     pub fn mark_room_started_from_join(&mut self) {
         self.room_started = true;
+        self.room_join_pending = false;
         self.room_solo_open = false;
         self.utility = None;
         self.game_menu = None;
@@ -9307,6 +9317,13 @@ impl App {
             "room: joiner ready (capacity={})",
             self.link_capacity.count()
         ));
+    }
+
+    /// The host is holding this join for its A/B answer: the room was already
+    /// running, so the page has to say "waiting for the host to let me in"
+    /// instead of "waiting for the host to start".
+    pub fn set_room_join_pending(&mut self, pending: bool) {
+        self.room_join_pending = pending;
     }
 
     fn room_host_differs(&self) -> bool {
@@ -9710,17 +9727,19 @@ impl App {
                 Some(slot_ui::room_panel::RoomSeatView {
                     seat,
                     name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
-                    status: if self.room_ready {
+                    status: if self.room_join_pending {
+                        slot_i18n::t(lang, "device.app.link.room_panel.join_status").to_string()
+                    } else if self.room_ready {
                         slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string()
                     } else {
                         slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string()
                     },
                     tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
                     accent: true,
-                    state: if self.room_ready {
-                        slot_ui::room_panel::RoomSeatState::Ready
-                    } else {
+                    state: if self.room_join_pending || !self.room_ready {
                         slot_ui::room_panel::RoomSeatState::Loading
+                    } else {
+                        slot_ui::room_panel::RoomSeatState::Ready
                     },
                 })
             } else {
@@ -9996,12 +10015,14 @@ impl App {
                     &[("name", name)],
                 )
                 .to_string()
+            } else if self.room_join_pending {
+                // The room is already running and the host has to admit this
+                // machine: "waiting for the host to start" would be a lie.
+                slot_i18n::t(lang, "device.app.link.room_panel.status_join_pending").to_string()
+            } else if self.room_ready {
+                slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
             } else {
-                if self.room_ready {
-                    slot_i18n::t(lang, "device.app.link.room_panel.status_joiner").to_string()
-                } else {
-                    slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
-                }
+                slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
             },
             hint: String::new(),
             selected: self.room_selected.min(capacity.saturating_sub(1)),
@@ -10062,8 +10083,21 @@ impl App {
         }
         self.link_client_id_set(seat);
         self.link_capacity = next_capacity;
+        // The host admitted this joiner (or handed it a lobby seat): either way
+        // the confirmation wait is over.
+        self.room_join_pending = false;
         crate::link_log::debug(format!("room: seat assigned={seat} capacity={capacity}"));
-        if capacity >= 4 && changed {
+        // A late seat is admitted to a room that is already running: ROOM_START
+        // arrived before this SEAT.  Re-opening the room page here (or clearing
+        // `room_started`) put it back on top of the live game, so the player sat
+        // on "waiting for the host to start" forever while their core ran the
+        // shared frames behind it.  Only a lobby join may reset the room.
+        if capacity >= 4 && changed && self.room_started {
+            crate::link_log::debug(format!(
+                "room: late seat {seat} joined the running room; keeping the game screen"
+            ));
+            self.close_room_panel();
+        } else if capacity >= 4 && changed {
             self.room_ready = false;
             self.room_started = false;
             if self.link_active() && matches!(self.phase, Phase::Playing { .. }) {
@@ -30302,6 +30336,46 @@ mod arcade_restart_tests {
         app.allow_pending_late_join();
         assert_eq!(app.pending_late_join_seat(), None);
         assert!(matches!(app.take_late_room_joiner(), Some((2, _))));
+    }
+
+    /// A joiner whose request the host is confirming must be told so: the room
+    /// is already running, "waiting for the host to start" would be wrong.
+    #[test]
+    fn a_pending_late_joiner_page_waits_for_the_host_not_the_start() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(1);
+        app.set_room_join_pending(true);
+        app.show_room_panel();
+        let view = app.room_panel_view().expect("4P room page");
+        let lang = app.language;
+        assert_eq!(
+            view.status,
+            slot_i18n::t(lang, "device.app.link.room_panel.status_join_pending"),
+            "the waiting joiner was told the host had not started yet"
+        );
+        let own = view
+            .cards
+            .iter()
+            .find(|card| card.tag == slot_i18n::t(lang, "device.app.link.room_panel.tag_own"))
+            .expect("own seat card");
+        assert_eq!(
+            own.status,
+            slot_i18n::t(lang, "device.app.link.room_panel.join_status"),
+            "the own card did not say the host is confirming"
+        );
+        // The host's ROOM_START arrives before the SEAT on a late join; the
+        // admitted seat must leave the room page and stay out.
+        app.room_remote_start();
+        app.set_room_seat(2, LinkCapacity::Four.count());
+        assert!(
+            !app.room_panel_open(),
+            "the admitted late seat kept the room page open"
+        );
+        assert!(
+            app.room_started(),
+            "the late seat cleared the started room"
+        );
     }
 
     /// 空 4P 房间的主机可以用 Y 主动关闭房间。
