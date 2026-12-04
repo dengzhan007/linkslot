@@ -132,6 +132,7 @@
     "device.app.link.room_panel.title_two": "2P Link",
     "device.app.link.room_panel.subtitle_host": "Host P1 · same cart · {n}/4 connected",
     "device.app.link.room_panel.subtitle_joiner": "Joiner P{seat} · waiting for the host",
+    "device.app.link.room_panel.subtitle_joiner_pending": "Join request sent",
     "device.app.link.room_panel.subtitle_host_two": "2P link · same cart · {n}/2 connected",
     "device.app.link.room_panel.subtitle_joiner_two": "2P link · P{seat} · waiting for the host",
     "device.app.link.room_panel.badge_two": "2P",

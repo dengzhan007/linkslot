@@ -132,6 +132,7 @@
     "device.app.link.room_panel.title_two": "双人联机",
     "device.app.link.room_panel.subtitle_host": "主机 P1 · 同一张卡 · 已连接 {n}/4",
     "device.app.link.room_panel.subtitle_joiner": "副机 P{seat} · 等待主机开始",
+    "device.app.link.room_panel.subtitle_joiner_pending": "已发送加入申请",
     "device.app.link.room_panel.subtitle_host_two": "双人联机 · 同一张卡 · 已连接 {n}/2",
     "device.app.link.room_panel.subtitle_joiner_two": "双人联机 · P{seat} · 等待主机",
     "device.app.link.room_panel.badge_two": "2 人",

@@ -9106,12 +9106,14 @@ impl App {
     /// A late seat finished joining the running room.
     pub fn room_late_joined(&mut self, seat: u8) {
         let lang = self.language;
+        // The listener numbers seats 1..3; the page names them P2..P4.
+        let label = (seat + 1).to_string();
         self.say_notice(
             slot_i18n::t(lang, "device.app.link.late_join_title"),
             slot_i18n::t_args(
                 lang,
                 "device.app.link.late_join_detail",
-                &[("seat", seat.to_string().as_str())],
+                &[("seat", label.as_str())],
             ),
         );
     }
@@ -9119,12 +9121,13 @@ impl App {
     /// A late seat was added but never completed the state sync.
     pub fn room_late_join_failed(&mut self, seat: u8) {
         let lang = self.language;
+        let label = (seat + 1).to_string();
         self.say_notice(
             slot_i18n::t(lang, "device.app.link.late_join_failed_title"),
             slot_i18n::t_args(
                 lang,
                 "device.app.link.late_join_failed_detail",
-                &[("seat", seat.to_string().as_str())],
+                &[("seat", label.as_str())],
             ),
         );
     }
@@ -9712,23 +9715,24 @@ impl App {
                     accent: true,
                     state: slot_ui::room_panel::RoomSeatState::Ready,
                 })
-            } else if !host && seat == own_card {
+            } else if !host && !self.room_join_pending && seat == own_card {
+                // While a late join waits for the host there is no seat to
+                // claim yet: the provisional client id would paint "this
+                // device" over P2 even when P2 belongs to someone else.
                 Some(slot_ui::room_panel::RoomSeatView {
                     seat,
                     name: slot_i18n::t(lang, "device.app.link.room_panel.own_name").to_string(),
-                    status: if self.room_join_pending {
-                        slot_i18n::t(lang, "device.app.link.room_panel.join_status").to_string()
-                    } else if self.room_ready {
+                    status: if self.room_ready {
                         slot_i18n::t(lang, "device.app.link.room_panel.ready").to_string()
                     } else {
                         slot_i18n::t(lang, "device.app.link.room_panel.not_ready").to_string()
                     },
                     tag: slot_i18n::t(lang, "device.app.link.room_panel.tag_own").to_string(),
                     accent: true,
-                    state: if self.room_join_pending || !self.room_ready {
-                        slot_ui::room_panel::RoomSeatState::Loading
-                    } else {
+                    state: if self.room_ready {
                         slot_ui::room_panel::RoomSeatState::Ready
+                    } else {
+                        slot_ui::room_panel::RoomSeatState::Loading
                     },
                 })
             } else {
@@ -9786,16 +9790,23 @@ impl App {
             cards.push(card.unwrap_or(empty));
         }
         if let Some(seat) = pending_seat {
-            if let Some(card) = cards.get_mut(seat.saturating_sub(1) as usize) {
-                card.name = slot_i18n::t_args(
-                    lang,
-                    "device.app.link.room_panel.player",
-                    &[("seat", seat.to_string().as_str())],
-                )
-                .to_string();
-                card.status =
-                    slot_i18n::t(lang, "device.app.link.room_panel.join_status").to_string();
-                card.state = slot_ui::room_panel::RoomSeatState::Loading;
+            // The listener numbers joiners 1..3 while the page shows them as
+            // P2..P4, so a request for seat 3 belongs on the P4 card.  Indexing
+            // by `seat - 1` painted it over P3 — hiding a player who was
+            // already seated there — and left the real P4 seat looking empty.
+            if capacity >= 4 {
+                if let Some(card) = cards.get_mut(seat as usize) {
+                    let label = (seat + 1).to_string();
+                    card.name = slot_i18n::t_args(
+                        lang,
+                        "device.app.link.room_panel.player",
+                        &[("seat", label.as_str())],
+                    )
+                    .to_string();
+                    card.status =
+                        slot_i18n::t(lang, "device.app.link.room_panel.join_status").to_string();
+                    card.state = slot_ui::room_panel::RoomSeatState::Loading;
+                }
             }
         }
         let subtitle = if host {
@@ -9813,7 +9824,11 @@ impl App {
                 )
             }
         } else {
-            if capacity == 2 {
+            if self.room_join_pending {
+                // No seat is assigned until the host answers, so the subtitle
+                // must not claim one.
+                slot_i18n::t(lang, "device.app.link.room_panel.subtitle_joiner_pending").to_string()
+            } else if capacity == 2 {
                 slot_i18n::t_args(
                     lang,
                     "device.app.link.room_panel.subtitle_joiner_two",
@@ -9970,10 +9985,13 @@ impl App {
                         slot_i18n::t(lang, "device.app.link.room_panel.waiting_peer").to_string()
                     }
                 } else if let Some(seat) = pending_seat {
+                    // Same seat numbering as the pending card: the page names
+                    // the joiner P2..P4, not P1..P3.
+                    let label = (seat + 1).to_string();
                     slot_i18n::t_args(
                         lang,
                         "device.app.link.room_panel.join_request",
-                        &[("seat", seat.to_string().as_str())],
+                        &[("seat", label.as_str())],
                     )
                     .to_string()
                 } else if self.room_all_ready() {
@@ -30325,15 +30343,16 @@ mod arcade_restart_tests {
             slot_i18n::t(lang, "device.app.link.room_panel.status_join_pending"),
             "the waiting joiner was told the host had not started yet"
         );
-        let own = view
-            .cards
-            .iter()
-            .find(|card| card.tag == slot_i18n::t(lang, "device.app.link.room_panel.tag_own"))
-            .expect("own seat card");
         assert_eq!(
-            own.status,
-            slot_i18n::t(lang, "device.app.link.room_panel.join_status"),
-            "the own card did not say the host is confirming"
+            view.subtitle,
+            slot_i18n::t(lang, "device.app.link.room_panel.subtitle_joiner_pending"),
+            "the pending page claimed a seat before the host answered"
+        );
+        assert!(
+            view.cards
+                .iter()
+                .all(|card| card.tag != slot_i18n::t(lang, "device.app.link.room_panel.tag_own")),
+            "the provisional seat painted this device over a real player: {view:?}"
         );
         // The host's ROOM_START arrives before the SEAT on a late join; the
         // admitted seat must leave the room page and stay out.
@@ -30346,6 +30365,59 @@ mod arcade_restart_tests {
         assert!(
             app.room_started(),
             "the late seat cleared the started room"
+        );
+    }
+
+    /// 主机确认晚加入时，请求必须落在真正空出来的那个座位上（座位 3 = P4），
+    /// 不能盖住已经坐着的 P3。
+    #[test]
+    fn the_host_pending_card_lands_on_the_joining_seat() {
+        struct NullWire;
+        impl LinkChannel for NullWire {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.accept_room_wire(1, Box::new(NullWire));
+        app.room_peer_joined(1, Some("PC2"));
+        app.accept_room_wire(2, Box::new(NullWire));
+        app.room_peer_joined(2, Some("PC1"));
+        app.show_room_panel();
+        app.offer_late_room_wire(3, Box::new(NullWire));
+        let view = app.room_panel_view().expect("host room page");
+        let lang = app.language;
+        assert_eq!(view.cards[1].name, "PC2");
+        assert_eq!(
+            view.cards[2].name, "PC1",
+            "the pending request hid the player already sitting in P3"
+        );
+        assert_eq!(
+            view.cards[3].name,
+            slot_i18n::t_args(
+                lang,
+                "device.app.link.room_panel.player",
+                &[("seat", "4")],
+            ),
+            "the pending request did not land on the P4 card"
+        );
+        assert_eq!(
+            view.cards[3].status,
+            slot_i18n::t(lang, "device.app.link.room_panel.join_status")
+        );
+        let expected = slot_i18n::t_args(
+            lang,
+            "device.app.link.room_panel.join_request",
+            &[("seat", "4")],
+        );
+        assert_eq!(
+            view.status, expected,
+            "the request named the wrong seat: {}",
+            view.status
         );
     }
 
