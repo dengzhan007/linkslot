@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub trait LinkChannel: Send {
@@ -41,6 +41,12 @@ struct LinkState {
     inbound: Mutex<VecDeque<Vec<u8>>>,
     outbound: Mutex<VecDeque<Vec<u8>>>,
     active: AtomicBool,
+    /// Game bytes exchanged over the netpacket link since it opened.  The
+    /// session uses these to tell "the two games are talking" from "both sides
+    /// are still sitting in their own menus" (a cross-version link has no
+    /// other evidence), so they are cumulative rather than queue lengths.
+    in_bytes: AtomicU64,
+    out_bytes: AtomicU64,
 }
 
 fn lock(queue: &Mutex<VecDeque<Vec<u8>>>) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
@@ -49,6 +55,9 @@ fn lock(queue: &Mutex<VecDeque<Vec<u8>>>) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
 
 impl Link {
     pub fn push_inbound(&self, packet: Vec<u8>) {
+        self.0
+            .in_bytes
+            .fetch_add(packet.len() as u64, Ordering::Relaxed);
         lock(&self.0.inbound).push_back(packet);
     }
 
@@ -57,11 +66,27 @@ impl Link {
     }
 
     pub fn push_outbound(&self, packet: Vec<u8>) {
+        self.0
+            .out_bytes
+            .fetch_add(packet.len() as u64, Ordering::Relaxed);
         lock(&self.0.outbound).push_back(packet);
     }
 
     pub fn take_outbound(&self) -> Option<Vec<u8>> {
         lock(&self.0.outbound).pop_front()
+    }
+
+    /// `(received, sent)`: game bytes that crossed this link since it opened.
+    pub fn bytes(&self) -> (u64, u64) {
+        (
+            self.0.in_bytes.load(Ordering::Relaxed),
+            self.0.out_bytes.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn reset_bytes(&self) {
+        self.0.in_bytes.store(0, Ordering::Relaxed);
+        self.0.out_bytes.store(0, Ordering::Relaxed);
     }
 
     pub fn is_active(&self) -> bool {
@@ -75,6 +100,7 @@ impl Link {
     pub fn clear(&self) {
         lock(&self.0.inbound).clear();
         lock(&self.0.outbound).clear();
+        self.reset_bytes();
     }
 }
 
@@ -173,5 +199,25 @@ mod tests {
             None,
             "session one's outbound survived"
         );
+    }
+
+    #[test]
+    fn the_link_counts_the_game_bytes_it_carried() {
+        let link = Link::default();
+        link.set_active(true);
+        link.push_inbound(b"abc".to_vec());
+        link.push_outbound(b"de".to_vec());
+        assert_eq!(link.bytes(), (3, 2));
+
+        let _ = link.take_inbound();
+        let _ = link.take_outbound();
+        assert_eq!(
+            link.bytes(),
+            (3, 2),
+            "draining the queues is not the same as the games never talking"
+        );
+
+        link.clear();
+        assert_eq!(link.bytes(), (0, 0), "a new session starts from zero");
     }
 }

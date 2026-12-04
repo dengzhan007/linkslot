@@ -699,6 +699,7 @@
       loadBezel();
     } else if (wanted === 'network') {
       loadNetworkStatus();
+      loadLinkTrust();
     } else if (wanted === 'maintenance') {
       loadUpgradeStatus();
       loadWebSettings();
@@ -10184,6 +10185,168 @@
     }
   }
 
+  // ------------------------------------------------------------ 跨版本联机
+  //
+  // The device asks; this block is where the player changes the policy and
+  // repairs the list.  Both sides read-modify-write the same file, so a verdict
+  // written mid-session and a change here cannot undo each other.
+
+  function linkTrustTime(stamp) {
+    if (!stamp) return '—';
+    var date = new Date(Number(stamp) * 1000);
+    if (isNaN(date.getTime())) return '—';
+    return (
+      date.getFullYear() +
+      '-' +
+      pad2(date.getMonth() + 1) +
+      '-' +
+      pad2(date.getDate()) +
+      ' ' +
+      pad2(date.getHours()) +
+      ':' +
+      pad2(date.getMinutes())
+    );
+  }
+
+  function loadLinkTrust() {
+    if (!$('linkTrustList')) return Promise.resolve();
+    return api('/api/link/trust')
+      .then(renderLinkTrust)
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function renderLinkTrust(data) {
+    var trust = data || { policy: 'ask', pairs: [] };
+    state.linkTrust = trust;
+    if ($('linkPolicy')) $('linkPolicy').value = trust.policy || 'ask';
+    var container = $('linkTrustList');
+    if (!container) return;
+    var pairs = trust.pairs || [];
+    if (!pairs.length) {
+      container.innerHTML =
+        '<div class="empty">' + esc(t('web.settings.linkEmpty')) + '</div>';
+      return;
+    }
+    var html = [];
+    for (var index = 0; index < pairs.length; index += 1) {
+      var pair = pairs[index];
+      var stateLabel =
+        pair.state === 'allowed'
+          ? t('web.settings.linkAllowed')
+          : pair.state === 'blocked'
+            ? t('web.settings.linkBlocked')
+            : t('web.settings.linkPending');
+      var evidence;
+      if (pair.outcome === 'data') {
+        evidence = t('web.settings.linkData', {
+          kb: Math.max(1, Math.round((Number(pair.last_bytes) || 0) / 1024))
+        });
+      } else if (pair.outcome) {
+        evidence = t('web.settings.linkNoData');
+      } else {
+        evidence = t('web.settings.linkNoAttempt');
+      }
+      var label = pair.note || pair.a.slice(0, 8) + ' ↔ ' + pair.b.slice(0, 8);
+      var key = pair.a + ':' + pair.b;
+      var actions = '';
+      if (pair.state !== 'allowed') {
+        actions +=
+          '<button class="btn small" type="button" data-link-pair="' +
+          esc(key) +
+          '" data-link-state="allowed">' +
+          esc(t('web.settings.linkAllow')) +
+          '</button>';
+      }
+      if (pair.state !== 'blocked') {
+        actions +=
+          '<button class="btn ghost small danger" type="button" data-link-pair="' +
+          esc(key) +
+          '" data-link-state="blocked">' +
+          esc(t('web.settings.linkBlock')) +
+          '</button>';
+      }
+      actions +=
+        '<button class="btn ghost small danger" type="button" data-link-pair="' +
+        esc(key) +
+        '" data-link-state="delete">' +
+        esc(t('web.settings.linkDelete')) +
+        '</button>';
+      html.push(
+        '<div class="net-item"><div class="grow"><b>' +
+          esc(label) +
+          '</b><div class="net-sub">' +
+          esc(stateLabel) +
+          ' · ' +
+          esc(evidence) +
+          ' · ' +
+          esc(linkTrustTime(pair.last_at)) +
+          ' · ' +
+          esc(t('web.settings.linkAttempts', { n: pair.attempts || 0 })) +
+          '</div></div><span class="net-actions">' +
+          actions +
+          '</span></div>'
+      );
+    }
+    container.innerHTML = html.join('');
+  }
+
+  function saveLinkPolicy() {
+    var select = $('linkPolicy');
+    if (!select) return;
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    apiWrite('/api/link/trust', { policy: select.value }, 'PUT')
+      .then(function (data) {
+        renderLinkTrust(data);
+        toast(t('web.settings.linkSaved'), 'ok');
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function saveLinkPair(key, action) {
+    var parts = (key || '').split(':');
+    if (parts.length !== 2) return;
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    apiWrite('/api/link/trust/entry', {
+      a: parts[0],
+      b: parts[1],
+      state: action
+    })
+      .then(function (data) {
+        renderLinkTrust(data);
+        toast(t('web.settings.linkSaved'), 'ok');
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function bindLinkTrust() {
+    var select = $('linkPolicy');
+    if (select) select.addEventListener('change', saveLinkPolicy);
+    var list = $('linkTrustList');
+    if (!list) return;
+    list.addEventListener('click', function (event) {
+      var button = event.target.closest
+        ? event.target.closest('[data-link-pair]')
+        : null;
+      if (!button) return;
+      saveLinkPair(
+        button.getAttribute('data-link-pair'),
+        button.getAttribute('data-link-state')
+      );
+    });
+  }
+
   function signalBars(signal) {
     var strength = 1;
     if (signal >= -55) strength = 5;
@@ -12025,6 +12188,7 @@
     bindModTabs();
     bindMods();
     bindWifiForm();
+    bindLinkTrust();
     bindLogLevel();
     bindRefreshButtons();
     bindScan();

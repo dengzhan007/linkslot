@@ -42,6 +42,7 @@ pub mod latency;
 pub mod link_art_builder;
 pub mod link_kind;
 mod link_log;
+pub mod link_trust;
 pub mod link_net;
 pub mod link_radio;
 pub mod network_time;

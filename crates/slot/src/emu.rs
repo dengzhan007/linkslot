@@ -188,6 +188,12 @@ struct Shared {
     /// One end lost frame lockstep and asked both ends to re-arm the cable.
     link_resync: AtomicBool,
     linked: AtomicU64,
+    /// Game bytes the netpacket link has carried so far.  The cross-version
+    /// probe reads these to tell "the two games are talking" from "both sides
+    /// are still in their own menus" — a cross-version link has no other
+    /// evidence of progress.
+    link_rx: AtomicU64,
+    link_tx: AtomicU64,
     peer_ended: AtomicBool,
     bios_mismatch: AtomicBool,
     /// The newest room roster a joiner received from the host, waiting for the
@@ -321,6 +327,8 @@ impl EmuHandle {
             room_seat_lost: AtomicU8::new(0),
             link_resync: AtomicBool::new(false),
             linked: AtomicU64::new(0),
+            link_rx: AtomicU64::new(0),
+            link_tx: AtomicU64::new(0),
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
             room_roster: Mutex::new(None),
@@ -399,6 +407,16 @@ impl EmuHandle {
 
     pub fn linked_frames(&self) -> u64 {
         self.shared.linked.load(Ordering::Relaxed)
+    }
+
+    /// `(received, sent)`: game bytes the netpacket link (gpSP/armGBA) carried
+    /// since it opened.  Zero on the lockstep cable, which keeps its own
+    /// counters elsewhere.
+    pub fn link_bytes(&self) -> (u64, u64) {
+        (
+            self.shared.link_rx.load(Ordering::Relaxed),
+            self.shared.link_tx.load(Ordering::Relaxed),
+        )
     }
 
     pub fn link_lost(&self) -> bool {
@@ -1237,6 +1255,11 @@ impl Worker {
             }
             core.pump_link();
             flush_outbound(&mut transport, &link);
+            // Cached for the session's probe: two atomic stores a frame is
+            // cheaper than the session asking through a channel.
+            let (link_rx, link_tx) = link.bytes();
+            self.shared.link_rx.store(link_rx, Ordering::Relaxed);
+            self.shared.link_tx.store(link_tx, Ordering::Relaxed);
 
             let speed = self.speed();
             self.shared.observed.store(speed as u8, Ordering::Release);
@@ -1872,6 +1895,8 @@ impl Worker {
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 link.clear();
+                self.shared.link_rx.store(0, Ordering::Relaxed);
+                self.shared.link_tx.store(0, Ordering::Relaxed);
                 core.start_link(client_id);
                 link.set_active(true);
                 *transport = Some(t);

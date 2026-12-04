@@ -134,6 +134,13 @@ pub struct Session {
     /// A cart this side already said no to (or could not find), so the peer's
     /// repeated announce does not reopen the question every frame.
     refused_rom: Option<Digest>,
+    /// A cross-version pair admitted right now (gpSP only).  Kept for the data
+    /// probe and the end-of-session verdict; cleared when the pair detaches.
+    cross: Option<CrossAttempt>,
+    /// The pair was refused or blocked this session; do not ask again.
+    cross_refused: Option<Digest>,
+    /// The pair was blocked and the hint has already been said once.
+    cross_noted: Option<Digest>,
     /// The last game that could not link, so the hint is said once per cart.
     solo_noted: Option<String>,
     /// The game this host is waiting for a peer to join, so the hint is said
@@ -183,9 +190,22 @@ pub struct Session {
     driven: bool,
 }
 
+/// A cross-version pair (two different ROMs on gpSP) that is attached now.
+///
+/// This is the evidence the session hands to the app when the pair detaches:
+/// when game data first flowed, how long the pair ran, how many bytes crossed.
+/// A pair with no evidence is a pair that never got past the menus.
+struct CrossAttempt {
+    pair: crate::link_trust::PairId,
+    own: String,
+    peer: String,
+    attached_at: Instant,
+    first_data_ms: Option<u64>,
+    last_bytes: (u64, u64),
+}
+
 impl Session {
-    pub fn boot(root: PathBuf) -> Self {
-        Self::boot_with(root, opened_sink())
+    pub fn boot(root: PathBuf) -> Self {        Self::boot_with(root, opened_sink())
     }
 
     pub fn boot_with(root: PathBuf, sink: Box<dyn AudioSink>) -> Self {
@@ -236,6 +256,9 @@ impl Session {
             pinged: Instant::now(),
             wire_since: None,
             refused_rom: None,
+            cross: None,
+            cross_refused: None,
+            cross_noted: None,
             solo_noted: None,
             waiting_noted: None,
             speed_note: None,
@@ -1694,6 +1717,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 self.stop_room_runtime();
             }
             // No session: whatever socket is still around is stale.
+            self.finish_cross();
             if self.link_attached {
                 if let Some(emu) = &self.emu {
                     let _ = emu.release_transport();
@@ -1767,11 +1791,18 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 }
             }
         }
+        // Cross-version consent: "continue" attaches, "cancel" tells the peer.
+        if let Some(answer) = self.app.take_link_answer() {
+            self.answer_cross(answer);
+        }
         // P3: a session with no game still has to notice a dead peer, and a
         // silent one has to be asked. Both directions only happen while this
         // side is the one holding the socket.
         self.keepalive();
         if self.link_attached {
+            // The status page's "waiting for game data" / "connected" line,
+            // and the cross-version record's evidence.
+            self.poll_cross_probe();
             // A Famicom/SFC/MD pair cannot step until each end has the other's
             // hello. If it never arrives (it can be eaten while the peer is
             // still in the session window) retry the attach instead of
@@ -1795,13 +1826,27 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     .is_some_and(|peer| game.agrees(peer));
                 if agreed {
                     self.attach_link(&game);
-                } else if self.app.link_client_id() == Some(0)
-                    && self.waiting_noted != Some(game.rom)
-                {
-                    // The host started a game; say once that it is waiting
-                    // rather than looking stuck.
-                    self.waiting_noted = Some(game.rom);
-                    self.app.link_waiting_peer();
+                } else {
+                    // Two different carts on gpSP may still be two compatible
+                    // games; the trust list decides whether this pair tries.
+                    // `sync_cross` only speaks when this side has something to
+                    // do (ask, attach, or a blocked pair); otherwise the old
+                    // same-cart fallbacks still run.
+                    let candidate = self
+                        .peer_game
+                        .clone()
+                        .is_some_and(|peer| self.cross_candidate(&game, &peer));
+                    if candidate && self.sync_cross(&game) {
+                        return;
+                    }
+                    if self.app.link_client_id() == Some(0)
+                        && self.waiting_noted != Some(game.rom)
+                    {
+                        // The host started a game; say once that it is waiting
+                        // rather than looking stuck.
+                        self.waiting_noted = Some(game.rom);
+                        self.app.link_waiting_peer();
+                    }
                 }
             }
             None => self.announced = None,
@@ -1810,6 +1855,210 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.attach_without_announce();
     }
 
+    // ---- cross-version link (two different carts on gpSP) -----------------
+
+    /// Whether two different carts may use the gpSP netpacket link.
+    ///
+    /// Only GBA + gpSP + the cable, and only when both ends run the same
+    /// machine and core.  mGBA sends a whole pair state (same game only), and
+    /// the single-machine/arcade cables are one console with two pads.
+    fn cross_candidate(
+        &self,
+        own: &crate::cable::GameStart,
+        peer: &crate::cable::GameStart,
+    ) -> bool {
+        self.app.platform() == Platform::Gba
+            && self.app.core() == Core::Gpsp
+            && self.app.link_kind() == LinkKind::Cable
+            && own.platform == peer.platform
+            && own.core == peer.core
+            && own.rom != peer.rom
+    }
+
+    fn cross_pair(
+        own: &crate::cable::GameStart,
+        peer: &crate::cable::GameStart,
+    ) -> crate::link_trust::PairId {
+        crate::link_trust::PairId::new(&own.rom, &peer.rom)
+    }
+
+    /// The pre-attach decision for a cross-version pair.  `true` means this
+    /// side acted (attached, asked, or refused) and the old same-cart fallbacks
+    /// must not run; `false` falls through to them.
+    fn sync_cross(&mut self, own: &crate::cable::GameStart) -> bool {
+        let Some(peer) = self.peer_game.clone() else {
+            return false;
+        };
+        if !self.cross_candidate(own, &peer) || self.cross_refused == Some(peer.rom) {
+            return false;
+        }
+        let pair = Self::cross_pair(own, &peer);
+        match self.app.link_trust().policy() {
+            crate::link_trust::Policy::Off => false,
+            crate::link_trust::Policy::Auto => {
+                if self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Blocked) {
+                    if self.cross_noted != Some(peer.rom) {
+                        self.cross_noted = Some(peer.rom);
+                        crate::link_log::debug(
+                            "link: cross-version pair is blocked; keeping the same-cart rules",
+                        );
+                    }
+                    false
+                } else {
+                    self.attach_cross(own, &peer);
+                    true
+                }
+            }
+            crate::link_trust::Policy::Ask => {
+                if self.app.link_ask_pending() {
+                    return true;
+                }
+                match self.app.cross_verdict(&pair) {
+                    Some(crate::link_trust::Verdict::Allowed) => {
+                        self.attach_cross(own, &peer);
+                        true
+                    }
+                    Some(crate::link_trust::Verdict::Blocked) => {
+                        self.app.ask_cross_blocked(&pair, &own.name, &peer.name);
+                        true
+                    }
+                    Some(crate::link_trust::Verdict::Pending) => {
+                        self.app.ask_cross_pending(&pair, &own.name, &peer.name);
+                        true
+                    }
+                    None => {
+                        self.app.ask_cross(
+                            &own.name,
+                            &peer.name,
+                            self.app.link_client_id() == Some(0),
+                        );
+                        true
+                    }
+                }
+            }
+        }
+    }
+
+    /// The player answered (or a question timed out).  "Continue" attaches and
+    /// "Cancel" tells the peer with the ordinary `Declined` refusal, which even
+    /// an older build understands.
+    fn answer_cross(&mut self, answer: crate::app::LinkAnswer) {
+        let Some(own) = self.current_game() else {
+            return;
+        };
+        let Some(peer) = self.peer_game.clone() else {
+            return;
+        };
+        if !self.cross_candidate(&own, &peer) {
+            return;
+        }
+        match answer {
+            crate::app::LinkAnswer::Continue => self.attach_cross(&own, &peer),
+            crate::app::LinkAnswer::Cancel => {
+                self.refused_rom = Some(peer.rom);
+                self.cross_refused = Some(peer.rom);
+                self.refuse_follow(crate::cable::FollowRefusal::Declined);
+                crate::link_log::debug(
+                    "link: cross-version declined; both sides keep their own cart",
+                );
+            }
+        }
+    }
+
+    fn attach_cross(
+        &mut self,
+        own: &crate::cable::GameStart,
+        peer: &crate::cable::GameStart,
+    ) {
+        let pair = Self::cross_pair(own, peer);
+        self.attach_link(own);
+        if !self.link_attached {
+            return;
+        }
+        let verified =
+            self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Allowed);
+        self.app.set_link_cross(true, verified);
+        self.app
+            .set_link_data(crate::app::LinkDataState::Waiting);
+        self.app.note_cross_attempt(&pair, &own.name, &peer.name);
+        self.cross = Some(CrossAttempt {
+            pair,
+            own: own.name.clone(),
+            peer: peer.name.clone(),
+            attached_at: Instant::now(),
+            first_data_ms: None,
+            last_bytes: (0, 0),
+        });
+        crate::link_log::debug(format!(
+            "link: cross-version attached own={:?} peer={:?} verified={verified}",
+            own.name, peer.name
+        ));
+    }
+
+    /// Feed the status page and the verdict record.  Netpacket links only: the
+    /// lockstep cable has its own counters and never crosses versions.
+    fn poll_cross_probe(&mut self) {
+        if self.cable_link() {
+            return;
+        }
+        let Some(emu) = &self.emu else {
+            return;
+        };
+        let (rx, tx) = emu.link_bytes();
+        let total = rx.saturating_add(tx);
+        self.app.set_link_data(if total > 0 {
+            crate::app::LinkDataState::Flowing
+        } else {
+            crate::app::LinkDataState::Waiting
+        });
+        let Some(cross) = &mut self.cross else {
+            return;
+        };
+        cross.last_bytes = (rx, tx);
+        if cross.first_data_ms.is_none() && total > 0 {
+            let ms = cross.attached_at.elapsed().as_millis() as u64;
+            cross.first_data_ms = Some(ms);
+            crate::link_log::debug(format!(
+                "link: cross-version first game data after {ms} ms (rx={rx} tx={tx})"
+            ));
+        }
+    }
+
+    /// The pair is gone: record the evidence and let the app ask its verdict.
+    fn finish_cross(&mut self) {
+        let Some(cross) = self.cross.take() else {
+            return;
+        };
+        let last = self
+            .emu
+            .as_ref()
+            .map(EmuHandle::link_bytes)
+            .unwrap_or(cross.last_bytes);
+        let bytes = last.0.saturating_add(last.1);
+        let secs = cross.attached_at.elapsed().as_secs();
+        let outcome = if bytes > 0 {
+            crate::link_trust::Outcome::Data
+        } else if secs < 2 {
+            crate::link_trust::Outcome::Network
+        } else {
+            crate::link_trust::Outcome::NoData
+        };
+        self.app.set_link_cross(false, false);
+        self.app.set_link_data(crate::app::LinkDataState::Unknown);
+        self.app.finish_cross(
+            &cross.pair,
+            &cross.own,
+            &cross.peer,
+            outcome,
+            bytes,
+            secs,
+            cross.first_data_ms.unwrap_or(0),
+        );
+        crate::link_log::debug(format!(
+            "link: cross-version ended outcome={} bytes={bytes} secs={secs}",
+            outcome.as_str()
+        ));
+    }
     /// Assemble a four-pad room and, once everyone is on the same cart, hand
     /// the wires to the room runtime.
     ///
@@ -2779,6 +3028,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
 
     /// Close the cable, keep the session.
     fn detach_link(&mut self, tell_peer: bool) {
+        self.finish_cross();
         if self.link_attached {
             if let Some(emu) = &self.emu {
                 match emu.release_transport() {
@@ -2886,6 +3136,14 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             // question, the same one does not nag on every announce.
             if self.refused_rom != Some(start.rom) {
                 self.refused_rom = None;
+            }
+            // The same rule for the cross-version question: a different cart
+            // on the peer may be a different verdict.
+            if self.cross_refused != Some(start.rom) {
+                self.cross_refused = None;
+            }
+            if self.cross_noted != Some(start.rom) {
+                self.cross_noted = None;
             }
             let agrees = self
                 .current_game()

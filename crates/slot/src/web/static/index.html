@@ -610,6 +610,19 @@
       <h2 data-i18n="web.network.available">可用网络</h2>
       <div id="netList" class="net-list"><div class="empty" data-i18n="web.network.availableEmpty">点击「扫描附近 WiFi」获取列表</div></div>
     </section>
+    <section class="card">
+      <h2 data-i18n="web.settings.linkTitle">跨版本联机（gpSP 线缆）</h2>
+      <div class="field">
+        <label for="linkPolicy" data-i18n="web.settings.linkPolicy">策略</label>
+        <select id="linkPolicy">
+          <option value="off" data-i18n="web.settings.linkPolicyOff">关闭</option>
+          <option value="ask" data-i18n="web.settings.linkPolicyAsk">询问（默认）</option>
+          <option value="auto" data-i18n="web.settings.linkPolicyAuto">自动</option>
+        </select>
+      </div>
+      <p class="hint" data-i18n="web.settings.linkHint">只影响 gpSP 核心、线缆联机、两端 ROM 不同时的行为；保存后下一次联机生效，两端的名单各自独立。</p>
+      <div id="linkTrustList" class="net-list"><div class="empty" data-i18n="web.settings.linkEmpty">还没有跨版本联机记录</div></div>
+    </section>
     </div>
 
     <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>

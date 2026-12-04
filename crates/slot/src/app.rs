@@ -364,6 +364,18 @@ enum LinkAdminRow {
 /// answer before it counts as a no.
 const FOLLOW_ASK_MS: Millis = 10_000;
 
+/// How long a cross-version question waits for an answer.  Every question has
+/// a deadline: a player who walks away must not leave the session (or the peer)
+/// waiting on a dialog forever.
+const LINK_ASK_MS: Millis = 10_000;
+
+/// The utility page id for the cross-version questions (follow uses 4).
+const LINK_ASK: u8 = 20;
+
+/// How long a cross-version attempt must last before the device asks "did it
+/// work?" instead of treating it as a quick test press.
+const CROSS_VERDICT_MIN_S: u64 = 30;
+
 /// 街机开局后左下角机台小牌停留的时长（淡入 180 ms、淡出 400 ms 都算在内）。
 const ARCADE_PLAQUE_MS: Millis = 2_600;
 
@@ -506,6 +518,64 @@ pub enum FollowAnswer {
     Accept,
     /// The peer has to be told why this side is not coming.
     Refuse(crate::cable::FollowRefusal),
+}
+
+/// What the status page can say about game data on a netpacket link.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum LinkDataState {
+    /// No netpacket link yet (or a lockstep cable, which keeps its own view).
+    #[default]
+    Unknown,
+    /// Attached, but the games have not exchanged a single byte yet.
+    Waiting,
+    /// The two games are talking.
+    Flowing,
+}
+
+/// One cross-version question.  Only one can be open at a time, and every kind
+/// resolves on its own deadline (see `poll_link_ask`).
+struct LinkAsk {
+    kind: LinkAskKind,
+    since: Millis,
+}
+
+#[derive(Clone)]
+enum LinkAskKind {
+    /// Different carts, no record yet: may these two try?
+    Cross {
+        own: String,
+        peer: String,
+        host: bool,
+    },
+    /// The pair was marked incompatible before: try anyway?
+    Blocked {
+        pair: crate::link_trust::PairId,
+        own: String,
+        peer: String,
+    },
+    /// The last attempt was never judged: ask about it before trying again.
+    Pending {
+        pair: crate::link_trust::PairId,
+        own: String,
+        peer: String,
+    },
+    /// The session ended: did it work?
+    Verdict {
+        pair: crate::link_trust::PairId,
+        own: String,
+        peer: String,
+        no_data: bool,
+    },
+    /// The verdict was "no": remember it as incompatible?
+    BlockMark { pair: crate::link_trust::PairId },
+}
+
+/// What the session has to act on.  Verdict answers are handled here and never
+/// reach the session; only "attach or not" does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LinkAnswer {
+    Continue,
+    Cancel,
 }
 
 enum LinkStarting {
@@ -2292,6 +2362,19 @@ pub struct App {
     /// The peer started a game this side could switch to; waiting on the
     /// player's answer.
     follow_ask: Option<FollowAsk>,
+    /// Cross-version policy and per-pair verdicts.  The same file is edited by
+    /// the Web manager; this copy is reloaded before every link.
+    link_trust: crate::link_trust::LinkTrust,
+    /// The one open cross-version question, if any.
+    link_ask: Option<LinkAsk>,
+    /// The answer the session acts on (taken once).
+    link_answer: Option<LinkAnswer>,
+    /// What the status page can say about netpacket game data.
+    link_data: LinkDataState,
+    /// The attached pair was admitted as a cross-version one.
+    link_cross: bool,
+    /// The current pair is in the local allow list (badge on the status page).
+    link_verified: bool,
     /// A shortcut row is waiting for the player to press its new key.
     shortcut_capture: Option<Shortcut>,
     /// 快捷键捕获里暂存的那个组合键（还没确认，不写盘）。
@@ -3270,6 +3353,12 @@ impl App {
             restart_clean: false,
             insert_after_eject: None,
             follow_ask: None,
+            link_trust: crate::link_trust::LinkTrust::default(),
+            link_ask: None,
+            link_answer: None,
+            link_data: LinkDataState::Unknown,
+            link_cross: false,
+            link_verified: false,
             shortcut_capture: None,
             shortcut_picked: None,
             shortcut_row: None,
@@ -3509,6 +3598,7 @@ impl App {
         crate::boot_time::mark("app constructed");
         app.root = Some(root.to_path_buf());
         app.reload_arcade_links();
+        app.reload_link_trust();
         app.ensure_import_dir();
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
@@ -7893,6 +7983,9 @@ impl App {
 
     pub fn begin_link(&mut self, client_id: u16) {
         crate::link_log::debug(format!("link active client_id={client_id}"));
+        // The Web manager may have changed the policy or the list while the
+        // device sat on the shelf; a fresh link always reads the file first.
+        self.reload_link_trust();
         self.wifi_activity_started();
         if client_id != 0 {
             if let Some(hint) = self.host_link_hint.take() {
@@ -8051,6 +8144,425 @@ impl App {
     /// Hand the player's answer to the session, once.
     pub fn take_follow_answer(&mut self) -> Option<FollowAnswer> {
         self.follow_answer.take()
+    }
+
+    // ---- cross-version link (gpSP, cable) ---------------------------------
+    //
+    // The device asks; the Web manager owns the policy and the list.  A broken
+    // trust file never fails a link: everything here is best-effort, and no
+    // question can outlive `LINK_ASK_MS`.
+
+    /// Re-read the policy and the list; every link start does this so a Web
+    /// change takes effect on the next attempt, without a reboot.
+    pub fn reload_link_trust(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.link_trust = crate::link_trust::LinkTrust::load(&root);
+    }
+
+    pub fn link_trust(&self) -> &crate::link_trust::LinkTrust {
+        &self.link_trust
+    }
+
+    pub fn cross_verdict(
+        &self,
+        pair: &crate::link_trust::PairId,
+    ) -> Option<crate::link_trust::Verdict> {
+        self.link_trust.verdict(pair)
+    }
+
+    /// A cross-version question is open; the session must not attach yet.
+    pub fn link_ask_pending(&self) -> bool {
+        self.link_ask.is_some()
+    }
+
+    /// The question is actually on screen (the status page says so).
+    pub fn link_ask_waiting(&self) -> bool {
+        self.link_ask.is_some() && matches!(self.utility, Some((LINK_ASK, _)))
+    }
+
+    pub fn take_link_answer(&mut self) -> Option<LinkAnswer> {
+        self.link_answer.take()
+    }
+
+    pub fn set_link_data(&mut self, state: LinkDataState) {
+        self.link_data = state;
+    }
+
+    pub fn set_link_cross(&mut self, cross: bool, verified: bool) {
+        self.link_cross = cross;
+        self.link_verified = verified;
+    }
+
+    /// The session attached a cross-version pair: count the attempt now, so a
+    /// crash mid-session still leaves evidence the pair was tried.
+    pub fn note_cross_attempt(
+        &mut self,
+        pair: &crate::link_trust::PairId,
+        own: &str,
+        peer: &str,
+    ) {
+        let note = format!("{own} ↔ {peer}");
+        self.update_trust(|trust| trust.note_attempt(pair, "cable", "gpsp", &note));
+    }
+
+    /// The session ended.  Record what the device saw, then (in `ask` mode and
+    /// only for a real attempt) ask the player whether it worked.
+    pub fn finish_cross(
+        &mut self,
+        pair: &crate::link_trust::PairId,
+        own: &str,
+        peer: &str,
+        outcome: crate::link_trust::Outcome,
+        bytes: u64,
+        secs: u64,
+        first_data_ms: u64,
+    ) {
+        let note = format!("{own} ↔ {peer}");
+        let policy = self.link_trust.policy();
+        let auto = (policy == crate::link_trust::Policy::Auto).then(|| {
+            if bytes > 0 {
+                crate::link_trust::Verdict::Allowed
+            } else {
+                crate::link_trust::Verdict::Pending
+            }
+        });
+        self.update_trust(|trust| {
+            trust.finish_attempt(
+                pair,
+                "cable",
+                "gpsp",
+                outcome,
+                bytes,
+                secs,
+                first_data_ms,
+                &note,
+                auto,
+            )
+        });
+        if policy != crate::link_trust::Policy::Ask {
+            return;
+        }
+        let serious = bytes > 0 || secs >= CROSS_VERDICT_MIN_S;
+        if !serious || outcome == crate::link_trust::Outcome::Network {
+            return;
+        }
+        // Ejecting, leaving the game, or sitting on an unrelated panel: do not
+        // stack a question on top of another flow; the record stays `pending`
+        // and the next attempt asks.
+        if !matches!(self.phase, Phase::Playing { .. })
+            || self
+                .utility
+                .is_some_and(|(kind, _)| kind != 3 && kind != LINK_ASK)
+        {
+            self.update_trust(|trust| {
+                trust.set_verdict(pair, crate::link_trust::Verdict::Pending)
+            });
+            return;
+        }
+        self.ask_cross_verdict(pair, own, peer, bytes == 0);
+    }
+
+    /// The pair has no record: ask before trying (the shipped default).
+    pub fn ask_cross(&mut self, own: &str, peer: &str, host: bool) {
+        if self.link_ask.is_some() {
+            return;
+        }
+        self.open_link_ask(
+            LinkAskKind::Cross {
+                own: own.to_string(),
+                peer: peer.to_string(),
+                host,
+            },
+            1,
+        );
+    }
+
+    /// The pair is marked incompatible: offer one retry.
+    pub fn ask_cross_blocked(
+        &mut self,
+        pair: &crate::link_trust::PairId,
+        own: &str,
+        peer: &str,
+    ) {
+        if self.link_ask.is_some() {
+            return;
+        }
+        self.open_link_ask(
+            LinkAskKind::Blocked {
+                pair: pair.clone(),
+                own: own.to_string(),
+                peer: peer.to_string(),
+            },
+            1,
+        );
+    }
+
+    /// The last attempt was never judged: ask about it first.
+    pub fn ask_cross_pending(
+        &mut self,
+        pair: &crate::link_trust::PairId,
+        own: &str,
+        peer: &str,
+    ) {
+        if self.link_ask.is_some() {
+            return;
+        }
+        self.open_link_ask(
+            LinkAskKind::Pending {
+                pair: pair.clone(),
+                own: own.to_string(),
+                peer: peer.to_string(),
+            },
+            2,
+        );
+    }
+
+    fn ask_cross_verdict(
+        &mut self,
+        pair: &crate::link_trust::PairId,
+        own: &str,
+        peer: &str,
+        no_data: bool,
+    ) {
+        if self.link_ask.is_some() {
+            return;
+        }
+        self.open_link_ask(
+            LinkAskKind::Verdict {
+                pair: pair.clone(),
+                own: own.to_string(),
+                peer: peer.to_string(),
+                no_data,
+            },
+            if no_data { 1 } else { 0 },
+        );
+    }
+
+    fn ask_block_mark(&mut self, pair: crate::link_trust::PairId) {
+        self.open_link_ask(LinkAskKind::BlockMark { pair }, 1);
+    }
+
+    fn open_link_ask(&mut self, kind: LinkAskKind, selected: usize) {
+        self.link_ask = Some(LinkAsk {
+            kind,
+            since: self.now(),
+        });
+        self.utility = Some((LINK_ASK, selected.min(2)));
+    }
+
+    fn close_link_ask(&mut self) {
+        self.link_ask = None;
+        if matches!(self.utility, Some((LINK_ASK, _))) {
+            self.utility = None;
+        }
+    }
+
+    fn link_ask_text(&self) -> Option<(String, Vec<String>, usize)> {
+        let (kind, index) = self.utility?;
+        if kind != LINK_ASK {
+            return None;
+        }
+        let ask = self.link_ask.as_ref()?;
+        let lang = self.language;
+        let (title, rows) = match &ask.kind {
+            LinkAskKind::Cross { own, peer, host } => (
+                slot_i18n::t_args(
+                    lang,
+                    if *host {
+                        "device.app.link.cross.ask_title_host"
+                    } else {
+                        "device.app.link.cross.ask_title_join"
+                    },
+                    &[("own", own.as_str()), ("peer", peer.as_str())],
+                )
+                .to_string(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link.cross.continue").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.cancel").to_string(),
+                ],
+            ),
+            LinkAskKind::Blocked { own, peer, .. } => (
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.cross.block_title",
+                    &[("own", own.as_str()), ("peer", peer.as_str())],
+                )
+                .to_string(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link.cross.block_retry").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.cancel").to_string(),
+                ],
+            ),
+            LinkAskKind::Pending { own, peer, .. } => (
+                slot_i18n::t_args(
+                    lang,
+                    "device.app.link.cross.pending_title",
+                    &[("own", own.as_str()), ("peer", peer.as_str())],
+                )
+                .to_string(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link.cross.pending_ok").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.pending_fail").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.verdict_skip").to_string(),
+                ],
+            ),
+            LinkAskKind::Verdict {
+                own,
+                peer,
+                no_data,
+                ..
+            } => (
+                slot_i18n::t_args(
+                    lang,
+                    if *no_data {
+                        "device.app.link.cross.verdict_title_no_data"
+                    } else {
+                        "device.app.link.cross.verdict_title"
+                    },
+                    &[("own", own.as_str()), ("peer", peer.as_str())],
+                )
+                .to_string(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link.cross.verdict_ok").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.verdict_fail").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.verdict_skip").to_string(),
+                ],
+            ),
+            LinkAskKind::BlockMark { .. } => (
+                slot_i18n::t(lang, "device.app.link.cross.mark_title").to_string(),
+                vec![
+                    slot_i18n::t(lang, "device.app.link.cross.mark_yes").to_string(),
+                    slot_i18n::t(lang, "device.app.link.cross.mark_no").to_string(),
+                ],
+            ),
+        };
+        let count = rows.len();
+        Some((title, rows, index.min(count.saturating_sub(1))))
+    }
+
+    fn link_ask_press(&mut self, index: usize) {
+        let Some(kind) = self.link_ask.as_ref().map(|ask| ask.kind.clone()) else {
+            return;
+        };
+        match kind {
+            LinkAskKind::Cross { .. } => {
+                let continue_ = index == 0;
+                self.close_link_ask();
+                self.link_answer = Some(if continue_ {
+                    LinkAnswer::Continue
+                } else {
+                    LinkAnswer::Cancel
+                });
+            }
+            LinkAskKind::Blocked { .. } => {
+                let continue_ = index == 0;
+                self.close_link_ask();
+                self.link_answer = Some(if continue_ {
+                    LinkAnswer::Continue
+                } else {
+                    LinkAnswer::Cancel
+                });
+            }
+            LinkAskKind::Pending { pair, .. } => match index {
+                0 => {
+                    self.update_trust(|trust| {
+                        trust.set_verdict(&pair, crate::link_trust::Verdict::Allowed)
+                    });
+                    self.close_link_ask();
+                    self.link_verified = true;
+                    self.link_answer = Some(LinkAnswer::Continue);
+                }
+                1 => {
+                    self.update_trust(|trust| {
+                        trust.set_verdict(&pair, crate::link_trust::Verdict::Blocked)
+                    });
+                    self.close_link_ask();
+                    self.link_answer = Some(LinkAnswer::Cancel);
+                }
+                _ => {
+                    self.close_link_ask();
+                    self.link_answer = Some(LinkAnswer::Cancel);
+                }
+            },
+            LinkAskKind::Verdict { pair, .. } => match index {
+                0 => {
+                    self.update_trust(|trust| {
+                        trust.set_verdict(&pair, crate::link_trust::Verdict::Allowed)
+                    });
+                    self.close_link_ask();
+                }
+                1 => self.ask_block_mark(pair),
+                _ => {
+                    // Skipping leaves whatever the pair was before; a new pair
+                    // is already `pending` and will be asked about next time.
+                    self.close_link_ask();
+                }
+            },
+            LinkAskKind::BlockMark { pair } => {
+                if index == 0 {
+                    self.update_trust(|trust| {
+                        trust.set_verdict(&pair, crate::link_trust::Verdict::Blocked)
+                    });
+                }
+                self.close_link_ask();
+            }
+        }
+    }
+
+    /// B / MENU / timeout: the safe answer for every kind.
+    fn link_ask_cancel(&mut self) {
+        let Some(kind) = self.link_ask.as_ref().map(|ask| ask.kind.clone()) else {
+            return;
+        };
+        match kind {
+            LinkAskKind::Cross { .. } | LinkAskKind::Blocked { .. } | LinkAskKind::Pending { .. } => {
+                self.close_link_ask();
+                self.link_answer = Some(LinkAnswer::Cancel);
+            }
+            // The verdict/mark questions only refine a record that is already
+            // there; no answer means no change.
+            LinkAskKind::Verdict { .. } | LinkAskKind::BlockMark { .. } => {
+                self.close_link_ask();
+            }
+        }
+    }
+
+    /// Y on the blocked question: forget the pair instead of retrying.
+    fn link_ask_forget(&mut self) {
+        let Some(LinkAskKind::Blocked { pair, .. }) =
+            self.link_ask.as_ref().map(|ask| ask.kind.clone())
+        else {
+            return;
+        };
+        self.update_trust(|trust| {
+            trust.remove(&pair);
+        });
+        self.close_link_ask();
+        self.link_answer = Some(LinkAnswer::Cancel);
+    }
+
+    fn poll_link_ask(&mut self) {
+        let Some(ask) = &self.link_ask else {
+            return;
+        };
+        if self.now().saturating_sub(ask.since) >= LINK_ASK_MS {
+            self.link_ask_cancel();
+        }
+    }
+
+    fn update_trust(
+        &mut self,
+        change: impl FnOnce(&mut crate::link_trust::LinkTrust),
+    ) {
+        if let Some(root) = self.root.clone() {
+            self.link_trust = crate::link_trust::mutate(&root, change);
+        } else {
+            // A test app (or a boot before the card is known) still keeps the
+            // question flow meaningful in memory; nothing reaches the card.
+            change(&mut self.link_trust);
+        }
     }
 
     /// Persist SHA-256 values the background index finished since the last
@@ -8533,6 +9045,12 @@ impl App {
 
     pub fn end_link(&mut self) {
         crate::link_log::debug("end link requested");
+        // A question belongs to the session that opened it; the next link
+        // starts from a clean slate (and never answers with a stale peer).
+        self.close_link_ask();
+        self.link_data = LinkDataState::Unknown;
+        self.link_cross = false;
+        self.link_verified = false;
         self.reject_waiting_late_joins(crate::cable::ROOM_REJECT_CLOSED);
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: cancelling the pending listener");
@@ -9498,6 +10016,34 @@ impl App {
             })
             .unwrap_or_else(|| "同一张卡".into());
         let peer_name = self.link_peer().unwrap_or("对方");
+        // The 2P page tells the truth about what the link actually is: a gpSP
+        // netpacket link carries no state, so "锁步" and "同一张卡" were both
+        // lies there.  A cross-version attempt is labelled and, until the two
+        // games talk, says it is still waiting for data.
+        let netpacket = !self.cable_session();
+        let pair_label = if self.link_cross { "跨版本" } else { "同一张卡" };
+        let sync_text = if netpacket {
+            if self.link_ask_waiting() {
+                slot_i18n::t(lang, "device.app.link.cross.waiting").to_string()
+            } else {
+                match self.link_data {
+                    LinkDataState::Waiting => {
+                        slot_i18n::t(lang, "device.app.link.status.waiting_data").to_string()
+                    }
+                    _ => slot_i18n::t(lang, "device.app.link.status.netpacket").to_string(),
+                }
+            }
+        } else {
+            "锁步 · 已锁定".to_string()
+        };
+        let own_game = self.seated_cart().map(|cart| cart.stem.clone());
+        let peer_game = self
+            .link
+            .as_ref()
+            .and_then(|session| session.peer_game.as_ref())
+            .map(|game| game.name.clone());
+        let p1_game = if host { own_game.clone() } else { peer_game.clone() };
+        let p2_game = if host { peer_game.clone() } else { own_game.clone() };
         let seats = if four {
             let peers = self.room_peers();
             (1..=4u8)
@@ -9547,8 +10093,8 @@ impl App {
                     role: "主机 · 已连接".into(),
                     own: host,
                     connected: true,
-                    game: "同一张卡".into(),
-                    sync: "锁步 · 已锁定".into(),
+                    game: p1_game.unwrap_or_else(|| "—".into()),
+                    sync: sync_text.clone(),
                 },
                 slot_ui::link_status::LinkStatusSeat {
                     seat: 2,
@@ -9556,8 +10102,8 @@ impl App {
                     role: "副机 · 已连接".into(),
                     own: !host,
                     connected: true,
-                    game: "同一张卡".into(),
-                    sync: "锁步 · 已锁定".into(),
+                    game: p2_game.unwrap_or_else(|| "—".into()),
+                    sync: sync_text.clone(),
                 },
             ]
         };
@@ -9575,7 +10121,7 @@ impl App {
                 ("对方".into(), peer_name.to_string()),
                 ("游戏".into(), Self::truncate_chars(&cart, 18)),
                 ("连接".into(), "直连".into()),
-                ("同步".into(), "锁步".into()),
+                ("同步".into(), if netpacket { "联机".into() } else { "锁步".into() }),
             ]
         };
         let title = if four { "四人联机" } else { "双人联机" };
@@ -9587,19 +10133,27 @@ impl App {
         Some(slot_ui::link_status::LinkStatusView {
             mode,
             title: title.into(),
-            subtitle: format!("{role} · 同一张卡 · 已连接 {connected_count}/{count}"),
+            subtitle: format!("{role} · {pair_label} · 已连接 {connected_count}/{count}"),
             badge: format!("{connected_count} / {count}"),
             badge_warm: connected_count < count,
             seats,
             info,
             status: if connected_count < count {
                 "有玩家断开，等待重连…".into()
+            } else if self.link_ask_waiting() {
+                slot_i18n::t(lang, "device.app.link.cross.waiting").to_string()
+            } else if netpacket && self.link_data == LinkDataState::Waiting {
+                slot_i18n::t(lang, "device.app.link.status.waiting_data").to_string()
             } else if host {
                 if four {
                     "四端锁步运行中，画面由主机同步".into()
+                } else if netpacket {
+                    "双人联机运行中，各用各的存档".into()
                 } else {
                     "双人锁步运行中，画面由主机同步".into()
                 }
+            } else if netpacket {
+                "已连接到主机，各用各的存档".into()
             } else {
                 "画面已跟随主机，锁步运行中".into()
             },
@@ -10660,6 +11214,34 @@ impl App {
         let Some((kind, index)) = self.utility else {
             return;
         };
+        if kind == LINK_ASK {
+            // The cross-version question owns the pad while it is up; every key
+            // resolves it, so the session never waits on a stuck dialog.
+            match action {
+                Action::GbaDown(Btn::A) => self.link_ask_press(index),
+                Action::GbaDown(Btn::B)
+                | Action::GameMenu
+                | Action::QuickMenu
+                | Action::Polaroids => self.link_ask_cancel(),
+                Action::GbaDown(Btn::Y) => self.link_ask_forget(),
+                Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
+                    let count = self.link_ask.as_ref().map_or(1, |ask| match &ask.kind {
+                        LinkAskKind::Cross { .. }
+                        | LinkAskKind::Blocked { .. }
+                        | LinkAskKind::BlockMark { .. } => 2,
+                        _ => 3,
+                    });
+                    let next = if matches!(action, Action::GbaDown(Btn::Up)) {
+                        (index + count - 1) % count
+                    } else {
+                        (index + 1) % count
+                    };
+                    self.utility = Some((LINK_ASK, next));
+                }
+                _ => {}
+            }
+            return;
+        }
         if kind == 3
             && self.link_client_id().is_some_and(|id| id != 0)
             && self.link_status_view().is_some()
@@ -11271,6 +11853,10 @@ impl App {
                     index.min(1),
                 )
             }
+            LINK_ASK => match self.link_ask_text() {
+                Some(text) => text,
+                None => (String::new(), Vec::new(), 0),
+            },
             CONTROL_CAPTURE => {
                 let Some(capture) = self.control_capture.as_ref() else {
                     return None;
@@ -16390,6 +16976,7 @@ impl App {
 
     fn timers(&mut self) {
         self.poll_follow_ask();
+        self.poll_link_ask();
         self.play_hold();
         self.guide_tick();
         self.poll_transfer_header_anim();

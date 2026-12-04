@@ -25,6 +25,7 @@ mod files;
 mod gbastation;
 mod http;
 mod i18n;
+mod link_trust;
 mod logs;
 mod backdrops;
 mod bezels;
