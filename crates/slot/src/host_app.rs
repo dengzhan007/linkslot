@@ -42,6 +42,14 @@ fn probe_input(event: &WindowEvent) {
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// Whether the presented window is a stalled render rather than a static
+/// picture.  A menu does not change, but neither does its source frame; only a
+/// changing source that never reaches the window means the compositor is
+/// stuck.
+fn picture_stalled(output_unchanged: bool, source_changed: bool) -> bool {
+    output_unchanged && source_changed
+}
+
 struct Slot {
     gfx: Option<(HostSurface, Compositor)>,
     frontend: Frontend,
@@ -52,6 +60,10 @@ struct Slot {
     /// Cheap hash of the last presented bitmap, so the trace can tell a stale
     /// window from a stale composition.
     frame_hash: u64,
+    /// Hash of the last source game frame handed to the compositor.  A static
+    /// menu keeps this unchanged; only a *changing* source that never reaches
+    /// the window is a stalled render.
+    last_source: u64,
     /// Ticks spent presenting the same bitmap while the core kept producing
     /// frames.
     frozen_ticks: u32,
@@ -70,6 +82,7 @@ impl Slot {
             room_started_was: false,
             ticks: 0,
             frame_hash: 0,
+            last_source: 0,
             frozen_ticks: 0,
             last_published: 0,
             rebuilds: 0,
@@ -107,25 +120,36 @@ impl Slot {
                 hash ^= *byte as u64;
                 hash = hash.wrapping_mul(0x100_0000_01b3);
             }
-            // A core that keeps publishing while the composition never changes
-            // means the renderer is stuck on an old texture.  Rebuild the
-            // compositor once instead of leaving the window on that picture.
+            // A static picture is normal: a game menu, a paused core, and the
+            // four-player room page all keep the window unchanged while the
+            // core publishes identical frames.  Only a *changing* source frame
+            // that never reaches the window means the renderer is stuck on an
+            // old texture.  Treating "no visible change" alone as a stall
+            // rebuilt the compositor on every menu, and a rebuild drops every
+            // cached overlay texture (the room page vanished ~3 s after it
+            // opened, so the host never saw the join request).
             let (published, _) = self.frontend.frame_counters();
+            let source = self.frontend.source_hash();
             if published != self.last_published {
                 self.last_published = published;
-                if hash == self.frame_hash {
+                if picture_stalled(hash == self.frame_hash, source != self.last_source) {
                     self.frozen_ticks = self.frozen_ticks.saturating_add(1);
                 } else {
                     self.frozen_ticks = 0;
                 }
             }
+            self.last_source = source;
             self.frame_hash = hash;
             if self.frozen_ticks >= 180 && self.frontend.room_started() {
                 self.frozen_ticks = 0;
+                // Last resort: a new compositor owns none of the textures the
+                // frontend cached (faces, the room page), so this must stay
+                // limited to a genuinely stuck renderer.
                 match Compositor::new(surface) {
                     Ok(fresh) => {
                         *compositor = fresh;
                         self.rebuilds = self.rebuilds.saturating_add(1);
+                        eprintln!("slot: picture stopped updating; compositor rebuilt");
                     }
                     Err(e) => eprintln!("slot: {e}"),
                 }
@@ -277,5 +301,21 @@ pub fn run() {
     events.set_control_flow(ControlFlow::Poll);
     if let Err(e) = events.run_app(&mut Slot::new()) {
         eprintln!("slot: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_stalled;
+
+    /// A static menu (or the room page over a static game) must not be treated
+    /// as a stalled render: that rebuilt the compositor every three seconds and
+    /// wiped the cached room page the host was looking at.
+    #[test]
+    fn a_static_picture_is_not_a_stalled_render() {
+        assert!(!picture_stalled(true, false), "a menu is a static picture");
+        assert!(!picture_stalled(false, true), "the window kept up");
+        assert!(!picture_stalled(false, false));
+        assert!(picture_stalled(true, true), "a changing source never reached the window");
     }
 }

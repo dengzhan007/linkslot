@@ -552,6 +552,10 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
     }
     assert_eq!(host.session.app().pending_late_join_seat(), Some(2));
     assert!(
+        host.session.app().room_panel_open(),
+        "the host's confirmation page closed by itself while the join was unanswered"
+    );
+    assert!(
         join2.session.app().link_active(),
         "the late joiner gave up while the host was still confirming"
     );
@@ -559,16 +563,16 @@ fn a_late_joiner_enters_the_running_room_at_the_host_frame() {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let host_armed = host.session.emu().is_some_and(|emu| emu.link_armed());
-        let join_armed = join2.session.emu().is_some_and(|emu| emu.link_armed());
-        if host_armed && join_armed {
+        // Wait for real linked frames, not just "armed": the seat can arm on
+        // the very step the loop checks, before either side has run a frame.
+        let host_frames = host.session.emu().map_or(0, |emu| emu.linked_frames());
+        let join_frames = join2.session.emu().map_or(0, |emu| emu.linked_frames());
+        if host_frames > 0 && join_frames > 0 {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the late seat never armed: host={:?} join={:?}",
-            host.session.emu().map(|emu| emu.linked_frames()),
-            join2.session.emu().map(|emu| emu.linked_frames())
+            "the late seat never ran a linked frame: host={host_frames} join={join_frames}"
         );
         host.step();
         join1.step();
