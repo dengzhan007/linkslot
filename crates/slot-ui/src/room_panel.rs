@@ -138,6 +138,8 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
         kb::draw_text(&mut face, &view.status, 15.0, SIDE, 386.0, sw::ink_dim());
     }
     if !view.action.is_empty() {
+        // Match the rest of the device UI: a dark surface with a brass edge and
+        // brass label, not a solid accent-red bar that competes with the cards.
         sw::fill_round(
             &mut face,
             424.0,
@@ -145,9 +147,25 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
             268.0,
             44.0,
             22.0,
-            rgba(sw::accent()),
+            sw::surface_border(),
         );
-        draw_centred(&mut face, &view.action, 16.0, 558.0, 398.0, sw::ink());
+        sw::fill_round(
+            &mut face,
+            425.0,
+            379.0,
+            266.0,
+            42.0,
+            21.0,
+            sw::surface(),
+        );
+        draw_centred(
+            &mut face,
+            &view.action,
+            16.0,
+            558.0,
+            398.0,
+            sw::accent(),
+        );
     }
     if !view.hint.is_empty() {
         kb::draw_text(&mut face, &view.hint, 13.0, SIDE, 442.0, sw::ink_dim());

@@ -43,7 +43,11 @@ fn render_sample() {
         ]
     };
     let button = at(558, 400);
-    assert!(button[0] > 140 && button[1] < 120, "start button is not accent: {button:?}");
+    assert_ne!(
+        button[..3],
+        at(0, 0)[..3],
+        "the action surface disappeared into the background"
+    );
     assert_eq!(at(0, 0)[..3], [0x1b, 0x1b, 0x1e]);
 }
 

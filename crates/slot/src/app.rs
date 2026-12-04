@@ -10559,14 +10559,12 @@ impl App {
                     self.utility = None;
                     self.link_popup = Some(LinkPopup::EndLink);
                 }
-                Action::GbaDown(Btn::X) => {
-                    self.utility = None;
-                    self.eject();
+                Action::QuickMenu | Action::GameMenu => {
+                    // The room page is a page inside the game, not a wall
+                    // around the normal game menu: M must still reach Exit.
+                    self.utility = Some((0, 0));
                 }
-                Action::GbaDown(Btn::B)
-                | Action::GameMenu
-                | Action::QuickMenu
-                | Action::Polaroids => {
+                Action::GbaDown(Btn::B) | Action::Polaroids => {
                     self.utility = None;
                 }
                 Action::Eject => {
@@ -10627,7 +10625,11 @@ impl App {
                     self.utility = None;
                     self.eject();
                 }
-                Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu => {
+                Action::GameMenu | Action::QuickMenu => {
+                    // Keep Exit reachable from the room page.
+                    self.utility = Some((0, 0));
+                }
+                Action::GbaDown(Btn::B) => {
                     self.utility = None;
                     if self.link_client_id().is_some_and(|id| id != 0)
                         && self.link_capacity.is_four()
@@ -30351,10 +30353,18 @@ mod arcade_restart_tests {
         exited.begin_link(1);
         exited.link_paired_now(true);
         exited.show_room_panel();
-        exited.apply(Action::GbaDown(Btn::X));
+        exited.apply(Action::QuickMenu);
+        assert_eq!(
+            exited.utility,
+            Some((0, 0)),
+            "M did not open the normal game menu"
+        );
+        let (_, rows, _) = exited
+            .utility_text()
+            .expect("the game menu did not open from the room page");
         assert!(
-            !matches!(exited.phase(), Phase::Playing { .. }),
-            "X did not leave the game"
+            rows.iter().any(|row| row.contains("退出游戏")),
+            "the game menu has no Exit row: {rows:?}"
         );
     }
 
