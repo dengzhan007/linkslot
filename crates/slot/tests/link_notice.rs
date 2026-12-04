@@ -1,6 +1,5 @@
 mod common;
 
-use slot_ui::LinkBadge;
 use slot::app::ShelfSync;
 
 /// A dropped peer used to freeze the picture behind a modal. It is now a card
@@ -29,14 +28,16 @@ fn a_dropped_joiner_gets_a_notice_not_a_dialog() {
 }
 
 #[test]
-fn the_host_keeps_the_room_and_only_gets_a_notice() {
+fn the_host_ends_the_session_after_the_last_peer_leaves() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
 
-    assert!(app.link_active(), "the host room ended with the peer");
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+    assert!(
+        !app.link_active(),
+        "the host kept an empty room open for the next player"
+    );
     let (title, _, _) = app.notice_view().expect("no notice was raised");
     assert_eq!(title, "等待对方加入");
 }
