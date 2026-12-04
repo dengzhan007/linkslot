@@ -10688,6 +10688,12 @@
         useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
+        if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
+        if ($('webFcSettingsStatus')) {
+          $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
+            state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
+          });
+        }
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
             max: data.max_upload_mb,
@@ -10732,6 +10738,33 @@
           status.textContent = t('web.settings.save_failed', {
             message: error.message
           });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// FC 的「无精灵限制」：写卡上的 core-options.txt，掌机进入游戏时读取，
+  /// 正在跑的 fceumm 约一秒内也会切换（它每帧看 GET_VARIABLE_UPDATE）。
+  function saveWebFcSettings() {
+    var status = $('webFcSettingsStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webFcNoSpriteLimit') && $('webFcNoSpriteLimit').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { fc_no_sprite_limit: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.fc_no_sprite_limit);
+        if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.settings.fcSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.save_failed', { message: error.message });
         }
         showError(error, t('web.settings.save_error'));
       });
@@ -10947,6 +10980,13 @@
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebSettings(parseInt(value('webUploadMb'), 10));
+      });
+    }
+    var fcForm = $('webFcSettingsForm');
+    if (fcForm) {
+      fcForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebFcSettings();
       });
     }
     var savePermissions = $('saveModPermissions');

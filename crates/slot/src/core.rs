@@ -7,6 +7,36 @@ use crate::root;
 
 const CORE_ENV: &str = "SLOT_CORE";
 
+/// fceumm 的「去掉每扫描线 8 个精灵限制」选项。
+///
+/// 它是 libretro 核心选项（`disabled | enabled`，出厂默认 off），不是我们的
+/// 渲染代码能补的：像素在核心的 PPU 里就已经被裁掉了。Web 设置页把开关写进
+/// 卡上的 `linkSlot/Config/core-options.txt`，这里在 `load` 前读一次；
+/// 运行中改动由 session 用同一个键推给核心（fceumm 每帧检查
+/// `GET_VARIABLE_UPDATE`，所以不用重启游戏）。
+pub const FC_NO_SPRITE_LIMIT_OPTION: &str = "fceumm_nospritelimit";
+
+/// The value fceumm's `fceumm_nospritelimit` option takes.
+pub fn fc_sprite_limit_value(on: bool) -> &'static str {
+    if on {
+        "enabled"
+    } else {
+        "disabled"
+    }
+}
+
+/// 把只属于这张卡（而不是运行时上下文）的核心选项交给核心。
+///
+/// 现在只有 FC：其它机种没有这类 hack，`Core::Nes` 之外的调用直接返回，
+/// 免得把 fceumm 的键塞给不认识它的核心。
+pub fn apply_card_options(core: &mut LibretroCore, which: Core, root: &Path) {
+    if which != Core::Nes {
+        return;
+    }
+    let on = slot_store::fc_no_sprite_limit(root);
+    core.set_option(FC_NO_SPRITE_LIMIT_OPTION, fc_sprite_limit_value(on));
+}
+
 pub fn dylib_name(core: Core) -> String {
     format!(
         "{}_libretro.{}",
@@ -167,6 +197,8 @@ fn open_named(
                     colour,
                     palette,
                 );
+                // 卡上的开关（Web 设置页写）：FC 的「无精灵限制」。
+                apply_card_options(&mut opened, core, root);
                 if let Some(link) = link {
                     apply_link_options(&mut opened, core, link);
                 }

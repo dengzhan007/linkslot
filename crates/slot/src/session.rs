@@ -1130,6 +1130,18 @@ impl Session {
                 }
             }
         }
+        // FC 的「无精灵限制」：Web 设置页改的是卡上的文件，掌机每秒比一次值，
+        // 变化时把新值推给正在跑的 fceumm（它每帧读 GET_VARIABLE_UPDATE）。
+        if let Some(on) = self.app.take_fc_no_sprite_limit() {
+            if self.app.core() == Core::Nes {
+                if let Some(emu) = &self.emu {
+                    emu.set_option(
+                        crate::core::FC_NO_SPRITE_LIMIT_OPTION,
+                        crate::core::fc_sprite_limit_value(on),
+                    );
+                }
+            }
+        }
         if let Some((stem, serial)) = self.app.take_link_reload() {
             self.reload_for_link(&stem, serial);
         }

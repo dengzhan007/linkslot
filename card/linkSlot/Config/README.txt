@@ -18,6 +18,7 @@
 | `bootlogo.bmp` | 自定义开机图（可选） |
 | `config.toml` / `storages.toml` / `log_level.txt` | linkSlot 同步 CLI 的配置与日志级别 |
 | `web.toml` | 内置 Web 管理页设置 |
+| `core-options.txt` | 核心选项：FC 的 fceumm「无精灵限制」（Web 设置页开关） |
 | `cache/` / `work/` / `upgrade/` | 同步缓存、临时工作区、升级暂存 |
 
 日志在 `linkSlot/Logs/` 下，不放这里。

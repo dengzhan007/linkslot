@@ -11,6 +11,7 @@ pub mod folders;
 pub mod fronts;
 mod config;
 mod core;
+pub mod core_options;
 pub mod gb;
 mod gb_palette;
 mod gba;
@@ -34,6 +35,9 @@ pub use bindings::{
 pub use cart_shell::{Outline, ShellChoice, ShellFinish, CART_SHELL_FILE, LABELS_SHELL_FILE};
 pub use cart_model::CartModel;
 pub use config::{move_config, CONFIG_DIR};
+pub use core_options::{
+    fc_no_sprite_limit, set_fc_no_sprite_limit, FC_NO_SPRITE_LIMIT_KEY, FILE_REL as CORE_OPTIONS_FILE,
+};
 pub use core::{
     available_options, core_for, core_for_platform, read_selected_cores, tray_alt,
     write_selected_core, write_tray_alt, Core, SELECTED_CORE_FILE, TRAY_ALT_FILE,

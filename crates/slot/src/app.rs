@@ -2161,6 +2161,14 @@ pub struct App {
     /// granularity, so a Web write can land on exactly the same stamp as the
     /// read before it and a mtime comparison would never notice.
     language_checked_at: Millis,
+    /// 卡上的 FC「无精灵限制」开关（Web 设置页写）最后一次读到的值。
+    fc_no_sprite_limit: bool,
+    /// When `linkSlot/Config/core-options.txt` was last read, on the same
+    /// one-second throttle as [`Self::poll_language_file`] and for the same
+    /// reason (FAT32 stamps are too coarse for an mtime check).
+    fc_sprite_checked_at: Millis,
+    /// 运行中改开关时交给 session 推给正在玩的核心；没有游戏时留着也无害。
+    fc_sprite_pending: Option<bool>,
     pub guide: Option<GuideView>,
     pub cheat_rows: Vec<slot_store::cheats::Cheat>,
     cheat_key: String,
@@ -3196,6 +3204,9 @@ impl App {
             theme_preset: ThemePreset::Warm,
             language: Language::default(),
             language_checked_at: 0,
+            fc_no_sprite_limit: false,
+            fc_sprite_checked_at: 0,
+            fc_sprite_pending: None,
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
             cheats_used: false,
             phase: Phase::Shelf,
@@ -3629,6 +3640,7 @@ impl App {
         app.state = read_slot_state(root);
         crate::boot_time::mark("state");
         app.language = slot_store::read_language(root);
+        app.fc_no_sprite_limit = slot_store::fc_no_sprite_limit(root);
         crate::boot_time::mark("language");
         app.theme_preset = theme_preset;
         if root.join("linkSlot/Config/carousel.txt").is_file() {
@@ -6919,6 +6931,34 @@ impl App {
         if code != self.language {
             self.language = code;
         }
+    }
+
+    /// Picks up a Web-page change to the card's core options.
+    ///
+    /// Same rule as [`Self::poll_language_file`]: at most one small read a
+    /// second, compared by value rather than by mtime, because exFAT and FAT32
+    /// stamps cannot tell two writes inside one tick apart.
+    ///
+    /// A changed value is also queued for the session: fceumm reads
+    /// `GET_VARIABLE_UPDATE` every frame, so a running FC game switches without
+    /// a restart.  The Web page itself cannot write during a game (writes are
+    /// refused while busy), so this path covers the card being edited directly
+    /// — a mod, a card reader, `adb` — and the shelf case is simply overridden
+    /// by the next launch, which reads the file itself.
+    fn poll_core_options_file(&mut self) {
+        if self.now().saturating_sub(self.fc_sprite_checked_at) < LANGUAGE_POLL_MS {
+            return;
+        }
+        self.fc_sprite_checked_at = self.now();
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let on = slot_store::fc_no_sprite_limit(root);
+        if on == self.fc_no_sprite_limit {
+            return;
+        }
+        self.fc_no_sprite_limit = on;
+        self.fc_sprite_pending = Some(on);
     }
 
     pub fn set_quick_clock_faces(&mut self, dim: (TexId, u32, u32), lit: (TexId, u32, u32)) {
@@ -10784,6 +10824,14 @@ impl App {
 
     pub fn take_colour_correction(&mut self) -> Option<bool> {
         self.colour_pending.take()
+    }
+
+    /// The FC no-sprite-limit switch when the Web page changed it.
+    ///
+    /// The session forwards it to a running fceumm core; every other core
+    /// ignores it.
+    pub fn take_fc_no_sprite_limit(&mut self) -> Option<bool> {
+        self.fc_sprite_pending.take()
     }
 
     pub fn gb_palette(&self) -> Option<GbPalette> {
@@ -16550,6 +16598,7 @@ impl App {
         }
         self.update_front_deck();
         self.poll_language_file();
+        self.poll_core_options_file();
         self.rom_index.poll();
         self.persist_rom_sha_updates();
         // Never touch the card while a game, a menu panel, a link or recent
@@ -27204,6 +27253,48 @@ mod language_tests {
             Language::ZhCn,
             "a same-stamp edit must still change the menu"
         );
+    }
+
+    #[test]
+    fn a_web_edit_of_the_fc_sprite_limit_reaches_a_running_game_once_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_at(dir.path());
+        assert!(!app.fc_no_sprite_limit, "the hardware default is off");
+        assert_eq!(app.take_fc_no_sprite_limit(), None);
+
+        slot_store::set_fc_no_sprite_limit(dir.path(), true).unwrap();
+        assert_eq!(
+            app.take_fc_no_sprite_limit(),
+            None,
+            "the device has not looked at the card yet"
+        );
+
+        app.clock = 5_000.0;
+        app.poll_core_options_file();
+        assert!(app.fc_no_sprite_limit);
+        assert_eq!(
+            app.take_fc_no_sprite_limit(),
+            Some(true),
+            "a running FC game must be told about the new value"
+        );
+
+        // Nothing changed on the card: the poll queues nothing.
+        app.clock = 6_000.0;
+        app.poll_core_options_file();
+        assert_eq!(app.take_fc_no_sprite_limit(), None);
+
+        // Under a second the card is not read, so switching back off waits.
+        slot_store::set_fc_no_sprite_limit(dir.path(), false).unwrap();
+        app.clock = 6_500.0;
+        app.poll_core_options_file();
+        assert!(
+            app.fc_no_sprite_limit,
+            "the poll must not read twice inside one second"
+        );
+        app.clock = 7_000.0;
+        app.poll_core_options_file();
+        assert!(!app.fc_no_sprite_limit);
+        assert_eq!(app.take_fc_no_sprite_limit(), Some(false));
     }
 
     #[test]

@@ -556,6 +556,9 @@ fn settings_info(shared: &Shared) -> Response {
             "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
             "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
             "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+            // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
+            // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
+            "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -614,7 +617,19 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_force_time")
             })?),
         };
-        if language.is_none() && upload.is_none() && force_time.is_none() {
+        let fc_no_sprite_limit = match value.get("fc_no_sprite_limit") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| localized_error(shared, 400, "web_api.error.invalid_fc_sprite"))?,
+            ),
+        };
+        if language.is_none()
+            && upload.is_none()
+            && force_time.is_none()
+            && fc_no_sprite_limit.is_none()
+        {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
             let message = slot_i18n::t(
@@ -638,6 +653,10 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::linkcfg::write_clock_settings(&shared.root, &settings)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(on) = fc_no_sprite_limit {
+            slot_store::set_fc_no_sprite_limit(&shared.root, on)
+                .map_err(|error| Response::error(400, error))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -649,6 +668,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+                "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             }),
         ))
     })();

@@ -1893,6 +1893,46 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
 }
 
 #[test]
+fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["fc_no_sprite_limit"], false, "hardware default");
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/core-options.txt").is_file());
+    // 掌机启动游戏时读的就是这个文件。
+    assert!(slot_store::fc_no_sprite_limit(dir.path()));
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["fc_no_sprite_limit"],
+        true
+    );
+
+    let off = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": false}),
+        true,
+    );
+    assert_eq!(off.status, 200, "{}", body_text(&off));
+    assert!(!slot_store::fc_no_sprite_limit(dir.path()));
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": "on"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
 fn the_clock_endpoint_queues_a_validated_request() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());
