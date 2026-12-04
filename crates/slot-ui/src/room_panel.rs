@@ -135,37 +135,24 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
     }
 
     if !view.status.is_empty() {
-        kb::draw_text(&mut face, &view.status, 15.0, SIDE, 386.0, sw::ink_dim());
+        kb::draw_text(&mut face, &view.status, 15.0, SIDE, 356.0, sw::ink_dim());
     }
     if !view.action.is_empty() {
-        // Match the rest of the device UI: a dark surface with a brass edge and
-        // brass label, not a solid accent-red bar that competes with the cards.
-        sw::fill_round(
-            &mut face,
-            424.0,
-            378.0,
-            268.0,
-            44.0,
-            22.0,
-            sw::surface_border(),
-        );
-        sw::fill_round(
-            &mut face,
-            425.0,
-            379.0,
-            266.0,
-            42.0,
-            21.0,
-            sw::surface(),
-        );
-        draw_centred(
-            &mut face,
-            &view.action,
-            16.0,
-            558.0,
-            398.0,
-            sw::accent(),
-        );
+        // Match the app's primary action card: a flat accent block with white
+        // ink, a keycap on the left and the label beside it.  The old centred
+        // pill was a second visual language and was hard to read.
+        let (key, label) = view
+            .action
+            .split_once(' ')
+            .filter(|(key, _)| key.len() <= 2)
+            .unwrap_or(("A", view.action.as_str()));
+        let x = SIDE;
+        let y = 378.0;
+        let w = OUT_W as f32 - 2.0 * SIDE;
+        let h = 44.0;
+        sw::fill_round(&mut face, x, y, w, h, 10.0, rgba(sw::accent()));
+        kb::draw_text(&mut face, key, 16.0, x + 20.0, y + 13.0, sw::ink());
+        kb::draw_text(&mut face, label, 16.0, x + 52.0, y + 13.0, sw::ink());
     }
     if !view.hint.is_empty() {
         kb::draw_text(&mut face, &view.hint, 13.0, SIDE, 442.0, sw::ink_dim());

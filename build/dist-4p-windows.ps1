@@ -1,4 +1,4 @@
-﻿# Windows PC 四开包。
+# Windows PC 四开包。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-4p-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-4p-windows.ps1 -NoBuild
@@ -12,6 +12,7 @@
 
 param(
     [string]$Rom = '',
+    [string[]]$ExtraRoms = @(),
     [string]$Core = 'target\debug\fceumm_libretro.dll',
     [string]$Staging = 'dist\linkslot-4p',
     [switch]$NoBuild
@@ -69,6 +70,10 @@ Copy-Item -LiteralPath $Rom (Join-Path $out 'fceumm-rom.nes') -ErrorAction Silen
 $sd = Join-Path $out 'sdcard'
 New-Item -ItemType Directory -Force -Path (Join-Path $sd 'Games\FC'), (Join-Path $sd 'System\linkSlot\cores\fceumm'), (Join-Path $sd 'linkSlot\Config') | Out-Null
 Copy-Item -LiteralPath $Rom (Join-Path $sd 'Games\FC')
+foreach ($extra in $ExtraRoms) {
+    if (-not (Test-Path -LiteralPath $extra)) { throw "缺少额外 ROM $extra" }
+    Copy-Item -LiteralPath $extra (Join-Path $sd 'Games\FC')
+}
 Copy-Item (Join-Path $root $Core) (Join-Path $sd 'System\linkSlot\cores\fceumm\fceumm_libretro.dll')
 Copy-Item (Join-Path $root $Core) (Join-Path $out 'fceumm_libretro.dll')
 Remove-Item (Join-Path $out 'fceumm-rom.nes') -Force -ErrorAction SilentlyContinue

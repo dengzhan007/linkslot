@@ -42,11 +42,10 @@ fn render_sample() {
             face.rgba[i + 3],
         ]
     };
-    let button = at(558, 400);
-    assert_ne!(
-        button[..3],
-        at(0, 0)[..3],
-        "the action surface disappeared into the background"
+    let button = at(500, 400);
+    assert!(
+        button[0] > 140 && button[1] < 120,
+        "the primary action is not the flat accent block: {button:?}"
     );
     assert_eq!(at(0, 0)[..3], [0x1b, 0x1b, 0x1e]);
 }
