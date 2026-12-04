@@ -20,6 +20,7 @@
 - **动态房间座位 API**：`RoomHost` 现在支持 `add_seat`/`remove_seat`，新座位会收到 hello、seat、当前帧 state；新 Cable 从主机当前帧开始，为后续中途加入事务打基础。
 - **Emu 中途加座命令**：emulator worker 新增 `RoomAddSeat`，会在房间当前帧序列化核心 state，发送 hello、`ROOM_FRAME`、seat 和 state，并把加入帧返回给 session；尚未接入 host 确认和实际 listener late join。
 - **4P 中途加入（自动允许版）**：房间已经开始时，新玩家连接会被 host listener 接收，主机会在当前帧暂停 room、序列化 state，并通过 `RoomAddSeat` 把新座位加入运行中的 RoomHost；新座位从同一帧加载 state 后继续锁步。目前是自动允许，主机确认 UI 还未接入。
+- **中途加入超时只回滚新座位**：晚加入座位如果在 10 秒内没有 armed，主机只移除这个座位并继续原有房间，不再让整个 4P 房间因为一个加入失败而结束。
 - **联机模式握手（协议 v3）**：主机在每条新 socket 的第一帧发送 `LINK_MODE{pair|room, capacity}`，副机不再靠 SEAT 超时猜 2P/4P，也不会在 4P 主机前退回双人线缆；副机同时回送 `LINK_JOIN{protocol, four_pad}`，主机在分配座位/建立双人线缆前校验，旧副机、旧主机和 4P 能力不匹配都会明确提示，不再假装成双人联机。
 - **重新扫描改为确认流程**：菜单里的「重新扫描」现在先弹确认，并提示「下次启动会使用新缓存的扫描结果」，避免误触后整个库重建、也让人知道什么时候生效。
 - **Web 街机游戏显示中文标题**：游戏库里街机的名字不再只是 FBNeo 的 set 名（如 `nbbatman`），中文页面显示机柜中文名表里的短标题、其它语言回退 DAT 标题，卡带机种仍用文件名；标题可被搜索，卡片、概览、批量导入导出列表与详情弹窗都跟着用，列表缓存按语言区分。

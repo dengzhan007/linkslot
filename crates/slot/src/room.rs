@@ -58,6 +58,10 @@ pub enum ClientStep {
 /// round short.
 const LOST_GRACE: Duration = Duration::from_secs(2);
 
+/// How long a late seat may stay un-armed before it is aborted.  The rest of
+/// the room resumes instead of treating the whole shared cable as lost.
+const JOIN_GRACE: Duration = Duration::from_secs(10);
+
 struct HostSeat {
     seat: u8,
     cable: Cable,
@@ -73,6 +77,9 @@ pub struct RoomHost {
     seats: Vec<HostSeat>,
     frame: u64,
     last_sent: Option<u64>,
+    /// A late seat that has not armed yet, and when it was added.  If it
+    /// never arms, only this seat is aborted; the existing room resumes.
+    late_seat: Option<(u8, Instant)>,
 }
 
 impl RoomHost {
@@ -118,6 +125,7 @@ impl RoomHost {
             seats,
             frame: 0,
             last_sent: None,
+            late_seat: None,
         };
         // The identity first: a single-machine cable must not accept a state
         // from a game it is not running.  Every joiner gets one copy.
@@ -177,6 +185,7 @@ impl RoomHost {
             left_clean: false,
             lost_at: None,
         });
+        self.late_seat = Some((seat, Instant::now()));
         self.last_sent = None;
         Ok(())
     }
@@ -186,6 +195,9 @@ impl RoomHost {
     pub fn remove_seat(&mut self, seat: u8) -> bool {
         let before = self.seats.len();
         self.seats.retain(|host| host.seat != seat);
+        if self.late_seat.is_some_and(|(late, _)| late == seat) {
+            self.late_seat = None;
+        }
         self.last_sent = None;
         self.seats.len() != before
     }
@@ -254,6 +266,9 @@ impl RoomHost {
         }
         self.seats = keep;
         if let Some(seat) = lost {
+            if self.late_seat.is_some_and(|(late, _)| late == seat) {
+                self.late_seat = None;
+            }
             let packet = cable::seat_lost_packet(seat);
             self.send_all(&packet);
         }
@@ -269,10 +284,21 @@ impl RoomHost {
         if let Some(seat) = self.pump() {
             return HostStep::SeatLost(seat);
         }
+        if let Some((seat, since)) = self.late_seat {
+            if !self.armed() && since.elapsed() >= JOIN_GRACE {
+                crate::link_log::warn(format!(
+                    "room: late seat {seat} never armed; aborting only that seat"
+                ));
+                self.remove_seat(seat);
+                let packet = cable::seat_lost_packet(seat);
+                self.send_all(&packet);
+                return HostStep::SeatLost(seat);
+            }
+        }
         if !self.armed() {
             return HostStep::Waiting;
         }
-
+        self.late_seat = None;
         let frame = self.frame;
         if self.last_sent != Some(frame) {
             let mut first = None;
