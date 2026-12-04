@@ -8505,7 +8505,11 @@ impl App {
         self.room_started = false;
         self.room_rehost = false;
         self.link_transports.clear();
-        if self.room_panel_open() {
+        if matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
+            // The link-management page belongs to a live session.  Leaving it
+            // open after the session ends shows "未联机 / 开始联机" over the
+            // game and makes the player back out manually; a dropped 2P peer
+            // should simply return to the game.
             self.utility = None;
         }
         self.sync_link_badge();
@@ -8537,6 +8541,16 @@ impl App {
         let now = self.now();
         if let Some(session) = &mut self.link {
             session.lost_at.get_or_insert(now);
+        }
+        let no_peers = self
+            .link
+            .as_ref()
+            .is_some_and(|session| session.peers.is_empty())
+            && self.link_transports.is_empty();
+        if no_peers && matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
+            // A 2P host whose only peer left has no room to show.  Returning
+            // to the game is less confusing than a stale "unlinked" admin page.
+            self.utility = None;
         }
         self.sync_link_badge();
     }
