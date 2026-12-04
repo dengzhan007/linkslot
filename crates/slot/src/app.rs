@@ -9025,6 +9025,14 @@ impl App {
 
     /// Offer a late joiner to the host without adding it to the room yet.
     pub fn offer_late_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
+        if self.room_peers().len() >= 3 {
+            let mut wire = wire;
+            wire.send(
+                NETPACKET_RELIABLE,
+                &crate::cable::room_reject_packet(crate::cable::ROOM_REJECT_FULL),
+            );
+            return;
+        }
         if self.pending_late_join.is_some() {
             let mut wire = wire;
             wire.send(
@@ -30190,6 +30198,37 @@ mod arcade_restart_tests {
         assert!(frames.iter().any(|frame| {
             crate::cable::decode_room_reject(frame) == Some(crate::cable::ROOM_REJECT_CLOSED)
         }));
+    }
+
+    /// 三人已在房间时，第四位晚加入会被明确拒绝为房间已满。
+    #[test]
+    fn a_full_room_rejects_a_fourth_joiner() {
+        struct RecordWire(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+        impl LinkChannel for RecordWire {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        for seat in 1..=3 {
+            app.accept_room_wire(seat, Box::new(RecordWire(Default::default())));
+        }
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.offer_late_room_wire(4, Box::new(RecordWire(sent.clone())));
+        let frames = sent.lock().unwrap();
+        assert!(
+            frames.iter().any(|frame| {
+                crate::cable::decode_room_reject(frame) == Some(crate::cable::ROOM_REJECT_FULL)
+            }),
+            "the full room did not reject the fourth joiner"
+        );
+        assert_eq!(app.pending_late_join_seat(), None);
     }
 
     /// 主机不回应时，晚加入 slot 会在 15 秒后自动拒绝。
