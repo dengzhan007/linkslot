@@ -9809,6 +9809,104 @@ impl App {
         } else {
             slot_i18n::t(lang, "device.app.link.room_panel.badge_joiner").to_string()
         };
+        let mut actions = Vec::new();
+        if capacity == 2 {
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "A".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_continue").into(),
+                primary: true,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "Y".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_disconnect").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "B".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_return").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "M".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_game_menu").into(),
+                primary: false,
+            });
+        } else if host && pending_seat.is_some() {
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "A".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_allow").into(),
+                primary: true,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "Y".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_deny").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "B".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_return").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "M".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_game_menu").into(),
+                primary: false,
+            });
+        } else if host {
+            let label = if self.room_all_ready() {
+                format!(
+                    "{}（{} 人）",
+                    slot_i18n::t(lang, "device.app.link.room_panel.action_start"),
+                    ready
+                )
+            } else {
+                slot_i18n::t(lang, "device.app.link.room_panel.action_start").into()
+            };
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "A".into(),
+                label,
+                primary: true,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "Y".into(),
+                label: if peers.is_empty() {
+                    slot_i18n::t(lang, "device.app.link.room_panel.action_close_room").into()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.action_remove").into()
+                },
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "B".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_return").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "M".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_game_menu").into(),
+                primary: false,
+            });
+        } else {
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "A".into(),
+                label: if host_mismatch {
+                    slot_i18n::t(lang, "device.app.link.room_panel.action_follow").into()
+                } else {
+                    slot_i18n::t(lang, "device.app.link.room_panel.action_ready").into()
+                },
+                primary: !self.room_ready || host_mismatch,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "B".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_leave_room").into(),
+                primary: false,
+            });
+            actions.push(slot_ui::room_panel::RoomActionView {
+                key: "M".into(),
+                label: slot_i18n::t(lang, "device.app.link.room_panel.action_game_menu").into(),
+                primary: false,
+            });
+        }
         Some(slot_ui::room_panel::RoomPanelView {
             title: if capacity == 2 {
                 slot_i18n::t(lang, "device.app.link.room_panel.title_two").to_string()
@@ -9819,6 +9917,7 @@ impl App {
             badge,
             badge_warm: host && connected < capacity,
             cards,
+            actions,
             action: if capacity == 2 {
                 slot_i18n::t(lang, "device.app.link.room_panel.action_continue_two").to_string()
             } else if capacity == 4 && host && pending_seat.is_some() {
@@ -9887,19 +9986,7 @@ impl App {
                     slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
                 }
             },
-            hint: if host && capacity == 2 {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint_two").to_string()
-            } else if host && pending_seat.is_some() {
-                slot_i18n::t(lang, "device.app.link.room_panel.join_hint").to_string()
-            } else if host && capacity == 4 && peers.is_empty() {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint_host_empty").to_string()
-            } else if host {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
-            } else if capacity == 2 {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint_two").to_string()
-            } else {
-                slot_i18n::t(lang, "device.app.link.room_panel.hint_leave").to_string()
-            },
+            hint: String::new(),
             selected: self.room_selected.min(capacity.saturating_sub(1)),
             capacity: capacity as u8,
         })

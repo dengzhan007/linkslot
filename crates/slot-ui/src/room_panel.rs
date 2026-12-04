@@ -35,6 +35,15 @@ pub struct RoomSeatView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RoomActionView {
+    /// The key cap, e.g. "A" / "Y" / "B" / "M".
+    pub key: String,
+    pub label: String,
+    /// The primary action gets the accent block; the rest are menu cards.
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RoomPanelView {
     pub title: String,
     pub subtitle: String,
@@ -42,7 +51,11 @@ pub struct RoomPanelView {
     pub badge: String,
     pub badge_warm: bool,
     pub cards: Vec<RoomSeatView>,
-    /// Button text for the host; empty for a joiner.
+    /// Menu-style action cards.  When non-empty these replace the legacy
+    /// centred `action` pill.
+    pub actions: Vec<RoomActionView>,
+    /// Button text for the host; empty for a joiner.  Kept as the fallback for
+    /// callers that have not moved to `actions` yet.
     pub action: String,
     /// The quiet line above the action / footer.
     pub status: String,
@@ -137,7 +150,9 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
     if !view.status.is_empty() {
         kb::draw_text(&mut face, &view.status, 15.0, SIDE, 356.0, sw::ink_dim());
     }
-    if !view.action.is_empty() {
+    if !view.actions.is_empty() {
+        draw_action_cards(&mut face, &view.actions);
+    } else if !view.action.is_empty() {
         // Match the app's primary action card: a flat accent block with white
         // ink, a keycap on the left and the label beside it.  The old centred
         // pill was a second visual language and was hard to read.
@@ -158,6 +173,46 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
         kb::draw_text(&mut face, &view.hint, 13.0, SIDE, 442.0, sw::ink_dim());
     }
     face
+}
+
+fn draw_action_cards(face: &mut UndoFace, actions: &[RoomActionView]) {
+    // The same hierarchy as the normal menu / sync action cards: one primary
+    // accent block, neutral cards for the rest, key cap on the left.
+    let n = actions.len().max(1) as f32;
+    let gap = 12.0;
+    let x0 = SIDE;
+    let y = 382.0;
+    let h = 42.0;
+    let w = (OUT_W as f32 - 2.0 * SIDE - gap * (n - 1.0)) / n;
+    for (index, action) in actions.iter().enumerate() {
+        let x = x0 + index as f32 * (w + gap);
+        let (fill, border, key_ink, label_ink) = if action.primary {
+            // The primary action stays the project's red accent block; the
+            // other three are cream menu buttons on the dark room page.
+            (rgba(sw::accent()), None, sw::ink(), sw::ink())
+        } else {
+            (
+                sw::paper(),
+                Some(sw::paper_edge()),
+                sw::paper_muted(),
+                sw::paper_ink(),
+            )
+        };
+        sw::fill_round(face, x, y, w, h, 10.0, fill);
+        if let Some(border) = border {
+            sw::fill_round(face, x, y, w, h, 10.0, border);
+            sw::fill_round(face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 9.0, fill);
+        }
+        kb::draw_text(face, &action.key, 15.0, x + 14.0, y + 13.0, key_ink);
+        kb::draw_text(
+            face,
+            &action.label,
+            15.0,
+            x + 43.0,
+            y + 13.0,
+            label_ink,
+        );
+    }
 }
 
 fn draw_card(face: &mut UndoFace, x: f32, y: f32, seat: &RoomSeatView) {

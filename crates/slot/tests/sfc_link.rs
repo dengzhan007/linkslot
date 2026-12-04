@@ -198,7 +198,7 @@ fn the_sfc_link_page_reports_the_session() {
     assert_eq!(view.capacity, 2);
     assert_eq!(view.cards.len(), 2);
     assert!(
-        view.hint.contains("断开联机"),
+        view.actions.iter().any(|action| action.label.contains("断开联机")),
         "a linked session offers no way out: {view:?}"
     );
 }

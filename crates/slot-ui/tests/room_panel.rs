@@ -1,5 +1,5 @@
 use slot_ui::room_panel::{
-    room_panel, seat_colour, RoomPanelView, RoomSeatState, RoomSeatView,
+    room_panel, seat_colour, RoomActionView, RoomPanelView, RoomSeatState, RoomSeatView,
 };
 
 #[test]
@@ -23,6 +23,11 @@ fn render_sample() {
             card(3, "等待加入", "空座位", "", false, RoomSeatState::Empty),
             card(4, "等待加入", "空座位", "", false, RoomSeatState::Empty),
         ],
+        actions: vec![RoomActionView {
+            key: "A".into(),
+            label: "开始（2 人）".into(),
+            primary: true,
+        }],
         action: "A 开始（2 人）".into(),
         status: "当前可开始：2 人".into(),
         hint: "B 返回游戏".into(),
@@ -48,6 +53,42 @@ fn render_sample() {
         "the primary action is not the flat accent block: {button:?}"
     );
     assert_eq!(at(0, 0)[..3], [0x1b, 0x1b, 0x1e]);
+}
+
+#[test]
+fn the_pair_action_row_keeps_a_red_primary_and_cream_secondary() {
+    let view = RoomPanelView {
+        title: "双人联机".into(),
+        actions: vec![
+            RoomActionView {
+                key: "A".into(),
+                label: "继续游戏".into(),
+                primary: true,
+            },
+            RoomActionView {
+                key: "Y".into(),
+                label: "断开联机".into(),
+                primary: false,
+            },
+        ],
+        capacity: 2,
+        ..Default::default()
+    };
+    let face = room_panel(&view);
+    let at = |x: u32, y: u32| {
+        let i = ((y * face.w + x) * 4) as usize;
+        [face.rgba[i], face.rgba[i + 1], face.rgba[i + 2]]
+    };
+    let primary = at(100, 400);
+    assert!(
+        primary[0] > 140 && primary[1] < 120,
+        "A is not the red primary: {primary:?}"
+    );
+    let secondary = at(500, 400);
+    assert!(
+        secondary[0] > 200 && secondary[1] > 190 && secondary[2] > 180,
+        "Y is not a cream secondary: {secondary:?}"
+    );
 }
 
 #[test]

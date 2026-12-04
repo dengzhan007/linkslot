@@ -403,7 +403,7 @@ fn the_shortcut_over_a_live_session_opens_the_room_page() {
     assert_eq!(view.title, "双人联机", "the shortcut opened the wrong page");
     assert_eq!(view.capacity, 2);
     assert!(
-        view.hint.contains("断开联机"),
+        view.actions.iter().any(|action| action.label.contains("断开联机")),
         "the link page cannot end the link: {view:?}"
     );
 }
