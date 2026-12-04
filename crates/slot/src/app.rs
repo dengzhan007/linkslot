@@ -8547,7 +8547,11 @@ impl App {
             .as_ref()
             .is_some_and(|session| session.peers.is_empty())
             && self.link_transports.is_empty();
-        if no_peers && matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
+        let keep_room_lobby = self.link_capacity.is_four() && !self.room_started;
+        if no_peers
+            && !keep_room_lobby
+            && matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _)))
+        {
             // A 2P host whose only peer left has no room to show.  Returning
             // to the game is less confusing than a stale "unlinked" admin page.
             self.utility = None;
@@ -8571,6 +8575,11 @@ impl App {
             // The 2P host is a persistent room: keep the session/listener
             // alive while the host plays solo so a later joiner can attach to
             // the current game.  There is no separate 5 s teardown here.
+            return;
+        }
+        if host && self.link_capacity.is_four() && !self.room_started {
+            // The 4P lobby is persistent as well: an empty room page stays
+            // open for the next player; only an explicit close/exit ends it.
             return;
         }
         if host && (!session.peers.is_empty() || !self.link_transports.is_empty()) {
@@ -29783,6 +29792,25 @@ mod arcade_restart_tests {
         assert!(
             app.arcade_loading_label().is_some(),
             "载入阶段应当有「载入 xxx」那行字"
+        );
+    }
+
+    /// 4P 开房前的 lobby 也保持持久：最后一个 peer 走后房间页不关闭。
+    #[test]
+    fn a_four_player_lobby_host_keeps_the_room_open() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.show_room_panel();
+        app.peer_lost();
+        assert!(
+            app.room_panel_open(),
+            "the 4P lobby closed with the last peer"
+        );
+        app.update(5.1);
+        assert!(
+            app.link_active(),
+            "the 4P lobby session ended after the notice window"
         );
     }
 
