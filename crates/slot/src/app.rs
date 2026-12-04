@@ -9791,6 +9791,8 @@ impl App {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_two").to_string()
             } else if host && pending_seat.is_some() {
                 slot_i18n::t(lang, "device.app.link.room_panel.join_hint").to_string()
+            } else if host && capacity == 4 && peers.is_empty() {
+                slot_i18n::t(lang, "device.app.link.room_panel.hint_host_empty").to_string()
             } else if host {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
             } else if capacity == 2 {
@@ -10494,7 +10496,16 @@ impl App {
                         self.room_selected += 1;
                     }
                 }
-                Action::GbaDown(Btn::Y) => self.room_kick_selected(),
+                Action::GbaDown(Btn::Y) => {
+                    if self.link_client_id() == Some(0) && self.room_peers().is_empty() {
+                        // An empty 4P lobby has no seat to kick; Y is the
+                        // explicit close-room action.
+                        self.utility = None;
+                        self.link_popup = Some(LinkPopup::EndLink);
+                    } else {
+                        self.room_kick_selected();
+                    }
+                }
                 Action::GbaDown(Btn::A) if self.link_client_id() == Some(0) => {
                     self.start_room();
                 }
@@ -30082,6 +30093,20 @@ mod arcade_restart_tests {
         app.allow_pending_late_join();
         assert_eq!(app.pending_late_join_seat(), None);
         assert!(matches!(app.take_late_room_joiner(), Some((2, _))));
+    }
+
+    /// 空 4P 房间的主机可以用 Y 主动关闭房间。
+    #[test]
+    fn an_empty_four_player_room_can_be_closed_from_its_page() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.show_room_panel();
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(app.link_popup_open(), "Y did not ask to close the room");
+        assert!(app.link_active(), "Y closed the room without confirmation");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.link_active(), "A did not close the empty room");
     }
 
     /// 2P 联机也使用房间页，而不是旧的联机管理选项页。
