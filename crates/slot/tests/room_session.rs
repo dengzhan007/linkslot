@@ -510,8 +510,7 @@ fn two_sessions_share_a_four_pad_room() {
 /// state each iteration, and a finished room keeps it false until the next
 /// attach.  Frame counts are cumulative per worker, so a second room could
 /// pass an absolute-count check before it ever started.
-fn arm_room(host: &mut Pass, join: &mut Pass) {
-    let (mut host_wire, join_wire) = wire_pair();
+fn arm_room(host: &mut Pass, join: &mut Pass) {    let (mut host_wire, join_wire) = wire_pair();
     host_wire.send(
         NETPACKET_RELIABLE,
         &slot::cable::link_mode_packet(
