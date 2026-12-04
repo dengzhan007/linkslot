@@ -399,6 +399,9 @@ const CONTROL_CONFIRM: u8 = 17;
 const SHORTCUT_CONFIRM: u8 = 18;
 /// The four-seat Famicom room page.
 const ROOM_PANEL: u8 = 19;
+/// A late joiner waits this long for the host's A/B answer before the wire is
+/// dropped.  The room itself is never paused while the prompt is open.
+const LATE_JOIN_ASK_MS: u64 = 15_000;
 
 /// The game-only shortcut page opened from the in-game menu.  The shelf copy
 /// (`kind 2`) stays the full, static help list.
@@ -2244,6 +2247,9 @@ pub struct App {
     link_transports: Vec<(u16, Box<dyn LinkChannel>)>,
     /// Late joiner wires accepted while the room is already running.
     late_room_joiners: Vec<(u8, Box<dyn LinkChannel>)>,
+    /// A late joiner waiting for the host's A/B confirmation.
+    pending_late_join: Option<(u8, Box<dyn LinkChannel>)>,
+    pending_late_join_at: Option<Millis>,
     /// Cartridge transfer room.  This is independent of play-link sessions.
     transfer: Option<Transfer>,
     /// Normal shelf insert animation for the card being handed over.
@@ -3238,6 +3244,8 @@ impl App {
             starting: None,
             link_transports: Vec::new(),
             late_room_joiners: Vec::new(),
+            pending_late_join: None,
+            pending_late_join_at: None,
             transfer: None,
             transfer_insert_at: None,
             transfer_insert_stem: None,
@@ -8509,6 +8517,8 @@ impl App {
         self.room_rehost = false;
         self.link_transports.clear();
         self.late_room_joiners.clear();
+        self.pending_late_join = None;
+        self.pending_late_join_at = None;
         if matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
             // The link-management page belongs to a live session.  Leaving it
             // open after the session ends shows "未联机 / 开始联机" over the
@@ -8984,8 +8994,51 @@ impl App {
 
     /// Hand a late joiner wire to the app without a real socket.
     pub fn accept_late_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
-        self.late_room_joiners.push((seat, wire));
+        self.offer_late_room_wire(seat, wire);
+        self.allow_pending_late_join();
+    }
+
+    /// Offer a late joiner to the host without adding it to the room yet.
+    pub fn offer_late_room_wire(&mut self, seat: u8, wire: Box<dyn LinkChannel>) {
+        if self.pending_late_join.is_some() {
+            let mut wire = wire;
+            wire.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+            return;
+        }
+        self.pending_late_join = Some((seat, wire));
+        self.pending_late_join_at = Some(self.now());
         self.show_room_panel();
+    }
+
+    pub fn pending_late_join_seat(&self) -> Option<u8> {
+        self.pending_late_join.as_ref().map(|(seat, _)| *seat)
+    }
+
+    /// Host pressed A: hand the wire to the session, which adds the late seat.
+    pub fn allow_pending_late_join(&mut self) {
+        if let Some((seat, wire)) = self.pending_late_join.take() {
+            self.pending_late_join_at = None;
+            self.late_room_joiners.push((seat, wire));
+        }
+    }
+
+    /// Host pressed B/Y or the peer waited too long.
+    pub fn deny_pending_late_join(&mut self) {
+        if let Some((_, mut wire)) = self.pending_late_join.take() {
+            wire.send(NETPACKET_RELIABLE, &crate::cable::room_end_packet());
+        }
+        self.pending_late_join_at = None;
+        self.close_room_panel();
+    }
+
+    fn expire_late_join_prompt(&mut self) {
+        let Some(at) = self.pending_late_join_at else {
+            return;
+        };
+        if self.now().saturating_sub(at) >= LATE_JOIN_ASK_MS {
+            crate::link_log::warn("room: the host did not answer the late join request");
+            self.deny_pending_late_join();
+        }
     }
 
     pub fn take_link_reload(&mut self) -> Option<(String, &'static str)> {
@@ -9439,6 +9492,7 @@ impl App {
         }
         let lang = self.language;
         let host = self.link_client_id() == Some(0);
+        let pending_seat = self.pending_late_join_seat();
         let own = self.seated_cart().map(|cart| cart.stem.as_str());
         let host_game = self.peer_game().cloned();
         let identity = self.host_game_start();
@@ -9565,6 +9619,19 @@ impl App {
             };
             cards.push(card.unwrap_or(empty));
         }
+        if let Some(seat) = pending_seat {
+            if let Some(card) = cards.get_mut(seat.saturating_sub(1) as usize) {
+                card.name = slot_i18n::t_args(
+                    lang,
+                    "device.app.link.room_panel.player",
+                    &[("seat", seat.to_string().as_str())],
+                )
+                .to_string();
+                card.status =
+                    slot_i18n::t(lang, "device.app.link.room_panel.join_status").to_string();
+                card.state = slot_ui::room_panel::RoomSeatState::Loading;
+            }
+        }
         let subtitle = if host {
             slot_i18n::t_args(
                 lang,
@@ -9589,7 +9656,9 @@ impl App {
             badge,
             badge_warm: host && connected < 4,
             cards,
-            action: if host && self.room_all_ready() {
+            action: if host && pending_seat.is_some() {
+                slot_i18n::t(lang, "device.app.link.room_panel.join_action").to_string()
+            } else if host && self.room_all_ready() {
                 slot_i18n::t_args(
                     lang,
                     "device.app.link.room_panel.action_host",
@@ -9604,7 +9673,14 @@ impl App {
                 String::new()
             },
             status: if host {
-                if self.room_all_ready() {
+                if let Some(seat) = pending_seat {
+                    slot_i18n::t_args(
+                        lang,
+                        "device.app.link.room_panel.join_request",
+                        &[("seat", seat.to_string().as_str())],
+                    )
+                    .to_string()
+                } else if self.room_all_ready() {
                     slot_i18n::t_args(
                         lang,
                         "device.app.link.room_panel.status_host",
@@ -9632,7 +9708,9 @@ impl App {
                     slot_i18n::t(lang, "device.app.link.room_panel.status_not_ready").to_string()
                 }
             },
-            hint: if host {
+            hint: if host && pending_seat.is_some() {
+                slot_i18n::t(lang, "device.app.link.room_panel.join_hint").to_string()
+            } else if host {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_host").to_string()
             } else {
                 slot_i18n::t(lang, "device.app.link.room_panel.hint_leave").to_string()
@@ -10264,6 +10342,23 @@ impl App {
             // answering; the same confirmation dialog ends the session.
             self.utility = None;
             self.link_popup = Some(LinkPopup::EndLink);
+            return;
+        }
+        if kind == ROOM_PANEL
+            && self.link_client_id() == Some(0)
+            && self.pending_late_join.is_some()
+        {
+            match action {
+                Action::GbaDown(Btn::A) => self.allow_pending_late_join(),
+                Action::GbaDown(Btn::Y) | Action::GbaDown(Btn::B) => {
+                    self.deny_pending_late_join();
+                }
+                Action::Eject => {
+                    self.deny_pending_late_join();
+                    self.eject();
+                }
+                _ => {}
+            }
             return;
         }
         if kind == ROOM_PANEL {
@@ -15513,6 +15608,7 @@ impl App {
         }
         self.timers();
         self.poll_link();
+        self.expire_late_join_prompt();
         self.expire_lost_link();
         self.poll_cart_transfer();
         if let Some(at) = self.transfer_insert_at {
@@ -24724,10 +24820,9 @@ impl App {
                             // frame and asks the emulator to add this wire as a
                             // late seat.
                             crate::link_log::debug(format!(
-                                "room: holding late joiner seat={seat}"
+                                "room: holding late joiner seat={seat} for confirmation"
                             ));
-                            self.late_room_joiners.push((seat, Box::new(link)));
-                            self.show_room_panel();
+                            self.offer_late_room_wire(seat, Box::new(link));
                             self.starting = Some(starting);
                             return;
                         }
@@ -29844,6 +29939,32 @@ mod arcade_restart_tests {
             app.arcade_loading_label().is_some(),
             "载入阶段应当有「载入 xxx」那行字"
         );
+    }
+
+    /// 晚加入要先经过主机确认，A 才把 wire 交给 session。
+    #[test]
+    fn a_late_join_waits_for_host_confirmation() {
+        struct NullWire;
+        impl LinkChannel for NullWire {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.set_link_capacity(LinkCapacity::Four);
+        app.begin_link(0);
+        app.show_room_panel();
+        app.offer_late_room_wire(2, Box::new(NullWire));
+        assert_eq!(app.pending_late_join_seat(), Some(2));
+        assert!(
+            app.take_late_room_joiner().is_none(),
+            "the wire reached the session before the host confirmed"
+        );
+        app.allow_pending_late_join();
+        assert_eq!(app.pending_late_join_seat(), None);
+        assert!(matches!(app.take_late_room_joiner(), Some((2, _))));
     }
 
     /// 4P 已开局房间最后一席离开后，主机继续 solo，房间 listener 保留。
