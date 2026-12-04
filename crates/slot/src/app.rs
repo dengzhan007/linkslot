@@ -2336,6 +2336,9 @@ pub struct App {
     link_capacity: LinkCapacity,
     /// Host asked the four-pad room to start; joiners wait for this.
     room_started: bool,
+    /// The host kept the 4P listener after its last seat left and is playing
+    /// solo.  A new player is a late joiner, not a fresh lobby visitor.
+    room_solo_open: bool,
     /// A WiFi discovery reply may arrive before the TCP connection is ready.
     /// Keep it until `begin_link` picks the right capacity.
     host_link_hint: Option<crate::link_wifi::HostAdvert>,
@@ -3288,6 +3291,7 @@ impl App {
             link_capacity: LinkCapacity::Two,
             host_link_hint: None,
             room_started: false,
+            room_solo_open: false,
             room_selected: 0,
             room_kick: None,
             room_rehost: false,
@@ -8514,6 +8518,7 @@ impl App {
         self.link_capacity = LinkCapacity::Two;
         self.host_link_hint = None;
         self.room_started = false;
+        self.room_solo_open = false;
         self.room_rehost = false;
         self.link_transports.clear();
         self.late_room_joiners.clear();
@@ -9082,6 +9087,20 @@ impl App {
         self.room_started
     }
 
+    pub fn room_solo_open(&self) -> bool {
+        self.room_solo_open
+    }
+
+    /// A late joiner started a fresh room runtime from the host's solo game.
+    pub fn mark_room_started_from_join(&mut self) {
+        self.room_started = true;
+        self.room_solo_open = false;
+        self.utility = None;
+        self.game_menu = None;
+        self.link_popup = None;
+        self.close_room_panel();
+    }
+
     /// The host pressed A on the room page.
     pub fn start_room(&mut self) {
         crate::link_log::debug(format!(
@@ -9099,6 +9118,7 @@ impl App {
             && self.room_all_ready()
         {
             self.room_started = true;
+            self.room_solo_open = false;
             self.utility = None;
             // The automatic "connected" menu must not keep the host paused
             // while the room runtime is waiting for its first READY.
@@ -9277,6 +9297,7 @@ impl App {
     pub fn room_back_to_solo(&mut self) {
         crate::link_log::warn("room: all peers left; host continues solo with the room open");
         self.room_started = false;
+        self.room_solo_open = true;
         self.room_kick = None;
         self.room_rehost = false;
         if let Some(session) = &mut self.link {
@@ -9291,6 +9312,7 @@ impl App {
     pub fn room_back_to_lobby(&mut self) {
         crate::link_log::warn("room: all peers left; keeping the lobby open");
         self.room_started = false;
+        self.room_solo_open = false;
         self.room_kick = None;
         self.room_rehost = false;
         if let Some(session) = &mut self.link {
@@ -24814,7 +24836,7 @@ impl App {
                                 LinkCapacity::Four.count(),
                             ),
                         );
-                        if self.room_started {
+                        if self.room_started || self.room_solo_open {
                             // The room is already running.  Do not send SEAT or
                             // ROOM_END here: the session snapshots the current
                             // frame and asks the emulator to add this wire as a
@@ -29977,6 +29999,10 @@ mod arcade_restart_tests {
         app.room_back_to_solo();
         assert!(app.link_active(), "the room session was lost");
         assert!(!app.room_started(), "the room stayed in the started state");
+        assert!(
+            app.room_solo_open(),
+            "the host forgot that the empty room is still open"
+        );
         assert!(
             !app.room_panel_open(),
             "the host stayed on the room page instead of playing solo"

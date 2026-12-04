@@ -732,6 +732,22 @@ impl Session {
             wire.send_end();
             return;
         };
+        if !self.room_attached {
+            // The room was empty and the host kept playing solo.  Start a
+            // fresh room runtime from the current game and put this joiner
+            // straight into it instead of sending the host back to the lobby.
+            emu.begin_room_host(vec![(seat, wire)], self.link_pairing());
+            self.room_attached = true;
+            self.link_attached = true;
+            self.app.room_peer_joined(seat, None);
+            self.app.mark_room_started_from_join();
+            self.app.link_paired_now(true);
+            self.room_roster_sent = None;
+            crate::link_log::debug(format!(
+                "room: late seat {seat} started a room from the host's solo game"
+            ));
+            return;
+        }
         match emu.add_room_seat(seat, wire) {
             Some(Ok(frame)) => {
                 crate::link_log::debug(format!(
@@ -910,7 +926,9 @@ impl Session {
         if self.poll_pending_mode() {
             return;
         }
-        if self.room_attached && self.app.link_client_id() == Some(0) {
+        if self.app.link_client_id() == Some(0)
+            && (self.room_attached || self.app.room_solo_open())
+        {
             self.poll_late_room_joiner();
         }
         if let Some(pending) = self.pending_seat.take() {
