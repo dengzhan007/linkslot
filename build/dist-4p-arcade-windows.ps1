@@ -1,24 +1,26 @@
 ﻿# Windows PC four-window package, arcade variant (one FBNeo set).
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-4p-arcade-windows.ps1 `
-#       -Rom <set.zip> -Bios <pgm.zip> [-Cover <cover.png>] [-NoBuild]
+#       -Rom <set.zip> -Set <set> [-Cover <cover.png>] [-Bios <pgm.zip>] [-NoBuild]
 #
 # Output: artifacts\linkslot-<version>.<build>-4p-windows.zip
 #   version  Cargo.toml workspace version (the PC pack never changes it)
 #   build    dist\pc-build.txt, shared with dist-4p-windows.ps1:
 #            +1 inside one version, reset to 001 when the version changes.
 #
-# Package: slot.exe + FBNeo core + one arcade set + its cover + PGM BIOS +
-#          the arcade platform-pack metadata + launchers + VC runtime + licences.
+# Package: slot.exe + FBNeo core + one arcade set + its cover + the arcade
+#          platform-pack metadata + launchers + VC runtime + licences.
+#          -Bios is optional: only PGM (pgm.zip) and a few other boards need one.
 
 param(
     [Parameter(Mandatory = $true)][string]$Rom,
-    [Parameter(Mandatory = $true)][string]$Bios,
+    [string]$Bios = '',
     [string]$Cover = '',
     [string]$Set = 'kov',
     [string]$Core = 'dist\linkslot-4p-arcade\fbneo_libretro.dll',
     [string]$Dat = 'dist\platforms\arcade.dat.json',
-    [string]$Staging = 'dist\linkslot-4p-kov',
+    [string]$Titles = 'build\4p\arcade-titles.zh-CN.json',
+    [string]$Staging = 'dist\linkslot-4p-arcade-pack',
     [switch]$NoBuild
 )
 
@@ -46,9 +48,10 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist') | Out-Null
 
 Write-Host "==> base version $version, build $tag (set $Set)"
 
-foreach ($required in @($Rom, $Bios, $Dat, $Core, 'packs\arcade-neogeo\arcade-link.json')) {
+foreach ($required in @($Rom, $Dat, $Core, $Titles, 'packs\arcade-neogeo\arcade-link.json')) {
     if (-not (Test-Path -LiteralPath $required)) { throw "Missing $required" }
 }
+if ($Bios -and -not (Test-Path -LiteralPath $Bios)) { throw "Missing BIOS $Bios" }
 if ($Cover -and -not (Test-Path -LiteralPath $Cover)) { throw "Missing cover $Cover" }
 
 if (-not $NoBuild) {
@@ -69,10 +72,12 @@ $meta = Join-Path $sd 'System\linkSlot\extensions\platforms\arcade-neogeo\metada
 New-Item -ItemType Directory -Force -Path `
     (Join-Path $sd 'Games\ARCADE'), `
     (Join-Path $sd 'Labels\ARCADE'), `
-    (Join-Path $sd 'BIOS\fbneo'), `
     (Join-Path $sd 'System\linkSlot\cores\fbneo'), `
     $meta, `
     (Join-Path $sd 'linkSlot\Config\packs') | Out-Null
+if ($Bios) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $sd 'BIOS\fbneo') | Out-Null
+}
 
 Copy-Item $exe (Join-Path $out 'slot.exe')
 $romTarget = Join-Path (Join-Path $sd 'Games\ARCADE') ("{0}.zip" -f $Set)
@@ -80,12 +85,14 @@ Copy-Item -LiteralPath $Rom -Destination $romTarget
 if ($Cover) {
     Copy-Item -LiteralPath $Cover -Destination (Join-Path (Join-Path $sd 'Labels\ARCADE') ("{0}.png" -f $Set))
 }
-Copy-Item -LiteralPath $Bios -Destination (Join-Path $sd 'BIOS\fbneo\pgm.zip')
+if ($Bios) {
+    Copy-Item -LiteralPath $Bios -Destination (Join-Path (Join-Path $sd 'BIOS\fbneo') (Split-Path -Leaf $Bios))
+}
 Copy-Item -LiteralPath $Core -Destination (Join-Path $sd 'System\linkSlot\cores\fbneo\fbneo_libretro.dll')
 
 Copy-Item -LiteralPath $Dat -Destination (Join-Path $meta 'arcade.dat.json')
 Copy-Item -LiteralPath 'packs\arcade-neogeo\arcade-link.json' -Destination (Join-Path $meta 'arcade-link.json')
-Copy-Item -LiteralPath 'build\4p\arcade-titles-kov.json' -Destination (Join-Path $meta 'arcade-titles.zh-CN.json')
+Copy-Item -LiteralPath $Titles -Destination (Join-Path $meta 'arcade-titles.zh-CN.json')
 
 $record = '[{"kind":"platform","platforms":["arcade"],"cores":["fbneo"],"id":"arcade-neogeo"}]'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -98,7 +105,7 @@ Copy-Item 'build\4p\start-4p-arcade.ps1' $out
 Copy-Item 'build\4p\start-4p-arcade.bat' $out
 Copy-Item 'build\4p\collect-logs.ps1' $out
 Copy-Item 'build\4p\collect-logs.bat' $out
-Copy-Item 'build\4p\README-三国战记4人.txt' $out -ErrorAction Stop
+Copy-Item 'build\4p\README-街机4人.txt' $out -ErrorAction Stop
 
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'licenses') | Out-Null
 Copy-Item 'LICENSE' (Join-Path $out 'licenses\slot-GPL-3.0.txt') -ErrorAction SilentlyContinue
@@ -128,7 +135,8 @@ if ($vcSource) {
 
 $commit = (& 'git' rev-parse --short=7 HEAD 2>$null | Out-String).Trim()
 $romHash = (Get-FileHash -LiteralPath $Rom -Algorithm SHA256).Hash.ToLower()
-$info = "[build]`r`nversion = `"$version`"`r`nbuild = $build`r`ncommit = `"$commit`"`r`ndate = `"$((Get-Date).ToString('yyyy-MM-dd'))`"`r`nkind = `"four-window arcade package`"`r`nset = `"$Set`"`r`nrom_sha256 = `"$romHash`"`r`n"
+$biosLine = if ($Bios) { "`r`nbios = `"$(Split-Path -Leaf $Bios)`"" } else { '' }
+$info = "[build]`r`nversion = `"$version`"`r`nbuild = $build`r`ncommit = `"$commit`"`r`ndate = `"$((Get-Date).ToString('yyyy-MM-dd'))`"`r`nkind = `"four-window arcade package`"`r`nset = `"$Set`"`r`nrom_sha256 = `"$romHash`"$biosLine`r`n"
 [System.IO.File]::WriteAllText((Join-Path $out 'BUILDINFO.toml'), $info, $utf8)
 
 $name = "linkslot-$version.$tag-4p-windows.zip"
