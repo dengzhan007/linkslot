@@ -32,6 +32,13 @@ public static class SlotWin {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
 
   // 进程最大的可见顶层窗口（跳过 winit 的 16x16 辅助窗口）；还没建好时返回 0。
   public static IntPtr GameWindow(uint pid) {
@@ -69,6 +76,36 @@ public static class SlotWin {
     int fw, fh;
     FrameSize(h, out fw, out fh);
     return SetWindowPos(h, IntPtr.Zero, x, y, w + fw, hgt + fh, 0x0044);
+  }
+
+  // 把窗口真正提到前台。
+  //
+  // 联机房间页开着的时候，单纯 SetForegroundWindow 会被前台锁挡住：它返回
+  // true，但前台窗口其实没变（甚至变成无前台）。这里附加上目标线程和当前
+  // 前台线程的输入队列，并模拟一次 Alt 键（Windows 认可的用户输入），再用
+  // SwitchToThisWindow 兜底。
+  public static bool Activate(IntPtr h) {
+    if (h == IntPtr.Zero) return false;
+    if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+    IntPtr fg = GetForegroundWindow();
+    uint fgPid;
+    uint fgThread = GetWindowThreadProcessId(fg, out fgPid);
+    uint targetPid;
+    uint targetThread = GetWindowThreadProcessId(h, out targetPid);
+    uint me = GetCurrentThreadId();
+    bool attachedTarget = targetThread != 0 && AttachThreadInput(me, targetThread, true);
+    bool attachedFg = fgThread != 0 && fgThread != targetThread && AttachThreadInput(me, fgThread, true);
+    BringWindowToTop(h);
+    keybd_event(0x12, 0, 0, IntPtr.Zero); // Alt down
+    bool ok = SetForegroundWindow(h);
+    keybd_event(0x12, 0, 2, IntPtr.Zero); // Alt up
+    if (attachedFg) AttachThreadInput(me, fgThread, false);
+    if (attachedTarget) AttachThreadInput(me, targetThread, false);
+    if (!ok || GetForegroundWindow() != h) {
+      SwitchToThisWindow(h, true);
+      ok = GetForegroundWindow() == h;
+    }
+    return ok;
   }
 }
 
@@ -142,8 +179,7 @@ public static class SlotHotkeys {
       if (id < 1 || id > registered) continue;
       IntPtr h = SlotWin.GameWindow((uint)pids[id - 1]);
       if (h == IntPtr.Zero) continue;
-      if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
-      SetForegroundWindow(h);
+      SlotWin.Activate(h);
     }
     for (int i = 0; i < registered; i++) UnregisterHotKey(IntPtr.Zero, i + 1);
     return 0;
