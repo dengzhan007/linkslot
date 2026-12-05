@@ -17287,7 +17287,12 @@ impl App {
             };
             for id in ids.iter().filter_map(|value| value.as_str()) {
                 if let Some(rule) = set.rules.iter().find(|rule| rule.id == id) {
-                    let badge = crate::cheevos::badge_rgba(&root, &set.game, rule, 44);
+                    let badge = crate::cheevos::badge_rgba(
+                        &root,
+                        &set.game,
+                        rule,
+                        slot_ui::notice::BADGE_PX,
+                    );
                     self.queue_achievement_notice(
                         "云端成就",
                         format!("{} · +{}", rule.title, rule.points),
@@ -17410,7 +17415,7 @@ impl App {
             self.queue_achievement_notice(
                 rule.title,
                 format!("{} · +{}", rule.description, rule.points),
-                crate::common_achievements::badge_rgba(definition.id, 44),
+                crate::common_achievements::badge_rgba(definition.id, slot_ui::notice::BADGE_PX),
             );
         }
     }
