@@ -90,17 +90,6 @@ for ($i = 0; $i -lt 4; $i++) {
 Set-Layout -Handles $handles -Pids $pids -Names $names
 [void][SlotWin]::SetForegroundWindow($handles[0])
 
-# 四开期间的 1/2/3/4 热键：隐藏窗口里跑一个宿主，按下去把 P1..P4 提到前台；
-# 四个实例都退出后宿主自己结束，键也随之释放，平时不占用。
-$hotkeys = Join-Path $PSScriptRoot 'SlotHotkeys.ps1'
-try {
-  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$hotkeys`"", '-Pids', ($pids -join ',')
-  ) | Out-Null
-  Write-Host '热键 1/2/3/4 已启用：分别把 P1/P2/P3/P4 提到前台（四开全部退出后自动失效）。'
-} catch {
-  Write-Warning "热键没有启动：$($_.Exception.Message)"
-}
 
 Write-Host ''
 Write-Host '四开已启动：P1 主机在左上，P2 右上，P3 左下，P4 右下。'

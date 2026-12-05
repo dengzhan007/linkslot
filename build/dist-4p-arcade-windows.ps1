@@ -102,7 +102,6 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $sd 'linkSlot\Config\log_level.txt'), "debug`r`n", $utf8)
 
 Copy-Item 'build\4p\SlotWin.ps1' $out
-Copy-Item 'build\4p\SlotHotkeys.ps1' $out
 Copy-Item 'build\4p\start-4p-arcade.ps1' $out
 Copy-Item 'build\4p\start-4p-arcade.bat' $out
 Copy-Item 'build\4p\collect-logs.ps1' $out
