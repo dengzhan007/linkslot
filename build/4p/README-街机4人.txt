@@ -7,7 +7,7 @@
 
 | 路径 | 作用 |
 |---|---|
-| `slot.exe` | 前端（本版 1.1.33） |
+| `slot.exe` | 前端（本版 1.1.32） |
 | `sdcard\System\linkSlot\cores\fbneo\fbneo_libretro.dll` | FBNeo 核心（街机用） |
 | `sdcard\Games\ARCADE\<set>.zip` | 本包唯一的街机 ROM |
 | `sdcard\Labels\ARCADE\<set>.png` | 卡带 / 机台封面 |
@@ -18,12 +18,10 @@
 | `collect-logs.bat` / `.ps1` | 一键收集四份实例日志 |
 
 ## 怎么跑
-> 四个窗口带标题栏、按可见边缘贴紧；**先点一下目标窗口再按键**，按键才会进到那一台。
 
 1. 把整个文件夹解压到任意目录；
 2. 双击 **`start-4p-arcade.bat`**：会关掉旧的 slot 进程，从 `sdcard\` 模板重铺 `instances\PC1..PC4`，并开四个窗口；
 3. 按下面的顺序进入同一局。
-
 
 ## 操作顺序
 
