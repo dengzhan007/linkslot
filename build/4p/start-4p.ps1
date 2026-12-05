@@ -11,7 +11,7 @@ $instances = Join-Path $base 'instances'
 $names = @('P1 主机', 'P2 副机', 'P3 副机', 'P4 副机')
 $clientW = 480
 $clientH = 320
-$gap = 0
+$gap = 8
 
 if (-not (Test-Path $exe)) { throw "缺少 slot.exe：$exe" }
 if (-not (Test-Path $template)) { throw "缺少 sdcard 模板：$template" }
@@ -40,8 +40,6 @@ for ($i = 1; $i -le 4; $i++) {
   $psi.EnvironmentVariables['SLOT_ROOT'] = $root
   $psi.EnvironmentVariables['SLOT_WINDOW'] = ("{0}x{1}" -f $clientW, $clientH)
   $psi.EnvironmentVariables['SLOT_SILENT'] = '1'
-  # 无边框窗口：外框 = 客户区，四个窗口能严丝合缝贴成一块 960x640 的画面。
-  $psi.EnvironmentVariables['SLOT_BARE'] = '1'
   $p = [System.Diagnostics.Process]::Start($psi)
   $pids[$i - 1] = [uint32]$p.Id
   Write-Host ("    P{0} 启动 (pid {1})" -f $i, $p.Id)
@@ -65,16 +63,13 @@ function Set-Layout {
   $fw = 0
   $fh = 0
   [void][SlotWin]::FrameSize($Handles[0], [ref]$fw, [ref]$fh)
-  if ($fw -ne 0 -or $fh -ne 0) {
-    Write-Warning ("窗口还有 {0}x{1} 的边框，四开不会完全贴合（SLOT_BARE 没生效？）" -f $fw, $fh)
-  }
   $pitchX = $clientW + $fw + $gap
   $pitchY = $clientH + $fh + $gap
   for ($i = 0; $i -lt 4; $i++) {
     $col = $i % 2
     $row = [math]::Floor($i / 2)
-    $x = $col * $pitchX
-    $y = $row * $pitchY
+    $x = 10 + $col * $pitchX
+    $y = 10 + $row * $pitchY
     [void][SlotWin]::Place($Handles[$i], ("linkSlot {0}" -f $Names[$i]), [int]$x, [int]$y, $clientW, $clientH)
   }
 }
@@ -103,7 +98,6 @@ try {
 }
 
 Write-Host ''
-Write-Host '四开已启动：P1 主机在左上，P2 右上，P3 左下，P4 右下（无边框，贴成一块）。'
-Write-Host '整体画面 = 屏幕左上角 960x640，可直接按这个区域录制；关闭用 Alt+F4 或任务栏右键。'
+Write-Host '四开已启动：P1 主机在左上，P2 右上，P3 左下，P4 右下。'
 Write-Host 'P1 建 4 人房 -> P2/P3/P4 加入 -> 全员按 A 准备 -> 主机长按 A 开始。'
 Start-Sleep -Seconds 2
