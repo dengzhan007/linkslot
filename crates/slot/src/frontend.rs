@@ -1825,9 +1825,6 @@ impl Frontend {
         // 4:3, twice the cabinet preview's glass so the cover stays sharp.
         // （尺寸在模块级 `ARCADE_CRT_W/H`，视频帧也按它烘。）
         let mut faces = crate::app::ArcadeFaces::default();
-        if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
-            faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
         // 卡带轮播：最多 3 张（左邻 / 选中 / 右邻）。选中卡用更大的封面和
         // 标题面，邻卡缩小即可，不需要重烘一张整页。
         let mut wanted: HashSet<PathBuf> = HashSet::new();
@@ -2008,6 +2005,11 @@ impl Frontend {
             dim,
         ) {
             faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
+        // 轮播上方的计数（右对齐用 status_face 的贴字宽画布）。
+        if !view.boards.is_empty() {
+            let face = slot_ui::status_face(&view.boards, 11.0, slot_ui::switch_style::meta());
+            faces.boards = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         // attract 阶段的三张字：INSERT COIN（闪烁只改 alpha）、CREDIT {n}、FREE PLAY。
         // 三张都按字宽贴合：CRT 上的居中/右上对齐用的是面片宽度。

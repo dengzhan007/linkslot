@@ -3001,7 +3001,8 @@ pub(crate) fn reconcile_shelf_at(shelves: &[(Rack, Shelf)], at: usize) -> usize 
 /// 主界面要显示的文字（`app` 只算字符串，`frontend` 负责光栅化）。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ArcadeView {
-    pub header: String,
+    /// 轮播上方的计数（`5 块基板`），右对齐在「街机游戏」那一行的右端。
+    pub boards: String,
     /// 当前柜子的机种（默认封面按它取机种色）。
     pub platform: Platform,
     pub title: String,
@@ -3117,7 +3118,8 @@ pub struct ArcadeGridCard {
 /// 主界面的文字纹理。由 `frontend::sync_arcade` 在 `ArcadeView` 变化时重建。
 #[derive(Clone, Default)]
 pub struct ArcadeFaces {
-    pub header: Option<(TexId, u32, u32)>,
+    /// 轮播上方右对齐的计数（`5 块基板`，11 px）。
+    pub boards: Option<(TexId, u32, u32)>,
     pub title: Option<(TexId, u32, u32)>,
     /// marquee 上的大字：按 270x34 的灯箱宽度排，不是信息卡那一行。
     pub marquee: Option<(TexId, u32, u32)>,
@@ -5678,15 +5680,9 @@ impl App {
         let count = boards.len();
         let current = boards.get(screen.index);
 
-        let title = match platform {
-            Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
-            _ => slot_i18n::t(lang, "device.app.arcade.title"),
-        };
-        let header = format!(
-            "{title} · {}",
-            slot_i18n::t(lang, "device.app.arcade.boards")
-                .replace("{n}", &count.to_string())
-        );
+        // 页头让位给书架同款状态条后，机台页只剩这一枚计数要显示。
+        let boards_line = slot_i18n::t(lang, "device.app.arcade.boards")
+            .replace("{n}", &count.to_string());
         let vertical = current.is_some_and(|cart| {
             self.arcade_catalog
                 .as_ref()
@@ -5835,7 +5831,7 @@ impl App {
         };
 
         ArcadeView {
-            header,
+            boards: boards_line,
             platform,
             carousel,
             modal,
@@ -23835,7 +23831,7 @@ impl App {
         let surface = switch_colour(slot_ui::switch_style::surface());
         let border = switch_colour(slot_ui::switch_style::surface_border());
 
-        // 底色 + 顶部一条 accent 光带 + 顶栏下的一条发丝线。
+        // 底色 + 书架同一条状态条（时钟在左、Wi-Fi / 电量在右）。
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -23843,32 +23839,15 @@ impl App {
             h: OUT_H as f32,
             colour: bg,
         });
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: OUT_W as f32,
-            h: 2.0,
-            colour: accent_f,
-        });
-        out.push(Draw::Rect {
-            x: 0.0,
-            y: 44.0,
-            w: OUT_W as f32,
-            h: 1.0,
-            colour: border,
-        });
-
-        // 顶栏只留标题；筛选 chip 已移到 X 弹窗，主界面右上角不再画胶囊。
-        if let Some((tex, w, h)) = self.arcade_faces.header {
-            out.push(Draw::Tex {
-                x: 20.0,
-                y: 12.0,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: 1.0,
-            });
+        StatusBar {
+            clock: self.shelf_clock,
+            battery: self.battery,
+            percent: self.battery_percent,
+            bolt: self.bolt,
+            wifi: self.wifi_face,
+            wifi_on: self.wifi_connected,
         }
+        .draw(out);
         // 左侧：柜内预览（marquee = 选中板标题，CRT = attract 占位）。
         let kind = if screen.platform == Platform::Neogeo {
             slot_ui::cabinet::CabinetKind::Neogeo
@@ -24013,6 +23992,17 @@ impl App {
             out.push(Draw::Tex {
                 x: 348.0,
                 y: 56.0,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha: 0.9,
+            });
+        }
+        // 轮播上方的计数：与「街机游戏」同一条中线（y=63），右缘 696。
+        if let Some((tex, w, h)) = self.arcade_faces.boards {
+            out.push(Draw::Tex {
+                x: OUT_W as f32 - 24.0 - w as f32,
+                y: 51.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -30487,6 +30477,53 @@ mod arcade_key_tests {
         // Without a card there is nothing to read.
         app.root = None;
         assert_eq!(app.arcade_cover_path(), None);
+    }
+
+    #[test]
+    fn the_cabinet_top_bar_is_the_shelf_status_bar() {
+        let mut app = cabinet_app();
+        app.set_shelf_clock_face(TexId::from_raw(70), 48);
+        app.set_battery_percent_face(TexId::from_raw(71), 25);
+        app.set_wifi_face(TexId::from_raw(72), 22, 22);
+        app.battery = Some(Battery {
+            percent: 78,
+            charge: Charge::Discharging,
+        });
+        app.arcade_faces.rack = Some((TexId::from_raw(73), 60, 14));
+        app.arcade_faces.boards = Some((TexId::from_raw(74), 39, 24));
+
+        let mut out = Vec::new();
+        app.draw(&mut out);
+
+        // 36 px 横带：书架那条状态条，而不是街机原来的 44 px 页头。
+        assert!(
+            out.iter().any(|draw| matches!(draw, Draw::Rect { x, y, w, h, .. }
+                if *x == 0.0 && *y == 0.0 && *w == OUT_W as f32 && (*h - 36.0).abs() < 0.01)),
+            "the cabinet has no shelf status bar"
+        );
+        // 时钟回到书架的位置（x=24、y=6），不再是旧页头的 (20, 12) 标题。
+        assert!(
+            out.iter().any(|draw| matches!(draw, Draw::Tex { x, y, w, tex, .. }
+                if *tex == TexId::from_raw(70)
+                    && (*x - 24.0).abs() < 0.01
+                    && (*y - 6.0).abs() < 0.01
+                    && (*w - 48.0).abs() < 0.01)),
+            "the clock is not in the shelf's top-left slot"
+        );
+        // 计数在轮播上方（与「街机游戏」同一条中线），右缘仍是 696。
+        assert!(
+            out.iter().any(|draw| matches!(draw, Draw::Tex { x, y, tex, .. }
+                if *tex == TexId::from_raw(74)
+                    && (*x - (OUT_W as f32 - 24.0 - 39.0)).abs() < 0.01
+                    && (*y - 51.0).abs() < 0.01)),
+            "the board count is not above the carousel"
+        );
+        // 旧页头已撤：y=44 不该再有那条发丝线。
+        assert!(
+            !out.iter().any(|draw| matches!(draw, Draw::Rect { y, h, .. }
+                if (*y - 44.0).abs() < 0.01 && (*h - 1.0).abs() < 0.01)),
+            "the old 44 px page header is still being drawn"
+        );
     }
 
     #[test]
