@@ -236,6 +236,9 @@ struct Shared {
     /// session keeps the pair paused while this grows and only gives up when it
     /// stops, so a slow 1 MB GBA hand-over is not mistaken for a dead pair.
     link_state_progress: AtomicU64,
+    /// Frames the pair cable has accepted, for the hand-over timeout log: it
+    /// separates "the state never arrived" from "nothing at all arrived".
+    link_frames_in: AtomicU64,
     /// What the other end said it was, for the link page to show.
     peer: Mutex<Option<cable::Hello>>,
     clock: Mutex<Clock>,
@@ -359,6 +362,7 @@ impl EmuHandle {
             controls: Mutex::new(Vec::new()),
             link_armed: AtomicBool::new(false),
             link_state_progress: AtomicU64::new(0),
+            link_frames_in: AtomicU64::new(0),
             peer: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -523,6 +527,11 @@ impl EmuHandle {
     /// the session uses it to tell a slow link from a dead one.
     pub fn link_state_progress(&self) -> u64 {
         self.shared.link_state_progress.load(Ordering::Relaxed)
+    }
+
+    /// Frames the pair cable has accepted so far.
+    pub fn link_frames_in(&self) -> u64 {
+        self.shared.link_frames_in.load(Ordering::Relaxed)
     }
 
     pub fn begin_link(&self, client_id: u16, transport: Box<dyn LinkChannel>) {
@@ -1084,6 +1093,13 @@ impl Worker {
             self.shared
                 .link_state_progress
                 .store(state_progress, Ordering::Relaxed);
+            self.shared.link_frames_in.store(
+                cable
+                    .as_ref()
+                    .map(|cable| cable.frames_in())
+                    .unwrap_or(0),
+                Ordering::Relaxed,
+            );
             // A fresh cable (or a re-attach) must not inherit the previous
             // one's resend/pause timers.
             let cable_now = cable.is_some();

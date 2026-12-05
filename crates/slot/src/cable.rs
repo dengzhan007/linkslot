@@ -456,7 +456,7 @@ pub const HELLO_VERSION: u8 = 2;
 /// [`link_mode_packet`] before any cable traffic; a joiner that does not see a
 /// matching mode packet is told to update instead of silently falling back to
 /// the old pair path.
-pub const LINK_PROTOCOL_VERSION: u8 = 3;
+pub const LINK_PROTOCOL_VERSION: u8 = 4;
 
 /// Which shape the host opened on this socket.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -489,12 +489,38 @@ pub fn link_mode_packet(mode: LinkMode, capacity: u8) -> [u8; LINK_MODE_LEN] {
     [KIND_LINK_MODE, LINK_PROTOCOL_VERSION, mode.wire(), capacity]
 }
 
+/// The same announcement with the host's game appended (a `GAME_START` frame).
+///
+/// The GAME_START announce is the only other place the two ends tell each other
+/// which cart they run, and it can be missed (a late core, a slow link), which
+/// used to let two *different* games attach and trade save states.  The mode
+/// handshake is the first thing on the wire, so the identity belongs there too:
+/// the joiner checks it before it even hands its wire to the cable.
+pub fn link_mode_packet_with_game(mode: LinkMode, capacity: u8, game: &GameStart) -> Vec<u8> {
+    let mut out = link_mode_packet(mode, capacity).to_vec();
+    out.extend_from_slice(&game_start_packet(game));
+    out
+}
+
 pub fn decode_link_mode(buf: &[u8]) -> Option<(u8, LinkMode, u8)> {
     if buf.len() != LINK_MODE_LEN || buf[0] != KIND_LINK_MODE {
         return None;
     }
     let mode = LinkMode::from_wire(buf[2])?;
     Some((buf[1], mode, buf[3]))
+}
+
+/// [`decode_link_mode`] plus the optional game the host appended.
+///
+/// The game is `None` for a peer that does not know its cart yet (or an older
+/// build's short packet); the caller then falls back to the GAME_START announce.
+pub fn decode_link_mode_game(buf: &[u8]) -> Option<(u8, LinkMode, u8, Option<GameStart>)> {
+    if buf.len() < LINK_MODE_LEN || buf[0] != KIND_LINK_MODE {
+        return None;
+    }
+    let mode = LinkMode::from_wire(buf[2])?;
+    let game = decode_game_start(&buf[LINK_MODE_LEN..]);
+    Some((buf[1], mode, buf[3], game))
 }
 
 /// `[kind, protocol_version, flags]`.  Bit 0 is the four-pad capability.
@@ -509,11 +535,28 @@ pub fn link_join_packet(four_pad: bool) -> [u8; LINK_JOIN_LEN] {
     ]
 }
 
+/// The joiner's same announcement with its own game appended; see
+/// [`link_mode_packet_with_game`] for why the identity travels in the handshake.
+pub fn link_join_packet_with_game(four_pad: bool, game: &GameStart) -> Vec<u8> {
+    let mut out = link_join_packet(four_pad).to_vec();
+    out.extend_from_slice(&game_start_packet(game));
+    out
+}
+
 pub fn decode_link_join(buf: &[u8]) -> Option<(u8, u8)> {
     if buf.len() != LINK_JOIN_LEN || buf[0] != KIND_LINK_JOIN {
         return None;
     }
     Some((buf[1], buf[2]))
+}
+
+/// [`decode_link_join`] plus the optional game the joiner appended.
+pub fn decode_link_join_game(buf: &[u8]) -> Option<(u8, u8, Option<GameStart>)> {
+    if buf.len() < LINK_JOIN_LEN || buf[0] != KIND_LINK_JOIN {
+        return None;
+    }
+    let game = decode_game_start(&buf[LINK_JOIN_LEN..]);
+    Some((buf[1], buf[2], game))
 }
 
 /// `[kind]`.
@@ -820,6 +863,9 @@ pub struct Cable {
     /// State bytes this cable has accepted.  The session reads it to tell a slow
     /// hand-over (keep the pair paused) from a dead one (give up).
     state_in: u64,
+    /// Every frame this cable has accepted, for the hand-over timeout log: it
+    /// tells "no state arrived" from "nothing at all arrived".
+    frames_in: u64,
 }
 
 impl Cable {
@@ -848,6 +894,7 @@ impl Cable {
             resync_sent: false,
             state_out: Vec::new(),
             state_in: 0,
+            frames_in: 0,
         }
     }
 
@@ -892,6 +939,11 @@ impl Cable {
     /// State bytes this cable has accepted so far.
     pub fn state_bytes_in(&self) -> u64 {
         self.state_in
+    }
+
+    /// Frames this cable has accepted so far (any kind).
+    pub fn frames_in(&self) -> u64 {
+        self.frames_in
     }
 
     pub fn armed(&self) -> bool {
@@ -959,6 +1011,7 @@ impl Cable {
     }
 
     pub fn accept(&mut self, buf: &[u8]) -> bool {
+        self.frames_in = self.frames_in.saturating_add(1);
         match buf.first() {
             Some(&KIND_READY) => {
                 self.peer_ready = true;
@@ -1142,6 +1195,51 @@ mod tests {
             Some((LINK_PROTOCOL_VERSION, 0))
         );
         assert!(decode_link_join(&[KIND_LINK_JOIN, 1]).is_none());
+    }
+
+    #[test]
+    fn the_handshake_can_carry_the_game_identity() {
+        let game = GameStart {
+            platform: 1,
+            core: 0,
+            rom: [7u8; 32],
+            name: "口袋妖怪 红宝石".into(),
+        };
+        let mode = link_mode_packet_with_game(LinkMode::Pair, 2, &game);
+        assert!(is_control(&mode));
+        let (version, kind, capacity, peer) = decode_link_mode_game(&mode).expect("mode");
+        assert_eq!(
+            (version, kind, capacity),
+            (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2)
+        );
+        assert_eq!(peer.map(|game| game.rom), Some([7u8; 32]));
+        // The short packet still decodes, so a peer that does not know its cart
+        // yet is not refused; it just falls back to the GAME_START announce.
+        assert_eq!(
+            decode_link_mode_game(&link_mode_packet(LinkMode::Room, 4))
+                .expect("short mode")
+                .3,
+            None
+        );
+
+        let join = link_join_packet_with_game(true, &game);
+        assert!(is_control(&join));
+        let (version, flags, peer) = decode_link_join_game(&join).expect("join");
+        assert_eq!((version, flags), (LINK_PROTOCOL_VERSION, LINK_JOIN_FOUR_PAD));
+        assert_eq!(
+            peer.map(|game| game.name),
+            Some("口袋妖怪 红宝石".to_string())
+        );
+        assert_eq!(
+            decode_link_join_game(&link_join_packet(false))
+                .expect("short join")
+                .2,
+            None
+        );
+        // A game blob with a bad name length does not take the packet down.
+        let mut broken = link_mode_packet_with_game(LinkMode::Pair, 2, &game);
+        broken[LINK_MODE_LEN + 35] = 255;
+        assert!(decode_link_mode_game(&broken).is_some());
     }
 
     #[test]

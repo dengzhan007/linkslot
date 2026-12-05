@@ -706,7 +706,7 @@ impl Session {
             match pending.transport.try_recv() {
                 Some(frame) => {
                     budget -= 1;
-                    if let Some(decoded) = crate::cable::decode_link_mode(&frame) {
+                    if let Some(decoded) = crate::cable::decode_link_mode_game(&frame) {
                         mode = Some(decoded);
                         break;
                     }
@@ -715,7 +715,7 @@ impl Session {
                 None => break,
             }
         }
-        if let Some((version, mode, capacity)) = mode {
+        if let Some((version, mode, capacity, peer_game)) = mode {
             if version != crate::cable::LINK_PROTOCOL_VERSION {
                 crate::link_log::warn(format!(
                     "link: peer protocol version {version} != {}; refusing the link",
@@ -723,6 +723,25 @@ impl Session {
                 ));
                 self.app.link_incompatible(true);
                 return true;
+            }
+            // The handshake carries the host's cart: refuse a different game
+            // before this socket becomes a cable, not after its 1 MB state has
+            // overwritten this game's save (2026-12-05: a Ruby host attached to
+            // a Sapphire joiner, and the room's characters came out wrong).
+            if mode == crate::cable::LinkMode::Pair && self.cable_link() {
+                if let (Some(own), Some(peer)) = (self.current_game(), peer_game) {
+                    if !own.agrees(&peer) {
+                        crate::link_log::warn(format!(
+                            "link: the host is playing {:?} ({}), this device is on {:?} ({}); refusing the pair before any state moves",
+                            peer.name,
+                            crate::rom_id::digest_hex(&peer.rom),
+                            own.name,
+                            crate::rom_id::digest_hex(&own.rom)
+                        ));
+                        self.app.game_mismatch();
+                        return true;
+                    }
+                }
             }
             match mode {
                 crate::cable::LinkMode::Pair => {
@@ -855,7 +874,7 @@ impl Session {
                 match join.transport.try_recv() {
                     Some(frame) => {
                         budget -= 1;
-                        if let Some(decoded) = crate::cable::decode_link_join(&frame) {
+                        if let Some(decoded) = crate::cable::decode_link_join_game(&frame) {
                             hello = Some(decoded);
                             break;
                         }
@@ -865,7 +884,7 @@ impl Session {
                 }
             }
             match hello {
-                Some((version, flags)) => {
+                Some((version, flags, peer_game)) => {
                     if version != crate::cable::LINK_PROTOCOL_VERSION {
                         crate::link_log::warn(format!(
                             "link: joiner protocol version {version} != {}; refusing it",
@@ -877,6 +896,24 @@ impl Session {
                             self.app.link_incompatible(true);
                         }
                         continue;
+                    }
+                    if join.seat.is_none() && self.cable_link() {
+                        // The joiner's cart rides in LINK_JOIN so a different
+                        // game is refused here, before the pair cable opens and
+                        // a state from another game is pushed at it.
+                        if let (Some(own), Some(peer)) = (self.current_game(), peer_game) {
+                            if !own.agrees(&peer) {
+                                crate::link_log::warn(format!(
+                                    "link: the joiner is playing {:?} ({}), this device is on {:?} ({}); refusing the pair before any state moves",
+                                    peer.name,
+                                    crate::rom_id::digest_hex(&peer.rom),
+                                    own.name,
+                                    crate::rom_id::digest_hex(&own.rom)
+                                ));
+                                self.app.game_mismatch();
+                                continue;
+                            }
+                        }
                     }
                     if let Some(seat) = join.seat {
                         if flags & crate::cable::LINK_JOIN_FOUR_PAD == 0 {
@@ -1126,11 +1163,16 @@ impl Session {
                 });
             } else {
                 // Announce our protocol/capability first.  The host validates
-                // it before assigning a room seat.
-                transport.send(
-                    NETPACKET_RELIABLE,
-                    &crate::cable::link_join_packet(self.app.four_pad_capable()),
-                );
+                // it before assigning a room seat.  Our game rides along so the
+                // pair host can refuse a different cart before its cable opens.
+                let join = match self.current_game() {
+                    Some(game) => crate::cable::link_join_packet_with_game(
+                        self.app.four_pad_capable(),
+                        &game,
+                    ),
+                    None => crate::cable::link_join_packet(self.app.four_pad_capable()).to_vec(),
+                };
+                transport.send(NETPACKET_RELIABLE, &join);
                 // Never guess pair vs room from a timeout.  The host sends
                 // LINK_MODE as the first frame on every accepted socket.
                 self.pending_mode = Some(PendingMode {
@@ -1715,27 +1757,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     /// A game that cannot link is not a session game: it runs solo and the
     /// peer is told nothing about it.
     fn current_game(&self) -> Option<crate::cable::GameStart> {
-        if !matches!(self.app.phase(), Phase::Playing { .. }) {
-            return None;
-        }
-        if !self.app.game_can_link() {
-            return None;
-        }
-        let cart = self.app.seated_cart()?;
-        // Mid-switch the app still reports the previous machine while the new
-        // cart is already seated (an FC cart announced as GBA made the peer
-        // answer "different game" and never pair). Say nothing until the core
-        // that is actually running belongs to this cart.
-        if self.app.platform() != cart.platform {
-            return None;
-        }
-        Some(crate::cable::GameStart {
-            platform: cart.platform.index() as u8,
-            core: self.app.core().index() as u8,
-            // Cached: a GBA cart is up to 32 MB and this runs every frame.
-            rom: self.app.cart_hash(&cart.stem, &cart.rom),
-            name: cart.stem.clone(),
-        })
+        self.app.current_game()
     }
 
     /// One frame of session upkeep: listen, announce, attach, detach.
@@ -3344,10 +3366,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             return;
         }
         crate::link_log::warn(format!(
-            "link: the pair never armed after {} ms ({} ms without state progress, {} bytes moved), back to solo",
+            "link: the pair never armed after {} ms ({} ms without state progress, {} bytes / {} frames moved), back to solo",
             since.elapsed().as_millis(),
             stalled.as_millis(),
-            progress
+            progress,
+            emu.link_frames_in()
         ));
         self.detach_link(true);
         self.app.link_sync_failed();

@@ -8875,6 +8875,45 @@ impl App {
         self.hud.toast(Toast::NoLink, self.now());
     }
 
+    /// The game on screen right now, in the shape the link announces it.
+    ///
+    /// The session's GAME_START announce and the LINK_MODE / LINK_JOIN handshake
+    /// both need the same answer: the handshake check runs before any cable
+    /// state moves, so two different games are refused even when the announce
+    /// is missed (the 2026-12-05 logs: a Ruby host attached to a Sapphire
+    /// joiner and the room's characters came out wrong).
+    pub fn current_game(&self) -> Option<crate::cable::GameStart> {
+        if !matches!(self.phase, Phase::Playing { .. }) {
+            return None;
+        }
+        if !self.game_can_link() {
+            return None;
+        }
+        let cart = self.seated_cart()?;
+        // Mid-switch the app still reports the previous machine while the new
+        // cart is already seated: say nothing until the running core belongs to
+        // the seated cart.
+        if self.platform != cart.platform {
+            return None;
+        }
+        Some(crate::cable::GameStart {
+            platform: cart.platform.index() as u8,
+            core: self.core.index() as u8,
+            rom: self.cart_hash(&cart.stem, &cart.rom),
+            name: cart.stem.clone(),
+        })
+    }
+
+    /// The first frame on every accepted wire: the mode (pair/room) plus this
+    /// side's game, so the joiner can refuse a different cart before handing the
+    /// socket to a cable and receiving a state from another game.
+    fn link_mode_bytes(&self, mode: crate::cable::LinkMode, capacity: u8) -> Vec<u8> {
+        match self.current_game() {
+            Some(game) => crate::cable::link_mode_packet_with_game(mode, capacity, &game),
+            None => crate::cable::link_mode_packet(mode, capacity).to_vec(),
+        }
+    }
+
     /// The peer said why it will not follow.
     pub fn link_refused(&mut self, reason: crate::cable::FollowRefusal) {
         crate::link_log::warn(format!("link: the peer refused ({reason:?})"));
@@ -25836,14 +25875,13 @@ impl App {
                         if client_id == 0 {
                             // Announce the mode before any cable traffic.  The
                             // joiner must not have to guess pair vs room from a
-                            // SEAT timeout.
-                            link.send(
-                                NETPACKET_RELIABLE,
-                                &crate::cable::link_mode_packet(
-                                    crate::cable::LinkMode::Pair,
-                                    LinkCapacity::Two.count(),
-                                ),
+                            // SEAT timeout.  The game rides along: the joiner
+                            // refuses a different cart before any state moves.
+                            let mode = self.link_mode_bytes(
+                                crate::cable::LinkMode::Pair,
+                                LinkCapacity::Two.count(),
                             );
+                            link.send(NETPACKET_RELIABLE, &mode);
                         }
                         // A working pair starts with a clean slate for the
                         // host re-arm budget.
@@ -25953,13 +25991,11 @@ impl App {
                         // including a late joiner that will immediately receive
                         // ROOM_END.  Without it the joiner waits for a mode
                         // announcement that never comes and reports an old peer.
-                        link.send(
-                            NETPACKET_RELIABLE,
-                            &crate::cable::link_mode_packet(
-                                crate::cable::LinkMode::Room,
-                                LinkCapacity::Four.count(),
-                            ),
+                        let mode = self.link_mode_bytes(
+                            crate::cable::LinkMode::Room,
+                            LinkCapacity::Four.count(),
                         );
+                        link.send(NETPACKET_RELIABLE, &mode);
                         if self.room_started || self.room_solo_open {
                             // The same device coming back after a drop does not
                             // need the host's A press: it was in this room a
