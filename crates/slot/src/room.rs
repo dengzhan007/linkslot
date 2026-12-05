@@ -62,6 +62,23 @@ const LOST_GRACE: Duration = Duration::from_secs(2);
 /// the room resumes instead of treating the whole shared cable as lost.
 const JOIN_GRACE: Duration = Duration::from_secs(10);
 
+/// One heartbeat a second keeps a room's wires alive: the game itself stops
+/// sending masks whenever the room is waiting (a lost seat, a late join, the
+/// host between carts), so silence has to be measured on the heartbeat, not on
+/// the frame stream.
+const PING_EVERY: Duration = Duration::from_secs(1);
+
+/// A host seat that has not said anything for this long is gone.  A half-open
+/// socket can otherwise hide a departure until the TCP keepalive notices it
+/// (~25 s), and every other player is frozen while the room waits for a mask
+/// that will never come.  Long enough to cover a joiner that is still loading
+/// its core and restoring the hand-over state.
+const SEAT_SILENCE: Duration = Duration::from_secs(5);
+
+/// A joiner gives the host this long before it calls the room over.  Longer
+/// than a heartbeat because the host may be busy adding a late seat.
+const HOST_SILENCE: Duration = Duration::from_secs(6);
+
 struct HostSeat {
     seat: u8,
     cable: Cable,
@@ -70,6 +87,8 @@ struct HostSeat {
     /// The joiner sent an explicit ROOM_LEAVE; do not wait out LOST_GRACE.
     left_clean: bool,
     lost_at: Option<Instant>,
+    /// Last frame of any kind heard on this seat; the heartbeat for silence.
+    last_heard: Instant,
 }
 
 pub struct RoomHost {
@@ -83,6 +102,10 @@ pub struct RoomHost {
     /// Device names joiners sent after their seat was assigned.  The session
     /// takes them for the room page; they never travel back over the cable.
     names: Vec<(u8, String)>,
+    /// When the last heartbeat went out.
+    last_ping: Instant,
+    /// How long silence may last before a seat is dropped.  Tests shrink this.
+    silence: Duration,
 }
 
 impl RoomHost {
@@ -120,6 +143,7 @@ impl RoomHost {
                 closed: false,
                 left_clean: false,
                 lost_at: None,
+                last_heard: Instant::now(),
             });
         }
 
@@ -130,6 +154,8 @@ impl RoomHost {
             last_sent: None,
             late_seat: None,
             names: Vec::new(),
+            last_ping: Instant::now(),
+            silence: SEAT_SILENCE,
         };
         // The identity first: a single-machine cable must not accept a state
         // from a game it is not running.  Every joiner gets one copy.
@@ -188,6 +214,7 @@ impl RoomHost {
             closed: false,
             left_clean: false,
             lost_at: None,
+            last_heard: Instant::now(),
         });
         self.late_seat = Some((seat, Instant::now()));
         self.last_sent = None;
@@ -217,6 +244,20 @@ impl RoomHost {
     /// the next roster change sends another.
     pub fn broadcast(&mut self, packet: &[u8]) {
         self.send_all(packet);
+    }
+
+    /// Tell every seat the room is over, and wait for each wire to hand the
+    /// frame to its socket.  The caller drops the room right after, and a
+    /// dropped wire only shuts its socket down: a queued goodbye would be lost
+    /// and the joiners would sit frozen until their own watchdog fired.
+    pub fn say_goodbye(&mut self) {
+        let end = cable::room_end_packet();
+        for seat in &mut self.seats {
+            if seat.closed {
+                continue;
+            }
+            seat.transport.send_sync(NETPACKET_RELIABLE, &end);
+        }
     }
 
     pub fn seats(&self) -> impl Iterator<Item = u8> + '_ {
@@ -249,13 +290,29 @@ impl RoomHost {
 
     /// Read every joiner wire.  A closed wire is held for [`LOST_GRACE`], then
     /// removed; the return value names the seat that just left (if any).
+    ///
+    /// Any frame counts as the seat saying it is alive: the game's masks are
+    /// the natural heartbeat, and one ping a second covers the stretches where
+    /// the room is waiting and no masks move at all.  A seat that goes quiet
+    /// for [`SEAT_SILENCE`] is dropped without waiting for the socket's TCP
+    /// keepalive, which is what used to freeze the other players for ~25 s
+    /// after one machine left mid-game.
     pub fn pump(&mut self) -> Option<u8> {
         let now = Instant::now();
         for seat in &mut self.seats {
             while let Some(frame) = seat.transport.try_recv() {
+                seat.last_heard = now;
                 if cable::is_room_leave(&frame) {
                     seat.closed = true;
                     seat.left_clean = true;
+                    continue;
+                }
+                if cable::is_ping(&frame) {
+                    seat.transport
+                        .send(NETPACKET_RELIABLE, &cable::pong_packet());
+                    continue;
+                }
+                if cable::is_pong(&frame) {
                     continue;
                 }
                 if let Some(name) = cable::decode_name(&frame) {
@@ -274,6 +331,22 @@ impl RoomHost {
                 seat.closed = true;
                 seat.lost_at = Some(now);
             }
+            if !seat.closed && seat.last_heard.elapsed() >= self.silence {
+                crate::link_log::warn(format!(
+                    "room: seat {} went silent for {} ms; dropping it",
+                    seat.seat,
+                    seat.last_heard.elapsed().as_millis()
+                ));
+                seat.closed = true;
+                // The silence was already the grace: remove it on this pump
+                // instead of freezing the room for another LOST_GRACE.
+                seat.lost_at = Some(now.checked_sub(LOST_GRACE).unwrap_or(now));
+            }
+        }
+        if self.last_ping.elapsed() >= PING_EVERY {
+            self.last_ping = now;
+            let ping = cable::ping_packet();
+            self.send_all(&ping);
         }
         let mut lost = None;
         let mut keep = Vec::with_capacity(self.seats.len());
@@ -383,6 +456,13 @@ pub struct RoomClient {
     /// The newest room roster the host sent, waiting for the session.  The
     /// host never waits for an answer; the page just repaints.
     roster: Option<Vec<u8>>,
+    /// Last frame of any kind heard from the host; the heartbeat for silence.
+    last_heard: Instant,
+    /// When the last heartbeat went out.
+    last_ping: Instant,
+    /// How long the host may be silent before the room is called over.  Tests
+    /// shrink this.
+    silence: Duration,
 }
 
 impl RoomClient {
@@ -406,6 +486,7 @@ impl RoomClient {
         if !matches!(pairing, Pairing::SingleMachine(_)) {
             return Err(RoomError::NotSingleMachine);
         }
+        let now = Instant::now();
         Ok(RoomClient {
             seat,
             capacity,
@@ -416,6 +497,9 @@ impl RoomClient {
             ended: false,
             failed: false,
             roster: None,
+            last_heard: now,
+            last_ping: now,
+            silence: HOST_SILENCE,
         })
     }
 
@@ -429,6 +513,18 @@ impl RoomClient {
 
     pub fn frame(&self) -> u64 {
         self.cable.frame()
+    }
+
+    /// Tell the host this side is leaving, and wait for the wire to take the
+    /// frame.  Dropping the room right after only shuts the socket down, and a
+    /// queued `ROOM_LEAVE` would be lost: the host would hold the seat for its
+    /// keepalive and freeze the room in the meantime.
+    pub fn say_goodbye(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.transport
+            .send_sync(NETPACKET_RELIABLE, &cable::room_leave_packet());
     }
 
     pub fn armed(&self) -> bool {
@@ -445,8 +541,14 @@ impl RoomClient {
     }
 
     /// Read the host's hello, seat, state and per-frame pads.
+    ///
+    /// Every frame is a heartbeat: a joiner that hears nothing for
+    /// [`HOST_SILENCE`] calls the room over instead of sitting on "connected"
+    /// while the host is gone (a half-open socket hides that for ~25 s).
     pub fn pump(&mut self) {
+        let now = Instant::now();
         while let Some(buf) = self.transport.try_recv() {
+            self.last_heard = now;
             if let Some((seat, capacity)) = cable::decode_seat(&buf) {
                 self.seat = seat;
                 self.capacity = capacity;
@@ -454,6 +556,14 @@ impl RoomClient {
             }
             if cable::is_room_end(&buf) {
                 self.ended = true;
+                continue;
+            }
+            if cable::is_ping(&buf) {
+                self.transport
+                    .send(NETPACKET_RELIABLE, &cable::pong_packet());
+                continue;
+            }
+            if cable::is_pong(&buf) {
                 continue;
             }
             if crate::cable::is_roster(&buf) {
@@ -490,6 +600,21 @@ impl RoomClient {
         }
         if self.failed {
             return ClientStep::Failed;
+        }
+        let now = Instant::now();
+        if self.last_ping.elapsed() >= PING_EVERY {
+            self.last_ping = now;
+            self.transport
+                .send(NETPACKET_RELIABLE, &cable::ping_packet());
+        }
+        if self.last_heard.elapsed() >= self.silence {
+            crate::link_log::warn(format!(
+                "room: client seat={} lost the host ({} ms of silence); ending the room",
+                self.seat,
+                self.last_heard.elapsed().as_millis()
+            ));
+            self.ended = true;
+            return ClientStep::Ended;
         }
 
         // A single-machine state is a shapeless blob: do not apply it until
@@ -883,6 +1008,124 @@ mod tests {
             RoomClient::new(1, 4, Pairing::PairedGba, Box::new(LoopbackWire)),
             Err(RoomError::NotSingleMachine)
         ));
+    }
+
+    #[test]
+    fn a_room_host_says_goodbye_on_every_seat() {
+        let one = RecordWire::default();
+        let two = RecordWire::default();
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(single_machine_hello()),
+            vec![(1, Box::new(one.clone())), (2, Box::new(two.clone()))],
+            b"state",
+        )
+        .unwrap();
+        // Clear the hello/seat/state the room opened with; only the goodbye
+        // matters here.
+        one.sent.lock().unwrap().clear();
+        two.sent.lock().unwrap().clear();
+        host.say_goodbye();
+        let end = cable::room_end_packet();
+        for wire in [one, two] {
+            let sent = wire.sent.lock().unwrap();
+            assert!(
+                sent.iter().any(|frame| frame == &end),
+                "the host dropped a seat without sending ROOM_END"
+            );
+        }
+    }
+
+    #[test]
+    fn a_room_client_says_leave_when_it_goes() {
+        let wire = RecordWire::default();
+        let sent = wire.sent.clone();
+        let mut client = RoomClient::new(
+            1,
+            4,
+            Pairing::SingleMachine(single_machine_hello()),
+            Box::new(wire),
+        )
+        .unwrap();
+        client.say_goodbye();
+        let sent = sent.lock().unwrap();
+        assert!(
+            sent.iter().any(|frame| *frame == cable::room_leave_packet()),
+            "the joiner dropped its wire without sending ROOM_LEAVE"
+        );
+    }
+
+    #[test]
+    fn a_silent_seat_is_dropped_without_the_tcp_keepalive() {
+        let wire = FeedWire::default();
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(single_machine_hello()),
+            vec![(1, Box::new(wire))],
+            b"state",
+        )
+        .unwrap();
+        // The real silence window is seconds; the test's is a few milliseconds.
+        host.silence = Duration::from_millis(5);
+        std::thread::sleep(Duration::from_millis(12));
+        assert_eq!(
+            host.pump(),
+            Some(1),
+            "a silent seat held the whole room for the keepalive's ~25 s"
+        );
+    }
+
+    #[test]
+    fn the_host_answers_a_joiners_ping_with_a_pong() {
+        let wire = FeedWire::default();
+        let sent = wire.sent.clone();
+        let mut host = RoomHost::new(
+            Pairing::SingleMachine(single_machine_hello()),
+            vec![(1, Box::new(wire.clone()))],
+            b"state",
+        )
+        .unwrap();
+        sent.lock().unwrap().clear();
+        wire.feed(&cable::ping_packet());
+        host.pump();
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|frame| frame == &cable::pong_packet()),
+            "the host never answered the heartbeat"
+        );
+    }
+
+    #[test]
+    fn the_joiner_answers_the_hosts_ping_and_ends_on_silence() {
+        let wire = FeedWire::default();
+        let sent = wire.sent.clone();
+        let mut client = RoomClient::new(
+            1,
+            4,
+            Pairing::SingleMachine(single_machine_hello()),
+            Box::new(wire.clone()),
+        )
+        .unwrap();
+        sent.lock().unwrap().clear();
+        wire.feed(&cable::ping_packet());
+        client.pump();
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|frame| frame == &cable::pong_packet()),
+            "the joiner never answered the host's heartbeat"
+        );
+
+        // And a host that stops answering ends the room instead of the
+        // joiner sitting on "connected" until its 30 s wait limit.
+        client.silence = Duration::from_millis(5);
+        std::thread::sleep(Duration::from_millis(12));
+        let mut core = MockCore::new();
+        assert_eq!(
+            client.step(&mut core, ButtonMask::default()),
+            ClientStep::Ended
+        );
     }
 
     #[test]

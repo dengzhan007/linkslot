@@ -7,6 +7,22 @@ pub trait LinkChannel: Send {
 
     fn try_recv(&mut self) -> Option<Vec<u8>>;
 
+    /// Send one frame and report whether the transport had written it when this
+    /// returns.  The default keeps the fire-and-forget behaviour of [`send`];
+    /// real sockets override it so a room can say goodbye *before* the radio
+    /// under it is taken down.  Dropping a wire only shuts its socket down, and
+    /// a frame that is still queued is lost with it.
+    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
+        self.send(flags, buf);
+        true
+    }
+
+    /// A stable hint for "this is the same device as before" across reconnects.
+    /// `None` when the transport cannot tell (tests, loopback wires).
+    fn peer_tag(&self) -> Option<u32> {
+        None
+    }
+
     fn is_closed(&self) -> bool {
         false
     }

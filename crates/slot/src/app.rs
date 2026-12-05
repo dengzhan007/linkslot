@@ -2320,6 +2320,22 @@ pub struct App {
     link_fail_faces: Vec<(TexId, u32, u32)>,
     link_legend_faces: Vec<(TexId, u32)>,
     starting: Option<LinkStarting>,
+    /// The link was ended but the session still has to say goodbye on its wires
+    /// (ROOM_END / ROOM_LEAVE / the pair END) before the radio may go down.
+    radio_down_pending: bool,
+    /// When `radio_down_pending` was set, for the fallback that takes the radio
+    /// down anyway if the session never gets there (shutdown, a stuck worker).
+    link_closed_at: Option<Millis>,
+    /// The role of the link that just ended.  `end_link` clears the session
+    /// view, and `stop_room_runtime` still has to know whether to send ROOM_END
+    /// (host) or ROOM_LEAVE (joiner).
+    link_ended_as_host: bool,
+    /// The peer address behind each room seat: the same device keeps it across
+    /// a drop and a rejoin, so a reconnecting machine can be admitted without
+    /// the host pressing A.
+    room_seat_tags: [Option<u32>; 4],
+    /// Devices that recently left a seat: `(peer tag, when)`.
+    room_left_tags: Vec<(u32, Millis)>,
     /// Accepted wires waiting for the session: one for a pair, up to three
     /// for a Famicom room.
     link_transports: Vec<(u16, Box<dyn LinkChannel>)>,
@@ -3340,6 +3356,11 @@ impl App {
             link_fail_faces: Vec::new(),
             link_legend_faces: Vec::new(),
             starting: None,
+            radio_down_pending: false,
+            link_closed_at: None,
+            link_ended_as_host: false,
+            room_seat_tags: [None; 4],
+            room_left_tags: Vec::new(),
             link_transports: Vec::new(),
             late_room_joiners: Vec::new(),
             pending_late_join: None,
@@ -9092,10 +9113,14 @@ impl App {
         self.link_cross = false;
         self.link_verified = false;
         self.reject_waiting_late_joins(crate::cable::ROOM_REJECT_CLOSED);
-        if let Some(mut starting) = self.starting.take() {
-            crate::link_log::debug("end link: cancelling the pending listener");
-            starting.cancel();
-        }
+        // The session says goodbye on the room wires (ROOM_END / ROOM_LEAVE)
+        // and on the pair cable before the radio may go down.  Cancelling the
+        // listener here would run its radio_down at once and cut those frames
+        // off: a joiner would then fall back to its 25 s keepalive and the
+        // whole room froze.  `link_closed` cancels it after the teardown.
+        self.link_ended_as_host = self.link.as_ref().is_some_and(|session| session.client_id == 0);
+        self.radio_down_pending = true;
+        self.link_closed_at = Some(self.now());
         self.link = None;
         self.link_player = None;
         self.link_capacity = LinkCapacity::Two;
@@ -9107,6 +9132,8 @@ impl App {
         self.late_room_joiners.clear();
         self.pending_late_join = None;
         self.pending_late_join_at = None;
+        self.room_seat_tags = [None; 4];
+        self.room_left_tags.clear();
         if matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
             // The link-management page belongs to a live session.  Leaving it
             // open after the session ends shows "未联机 / 开始联机" over the
@@ -9115,9 +9142,29 @@ impl App {
             self.utility = None;
         }
         self.sync_link_badge();
+        self.wifi_activity_finished();
+    }
+
+    /// The session finished saying goodbye on its wires; the radio may go down.
+    ///
+    /// Called by the session's teardown (and by a fallback in [`App::poll_link`]
+    /// if that never comes).  Idempotent.
+    pub fn link_closed(&mut self) {
+        if !std::mem::take(&mut self.radio_down_pending) {
+            return;
+        }
+        self.link_closed_at = None;
+        if let Some(mut starting) = self.starting.take() {
+            crate::link_log::debug("end link: releasing the room listener");
+            starting.cancel();
+        }
         self.radio.ask(RadioJob::Down);
         self.radio.ask(RadioJob::Cool);
-        self.wifi_activity_finished();
+    }
+
+    /// Whether the link that just ended was hosted here (seat 0).
+    pub fn link_ended_as_host(&self) -> bool {
+        self.link_ended_as_host
     }
 
     pub fn peer_lost(&mut self) {
@@ -9741,6 +9788,12 @@ impl App {
     /// the session, but the listener keeps it marked occupied unless it is told,
     /// and a room with a leaked seat answers "room is full" to the next joiner.
     pub fn release_room_seat(&mut self, seat: u8) {
+        // A seat that is handed back never belonged to the device we recorded:
+        // its tag was either moved to `room_left_tags` by `room_peer_lost` or
+        // it was a joiner the host never admitted.
+        if let Some(slot) = self.room_seat_tags.get_mut(seat as usize) {
+            *slot = None;
+        }
         if let Some(LinkStarting::Room { starter, .. }) = &self.starting {
             starter.release(seat);
             crate::link_log::debug(format!("room: seat {seat} released back to the listener"));
@@ -10792,6 +10845,15 @@ impl App {
     pub fn room_peer_lost(&mut self, seat: u8) {
         crate::link_log::debug(format!("room: seat {seat} lost"));
         let now = self.now();
+        // Remember which device vacated the seat: the same machine coming back
+        // is admitted without the host's A press.
+        if let Some(slot) = self.room_seat_tags.get_mut(seat as usize) {
+            if let Some(tag) = slot.take() {
+                self.room_left_tags.push((tag, now));
+                self.prune_room_left_tags();
+                crate::link_log::debug(format!("room: seat {seat} left device tag={tag:08x}"));
+            }
+        }
         if let Some(session) = &mut self.link {
             session.peers.retain(|peer| peer.seat != seat);
             if session.client_id == seat as u16 {
@@ -10799,6 +10861,39 @@ impl App {
             }
         }
         self.sync_link_badge();
+    }
+
+    /// Drop device history older than the window a reconnect can plausibly use.
+    fn prune_room_left_tags(&mut self) {
+        const WINDOW: Millis = 120_000;
+        let now = self.now();
+        self.room_left_tags
+            .retain(|(_, at)| now.saturating_sub(*at) < WINDOW);
+    }
+
+    /// Whether this device left a room seat recently (and may come back
+    /// without the host's confirmation).  Leaves the entry in place.
+    fn has_recent_room_device(&mut self, tag: u32) -> bool {
+        self.prune_room_left_tags();
+        self.room_left_tags.iter().any(|(left, _)| *left == tag)
+    }
+
+    /// Consume a recent "this device left" entry, so one departure admits only
+    /// the one rejoin.
+    fn take_recent_room_device(&mut self, tag: u32) -> bool {
+        self.prune_room_left_tags();
+        if let Some(index) = self.room_left_tags.iter().position(|(left, _)| *left == tag) {
+            self.room_left_tags.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether a late joiner may skip the host's confirmation: it is a device
+    /// that just left a seat here, and there is still a seat for it.
+    fn admits_returning_room_device(&mut self, tag: Option<u32>) -> bool {
+        tag.is_some_and(|tag| self.has_recent_room_device(tag)) && self.room_peers().len() < 3
     }
 
     fn link_client_id_set(&mut self, seat: u8) {
@@ -20552,7 +20647,12 @@ impl App {
         self.polaroids = None;
         self.phase = Phase::Doze { cart };
         self.dozed_at = self.now();
-        self.radio.ask(RadioJob::Cool);
+        if !self.radio_down_pending {
+            // A live session's radio goes down through `link_closed`, which
+            // queues the Down before the Cool; cooling it here would put the
+            // Cool first and take the network down after the sleep started.
+            self.radio.ask(RadioJob::Cool);
+        }
         if let Some(power) = &mut self.power {
             power.on_close();
         }
@@ -25612,16 +25712,31 @@ impl App {
     fn close_game_menu(&mut self) {
         if self.game_menu.is_some() || self.starting.is_some() {
             crate::link_log::debug(format!(
-                "close game menu link_active={} starting={}",
+                "close game menu link_active={} starting={} room_running={} ending={}",
                 self.link_active(),
-                self.starting.is_some()
+                self.starting.is_some(),
+                self.link_active() && self.room_started,
+                self.radio_down_pending
             ));
         }
         self.game_menu = None;
-        if let Some(mut starting) = self.starting.take() {
-            starting.cancel();
+        // A room that has already started owns its listener and its hotspot:
+        // the listener keeps accepting late joiners and its thread is the one
+        // that hands the radio back.  Cancelling it from a menu (close the
+        // menu, the refused in-place restart, the power menu) ran `radio_down`
+        // under the running room and froze every player; the joiners then sat
+        // on "connected" without a frame.  Only a link that is still
+        // assembling can be cancelled here, and an ending link waits for the
+        // session's `link_closed`.
+        if !(self.link_active() && self.room_started) && !self.radio_down_pending {
+            if let Some(mut starting) = self.starting.take() {
+                starting.cancel();
+            }
         }
-        if !self.link_active() {
+        if !self.link_active() && !self.radio_down_pending {
+            // An ending link takes the radio down through `link_closed`, which
+            // queues the Down before the Cool; queueing a Cool here would run
+            // it under the still-open session.
             self.radio.ask(RadioJob::Cool);
         }
         let uncollected =
@@ -25645,6 +25760,23 @@ impl App {
     }
 
     fn poll_link(&mut self) {
+        // The session normally reports the finished teardown with `link_closed`
+        // within a frame; this is the backstop for a worker that never gets
+        // there (shutdown, a stuck emulator), so the radio cannot stay up after
+        // the player left the link.
+        if self.radio_down_pending
+            && self
+                .link_closed_at
+                .is_some_and(|at| self.now().saturating_sub(at) >= 1500)
+        {
+            crate::link_log::debug("link: teardown did not finish; taking the radio down");
+            self.link_closed();
+        }
+        if self.radio_down_pending {
+            // The link is being finalised: do not accept a peer into a session
+            // that is already over.  The listener is released by `link_closed`.
+            return;
+        }
         if self.power_menu.is_some() {
             return;
         }
@@ -25794,6 +25926,14 @@ impl App {
                     }
                     Some(RoomProgress::Peer(seat, mut link)) => {
                         crate::link_log::debug(format!("room peer seat={seat}"));
+                        // Remember who this seat belongs to: a device that
+                        // drops and rejoins keeps its address, so it can come
+                        // back without the host's confirmation.  The tag is
+                        // moved to `room_left_tags` when the seat goes.
+                        let seat_tag = link.peer_tag();
+                        if let Some(slot) = self.room_seat_tags.get_mut(seat as usize) {
+                            *slot = seat_tag;
+                        }
                         // Mode is the first frame on every accepted room wire,
                         // including a late joiner that will immediately receive
                         // ROOM_END.  Without it the joiner waits for a mode
@@ -25806,6 +25946,25 @@ impl App {
                             ),
                         );
                         if self.room_started || self.room_solo_open {
+                            // The same device coming back after a drop does not
+                            // need the host's A press: it was in this room a
+                            // moment ago and its old seat has already been
+                            // released.  A device the host has never seen still
+                            // goes through the confirmation door.
+                            if self.admits_returning_room_device(seat_tag) {
+                                if let Some(tag) = seat_tag {
+                                    self.take_recent_room_device(tag);
+                                }
+                                crate::link_log::debug(format!(
+                                    "room: seat {seat} is a device that just left; admitting it without confirmation"
+                                ));
+                                // No ROOM_PENDING: this is not a stranger
+                                // asking to join.  The session snapshots the
+                                // current frame and adds the seat on this tick.
+                                self.late_room_joiners.push((seat, Box::new(link)));
+                                self.starting = Some(starting);
+                                return;
+                            }
                             if self.room_peers().len() >= 3 {
                                 link.send(
                                     NETPACKET_RELIABLE,
@@ -27362,6 +27521,123 @@ mod notice_tests {
             peers: Vec::new(),
         });
         app
+    }
+
+    /// A host room whose listener is real (loopback) and whose radio is a
+    /// no-op: the test only cares whether the starter survives the menu.
+    fn room_starter() -> crate::link_start::RoomStarter {
+        crate::link_start::RoomStarter::spawn_with(
+            Box::new(|_, _| Ok(())),
+            Box::new(|| {}),
+            "127.0.0.1",
+            0,
+        )
+    }
+
+    #[test]
+    fn a_started_room_keeps_its_listener_when_the_menu_closes() {
+        let mut app = linked_app(0);
+        app.link_capacity = LinkCapacity::Four;
+        app.room_started = true;
+        app.game_menu = Some(GameMenu::Linked {
+            role: LinkRow::Host,
+            worked: 0,
+            since: 0,
+            opened: false,
+        });
+        app.starting = Some(LinkStarting::Room {
+            starter: room_starter(),
+            capacity: 4,
+        });
+        app.close_game_menu();
+        assert!(app.game_menu.is_none());
+        assert!(
+            app.starting.is_some(),
+            "closing the menu cancelled a running room's listener (and its hotspot)"
+        );
+    }
+
+    #[test]
+    fn a_room_still_assembling_is_cancelled_when_the_menu_closes() {
+        let mut app = linked_app(0);
+        app.link_capacity = LinkCapacity::Four;
+        app.room_started = false;
+        app.starting = Some(LinkStarting::Room {
+            starter: room_starter(),
+            capacity: 4,
+        });
+        app.close_game_menu();
+        assert!(
+            app.starting.is_none(),
+            "a room that had not started kept its listener after the menu closed"
+        );
+    }
+
+    #[test]
+    fn an_ending_link_keeps_the_listener_until_the_session_says_goodbye() {
+        let mut app = linked_app(0);
+        app.link_capacity = LinkCapacity::Four;
+        app.room_started = true;
+        app.radio_down_pending = true;
+        app.starting = Some(LinkStarting::Room {
+            starter: room_starter(),
+            capacity: 4,
+        });
+        app.close_game_menu();
+        assert!(
+            app.starting.is_some(),
+            "the listener went down before the room could say goodbye"
+        );
+        app.link_closed();
+        assert!(app.starting.is_none(), "link_closed kept the listener");
+        assert!(!app.radio_down_pending);
+    }
+
+    #[test]
+    fn only_a_returning_device_with_a_free_seat_skips_the_confirmation() {
+        let mut app = linked_app(0);
+        app.link_capacity = LinkCapacity::Four;
+        app.room_peer_joined(1, Some("客厅机"));
+        app.room_peer_joined(2, Some("书房机"));
+        app.room_seat_tags[3] = Some(0x0a2a0026);
+        app.room_peer_lost(3);
+        assert!(
+            app.admits_returning_room_device(Some(0x0a2a0026)),
+            "the device that just left was not let back in"
+        );
+        assert!(
+            !app.admits_returning_room_device(Some(0x0a2a0027)),
+            "a device the host never saw was admitted without a confirmation"
+        );
+
+        // The room filled up: no room for the returning device after all.
+        app.room_peer_joined(3, Some("书房机"));
+        assert!(
+            !app.admits_returning_room_device(Some(0x0a2a0026)),
+            "a full room admitted a fourth joiner"
+        );
+    }
+
+    #[test]
+    fn a_device_that_lost_its_seat_is_remembered_for_a_reconnect() {
+        let mut app = linked_app(0);
+        app.room_seat_tags[1] = Some(0x0a2a0026);
+        app.room_peer_lost(1);
+        assert!(
+            app.has_recent_room_device(0x0a2a0026),
+            "the host forgot which device just left the room"
+        );
+        assert!(app.take_recent_room_device(0x0a2a0026));
+        assert!(
+            !app.has_recent_room_device(0x0a2a0026),
+            "one departure admitted the device twice"
+        );
+
+        // A seat released without a loss was a joiner the host never admitted:
+        // it must not earn a no-confirmation rejoin.
+        app.room_seat_tags[2] = Some(0x0a2a0027);
+        app.release_room_seat(2);
+        assert!(!app.has_recent_room_device(0x0a2a0027));
     }
 
     #[test]

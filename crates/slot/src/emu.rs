@@ -118,7 +118,7 @@ enum Cmd {
     Sav(Sender<Option<Vec<u8>>>),
     Thumb(Sender<Option<Vec<u8>>>),
     BeginLink(u16, Box<dyn LinkChannel>),
-    EndLink,
+    EndLink(Option<Sender<()>>),
     BeginCable(u8, Box<dyn LinkChannel>, cable::Pairing),
     /// Turn the Famicom's P3/P4 ports on after the core is already loaded.
     FourPlayer(bool),
@@ -159,6 +159,16 @@ impl RoomRuntime {
         match self {
             RoomRuntime::Host(room) => room.armed(),
             RoomRuntime::Client(room) => room.armed(),
+        }
+    }
+
+    /// Say goodbye on every room wire and wait for the wires to take it.
+    /// `ROOM_END` for a host, `ROOM_LEAVE` for a joiner: the room is dropped
+    /// right after, and a dropped wire only shuts its socket down.
+    fn say_goodbye(&mut self) {
+        match self {
+            RoomRuntime::Host(room) => room.say_goodbye(),
+            RoomRuntime::Client(room) => room.say_goodbye(),
         }
     }
 }
@@ -595,8 +605,19 @@ impl EmuHandle {
         );
     }
 
+    /// Close the cable/room, waiting (briefly) for the worker to say goodbye on
+    /// the wires first.  The session takes the radio down right after this
+    /// returns, and a goodbye that is still in the socket's queue when the
+    /// radio goes would never reach the joiners.
     pub fn end_link(&self) {
-        request(&self.cmds, &self.shared, Cmd::EndLink);
+        let (tx, rx) = channel();
+        if !request(&self.cmds, &self.shared, Cmd::EndLink(Some(tx))) {
+            return;
+        }
+        // A worker busy with a large unserialize can be late; the goodbye is
+        // small, so a short bound is enough and a missed ack must not wedge the
+        // caller (the room watchdog is the backstop).
+        let _ = rx.recv_timeout(Duration::from_millis(400));
     }
 
     pub fn enable_four_player(&self, on: bool) {
@@ -2075,7 +2096,7 @@ impl Worker {
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
             }
-            Cmd::EndLink => {
+            Cmd::EndLink(reply) => {
                 self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
@@ -2083,6 +2104,13 @@ impl Worker {
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
                 self.shared.link_armed.store(false, Ordering::Relaxed);
+                // The room is about to be dropped.  `ROOM_END`/`ROOM_LEAVE`
+                // has to be on the wire first, or the joiners sit frozen until
+                // their own watchdog fires (and the radio goes down next,
+                // which would have made a queued goodbye impossible anyway).
+                if let Some(room) = room.as_mut() {
+                    room.say_goodbye();
+                }
                 *cable = None;
                 *room = None;
                 core.stop_link();
@@ -2092,6 +2120,9 @@ impl Worker {
                 *transport = None;
                 link.clear();
                 link.set_active(false);
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
             }
             // The session wants the socket back: close the cable but leave the
             // connection open, so the next game can attach to the same peer.

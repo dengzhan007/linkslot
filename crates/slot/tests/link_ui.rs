@@ -410,6 +410,10 @@ fn a_shut_lid_cancels_the_link_it_interrupted() {
     );
     app.update(1.0 / 60.0);
     app.apply(Action::LidClose);
+    // The app ends the link; the session finalises it (says goodbye on the
+    // wires, then cancels the starter and takes the radio down).  This test
+    // drives the app alone, so it answers with `link_closed`.
+    app.link_closed();
     assert!(
         !app.game_menu_open(),
         "the overlay outlived the game it was drawn over"
@@ -478,6 +482,14 @@ fn a_ends_the_session_and_says_so() {
         app.update(1.0 / 60.0);
     }
     assert!(!app.game_menu_open(), "the screen stayed up over the game");
+    // The radio waits for the session to say goodbye on its wires first; the
+    // session answers with `link_closed` (this test drives the app alone).
+    assert!(
+        log.jobs().is_empty(),
+        "the radio went down before the session could say goodbye: {:?}",
+        log.jobs()
+    );
+    app.link_closed();
     assert_eq!(log.jobs(), vec![RadioJob::Down, RadioJob::Cool]);
 }
 

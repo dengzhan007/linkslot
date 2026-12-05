@@ -40,6 +40,13 @@ impl Queue {
             .iter()
             .any(|frame| pred(frame))
     }
+
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
 }
 
 struct End {
@@ -343,6 +350,106 @@ fn a_room_end_sends_a_late_joiner_back_to_the_game() {
         !join.session.app().room_panel_open(),
         "the late joiner kept the room page open"
     );
+}
+
+#[test]
+fn ending_the_host_room_tells_every_seat_before_the_radio_goes() {
+    let _g = common::core_lock();
+    let old_core = std::env::var_os("SLOT_CORE");
+    std::env::set_var("SLOT_CORE", "slots-test-no-core");
+
+    let host_root = fc_root("Mario");
+    let join_root = fc_root("Mario");
+    let mut host = Pass::boot(host_root.path());
+    let mut join = Pass::boot(join_root.path());
+    host.playing();
+    join.playing();
+    host.session
+        .app_mut()
+        .set_link_capacity(LinkCapacity::Four);
+    host.session.app_mut().begin_link(0);
+    join.session.app_mut().begin_link(1);
+
+    // The queues are kept so the test can see what the host actually wrote.
+    let to_host = Queue::default();
+    let to_joiner = Queue::default();
+    let mut host_wire = Box::new(End {
+        inbound: to_host.clone(),
+        outbound: to_joiner.clone(),
+    }) as Box<dyn LinkChannel>;
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(
+            slot::cable::LinkMode::Room,
+            LinkCapacity::Four.count(),
+        ),
+    );
+    host_wire.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::seat_packet(1, LinkCapacity::Four.count()),
+    );
+    host.session.app_mut().accept_room_wire(1, host_wire);
+    host.session.app_mut().room_peer_ready(1);
+    join.session.app_mut().accept_room_wire(
+        1,
+        Box::new(End {
+            inbound: to_joiner.clone(),
+            outbound: to_host.clone(),
+        }),
+    );
+    host.session.app_mut().start_room();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let host_ready = host
+            .session
+            .emu()
+            .is_some_and(|emu| emu.link_armed() && emu.linked_frames() >= 5);
+        let join_ready = join
+            .session
+            .emu()
+            .is_some_and(|emu| emu.link_armed() && emu.linked_frames() >= 5);
+        if host_ready && join_ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the two-seat room never armed (host {:?} / joiner {:?})",
+            host.session.emu().map(|emu| emu.linked_frames()),
+            join.session.emu().map(|emu| emu.linked_frames())
+        );
+        host.step();
+        host.session.app_mut().start_room();
+        join.step();
+    }
+
+    // The host leaves the game/link.  The session says goodbye on the room
+    // wire before it hands the radio back.
+    host.session.app_mut().end_link();
+    to_joiner.clear();
+    host.step();
+    assert!(
+        to_joiner.any(|frame| slot::cable::is_room_end(frame)),
+        "the host dropped the room without sending ROOM_END to its seat"
+    );
+
+    // And the joiner ends its room from that frame instead of sitting on
+    // "connected" until the 30 s prime watchdog.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while join.session.app().link_active() {
+        assert!(
+            Instant::now() < deadline,
+            "the joiner kept the room open after the host said ROOM_END"
+        );
+        join.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    if let Some(old) = old_core {
+        std::env::set_var("SLOT_CORE", old);
+    } else {
+        std::env::remove_var("SLOT_CORE");
+    }
 }
 
 #[test]

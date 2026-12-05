@@ -34,6 +34,11 @@ const BYE_MS: u64 = 100;
 
 enum Out {
     Packet(Vec<u8>),
+    /// Like [`Out::Packet`], but the sender waits for the writer to hand the
+    /// bytes to the socket.  A room's farewell goes through this: dropping the
+    /// link right after a plain `send` shuts the socket down before the queued
+    /// frame is written.
+    PacketSync(Vec<u8>, Sender<bool>),
     Control(u8, Sender<()>),
 }
 
@@ -301,6 +306,33 @@ impl TcpLink {
                             ));
                         }
                     }
+                    Out::PacketSync(buf, ack) => {
+                        let Ok(len) = u16::try_from(buf.len()) else {
+                            crate::link_log::warn(format!(
+                                "tcp tx sync packet too large len={}",
+                                buf.len()
+                            ));
+                            let _ = ack.send(false);
+                            continue;
+                        };
+                        if let Err(error) = writer.write_all(&len.to_be_bytes()) {
+                            crate::link_log::warn(format!(
+                                "tcp writer sync header failed len={len} packets={packets}: {error}"
+                            ));
+                            let _ = ack.send(false);
+                            return;
+                        }
+                        if let Err(error) = writer.write_all(&buf) {
+                            crate::link_log::warn(format!(
+                                "tcp writer sync body failed len={len} packets={packets}: {error}"
+                            ));
+                            let _ = ack.send(false);
+                            return;
+                        }
+                        packets = packets.saturating_add(1);
+                        bytes = bytes.saturating_add(len as usize);
+                        let _ = ack.send(true);
+                    }
                     Out::Control(op, ack) => {
                         crate::link_log::debug(format!("tcp tx control op=0x{op:02x}"));
                         if let Err(error) = writer.write_all(&[0, 0, 0, 1, op]) {
@@ -340,6 +372,40 @@ impl TcpLink {
 
     pub fn nodelay(&self) -> std::io::Result<bool> {
         self.stream.nodelay()
+    }
+
+    /// Write one frame and wait for the writer thread to finish it.
+    ///
+    /// A room's `ROOM_END`/`ROOM_LEAVE` has to leave the socket *before* the
+    /// wire is dropped: `Drop` only shuts the socket down, so a frame still
+    /// sitting in the writer's queue would be lost and the peer would fall
+    /// back to its 25 s keepalive before it noticed the seat was gone.
+    pub fn send_sync(&mut self, _flags: i32, buf: &[u8]) -> bool {
+        if buf.is_empty() {
+            return true;
+        }
+        let (ack, wrote) = channel();
+        if self.outbox.send(Out::PacketSync(buf.to_vec(), ack)).is_err() {
+            crate::link_log::debug("tcp send_sync: writer already gone");
+            return false;
+        }
+        match wrote.recv_timeout(Duration::from_millis(BYE_MS)) {
+            Ok(written) => written,
+            Err(_) => {
+                crate::link_log::debug("tcp send_sync not acknowledged");
+                false
+            }
+        }
+    }
+
+    /// The peer's address, used to recognise the same device when it reconnects
+    /// after a drop (the hotspot hands a device the address derived from its
+    /// MAC, so a rejoin keeps it).
+    pub fn peer_tag(&self) -> Option<u32> {
+        match self.stream.peer_addr().ok()?.ip() {
+            std::net::IpAddr::V4(ip) => Some(u32::from(ip)),
+            std::net::IpAddr::V6(_) => None,
+        }
     }
 }
 
@@ -437,6 +503,14 @@ impl LinkChannel for TcpLink {
             return;
         }
         let _ = self.outbox.send(Out::Packet(buf.to_vec()));
+    }
+
+    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
+        TcpLink::send_sync(self, flags, buf)
+    }
+
+    fn peer_tag(&self) -> Option<u32> {
+        TcpLink::peer_tag(self)
     }
 
     fn try_recv(&mut self) -> Option<Vec<u8>> {

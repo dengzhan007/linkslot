@@ -1730,7 +1730,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             // the link is active, so its own cleanup branch can no longer run,
             // and a stale `room_attached` used to wedge every later room
             // assembly (and make a fresh 2P handshake kill the whole session).
-            if self.room_attached {
+            if self.room_attached || !self.room_wires.is_empty() {
                 self.stop_room_runtime();
             }
             // No session: whatever socket is still around is stale.
@@ -1739,6 +1739,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 if let Some(emu) = &self.emu {
                     let _ = emu.release_transport();
                 }
+            }
+            // Tell a pair peer the link is over before the socket (and the
+            // radio under it) goes: a close can be lost with the access point.
+            if let Some(wire) = self.link_wire.as_mut() {
+                wire.send_end();
             }
             self.link_attached = false;
             self.link_handshake = None;
@@ -1751,6 +1756,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             self.room_remote_start = false;
             self.room_join_frame = None;
             self.room_join_pending = false;
+            // The goodbye is on the wires now; the radio may go down.
+            self.app.link_closed();
             return;
         }
         if self.app.link_capacity().is_four() && self.four_pad_room() {
@@ -2659,16 +2666,27 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     }
 
     fn stop_room_runtime(&mut self) {
+        // The emulator owns the wires of a started room: it says ROOM_END (host)
+        // or ROOM_LEAVE (joiner) on every seat and waits for the write before
+        // dropping them.  This has to finish before the radio goes down, which
+        // `app.link_closed()` does after this method returns.
         if let Some(emu) = &self.emu {
             emu.end_link();
         }
-        if self.app.link_client_id() != Some(0) {
-            // A clean joiner exit is not a half-open network glitch: tell the
-            // host before dropping the wire so it can free the seat now.
-            let leave = crate::cable::room_leave_packet();
-            for (_, wire) in &mut self.room_wires {
-                wire.send(NETPACKET_RELIABLE, &leave);
-            }
+        // Wires still queued for the room assembly (the room never started, or
+        // a joiner whose seat is not handed over yet) are the session's: say
+        // goodbye on them here, and wait for the write for the same reason.
+        let host = self
+            .app
+            .link_client_id()
+            .map_or(self.app.link_ended_as_host(), |id| id == 0);
+        let goodbye = if host {
+            crate::cable::room_end_packet()
+        } else {
+            crate::cable::room_leave_packet()
+        };
+        for (_, wire) in &mut self.room_wires {
+            wire.send_sync(NETPACKET_RELIABLE, &goodbye);
         }
         self.room_attached = false;
         self.link_attached = false;
@@ -3550,6 +3568,14 @@ impl ReplayLink {
 impl LinkChannel for ReplayLink {
     fn send(&mut self, flags: i32, buf: &[u8]) {
         self.inner.send(flags, buf);
+    }
+
+    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
+        self.inner.send_sync(flags, buf)
+    }
+
+    fn peer_tag(&self) -> Option<u32> {
+        self.inner.peer_tag()
     }
 
     fn try_recv(&mut self) -> Option<Vec<u8>> {
