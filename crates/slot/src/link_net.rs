@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +48,10 @@ pub struct TcpLink {
     stream: TcpStream,
     closed: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
+    /// Bytes of state frames the writer thread has actually written.  The
+    /// session uses it to keep a slow hand-over alive (and to avoid restarting
+    /// one that is still moving).
+    state_out: Arc<AtomicU64>,
 }
 
 /// Enable TCP keepalive so a half-open Wi-Fi peer is detected even when the
@@ -213,6 +217,8 @@ impl TcpLink {
         let reader_closed = closed.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let reader_ended = ended.clone();
+        let state_out = Arc::new(AtomicU64::new(0));
+        let writer_state = state_out.clone();
 
         std::thread::spawn(move || {
             let mut header = [0u8; 2];
@@ -300,6 +306,11 @@ impl TcpLink {
                         }
                         packets = packets.saturating_add(1);
                         bytes = bytes.saturating_add(len as usize);
+                        if crate::cable::is_state_frame(&buf) {
+                            // Only real socket writes count: a queued chunk the
+                            // writer has not reached yet is not progress.
+                            writer_state.fetch_add(len as u64, Ordering::Relaxed);
+                        }
                         if packets == 1 || packets % 256 == 0 {
                             crate::link_log::debug(format!(
                                 "tcp tx packets={packets} bytes={bytes} last_len={len}"
@@ -354,6 +365,7 @@ impl TcpLink {
             stream,
             closed,
             ended,
+            state_out,
         })
     }
 
@@ -406,6 +418,11 @@ impl TcpLink {
             std::net::IpAddr::V4(ip) => Some(u32::from(ip)),
             std::net::IpAddr::V6(_) => None,
         }
+    }
+
+    /// State bytes the writer thread has actually handed to the socket.
+    pub fn state_bytes_out(&self) -> u64 {
+        self.state_out.load(Ordering::Relaxed)
     }
 }
 
@@ -511,6 +528,10 @@ impl LinkChannel for TcpLink {
 
     fn peer_tag(&self) -> Option<u32> {
         TcpLink::peer_tag(self)
+    }
+
+    fn state_bytes_out(&self) -> u64 {
+        TcpLink::state_bytes_out(self)
     }
 
     fn try_recv(&mut self) -> Option<Vec<u8>> {

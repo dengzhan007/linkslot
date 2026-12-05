@@ -8936,6 +8936,21 @@ impl App {
         }
     }
 
+    /// The pair's state hand-over never finished.  Both games are left inside
+    /// their own "connecting" screen, so say what happened instead of leaving
+    /// the player in front of a still picture with no hint (the video of the
+    /// 1 MB GBA pair that timed out showed exactly that).
+    pub fn link_sync_failed(&mut self) {
+        let lang = self.language;
+        self.say_notice(
+            slot_i18n::t(lang, "device.app.link.sync_failed_title"),
+            slot_i18n::t(lang, "device.app.link.sync_failed_detail"),
+        );
+        if matches!(self.utility, Some((3, _)) | Some((ROOM_PANEL, _))) {
+            self.utility = None;
+        }
+    }
+
     pub fn may_rewind(&self) -> bool {
         self.state.rewind && !self.link_paired()
     }
@@ -27638,6 +27653,24 @@ mod notice_tests {
         app.room_seat_tags[2] = Some(0x0a2a0027);
         app.release_room_seat(2);
         assert!(!app.has_recent_room_device(0x0a2a0027));
+    }
+
+    /// The GBA pair that timed out left both games on their own "请稍候" screen
+    /// with nothing on the slot side to explain it; the failure must be said out
+    /// loud, and the stale link page must not stay in the way of the game.
+    #[test]
+    fn a_failed_state_hand_over_tells_the_player() {
+        let mut app = linked_app(1);
+        app.utility = Some((3, 1));
+        app.link_sync_failed();
+        assert!(
+            app.notice_kind().is_some(),
+            "a pair that never armed failed silently"
+        );
+        assert!(
+            !matches!(app.utility, Some((3, _))),
+            "the link page stayed open over a game that already went back to solo"
+        );
     }
 
     #[test]

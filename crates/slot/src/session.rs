@@ -28,6 +28,19 @@ const RESTART_NOTE: Duration = Duration::from_secs(20);
 /// A new peer must announce pair/room mode before any cable decision.  No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
 const LINK_MODE_WAIT: Duration = Duration::from_secs(3);
+/// A pair whose state hand-over keeps moving this long without ever arming is
+/// in a resend loop (a corrupt transfer): give up and hand both games back.
+/// The per-transfer rule is "no progress for 3 s"; this is only the backstop so
+/// a broken transfer cannot hold the pair forever.
+const PAIR_ARM_CAP: Duration = Duration::from_secs(30);
+
+/// Whether a pair that has not armed yet should be given up: three seconds with
+/// no state moving at all, or the absolute cap.  A slow 60 KB/s link moving a
+/// 1 MB GBA pair state stays alive here (~17 s); the old fixed 3 s clock killed
+/// it mid-transfer.
+fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
+    stalled >= Duration::from_secs(3) || total >= PAIR_ARM_CAP
+}
 
 struct PendingMode {
     client_id: u16,
@@ -118,6 +131,11 @@ pub struct Session {
     run_marker: Option<String>,
     /// Waiting for both ends to be restored before the first locked frame.
     link_handshake: Option<Instant>,
+    /// Last state-hand-over progress seen, and when it last moved.  A pair's
+    /// pause is kept alive while a 1 MB hand-over is still moving; only a
+    /// stalled transfer (or a transfer that never arms at all) is dropped.
+    link_state_seen: u64,
+    link_state_at: Instant,
     /// The game the other side announced, and the one we announced last.
     peer_game: Option<crate::cable::GameStart>,
     /// The last same-cart/different-core pair already warned about.
@@ -248,6 +266,8 @@ impl Session {
             pending_seat: None,
             link_attached: false,
             link_handshake: None,
+            link_state_seen: 0,
+            link_state_at: Instant::now(),
             run_marker: None,
             peer_game: None,
             core_noted: None,
@@ -2794,7 +2814,19 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         if since.elapsed() < Duration::from_millis(1500) {
             return;
         }
-        crate::link_log::warn("link: the peer never announced, attaching anyway");
+        // This path is only reachable for a peer that completed LINK_MODE /
+        // LINK_JOIN, so the cart check it skips cannot be "an old peer without
+        // a hello".  Log enough to tell "nothing arrived" from "frames arrived
+        // but none of them was a GAME_START": the 2026-12-05 GBA pair took this
+        // path on both ends within 1.5 s although both sides announced.
+        crate::link_log::warn(format!(
+            "link: the peer never announced, attaching anyway (grace {} ms, last frame {} ms ago, wire {} ms, phase {:?}, client {})",
+            since.elapsed().as_millis(),
+            self.last_heard.elapsed().as_millis(),
+            self.wire_since.map(|at| at.elapsed().as_millis()).unwrap_or(0),
+            self.app.phase(),
+            self.app.link_client_id().unwrap_or(0),
+        ));
         self.attach_link(&game);
     }
 
@@ -3023,6 +3055,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         if self.cable_link() {
             let pairing = self.link_pairing();
             emu.begin_cable(client_id as u8, wire, pairing);
+            // The hand-over's progress clock starts here.  A transfer that is
+            // still moving keeps the pause; one that never moves is dropped by
+            // `poll_handshake` after a short grace.
+            self.link_state_seen = emu.link_state_progress();
+            self.link_state_at = Instant::now();
             // Both ends hold still until the pair is armed; running earlier
             // would leave the joiner a few frames behind.
             self.link_handshake = Some(Instant::now());
@@ -3274,27 +3311,46 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             ));
             return;
         }
-        // A room joiner has to wait for the host to start the room, which
-        // cannot happen until every seat has readied up; three seconds is a
-        // pair-shaped expectation and made joiners drop back to solo while the
-        // host was still collecting seats.
-        let wait = if self.app.four_pad_capable() {
-            Duration::from_secs(20)
-        } else {
-            Duration::from_secs(3)
-        };
-        if since.elapsed() >= wait {
-            crate::link_log::warn(format!(
-                "link: the {} never armed after {} ms, back to solo",
-                if self.room_attached { "room" } else { "pair" },
-                since.elapsed().as_millis()
-            ));
-            if self.room_attached {
-                self.end_room();
+        if self.room_attached {
+            // A room joiner has to wait for the host to start the room, which
+            // cannot happen until every seat has readied up; three seconds is a
+            // pair-shaped expectation and made joiners drop back to solo while
+            // the host was still collecting seats.
+            let wait = if self.app.four_pad_capable() {
+                Duration::from_secs(20)
             } else {
-                self.detach_link(true);
+                Duration::from_secs(3)
+            };
+            if since.elapsed() >= wait {
+                crate::link_log::warn(format!(
+                    "link: the room never armed after {} ms, back to solo",
+                    since.elapsed().as_millis()
+                ));
+                self.end_room();
             }
+            return;
         }
+        // A pair's hand-over is not fixed-size in time: the GBA pair state is
+        // ~1 MB and a 60 KB/s hotspot needs ~17 s for it.  The clock that
+        // matters is "state is no longer moving", with a hard cap so a corrupt
+        // transfer that keeps being resent cannot loop forever.
+        let progress = emu.link_state_progress();
+        if progress != self.link_state_seen {
+            self.link_state_seen = progress;
+            self.link_state_at = Instant::now();
+        }
+        let stalled = self.link_state_at.elapsed();
+        if !pair_arm_expired(since.elapsed(), stalled) {
+            return;
+        }
+        crate::link_log::warn(format!(
+            "link: the pair never armed after {} ms ({} ms without state progress, {} bytes moved), back to solo",
+            since.elapsed().as_millis(),
+            stalled.as_millis(),
+            progress
+        ));
+        self.detach_link(true);
+        self.app.link_sync_failed();
     }
 
     fn reload_for_link(&mut self, stem: &str, serial: &'static str) {
@@ -3476,6 +3532,25 @@ mod tests {
     use super::*;
     use slot_store::{Binding, Device, Modifier};
 
+    /// The 2026-12-05 GBA pair died at a fixed 3 s while 1 MB of state was
+    /// still moving; a transfer that keeps moving must not be dropped, but one
+    /// that stops has to be.
+    #[test]
+    fn a_slow_hand_over_stays_alive_until_it_stops_moving() {
+        // 60 KB/s, 1 MB: ~17 s of transfer, still moving.
+        assert!(!pair_arm_expired(
+            Duration::from_secs(17),
+            Duration::from_millis(80)
+        ));
+        // The peer stopped moving state three seconds ago.
+        assert!(pair_arm_expired(
+            Duration::from_secs(4),
+            Duration::from_secs(3)
+        ));
+        // A corrupt transfer that keeps being resent forever still has a cap.
+        assert!(pair_arm_expired(PAIR_ARM_CAP, Duration::from_millis(50)));
+    }
+
     #[test]
     fn a_panel_coin_is_a_select_bit_on_top_of_the_players_keys() {
         use slot_retro::ButtonMask;
@@ -3576,6 +3651,10 @@ impl LinkChannel for ReplayLink {
 
     fn peer_tag(&self) -> Option<u32> {
         self.inner.peer_tag()
+    }
+
+    fn state_bytes_out(&self) -> u64 {
+        self.inner.state_bytes_out()
     }
 
     fn try_recv(&mut self) -> Option<Vec<u8>> {

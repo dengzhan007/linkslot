@@ -231,6 +231,11 @@ struct Shared {
     /// Set while the open cable is armed (both ends restored); the session
     /// only lifts its handshake pause once this is true.
     link_armed: AtomicBool,
+    /// How far the current save-state hand-over has got: bytes the host's
+    /// socket actually wrote, or state bytes the joiner's cable accepted.  The
+    /// session keeps the pair paused while this grows and only gives up when it
+    /// stops, so a slow 1 MB GBA hand-over is not mistaken for a dead pair.
+    link_state_progress: AtomicU64,
     /// What the other end said it was, for the link page to show.
     peer: Mutex<Option<cable::Hello>>,
     clock: Mutex<Clock>,
@@ -353,6 +358,7 @@ impl EmuHandle {
             requested: AtomicBool::new(false),
             controls: Mutex::new(Vec::new()),
             link_armed: AtomicBool::new(false),
+            link_state_progress: AtomicU64::new(0),
             peer: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -510,6 +516,13 @@ impl EmuHandle {
     /// the joiner's ready. The session holds the pause until this is true.
     pub fn link_armed(&self) -> bool {
         self.shared.link_armed.load(Ordering::Relaxed)
+    }
+
+    /// Bytes of the current save-state hand-over that have actually moved.
+    /// Grows while the host writes to its socket or the joiner accepts chunks;
+    /// the session uses it to tell a slow link from a dead one.
+    pub fn link_state_progress(&self) -> u64 {
+        self.shared.link_state_progress.load(Ordering::Relaxed)
     }
 
     pub fn begin_link(&self, client_id: u16, transport: Box<dyn LinkChannel>) {
@@ -1041,6 +1054,9 @@ impl Worker {
         let mut cable_waits = 0u32;
         let mut hello_resent = Instant::now();
         let mut state_resent = Instant::now();
+        let mut state_written_seen = 0u64;
+        let mut state_written_base = 0u64;
+        let mut cable_alive = false;
         let mut state_resends = 0u8;
         let mut cable_said = Instant::now();
         let mut cable_core = Duration::ZERO;
@@ -1056,6 +1072,30 @@ impl Worker {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
+            // How far a save-state hand-over has got: bytes the host's socket
+            // actually wrote, or chunks the joiner's cable accepted.  The
+            // session samples this instead of a fixed clock, so a slow (but
+            // moving) 1 MB GBA hand-over is not mistaken for a dead pair.
+            let state_progress = transport
+                .as_ref()
+                .map(|wire| wire.state_bytes_out())
+                .unwrap_or(0)
+                .max(cable.as_ref().map(|c| c.state_bytes_in()).unwrap_or(0));
+            self.shared
+                .link_state_progress
+                .store(state_progress, Ordering::Relaxed);
+            // A fresh cable (or a re-attach) must not inherit the previous
+            // one's resend/pause timers.
+            let cable_now = cable.is_some();
+            if cable_now && !cable_alive {
+                state_resent = Instant::now();
+                state_written_seen = transport
+                    .as_ref()
+                    .map(|wire| wire.state_bytes_out())
+                    .unwrap_or(0);
+                state_written_base = state_written_seen;
+            }
+            cable_alive = cable_now;
             // A command may have started or stopped the room runtime on this
             // very iteration; a stale wait timer must not make the next
             // `Waiting` look overdue.
@@ -1176,11 +1216,23 @@ impl Worker {
                         }
                         // A state transfer is a handful of large packets; if the
                         // peer never answers READY, repeat the same packets rather
-                        // than leaving the pair stuck at frame 0.  Give a large
-                        // arcade state (KOV2's is ~380 KB) time to finish before
-                        // restarting it; a 1.2 s repeat could interleave a new
-                        // chunk 0 with the previous transfer.
-                        if c.player() == 0 && !c.peer_ready() {
+                        // than leaving the pair stuck at frame 0.  Only after the
+                        // first full state has been written: at 60 KB/s a 1 MB GBA
+                        // pair state takes ~17 s, and the old fixed 3 s repeat
+                        // restarted it from chunk 0 every time.
+                        let written = t.state_bytes_out();
+                        if written != state_written_seen {
+                            state_written_seen = written;
+                            state_resent = Instant::now();
+                        }
+                        let total: u64 = c
+                            .state_packets_to_resend()
+                            .iter()
+                            .map(|p| p.len() as u64)
+                            .sum();
+                        let first_send_done =
+                            total > 0 && written.saturating_sub(state_written_base) >= total;
+                        if c.player() == 0 && !c.peer_ready() && first_send_done {
                             if state_resent.elapsed() >= Duration::from_millis(3000) {
                                 if state_resends < 4 && !c.state_packets_to_resend().is_empty() {
                                     for p in c.state_packets_to_resend() {

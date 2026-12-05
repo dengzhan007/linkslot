@@ -23,6 +23,15 @@ pub trait LinkChannel: Send {
         None
     }
 
+    /// Bytes of a save-state hand-over this channel has actually written to its
+    /// socket.  A 1 MB GBA pair state can take far longer than the old fixed arm
+    /// wait; the session keeps the pair paused while this keeps moving, and a
+    /// repeat of the state is only worth sending when it stops.  In-memory test
+    /// wires have no socket and answer 0.
+    fn state_bytes_out(&self) -> u64 {
+        0
+    }
+
     fn is_closed(&self) -> bool {
         false
     }

@@ -93,6 +93,8 @@
     "device.app.link.disconnect": "End Link",
     "device.app.link.dropped_detail": "They disconnected · you can keep playing",
     "device.app.link.dropped_title": "Link dropped",
+    "device.app.link.sync_failed_title": "Link did not start",
+    "device.app.link.sync_failed_detail": "Syncing timed out or they left · you can keep playing",
     "device.app.link.protocol_old_title": "Link versions differ",
     "device.app.link.protocol_old_detail": "The link protocol is too old — update both devices to the latest version",
     "device.app.link.restart_blocked_title": "Cannot restart a 4-player room",

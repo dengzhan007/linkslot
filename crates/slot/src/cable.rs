@@ -237,6 +237,13 @@ pub fn is_control(buf: &[u8]) -> bool {
     )
 }
 
+/// Whether a frame carries part of a save-state hand-over.  These are the bytes
+/// the session counts to tell a slow transfer from a dead one; masks, hellos
+/// and pings are excluded so a quiet pair's heartbeat never looks like progress.
+pub fn is_state_frame(buf: &[u8]) -> bool {
+    matches!(buf.first(), Some(&KIND_STATE) | Some(&KIND_STATE_END))
+}
+
 /// Bytes in a four-pad frame: kind, frame number, four masks.
 pub const PADS_LEN: usize = 1 + 8 + 4 * 2;
 
@@ -810,6 +817,9 @@ pub struct Cable {
     resync_sent: bool,
     /// The host state packets, kept so a lost chunk can be sent again.
     state_out: Vec<Vec<u8>>,
+    /// State bytes this cable has accepted.  The session reads it to tell a slow
+    /// hand-over (keep the pair paused) from a dead one (give up).
+    state_in: u64,
 }
 
 impl Cable {
@@ -837,6 +847,7 @@ impl Cable {
             peer_hello: None,
             resync_sent: false,
             state_out: Vec::new(),
+            state_in: 0,
         }
     }
 
@@ -876,6 +887,11 @@ impl Cable {
 
     pub fn primed(&self) -> bool {
         self.primed
+    }
+
+    /// State bytes this cable has accepted so far.
+    pub fn state_bytes_in(&self) -> u64 {
+        self.state_in
     }
 
     pub fn armed(&self) -> bool {
@@ -960,6 +976,10 @@ impl Cable {
                 return false;
             }
             Some(&KIND_STATE) | Some(&KIND_STATE_END) => {
+                // Counted even when the checksum turns out bad: the session's
+                // question is "is bytes of a hand-over still arriving?", not
+                // "has this cable primed yet".
+                self.state_in = self.state_in.saturating_add(buf.len() as u64);
                 let end = buf[0] == KIND_STATE_END;
                 // `buf[1]` is the chunk index; 0 means "a new transfer starts",
                 // so anything half-received before it is dropped.
@@ -1045,6 +1065,36 @@ pub const QUIET_FRAMES: u32 = 180;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_state_frames_count_towards_the_hand_over() {
+        let state = state_packets(&vec![7u8; 5_000]);
+        assert!(state.iter().all(|frame| is_state_frame(frame)));
+        assert!(!is_state_frame(&pads_packet(
+            1,
+            [ButtonMask::default(); 4]
+        )));
+        assert!(!is_state_frame(&ping_packet()));
+        assert!(!is_state_frame(&pong_packet()));
+        assert!(!is_state_frame(&room_end_packet()));
+        assert!(!is_state_frame(&[]));
+    }
+
+    #[test]
+    fn a_cable_counts_the_state_bytes_it_accepts() {
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+        assert_eq!(cable.state_bytes_in(), 0);
+        let packets = state_packets(&vec![7u8; 130_000]);
+        let total: u64 = packets.iter().map(|frame| frame.len() as u64).sum();
+        for frame in &packets {
+            cable.accept(frame);
+        }
+        assert_eq!(cable.state_bytes_in(), total);
+        // Masks and pings are not hand-over progress.
+        cable.accept(&pads_packet(0, [ButtonMask::default(); 4]));
+        cable.accept(&ping_packet());
+        assert_eq!(cable.state_bytes_in(), total);
+    }
 
     #[test]
     fn a_room_reject_keeps_its_reason() {
