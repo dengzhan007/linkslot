@@ -101,6 +101,8 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 # Test packs log at debug so link problems can be read back.
 [System.IO.File]::WriteAllText((Join-Path $sd 'linkSlot\Config\log_level.txt'), "debug`r`n", $utf8)
 
+Copy-Item 'build\4p\SlotWin.ps1' $out
+Copy-Item 'build\4p\SlotHotkeys.ps1' $out
 Copy-Item 'build\4p\start-4p-arcade.ps1' $out
 Copy-Item 'build\4p\start-4p-arcade.bat' $out
 Copy-Item 'build\4p\collect-logs.ps1' $out

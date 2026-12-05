@@ -1,23 +1,17 @@
 ﻿$ErrorActionPreference = 'Stop'
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class SlotWin {
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowText(IntPtr h, string text);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-}
-'@
+# 窗口查找/摆放的细节见 SlotWin.ps1：不能用 MainWindowHandle（会拿到 winit 的
+# 16x16 辅助窗口），尺寸也要按“客户区”算而不是外框。
+. (Join-Path $PSScriptRoot 'SlotWin.ps1')
 
 $base = $PSScriptRoot
 $exe = Join-Path $base 'slot.exe'
 $template = Join-Path $base 'sdcard'
 $instances = Join-Path $base 'instances'
 $names = @('P1 主机', 'P2 副机', 'P3 副机', 'P4 副机')
-$xs = @(10, 500, 10, 500)
-$ys = @(10, 10, 350, 350)
+$clientW = 480
+$clientH = 320
+$gap = 8
 
 if (-not (Test-Path $exe)) { throw "缺少 slot.exe：$exe" }
 if (-not (Test-Path $template)) { throw "缺少 sdcard 模板：$template" }
@@ -28,7 +22,7 @@ Start-Sleep -Milliseconds 700
 
 New-Item -ItemType Directory -Force -Path $instances | Out-Null
 
-$handles = @()
+$pids = @(0, 0, 0, 0)
 for ($i = 1; $i -le 4; $i++) {
   $root = Join-Path $instances ("PC{0}" -f $i)
   # 每次启动都从模板重铺，保证四台从同一起点开机。
@@ -44,34 +38,65 @@ for ($i = 1; $i -le 4; $i++) {
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.EnvironmentVariables['SLOT_ROOT'] = $root
-  $psi.EnvironmentVariables['SLOT_WINDOW'] = '480x320'
+  $psi.EnvironmentVariables['SLOT_WINDOW'] = ("{0}x{1}" -f $clientW, $clientH)
   $psi.EnvironmentVariables['SLOT_SILENT'] = '1'
   $p = [System.Diagnostics.Process]::Start($psi)
-
-  $h = [IntPtr]::Zero
-  for ($n = 0; $n -lt 300; $n++) {
-    Start-Sleep -Milliseconds 100
-    $p.Refresh()
-    $h = $p.MainWindowHandle
-    if ($h -ne [IntPtr]::Zero) { break }
-  }
-  if ($h -eq [IntPtr]::Zero) { throw ("P{0} 没有窗口" -f $i) }
-
-  [SlotWin]::SetWindowText($h, ("linkSlot {0}" -f $names[$i - 1])) | Out-Null
-  [SlotWin]::ShowWindow($h, 5) | Out-Null
-  [SlotWin]::SetWindowPos($h, [IntPtr]::Zero, $xs[$i - 1], $ys[$i - 1], 480, 320, 0x0044) | Out-Null
-  $handles += $h
+  $pids[$i - 1] = [uint32]$p.Id
   Write-Host ("    P{0} 启动 (pid {1})" -f $i, $p.Id)
 }
 
-[SlotWin]::SetForegroundWindow($handles[0]) | Out-Null
-# winit 有时会在创建后再写一次标题，等它稳定后补一遍。
-Start-Sleep -Milliseconds 500
-for ($i = 1; $i -le 4; $i++) {
-  $h = $handles[$i - 1]
-  [SlotWin]::SetWindowText($h, ("linkSlot {0}" -f $names[$i - 1])) | Out-Null
-  [SlotWin]::SetWindowPos($h, [IntPtr]::Zero, $xs[$i - 1], $ys[$i - 1], 480, 320, 0x0044) | Out-Null
+# 等四个真正的窗口都出现。GameWindow 会跳过 winit 的辅助窗口，所以不会像
+# MainWindowHandle 那样拿到 16x16 的占位窗。
+$deadline = (Get-Date).AddSeconds(30)
+$handles = @([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+for ($i = 0; $i -lt 4; $i++) {
+  while ([SlotWin]::GameWindow($pids[$i]) -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+  }
+  $handles[$i] = [SlotWin]::GameWindow($pids[$i])
+  if ($handles[$i] -eq [IntPtr]::Zero) { throw ("P{0} 没有窗口" -f ($i + 1)) }
 }
+
+function Set-Layout {
+  param([IntPtr[]]$Handles, [uint32[]]$Pids, [string[]]$Names)
+  # 用当前窗口的边框差值，把“客户区 480x320”换算成外框尺寸后再摆位。
+  $fw = 0
+  $fh = 0
+  [void][SlotWin]::FrameSize($Handles[0], [ref]$fw, [ref]$fh)
+  $pitchX = $clientW + $fw + $gap
+  $pitchY = $clientH + $fh + $gap
+  for ($i = 0; $i -lt 4; $i++) {
+    $col = $i % 2
+    $row = [math]::Floor($i / 2)
+    $x = 10 + $col * $pitchX
+    $y = 10 + $row * $pitchY
+    [void][SlotWin]::Place($Handles[$i], ("linkSlot {0}" -f $Names[$i]), [int]$x, [int]$y, $clientW, $clientH)
+  }
+}
+
+# winit 建窗后再写一次标题/尺寸的时序很难完全避免；先摆一遍，稳定后按进程
+# 重新取一次句柄再摆一遍，四个窗口最终保持同一客户区尺寸、同一网格。
+Set-Layout -Handles $handles -Pids $pids -Names $names
+Start-Sleep -Milliseconds 1200
+for ($i = 0; $i -lt 4; $i++) {
+  $h = [SlotWin]::GameWindow($pids[$i])
+  if ($h -ne [IntPtr]::Zero) { $handles[$i] = $h }
+}
+Set-Layout -Handles $handles -Pids $pids -Names $names
+[void][SlotWin]::SetForegroundWindow($handles[0])
+
+# 四开期间的 1/2/3/4 热键：隐藏窗口里跑一个宿主，按下去把 P1..P4 提到前台；
+# 四个实例都退出后宿主自己结束，键也随之释放，平时不占用。
+$hotkeys = Join-Path $PSScriptRoot 'SlotHotkeys.ps1'
+try {
+  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$hotkeys`"", '-Pids', ($pids -join ',')
+  ) | Out-Null
+  Write-Host '热键 1/2/3/4 已启用：分别把 P1/P2/P3/P4 提到前台（四开全部退出后自动失效）。'
+} catch {
+  Write-Warning "热键没有启动：$($_.Exception.Message)"
+}
+
 Write-Host ''
 Write-Host '四开已启动：P1 主机在左上，P2 右上，P3 左下，P4 右下。'
 Write-Host 'P1 建 4 人房 -> P2/P3/P4 加入 -> 全员按 A 准备 -> 主机长按 A 开始。'
