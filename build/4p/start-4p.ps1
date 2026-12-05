@@ -11,7 +11,7 @@ $instances = Join-Path $base 'instances'
 $names = @('P1 主机', 'P2 副机', 'P3 副机', 'P4 副机')
 $clientW = 480
 $clientH = 320
-$gap = 8
+$gap = 0
 
 if (-not (Test-Path $exe)) { throw "缺少 slot.exe：$exe" }
 if (-not (Test-Path $template)) { throw "缺少 sdcard 模板：$template" }
@@ -60,17 +60,22 @@ for ($i = 0; $i -lt 4; $i++) {
 function Set-Layout {
   param([IntPtr[]]$Handles, [uint32[]]$Pids, [string[]]$Names)
   # 用当前窗口的边框差值，把“客户区 480x320”换算成外框尺寸后再摆位。
-  $fw = 0
-  $fh = 0
-  [void][SlotWin]::FrameSize($Handles[0], [ref]$fw, [ref]$fh)
-  $pitchX = $clientW + $fw + $gap
-  $pitchY = $clientH + $fh + $gap
+  foreach ($h in $Handles) { [SlotWin]::Thin($h) }
+  Start-Sleep -Milliseconds 250
+  $vw = 0
+  $vh = 0
+  $offL = 0
+  $offT = 0
+  [void][SlotWin]::VisibleSize($Handles[0], [ref]$vw, [ref]$vh, [ref]$offL, [ref]$offT)
+  # 按可见外框铺：相邻窗口的可见边缘直接相接（Win10 的隐形边不再算成空隙）。
+  $pitchX = $vw
+  $pitchY = $vh
   for ($i = 0; $i -lt 4; $i++) {
     $col = $i % 2
     $row = [math]::Floor($i / 2)
     $x = 10 + $col * $pitchX
     $y = 10 + $row * $pitchY
-    [void][SlotWin]::Place($Handles[$i], ("linkSlot {0}" -f $Names[$i]), [int]$x, [int]$y, $clientW, $clientH)
+    [void][SlotWin]::PlaceVisible($Handles[$i], ("linkSlot {0}" -f $Names[$i]), [int]$x, [int]$y, $clientW, $clientH)
   }
 }
 

@@ -32,6 +32,9 @@ public static class SlotWin {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
@@ -70,12 +73,48 @@ public static class SlotWin {
   }
 
   // 设标题，并把**客户区**调到 w x h，再挪到 (x, y)。
+  // 去掉可调整大小的粗边框（保留标题栏）。带标题栏时四开至少要有标题那条缝，
+  // 但左右边框可以细到 1 像素，横向几乎贴死。
+  public static void Thin(IntPtr h) {
+    if (h == IntPtr.Zero) return;
+    int style = GetWindowLong(h, -16); // GWL_STYLE
+    style &= ~(0x00040000 | 0x00010000 | 0x00020000); // THICKFRAME | MAXIMIZEBOX | MINIMIZEBOX
+    SetWindowLong(h, -16, style);
+  }
+
+  // DWM 的可见外框（不含 Win10 给可缩放窗口留的隐形边）。
+  public static void VisibleSize(IntPtr h, out int w, out int hgt, out int offL, out int offT) {
+    w = 0; hgt = 0; offL = 0; offT = 0;
+    RECT vis, win;
+    if (DwmGetWindowAttribute(h, 9, out vis, Marshal.SizeOf(typeof(RECT))) != 0) return;
+    if (!GetWindowRect(h, out win)) return;
+    w = vis.Right - vis.Left;
+    hgt = vis.Bottom - vis.Top;
+    offL = vis.Left - win.Left;
+    offT = vis.Top - win.Top;
+  }
+
+  // 按“可见外框”摆位：vx/vy 是可见左上角，客户区仍是 cw x ch。
+  // 这样相邻窗口的可见边缘正好相接，不会有 7 像素的隐形边露成空隙。
+  public static bool PlaceVisible(IntPtr h, string title, int vx, int vy, int cw, int ch) {
+    if (h == IntPtr.Zero) return false;
+    SetWindowText(h, title);
+    RECT win, client;
+    if (!GetWindowRect(h, out win) || !GetClientRect(h, out client)) return false;
+    int frameW = (win.Right - win.Left) - (client.Right - client.Left);
+    int frameH = (win.Bottom - win.Top) - (client.Bottom - client.Top);
+    int vw, vh, offL, offT;
+    VisibleSize(h, out vw, out vh, out offL, out offT);
+    return SetWindowPos(h, IntPtr.Zero, vx - offL, vy - offT, cw + frameW, ch + frameH, 0x0064);
+  }
+
   public static bool Place(IntPtr h, string title, int x, int y, int w, int hgt) {
     if (h == IntPtr.Zero) return false;
     SetWindowText(h, title);
     int fw, fh;
     FrameSize(h, out fw, out fh);
-    return SetWindowPos(h, IntPtr.Zero, x, y, w + fw, hgt + fh, 0x0044);
+    // SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW：Thin 改过样式后要重算边框。
+    return SetWindowPos(h, IntPtr.Zero, x, y, w + fw, hgt + fh, 0x0064);
   }
 
   // 把窗口真正提到前台。
