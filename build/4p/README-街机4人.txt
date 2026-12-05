@@ -7,7 +7,7 @@
 
 | 路径 | 作用 |
 |---|---|
-| `slot.exe` | 前端（本版 1.1.32） |
+| `slot.exe` | 前端（本版 1.1.33） |
 | `sdcard\System\linkSlot\cores\fbneo\fbneo_libretro.dll` | FBNeo 核心（街机用） |
 | `sdcard\Games\ARCADE\<set>.zip` | 本包唯一的街机 ROM |
 | `sdcard\Labels\ARCADE\<set>.png` | 卡带 / 机台封面 |
