@@ -19427,9 +19427,12 @@ impl App {
         });
         // Keep every cartridge within the same stage box.  Native face sizes
         // differ (GBA is wide, GB is tall), and using them directly made the
-        // tall machines collide with the footer.
-        let stage_w = 276.0;
-        let stage_h = 228.0;
+        // tall machines collide with the footer.  The box comes from the
+        // per-canvas anchor table so a 1:1 screen can grow it.
+        let (stage_w, stage_h) = {
+            let chrome = slot_ui::chrome();
+            (chrome.stage_w, chrome.stage_h)
+        };
         let mut selected_rect: Option<(f32, f32, f32, f32)> = None;
         for index in order {
             let Some((tex, w, h)) = self.front_deck_texs.get(index).copied() else {
@@ -19448,7 +19451,8 @@ impl App {
             let card_h = h as f32 * scale;
             let step = if count >= 6 { 128.0 } else { 148.0 };
             let x = slot_ui::out_w() as f32 / 2.0 + offset * step - card_w / 2.0;
-            let y = 220.0 - card_h / 2.0 + distance * 18.0;
+            // 220 = Wide 上 480/2 - 20；方屏上跟随画布中线。
+            let y = slot_ui::out_h() as f32 / 2.0 - 20.0 - card_h / 2.0 + distance * 18.0;
             if selected {
                 selected_rect = Some((x, y, card_w, card_h));
             }
@@ -23684,14 +23688,16 @@ impl App {
         } else {
             slot_ui::cabinet::CabinetKind::Arcade
         };
-        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
+        // 方屏上把整块 3:2 构图下移居中，比例不动（	all_offset = 120）。
+        let oy = slot_ui::tall_offset();
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0 + oy, 310.0, 376.0);
         let parts = slot_ui::cabinet::preview_parts(cabinet, kind);
         let screen_rect = parts.screen;
 
         // The rest of the rack recedes while the CRT boots.
         out.push(Draw::Rect {
             x: 348.0,
-            y: 44.0,
+            y: 44.0 + oy,
             w: 364.0,
             h: 396.0,
             colour: [0.0, 0.0, 0.0, 0.45],
@@ -23708,7 +23714,7 @@ impl App {
                 colour: [0.0, 0.0, 0.0, 0.55 * k],
             });
             let x = parts.screen.x + (60.0 - parts.screen.x) * k;
-            let y = parts.screen.y + (20.0 - parts.screen.y) * k;
+            let y = parts.screen.y + (20.0 + oy - parts.screen.y) * k;
             let w = parts.screen.w + (600.0 - parts.screen.w) * k;
             let h = parts.screen.h + (450.0 - parts.screen.h) * k;
             if let Some((tex, _, _)) = self.arcade_faces.crt {
@@ -23877,7 +23883,8 @@ impl App {
             style: slot_ui::cabinet::CabinetStyle::paper(),
             kind,
         };
-        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
+        let oy = slot_ui::tall_offset();
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0 + oy, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
             out,
             cabinet,
@@ -24004,7 +24011,7 @@ impl App {
         if let Some((tex, w, h)) = self.arcade_faces.rack {
             out.push(Draw::Tex {
                 x: 348.0,
-                y: 56.0,
+                y: 56.0 + slot_ui::tall_offset(),
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -24015,7 +24022,7 @@ impl App {
         if let Some((tex, w, h)) = self.arcade_faces.boards {
             out.push(Draw::Tex {
                 x: slot_ui::out_w() as f32 - 24.0 - w as f32,
-                y: 51.0,
+                y: 51.0 + slot_ui::tall_offset(),
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -24025,7 +24032,7 @@ impl App {
         let stage = screen.stage();
         let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
         let carousel_view = self.arcade_view_for(screen).carousel;
-        let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0, 150.0, 200.0);
+        let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0 + slot_ui::tall_offset(), 150.0, 200.0);
         let selected_face = self
             .arcade_faces
             .grid

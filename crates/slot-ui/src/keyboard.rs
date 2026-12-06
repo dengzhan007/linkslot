@@ -213,10 +213,15 @@ const KEY_GAP: f32 = 6.0;
 const KEY_RADIUS: f32 = 9.0;
 const KEYS_TOP: f32 = 194.0;
 const KEYS_BAND_H: f32 = 224.0;
+
+/// 页脚键位条顶边：Wide 上 428，方屏贴到底边。
+fn hint_top() -> f32 {
+    out_h() as f32 - 52.0
+}
 const TITLE_X: f32 = 32.0;
 const TITLE_TOP: f32 = 44.0;
 const TITLE_H: f32 = 38.0;
-const HINT_TOP: f32 = 428.0;
+
 const SIDE: f32 = 24.0;
 
 /// Pixel rectangle `(x, y, w, h)` of the selected key cap, for the outline the
@@ -232,7 +237,15 @@ fn page_height(rows: usize) -> f32 {
 }
 
 fn page_top(rows: usize) -> f32 {
-    KEYS_TOP + (KEYS_BAND_H - page_height(rows)) / 2.0
+    // Wide 保持 194..418 的历史格位；方屏把键盘在标题与页脚之间居中。
+    let tall = out_h() > 520;
+    let top = if tall { TITLE_TOP + TITLE_H + 20.0 } else { KEYS_TOP };
+    let bottom = if tall {
+        hint_top() - 24.0
+    } else {
+        KEYS_TOP + KEYS_BAND_H
+    };
+    top + (bottom - top - page_height(rows)) / 2.0
 }
 
 fn key_origin(layout: usize, row: usize, col: usize) -> (f32, f32) {
@@ -354,7 +367,7 @@ fn keyboard_face(
     draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_TOP,
+        hint_top(),
         out_w() as f32 - 2.0 * SIDE,
         hints,
     );

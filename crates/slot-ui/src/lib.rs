@@ -4,7 +4,7 @@ mod backdrop;
 pub mod cabinet;
 mod canvas;
 pub use canvas::{canvas, out_h, out_w, set_canvas, with_canvas, Canvas, Class};
-pub use layout::{chrome, Chrome};
+pub use layout::{chrome, tall_offset, Chrome};
 pub mod arcade_filter_modal;
 mod barcode;
 mod battery;

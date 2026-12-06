@@ -24,6 +24,11 @@ pub struct Chrome {
     pub mouth_h: f32,
     /// 底部键位提示行顶边。
     pub hint_top: f32,
+    /// 抬板后 PCB 停靠的左上角（oard.rs 用它代替手摆坐标）。
+    pub board_rest: (f32, f32),
+    /// 前盖展示台的卡片舞台（宽、高）。
+    pub stage_w: f32,
+    pub stage_h: f32,
 }
 
 /// Wide 基线（720×480）。数值 = v1.1.34 的表达式，不许改（D5）。
@@ -34,6 +39,9 @@ pub const WIDE: Chrome = Chrome {
     mouth_top: 480.0 - 58.0,
     mouth_h: 58.0,
     hint_top: 480.0 - 58.0 + (58.0 - 24.0) / 2.0,
+    board_rest: (174.0, 150.0),
+    stage_w: 276.0,
+    stage_h: 228.0,
 };
 
 /// 640×480：高度与 Wide 相同，y 轴一个数都不动（设计 D4）。
@@ -44,6 +52,9 @@ pub const STANDARD: Chrome = Chrome {
     mouth_top: 422.0,
     mouth_h: 58.0,
     hint_top: 439.0,
+    board_rest: (134.0, 150.0),
+    stage_w: 264.0,
+    stage_h: 220.0,
 };
 
 /// 720×720（S2 贴底版，设计 §5.3）：插槽带贴着卡带脚线，多出的 240px
@@ -55,7 +66,18 @@ pub const SQUARE: Chrome = Chrome {
     mouth_top: 568.0,
     mouth_h: 58.0,
     hint_top: 636.0,
+    board_rest: (174.0, 250.0),
+    stage_w: 320.0,
+    stage_h: 420.0,
 };
+
+/// Wide 构图在更高画布上的纵向留白（方屏 120，其它 0）。
+///
+/// 这些屏幕（街机柜、同步动画）是按 720×480 手摆的；方屏上把整块
+/// 构图垂直居中，比例完全不变，比逐项重排安全。
+pub fn tall_offset() -> f32 {
+    ((crate::canvas::out_h() as f32 - 480.0) * 0.5).max(0.0)
+}
 
 /// 当前画布的锚点表。
 pub fn chrome() -> &'static Chrome {
@@ -84,8 +106,20 @@ mod tests {
 
     #[test]
     fn the_standard_table_keeps_every_vertical_anchor() {
-        // 640×480 与 720×480 同高：y 轴不动是设计 D4 的核心。
-        assert_eq!(STANDARD, WIDE);
+        // 640×480 与 720×480 同高：y 轴不动是设计 D4 的核心；x 相关的
+        // 舞台/停靠点当然要按 640 宽重算。
+        for (a, b) in [
+            (STANDARD.status_h, WIDE.status_h),
+            (STANDARD.stage_top, WIDE.stage_top),
+            (STANDARD.cart_foot, WIDE.cart_foot),
+            (STANDARD.mouth_top, WIDE.mouth_top),
+            (STANDARD.mouth_h, WIDE.mouth_h),
+            (STANDARD.hint_top, WIDE.hint_top),
+        ] {
+            assert_eq!(a, b, "a vertical anchor moved on 640×480");
+        }
+        // x 轴：PCB 在 640 上要重新居中（(640-372)/2 = 134）。
+        assert_eq!(STANDARD.board_rest, (134.0, WIDE.board_rest.1));
     }
 
     #[test]
