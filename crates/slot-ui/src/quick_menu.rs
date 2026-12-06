@@ -1454,6 +1454,16 @@ const LABEL_X: f32 = 84.0;
 const RIGHT_PAD: f32 = 18.0;
 const CARET_PX: f32 = 18.0;
 const LEGEND_Y: f32 = 444.0;
+
+/// 480 高的菜单在更高画布上下移居中（Wide/640 上为 0）。
+fn tall() -> f32 {
+    crate::layout::tall_offset()
+}
+
+/// 页脚图例贴底：Wide 上 444。
+fn legend_y() -> f32 {
+    out_h() as f32 - 36.0
+}
 const LEGEND_PX: f32 = 18.0;
 /// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
 pub(crate) const LEGEND_H: u32 = 27;
@@ -1840,7 +1850,7 @@ impl QuickMenu<'_> {
 
         // Old warm menu keybar: B 返回 / A 打开·调整 on the left, M 关闭 on
         // the right.  The faces still contain the keycap, now at full size.
-        let legend_y = LEGEND_Y;
+        let legend_y = legend_y();
         let mut x = 28.0;
         for i in 0..2 {
             let (tex, w) = faces.legend[i];
@@ -1869,7 +1879,7 @@ fn colour(c: [u8; 4]) -> [f32; 4] {
 }
 
 pub fn row_top(row: QuickRow) -> f32 {
-    CARD_Y + QUICK_PITCH * row.position() as f32
+    CARD_Y + tall() + QUICK_PITCH * row.position() as f32
 }
 
 const MAX_ROWS: usize = 6;
