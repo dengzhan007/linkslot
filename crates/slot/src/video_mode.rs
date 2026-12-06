@@ -30,13 +30,29 @@ impl VideoMode {
             _ => None,
         }
     }
+
+    /// 没有 per-ROM 记录时的默认值（玩家选过的仍优先）。
+    ///
+    /// 720×480 保持 v1.1.34 的"整数倍"观感；4:3 与 1:1 画布上整数倍会让画面
+    /// 反而变小（GBA 在 640 上只有 2 倍 = 480×320），所以默认铺满保比。
+    pub fn default_for(class: slot_ui::Class) -> VideoMode {
+        match class {
+            slot_ui::Class::Wide => VideoMode::Actual,
+            slot_ui::Class::Standard | slot_ui::Class::Square => VideoMode::Stretch,
+        }
+    }
 }
 
 pub fn video_mode_for(root: &Path, stem: &str) -> VideoMode {
+    video_mode_for_on(root, stem, slot_ui::Class::Wide)
+}
+
+/// 按画幅取默认值：卡上没记录时用 [`VideoMode::default_for`]。
+pub fn video_mode_for_on(root: &Path, stem: &str, class: slot_ui::Class) -> VideoMode {
     ini::value(root, VIDEO_MODE_FILE, stem)
         .as_deref()
         .and_then(VideoMode::parse)
-        .unwrap_or_default()
+        .unwrap_or_else(|| VideoMode::default_for(class))
 }
 
 pub fn write_video_mode(root: &Path, stem: &str, mode: VideoMode) -> std::io::Result<()> {

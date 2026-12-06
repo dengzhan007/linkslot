@@ -7849,14 +7849,28 @@ impl App {
     /// Arcade / NeoGeo always fill: their canvases are not integer multiples of
     /// the screen (a 384x224 board at 1x left a black frame on all four sides),
     /// and the cabinet bezel is meant to cover the side margins.
+    ///
+    /// 640×480 / 720×720 画幅上 GBA / GB / GBC 也认 `Stretch`（默认就是它）：
+    /// 整数倍在 4:3 上只有 2 倍（480×320），方屏上 GBA 仍是 720×480，
+    /// 屏幕变大而画面不变小才是这几个机型的正常观感（设计 D6）。
+    /// Wide 保持 v1.1.34 的行为不变（零回归）。
     pub fn picture_fit(&self) -> bool {
+        let wide = slot_ui::canvas().class() == slot_ui::Class::Wide;
         match self.platform {
             Platform::Arcade | Platform::Neogeo => true,
-            Platform::Fc | Platform::Sfc | Platform::Md => {
-                self.video_mode == VideoMode::Stretch
-            }
-            _ => false,
+            Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
+            _ => !wide && self.video_mode == VideoMode::Stretch,
         }
+    }
+
+    /// GB / GBC 在非 Wide 画幅上要按"裁剪后的画面"算目标矩形。
+    ///
+    /// 它们的核心帧是 240×160，画面只有中间的 160×144；Wide 上"裁边再拉伸"
+    /// 是既定行为，新画幅则要保比铺满（设计 D6-1）。
+    pub fn picture_from_picture(&self) -> bool {
+        slot_ui::canvas().class() != slot_ui::Class::Wide
+            && self.video_mode == VideoMode::Stretch
+            && matches!(self.platform, Platform::Gb | Platform::Gbc)
     }
 
     /// Whether the frontend owns L1/R1 outright.

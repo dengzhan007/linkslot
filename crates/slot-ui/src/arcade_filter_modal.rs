@@ -2,11 +2,15 @@
 //! footer baked into a face.  The app paints the eight cover cards on top; this
 //! module only owns the chrome, so selecting a filter only rebakes this one face.
 
+use crate::canvas::out_w;
 use crate::keyboard as kb;
 use crate::plate::{hint_face_sized, stamp, UndoFace, HINT_EDGE};
 use crate::switch_style as sw;
 
-pub const CARD_W: u32 = 680;
+/// 卡片宽度：Wide 上 680，窄画布上收到画布内（两边各留 24）。
+pub fn card_w() -> u32 {
+    680.min(out_w().saturating_sub(48))
+}
 pub const CARD_H: u32 = 456;
 pub const CARD_X: f32 = 20.0;
 pub const CARD_Y: f32 = 12.0;
@@ -166,7 +170,7 @@ fn header(face: &mut UndoFace, view: &FilterModalFaceView) {
         (view.preview, 10.0, 42.0, sw::meta()),
     ] {
         let w = kb::ink_width(text, px);
-        kb::draw_text(face, text, px, CARD_W as f32 - 24.0 - w, top, colour);
+        kb::draw_text(face, text, px, card_w() as f32 - 24.0 - w, top, colour);
     }
 }
 
@@ -187,7 +191,7 @@ fn footer(face: &mut UndoFace, view: &FilterModalFaceView) {
 /// One opaque card, with the whole chrome except the eight cover cards.
 pub fn filter_modal_face(view: &FilterModalFaceView) -> UndoFace {
     let mut face = sw::rounded_face(
-        CARD_W,
+        card_w(),
         CARD_H,
         16.0,
         sw::surface(),
@@ -251,7 +255,7 @@ mod tests {
             right += hint.w as f32 - HINT_EDGE as f32 + 14.0;
         }
         assert!(
-            right <= CARD_W as f32 - 24.0,
+            right <= card_w() as f32 - 24.0,
             "footer hints run off the card: {right}"
         );
     }
@@ -259,10 +263,10 @@ mod tests {
     #[test]
     fn modal_face_is_one_card() {
         let face = filter_modal_face(&view(1));
-        assert_eq!((face.w, face.h), (CARD_W, CARD_H));
+        assert_eq!((face.w, face.h), (card_w(), CARD_H));
         // The rounded card leaves the four corners transparent.
         assert_eq!(face.rgba[3], 0);
-        let centre = ((CARD_H / 2 * CARD_W + CARD_W / 2) * 4) as usize;
+        let centre = ((CARD_H / 2 * card_w() + card_w() / 2) * 4) as usize;
         assert!(face.rgba[centre + 3] > 0);
     }
 
@@ -270,8 +274,8 @@ mod tests {
     fn first_and_last_filter_are_clamped_without_panic() {
         let first = filter_modal_face(&view(0));
         let last = filter_modal_face(&view(2));
-        assert_eq!((first.w, first.h), (CARD_W, CARD_H));
-        assert_eq!((last.w, last.h), (CARD_W, CARD_H));
+        assert_eq!((first.w, first.h), (card_w(), CARD_H));
+        assert_eq!((last.w, last.h), (card_w(), CARD_H));
     }
 
     #[test]

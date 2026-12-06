@@ -34,6 +34,8 @@ pub struct GamePass {
     power: f32,
     src: [f32; 4],
     fit: bool,
+    /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上要这个）。
+    fit_from_picture: bool,
     /// 街机开局/大屏模式：把整幅游戏画到指定输出矩形（x,y,w,h）。
     target: Option<[f32; 4]>,
 }
@@ -97,6 +99,7 @@ impl GamePass {
             power: 1.0,
             src: WHOLE_TEXTURE,
             fit: false,
+            fit_from_picture: false,
             target: None,
         })
     }
@@ -173,6 +176,15 @@ impl GamePass {
         self.fit = fit;
     }
 
+    /// 目标矩形按裁剪后的画面算，而不是按核心帧算。
+    ///
+    /// GB/GBC 的核心帧是 240×160，画面只有中间的 160×144。Wide 画幅上
+    /// "裁掉补边再拉伸"是既定行为（不能动）；新画幅要保比铺满，就必须让
+    /// 目标矩形跟着画面尺寸走。
+    pub fn set_fit_from_picture(&mut self, on: bool) {
+        self.fit_from_picture = on;
+    }
+
     /// 上载一帧 xrgb8888：h 行、每行 w 个像素、行内紧排（stride = w * 4）。
     pub fn upload(&mut self, xrgb8888: &[u8], w: u32, h: u32) {
         if w == 0 || h == 0 || xrgb8888.len() < w as usize * h as usize * 4 {
@@ -225,10 +237,19 @@ impl GamePass {
     }
 
     fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4]) {
+        // GB/GBC 的帧比画面大：新画幅要按画面算目标矩形，才能保比铺满。
+        let (fit_w, fit_h) = if self.fit_from_picture {
+            (
+                (self.src[2] * self.src_w as f32).round().max(1.0) as u32,
+                (self.src[3] * self.src_h as f32).round().max(1.0) as u32,
+            )
+        } else {
+            (self.src_w, self.src_h)
+        };
         let (x, y, w, h) = if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
         } else if self.fit {
-            crate::power::screen_rect_fit(self.canvas, self.src_w, self.src_h, self.power)
+            crate::power::screen_rect_fit(self.canvas, fit_w, fit_h, self.power)
         } else {
             crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };

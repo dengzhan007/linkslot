@@ -1611,8 +1611,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);
         self.app.set_platform(platform);
-        self.app
-            .set_video_mode(crate::video_mode::video_mode_for(&self.root, stem));
+        self.app.set_video_mode(
+            crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas().class()),
+        );
         let resume = (!self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();

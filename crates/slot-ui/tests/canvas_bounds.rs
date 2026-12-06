@@ -10,6 +10,7 @@
 use slot_gfx::{Canvas, Draw, TexId};
 use slot_ui::cabinet::{self, Rect, Skin};
 use slot_ui::keyboard::{self, Cursor};
+
 use slot_ui::Hud;
 use slot_ui::{notice, Shelf, Toast};
 
@@ -71,7 +72,7 @@ fn shelf_scene(out: &mut Vec<Draw>) {
         fraction: 0.4,
     }
     .draw(out);
-    let mut hud = Hud::new();
+    let hud = Hud::new();
     hud.draw_bar_at(1.0, 0.0, out);
     hud.draw_alarm_at(slot_ui::out_h() as f32 - 90.0, out);
     cabinet::draw_mini_cabinet(out, Rect::new(16.0, 300.0, 220.0, 150.0), &Skin::default());
@@ -128,6 +129,36 @@ fn the_hint_row_fits_the_narrow_canvas() {
                 total as f32 <= canvas.w() as f32 - 2.0 * slot_ui::STATUS_MARGIN,
                 "{canvas}: four hints need {total}px"
             );
+        });
+    }
+}
+
+#[test]
+fn every_keyboard_key_fits_the_narrow_canvas() {
+    for canvas in Canvas::ALL {
+        slot_ui::with_canvas(canvas, || {
+            for layout in 0..slot_ui::keyboard::LAYOUT_COUNT {
+                for (row, keys) in slot_ui::keyboard::rows(layout).iter().enumerate() {
+                    for col in 0..keys.len() {
+                        let (x, y, w, h) = keyboard::row_rect(Cursor { layout, row, col });
+                        assert!(
+                            x >= 0.0 && x + w <= canvas.w() as f32,
+                            "{canvas}: key {layout}/{row}/{col} at x={x} w={w}"
+                        );
+                        assert!(
+                            y >= 0.0 && y + h <= canvas.h() as f32,
+                            "{canvas}: key {layout}/{row}/{col} at y={y} h={h}"
+                        );
+                    }
+                }
+            }
+            let (ix, iy) = keyboard::input_pos();
+            let iw = keyboard::input_w();
+            assert!(
+                ix >= 0.0 && ix + iw as f32 <= canvas.w() as f32,
+                "{canvas}: input line"
+            );
+            assert!(iy + keyboard::INPUT_H as f32 <= canvas.h() as f32);
         });
     }
 }

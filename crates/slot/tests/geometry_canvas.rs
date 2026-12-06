@@ -1,0 +1,134 @@
+//! 游戏画面在新画幅上的默认策略（设计 §6.4 / D6 / D6-1）。
+//!
+//! 这里钉住的是"决策"，像素表本身由 `slot-gfx` 的 `system` 单测保证：
+//! - Wide 保持 v1.1.34 的行为（GBA/GB/GBC 不因 Stretch 而改路）；
+//! - 640×480 与 720×720 默认铺满保比；
+//! - GB/GBC 在新画幅上按"裁剪后的画面"算目标矩形。
+
+mod common;
+
+use slot::app::App;
+use slot::video_mode::{video_mode_for_on, VideoMode};
+use slot_gfx::{Canvas, Class};
+use slot_store::Platform;
+
+#[test]
+fn the_wide_canvas_keeps_the_legacy_picture_rules() {
+    slot_ui::with_canvas(Canvas::WIDE, || {
+        let d = common::tmp_root_with_carts(&[]);
+        let mut app = App::boot(d.path());
+        for platform in [Platform::Gba, Platform::Gb, Platform::Gbc] {
+            app.set_platform(platform);
+            app.set_video_mode(VideoMode::Stretch);
+            assert!(
+                !app.picture_fit(),
+                "{platform:?} must keep its old stretch behaviour on 720×480"
+            );
+            assert!(!app.picture_from_picture(), "{platform:?} on Wide");
+        }
+    });
+}
+
+#[test]
+fn the_new_canvases_fill_by_default() {
+    for canvas in [Canvas::STANDARD, Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let d = common::tmp_root_with_carts(&[]);
+            let mut app = App::boot(d.path());
+            for platform in [
+                Platform::Gba,
+                Platform::Gb,
+                Platform::Gbc,
+                Platform::Fc,
+                Platform::Sfc,
+                Platform::Md,
+            ] {
+                app.set_platform(platform);
+                app.set_video_mode(VideoMode::default_for(canvas.class()));
+                assert!(app.picture_fit(), "{platform:?} did not fill on {canvas}");
+            }
+        });
+    }
+}
+
+#[test]
+fn only_the_handhelds_need_the_cropped_picture_rect() {
+    for canvas in [Canvas::STANDARD, Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let d = common::tmp_root_with_carts(&[]);
+            let mut app = App::boot(d.path());
+            for platform in [Platform::Gb, Platform::Gbc] {
+                app.set_platform(platform);
+                app.set_video_mode(VideoMode::Stretch);
+                assert!(
+                    app.picture_from_picture(),
+                    "{platform:?} must size its rect from the 160×144 picture"
+                );
+                // "原始比例"仍走整数倍，不裁边。
+                app.set_video_mode(VideoMode::Actual);
+                assert!(!app.picture_from_picture());
+                assert!(!app.picture_fit(), "{platform:?} actual mode");
+            }
+            for platform in [Platform::Gba, Platform::Fc, Platform::Sfc, Platform::Md] {
+                app.set_platform(platform);
+                app.set_video_mode(VideoMode::Stretch);
+                assert!(
+                    !app.picture_from_picture(),
+                    "{platform:?} fills its frame, no crop to compensate"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_card_without_a_video_mode_record_follows_the_canvas_default() {
+    let d = common::tmp_root_with_carts(&[]);
+    for (class, want) in [
+        (Class::Wide, VideoMode::Actual),
+        (Class::Standard, VideoMode::Stretch),
+        (Class::Square, VideoMode::Stretch),
+    ] {
+        assert_eq!(video_mode_for_on(d.path(), "NoSuchStem", class), want);
+    }
+}
+
+#[test]
+fn the_picture_table_matches_the_design() {
+    // 设计 §6.4 的像素表：宽、高按画布算，比例保持。
+    let cases = [
+        (Canvas::STANDARD, (160u32, 144u32), (533.0, 480.0)),
+        (Canvas::STANDARD, (256, 224), (549.0, 480.0)),
+        (Canvas::STANDARD, (320, 224), (640.0, 448.0)),
+        (Canvas::SQUARE, (160, 144), (720.0, 648.0)),
+        (Canvas::SQUARE, (256, 224), (720.0, 630.0)),
+        (Canvas::SQUARE, (320, 224), (720.0, 504.0)),
+        (Canvas::SQUARE, (240, 160), (720.0, 480.0)),
+    ];
+    for (canvas, (w, h), want) in cases {
+        let (_, _, rw, rh) = slot_gfx::base_rect_fit(canvas, w, h);
+        assert_eq!(
+            (rw.round(), rh.round()),
+            want,
+            "{w}×{h} on {canvas} is not the designed rect"
+        );
+    }
+    // GBA 在 4:3 上铺满宽度，交给 3:2 的黑边在上下。
+    let (_, y, w, h) = slot_gfx::base_rect_fit(Canvas::STANDARD, 240, 160);
+    assert_eq!((w.round(), h.round()), (640.0, 427.0));
+    assert!((y - 26.5).abs() < 1.0);
+}
+
+#[test]
+fn the_wide_pixels_are_unchanged() {
+    // 720×480 的整数倍表（README §2.2）不许动。
+    let cases = [
+        ((240u32, 160u32), (720.0, 480.0)),
+        ((256, 224), (512.0, 448.0)),
+        ((320, 224), (640.0, 448.0)),
+    ];
+    for ((w, h), want) in cases {
+        let (_, _, rw, rh) = slot_gfx::base_rect(Canvas::WIDE, w, h);
+        assert_eq!((rw, rh), want);
+    }
+}

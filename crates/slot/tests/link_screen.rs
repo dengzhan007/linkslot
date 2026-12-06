@@ -100,7 +100,7 @@ fn sprites() -> LinkSprites {
     };
     let arc = |n: usize, i: usize| s(n, ARCS[i].2, ARCS[i].3);
     LinkSprites {
-        port: s(1, PORT_W, PORT_H),
+        port: s(1, port_w(), PORT_H),
         plug_host: s(2, PLUG_W, PLUG_H),
         plug_join: s(3, PLUG_W, PLUG_H),
         adapter: s(4, ADAPTER_W, ADAPTER_H),

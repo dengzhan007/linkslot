@@ -706,8 +706,8 @@ impl Frontend {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -2867,6 +2867,7 @@ impl Frontend {
         compositor.set_blue_light(self.session.app().blue_light());
         compositor.set_picture(self.session.app().picture_rect());
         compositor.set_screen_fit(self.session.app().picture_fit());
+        compositor.set_fit_from_picture(self.session.app().picture_from_picture());
         compositor.set_screen_effect(match self.session.app().screen_shader() {
             slot_store::Shader::Off => ScreenEffect::None,
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,
@@ -3341,8 +3342,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3363,8 +3364,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3539,8 +3540,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3578,8 +3579,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3617,8 +3618,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3687,8 +3688,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3757,8 +3758,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3805,8 +3806,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3831,8 +3832,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3905,7 +3906,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     panel_key.3,
                 );
                 upload(compositor, &mut self.keyboard_panel_tex, panel);
-                self.keyboard_panel_size = (720, 480);
+                self.keyboard_panel_size = (slot_ui::out_w(), slot_ui::out_h());
                 self.keyboard_panel_shown = Some(panel_key);
             }
             if self.keyboard_selection_shown.as_ref() != Some(&selection_key) {
@@ -3946,7 +3947,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 });
             }
             if let Some(tex) = self.keyboard_input_tex {
-                let (ix, iy) = slot_ui::keyboard::INPUT_POS;
+                let (ix, iy) = slot_ui::keyboard::input_pos();
                 self.draws.push(Draw::Tex {
                     x: ix,
                     y: iy,
@@ -4009,8 +4010,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -4195,8 +4196,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });

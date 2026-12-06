@@ -7,7 +7,7 @@
 //! button presses into a new cursor, so the app can keep it in its own state and
 //! only ask for a [`panel`] texture when the layout changes.
 //!
-//! The face itself leaves the input line area (at [`INPUT_POS`]) empty: the app
+//! The face itself leaves the input line area (at [`input_pos`]) empty: the app
 //! draws [`input_line`] on top of it so the typed text can change every frame
 //! without re-rasterising the keycaps.
 
@@ -187,14 +187,27 @@ fn display_label(label: &'static str, lang: Language) -> &'static str {
     }
 }
 
-/// Top left corner of the input line texture.  The panel leaves this band (and
-/// the 640×94 texture that goes there) blank.
-pub const INPUT_POS: (f32, f32) = (40.0, 88.0);
-/// Size of the input line texture the panel leaves blank.
-pub const INPUT_W: u32 = 640;
+/// 输入行贴图在画布上的左上角。面板在 [`input_pos`] 这一带留白。
+pub fn input_pos() -> (f32, f32) {
+    ((out_w() as f32 - input_w() as f32) / 2.0, 88.0)
+}
+/// 输入行贴图的宽度：画布两侧各留 40px，Wide 上正好 640。
+pub fn input_w() -> u32 {
+    out_w().saturating_sub(80).min(640)
+}
 pub const INPUT_H: u32 = 94;
 
-const KEY_W: f32 = 64.0;
+/// 键帽宽度：10 列要塞进画布，Wide 上保持原来的 64。
+fn key_w() -> f32 {
+    const COLS: f32 = 10.0;
+    let fitted = (out_w() as f32 - 2.0 * SIDE - (COLS - 1.0) * KEY_GAP) / COLS;
+    if out_w() >= 700 {
+        64.0
+    } else {
+        fitted
+    }
+}
+
 const KEY_H: f32 = 40.0;
 const KEY_GAP: f32 = 6.0;
 const KEY_RADIUS: f32 = 9.0;
@@ -211,7 +224,7 @@ const SIDE: f32 = 24.0;
 pub fn row_rect(cursor: Cursor) -> (f32, f32, f32, f32) {
     let c = cursor.fixed();
     let (x, y) = key_origin(c.layout, c.row, c.col);
-    (x, y, KEY_W, KEY_H)
+    (x, y, key_w(), KEY_H)
 }
 
 fn page_height(rows: usize) -> f32 {
@@ -227,15 +240,15 @@ fn key_origin(layout: usize, row: usize, col: usize) -> (f32, f32) {
     let row = row.min(page.len() - 1);
     let keys = page[row];
     let col = col.min(keys.len() - 1);
-    let row_w = keys.len() as f32 * KEY_W + keys.len().saturating_sub(1) as f32 * KEY_GAP;
-    let x = ((out_w() as f32 - row_w) / 2.0).round() + col as f32 * (KEY_W + KEY_GAP);
+    let row_w = keys.len() as f32 * key_w() + keys.len().saturating_sub(1) as f32 * KEY_GAP;
+    let x = ((out_w() as f32 - row_w) / 2.0).round() + col as f32 * (key_w() + KEY_GAP);
     let y = page_top(page.len()) + row as f32 * (KEY_H + KEY_GAP);
     (x, y)
 }
 
 /// The keyboard face: Switch-style dark panel, rounded key caps, a heading and
 /// the bottom hint.  The selected key is not drawn; the app outlines it.
-/// The input band at [`INPUT_POS`] is deliberately empty.
+/// The input band at [`input_pos`] is deliberately empty.
 pub fn panel(
     layout: usize,
     title: &str,
@@ -258,25 +271,25 @@ pub fn panel_selected(
 }
 
 /// The highlighted key cap alone, drawn over a cached base panel.  Moving the
-/// cursor only has to upload this 60×36 texture instead of the whole 720×480
-/// keyboard face.
+/// cursor only has to upload one keycap texture instead of the whole keyboard
+/// face.
 pub fn selection_face(cursor: Cursor, lang: Language) -> UndoFace {
-    const W: u32 = KEY_W as u32;
-    const H: u32 = KEY_H as u32;
+    let (w, h) = (key_w(), KEY_H);
+    let (cols, rows_h) = (w.round() as u32, h as u32);
     let c = cursor.fixed();
     let page = rows(c.layout);
     let label = display_label(page[c.row][c.col], lang);
     let mut face = UndoFace {
-        rgba: vec![0u8; (W * H * 4) as usize],
-        w: W,
-        h: H,
+        rgba: vec![0u8; (cols * rows_h * 4) as usize],
+        w: cols,
+        h: rows_h,
     };
     draw_key(
         &mut face,
         0.0,
         0.0,
-        KEY_W,
-        KEY_H,
+        w,
+        h,
         label,
         c.row + 1 == page.len(),
         true,
@@ -293,7 +306,14 @@ fn keyboard_face(
     lang: Language,
 ) -> UndoFace {
     let mut face = blank(out_w(), out_h(), sw::bg());
-    fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
+    fill(
+        &mut face,
+        28.0,
+        40.0,
+        out_w() as f32 - 56.0,
+        1.0,
+        sw::surface_border(),
+    );
     let text_w = out_w() as f32 - TITLE_X - 32.0;
     draw_box(
         &mut face,
@@ -331,7 +351,13 @@ fn keyboard_face(
         }
     }
     // The same cream keycap bar as every other footer in the menu.
-    draw_hint_bar(&mut face, SIDE, HINT_TOP, out_w() as f32 - 2.0 * SIDE, hints);
+    draw_hint_bar(
+        &mut face,
+        SIDE,
+        HINT_TOP,
+        out_w() as f32 - 2.0 * SIDE,
+        hints,
+    );
     face
 }
 
@@ -400,14 +426,20 @@ fn draw_key(
     );
 }
 
-
-
 /// The typed text line as a rounded Switch-style field, transparent outside the
 /// card so it can sit on top of the panel: the field itself followed by the
 /// error line (red) once the field is rejected.  `masked` replaces every
 /// character with a bullet for password entry.
 pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
-    let mut face = sw::rounded_face(INPUT_W, INPUT_H, 12.0, sw::surface(), Some(sw::surface_border()));
+    let width = input_w();
+    let text_w = width.saturating_sub(48) as f32;
+    let mut face = sw::rounded_face(
+        width,
+        INPUT_H,
+        12.0,
+        sw::surface(),
+        Some(sw::surface_border()),
+    );
     let shown = if masked {
         "•".repeat(text.chars().count())
     } else {
@@ -419,7 +451,7 @@ pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
             &shown,
             32.0,
             18.0,
-            592.0,
+            text_w,
             24.0,
             4.0,
             54.0,
@@ -432,7 +464,7 @@ pub fn input_line(text: &str, masked: bool, error: Option<&str>) -> UndoFace {
             message,
             20.0,
             14.0,
-            592.0,
+            text_w,
             24.0,
             60.0,
             30.0,
@@ -708,7 +740,7 @@ mod tests {
     #[test]
     fn the_selected_key_overlay_is_only_key_sized() {
         let face = selection_face(Cursor::default(), Language::ZhCn);
-        assert_eq!((face.w, face.h), (KEY_W as u32, KEY_H as u32));
+        assert_eq!((face.w, face.h), (key_w().round() as u32, KEY_H as u32));
         assert!(
             face.rgba.chunks(4).any(|p| p[3] > 0),
             "the selected key overlay is blank"

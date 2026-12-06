@@ -1,4 +1,4 @@
-use crate::canvas::{out_w};
+use crate::canvas::out_w;
 use crate::draw::{Draw, TexId};
 use crate::switch_style;
 use crate::text;
@@ -175,7 +175,8 @@ pub fn hint_face_sized_ink(
     let cap_h = (px * 1.25).round().max(1.0);
     let h = (px * 1.5).round().max(cap_h) as u32;
     let cap_pad = (px * 0.22).round().max(1.0);
-    let cap_w = (text::line_width(font, key, key_px, text::tracking(key_px)).ceil() + 2.0 * cap_pad)
+    let cap_w = (text::line_width(font, key, key_px, text::tracking(key_px)).ceil()
+        + 2.0 * cap_pad)
         .max(cap_h);
     let band_w = text::line_width(font, label, px, text::tracking(px)).ceil() + 4.0;
     let gap = (px * 0.45).round().max(3.0);
@@ -414,13 +415,20 @@ pub fn stamp(dst: &mut UndoFace, src: &UndoFace, x: i32, y: i32) {
 /// The footer every menu screen uses: a centred row of keycap hints in the same
 /// cream-capsule style as the shelf and quick-menu legends.
 ///
-/// The row shrinks until it fits `width`; the arrow caps keep their fixed size
-/// because they are glyphs, not type.
-pub fn draw_hint_bar(face: &mut UndoFace, x: f32, y: f32, width: f32, hints: &[(HintCap<'_>, &str)]) {
+/// The row gives way in three steps: shrink the type (down to [`LABEL_MIN_PX`]),
+/// tighten the gap, then drop the rightmost hints.  At least two hints stay, so
+/// the footer still reads as a keycap bar instead of a lone cap — on a 640-px
+/// canvas that is what keeps four hints inside the margins.
+pub fn draw_hint_bar(
+    face: &mut UndoFace,
+    x: f32,
+    y: f32,
+    width: f32,
+    hints: &[(HintCap<'_>, &str)],
+) {
     if hints.is_empty() {
         return;
     }
-    let gap = 12.0_f32;
     let build = |px: f32| -> Vec<UndoFace> {
         hints
             .iter()
@@ -431,17 +439,25 @@ pub fn draw_hint_bar(face: &mut UndoFace, x: f32, y: f32, width: f32, hints: &[(
             })
             .collect()
     };
-    let total = |faces: &[UndoFace]| -> f32 {
+    let total = |faces: &[UndoFace], gap: f32| -> f32 {
         faces.iter().map(|f| f.w as f32).sum::<f32>() + gap * faces.len().saturating_sub(1) as f32
     };
     let mut px = 17.0_f32;
     let mut faces = build(px);
-    while total(&faces) > width && px > 13.0 {
+    let mut gap = 12.0_f32;
+    while total(&faces, gap) > width && px > 13.0 {
         px -= 1.0;
         faces = build(px);
     }
+    if total(&faces, gap) > width {
+        gap = 6.0;
+    }
+    while total(&faces, gap) > width && faces.len() > 2 {
+        faces.pop();
+    }
+    let total_width = total(&faces, gap);
     let row_h = faces.iter().map(|f| f.h).max().unwrap_or(HINT_H);
-    let mut at = x + ((width - total(&faces)) / 2.0).max(0.0);
+    let mut at = x + ((width - total_width) / 2.0).max(0.0);
     for hint in &faces {
         let top = y + row_h.saturating_sub(hint.h) as f32 / 2.0;
         stamp(face, hint, at.round() as i32, top.round() as i32);
@@ -465,7 +481,6 @@ const RIGHT_CARET: char = '\u{f0da}';
 pub fn arrows_hint_width(label: &str) -> u32 {
     2 * CAP + ARROW_GAP + CAP_GAP + band_width(label) + EDGE
 }
-
 
 pub fn vertical_arrows_hint_width(label: &str) -> u32 {
     CAP + CAP_GAP + band_width(label) + EDGE
@@ -500,7 +515,10 @@ fn vertical_arrows_cap() -> Vec<u8> {
     // empty box.
     let mut cap = vec![0u8; (CAP * CAP * 4) as usize];
     for px in cap.chunks_exact_mut(4) {
-        px.copy_from_slice(&{ let c = hint_ink(); [c[0], c[1], c[2], 255] });
+        px.copy_from_slice(&{
+            let c = hint_ink();
+            [c[0], c[1], c[2], 255]
+        });
     }
     let cx = CAP as i32 / 2;
     // Two slim triangles with a clear gap: 5 rows tall, 9 px at the base, and
@@ -563,7 +581,10 @@ pub fn arrows_hint_face(label: &str) -> UndoFace {
 fn glyph_cap(glyph: char) -> Vec<u8> {
     let mut cap = Vec::with_capacity((CAP * CAP * 4) as usize);
     for _ in 0..CAP * CAP {
-        cap.extend_from_slice(&{ let c = hint_ink(); [c[0], c[1], c[2], 255] });
+        cap.extend_from_slice(&{
+            let c = hint_ink();
+            [c[0], c[1], c[2], 255]
+        });
     }
     let Some(font) = crate::icon::symbols_font() else {
         return cap;
@@ -580,8 +601,13 @@ fn glyph_cap(glyph: char) -> Vec<u8> {
             let a = cov[gy * m.width + gx] as u32;
             let at = ((dy as u32 * CAP + dx as u32) * 4) as usize;
             for k in 0..3 {
-                cap[at + k] =
-                    (({ let c = hint_cap_ink(); c[k] } as u32 * a + cap[at + k] as u32 * (255 - a)) / 255) as u8;
+                cap[at + k] = (({
+                    let c = hint_cap_ink();
+                    c[k]
+                } as u32
+                    * a
+                    + cap[at + k] as u32 * (255 - a))
+                    / 255) as u8;
             }
         }
     }

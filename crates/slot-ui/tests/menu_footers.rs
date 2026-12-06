@@ -84,10 +84,14 @@ fn the_hint_bar_shrinks_to_fit_and_stays_inside() {
         .map(|(i, _)| i as u32 % 200)
         .max()
         .unwrap_or(0);
-    assert!(drawn < 200, "the bar overflowed its width: right edge {drawn}");
     assert!(
-        bright(&face, 0, 0, 200, 40) > 300,
-        "the fitted bar lost its keycaps"
+        drawn < 200,
+        "the bar overflowed its width: right edge {drawn}"
+    );
+    let lit = bright(&face, 0, 0, 200, 40);
+    assert!(
+        lit > 300,
+        "the fitted bar lost its keycaps ({lit} bright pixels)"
     );
 }
 
@@ -105,7 +109,10 @@ fn the_keyboard_footer_is_a_keycap_bar() {
     let face = slot_ui::keyboard::panel(0, "WiFi 密码", &hints, Language::ZhCn);
     // The keyboard spends its bottom 52 px on the footer (428..480).
     let caps = bright(&face, 24, 430, 672, 40);
-    assert!(caps > 400, "the keyboard footer has no keycap bar ({caps} bright pixels)");
+    assert!(
+        caps > 400,
+        "the keyboard footer has no keycap bar ({caps} bright pixels)"
+    );
 }
 
 /// The ↕ keycap used to rasterise two private-use glyphs at 8 px; they merged
@@ -121,8 +128,14 @@ fn the_vertical_dpad_cap_shows_two_separate_arrows() {
     };
     // The 20 px cap is vertically centred in the 24 px hint row.
     let top = (face.h - 20) / 2;
-    assert!(dark_row(top + 4) && dark_row(top + 6), "the up arrow is missing");
-    assert!(dark_row(top + 14) && dark_row(top + 16), "the down arrow is missing");
+    assert!(
+        dark_row(top + 4) && dark_row(top + 6),
+        "the up arrow is missing"
+    );
+    assert!(
+        dark_row(top + 14) && dark_row(top + 16),
+        "the down arrow is missing"
+    );
     assert!(
         !dark_row(top + 10) && !dark_row(top + 11),
         "the two arrows merged into one shape"
@@ -137,7 +150,10 @@ fn the_vertical_dpad_cap_shows_two_separate_arrows() {
 fn the_hotspot_band_footer_is_a_keycap_bar() {
     let face = slot_ui::navigation::band_menu(0, 1, true, slot_ui::Language::ZhCn);
     let caps = bright(&face, 24, 420, 672, 40);
-    assert!(caps > 400, "the band footer has no keycap bar ({caps} bright pixels)");
+    assert!(
+        caps > 400,
+        "the band footer has no keycap bar ({caps} bright pixels)"
+    );
 }
 
 /// 关于 closed with a grey pill holding "B / M 返回"; both pages draw a keycap
@@ -153,10 +169,16 @@ fn the_about_footer_uses_keycaps_for_b_and_m() {
     let face = slot_ui::about_face(&fields, slot_ui::Language::ZhCn);
     // The right-hand close hint sits at x=470..692, y=426..450.
     let close = bright(&face, 470, 426, 222, 26);
-    assert!(close > 200, "the B/M close hint is not a keycap ({close} bright pixels)");
+    assert!(
+        close > 200,
+        "the B/M close hint is not a keycap ({close} bright pixels)"
+    );
     // The A / 长按 A hints on the left are keycaps too.
     let left = bright(&face, 160, 426, 320, 26);
-    assert!(left > 200, "the A hints are not keycaps ({left} bright pixels)");
+    assert!(
+        left > 200,
+        "the A hints are not keycaps ({left} bright pixels)"
+    );
 }
 
 /// 传输内容 (the cart-transfer content chooser) and the shared list panel used
@@ -165,7 +187,10 @@ fn the_about_footer_uses_keycaps_for_b_and_m() {
 fn the_transfer_and_panel_footers_are_keycap_bars() {
     let content = slot_ui::navigation::transfer_content_menu(0, 2, slot_ui::Language::ZhCn);
     let caps = bright(&content, 24, 420, 672, 40);
-    assert!(caps > 400, "the transfer content footer has no keycaps ({caps})");
+    assert!(
+        caps > 400,
+        "the transfer content footer has no keycaps ({caps})"
+    );
 
     let rows = vec!["无限命".to_string(), "满金币".to_string()];
     let panel = slot_ui::navigation::panel("金手指", &rows, 0, slot_ui::Language::ZhCn);
@@ -186,5 +211,8 @@ fn an_empty_bar_draws_nothing() {
         h: 32,
     };
     draw_hint_bar(&mut face, 0.0, 0.0, 64.0, &[]);
-    assert!(face.rgba.iter().all(|b| *b == 0), "an empty bar painted pixels");
+    assert!(
+        face.rgba.iter().all(|b| *b == 0),
+        "an empty bar painted pixels"
+    );
 }

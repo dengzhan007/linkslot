@@ -13,7 +13,7 @@ fn px(face: &CartFace, x: u32, y: u32) -> [u8; 4] {
 #[test]
 fn every_face_is_the_size_the_layout_expects() {
     let a = link_art(slot_ui::Language::ZhCn);
-    assert_eq!((a.port.w, a.port.h), (PORT_W, PORT_H));
+    assert_eq!((a.port.w, a.port.h), (port_w(), PORT_H));
     for plug in [&a.plug_host, &a.plug_join] {
         assert_eq!((plug.w, plug.h), (PLUG_W, PLUG_H));
     }

@@ -243,6 +243,11 @@ impl Compositor {
         self.game.set_fit(fit);
     }
 
+    /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上保比铺满）。
+    pub fn set_fit_from_picture(&mut self, on: bool) {
+        self.game.set_fit_from_picture(on);
+    }
+
     pub fn set_paper(&mut self, size: u32, gray: &[u8]) {
         self.game.set_paper(size, gray);
     }
