@@ -431,6 +431,16 @@ unsafe extern "C" fn video_refresh(
         let canvas_h = h.canvas_h as usize;
         let cols = width.min(h.canvas_w) as usize;
         let rows = height.min(h.canvas_h) as usize;
+        // A core may not promise a smaller stride than the row it hands over.
+        // If `pitch` says it can, copying would read past the caller's buffer:
+        // keep the recorded geometry for diagnostics, present nothing.
+        let row_bytes = match h.format {
+            PixelFormat::Xrgb8888 => cols * 4,
+            PixelFormat::Rgb565 => cols * 2,
+        };
+        if pitch < row_bytes {
+            return;
+        }
         let ox = (canvas_w - cols) / 2;
         let oy = (canvas_h - rows) / 2;
         if cols != canvas_w || rows != canvas_h {
@@ -461,17 +471,31 @@ unsafe extern "C" fn video_refresh(
     });
 }
 
+/// The frame's audio staging is drained by the frontend every present.  This
+/// cap (~20 s of stereo at any rate the cores use) only exists so a core that
+/// samples while nobody drains cannot grow the buffer without bound; frames
+/// past it are dropped, matching what a muted output would have done.
+const AUDIO_CAP: usize = 48_000 * 2 * 20;
+
 unsafe extern "C" fn audio_sample(left: i16, right: i16) {
-    with_host(|h| h.audio.extend_from_slice(&[left, right]));
+    with_host(|h| {
+        if h.audio.len() < AUDIO_CAP {
+            h.audio.extend_from_slice(&[left, right]);
+        }
+    });
 }
 
 unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
     if !data.is_null() {
         with_host(|h| {
-            h.audio
-                .extend_from_slice(std::slice::from_raw_parts(data, frames * 2))
+            if h.audio.len() < AUDIO_CAP {
+                h.audio
+                    .extend_from_slice(std::slice::from_raw_parts(data, frames * 2))
+            }
         });
     }
+    // Always report the batch as consumed: a core that honours back-pressure
+    // must not spin against a buffer nobody is draining.
     frames
 }
 
@@ -508,7 +532,6 @@ pub struct LibretroCore {
     six_button: bool,
     /// Turn the Famicom's third and fourth pads on after `load`.
     four_player: bool,
-    state_size: Option<(usize, usize)>,
     _lib: Library,
 }
 
@@ -722,7 +745,6 @@ impl LibretroCore {
             loaded: false,
             six_button: false,
             four_player: false,
-            state_size: None,
             _lib: lib,
         })
     }
@@ -731,9 +753,17 @@ impl LibretroCore {
         if !self.loaded {
             return;
         }
-        let _a = Active::bind(&mut self.host);
-        unsafe { (self.api.unload_game)() };
+        {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.unload_game)() };
+        }
         self.loaded = false;
+        // `retro_unload_game` frees the buffers the memory maps pointed at.
+        // `load` clears these too, but waiting for the *next* game leaves a
+        // dangling window on `self.host`; anything that reads them before then
+        // would copy from freed memory.
+        self.host.memory_regions.clear();
+        self.host.polled_ports = 0;
     }
 
     /// Tell the core which device sits on a controller port.
@@ -837,7 +867,6 @@ impl RetroCore for LibretroCore {
         self.host.memory_regions.clear();
         self.host.polled_ports = 0;
         self.unload();
-        self.state_size = None;
         // The pad comes from the ROM header: advertise the six-button code in
         // the copy the core reads (the file on disk is untouched).  Forcing the
         // device through `retro_set_controller_port_device` is deliberately
@@ -943,17 +972,23 @@ impl RetroCore for LibretroCore {
     }
 
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
-        let chip = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
-        if let Some(buf) = self
-            .state_size
-            .filter(|&(_, at)| at == chip)
-            .and_then(|(size, _)| self.serialize_at(size))
-        {
-            return Ok(buf);
-        }
-        let size = unsafe { (self.api.serialize_size)() };
-        self.state_size = (size > 0).then_some((size, chip));
+        // Ask the core for the size every time. The old cache keyed on the
+        // SAVE_RAM chip size: a core that re-configures itself mid-session
+        // (the `GET_VARIABLE_UPDATE` path) can change its serialize size
+        // while the SRAM stays put, and a stale size means either the core
+        // writing past the buffer or a zero-padded state that later refuses
+        // to load.
+        let size = {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.serialize_size)() }
+        };
         if size == 0 {
+            eprintln!(
+                "slot: core: serialize_size=0 loaded={} rom={:?} geom={:?}",
+                self.loaded,
+                self.rom_path.is_some(),
+                self.host.video_geom
+            );
             return Err(CoreError::State("core reports no state".into()));
         }
         self.serialize_at(size)

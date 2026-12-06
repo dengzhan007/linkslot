@@ -1,7 +1,7 @@
 mod common;
 
-use slot_ui::LinkBadge;
 use slot::app::ShelfSync;
+use slot_ui::LinkBadge;
 
 /// A dropped peer used to freeze the picture behind a modal. It is now a card
 /// under the status bar that ends on its own, so play never stops.
@@ -29,16 +29,25 @@ fn a_dropped_joiner_gets_a_notice_not_a_dialog() {
 }
 
 #[test]
-fn the_host_keeps_the_room_and_only_gets_a_notice() {
+fn the_host_keeps_a_reconnect_window_after_the_last_peer_leaves() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
 
-    assert!(app.link_active(), "the host room ended with the peer");
+    assert!(
+        app.link_active(),
+        "the host ended before the reconnect notice expired"
+    );
     assert_eq!(app.link_badge(), LinkBadge::HostingLost);
     let (title, _, _) = app.notice_view().expect("no notice was raised");
     assert_eq!(title, "等待对方加入");
+
+    app.update(5.1);
+    assert!(
+        app.link_active(),
+        "the persistent 2P host ended after the notice expired"
+    );
 }
 
 #[test]

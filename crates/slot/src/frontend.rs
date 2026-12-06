@@ -1116,9 +1116,16 @@ impl Frontend {
             compositor,
             &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
         );
+        let arcade_right_paid = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.pay_play"))],
+        );
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        self.session
+            .app_mut()
+            .set_arcade_legend_paid_faces(arcade_right_paid);
         // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
         let intro_left = sized_legend_faces(
             compositor,
@@ -1146,18 +1153,6 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
-        // 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
-        let service_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.arcade.service.close")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.service.choose")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.service.pages")),
-            ],
-        );
-        self.session
-            .app_mut()
-            .set_service_legend_faces(service_left, Vec::new());
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
@@ -1440,6 +1435,7 @@ impl Frontend {
             .collect::<Vec<_>>();
         let linked = up(faces.linked);
         let link_confirm = up(faces.link_confirm);
+        let library_rescan = up(faces.library_rescan);
         let cart_delete = up(faces.cart_delete);
         let link_legend = faces
             .link_legend
@@ -1484,6 +1480,7 @@ impl Frontend {
         app.set_link_band_blocks(band_blocks);
         app.set_link_linked_face(linked);
         app.set_link_dialog_faces(link_confirm);
+        app.set_library_rescan_face(library_rescan);
         app.set_cart_delete_face(cart_delete);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
@@ -1583,16 +1580,26 @@ impl Frontend {
                 // 筛选 chips 在屏幕上，但没有按键提示玩家不知道能切——把 X 写回
                 // 底栏（和上面那份底栏保持一致）。
                 ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
-                ("START", slot_i18n::t(lang, "device.app.arcade.legend_service")),
+                (
+                    "START",
+                    slot_i18n::t(lang, "device.app.arcade.legend_service"),
+                ),
             ],
         );
         let arcade_right = sized_legend_faces(
             compositor,
             &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
         );
+        let arcade_right_paid = sized_legend_faces(
+            compositor,
+            &[("", slot_i18n::t(lang, "device.app.arcade.pay_play"))],
+        );
         self.session
             .app_mut()
             .set_arcade_legend_faces(arcade_left, arcade_right);
+        self.session
+            .app_mut()
+            .set_arcade_legend_paid_faces(arcade_right_paid);
         // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
         let intro_left = sized_legend_faces(
             compositor,
@@ -1620,18 +1627,6 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
-        // 服务门底栏：B 关闭 / A 选择 / ←→ 切页。
-        let service_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.arcade.service.close")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.service.choose")),
-                ("←→", slot_i18n::t(lang, "device.app.arcade.service.pages")),
-            ],
-        );
-        self.session
-            .app_mut()
-            .set_service_legend_faces(service_left, Vec::new());
         let transfer_left = sized_legend_faces(
             compositor,
             &[
@@ -1787,6 +1782,25 @@ impl Frontend {
         self.arcade_plaque_shown = Some(key);
     }
 
+    /// 街机封面卡的大图（轮播选中卡 + X 弹窗预览共用）。按路径缓存；同一张
+    /// 封面在轮播和弹窗里被选中/预览时不再重解码。
+    fn arcade_cover_tex(
+        &mut self,
+        compositor: &mut Compositor,
+        path: &std::path::Path,
+        wanted: &mut HashSet<PathBuf>,
+    ) -> Option<(TexId, u32, u32)> {
+        wanted.insert(path.to_path_buf());
+        if let Some(hit) = self.arcade_cover_cache.get(path) {
+            return Some(*hit);
+        }
+        let rgba = slot_ui::cover_trimmed(path, 185, 185)?;
+        let id = compositor.create_texture(185, 185, &rgba);
+        let entry = (id, 185, 185);
+        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
+        Some(entry)
+    }
+
     fn sync_arcade(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().arcade_view();
         if view.is_none() {
@@ -1811,58 +1825,78 @@ impl Frontend {
         // 4:3, twice the cabinet preview's glass so the cover stays sharp.
         // （尺寸在模块级 `ARCADE_CRT_W/H`，视频帧也按它烘。）
         let mut faces = crate::app::ArcadeFaces::default();
-        if let Some(face) = arcade_text_face(&view.header, 420, 20, 15.0, ink) {
-            faces.header = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
-        // 筛选 chip 按各自的字宽做面片：固定 150px 会把四块 chip 撑到盖住页眉。
-        let ink_selected = slot_ui::switch_style::ink_selected();
-        for (index, label) in view.filters.iter().enumerate() {
-            let width = chip_width(label);
-            if let Some(face) = arcade_text_face(label, width, 16, 13.0, dim) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
-                faces.filters.push((index, tex, w, h));
-            }
-            if let Some(face) = arcade_text_face(label, width, 16, 13.0, ink_selected) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.arcade_texs, face);
-                faces.filters_lit.push((index, tex, w, h));
-            }
-        }
-        // 封面网格：一页最多 6 张卡，标题 + 封面贴图。封面按路径缓存，
-        // 页内换选中项时不再重解码 PNG。
+        // 卡带轮播：最多 3 张（左邻 / 选中 / 右邻）。选中卡用更大的封面和
+        // 标题面，邻卡缩小即可，不需要重烘一张整页。
         let mut wanted: HashSet<PathBuf> = HashSet::new();
-        for (slot, title) in view.titles.iter().enumerate() {
+        for (slot, card_view) in view.carousel.iter().enumerate() {
             let mut card = crate::app::ArcadeGridCard {
                 slot,
                 ..Default::default()
             };
-            if let Some(face) = arcade_text_face(title, 93, 10, 8.5, ink) {
+            let (title_w, title_h, title_px) = if card_view.selected {
+                (148, 14, 10.0)
+            } else {
+                (88, 10, 8.5)
+            };
+            if let Some(face) =
+                arcade_text_face(&card_view.title, title_w, title_h, title_px, ink)
+            {
                 card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
-            if let Some(path) = view.covers.get(slot).and_then(|path| path.as_deref()) {
-                wanted.insert(path.to_path_buf());
-                let hit = if let Some(hit) = self.arcade_cover_cache.get(path) {
-                    Some(*hit)
-                } else {
-                    slot_ui::cover_trimmed(path, 95, 95).map(|rgba| {
-                        let id = compositor.create_texture(95, 95, &rgba);
-                        let entry = (id, 95, 95);
-                        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
-                        entry
-                    })
-                };
-                card.cover = hit;
+            if let Some(path) = card_view.cover.as_deref() {
+                card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
             } else {
-                // 没有封面：沿用卡带默认封面的版式（暖纸 + 机种码 + 标题 +
-                // JAMMA PCB），按街机封面卡的尺寸烘一张。
-                let default_title = slot_ui::clean_label(title);
+                let default_title = slot_ui::clean_label(&card_view.title);
                 let rgba =
-                    slot_ui::arcade_default_cover(&default_title, view.platform, 95, 95);
-                let face = UndoFace { rgba, w: 95, h: 95 };
+                    slot_ui::arcade_default_cover(&default_title, view.platform, 185, 185);
+                let face = UndoFace { rgba, w: 185, h: 185 };
                 card.cover = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
             faces.grid.push(card);
         }
-        // 只保留当前页的封面，翻页后旧页的纹理立刻释放。
+
+        // X 筛选弹窗：整张卡片/筛选条/底栏烘一张 680×456 脸，8 张封面卡
+        // 由 app 叠在上面。
+        if let Some(modal) = &view.modal {
+            for (slot, title) in modal.titles.iter().enumerate() {
+                if slot >= slot_ui::arcade_filter_modal::GRID_X.len() * 2 {
+                    break;
+                }
+                let mut card = crate::app::ArcadeGridCard {
+                    slot,
+                    ..Default::default()
+                };
+                if let Some(face) = arcade_text_face(title, 132, 12, 9.5, ink) {
+                    card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+                }
+                if let Some(path) = modal.covers.get(slot).and_then(|path| path.as_deref()) {
+                    card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
+                } else {
+                    let default_title = slot_ui::clean_label(title);
+                    let rgba =
+                        slot_ui::arcade_default_cover(&default_title, view.platform, 185, 185);
+                    let face = UndoFace { rgba, w: 185, h: 185 };
+                    card.cover = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+                }
+                faces.modal_grid.push(card);
+            }
+            let modal_face = slot_ui::arcade_filter_modal::filter_modal_face(
+                &slot_ui::arcade_filter_modal::FilterModalFaceView {
+                    title: &modal.title,
+                    service: &modal.service,
+                    count: &modal.count,
+                    preview: &modal.preview,
+                    filters: &modal.filters,
+                    selected: modal.selected,
+                    select_label: &modal.select_label,
+                    filter_label: &modal.filter_label,
+                    apply_label: &modal.apply_label,
+                    cancel_label: &modal.cancel_label,
+                },
+            );
+            faces.filter_modal = Some(upload_sized(compositor, &mut self.arcade_texs, modal_face));
+        }
+        // 只保留当前轮播/弹窗要用的封面，换筛选后旧图立刻释放。
         let stale: Vec<PathBuf> = self
             .arcade_cover_cache
             .keys()
@@ -1885,7 +1919,13 @@ impl Frontend {
         } else {
             [0x10, 0x14, 0x18]
         };
-        if let Some(face) = arcade_text_face(&slot_ui::clean_label(&view.title), 250, 24, 16.0, marquee_ink) {
+        if let Some(face) = arcade_text_face(
+            &slot_ui::clean_label(&view.marquee_title),
+            250,
+            24,
+            16.0,
+            marquee_ink,
+        ) {
             faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if let Some(meta) = &view.meta {
@@ -1966,10 +2006,15 @@ impl Frontend {
         ) {
             faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
+        // 轮播上方的计数（右对齐用 status_face 的贴字宽画布）。
+        if !view.boards.is_empty() {
+            let face = slot_ui::status_face(&view.boards, 11.0, slot_ui::switch_style::meta());
+            faces.boards = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        }
         // attract 阶段的三张字：INSERT COIN（闪烁只改 alpha）、CREDIT {n}、FREE PLAY。
-        if let Some(face) = arcade_text_face(
+        // 三张都按字宽贴合：CRT 上的居中/右上对齐用的是面片宽度。
+        if let Some(face) = arcade_text_face_tight(
             slot_i18n::t(lang, "device.app.arcade.insert_coin"),
-            240,
             18,
             14.0,
             [255, 236, 160],
@@ -1978,19 +2023,29 @@ impl Frontend {
         }
         let credit = slot_i18n::t(lang, "device.app.arcade.credit")
             .replace("{n}", &format!("{:02}", view.credits));
-        if let Some(face) = arcade_text_face(&credit, 160, 14, 12.0, [255, 236, 160]) {
+        if let Some(face) = arcade_text_face_tight(&credit, 14, 12.0, [255, 236, 160]) {
             faces.credit = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if view.free_play {
-            if let Some(face) = arcade_text_face(
+            if let Some(face) = arcade_text_face_tight(
                 slot_i18n::t(lang, "device.app.arcade.free_play"),
-                160,
                 14,
                 12.0,
                 [120, 220, 150],
             ) {
                 faces.free_play = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
+        }
+        // 卡带在机器里时，架位上那枚「已插卡」角标（accent 胶囊 + ink 字）。
+        if let Some(face) =
+            slot_ui::cabinet::seated_badge_face(slot_i18n::t(lang, "device.app.arcade.in_slot"), 11.0)
+        {
+            let face = UndoFace {
+                rgba: face.rgba,
+                w: face.w,
+                h: face.h,
+            };
+            faces.seated_badge = Some(upload_sized(compositor, &mut self.arcade_texs, face));
         }
         if view.core_missing {
             if let Some(face) = arcade_text_face(
@@ -2022,6 +2077,22 @@ impl Frontend {
             ARCADE_CRT_W,
             ARCADE_CRT_H,
         ) {
+            let face = UndoFace {
+                rgba: face.rgba,
+                w: face.w,
+                h: face.h,
+            };
+            faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        } else {
+            // 没有封面也没有视频：给机台画一张自己的标题卡，而不是留在霓虹占位上
+            // （那块占位和整个 Console Flat 调色板不是一套，插板后停在 attract 上
+            // 看着像没做完的占位图）。
+            let face = slot_ui::cabinet::crt_idle_face(
+                &view.title,
+                view.meta.as_deref(),
+                ARCADE_CRT_W,
+                ARCADE_CRT_H,
+            );
             let face = UndoFace {
                 rgba: face.rgba,
                 w: face.w,
@@ -2205,7 +2276,7 @@ impl Frontend {
         }
     }
 
-    /// 服务门的文字纹理：视图不变就复用，变了才重建（同 `sync_arcade`）。
+    /// 服务门整页贴图：视图不变就复用，变了才重建（同 `sync_arcade`）。
     fn sync_service(&mut self, compositor: &mut Compositor) {
         let view = self.session.app().service_view();
         if view.is_none() {
@@ -2219,38 +2290,12 @@ impl Frontend {
         let Some(view) = view else {
             return;
         };
-        let ink = [236, 238, 242];
-        let dim = [150, 156, 168];
-        let mut faces = crate::app::ServiceFaces::default();
-        if let Some(face) = arcade_text_face(&view.title, 420, 20, 15.0, ink) {
-            faces.title = Some(upload_sized(compositor, &mut self.service_texs, face));
-        }
-        for row in &view.rows {
-            if let Some(face) = arcade_text_face(row, 560, 16, 13.0, ink) {
-                let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
-                faces.rows.push((tex, w, h));
-            }
-        }
-        if let Some(note) = &view.note {
-            if let Some(face) = arcade_text_face(note, 560, 16, 12.0, dim) {
-                faces.note = Some(upload_sized(compositor, &mut self.service_texs, face));
-            }
-        }
-        if let Some(confirm) = &view.confirm {
-            // The confirmation is its own modal face (dim + rounded card +
-            // selected capsule + keycap bar), so it is baked whole instead of
-            // being hand-built from rects on the door page.
-            let face = slot_ui::service_dialog::service_confirm_face(
-                &slot_ui::service_dialog::ServiceConfirmView {
-                    question: &confirm.question,
-                    choices: &confirm.choices,
-                    selected: view.focus,
-                },
-                self.session.app().language(),
-            );
-            faces.confirm_dialog = Some(upload_sized(compositor, &mut self.service_texs, face));
-        }
-        self.session.app_mut().set_service_faces(faces);
+        let lang = self.session.app().language();
+        let face = slot_ui::service_panel::service_page_face(&view, lang);
+        let (tex, w, h) = upload_sized(compositor, &mut self.service_texs, face);
+        self.session
+            .app_mut()
+            .set_service_faces(crate::app::ServiceFaces { page: Some((tex, w, h)) });
         self.service_shown = Some(view);
     }
 
@@ -2835,6 +2880,7 @@ impl Frontend {
         compositor.set_frame_lift(self.session.app().frame_lift());
         compositor.set_frame_split(self.session.app().frame_split());
         compositor.set_game_source_rect(self.session.app().source_rect());
+        compositor.set_game_target_rect(self.session.app().arcade_game_rect());
         compositor.begin_frame();
         if self.draw_rebuild(compositor) {
             return;
@@ -3600,6 +3646,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 ui.radio_pending,
                 ui.auto_off_minutes
             );
+            if let Some(prompt) = &ui.prompt {
+                key.push_str(&format!("|prompt:{}:{}:{}", prompt.ssid, prompt.selected, prompt.question));
+            }
             for row in &ui.rows {
                 key.push_str(&format!(
                     "|{}:{}:{}:{}",
@@ -3618,6 +3667,14 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 radio_on: ui.radio_on,
                 radio_known: ui.radio_known,
                 auto_off_label: crate::linkcfg::auto_off_label(ui.auto_off_minutes),
+                prompt: ui
+                    .prompt
+                    .as_ref()
+                    .map(|prompt| slot_ui::network::WifiPromptView {
+                        question: &prompt.question,
+                        choices: &prompt.choices,
+                        selected: prompt.selected,
+                    }),
             };
             (key, slot_ui::network::wifi_panel(&view, lang))
         });
@@ -4307,6 +4364,25 @@ fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Opt
     Some(UndoFace { rgba, w, h })
 }
 
+/// [`arcade_text_face`] 的"贴合字宽"版本：面片宽度刚好等于这行字。
+///
+/// CRT 上的 OSD 是按面片宽度做居中/右对齐的（`INSERT COIN` 居中、`FREE PLAY`
+/// 贴右上角），而 `arcade_text_face` 是左对齐画进一个固定宽的画布——用固定宽
+/// 时字其实偏在画布左边，于是 `FREE PLAY` 会跑到屏幕中间偏左、`INSERT COIN`
+/// 也没真正居中。这里改成按字宽开画布，调用方的算术才对得上。
+fn arcade_text_face_tight(text: &str, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let font = slot_ui::text::label_font()?;
+    let ink = slot_ui::text::line_width(font, text, px, slot_ui::text::tracking(px));
+    let w = (ink.ceil() as u32 + 6).max(8);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let layout = slot_ui::text::fit(font, text, w as f32 - 4.0, 1, px, 9.0);
+    slot_ui::text::draw_left(&mut rgba, w, h, &layout, colour, 2.0);
+    Some(UndoFace { rgba, w, h })
+}
+
 /// 多行文字（已经折好行）→ 贴图：行高按字体度量，和 `app` 的可见行数一致。
 fn arcade_lines_face(lines: &[String], w: u32, h: u32, px: f32) -> Option<UndoFace> {
     if lines.is_empty() {
@@ -4683,6 +4759,7 @@ struct UiFaces {
     link_bands: Vec<UndoFace>,
     linked: UndoFace,
     link_confirm: UndoFace,
+    library_rescan: UndoFace,
     cart_delete: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
@@ -4825,6 +4902,7 @@ impl UiFaces {
             link_bands: vec![menu_face("5G"), menu_face("2.4G")],
             linked: menu_face(slot_i18n::t(lang, "device.app.link.connected")),
             link_confirm: slot_ui::link_dialog::end_link(lang),
+            library_rescan: slot_ui::link_dialog::library_rescan(lang),
             cart_delete: slot_ui::link_dialog::cart_delete(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),

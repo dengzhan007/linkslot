@@ -149,8 +149,8 @@ fn a_famicom_link_ends_when_leaving_the_game() {
     );
 }
 
-/// While linked, MENU is a question about the session: the link page, not the
-/// end-of-link prompt (which is what the Advance's cable gets).
+/// While linked, MENU opens the same room page as a 4P room instead of the
+/// old "联机管理" option list.
 #[test]
 fn the_link_page_reports_the_session() {
     let d = fc_root_with(&["Mario", "Contra"]);
@@ -160,19 +160,13 @@ fn the_link_page_reports_the_session() {
 
     a.apply(Action::GameMenu);
 
-    let (title, rows, _) = a.utility_text().expect("the link page did not open");
-    assert_eq!(title, "联机管理");
+    let view = a.room_panel_view().expect("the link page did not open");
+    assert_eq!(view.title, "双人联机");
+    assert_eq!(view.capacity, 2);
+    assert_eq!(view.cards.len(), 2);
     assert!(
-        rows.iter().any(|row| row.contains("主机")),
-        "the page does not say this device is the host: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row == "断开联机"),
-        "a linked session offers no way out: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row == "开始联机"),
-        "a linked session still offers to start another: {rows:?}"
+        view.actions.iter().any(|action| action.label.contains("断开联机")),
+        "a linked session offers no way out: {view:?}"
     );
 }
 
@@ -313,17 +307,24 @@ fn a_joiner_roster_fills_the_other_seats() {
 }
 
 #[test]
-fn a_host_eject_keeps_the_four_pad_listener() {
+fn a_host_eject_ends_the_four_pad_room() {
     let d = fc_root_with(&["Mario", "Contra"]);
     let (mut a, _log) = playing_fc(d.path(), "Mario");
     a.set_link_capacity(LinkCapacity::Four);
     a.begin_link(0);
     a.accept_room_wire(1, Box::new(NullWire));
 
+    // A room lives with its game.  A kept listener re-armed the old room page on
+    // the next cart, so the host saw a stale 1/4 lobby instead of a clean link
+    // menu; the next game must start with no link state at all.
     a.apply(Action::Eject);
-    let rehost = a.take_room_rehost();
-    assert!(a.link_active(), "the host dropped the link on eject");
-    assert!(rehost, "the host did not ask to rehost the room");
+    assert!(!a.link_active(), "the host kept the stale room across a game exit");
+    assert!(!a.room_panel_open(), "the room page survived the game exit");
+    assert_eq!(
+        a.link_capacity(),
+        LinkCapacity::Two,
+        "the next game inherited the four-pad room"
+    );
 }
 
 #[test]

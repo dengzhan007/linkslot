@@ -1,5 +1,5 @@
-//! The Switch-style About page: linkSlot credits, the previous Chinese
-//! contributor and a short introduction to the original Slot project.
+//! The Switch-style About page: linkSlot credits, the current version, the
+//! machine it runs on and where the project lives.
 
 use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
 use slot_i18n::Language;
@@ -12,17 +12,13 @@ pub const ABOUT_W: u32 = OUT_W;
 pub const ABOUT_H: u32 = OUT_H;
 
 pub const AUTHOR: &str = "@bilibili 泡面loading";
-pub const CONTRIBUTOR: &str = "@Bilibili仲冬临沧的十一月";
+pub const CONTRIBUTOR: &str = "@Bilibili 仲冬临沧的十一月";
 pub const CRAZY_SIX: &str = "@bilibili CrazySix";
 /// 测试人员：帮我反复装机、跑流程的那批人。
 pub const TESTER: &str = "@QQ 无聊的乌贼";
 pub const THANKS: &[&str] = &[CONTRIBUTOR, CRAZY_SIX, TESTER];
-pub const ORIGINAL_AUTHOR: &str = "BrandonKowalski";
-pub const ORIGINAL_VERSION: &str = "1.9.0";
-pub const ORIGINAL_LICENSE: &str = "GPL-3.0-or-later";
-pub const ORIGINAL_URL: &str = "github.com/slot-cfw/slot";
+pub const PROJECT_URL: &str = "https://github.com/luguiyi/linkslot";
 pub const PROJECT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const TEST_WARNING: &str = "测试版 · 请勿随意分发";
 pub const FREE_USE: &str = "免费使用：本软件完全免费，禁止倒卖；如为付费购买请立即退款。";
 
 /// Which face the About screen is showing.
@@ -43,21 +39,15 @@ pub struct AboutFields<'a> {
 pub fn about_lines(f: &AboutFields, lang: Language) -> Vec<String> {
     vec![
         slot_i18n::t_args(lang, "device.quick.about.author", &[("author", AUTHOR)]),
-        slot_i18n::t_args(lang, "device.quick.about.version", &[("version", PROJECT_VERSION), ("warning", slot_i18n::t(lang, "device.quick.about.test_warning"))]),
-        slot_i18n::t_args(lang, "device.quick.about.device", &[("device", &f.device)]),
-        slot_i18n::t(lang, "device.quick.about.free_use").to_string(),
         slot_i18n::t_args(
             lang,
-            "device.quick.about.original",
-            &[
-                ("author", ORIGINAL_AUTHOR),
-                ("version", ORIGINAL_VERSION),
-                ("license", ORIGINAL_LICENSE),
-            ],
+            "device.quick.about.version",
+            &[("version", PROJECT_VERSION)],
         ),
-        slot_i18n::t_args(lang, "device.quick.about.github", &[("url", ORIGINAL_URL)]),
-        slot_i18n::t(lang, "device.quick.about.tagline").to_string(),
-        slot_i18n::t(lang, "device.quick.about.fork").to_string(),
+        slot_i18n::t_args(lang, "device.quick.about.device", &[("device", &f.device)]),
+        slot_i18n::t(lang, "device.quick.about.free_use").to_string(),
+        slot_i18n::t(lang, "device.quick.about.project_title").to_string(),
+        PROJECT_URL.to_string(),
         slot_i18n::t_args(
             lang,
             "device.quick.about.build",
@@ -166,25 +156,15 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     );
     line(
         &mut face,
-        slot_i18n::t(lang, "device.quick.about.test_warning"),
-        44.0,
-        156.0,
-        632.0,
-        11.0,
-        8.0,
-        [sw::accent()[0], sw::accent()[1], sw::accent()[2]],
-    );
-    line(
-        &mut face,
         slot_i18n::t(lang, "device.quick.about.free_use"),
         44.0,
-        172.0,
+        162.0,
         632.0,
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 192.0, 632.0);
+    rule(&mut face, 44.0, 188.0, 632.0);
 
     // Author and the actual machine name.
     line(
@@ -202,21 +182,21 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         slot_i18n::t(lang, "device.quick.about.label_device"),
         44.0,
-        228.0,
+        232.0,
         74.0,
         11.0,
         8.0,
         sw::ink_dim(),
     );
-    line(&mut face, f.device, 128.0, 223.0, 548.0, 11.0, 9.0, sw::ink());
-    rule(&mut face, 44.0, 244.0, 632.0);
+    line(&mut face, f.device, 128.0, 227.0, 548.0, 11.0, 9.0, sw::ink());
+    rule(&mut face, 44.0, 250.0, 632.0);
 
     // Thanks list entry.
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_list"),
         44.0,
-        260.0,
+        270.0,
         360.0,
         16.0,
         12.0,
@@ -226,20 +206,20 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         &mut face,
         slot_i18n::t(lang, "device.quick.about.tap_a"),
         540.0,
-        264.0,
+        274.0,
         136.0,
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 282.0, 632.0);
+    rule(&mut face, 44.0, 292.0, 632.0);
 
-    // Original Slot project.
+    // Where this build lives.
     line(
         &mut face,
-        slot_i18n::t(lang, "device.quick.about.original_title"),
+        slot_i18n::t(lang, "device.quick.about.project_title"),
         44.0,
-        296.0,
+        312.0,
         632.0,
         16.0,
         12.0,
@@ -247,25 +227,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     );
     line(
         &mut face,
-        &slot_i18n::t_args(
-            lang,
-            "device.quick.about.original_line",
-            &[
-                ("author", ORIGINAL_AUTHOR),
-                ("version", ORIGINAL_VERSION),
-                ("license", ORIGINAL_LICENSE),
-            ],
-        ),
-        44.0,
-        318.0,
-        632.0,
-        11.0,
-        8.0,
-        sw::ink_dim(),
-    );
-    line(
-        &mut face,
-        &slot_i18n::t_args(lang, "device.quick.about.github", &[("url", ORIGINAL_URL)]),
+        PROJECT_URL,
         44.0,
         336.0,
         632.0,
@@ -273,16 +235,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         8.0,
         sw::ink_dim(),
     );
-    line(
-        &mut face,
-        slot_i18n::t(lang, "device.quick.about.merged"),
-        44.0,
-        354.0,
-        632.0,
-        11.0,
-        8.0,
-        sw::ink(),
-    );
+    rule(&mut face, 44.0, 352.0, 632.0);
 
     // Build footer and key hints.
     line(
@@ -509,27 +462,29 @@ mod tests {
     }
 
     #[test]
-    fn the_required_credits_and_original_project_are_present() {
+    fn the_required_credits_and_project_address_are_present() {
         let all = about_lines(&fields(), Language::ZhCn).join("\n");
         for expected in [
             AUTHOR,
-            ORIGINAL_AUTHOR,
-            ORIGINAL_VERSION,
-            ORIGINAL_LICENSE,
-            ORIGINAL_URL,
+            PROJECT_URL,
             PROJECT_VERSION,
-            slot_i18n::t(Language::ZhCn, "device.quick.about.test_warning"),
+            slot_i18n::t(Language::ZhCn, "device.quick.about.project_title"),
             slot_i18n::t(Language::ZhCn, "device.quick.about.free_use"),
             "Anbernic RG34XX SP",
-            slot_i18n::t(Language::ZhCn, "device.quick.about.merged_badge"),
-            slot_i18n::t(Language::ZhCn, "device.quick.about.fork_badge"),
         ] {
             assert!(all.contains(expected), "missing {expected:?} in {all}");
+        }
+        // The old upstream Slot credits are gone.
+        for gone in ["原项目", "BrandonKowalski", "slot-cfw", "GPL-3.0"] {
+            assert!(
+                !all.contains(gone),
+                "old upstream credit {gone:?} is still there"
+            );
         }
     }
 
     #[test]
-    fn the_current_version_and_test_warning_are_shown() {
+    fn the_current_version_is_shown_without_a_beta_warning() {
         let f = fields();
         let all = about_lines(&f, Language::ZhCn).join("\n");
         assert!(
@@ -537,12 +492,8 @@ mod tests {
             "missing current project version in {all}"
         );
         assert!(
-            all.contains(TEST_WARNING),
-            "missing test-build warning in {all}"
-        );
-        assert!(
-            all.contains(&format!("v{ORIGINAL_VERSION}")),
-            "the upstream baseline version must stay visible"
+            !all.contains("测试版") && !all.contains("请勿随意分发"),
+            "the beta warning must be gone from {all}"
         );
         assert!(
             all.contains("本机名称：Anbernic RG34XX SP"),

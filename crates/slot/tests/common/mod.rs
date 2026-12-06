@@ -107,7 +107,10 @@ fn tmp_root() -> TempDir {
         let dir = d.path().join(slot::root::SYSTEM_CORES).join(core);
         std::fs::create_dir_all(&dir).expect("create core dir");
         std::fs::write(
-            dir.join(format!("{core}_libretro.{}", std::env::consts::DLL_EXTENSION)),
+            dir.join(format!(
+                "{core}_libretro.{}",
+                std::env::consts::DLL_EXTENSION
+            )),
             b"",
         )
         .expect("plant core");

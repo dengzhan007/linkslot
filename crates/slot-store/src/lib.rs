@@ -1,4 +1,6 @@
 pub mod arcade_dat;
+pub mod arcade_link;
+pub mod arcade_titles;
 mod atomic;
 pub mod bindings;
 pub mod cart_color;
@@ -9,6 +11,7 @@ pub mod folders;
 pub mod fronts;
 mod config;
 mod core;
+pub mod core_options;
 pub mod gb;
 mod gb_palette;
 mod gba;
@@ -32,6 +35,9 @@ pub use bindings::{
 pub use cart_shell::{Outline, ShellChoice, ShellFinish, CART_SHELL_FILE, LABELS_SHELL_FILE};
 pub use cart_model::CartModel;
 pub use config::{move_config, CONFIG_DIR};
+pub use core_options::{
+    fc_no_sprite_limit, set_fc_no_sprite_limit, FC_NO_SPRITE_LIMIT_KEY, FILE_REL as CORE_OPTIONS_FILE,
+};
 pub use core::{
     available_options, core_for, core_for_platform, read_selected_cores, tray_alt,
     write_selected_core, write_tray_alt, Core, SELECTED_CORE_FILE, TRAY_ALT_FILE,
@@ -46,7 +52,10 @@ pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
 pub use slot_model::{Machine, MachineId, Platform};
 pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, is_hidden, listing, scan, scan_quiet, sort_key, Cart, StoreError};
+pub use scan::{
+    initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_quiet,
+    sort_key, Cart, StoreError,
+};
 pub use slot_state::{
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
     BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,

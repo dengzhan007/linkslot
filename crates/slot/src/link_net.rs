@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,11 @@ const BYE_MS: u64 = 100;
 
 enum Out {
     Packet(Vec<u8>),
+    /// Like [`Out::Packet`], but the sender waits for the writer to hand the
+    /// bytes to the socket.  A room's farewell goes through this: dropping the
+    /// link right after a plain `send` shuts the socket down before the queued
+    /// frame is written.
+    PacketSync(Vec<u8>, Sender<bool>),
     Control(u8, Sender<()>),
 }
 
@@ -43,7 +48,45 @@ pub struct TcpLink {
     stream: TcpStream,
     closed: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
+    /// Bytes of state frames the writer thread has actually written.  The
+    /// session uses it to keep a slow hand-over alive (and to avoid restarting
+    /// one that is still moving).
+    state_out: Arc<AtomicU64>,
 }
+
+/// Enable TCP keepalive so a half-open Wi-Fi peer is detected even when the
+/// application is not sending game packets (for example while both room pages
+/// are idle).  The app-level ping still covers peers older than the socket
+/// timeout; this is the lower-level safety net.
+#[cfg(target_os = "linux")]
+fn tune_keepalive(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+
+    unsafe fn set_int(fd: libc::c_int, level: libc::c_int, name: libc::c_int, value: libc::c_int) {
+        let _ = libc::setsockopt(
+            fd,
+            level,
+            name,
+            &value as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+
+    let fd = stream.as_raw_fd();
+    let enable: libc::c_int = 1;
+    unsafe {
+        // ~10 s idle, then 5 s probes, 3 probes: a dead peer is reported to
+        // the reader thread in roughly 25 s instead of waiting for a game frame
+        // to fail or the app-level keepalive timeout.
+        set_int(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 10);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5);
+        set_int(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tune_keepalive(_stream: &TcpStream) {}
 
 impl TcpLink {
     pub fn host_until(
@@ -162,6 +205,7 @@ impl TcpLink {
         let local = stream.local_addr().ok();
         let peer = stream.peer_addr().ok();
         stream.set_nodelay(true)?;
+        tune_keepalive(&stream);
         crate::link_log::debug(format!(
             "tcp connected local={local:?} peer={peer:?} nodelay=true"
         ));
@@ -173,6 +217,8 @@ impl TcpLink {
         let reader_closed = closed.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let reader_ended = ended.clone();
+        let state_out = Arc::new(AtomicU64::new(0));
+        let writer_state = state_out.clone();
 
         std::thread::spawn(move || {
             let mut header = [0u8; 2];
@@ -260,11 +306,43 @@ impl TcpLink {
                         }
                         packets = packets.saturating_add(1);
                         bytes = bytes.saturating_add(len as usize);
+                        if crate::cable::is_state_frame(&buf) {
+                            // Only real socket writes count: a queued chunk the
+                            // writer has not reached yet is not progress.
+                            writer_state.fetch_add(len as u64, Ordering::Relaxed);
+                        }
                         if packets == 1 || packets % 256 == 0 {
                             crate::link_log::debug(format!(
                                 "tcp tx packets={packets} bytes={bytes} last_len={len}"
                             ));
                         }
+                    }
+                    Out::PacketSync(buf, ack) => {
+                        let Ok(len) = u16::try_from(buf.len()) else {
+                            crate::link_log::warn(format!(
+                                "tcp tx sync packet too large len={}",
+                                buf.len()
+                            ));
+                            let _ = ack.send(false);
+                            continue;
+                        };
+                        if let Err(error) = writer.write_all(&len.to_be_bytes()) {
+                            crate::link_log::warn(format!(
+                                "tcp writer sync header failed len={len} packets={packets}: {error}"
+                            ));
+                            let _ = ack.send(false);
+                            return;
+                        }
+                        if let Err(error) = writer.write_all(&buf) {
+                            crate::link_log::warn(format!(
+                                "tcp writer sync body failed len={len} packets={packets}: {error}"
+                            ));
+                            let _ = ack.send(false);
+                            return;
+                        }
+                        packets = packets.saturating_add(1);
+                        bytes = bytes.saturating_add(len as usize);
+                        let _ = ack.send(true);
                     }
                     Out::Control(op, ack) => {
                         crate::link_log::debug(format!("tcp tx control op=0x{op:02x}"));
@@ -287,6 +365,7 @@ impl TcpLink {
             stream,
             closed,
             ended,
+            state_out,
         })
     }
 
@@ -305,6 +384,45 @@ impl TcpLink {
 
     pub fn nodelay(&self) -> std::io::Result<bool> {
         self.stream.nodelay()
+    }
+
+    /// Write one frame and wait for the writer thread to finish it.
+    ///
+    /// A room's `ROOM_END`/`ROOM_LEAVE` has to leave the socket *before* the
+    /// wire is dropped: `Drop` only shuts the socket down, so a frame still
+    /// sitting in the writer's queue would be lost and the peer would fall
+    /// back to its 25 s keepalive before it noticed the seat was gone.
+    pub fn send_sync(&mut self, _flags: i32, buf: &[u8]) -> bool {
+        if buf.is_empty() {
+            return true;
+        }
+        let (ack, wrote) = channel();
+        if self.outbox.send(Out::PacketSync(buf.to_vec(), ack)).is_err() {
+            crate::link_log::debug("tcp send_sync: writer already gone");
+            return false;
+        }
+        match wrote.recv_timeout(Duration::from_millis(BYE_MS)) {
+            Ok(written) => written,
+            Err(_) => {
+                crate::link_log::debug("tcp send_sync not acknowledged");
+                false
+            }
+        }
+    }
+
+    /// The peer's address, used to recognise the same device when it reconnects
+    /// after a drop (the hotspot hands a device the address derived from its
+    /// MAC, so a rejoin keeps it).
+    pub fn peer_tag(&self) -> Option<u32> {
+        match self.stream.peer_addr().ok()?.ip() {
+            std::net::IpAddr::V4(ip) => Some(u32::from(ip)),
+            std::net::IpAddr::V6(_) => None,
+        }
+    }
+
+    /// State bytes the writer thread has actually handed to the socket.
+    pub fn state_bytes_out(&self) -> u64 {
+        self.state_out.load(Ordering::Relaxed)
     }
 }
 
@@ -402,6 +520,18 @@ impl LinkChannel for TcpLink {
             return;
         }
         let _ = self.outbox.send(Out::Packet(buf.to_vec()));
+    }
+
+    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
+        TcpLink::send_sync(self, flags, buf)
+    }
+
+    fn peer_tag(&self) -> Option<u32> {
+        TcpLink::peer_tag(self)
+    }
+
+    fn state_bytes_out(&self) -> u64 {
+        TcpLink::state_bytes_out(self)
     }
 
     fn try_recv(&mut self) -> Option<Vec<u8>> {

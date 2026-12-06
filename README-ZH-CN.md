@@ -286,7 +286,8 @@ H700 屏幕为 720×480。默认按整数倍缩放：
 | `cart_color.txt` | 卡带颜色覆盖 |
 | `cart_shell.txt` | 卡带外壳样式覆盖 |
 | `wifi_saved.toml` | 已保存 WiFi 列表 |
-| `web.toml` | Web 单文件上传上限（默认 32 MB，1–256 MB） |
+| `web.toml` | Web 单文件上传上限（默认 512 MB，1–4096 MB） |
+| `core-options.txt` | 核心选项：FC 的 fceumm「无精灵限制」（Web → 设置 → 通用 → 模拟器） |
 | `log_level.txt` | `error` / `warn` / `info` / `debug` |
 | `device_name.txt` | 联机显示名（最多 16 字节） |
 | `clock.toml` | 时区是否手动、是否强制联网校时 |
@@ -539,7 +540,7 @@ H700 屏幕为 720×480。默认按整数倍缩放：
   保存并关机；「永不」只取消休眠超时关机，不取消低电量保护。
 - **mod 管理**：列出已安装 mod；上下选择，A 启用/停用，左右调优先级，B 返回。
 - **安装更新**：确认安装 Web 上传的版本包；A 开始安装并重启，B 返回。
-- **关于**：当前版本、构建日期、本机名称、作者、原项目与感谢名单；
+- **关于**：当前版本、构建日期、本机名称、作者、项目地址与感谢名单；
   短按 A 查看感谢名单，长按 A 约 1 秒把日志级别设为调试。
 
 ---
@@ -639,7 +640,7 @@ H700 屏幕为 720×480。默认按整数倍缩放：
 | 机种 / 核心 | 传输 | 说明 |
 |---|---|---|
 | GBA + mGBA | 电缆 | 只支持电缆；不会提供「无线」切换 |
-| GBA + gpSP | netpacket 无线 | 只接受白名单内已验证的卡带；不传主机进度 |
+| GBA + gpSP | netpacket 无线 | 只接受白名单内已验证的卡带；不传主机进度；可选的跨版本联机见下 |
 | GBA + armGBA | netpacket 电缆/无线 | 沿用 gpSP 白名单；两端需同一构建；不传主机进度 |
 | GB / GBC + mGBA | 电缆 | 以核心与游戏支持为准 |
 | FC | 单机双人 / 4 人房间 | 2 人：一台主机两台手柄；4 人：主机 + 最多 3 台副机，Four Score 路径，主机 = 1P，副机 = 2–4P |
@@ -649,8 +650,9 @@ H700 屏幕为 720×480。默认按整数倍缩放：
   SELECT 切换。
 - 热点 SSID 为 `slotlink`，联机端口 7211。同一 Wi-Fi 模式下两台掌机需连同一个
   路由器，且未联网时会先提示去连接。
-- 双方必须使用**同一机种、同一核心、同一 ROM 内容（SHA-256）**；不一致会提示
-  「对方的游戏不一致」或「核心不一致」。
+- 双方必须使用**同一机种、同一核心、同一 ROM 内容（SHA-256）**，不一致会提示
+  「对方的游戏不一致」或「核心不一致」。**例外**：GBA + gpSP 线缆在玩家明确选择后
+  可以尝试跨版本联机（见下），mGBA 与 FC / SFC / MD 仍要求同一张卡。
 - **FC 4 人房间**：双方先进入同一张 FC 游戏；主机在「创建 / 加入联机」界面用
   顶部 `2 人 / 4 人` 分段（或按 **X**）切到「4 人」，再创建房间。副机加入后会
   自动进入 4 人模式，不需要再按 X。最多 4 台（主机 1P + 副机 2–4P），使用
@@ -659,10 +661,16 @@ H700 屏幕为 720×480。默认按整数倍缩放：
   「A 跟随主机」进入新卡并重新开始。
 - gpSP / armGBA 的白名单来自 gpSP 的 carried 列表。马里奥赛车（`AMKE`）等电缆
   游戏请用 mGBA 并在两端保持在 Cable；armGBA 的协议按构建匹配，两端需同一构建。
+- **跨版本联机（实验性）**：GBA + gpSP 线缆下，两端可以是**不同 ROM**（例如红宝石
+  ↔ 蓝宝石）。默认在第一次遇到新组合时由掌机弹窗询问（10 秒无操作 = 取消）；也可在
+  Web 设置 → 网络 → 「跨版本联机」把策略设为「关闭 / 询问 / 自动」，并查看/修改每次
+  尝试的记录。名单只影响本机，两端各自独立；联机结束后掌机会问一次「成功了吗」，
+  成功写入允许、失败可标记为不兼容。该功能只改变「是否允许尝试」，不保证游戏内
+  交换/对战一定成功；gpSP 各自使用自己的存档，不传进度。
 
 ### 8.2 操作
 
-1. 两台掌机各插同一张卡（或进入同一游戏）；
+1. 两台掌机各插同一张卡（或进入同一游戏；跨版本联机见 8.1 的例外说明）；
 2. 一台在游戏中按 **SELECT + M**（或菜单「联机」）选「创建联机」；
 3. 另一台选「加入联机」；
 4. 主机先等待，副机加入后建立连接；
@@ -1318,9 +1326,11 @@ Web 固定使用最初的青色 SaveContinue 风格（深色背景 + 青绿→�
 **设置**：
 
 - **通用**：语言（中文/English，立即生效）、时间同步（设备时间/时区、
-  用浏览器时间校准、联网强制同步时间和时区）、机种背景图；
+  用浏览器时间校准、联网强制同步时间和时区）、机种背景图、模拟器
+  （FC 的「无精灵限制」，默认关闭；写卡上的 `core-options.txt`，下一次
+  进入游戏时生效）；
 - **网络**：当前网络、保存 WiFi、已保存 WiFi、可用网络；
-- **维护**：上传系统更新、上传限制（默认 32 MB，1–256 MB）、加密密钥、
+- **维护**：上传系统更新、上传限制（默认 512 MB，1–4096 MB）、加密密钥、
   日志导出、日志清理、服务日志（最后 200 行）与日志级别；
 - **关于**：Slot 版本、linkSlot CLI 版本、Web 服务端口、访问地址、许可证、
   使用说明。
@@ -1351,7 +1361,7 @@ Web 游戏详情 → 操作 → **在浏览器游玩**，新标签打开
 - 设备在游戏中或同步中时写操作返回 409，页面进入只读状态；只读仍可浏览、
   下载存档；
 - 并发连接上限 8 个，超出返回 503；
-- 单文件上传上限默认 32 MB，可在设置 → 维护调整到 1–256 MB；
+- 单文件上传上限默认 512 MB，可在设置 → 维护调整到 1–4096 MB（整包一次 POST 的路径另有 256 MB 内存硬顶，游戏包/整合包走分块上传不受此限）；
 - 文件页不显示 `linkSlot/Config/`，`System/` 只读；路径穿越与符号链接逃逸会被拒绝；
 - 上传采用临时文件 + 原子替换。
 
@@ -1408,8 +1418,8 @@ Web 游戏详情 → 操作 → **在浏览器游玩**，新标签打开
 - 语言：中文 / English，设备、Web、mod 共用 `linkSlot/Config/language.txt`；
 - 设备名：`linkSlot/Config/device_name.txt`，最多 16 字节；用于联机页显示
   「对方：xxx」；缺省用系统 hostname；
-- 关于页：当前项目版本、上游 Slot 版本、构建时间、本机名称、作者、原项目、
-  感谢名单与免费使用声明；短按 A 感谢名单，长按 A 约 1 秒设为调试日志。
+- 关于页：当前项目版本、构建时间、本机名称、作者、项目地址、感谢名单与免费使用声明；
+  短按 A 感谢名单，长按 A 约 1 秒设为调试日志。
 
 ### 16.5 桌面版
 
@@ -1627,6 +1637,23 @@ python3 build/pack_lsp.py \
   --meta packs/supafaust/pack.json \
   --payload System/linkSlot/cores/supafaust/supafaust_libretro.so=vendor/supafaust_libretro.so \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp
+```
+
+街机平台包（Arcade + NeoGeo）除了核心与 DAT，还带着联机白名单、机柜中文名表，
+也可以把 BIOS / 依赖文件放进 `BIOS/fbneo/` 一起装（`neogeo.zip`、`pgm.zip`、
+`hiscore.dat` …）：
+
+```sh
+python3 build/pack_lsp.py \
+  --meta packs/arcade-neogeo/pack.json \
+  --payload System/linkSlot/cores/fbneo/fbneo_libretro.so=dist/cores/fbneo_libretro.so \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade.dat.json=dist/platforms/arcade.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/neogeo.dat.json=dist/platforms/neogeo.dat.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-link.json=packs/arcade-neogeo/arcade-link.json \
+  --payload System/linkSlot/extensions/platforms/arcade-neogeo/metadata/arcade-titles.zh-CN.json=packs/arcade-neogeo/arcade-titles.zh-CN.json \
+  --payload BIOS/fbneo/neogeo.zip=<BIOS 目录>/neogeo.zip \
+  --payload BIOS/fbneo/pgm.zip=<BIOS 目录>/pgm.zip \
+  --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ```
 
 成就包使用独立工具 `linkslot-ra` 生成，详见

@@ -104,8 +104,6 @@ fn rom_query(rom: &str) -> String {
     format!("rom={}", util::encode_query(rom))
 }
 
-
-
 fn add_query(platform: &str, name: &str) -> String {
     format!(
         "platform={}&name={}",
@@ -143,6 +141,45 @@ fn adds_a_rom_to_the_chosen_platform() {
         .find(|game| game["stem"] == "龙珠大冒险")
         .unwrap();
     assert_eq!(added["platform"], "GBA");
+}
+
+#[test]
+fn a_deleted_rom_row_does_not_block_reuploading_the_same_bytes() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let body = b"same-rom-bytes-after-delete";
+    let query = add_query("GBA", "Reload.gba");
+    let first = post_bytes(&shared, "/api/rom/add", &query, body, true);
+    assert_eq!(first.status, 200, "{}", body_text(&first));
+
+    let path = dir.path().join("Games/GBA/Reload.gba");
+    assert!(path.is_file());
+    let digest = crate::rom_id::sha256_hex(body);
+    assert!(
+        slot_store::cart_meta::read_by_sha(
+            dir.path(),
+            slot_store::Platform::Gba,
+            &digest
+        )
+        .is_some(),
+        "the first add did not leave a metadata row"
+    );
+
+    // Delete the file only, as the Web delete endpoint does.  The metadata row
+    // remains as a tombstone and must not reject the replacement.
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        slot_store::cart_meta::read_by_sha(
+            dir.path(),
+            slot_store::Platform::Gba,
+            &digest
+        )
+        .is_some(),
+        "the stale row disappeared too early to exercise the bug"
+    );
+    let second = post_bytes(&shared, "/api/rom/add", &query, body, true);
+    assert_eq!(second.status, 200, "{}", body_text(&second));
+    assert!(path.is_file());
 }
 
 fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -308,6 +345,49 @@ fn adds_an_arcade_set_to_the_arcade_directory() {
 }
 
 #[test]
+fn arcade_games_show_their_readable_title_in_the_library() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let dat = r#"{"schema":1,"platform":"arcade","sets":[
+        {"set":"nbbatman","title":"Ninja Baseball Bat Man (World)","system":"Irem","year":"1993","parent":"","is_bios":false}
+    ]}"#;
+    let titles = r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#;
+    let mut install = with_slot_header(request(Method::Post, "/api/packs/install", ""));
+    install.body =
+        crate::packs::tests::platform_pack_with_dat(b"\x7fELF fbneo", dat, Some(titles));
+    let response = route(&shared, &install);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    write_file(dir.path(), "Games/Arcade/nbbatman.zip", b"PK\x03\x04 set");
+
+    let library = response_json(&get(&shared, "/api/roms", ""));
+    let game = library["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["stem"] == "nbbatman")
+        .expect("the arcade set is missing from the library");
+    assert_eq!(
+        game["rom"], "Games/Arcade/nbbatman.zip",
+        "the Web still needs the real path for every edit"
+    );
+    assert_eq!(
+        game["title"], "忍者棒球",
+        "the Chinese page should show the short Chinese title, not the set name"
+    );
+
+    // The same table is Chinese-only: an English page keeps the DAT title.
+    slot_store::write_language(dir.path(), slot_i18n::Language::EnUs).unwrap();
+    let library = response_json(&get(&shared, "/api/roms", ""));
+    let game = library["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["stem"] == "nbbatman")
+        .expect("the cached answer was reused after the language changed");
+    assert_eq!(game["title"], "Ninja Baseball Bat Man (World)");
+}
+
+#[test]
 fn renames_a_rom_and_moves_its_sidecars() {
     let dir = rom_fixture();
     let root = dir.path();
@@ -342,7 +422,11 @@ fn renames_a_rom_and_moves_its_sidecars() {
     assert_eq!(body["stem"], "New Game");
     let games = response_json(&get(&shared, "/api/roms", ""));
     assert!(
-        games["games"].as_array().unwrap().iter().any(|game| game["stem"] == "New Game"),
+        games["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|game| game["stem"] == "New Game"),
         "{games}"
     );
 
@@ -487,10 +571,8 @@ fn front_projects_round_trip_with_revision_checks() {
     let root = dir.path();
     write_file(root, "Games/FC/Test.nes", b"nes-rom");
     let shared = test_support::test_shared(root.to_path_buf());
-    let (width, height) = slot_ui::front_size(
-        slot_store::Platform::Fc,
-        slot_store::CartModel::Famicom,
-    );
+    let (width, height) =
+        slot_ui::front_size(slot_store::Platform::Fc, slot_store::CartModel::Famicom);
     let png = png_bytes(width, height, [90, 20, 30, 255]);
     let render = format!(
         "data:image/png;base64,{}",
@@ -521,8 +603,12 @@ fn front_projects_round_trip_with_revision_checks() {
     let first_body = body_json(&first);
     let id = first_body["id"].as_str().unwrap().to_string();
     assert_eq!(first_body["revision"], 1);
-    assert!(root.join(format!("linkSlot/Fronts/FC/Test/{id}.json")).is_file());
-    assert!(root.join(format!("linkSlot/Fronts/FC/Test/{id}.png")).is_file());
+    assert!(root
+        .join(format!("linkSlot/Fronts/FC/Test/{id}.json"))
+        .is_file());
+    assert!(root
+        .join(format!("linkSlot/Fronts/FC/Test/{id}.png"))
+        .is_file());
 
     let loaded = get(
         &shared,
@@ -613,10 +699,7 @@ fn front_template_exposes_the_real_cart_shape() {
     let reader = decoder.read_info().unwrap();
     assert_eq!(
         (reader.info().width, reader.info().height),
-        slot_ui::front_size(
-            slot_store::Platform::Fc,
-            slot_store::CartModel::Famicom
-        )
+        slot_ui::front_size(slot_store::Platform::Fc, slot_store::CartModel::Famicom)
     );
 }
 
@@ -750,9 +833,9 @@ fn adding_a_rom_refuses_a_name_or_a_body_already_present() {
         code: String::new(),
         shell: None,
         title: String::new(),
-    model: Default::default(),
-    front: None,
-};
+        model: Default::default(),
+        front: None,
+    };
     slot_store::cart_meta::ensure(dir.path(), &existing).expect("metadata row");
     let same_body = post_bytes(
         &shared,
@@ -873,7 +956,11 @@ fn covers_resolve_without_scanning_the_library() {
     assert_eq!(flat.status, 200, "{}", body_text(&flat));
     assert_eq!(flat.body, b"png-a");
 
-    let nested = get(&shared, "/api/rom/cover", &rom_query("Games/GBA/子目录/B.gba"));
+    let nested = get(
+        &shared,
+        "/api/rom/cover",
+        &rom_query("Games/GBA/子目录/B.gba"),
+    );
     assert_eq!(nested.status, 200, "{}", body_text(&nested));
     assert_eq!(nested.body, b"png-b");
 
@@ -909,16 +996,20 @@ fn a_cover_from_the_metadata_row_wins_over_the_conventional_path() {
         code: String::new(),
         shell: None,
         title: String::new(),
-    model: Default::default(),
-    front: None,
-};
+        model: Default::default(),
+        front: None,
+    };
     slot_store::cart_meta::ensure(root, &cart).unwrap();
     slot_store::cart_meta::update(root, &cart, |meta| {
         meta.cover = Some("Labels/GBA/custom.png".into());
     })
     .unwrap();
     let shared = test_support::test_shared(root.to_path_buf());
-    let response = get(&shared, "/api/rom/cover", &rom_query("Games/GBA/宝可梦.gba"));
+    let response = get(
+        &shared,
+        "/api/rom/cover",
+        &rom_query("Games/GBA/宝可梦.gba"),
+    );
     assert_eq!(response.status, 200, "{}", body_text(&response));
     assert_eq!(response.body, b"custom");
 }
@@ -930,20 +1021,37 @@ fn the_game_list_is_cached_until_the_library_changes() {
     write_file(root, "Games/GBA/A.gba", b"rom");
     let shared = test_support::test_shared(root.to_path_buf());
     let first = get(&shared, "/api/roms", "");
-    let games = response_json(&first)["games"].as_array().cloned().unwrap_or_default();
+    let games = response_json(&first)["games"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(games.len(), 1);
 
     // A file appearing on the card without the page knowing keeps the cached
     // answer until the generation changes.
     write_file(root, "Games/GBA/B.gba", b"rom");
     let cached = get(&shared, "/api/roms", "");
-    let cached_games = response_json(&cached)["games"].as_array().cloned().unwrap_or_default();
-    assert_eq!(cached_games.len(), 1, "the list was rebuilt although nothing invalidated it");
+    let cached_games = response_json(&cached)["games"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        cached_games.len(),
+        1,
+        "the list was rebuilt although nothing invalidated it"
+    );
 
     shared.touch_library_changed();
     let fresh = get(&shared, "/api/roms", "");
-    let fresh_games = response_json(&fresh)["games"].as_array().cloned().unwrap_or_default();
-    assert_eq!(fresh_games.len(), 2, "the cached list survived an invalidation");
+    let fresh_games = response_json(&fresh)["games"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        fresh_games.len(),
+        2,
+        "the cached list survived an invalidation"
+    );
 }
 
 #[test]
@@ -952,16 +1060,27 @@ fn the_detail_page_reads_the_intro_text() {
     let root = dir.path();
     write_file(root, "Games/GBA/A.gba", b"rom");
     write_file(root, "Games/GBA/子目录/B.gba", b"rom");
-    write_file(root, "Info/GBA/A.txt", "这是一段介绍。\n第二行。".as_bytes());
+    write_file(
+        root,
+        "Info/GBA/A.txt",
+        "这是一段介绍。\n第二行。".as_bytes(),
+    );
     write_file(root, "Info/GBA/子目录/B.txt", b"nested intro");
     let shared = test_support::test_shared(root.to_path_buf());
 
     let flat = get(&shared, "/api/rom/intro", &rom_query("Games/GBA/A.gba"));
     assert_eq!(flat.status, 200, "{}", body_text(&flat));
-    let text = response_json(&flat)["text"].as_str().unwrap_or_default().to_string();
+    let text = response_json(&flat)["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert_eq!(text, "这是一段介绍。\n第二行。");
 
-    let nested = get(&shared, "/api/rom/intro", &rom_query("Games/GBA/子目录/B.gba"));
+    let nested = get(
+        &shared,
+        "/api/rom/intro",
+        &rom_query("Games/GBA/子目录/B.gba"),
+    );
     assert_eq!(nested.status, 200, "{}", body_text(&nested));
     assert_eq!(response_json(&nested)["text"], "nested intro");
 
@@ -969,7 +1088,10 @@ fn the_detail_page_reads_the_intro_text() {
     assert_eq!(missing.status, 200);
 
     let none = get(&shared, "/api/rom/intro", &rom_query("Games/GBA/没有.gba"));
-    assert_eq!(none.status, 404, "a game without an intro became an error page");
+    assert_eq!(
+        none.status, 404,
+        "a game without an intro became an error page"
+    );
 }
 
 #[test]
@@ -987,16 +1109,20 @@ fn an_intro_from_the_metadata_row_wins_over_the_conventional_file() {
         code: String::new(),
         shell: None,
         title: String::new(),
-    model: Default::default(),
-    front: None,
-};
+        model: Default::default(),
+        front: None,
+    };
     slot_store::cart_meta::ensure(root, &cart).unwrap();
     slot_store::cart_meta::update(root, &cart, |meta| {
         meta.intro = Some("Labels/GBA/custom.txt".into());
     })
     .unwrap();
     let shared = test_support::test_shared(root.to_path_buf());
-    let response = get(&shared, "/api/rom/intro", &rom_query("Games/GBA/宝可梦.gba"));
+    let response = get(
+        &shared,
+        "/api/rom/intro",
+        &rom_query("Games/GBA/宝可梦.gba"),
+    );
     assert_eq!(response.status, 200, "{}", body_text(&response));
     assert_eq!(response_json(&response)["text"], "custom-intro");
 }
@@ -1070,11 +1196,22 @@ fn browser_play_serves_the_rom_and_the_battery_save() {
         .expect("the ROM reply carries no length header");
     assert_eq!(rom_bytes, rom.body.len().to_string());
 
-    let missing_save = get(&shared, "/api/play/save", &rom_query("Games/GBA/宝可梦.gba"));
-    assert_eq!(missing_save.status, 204, "a cart without a save is not an error");
+    let missing_save = get(
+        &shared,
+        "/api/play/save",
+        &rom_query("Games/GBA/宝可梦.gba"),
+    );
+    assert_eq!(
+        missing_save.status, 204,
+        "a cart without a save is not an error"
+    );
 
     write_file(dir.path(), "Saves/GBA/宝可梦.sav", b"old-save");
-    let save = get(&shared, "/api/play/save", &rom_query("Games/GBA/宝可梦.gba"));
+    let save = get(
+        &shared,
+        "/api/play/save",
+        &rom_query("Games/GBA/宝可梦.gba"),
+    );
     assert_eq!(save.status, 200);
     assert_eq!(save.body, b"old-save");
     let stamp = save
@@ -1122,7 +1259,10 @@ fn browser_play_writes_the_save_back_with_a_backup_and_a_stamp_check() {
     stale.body = b"even-newer".to_vec();
     stale.headers.insert("x-save-stamp".into(), stamp);
     let conflict = route(&shared, &with_slot_header(stale));
-    assert_eq!(conflict.status, 409, "a stale stamp overwrote the card save");
+    assert_eq!(
+        conflict.status, 409,
+        "a stale stamp overwrote the card save"
+    );
     assert_eq!(
         std::fs::read(dir.path().join("Saves/GBA/宝可梦.sav")).unwrap(),
         b"new-save"
@@ -1145,7 +1285,9 @@ fn browser_play_serves_every_supported_platform() {
         assert_eq!(write.status, 200, "{rom}: {}", body_text(&write));
         let stem = rom.rsplit('/').next().unwrap().rsplit_once('.').unwrap().0;
         assert!(
-            dir.path().join(format!("Saves/{save_dir}/{stem}.sav")).is_file(),
+            dir.path()
+                .join(format!("Saves/{save_dir}/{stem}.sav"))
+                .is_file(),
             "{rom} did not get a {save_dir} save"
         );
     }
@@ -1639,25 +1781,43 @@ fn sync_info_shape() {
 }
 
 #[test]
-fn web_upload_limit_defaults_to_32_and_is_saved_per_game_card() {
+fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
 
     let value = body_json(&get(&shared, "/api/settings", ""));
-    assert_eq!(value["max_upload_mb"], 32);
+    assert_eq!(value["max_upload_mb"], 512);
     assert_eq!(value["min_upload_mb"], 1);
-    assert_eq!(value["max_limit_mb"], 256);
-    assert_eq!(shared.upload_limit(), 32 * 1024 * 1024);
+    assert_eq!(value["max_limit_mb"], 4096);
+    // 单次请求的内存硬顶：分块上传（游戏包 / 整合包）不受它限制。
+    assert_eq!(value["max_body_mb"], 256);
+    assert_eq!(shared.upload_limit(), 512 * 1024 * 1024);
 
-    let refused = post(&shared, "/api/settings", serde_json::json!({"max_upload_mb": 48}), false);
+    let refused = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"max_upload_mb": 48}),
+        false,
+    );
     assert_eq!(refused.status, 403);
-    let saved = post(&shared, "/api/settings", serde_json::json!({"max_upload_mb": 48}), true);
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"max_upload_mb": 48}),
+        true,
+    );
     assert_eq!(saved.status, 200, "{}", body_text(&saved));
     assert!(dir.path().join("linkSlot/Config/web.toml").is_file());
     assert_eq!(shared.upload_limit(), 48 * 1024 * 1024);
-    assert_eq!(body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"], 48);
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"],
+        48
+    );
 
-    for bad in [serde_json::json!({"max_upload_mb": 0}), serde_json::json!({"max_upload_mb": 257})] {
+    for bad in [
+        serde_json::json!({"max_upload_mb": 0}),
+        serde_json::json!({"max_upload_mb": 4097}),
+    ] {
         assert_eq!(post(&shared, "/api/settings", bad, true).status, 400);
     }
 }
@@ -1733,6 +1893,46 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
 }
 
 #[test]
+fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["fc_no_sprite_limit"], false, "hardware default");
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/core-options.txt").is_file());
+    // 掌机启动游戏时读的就是这个文件。
+    assert!(slot_store::fc_no_sprite_limit(dir.path()));
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["fc_no_sprite_limit"],
+        true
+    );
+
+    let off = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": false}),
+        true,
+    );
+    assert_eq!(off.status, 200, "{}", body_text(&off));
+    assert!(!slot_store::fc_no_sprite_limit(dir.path()));
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fc_no_sprite_limit": "on"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
 fn the_clock_endpoint_queues_a_validated_request() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());
@@ -1783,7 +1983,10 @@ fn the_i18n_endpoint_follows_the_language_file() {
     let shared = test_support::test_shared(dir.path().to_path_buf());
 
     let value = body_json(&get(&shared, "/api/i18n", ""));
-    assert_eq!(value["language"], "zh-CN", "a card without the file is Chinese");
+    assert_eq!(
+        value["language"], "zh-CN",
+        "a card without the file is Chinese"
+    );
     assert_eq!(value["strings"]["device.quick.label.language"], "语言");
 
     // The device writes the file; the page must follow without a restart.
@@ -1809,7 +2012,10 @@ fn the_i18n_endpoint_can_preview_a_language_and_rejects_unknown_codes() {
 
     let value = body_json(&get(&shared, "/api/i18n", "lang=en_US"));
     assert_eq!(value["language"], "en-US");
-    assert_eq!(value["strings"]["device.quick.value.language_en"], "English");
+    assert_eq!(
+        value["strings"]["device.quick.value.language_en"],
+        "English"
+    );
 
     let refused = get(&shared, "/api/i18n", "lang=fr-FR");
     assert_eq!(refused.status, 400);
@@ -1862,7 +2068,12 @@ fn api_errors_follow_the_language_file() {
     let deep = get(&shared, "/api/files", "path=..");
     assert_eq!(deep.status, 400, "{}", body_text(&deep));
     let deep_error = body_json(&deep)["error"].as_str().unwrap_or("").to_string();
-    assert!(!deep_error.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{deep_error}");
+    assert!(
+        !deep_error
+            .chars()
+            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        "{deep_error}"
+    );
     assert!(deep_error.contains("Request failed"), "{deep_error}");
 }
 
@@ -1909,7 +2120,10 @@ fn the_web_page_can_read_and_set_the_language() {
     );
 
     // Changing the language must not disturb the upload ceiling.
-    assert_eq!(body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"], 32);
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["max_upload_mb"],
+        512
+    );
 }
 
 #[test]
@@ -2190,7 +2404,10 @@ fn a_screen_overlay_can_be_uploaded_and_removed() {
     let removed = post(&shared, "/api/bezel/delete", serde_json::json!({}), true);
     assert_eq!(removed.status, 200, "{}", body_text(&removed));
     assert!(!dir.path().join("linkSlot/Bezel/8x6.png").exists());
-    assert_eq!(body_json(&get(&shared, "/api/bezel", ""))["configured"], false);
+    assert_eq!(
+        body_json(&get(&shared, "/api/bezel", ""))["configured"],
+        false
+    );
 }
 
 #[test]
@@ -2697,7 +2914,12 @@ fn setting_a_cart_colour_writes_the_per_game_metadata() {
     let shared = test_support::test_shared(root.to_path_buf());
     let query = rom_query("Games/GBA/宝可梦.gba");
 
-    let response = put_json(&shared, "/api/rom/color", &query, serde_json::json!({"color": "#12ab34"}));
+    let response = put_json(
+        &shared,
+        "/api/rom/color",
+        &query,
+        serde_json::json!({"color": "#12ab34"}),
+    );
     assert_eq!(response.status, 200, "{}", body_text(&response));
     assert_eq!(response_json(&response)["color"], "#12ab34");
     let saved = slot_store::cart_meta::read(
@@ -2718,7 +2940,12 @@ fn setting_a_cart_colour_writes_the_per_game_metadata() {
         .unwrap();
     assert_eq!(game["color"], "#12ab34");
 
-    let bad = put_json(&shared, "/api/rom/color", &query, serde_json::json!({"color": "red"}));
+    let bad = put_json(
+        &shared,
+        "/api/rom/color",
+        &query,
+        serde_json::json!({"color": "red"}),
+    );
     assert_eq!(bad.status, 400);
     let missing = put_json(&shared, "/api/rom/color", &query, serde_json::json!({}));
     assert_eq!(missing.status, 400);
@@ -2868,10 +3095,7 @@ fn uploading_a_cheat_writes_the_file_and_metadata() {
         true,
     );
     assert_eq!(custom.status, 200, "{}", body_text(&custom));
-    assert_eq!(
-        response_json(&custom)["cheat"],
-        "Cheats/GBA/custom.cht"
-    );
+    assert_eq!(response_json(&custom)["cheat"], "Cheats/GBA/custom.cht");
     assert_eq!(
         std::fs::read_to_string(root.join("Cheats/GBA/custom.cht")).unwrap(),
         "cheat1_code=BB"
@@ -2903,11 +3127,23 @@ fn uploading_a_cheat_writes_the_file_and_metadata() {
         true,
     );
     assert_eq!(wrong_extension.status, 400);
-    let binary = put(&shared, "/api/rom/cheat/upload", &query, &[0xff, 0xfe], true);
+    let binary = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &query,
+        &[0xff, 0xfe],
+        true,
+    );
     assert_eq!(binary.status, 400);
     let empty = put(&shared, "/api/rom/cheat/upload", &query, b"", true);
     assert_eq!(empty.status, 400);
-    let readonly = put(&shared, "/api/rom/cheat/upload", &query, b"cheat0_code=AA", false);
+    let readonly = put(
+        &shared,
+        "/api/rom/cheat/upload",
+        &query,
+        b"cheat0_code=AA",
+        false,
+    );
     assert_eq!(readonly.status, 403);
 }
 
@@ -2966,18 +3202,9 @@ fn an_epub_guide_uploads_with_its_own_extension() {
     let root = dir.path();
     let shared = test_support::test_shared(root.to_path_buf());
     let query = format!("{}&ext=epub", rom_query("Games/GBA/宝可梦.gba"));
-    let response = put(
-        &shared,
-        "/api/rom/guide",
-        &query,
-        b"PK\x03\x04epub",
-        true,
-    );
+    let response = put(&shared, "/api/rom/guide", &query, b"PK\x03\x04epub", true);
     assert_eq!(response.status, 200, "{}", body_text(&response));
-    assert_eq!(
-        response_json(&response)["guide"],
-        "Guides/GBA/宝可梦.epub"
-    );
+    assert_eq!(response_json(&response)["guide"], "Guides/GBA/宝可梦.epub");
     assert!(root.join("Guides/GBA/宝可梦.epub").is_file());
     let value = body_json(&get(&shared, "/api/roms", ""));
     let game = value["games"]
@@ -3009,10 +3236,7 @@ fn a_txt_guide_uploads_to_the_conventional_path_and_is_searchable() {
         std::fs::read_to_string(root.join("Guides/GBA/宝可梦.txt")).unwrap(),
         "攻略正文"
     );
-    assert_eq!(
-        response_json(&response)["guide"],
-        "Guides/GBA/宝可梦.txt"
-    );
+    assert_eq!(response_json(&response)["guide"], "Guides/GBA/宝可梦.txt");
 
     let value = body_json(&get(&shared, "/api/roms", ""));
     let game = value["games"]
@@ -3052,7 +3276,13 @@ fn uploading_intro_and_video_uses_the_rom_stem() {
     let shared = test_support::test_shared(dir.path().to_path_buf());
     let query = rom_query("Games/GBA/宝可梦.gba");
 
-    let response = put(&shared, "/api/rom/intro", &query, "一段介绍".as_bytes(), true);
+    let response = put(
+        &shared,
+        "/api/rom/intro",
+        &query,
+        "一段介绍".as_bytes(),
+        true,
+    );
     assert_eq!(response.status, 200, "{}", body_text(&response));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("Info/GBA/宝可梦.txt")).unwrap(),
@@ -3282,13 +3512,8 @@ fn replacing_a_rom_keeps_the_same_path_and_rejects_bad_requests() {
     assert_eq!(std::fs::read(&rom).unwrap(), b"new-rom");
     assert!(rom.exists(), "the ROM path changed");
     assert!(shared.library_changed.load(Ordering::Acquire));
-    let meta = slot_store::cart_meta::read(
-        root,
-        slot_store::Platform::Gba,
-        &rom,
-        "宝可梦",
-    )
-    .expect("replacement metadata");
+    let meta = slot_store::cart_meta::read(root, slot_store::Platform::Gba, &rom, "宝可梦")
+        .expect("replacement metadata");
     assert_eq!(
         meta.sha256.as_deref(),
         Some(crate::rom_id::sha256_hex(b"new-rom").as_str())
@@ -3443,9 +3668,10 @@ fn mods_expose_author_with_default() {
     let created = body_json(&response);
     assert_eq!(created["author"], "作者 A");
     let id = created["id"].as_str().unwrap().to_string();
-    let meta: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join(format!("linkSlot/mods/{id}/mod.json"))).unwrap())
-            .unwrap();
+    let meta: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join(format!("linkSlot/mods/{id}/mod.json"))).unwrap(),
+    )
+    .unwrap();
     assert_eq!(meta["author"], "作者 A");
 
     let response = create_mod(&shared, "无作者", false);
@@ -3828,7 +4054,11 @@ fn tianma_status_advances_after_start() {
             break;
         }
     }
-    assert!(finished, "the importer status never left running: {:?}", body_json(&get(&shared, "/api/tianma/status", "")));
+    assert!(
+        finished,
+        "the importer status never left running: {:?}",
+        body_json(&get(&shared, "/api/tianma/status", ""))
+    );
 }
 
 #[test]
@@ -3868,7 +4098,10 @@ fn a_mod_sticker_can_be_written_through_the_raw_mod_endpoint() {
         .insert("content-type".to_string(), "image/png".to_string());
     let response = route(&shared, &with_slot_header(request));
     assert_eq!(response.status, 200, "{}", body_text(&response));
-    assert_eq!(std::fs::read(root.join("linkSlot/mods").join(&id).join("sticker.png")).unwrap(), png);
+    assert_eq!(
+        std::fs::read(root.join("linkSlot/mods").join(&id).join("sticker.png")).unwrap(),
+        png
+    );
 }
 
 #[test]
@@ -4371,7 +4604,6 @@ fn gbastation_endpoints_validate_the_origin_and_guard_writes() {
     assert_eq!(bad_origin.status, 400, "{}", body_text(&bad_origin));
 }
 
-
 #[test]
 fn achievements_api_lists_installed_games_and_one_game() {
     let dir = temp_root();
@@ -4436,7 +4668,10 @@ fn only_one_long_task_can_claim_busy() {
         "a second long task overwrote the owner's busy flag"
     );
     shared.busy.store(false, Ordering::Release);
-    assert!(shared.try_begin_busy(), "the slot stayed stuck after release");
+    assert!(
+        shared.try_begin_busy(),
+        "the slot stayed stuck after release"
+    );
     shared.busy.store(false, Ordering::Release);
 }
 
@@ -4590,7 +4825,10 @@ fn clearing_logs_requires_the_header_and_a_writable_device() {
     let value = response_json(&response);
     assert_eq!(value["cleared"].as_u64(), Some(2));
     assert_eq!(value["failed"].as_u64(), Some(0));
-    for path in ["linkSlot/Logs/linkSlot.log", "linkSlot/Logs/crash/cores.log"] {
+    for path in [
+        "linkSlot/Logs/linkSlot.log",
+        "linkSlot/Logs/crash/cores.log",
+    ] {
         assert!(root.join(path).is_file(), "{path} was removed");
         assert_eq!(
             std::fs::metadata(root.join(path)).unwrap().len(),

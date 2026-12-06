@@ -135,16 +135,78 @@ pub struct LaunchPlan {
 }
 
 /// 街机包把 BIOS 放在 `BIOS/fbneo/`（`neogeo.zip` 等），模拟器默认目录是
-/// `BIOS/`。目录在就用前者，否则退回后者（**总要给一个**，让核心自己报缺）。
+/// `BIOS/`。
 pub const FBNEO_BIOS_DIR: &str = "BIOS/fbneo";
 /// 模拟器的默认 system 目录。
 pub const DEFAULT_BIOS_DIR: &str = "BIOS";
 
+/// The BIOS file FBNeo must find in the system directory to run NeoGeo at all.
+const NEOGEO_BIOS_FILE: &str = "neogeo.zip";
+
+/// The file a cabinet set lives in.
+///
+/// The shelf walks `Games/<platform>` recursively, so a card may keep sets flat
+/// (`Games/Arcade/<stem>.zip`) or sorted into category folders
+/// (`Games/Arcade/4P/<stem>.zip`).  The core gets whatever the scan would have
+/// found, and a missing file still resolves to the flat path so the error
+/// message names the usual place.
+pub fn rom_path(root: &Path, platform: Platform, stem: &str) -> PathBuf {
+    let flat = root
+        .join("Games")
+        .join(platform.dir_name())
+        .join(format!("{stem}.zip"));
+    if flat.is_file() {
+        return flat;
+    }
+    match find_rom(&root.join("Games").join(platform.dir_name()), stem) {
+        Some(found) => found,
+        None => flat,
+    }
+}
+
+/// Depth-first search for `<stem>.zip` under a platform folder.
+fn find_rom(dir: &Path, stem: &str) -> Option<PathBuf> {
+    let want = format!("{stem}.zip");
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                // Sub-folders are the point: a sorted card must still launch.
+                Ok(kind) if kind.is_dir() => pending.push(path),
+                Ok(_) => {
+                    let matches = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&want));
+                    if matches {
+                        return Some(path);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    None
+}
+
 pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> LaunchPlan {
-    // `metadata()` 对**文件**也返回 Ok：卡上若有个叫 `BIOS/fbneo` 的文件
-    // （手滑重命名、包解压出同名文件），`system_dir` 就会指到那个文件上，
-    // 核心找不到 BIOS。契约说的是"`BIOS/fbneo/` **目录**存在"，所以用 `is_dir()`。
-    let folder = if root.join(FBNEO_BIOS_DIR).is_dir() {
+    // 选 system 目录不能只看"目录是否存在"：FBNeo 自己会在 system 目录下建
+    // `fbneo/{cheats,ips,romdata,samples}`，于是第二次开机时 `BIOS/fbneo` 就
+    // 存在了——但它里面没有 `neogeo.zip`（那个在 `BIOS/` 根上）。以前据此
+    // 切到 `BIOS/fbneo`，NeoGeo 就变成"没有 BIOS 的机台"：游戏能跑，但
+    // `retro_serialize_size()` 永远是 0，存档和联机状态交换全部失效。
+    //
+    // 所以按"哪个目录真的有 BIOS"来选，都没有时才沿用旧的目录存在规则。
+    let has_neogeo = |dir: &str| root.join(dir).join(NEOGEO_BIOS_FILE).is_file();
+    let folder = if has_neogeo(FBNEO_BIOS_DIR) {
+        FBNEO_BIOS_DIR
+    } else if has_neogeo(DEFAULT_BIOS_DIR) {
+        DEFAULT_BIOS_DIR
+    } else if root.join(FBNEO_BIOS_DIR).is_dir() {
         FBNEO_BIOS_DIR
     } else {
         DEFAULT_BIOS_DIR
@@ -158,7 +220,7 @@ pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> 
         cart: Cart {
             platform,
             stem: stem.to_string(),
-            rom: root.join("Games").join(platform.dir_name()).join(format!("{stem}.zip")),
+            rom: rom_path(root, platform, stem),
             label: None,
             title,
             code: String::new(),
@@ -284,18 +346,21 @@ pub enum BiosState {
 /// BIOS 只看这两条路径（与设计稿一致）；任一是"普通文件且长度 > 0"就算在。
 pub const BIOS_PATHS: [&str; 2] = ["BIOS/fbneo/neogeo.zip", "BIOS/neogeo.zip"];
 
+/// 单个 BIOS 相对路径是不是「普通文件且长度 > 0」。
+pub fn bios_file_present(root: &Path, rel: &str) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(root.join(rel)) else {
+        return false;
+    };
+    meta.file_type().is_file() && meta.len() > 0
+}
+
 /// 判定某个机种此刻的 BIOS 状态。
 pub fn bios_state(root: &Path, platform: Platform) -> BiosState {
     if platform != Platform::Neogeo {
         return BiosState::NotRequired;
     }
     for rel in BIOS_PATHS {
-        let path = root.join(rel);
-        // `symlink_metadata`：目录、符号链接、0 字节的空壳都不算"有 BIOS"。
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_file() && meta.len() > 0 {
+        if bios_file_present(root, rel) {
             return BiosState::Present;
         }
     }
@@ -349,7 +414,8 @@ impl ArcadeScreen {
             filter: ArcadeFilter::All,
             index: 0,
             stage: Stage::Main,
-            free_play: true,
+            // 默认投币：新卡/新机台先按"每局一枚币"，免费游玩要在服务门里开。
+            free_play: false,
             core_missing: false,
             intro_focus: false,
             intro_scroll: 0,
@@ -388,6 +454,15 @@ impl ArcadeScreen {
     /// 筛选条上的机板名：按出现次数降序，同频按名字升序（结果稳定），最多
     /// [`MAX_SYSTEMS`] 个。`全部` 不在这里——它永远是第一项，由调用方加。
     pub fn systems(&self, catalog: &Catalog, carts: &[Cart]) -> Vec<String> {
+        self.systems_all(catalog, carts)
+            .into_iter()
+            .take(MAX_SYSTEMS)
+            .collect()
+    }
+
+    /// 和 [`Self::systems`] 同一套排序，但不截断。X 筛选弹窗要展示全部机板，
+    /// 主界面不再常驻筛选条，所以弹窗可以用全量列表。
+    pub fn systems_all(&self, catalog: &Catalog, carts: &[Cart]) -> Vec<String> {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for cart in carts.iter().filter(|cart| cart.platform == self.platform) {
             let entry = catalog
@@ -403,7 +478,6 @@ impl ArcadeScreen {
         ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
         ranked
             .into_iter()
-            .take(MAX_SYSTEMS)
             .map(|(system, _)| system.to_string())
             .collect()
     }
@@ -440,7 +514,10 @@ impl ArcadeScreen {
             self.index = 0;
             return;
         }
-        self.index = (self.index as isize + step).rem_euclid(len as isize) as usize;
+        // 卡带轮播不绕回另一端：第一块再按 ← 停在原地，最后一块再按 →
+        // 也停在原地。旧网格的循环选板只在两页之间方便，轮播里会让首尾
+        // 视觉跳一大段。
+        self.index = (self.index as isize + step).clamp(0, len as isize - 1) as usize;
     }
 
     /// 夹到 `0..len`；列表变短后（换筛选、库刷新）不会越界。
@@ -773,6 +850,41 @@ mod tests {
         )
     }
 
+    /// A sorted card keeps sets in category folders; the launch path has to
+    /// find the same file the shelf walks to.
+    #[test]
+    fn a_categorised_rom_is_found_under_its_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "linkslot-rom-find-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let folder = root.join("Games/Arcade/4P");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("captcomm.zip");
+        std::fs::write(&file, b"rom").unwrap();
+
+        let found = rom_path(&root, Platform::Arcade, "captcomm");
+        assert_eq!(found, file, "分类目录里的游戏也要能找到");
+        assert_eq!(launch_plan(&root, Platform::Arcade, "captcomm", "").cart.rom, file);
+
+        // Flat still wins, and a set that is nowhere keeps the usual path.
+        std::fs::write(root.join("Games/Arcade/dino.zip"), b"rom").unwrap();
+        assert_eq!(
+            rom_path(&root, Platform::Arcade, "dino"),
+            root.join("Games/Arcade/dino.zip")
+        );
+        assert_eq!(
+            rom_path(&root, Platform::Arcade, "missing"),
+            root.join("Games/Arcade/missing.zip")
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn boards_follow_the_filter() {
         let carts = arcade_carts();
@@ -803,14 +915,18 @@ mod tests {
     }
 
     #[test]
-    fn selection_wraps_at_both_ends() {
+    fn selection_stops_at_both_ends() {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         screen.select_prev(3);
-        assert_eq!(screen.index, 2, "从第一块往回走要绕到末尾");
-        screen.select_next(3);
-        assert_eq!(screen.index, 0, "从末尾往前走要绕回第一块");
+        assert_eq!(screen.index, 0, "从第一块往回走停在原地");
         screen.select_next(3);
         assert_eq!(screen.index, 1);
+        screen.select_next(3);
+        assert_eq!(screen.index, 2);
+        screen.select_next(3);
+        assert_eq!(screen.index, 2, "从末尾往前走停在原地");
+        screen.select_next(3);
+        assert_eq!(screen.index, 2);
         // 空列表不 panic，下标保持 0。
         screen.set_index(5, 0);
         assert_eq!(screen.index, 0);
@@ -1029,6 +1145,35 @@ mod tests {
         );
     }
 
+    /// FBNeo 自己会在 system 目录下建 `fbneo/{cheats,ips,romdata,samples}`。
+    /// 于是第二次开机时 `BIOS/fbneo` 就存在了，但里面**没有** `neogeo.zip`
+    /// （那个在 `BIOS/` 根上）。以前据此切到 `BIOS/fbneo`，NeoGeo 就成了
+    /// "没有 BIOS 的机台"：游戏能跑，但 `retro_serialize_size()` 恒为 0，
+    /// 存档与联机状态交换全部失效。
+    #[test]
+    fn an_auto_created_fbneo_folder_does_not_hide_the_bios_zip() {
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        std::fs::create_dir_all(root.join("BIOS")).unwrap();
+        std::fs::write(root.join("BIOS/neogeo.zip"), b"PK").unwrap();
+        // 核心第一次运行后自己建出来的目录，只有子文件夹，没有 BIOS。
+        for sub in ["cheats", "ips", "romdata", "samples"] {
+            std::fs::create_dir_all(root.join("BIOS/fbneo").join(sub)).unwrap();
+        }
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS")),
+            "有 BIOS 的那一层才是 system 目录"
+        );
+
+        // 真把 BIOS 放进 `BIOS/fbneo/` 了，就按旧的偏好用它。
+        std::fs::write(root.join("BIOS/fbneo/neogeo.zip"), b"PK").unwrap();
+        assert_eq!(
+            launch_plan(root, Platform::Neogeo, "mslug", "").system_dir,
+            Some(root.join("BIOS/fbneo"))
+        );
+    }
+
     #[test]
     fn arcade_and_neogeo_get_their_own_canvas() {
         let card = tempfile::tempdir().unwrap();
@@ -1047,6 +1192,7 @@ mod tests {
     #[test]
     fn core_missing_is_recorded_and_cleared_by_the_next_action() {
         let mut screen = attracted();
+        screen.free_play = true;
         screen.note_core_missing();
         assert!(screen.core_missing, "失败要留一行红字");
         // START 成功（FREE PLAY）就清掉。
@@ -1398,7 +1544,8 @@ mod tests {
     #[test]
     fn free_play_starts_without_a_credit() {
         let mut screen = attracted();
-        assert!(screen.free_play(), "默认 FREE PLAY");
+        screen.free_play = true;
+        assert!(screen.free_play(), "免费游玩已开");
         assert!(screen.start(), "FREE PLAY 下不投币也能开");
         match screen.stage {
             Stage::Attract { credits, .. } => assert_eq!(credits, 0, "FREE PLAY 不扣币"),
@@ -1462,7 +1609,7 @@ mod tests {
         let mut screen = ArcadeScreen::new(Platform::Arcade);
         assert!(screen.accepts_input(), "Main 收输入");
         assert_eq!(screen.credits(), 0);
-        assert!(screen.free_play(), "默认 FREE PLAY");
+        assert!(!screen.free_play(), "默认投币游玩");
 
         // 插卡：Dock + Inserting 全程不收输入，落定后（Attract）收。
         assert!(screen.insert(2));

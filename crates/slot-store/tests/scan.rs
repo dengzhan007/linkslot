@@ -216,3 +216,29 @@ fn a_quiet_scan_reads_the_library_without_writing_a_report() {
     assert_eq!(scan(d.path()).unwrap().len(), 1);
     assert!(d.path().join("linkSlot/Logs/slot-library.log").is_file());
 }
+
+#[test]
+#[ignore = "manual timing check on a 3400-file library"]
+fn cache_benchmark() {
+    let d = tmp_root();
+    for index in 0..3419 {
+        let folder = format!("Games/GBA/bench{:02}", index % 40);
+        let path = d.path().join(folder).join(format!("game-{index:04}.gba"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; 0x100]).unwrap();
+    }
+
+    let started = std::time::Instant::now();
+    let first = slot_store::scan_cached(d.path()).unwrap();
+    let first_ms = started.elapsed().as_secs_f64() * 1e3;
+
+    let started = std::time::Instant::now();
+    let second = slot_store::scan_cached(d.path()).unwrap();
+    let hit_ms = started.elapsed().as_secs_f64() * 1e3;
+
+    eprintln!(
+        "cache benchmark: full/cache-miss {first_ms:.1} ms, cache-hit {hit_ms:.1} ms, {} carts",
+        second.len()
+    );
+    assert_eq!(first.len(), second.len());
+}

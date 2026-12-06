@@ -212,7 +212,8 @@ fn the_coin_rate_limit_opens_after_the_window() {
 fn free_play_counts_coins_but_never_spends_them() {
     let mut screen = new_screen();
     to_attract(&mut screen);
-    assert!(screen.free_play(), "FREE PLAY 默认应当打开");
+    screen.free_play = true;
+    assert!(screen.free_play(), "免费游玩已开");
     assert_eq!(screen.credits(), 0);
     assert!(screen.start(), "FREE PLAY 下 0 枚币也应当能开始");
 

@@ -18,6 +18,10 @@ use crate::arcade::{bios_state, ArcadeStage, BiosState};
 pub const ARCADE_INI: &str = "Config/arcade.ini";
 /// `[settings]` 下唯一的可编辑项。
 pub const FREE_PLAY_KEY: &str = "free_play";
+/// 自动加载即时存档（默认关）。
+pub const AUTO_LOAD_KEY: &str = "auto_load";
+/// 退出游戏时保存即时存档（默认关）。
+pub const AUTO_SAVE_KEY: &str = "auto_save";
 /// 开局次数后缀：`<set>.launches`。
 pub const LAUNCHES_SUFFIX: &str = ".launches";
 /// 上次开局时间后缀：`<set>.last_played`。
@@ -102,6 +106,10 @@ pub struct SetRecord {
 pub struct Records {
     pub sets: BTreeMap<String, SetRecord>,
     pub free_play: bool,
+    /// 开局时自动载入这块板的即时存档。
+    pub auto_load: bool,
+    /// 退出游戏时把即时存档写回这块板。
+    pub auto_save: bool,
     /// `(section, key, value)`，原样保留。
     pub extras: Vec<(String, String, String)>,
 }
@@ -110,8 +118,11 @@ impl Default for Records {
     fn default() -> Records {
         Records {
             sets: BTreeMap::new(),
-            // 街机默认 FREE PLAY（与 `ArcadeScreen::free_play` 的默认一致）。
-            free_play: true,
+            // 街机默认投币（与 `ArcadeScreen::free_play` 的默认一致）。
+            free_play: false,
+            // 自动读档 / 退出存档默认都关：机台"开机即玩"，要不要续玩由玩家开。
+            auto_load: false,
+            auto_save: false,
             extras: Vec::new(),
         }
     }
@@ -180,6 +191,14 @@ pub fn records_from(text: &str) -> Records {
             records.free_play = value != "0";
             continue;
         }
+        if section == "settings" && key == AUTO_LOAD_KEY {
+            records.auto_load = value != "0";
+            continue;
+        }
+        if section == "settings" && key == AUTO_SAVE_KEY {
+            records.auto_save = value != "0";
+            continue;
+        }
         if section == "records" {
             if let Some(set) = key.strip_suffix(LAUNCHES_SUFFIX) {
                 records.sets.entry(set.to_string()).or_default().launches =
@@ -220,6 +239,14 @@ pub fn records_text(records: &Records) -> String {
         "{FREE_PLAY_KEY} = {}\n",
         if records.free_play { 1 } else { 0 }
     ));
+    out.push_str(&format!(
+        "{AUTO_LOAD_KEY} = {}\n",
+        if records.auto_load { 1 } else { 0 }
+    ));
+    out.push_str(&format!(
+        "{AUTO_SAVE_KEY} = {}\n",
+        if records.auto_save { 1 } else { 0 }
+    ));
     // 未知键按原 section 归组追加（同 section 连续出现，文件不会来回跳）。
     let sections: Vec<String> = {
         let mut names: Vec<String> = records
@@ -250,6 +277,8 @@ pub fn write_records(root: &Path, records: &Records) -> std::io::Result<()> {
     let mut merged = read_records(root);
     merged.sets = records.sets.clone();
     merged.free_play = records.free_play;
+    merged.auto_load = records.auto_load;
+    merged.auto_save = records.auto_save;
     if !records.extras.is_empty() {
         merged.extras = records.extras.clone();
     }
@@ -268,11 +297,20 @@ pub fn door_opens(stage: ArcadeStage) -> bool {
     stage == ArcadeStage::Main
 }
 
+/// `Overview` 页的三枚开关：免费游玩 / 自动加载存档 / 退出保存存档。
+pub const OVERVIEW_ROWS: usize = 3;
+pub const OVERVIEW_FREE_PLAY_ROW: usize = 0;
+pub const OVERVIEW_AUTO_LOAD_ROW: usize = 1;
+pub const OVERVIEW_AUTO_SAVE_ROW: usize = 2;
+/// `Board` 页只有一行可操作：关闭服务门。
+pub const BOARD_ROWS: usize = 1;
+pub const BOARD_CLOSE_ROW: usize = 0;
+
 /// 门的运行态。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ServiceState {
     pub page: ServicePage,
-    /// 有未保存改动（只有 FREE PLAY 会置真）。
+    /// 有未保存改动（三个开关或 DIP 会置真）。
     pub dirty: bool,
     /// 当前页的焦点行。
     pub focus: usize,
@@ -321,14 +359,20 @@ impl ServiceState {
         self.focus = (((self.focus as i32 + delta) % rows + rows) % rows) as usize;
     }
 
-    /// 当前页的可执行行数（只读页为 0）。
+    /// 当前页的可操作行数。只读信息不再进光标链：概览 3 个开关、基板 1 行
+    /// （关闭服务门）、DIP 有多少位多少行、BIOS / 核心 0 行。
     pub fn rows(&self) -> usize {
         match self.page {
-            ServicePage::Overview => 1, // FREE PLAY
-            ServicePage::Board => 1,    // 退板
+            ServicePage::Overview => OVERVIEW_ROWS,
+            ServicePage::Board => BOARD_ROWS,
             ServicePage::Dip => self.dips().map_or(0, |dips| dips.len()),
-            _ => 0,
+            ServicePage::Bios | ServicePage::Core => 0,
         }
+    }
+
+    /// 焦点这一行是不是可执行的（只读页没有焦点行）。
+    pub fn focus_is_actionable(&self) -> bool {
+        self.rows() > 0 && self.focus < self.rows()
     }
 
     /// 这块板的 DIP 开关值，一位一个开关。`None` = 还没启动过，核心还没报过
@@ -357,17 +401,24 @@ impl ServiceState {
         self.dirty = true;
     }
 
-    /// A：执行焦点行。返回 `true` 表示"要离开门"（退板）。
+    /// A：执行焦点行。返回 `true` 表示"要离开门"（关闭服务门）。
+    ///
+    /// 只读页（BIOS / 核心）没有焦点行，按 A **什么也不做**。
     pub fn activate(&mut self) -> bool {
         match self.page {
-            // 唯一可编辑项：FREE PLAY。翻转即 dirty。
+            // Overview 的三个开关：FREE PLAY / 自动读档 / 退出存档。翻转即 dirty。
             ServicePage::Overview => {
-                self.records.free_play = !self.records.free_play;
+                match self.focus {
+                    OVERVIEW_FREE_PLAY_ROW => self.records.free_play = !self.records.free_play,
+                    OVERVIEW_AUTO_LOAD_ROW => self.records.auto_load = !self.records.auto_load,
+                    OVERVIEW_AUTO_SAVE_ROW => self.records.auto_save = !self.records.auto_save,
+                    _ => return false,
+                }
                 self.dirty = true;
                 false
             }
-            // 退板：交给 app 关掉门并回 PCB 架。
-            ServicePage::Board => true,
+            // 关闭门：交给 app 保存并回 PCB 架。
+            ServicePage::Board => self.focus == BOARD_CLOSE_ROW,
             // DIP：翻焦点那一格开关。
             ServicePage::Dip => {
                 self.toggle_dip();
@@ -406,6 +457,11 @@ impl ServiceState {
         self.confirm
             .and_then(|choice| CONFIRM_CHOICES.iter().position(|c| *c == choice))
             .unwrap_or(0)
+    }
+
+    /// 确认框当前选中的第几项（`service_view` 用它画高亮，而不是复用行焦点）。
+    pub fn confirm_index(&self) -> usize {
+        self.confirm_at()
     }
 
     /// 确认框里按 A。返回 `Some(true/false)` = 是否保存后关闭；`None` = 留在门里。
@@ -463,6 +519,7 @@ mod tests {
         assert_eq!(clean.confirm, None);
 
         let mut dirty = state();
+        dirty.focus = OVERVIEW_FREE_PLAY_ROW;
         dirty.activate(); // 翻 FREE PLAY
         assert!(dirty.dirty);
         assert!(!dirty.request_close(), "有改动 → 先进确认");
@@ -485,13 +542,104 @@ mod tests {
 
         // 保存并关闭 → Some(true)。
         let mut save = state();
+        save.focus = OVERVIEW_FREE_PLAY_ROW;
         save.activate();
         save.request_close();
         assert_eq!(save.resolve_confirm(), Some(true));
     }
 
     #[test]
-    fn the_free_play_toggle_is_the_only_dirty_source() {
+    fn the_focus_walks_only_actionable_rows() {
+        let mut door = state();
+        assert_eq!(door.page, ServicePage::Overview);
+        assert_eq!(door.rows(), OVERVIEW_ROWS);
+        for want in [1usize, 2, 0] {
+            door.move_focus(1);
+            assert_eq!(door.focus, want, "Overview 光标走不动");
+        }
+        // 基板页只有一行：焦点不能离开「关闭服务门」。
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Board);
+        assert_eq!(door.rows(), BOARD_ROWS);
+        assert_eq!(door.focus, 0);
+        door.move_focus(1);
+        assert_eq!(door.focus, BOARD_CLOSE_ROW, "Board 只有一行");
+        // 只读页没有行，移焦点也不动。
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Bios);
+        assert_eq!(door.rows(), 0);
+        door.move_focus(1);
+        assert_eq!(door.focus, 0, "BIOS 页不该有焦点行");
+        door.next_page();
+        assert_eq!(door.page, ServicePage::Core);
+        assert_eq!(door.rows(), 0);
+    }
+
+    /// 基板页唯一的一行就是关闭服务门；按 A 离开门，但绝不置 dirty。
+    #[test]
+    fn the_board_page_closes_on_its_only_row() {
+        let mut door = state();
+        door.next_page(); // Board
+        assert_eq!(door.page, ServicePage::Board);
+        assert_eq!(door.rows(), BOARD_ROWS);
+        for row in 0..BOARD_ROWS {
+            door.focus = row;
+            assert_eq!(
+                door.activate(),
+                row == BOARD_CLOSE_ROW,
+                "第 {row} 行的 A 行为不对（只有关闭服务门该离开）"
+            );
+            assert!(!door.dirty, "基板页的 A 不该置 dirty");
+        }
+    }
+
+    /// Overview 的三枚开关各自只在自己那一行生效；每行都可执行。
+    #[test]
+    fn the_overview_switches_only_fire_on_their_own_row() {
+        let mut door = state();
+        for row in 0..OVERVIEW_ROWS {
+            door.focus = row;
+            let before = (
+                door.records.free_play,
+                door.records.auto_load,
+                door.records.auto_save,
+            );
+            door.activate();
+            let after = (
+                door.records.free_play,
+                door.records.auto_load,
+                door.records.auto_save,
+            );
+            match row {
+                OVERVIEW_FREE_PLAY_ROW => assert_eq!(
+                    (before.0, after.0),
+                    (!after.0, !before.0),
+                    "免费游玩该翻"
+                ),
+                OVERVIEW_AUTO_LOAD_ROW => {
+                    assert_eq!(after, (before.0, !before.1, before.2), "自动读档该翻")
+                }
+                OVERVIEW_AUTO_SAVE_ROW => {
+                    assert_eq!(after, (before.0, before.1, !before.2), "退出存档该翻")
+                }
+                _ => unreachable!("Overview 只有三枚开关"),
+            }
+            assert!(door.focus_is_actionable(), "第 {row} 行应当可执行");
+            assert!(door.dirty, "第 {row} 行翻转后应当置 dirty");
+            door.dirty = false;
+        }
+    }
+
+    #[test]
+    fn a_new_card_charges_per_credit_and_keeps_both_state_switches_off() {
+        let door = state();
+        assert!(!door.free_play(), "默认投币游玩");
+        assert!(!door.records.auto_load, "默认不自动读档");
+        assert!(!door.records.auto_save, "默认不在退出时存档");
+    }
+
+    #[test]
+    fn only_the_switches_and_dip_dirty_the_door() {
         let mut door = state();
         door.next_page();
         door.next_page();
@@ -507,11 +655,31 @@ mod tests {
         door.activate();
         assert!(!door.dirty);
 
-        // 唯一的 dirty 源：FREE PLAY。
+        // 三枚开关每一枚都能置 dirty。
         door.page = ServicePage::Overview;
+        for row in [OVERVIEW_FREE_PLAY_ROW, OVERVIEW_AUTO_LOAD_ROW, OVERVIEW_AUTO_SAVE_ROW] {
+            door.focus = row;
+            door.activate();
+            assert!(door.dirty, "第 {row} 行翻转后应当置 dirty");
+            door.dirty = false;
+        }
+    }
+
+    /// 确认框的高亮跟着 `move_confirm` 走，不能复用行焦点（行焦点在开门时已复位）。
+    #[test]
+    fn the_confirm_cursor_is_independent_of_the_row_focus() {
+        let mut door = state();
+        door.focus = OVERVIEW_AUTO_SAVE_ROW;
         door.activate();
-        assert!(door.dirty);
-        assert!(!door.free_play(), "默认 FREE PLAY 打开，翻一次就关掉");
+        assert!(!door.request_close());
+        assert_eq!(door.focus, 0, "打开确认时行焦点应当复位");
+        assert_eq!(door.confirm_index(), 0, "默认停在保存并关闭");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 1, "→ 应当到放弃");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 2, "→ 应当到取消");
+        door.move_confirm(1);
+        assert_eq!(door.confirm_index(), 0, "→ 从取消绕回保存并关闭");
     }
 
     #[test]
@@ -519,7 +687,9 @@ mod tests {
         let card = tempfile::tempdir().unwrap();
         let root = card.path();
         let mut records = Records::default();
-        records.free_play = false;
+        records.free_play = true;
+        records.auto_load = true;
+        records.auto_save = true;
         bump_launch(&mut records, "mslug", "2026-11-24T20:41:03");
         bump_launch(&mut records, "sf2", "2026-11-24T20:45:00");
         write_records(root, &records).unwrap();
@@ -529,6 +699,8 @@ mod tests {
         assert!(text.contains("[records]"));
         assert!(text.contains("[settings]"));
         assert!(text.contains("mslug.launches = 1"));
+        assert!(text.contains("auto_load = 1"), "{text}");
+        assert!(text.contains("auto_save = 1"), "{text}");
 
         let read = read_records(root);
         assert_eq!(read, records, "写→读必须完全相等");
@@ -537,7 +709,8 @@ mod tests {
         std::fs::write(records_path(root), b"\x00\xffnot an ini").unwrap();
         let broken = read_records(root);
         assert!(broken.sets.is_empty());
-        assert!(broken.free_play, "坏文件退回默认（FREE PLAY 开）");
+        assert!(!broken.free_play, "坏文件退回默认（投币游玩）");
+        assert!(!broken.auto_load && !broken.auto_save, "两个存档开关默认关");
     }
 
     #[test]

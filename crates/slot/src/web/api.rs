@@ -125,6 +125,9 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sync/run", sync_run),
     route!(Get, "/api/network", w_network_status),
     route!(Get, "/api/settings", w_settings_info),
+    route!(Get, "/api/link/trust", super::link_trust::list),
+    route!(Put, "/api/link/trust", super::link_trust::save_policy),
+    route!(Post, "/api/link/trust/entry", super::link_trust::save_entry),
     route!(Get, "/api/clock", clock_info),
     route!(Post, "/api/clock", clock_set),
     route!(Get, "/api/backdrops", super::backdrops::list),
@@ -547,10 +550,15 @@ fn settings_info(shared: &Shared) -> Response {
             "default_max_upload_mb": super::settings::DEFAULT_UPLOAD_MB,
             "min_upload_mb": super::settings::MIN_UPLOAD_MB,
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
+            // 单次请求（整包一次 POST）还有一道内存硬顶：分块上传不受它限制。
+            "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
             "upload_limit_bytes": shared.upload_limit(),
             "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
             "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
             "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+            // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
+            // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
+            "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -609,7 +617,19 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_force_time")
             })?),
         };
-        if language.is_none() && upload.is_none() && force_time.is_none() {
+        let fc_no_sprite_limit = match value.get("fc_no_sprite_limit") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| localized_error(shared, 400, "web_api.error.invalid_fc_sprite"))?,
+            ),
+        };
+        if language.is_none()
+            && upload.is_none()
+            && force_time.is_none()
+            && fc_no_sprite_limit.is_none()
+        {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
             let message = slot_i18n::t(
@@ -633,16 +653,22 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::linkcfg::write_clock_settings(&shared.root, &settings)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(on) = fc_no_sprite_limit {
+            slot_store::set_fc_no_sprite_limit(&shared.root, on)
+                .map_err(|error| Response::error(400, error))?;
+        }
         Ok(Response::json(
             200,
             json!({
                 "ok": true,
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
+                "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
                 "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
+                "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             }),
         ))
     })();

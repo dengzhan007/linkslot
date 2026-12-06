@@ -1,0 +1,11 @@
+{
+  "schema": 2,
+  "id": "arcade-link",
+  "name": "街机联机白名单",
+  "version": "2026.12.1",
+  "author": "linkSlot",
+  "description": "新增或屏蔽街机 2 人联机的白名单条目。更新这个 mod 即可增删游戏，不用重新刷程序。",
+  "enabled": true,
+  "order": 300,
+  "category": "config"
+}

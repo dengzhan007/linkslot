@@ -1,8 +1,10 @@
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Instant;
 
+use crate::cable::LinkMode;
 use crate::link_net::{Cancel, TcpLink, HOST_BOUND};
 use crate::link_radio::{self, LinkRole, RadioFail};
+use crate::link_wifi::HostAdvert;
 
 #[cfg(feature = "device")]
 pub const HOST_ADDR: &str = "10.42.0.1";
@@ -80,6 +82,9 @@ pub enum LinkFail {
     /// The other end cannot switch right now (read-only card, write in
     /// flight, one-cart card).
     PeerBusy,
+    /// This end kept failing to open its own listener: another copy is almost
+    /// certainly already hosting on the same port.
+    HostBusy,
 }
 
 impl LinkStep {
@@ -105,7 +110,7 @@ impl LinkStep {
 }
 
 impl LinkFail {
-    pub const SHOWN: [LinkFail; 8] = [
+    pub const SHOWN: [LinkFail; 9] = [
         LinkFail::Radio,
         LinkFail::NobodyCame,
         LinkFail::PeerVanished,
@@ -114,6 +119,7 @@ impl LinkFail {
         LinkFail::MissingRom,
         LinkFail::PeerMissingRom,
         LinkFail::PeerDeclined,
+        LinkFail::HostBusy,
     ];
 
     pub fn shown(self) -> Option<usize> {
@@ -132,12 +138,15 @@ impl LinkFail {
             LinkFail::PeerMissingRom => "对方没有这张卡",
             LinkFail::PeerDeclined => "对方没有切换",
             LinkFail::PeerBusy => "对方现在无法切换",
+            LinkFail::HostBusy => "端口被占用：这台机器上可能已经有一个主机在等待",
         }
     }
 }
 
 pub enum LinkProgress {
     At(LinkStep),
+    /// The WiFi discovery reply told us the host's mode before TCP connect.
+    Host(HostAdvert),
     Ready(TcpLink),
     Failed(LinkFail),
 }
@@ -184,7 +193,12 @@ impl RoomStarter {
         let flag = cancel.clone();
         std::thread::spawn(move || {
             let _ = tx.send(RoomProgress::At(LinkStep::Radio));
-            crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+            crate::link_wifi::advertise(
+                port.saturating_add(1),
+                flag.clone(),
+                LinkMode::Room,
+                4,
+            );
             let _ = tx.send(RoomProgress::At(LinkStep::Waiting));
             run_room_listener(tx, flag, release_rx, "0.0.0.0", port, Box::new(|| {}));
         });
@@ -257,6 +271,7 @@ impl RoomStarter {
     }
 
     pub fn cancel(&mut self) {
+        crate::link_log::debug("room starter: cancelled explicitly");
         self.done = true;
         self.cancel.cancel();
     }
@@ -264,6 +279,7 @@ impl RoomStarter {
 
 impl Drop for RoomStarter {
     fn drop(&mut self) {
+        crate::link_log::debug("room starter: dropped");
         self.cancel.cancel();
     }
 }
@@ -364,10 +380,17 @@ impl LinkStarter {
             ));
             let _ = tx.send(LinkProgress::At(LinkStep::Radio));
             let host = if role == LinkRole::Host {
-                crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+                crate::link_wifi::advertise(
+                    port.saturating_add(1),
+                    flag.clone(),
+                    LinkMode::Pair,
+                    2,
+                );
                 None
             } else {
-                let Some(ip) = crate::link_wifi::discover(port.saturating_add(1), &flag) else {
+                let Some((ip, advert)) =
+                    crate::link_wifi::discover(port.saturating_add(1), &flag)
+                else {
                     let fail = if flag.is_cancelled() {
                         LinkFail::Cancelled
                     } else {
@@ -381,9 +404,12 @@ impl LinkStarter {
                     return;
                 };
                 crate::link_log::debug(format!(
-                    "link wifi role={role:?}: host={ip} after {} ms",
+                    "link wifi role={role:?}: host={ip} mode={:?} capacity={} after {} ms",
+                    advert.mode,
+                    advert.capacity,
                     started.elapsed().as_millis()
                 ));
+                let _ = tx.send(LinkProgress::Host(advert));
                 Some(ip)
             };
             let _ = tx.send(LinkProgress::At(LinkStep::Waiting));

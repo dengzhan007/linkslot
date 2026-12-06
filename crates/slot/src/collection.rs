@@ -43,6 +43,15 @@ pub struct Status {
     pub errors: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ImportOutcome {
+    pub imported: usize,
+    pub skipped: usize,
+    /// Existing files with different content that were left alone; the caller
+    /// must keep the source pack when this is not empty.
+    pub conflicts: Vec<String>,
+}
+
 pub struct Upload {
     pub path: PathBuf,
     pub offset: u64,
@@ -743,6 +752,25 @@ pub fn import_zip(
     status: &Arc<Mutex<Status>>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    import_zip_into(root, zip_path, overwrite, status, cancel, None, None).map(|_| ())
+}
+
+/// Import one collection ZIP.
+///
+/// `base` is a destination sub-folder under `Games/<platform>/` (for packs put
+/// in `linkSlot/import/<platform>/<base>/`); it is applied only when the entry
+/// is not already inside that folder, so an exported package that carries its
+/// own sub-directory keeps its layout.  `expect` refuses a pack whose manifest
+/// names a different platform than the import folder.
+pub fn import_zip_into(
+    root: &Path,
+    zip_path: &Path,
+    overwrite: bool,
+    status: &Arc<Mutex<Status>>,
+    cancel: &Arc<AtomicBool>,
+    base: Option<&str>,
+    expect: Option<Platform>,
+) -> Result<ImportOutcome, String> {
     let file = fs::File::open(zip_path).map_err(|error| format!("打开合集失败：{error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("合集不是有效 ZIP：{error}"))?;
@@ -760,6 +788,33 @@ pub fn import_zip(
         return Err("不支持的合集格式".to_string());
     }
     let platform = platform(&manifest.platform).ok_or_else(|| "合集平台无效".to_string())?;
+    if let Some(expect) = expect {
+        if expect != platform {
+            return Err(format!(
+                "整合包机种是 {}，与所在文件夹 {} 不一致",
+                platform.dir_name(),
+                expect.dir_name()
+            ));
+        }
+    }
+    let base = match base {
+        Some(raw) => {
+            let text = raw.replace('\\', "/");
+            let text = text.trim_matches('/').to_string();
+            if !text.is_empty()
+                && text
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+            {
+                return Err("导入子目录无效".to_string());
+            }
+            (!text.is_empty()).then_some(text)
+        }
+        None => None,
+    };
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    let mut conflicts: Vec<String> = Vec::new();
     if let Ok(mut status) = status.lock() {
         status.platform = platform.dir_name().to_string();
         status.stage = "解压合集".to_string();
@@ -776,6 +831,7 @@ pub fn import_zip(
         let Some(relative) = allowed_entry(entry.name(), platform) else {
             continue;
         };
+        let relative = rebase_entry(relative, platform, base.as_deref());
         let full_name = entry.name().replace('\\', "/");
         entries.push((index, relative, full_name));
     }
@@ -831,6 +887,7 @@ pub fn import_zip(
         if duplicate_roms.contains(&relative)
             || (!relative.starts_with("Games/") && mentions_stem(&relative, &duplicate_stems))
         {
+            skipped += 1;
             bump(status, |status| {
                 status.done += 1;
                 status.skipped += 1;
@@ -846,6 +903,8 @@ pub fn import_zip(
         })?;
         if target.exists() && !overwrite {
             written_hashes.remove(&relative.to_string_lossy().replace('\\', "/"));
+            conflicts.push(relative.to_string_lossy().replace('\\', "/"));
+            skipped += 1;
             bump(status, |status| {
                 status.done += 1;
                 status.skipped += 1;
@@ -875,11 +934,14 @@ pub fn import_zip(
             Ok(size)
         })();
         match result {
-            Ok(size) => bump(status, |status| {
-                status.done += 1;
-                status.imported += 1;
-                status.bytes += size;
-            }),
+            Ok(size) => {
+                imported += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.imported += 1;
+                    status.bytes += size;
+                });
+            }
             Err(error) => {
                 let _ = fs::remove_file(&temp);
                 return Err(error);
@@ -888,9 +950,17 @@ pub fn import_zip(
     }
 
     if let Some(mut metadata) = manifest.metadata {
+        metadata.rom = rebase_entry(
+            PathBuf::from(&metadata.rom),
+            platform,
+            base.as_deref(),
+        )
+        .to_string_lossy()
+        .replace('\\', "/");
         let duplicate = entry_stem(Path::new(&metadata.rom))
             .is_some_and(|stem| duplicate_stems.contains(&stem));
-        if duplicate {
+        let conflicted = conflicts.iter().any(|path| path == &metadata.rom);
+        if duplicate || conflicted {
             bump(status, |status| status.skipped += 1);
         } else {
             let rom = Path::new(&metadata.rom);
@@ -956,7 +1026,36 @@ pub fn import_zip(
             let _ = cart_meta::set_sha256(root, &cart.rom, digest, *size, mtime);
         }
     }
-    Ok(())
+    Ok(ImportOutcome {
+        imported,
+        skipped,
+        conflicts,
+    })
+}
+
+/// Put a `Games/<platform>/...` entry into the import sub-folder unless it is
+/// already inside it.  Other libraries (Labels, Info, Saves…) keep the path the
+/// package names; assets are looked up by stem, not by folder.
+fn rebase_entry(relative: PathBuf, platform: Platform, base: Option<&str>) -> PathBuf {
+    let Some(base) = base else {
+        return relative;
+    };
+    if base.is_empty() {
+        return relative;
+    }
+    let text = relative.to_string_lossy().replace('\\', "/");
+    let parts: Vec<&str> = text.split('/').collect();
+    if parts.len() < 3
+        || parts[0] != "Games"
+        || !parts[1].eq_ignore_ascii_case(platform.dir_name())
+    {
+        return relative;
+    }
+    let rest = parts[2..].join("/");
+    if rest == base || rest.starts_with(&format!("{base}/")) {
+        return relative;
+    }
+    PathBuf::from(format!("Games/{}/{base}/{rest}", platform.dir_name()))
 }
 
 fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
@@ -1234,6 +1333,117 @@ mod tests {
             "same content under a different path was copied again"
         );
         assert_eq!(third.lock().unwrap().duplicates, 1);
+    }
+
+    #[test]
+    fn an_import_base_moves_flat_games_into_the_dropped_folder() {
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir_all(source.path().join("Games/GBA")).unwrap();
+        fs::write(source.path().join("Games/GBA/Test.gba"), b"rom").unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(
+            source.path(),
+            "Games/GBA/Test.gba",
+            &status,
+            &cancel,
+        )
+        .unwrap();
+
+        let card = tempfile::tempdir().unwrap();
+        let outcome = import_zip_into(
+            card.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            Some("动作游戏"),
+            Some(Platform::Gba),
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 1);
+        assert_eq!(
+            fs::read(card.path().join("Games/GBA/动作游戏/Test.gba")).unwrap(),
+            b"rom"
+        );
+
+        // A different existing file is a conflict: the source pack stays.
+        let conflict = tempfile::tempdir().unwrap();
+        fs::create_dir_all(conflict.path().join("Games/GBA/动作游戏")).unwrap();
+        fs::write(
+            conflict.path().join("Games/GBA/动作游戏/Test.gba"),
+            b"other",
+        )
+        .unwrap();
+        let outcome = import_zip_into(
+            conflict.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            Some("动作游戏"),
+            Some(Platform::Gba),
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 0);
+        assert_eq!(
+            outcome.conflicts,
+            vec!["Games/GBA/动作游戏/Test.gba".to_string()]
+        );
+        assert_eq!(
+            fs::read(conflict.path().join("Games/GBA/动作游戏/Test.gba")).unwrap(),
+            b"other"
+        );
+
+        // The drop folder cannot smuggle in another platform.
+        let error = import_zip_into(
+            card.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            None,
+            Some(Platform::Fc),
+        )
+        .unwrap_err();
+        assert!(error.contains("不一致"), "{error}");
+    }
+
+    #[test]
+    fn a_pack_that_already_carries_the_base_does_not_nest_twice() {
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir_all(source.path().join("Games/GBA/动作游戏")).unwrap();
+        fs::write(
+            source.path().join("Games/GBA/动作游戏/Test.gba"),
+            b"rom",
+        )
+        .unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(
+            source.path(),
+            "Games/GBA/动作游戏/Test.gba",
+            &status,
+            &cancel,
+        )
+        .unwrap();
+
+        let card = tempfile::tempdir().unwrap();
+        import_zip_into(
+            card.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            Some("动作游戏"),
+            Some(Platform::Gba),
+        )
+        .unwrap();
+        assert!(card.path().join("Games/GBA/动作游戏/Test.gba").is_file());
+        assert!(!card
+            .path()
+            .join("Games/GBA/动作游戏/动作游戏/Test.gba")
+            .exists());
     }
 
     fn mutate_manifest_hash(source: &Path, target: &Path) {

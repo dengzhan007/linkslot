@@ -469,25 +469,18 @@ fn link_while_linked_opens_the_page_and_ending_it_asks_first() {
         a.link_active(),
         "联机 dropped a running link without asking"
     );
-    let (title, rows, _) = a
-        .utility_text()
+    let view = a
+        .room_panel_view()
         .expect("联机 while linked did not open the link page");
-    assert_eq!(title, "联机管理");
-    assert!(rows.iter().any(|row| row == "断开联机"), "{rows:?}");
+    assert_eq!(view.title, "双人联机");
+    assert_eq!(view.capacity, 2);
     assert!(
         !a.link_popup_open(),
         "the page raised the end question by itself"
     );
 
-    // 断开联机 is still a question, not an instant drop.
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    // The page opens at the status row; walk down to 断开联机.
-    let at = a.utility_text().map(|(_, _, at)| at).unwrap_or(0);
-    down(&mut a, stop - at);
-    a.apply(Action::GbaDown(Btn::A));
+    // Y on the 2P room page is still a question, not an instant drop.
+    a.apply(Action::GbaDown(Btn::Y));
     assert!(
         a.link_active() && a.link_popup_open(),
         "断开联机 dropped the peer without a confirmation"
@@ -617,15 +610,15 @@ fn the_eject_at_the_end_of_the_hold_takes_the_prompt_with_it() {
 }
 
 #[test]
-fn a_one_cart_card_never_promises_an_exit_it_would_refuse() {
+fn a_one_cart_card_still_offers_the_exit_prompt() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut a = playing(d.path(), "Emerald");
 
     a.apply(Action::QuickMenu);
     a.update(0.6);
     assert!(
-        a.hold_exit().is_none(),
-        "the prompt offered an exit a one-cart card refuses"
+        a.hold_exit().is_some(),
+        "a single-cart library still has a shelf to return to"
     );
 }
 

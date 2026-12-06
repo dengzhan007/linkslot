@@ -59,6 +59,14 @@ pub fn stamp() -> [u8; 3] {
 pub fn gold() -> [u8; 3] {
     crate::slot_chrome::theme().gold
 }
+/// The success green shared by the link status, room panel and service door.
+pub fn success() -> [u8; 3] {
+    [0x5B, 0xD6, 0xA2]
+}
+/// The quiet grey used by the quick-menu page coordinate (`#74747C`).
+pub fn meta() -> [u8; 3] {
+    [0x74, 0x74, 0x7C]
+}
 pub fn bar() -> [u8; 4] {
     crate::slot_chrome::theme().bar
 }

@@ -22,6 +22,9 @@ pub struct MockCore {
     rotation: Option<u32>,
     /// The masks the last frame was run with, so tests can see four ports.
     last_pads: [ButtonMask; 4],
+    /// Bytes `serialize` produces.  The real mGBA pair state is ~1 MB; a test
+    /// that moves it through a real socket needs more than the default 8 bytes.
+    state_bytes: usize,
 }
 
 impl Default for MockCore {
@@ -40,6 +43,7 @@ impl MockCore {
             skip_next: false,
             rotation: None,
             last_pads: [ButtonMask::default(); 4],
+            state_bytes: 8,
         };
         c.render();
         c
@@ -48,6 +52,13 @@ impl MockCore {
     /// Pretend the core asked the frontend for this rotation at load.
     pub fn with_rotation(mut self, rotation: u32) -> Self {
         self.rotation = Some(rotation);
+        self
+    }
+
+    /// How many bytes this core's save state occupies.  The mGBA two-console
+    /// pair is ~1 MB, which crosses the transport in 60002-byte frames.
+    pub fn with_state_bytes(mut self, bytes: usize) -> Self {
+        self.state_bytes = bytes.max(8);
         self
     }
 
@@ -142,13 +153,23 @@ impl RetroCore for MockCore {
     }
 
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
-        Ok(self.frame.to_le_bytes().to_vec())
+        let mut state = vec![0u8; self.state_bytes];
+        state[..8].copy_from_slice(&self.frame.to_le_bytes());
+        Ok(state)
     }
 
     fn unserialize(&mut self, data: &[u8]) -> Result<(), CoreError> {
         let bytes: [u8; 8] = data
-            .try_into()
-            .map_err(|_| CoreError::State(format!("expected 8 bytes, got {}", data.len())))?;
+            .get(..8)
+            .and_then(|head| head.try_into().ok())
+            .filter(|_| data.len() == self.state_bytes)
+            .ok_or_else(|| {
+                CoreError::State(format!(
+                    "expected {} bytes, got {}",
+                    self.state_bytes,
+                    data.len()
+                ))
+            })?;
         self.frame = u64::from_le_bytes(bytes);
         self.audio.clear();
         self.render();

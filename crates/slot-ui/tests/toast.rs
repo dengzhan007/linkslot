@@ -35,6 +35,7 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::NeedsGpsp,
             Toast::NoLink,
             Toast::CoreNoLink,
+            Toast::TransferUnsupported,
             Toast::CoreMissing,
             Toast::PacksChanged,
             Toast::LinkEnded,
@@ -54,7 +55,6 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::LogDebug,
             Toast::LogDebugFailed,
             Toast::Duplicate,
-            Toast::UpgradeNoPackage,
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );

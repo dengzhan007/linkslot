@@ -41,10 +41,16 @@ impl Compositor {
     pub fn new(surface: &dyn Surface) -> Result<Self, GfxError> {
         crate::gl::load(surface);
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
-        let bezel_prog = crate::shaders::program(BLIT_VERT, BEZEL_FRAG)?;
+        let bezel_prog = match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe { gl::DeleteProgram(blit) };
+                return Err(e);
+            }
+        };
         let tex = crate::gl::texture(OUT_W, OUT_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::RGBA, None);
+        let mut fbo = 0;
         unsafe {
-            let mut fbo = 0;
             gl::GenFramebuffers(1, &mut fbo);
             gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
             gl::FramebufferTexture2D(
@@ -80,6 +86,25 @@ impl Compositor {
                 1.0,
             );
 
+            // The passes own GL objects with their own `Drop`; if either
+            // fails the already-made fbo/tex/programs have no owner yet, so
+            // free them by hand before the error leaves this function.
+            let game = match GamePass::new() {
+                Ok(g) => g,
+                Err(e) => {
+                    Self::release(fbo, tex, blit, bezel_prog);
+                    return Err(e);
+                }
+            };
+            let sprites = match Sprites::new() {
+                Ok(s) => s,
+                Err(e) => {
+                    drop(game);
+                    Self::release(fbo, tex, blit, bezel_prog);
+                    return Err(e);
+                }
+            };
+
             Ok(Compositor {
                 fbo,
                 tex,
@@ -93,8 +118,8 @@ impl Compositor {
                 lift: 1.0,
                 screen: 0.0,
                 quad: Quad::new(),
-                game: GamePass::new()?,
-                sprites: Sprites::new()?,
+                game,
+                sprites,
                 bezel_prog,
                 u_bezel_gain,
                 u_bezel_alpha,
@@ -102,6 +127,18 @@ impl Compositor {
                 turn: None,
             })
         }
+    }
+
+    unsafe fn release(
+        fbo: gl::types::GLuint,
+        tex: gl::types::GLuint,
+        blit: gl::types::GLuint,
+        bezel: gl::types::GLuint,
+    ) {
+        gl::DeleteFramebuffers(1, &fbo);
+        gl::DeleteTextures(1, &tex);
+        gl::DeleteProgram(blit);
+        gl::DeleteProgram(bezel);
     }
 
     pub fn set_panel_turn(&mut self, panel: (u32, u32), ccw: bool) -> Result<(), GfxError> {
@@ -241,12 +278,22 @@ impl Compositor {
         self.game.set_source_rect(rect);
     }
 
+    /// Optional output rectangle for the game picture (arcade launch zoom).
+    pub fn set_game_target_rect(&mut self, rect: Option<[f32; 4]>) {
+        self.game.set_target_rect(rect);
+    }
+
     pub fn set_shake(&mut self, dx: f32) {
         self.shake = dx;
     }
 
     pub fn read_default_frame(&self, window: (u32, u32)) -> Vec<u8> {
         let (w, h) = window;
+        // A minimised (or just-resized-to-zero) Windows surface reports 0×0;
+        // `chunks_exact(0)` would panic in the middle of a screenshot.
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
         let stride = w as usize * 4;
         let mut buf = vec![0u8; stride * h as usize];
         unsafe {

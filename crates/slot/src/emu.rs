@@ -74,6 +74,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(2);
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a four-pad room may stay un-armed (a seat not primed or not
+/// ready) before both ends treat the shared cable as lost.  Generous: a joiner
+/// loading a fresh cart legitimately sits in `Waiting` for seconds.
+const ROOM_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Speed {
     Paused,
@@ -113,7 +118,7 @@ enum Cmd {
     Sav(Sender<Option<Vec<u8>>>),
     Thumb(Sender<Option<Vec<u8>>>),
     BeginLink(u16, Box<dyn LinkChannel>),
-    EndLink,
+    EndLink(Option<Sender<()>>),
     BeginCable(u8, Box<dyn LinkChannel>, cable::Pairing),
     /// Turn the Famicom's P3/P4 ports on after the core is already loaded.
     FourPlayer(bool),
@@ -125,7 +130,18 @@ enum Cmd {
         capacity: u8,
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
+        frame: u64,
     },
+    /// Add one late seat to the already running host room, snapshotting the
+    /// core at the room's current frame.
+    RoomAddSeat {
+        seat: u8,
+        transport: Box<dyn LinkChannel>,
+        reply: Sender<Result<u64, String>>,
+    },
+    /// Send one session-level packet (the room roster) to every room seat.
+    /// Fire-and-forget: the host never waits for the joiners.
+    RoomBroadcast(Vec<u8>),
     /// Hand the socket back to the session, which keeps it between games.
     ReleaseTransport(Sender<Option<Box<dyn LinkChannel>>>),
     SetOption(String, String),
@@ -143,6 +159,16 @@ impl RoomRuntime {
         match self {
             RoomRuntime::Host(room) => room.armed(),
             RoomRuntime::Client(room) => room.armed(),
+        }
+    }
+
+    /// Say goodbye on every room wire and wait for the wires to take it.
+    /// `ROOM_END` for a host, `ROOM_LEAVE` for a joiner: the room is dropped
+    /// right after, and a dropped wire only shuts its socket down.
+    fn say_goodbye(&mut self) {
+        match self {
+            RoomRuntime::Host(room) => room.say_goodbye(),
+            RoomRuntime::Client(room) => room.say_goodbye(),
         }
     }
 }
@@ -172,12 +198,30 @@ struct Shared {
     /// One end lost frame lockstep and asked both ends to re-arm the cable.
     link_resync: AtomicBool,
     linked: AtomicU64,
+    /// Game bytes the netpacket link has carried so far.  The cross-version
+    /// probe reads these to tell "the two games are talking" from "both sides
+    /// are still in their own menus" — a cross-version link has no other
+    /// evidence of progress.
+    link_rx: AtomicU64,
+    link_tx: AtomicU64,
     peer_ended: AtomicBool,
     bios_mismatch: AtomicBool,
+    /// The newest room roster a joiner received from the host, waiting for the
+    /// session to repaint its room page.
+    room_roster: Mutex<Option<Vec<u8>>>,
+    /// Device names joiners sent to a room host, waiting for the session.
+    room_names: Mutex<Vec<(u8, String)>>,
     /// The two ends say they are different machines, cores or games. Simpler
     /// than `bios_mismatch` for a machine that has no BIOS to disagree about.
     peer_mismatch: AtomicBool,
     driven: AtomicBool,
+    /// Log a video/state signature every two seconds: set when a two-machine
+    /// link wants the lockstep watchdog on (arcade), never for solo play.
+    link_probe: AtomicBool,
+    /// The latest save-state signature, and the cable frame it belongs to.
+    /// Both ends number cable frames the same way, so the two can be compared.
+    sig_frame: AtomicU64,
+    sig_value: AtomicU64,
     locked: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
@@ -187,6 +231,14 @@ struct Shared {
     /// Set while the open cable is armed (both ends restored); the session
     /// only lifts its handshake pause once this is true.
     link_armed: AtomicBool,
+    /// How far the current save-state hand-over has got: bytes the host's
+    /// socket actually wrote, or state bytes the joiner's cable accepted.  The
+    /// session keeps the pair paused while this grows and only gives up when it
+    /// stops, so a slow 1 MB GBA hand-over is not mistaken for a dead pair.
+    link_state_progress: AtomicU64,
+    /// Frames the pair cable has accepted, for the hand-over timeout log: it
+    /// separates "the state never arrived" from "nothing at all arrived".
+    link_frames_in: AtomicU64,
     /// What the other end said it was, for the link page to show.
     peer: Mutex<Option<cable::Hello>>,
     clock: Mutex<Clock>,
@@ -293,15 +345,24 @@ impl EmuHandle {
             room_seat_lost: AtomicU8::new(0),
             link_resync: AtomicBool::new(false),
             linked: AtomicU64::new(0),
+            link_rx: AtomicU64::new(0),
+            link_tx: AtomicU64::new(0),
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
+            room_roster: Mutex::new(None),
+            room_names: Mutex::new(Vec::new()),
             peer_mismatch: AtomicBool::new(false),
             driven: AtomicBool::new(false),
+        link_probe: AtomicBool::new(false),
+        sig_frame: AtomicU64::new(0),
+        sig_value: AtomicU64::new(0),
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
             controls: Mutex::new(Vec::new()),
             link_armed: AtomicBool::new(false),
+            link_state_progress: AtomicU64::new(0),
+            link_frames_in: AtomicU64::new(0),
             peer: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -368,6 +429,16 @@ impl EmuHandle {
         self.shared.linked.load(Ordering::Relaxed)
     }
 
+    /// `(received, sent)`: game bytes the netpacket link (gpSP/armGBA) carried
+    /// since it opened.  Zero on the lockstep cable, which keeps its own
+    /// counters elsewhere.
+    pub fn link_bytes(&self) -> (u64, u64) {
+        (
+            self.shared.link_rx.load(Ordering::Relaxed),
+            self.shared.link_tx.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn link_lost(&self) -> bool {
         self.shared.link_lost.load(Ordering::Relaxed)
     }
@@ -409,9 +480,11 @@ impl EmuHandle {
     pub fn release_transport(&self) -> Option<Box<dyn LinkChannel>> {
         let (tx, rx) = channel();
         request(&self.cmds, &self.shared, Cmd::ReleaseTransport(tx));
-        rx.recv_timeout(Duration::from_millis(500))
-            .ok()
-            .flatten()
+        // The worker answers between commands; a big `unserialize` of a freshly
+        // received room state can hold it for a second. 500 ms used to drop the
+        // socket here while the worker still held it, leaving a half-dead
+        // session whose keepalive then quietly stopped.
+        rx.recv_timeout(Duration::from_millis(2000)).ok().flatten()
     }
 
     /// Session frames the worker saw while a cable was open.
@@ -424,10 +497,41 @@ impl EmuHandle {
         std::mem::take(&mut *controls)
     }
 
+    /// The newest room roster a joiner received, if the session has not taken it.
+    pub fn take_room_roster(&self) -> Option<Vec<u8>> {
+        self.shared
+            .room_roster
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    /// Device names room joiners sent to the host since the last poll.
+    pub fn take_room_names(&self) -> Vec<(u8, String)> {
+        let mut names = self
+            .shared
+            .room_names
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *names)
+    }
+
     /// Both ends are ready: the joiner has the host's state and the host has
     /// the joiner's ready. The session holds the pause until this is true.
     pub fn link_armed(&self) -> bool {
         self.shared.link_armed.load(Ordering::Relaxed)
+    }
+
+    /// Bytes of the current save-state hand-over that have actually moved.
+    /// Grows while the host writes to its socket or the joiner accepts chunks;
+    /// the session uses it to tell a slow link from a dead one.
+    pub fn link_state_progress(&self) -> u64 {
+        self.shared.link_state_progress.load(Ordering::Relaxed)
+    }
+
+    /// Frames the pair cable has accepted so far.
+    pub fn link_frames_in(&self) -> u64 {
+        self.shared.link_frames_in.load(Ordering::Relaxed)
     }
 
     pub fn begin_link(&self, client_id: u16, transport: Box<dyn LinkChannel>) {
@@ -465,6 +569,18 @@ impl EmuHandle {
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
     ) {
+        self.begin_room_client_at(seat, capacity, pairing, transport, 0);
+    }
+
+    /// A late joiner starts at the frame announced by the host.
+    pub fn begin_room_client_at(
+        &self,
+        seat: u8,
+        capacity: u8,
+        pairing: cable::Pairing,
+        transport: Box<dyn LinkChannel>,
+        frame: u64,
+    ) {
         request(
             &self.cmds,
             &self.shared,
@@ -473,12 +589,57 @@ impl EmuHandle {
                 capacity,
                 pairing,
                 transport,
+                frame,
             },
         );
     }
 
+    /// Add a late seat to a running host room.  Returns the host frame at
+    /// which the new seat must start.
+    pub fn add_room_seat(
+        &self,
+        seat: u8,
+        transport: Box<dyn LinkChannel>,
+    ) -> Option<Result<u64, String>> {
+        let (tx, rx) = channel();
+        if !request(
+            &self.cmds,
+            &self.shared,
+            Cmd::RoomAddSeat {
+                seat,
+                transport,
+                reply: tx,
+            },
+        ) {
+            return None;
+        }
+        answer(rx, "room seat")
+    }
+
+    /// Send one session-level packet (the room roster) to every room seat.
+    /// Fire-and-forget: nothing is awaited and a miss is fixed by the next
+    /// roster change, so the host's frame loop never stalls on it.
+    pub fn broadcast_room(&self, packet: &[u8]) {
+        request(
+            &self.cmds,
+            &self.shared,
+            Cmd::RoomBroadcast(packet.to_vec()),
+        );
+    }
+
+    /// Close the cable/room, waiting (briefly) for the worker to say goodbye on
+    /// the wires first.  The session takes the radio down right after this
+    /// returns, and a goodbye that is still in the socket's queue when the
+    /// radio goes would never reach the joiners.
     pub fn end_link(&self) {
-        request(&self.cmds, &self.shared, Cmd::EndLink);
+        let (tx, rx) = channel();
+        if !request(&self.cmds, &self.shared, Cmd::EndLink(Some(tx))) {
+            return;
+        }
+        // A worker busy with a large unserialize can be late; the goodbye is
+        // small, so a short bound is enough and a missed ack must not wedge the
+        // caller (the room watchdog is the backstop).
+        let _ = rx.recv_timeout(Duration::from_millis(400));
     }
 
     pub fn enable_four_player(&self, on: bool) {
@@ -498,6 +659,20 @@ impl EmuHandle {
     pub fn set_driven(&self, driven: bool) {
         self.shared.driven.store(driven, Ordering::Relaxed);
         self.shared.clocked.notify_all();
+    }
+
+    /// The save-state signature this end last recorded, with its cable frame.
+    pub fn state_sig(&self) -> Option<(u64, u64)> {
+        let frame = self.shared.sig_frame.load(Ordering::Relaxed);
+        let value = self.shared.sig_value.load(Ordering::Relaxed);
+        (frame != 0 && value != 0).then_some((frame, value))
+    }
+
+    /// Turn the lockstep watchdog on while a two-machine link runs: it logs a
+    /// video/state signature every two seconds so the two ends' logs can be
+    /// diffed for a divergence.
+    pub fn set_link_probe(&self, on: bool) {
+        self.shared.link_probe.store(on, Ordering::Relaxed);
     }
 
     pub fn locked(&self) -> bool {
@@ -876,24 +1051,103 @@ impl Worker {
         let mut cable: Option<Cable> = None;
         let mut room: Option<RoomRuntime> = None;
         let mut room_armed = false;
+        // When the room last reported `Waiting` on a step. The room refuses
+        // to step until every seat is primed and ready; if that never
+        // happens (a frame lost during assembly, a peer stuck on its menu)
+        // the old code waited forever with both screens frozen.
+        let mut room_wait = None::<Instant>;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_tx = 0u32;
         let mut cable_rx = 0u32;
         let mut cable_waits = 0u32;
         let mut hello_resent = Instant::now();
+        let mut state_resent = Instant::now();
+        let mut state_written_seen = 0u64;
+        let mut state_written_base = 0u64;
+        let mut cable_alive = false;
+        let mut state_resends = 0u8;
         let mut cable_said = Instant::now();
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
+        // The last few state signatures we sent, so a peer's signature for the
+        // same frame can be compared after it arrives.
+        const SIG_HISTORY: usize = 8;
+        let mut sig_history: std::collections::VecDeque<(u64, u64)> =
+            std::collections::VecDeque::with_capacity(SIG_HISTORY);
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
+            // How far a save-state hand-over has got: bytes the host's socket
+            // actually wrote, or chunks the joiner's cable accepted.  The
+            // session samples this instead of a fixed clock, so a slow (but
+            // moving) 1 MB GBA hand-over is not mistaken for a dead pair.
+            let state_progress = transport
+                .as_ref()
+                .map(|wire| wire.state_bytes_out())
+                .unwrap_or(0)
+                .max(cable.as_ref().map(|c| c.state_bytes_in()).unwrap_or(0));
+            self.shared
+                .link_state_progress
+                .store(state_progress, Ordering::Relaxed);
+            self.shared.link_frames_in.store(
+                cable
+                    .as_ref()
+                    .map(|cable| cable.frames_in())
+                    .unwrap_or(0),
+                Ordering::Relaxed,
+            );
+            // A fresh cable (or a re-attach) must not inherit the previous
+            // one's resend/pause timers.
+            let cable_now = cable.is_some();
+            if cable_now && !cable_alive {
+                state_resent = Instant::now();
+                state_written_seen = transport
+                    .as_ref()
+                    .map(|wire| wire.state_bytes_out())
+                    .unwrap_or(0);
+                state_written_base = state_written_seen;
+            }
+            cable_alive = cable_now;
+            // A command may have started or stopped the room runtime on this
+            // very iteration; a stale wait timer must not make the next
+            // `Waiting` look overdue.
+            if room.is_none() {
+                room_wait = None;
+            }
             if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
                 if let Some(cheevos) = cheevos.as_mut() {
                     cheevos.reset();
+                }
+            }
+            // Session-level room traffic: names a joiner sent to the host, and
+            // the roster the host sent to a joiner.  The room runtime owns the
+            // transports, so it surfaces them here and the session polls the
+            // shared slots.  Nothing is answered.
+            if let Some(runtime) = room.as_mut() {
+                match runtime {
+                    RoomRuntime::Host(host) => {
+                        let names = host.take_names();
+                        if !names.is_empty() {
+                            self.shared
+                                .room_names
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .extend(names);
+                        }
+                    }
+                    RoomRuntime::Client(client) => {
+                        if let Some(packet) = client.take_roster() {
+                            *self
+                                .shared
+                                .room_roster
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = Some(packet);
+                        }
+                    }
                 }
             }
 
@@ -974,6 +1228,38 @@ impl Worker {
                                 crate::link_log::debug(
                                     "cable: resending our hello (the peer has not answered yet)",
                                 );
+                            }
+                        }
+                        // A state transfer is a handful of large packets; if the
+                        // peer never answers READY, repeat the same packets rather
+                        // than leaving the pair stuck at frame 0.  Only after the
+                        // first full state has been written: at 60 KB/s a 1 MB GBA
+                        // pair state takes ~17 s, and the old fixed 3 s repeat
+                        // restarted it from chunk 0 every time.
+                        let written = t.state_bytes_out();
+                        if written != state_written_seen {
+                            state_written_seen = written;
+                            state_resent = Instant::now();
+                        }
+                        let total: u64 = c
+                            .state_packets_to_resend()
+                            .iter()
+                            .map(|p| p.len() as u64)
+                            .sum();
+                        let first_send_done =
+                            total > 0 && written.saturating_sub(state_written_base) >= total;
+                        if c.player() == 0 && !c.peer_ready() && first_send_done {
+                            if state_resent.elapsed() >= Duration::from_millis(3000) {
+                                if state_resends < 4 && !c.state_packets_to_resend().is_empty() {
+                                    for p in c.state_packets_to_resend() {
+                                        t.send(NETPACKET_RELIABLE, p);
+                                    }
+                                    state_resends += 1;
+                                    state_resent = Instant::now();
+                                    crate::link_log::debug(format!(
+                                        "cable: resent the host state ({state_resends})"
+                                    ));
+                                }
                             }
                         }
                         if !drop_link && !waiting_for_hello {
@@ -1058,6 +1344,11 @@ impl Worker {
             }
             core.pump_link();
             flush_outbound(&mut transport, &link);
+            // Cached for the session's probe: two atomic stores a frame is
+            // cheaper than the session asking through a channel.
+            let (link_rx, link_tx) = link.bytes();
+            self.shared.link_rx.store(link_rx, Ordering::Relaxed);
+            self.shared.link_tx.store(link_tx, Ordering::Relaxed);
 
             let speed = self.speed();
             self.shared.observed.store(speed as u8, Ordering::Release);
@@ -1091,6 +1382,11 @@ impl Worker {
                 Speed::Normal => 1,
                 Speed::Fast => self.shared.fast_steps.load(Ordering::Relaxed),
             };
+            // A paused or rewinding pass never consults the room runtime;
+            // the watchdog must not age while nobody is waiting on a step.
+            if rewinding || ceiling == 0 {
+                room_wait = None;
+            }
             if rewinding {
                 if let Some(state) = rewind.pop() {
                     // P2: achievement runtime reset point (rewind).
@@ -1147,6 +1443,7 @@ impl Worker {
                         match runtime {
                             RoomRuntime::Host(room) => match room.step(&mut *core, input) {
                                 HostStep::Ran { frame, pads } => {
+                                    room_wait = None;
                                     let linked =
                                         self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
                                     if linked % 60 == 0 {
@@ -1159,9 +1456,24 @@ impl Worker {
                                 HostStep::Waiting => {
                                     room_waiting = true;
                                     stalled = true;
+                                    // A room that cannot arm in time is lost, not
+                                    // merely slow: without this the screens stayed
+                                    // frozen forever when a prime frame went missing.
+                                    match room_wait {
+                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
+                                        Some(_) => {
+                                            crate::link_log::warn(
+                                                "room: the host never saw every seat arm; ending the wait",
+                                            );
+                                            self.shared.link_lost.store(true, Ordering::Relaxed);
+                                            room_wait = None;
+                                        }
+                                        None => room_wait = Some(Instant::now()),
+                                    }
                                     break;
                                 }
                                 HostStep::SeatLost(seat) => {
+                                    room_wait = None;
                                     crate::link_log::warn(format!(
                                         "room: host seat {seat} was lost"
                                     ));
@@ -1174,6 +1486,7 @@ impl Worker {
                             },
                             RoomRuntime::Client(room) => match room.step(&mut *core, input) {
                                 ClientStep::Ran { frame, pads } => {
+                                    room_wait = None;
                                     let linked =
                                         self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
                                     if linked % 60 == 0 {
@@ -1187,6 +1500,17 @@ impl Worker {
                                 ClientStep::Waiting => {
                                     room_waiting = true;
                                     stalled = true;
+                                    match room_wait {
+                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
+                                        Some(_) => {
+                                            crate::link_log::warn(
+                                                "room: the joiner never got its prime from the host; ending the wait",
+                                            );
+                                            self.shared.link_lost.store(true, Ordering::Relaxed);
+                                            room_wait = None;
+                                        }
+                                        None => room_wait = Some(Instant::now()),
+                                    }
                                     break;
                                 }
                                 ClientStep::Ended => {
@@ -1234,6 +1558,22 @@ impl Worker {
                                             // must reach the session, not the cable.
                                             if cable::is_resync(&buf) {
                                                 self.shared.link_resync.store(true, Ordering::Relaxed);
+                                                continue;
+                                            }
+                                            // The peer's save-state signature: compare it
+                                            // with ours at the same cable frame.  A
+                                            // mismatch means the two cores have silently
+                                            // diverged and only a fresh state can bring
+                                            // them back together.
+                                            if let Some((frame, peer)) = cable::decode_sig(&buf) {
+                                                if let Some(ours) = sig_conflict(&sig_history, frame, peer) {
+                                                    crate::link_log::warn(format!(
+                                                        "link: desync at frame {frame}: ours={ours:016x} peer={peer:016x}"
+                                                    ));
+                                                    self.shared
+                                                        .link_resync
+                                                        .store(true, Ordering::Relaxed);
+                                                }
                                                 continue;
                                             }
                                             let accepted = c.accept(&buf);
@@ -1413,17 +1753,28 @@ impl Worker {
                 self.publish(&*core, core.video_xrgb8888());
                 let linked_now = self.shared.linked.load(Ordering::Relaxed);
                 let published_now = self.shared.published.load(Ordering::Relaxed);
-                // Sample on the shared linked frame, so every machine logs the
-                // same frame number and their state signatures can be compared.
+                // Sample on the shared frame counter, so two machines log the
+                // same number and their state signatures can be compared.  A
+                // room counts `linked`, a two-machine cable counts published
+                // frames; taking the larger covers both.
                 static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
                     std::sync::atomic::AtomicU64::new(u64::MAX);
-                let bucket = linked_now / 120;
+                // A live cable or room counts linked; solo play counts presents.
+                // Sampling on the shared counter is what makes two machines log
+                // the very same frame number.
+                let bucket = if linked_now != 0 {
+                    linked_now / 120
+                } else {
+                    published_now / 120
+                };
                 // Sample every frame for the first four seconds of a room, so a
                 // divergence can be pinned to the exact shared frame; afterwards
                 // sample twice a second.
                 let sample = linked_now <= 240
                     || PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
-                if sample && std::env::var_os("SLOT_LINK_PROBE").is_some() {
+                let probing = std::env::var_os("SLOT_LINK_PROBE").is_some()
+                    || self.shared.link_probe.load(Ordering::Relaxed);
+                if sample && probing {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
                     for byte in video.iter().step_by(64) {
@@ -1439,16 +1790,32 @@ impl Worker {
                                 s ^= *byte as u64;
                                 s = s.wrapping_mul(0x100_0000_01b3);
                             }
-                            format!("{s:016x}")
+                            Some(s)
                         }
-                        Err(_) => "err".to_string(),
+                        Err(_) => None,
                     };
+                    let shown = state_sig.map_or("err".to_string(), |s| format!("{s:016x}"));
                     crate::link_log::debug(format!(
-                        "room: video sig={sig:016x} state sig={state_sig} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
+                        "link: probe video={sig:016x} state={shown} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
                         core.video_epoch(),
                         core.video_geom(),
                         core.video_ptr()
                     ));
+                    // A two-machine link swaps its state signature every two
+                    // seconds so the two ends can catch a silent divergence.
+                    if let Some(state) = state_sig {
+                        if linked_now != 0 && linked_now % 120 == 0 {
+                            self.shared.sig_frame.store(linked_now, Ordering::Relaxed);
+                            self.shared.sig_value.store(state, Ordering::Relaxed);
+                            sig_history.push_back((linked_now, state));
+                            while sig_history.len() > SIG_HISTORY {
+                                sig_history.pop_front();
+                            }
+                            if let Some(t) = transport.as_deref_mut() {
+                                t.send(NETPACKET_RELIABLE, &cable::sig_packet(linked_now, state));
+                            }
+                        }
+                    }
                 }
                 self.frame_done(served);
 
@@ -1563,6 +1930,20 @@ impl Worker {
         }
     }
 
+    /// Drop any session-level room traffic left from the previous room.
+    fn clear_room_notes(&self) {
+        *self
+            .shared
+            .room_roster
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        self.shared
+            .room_names
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+
     fn apply(
         &self,
         cmd: Cmd,
@@ -1603,6 +1984,8 @@ impl Worker {
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 link.clear();
+                self.shared.link_rx.store(0, Ordering::Relaxed);
+                self.shared.link_tx.store(0, Ordering::Relaxed);
                 core.start_link(client_id);
                 link.set_active(true);
                 *transport = Some(t);
@@ -1645,9 +2028,14 @@ impl Worker {
                                 "slot: cable: sending {} bytes of state",
                                 payload.len()
                             );
-                            for p in cable::state_packets(&payload) {
-                                wire.send(NETPACKET_RELIABLE, &p);
+                            let packets = cable::state_packets(&payload);
+                            for p in &packets {
+                                wire.send(NETPACKET_RELIABLE, p);
                             }
+                            // Keep them: a chunk lost in the hand-over leaves the
+                            // peer stuck at frame 0, and only the same state can
+                            // bring it in at the host's cable frame 0.
+                            c.remember_state(packets);
                         }
                         Err(e) => eprintln!("slot: cable: the core would not serialize: {e}"),
                     }
@@ -1657,6 +2045,7 @@ impl Worker {
                 *transport = Some(wire);
             }
             Cmd::BeginRoomHost(joiners, pairing) => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
@@ -1714,7 +2103,9 @@ impl Worker {
                 capacity,
                 pairing,
                 transport: wire,
+                frame,
             } => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
@@ -1724,9 +2115,9 @@ impl Worker {
                 *cable = None;
                 *transport = None;
                 crate::link_log::debug(format!(
-                    "room: joiner opening seat={seat} capacity={capacity}"
+                    "room: joiner opening seat={seat} capacity={capacity} frame={frame}"
                 ));
-                match RoomClient::new(seat, capacity, pairing, wire) {
+                match RoomClient::new_at_frame(seat, capacity, pairing, wire, frame) {
                     Ok(client) => {
                         crate::link_log::debug(format!("room: joiner runtime open seat={seat}"));
                         *room = Some(RoomRuntime::Client(client));
@@ -1739,18 +2130,55 @@ impl Worker {
                     }
                 }
             }
+            Cmd::RoomAddSeat {
+                seat,
+                transport: wire,
+                reply,
+            } => {
+                let result = match room.as_mut() {
+                    Some(RoomRuntime::Host(host)) => match core.serialize() {
+                        Ok(state) => {
+                            let payload =
+                                cable::single_payload(&state, core.save_ram().as_deref());
+                            match host.add_seat(seat, wire, &payload) {
+                                Ok(()) => {
+                                    self.shared.link_armed.store(false, Ordering::Relaxed);
+                                    Ok(host.frame())
+                                }
+                                Err(error) => Err(format!("{error:?}")),
+                            }
+                        }
+                        Err(error) => Err(format!("the core would not serialize: {error}")),
+                    },
+                    _ => Err("the game is not running a host room".into()),
+                };
+                let _ = reply.send(result);
+            }
+            Cmd::RoomBroadcast(packet) => {
+                if let Some(RoomRuntime::Host(host)) = room.as_mut() {
+                    host.broadcast(&packet);
+                }
+            }
             Cmd::FourPlayer(on) => core.enable_four_player(on),
             Cmd::Cheats(codes) => core.set_cheats(&codes),
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
             }
-            Cmd::EndLink => {
+            Cmd::EndLink(reply) => {
+                self.clear_room_notes();
                 self.shared.link_lost.store(false, Ordering::Relaxed);
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
                 self.shared.link_armed.store(false, Ordering::Relaxed);
+                // The room is about to be dropped.  `ROOM_END`/`ROOM_LEAVE`
+                // has to be on the wire first, or the joiners sit frozen until
+                // their own watchdog fires (and the radio goes down next,
+                // which would have made a queued goodbye impossible anyway).
+                if let Some(room) = room.as_mut() {
+                    room.say_goodbye();
+                }
                 *cable = None;
                 *room = None;
                 core.stop_link();
@@ -1760,6 +2188,9 @@ impl Worker {
                 *transport = None;
                 link.clear();
                 link.set_active(false);
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
             }
             // The session wants the socket back: close the cable but leave the
             // connection open, so the next game can attach to the same peer.
@@ -1953,6 +2384,18 @@ impl TickRate {
     }
 }
 
+fn sig_conflict(
+    history: &std::collections::VecDeque<(u64, u64)>,
+    frame: u64,
+    peer: u64,
+) -> Option<u64> {
+    history
+        .iter()
+        .find(|(known, _)| *known == frame)
+        .map(|(_, ours)| *ours)
+        .filter(|ours| *ours != peer)
+}
+
 fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
     for _ in 0..cap {
         let Some(packet) = transport.try_recv() else {
@@ -1980,6 +2423,19 @@ fn frame_input(input: ButtonMask, turbo: bool, direct_xy: bool, frame: u32) -> B
 mod tests {
     use super::*;
     use slot_retro::LoopbackLink;
+
+    /// The desync check must fire on a real disagreement, and stay quiet for a
+    /// matching frame or one that already left the history.
+    #[test]
+    fn only_a_known_state_mismatch_counts_as_desync() {
+        let mut history = std::collections::VecDeque::new();
+        history.push_back((120u64, 0xaaaa_u64));
+        history.push_back((240, 0xbbbb));
+
+        assert_eq!(sig_conflict(&history, 240, 0xbbbb), None, "same signature");
+        assert_eq!(sig_conflict(&history, 240, 0xcccc), Some(0xbbbb), "mismatch");
+        assert_eq!(sig_conflict(&history, 999, 0xcccc), None, "unknown frame");
+    }
 
     const PANEL: Duration = Duration::from_micros(16_760);
 

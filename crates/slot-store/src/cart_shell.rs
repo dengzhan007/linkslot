@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use unicode_normalization::UnicodeNormalization;
@@ -5,21 +6,21 @@ use unicode_normalization::UnicodeNormalization;
 pub const CART_SHELL_FILE: &str = "linkSlot/Config/cart_shell.txt";
 pub const LABELS_SHELL_FILE: &str = "Labels/cart_shell.txt";
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Outline {
     Auto,
     Notched,
     Rounded,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ShellFinish {
     Solid,
     Clear,
     Glitter,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ShellChoice {
     pub outline: Outline,
     pub colour: [u8; 3],

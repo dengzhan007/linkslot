@@ -883,9 +883,15 @@ const LIST_CACHE: Duration = Duration::from_secs(5);
 
 pub(super) fn list(shared: &Shared) -> Response {
     let generation = shared.library_generation.load(Ordering::Acquire);
+    // Arcade carts carry a display title that depends on the UI language, so
+    // a cached body from the other language must not be reused.
+    let language = slot_store::read_language(&shared.root);
     if let Ok(cache) = shared.library_cache.lock() {
-        if let Some((cached_generation, built_at, body)) = cache.as_ref() {
-            if *cached_generation == generation && built_at.elapsed() < LIST_CACHE {
+        if let Some((cached_generation, cached_language, built_at, body)) = cache.as_ref() {
+            if *cached_generation == generation
+                && *cached_language == language
+                && built_at.elapsed() < LIST_CACHE
+            {
                 return Response::new(200, "application/json; charset=utf-8", body.clone())
                     .with_header("Cache-Control", "no-store");
             }
@@ -893,13 +899,19 @@ pub(super) fn list(shared: &Shared) -> Response {
     }
     match collect(&shared.root) {
         Ok(entries) => {
-            let games: Vec<Value> = entries.iter().map(entry_value).collect();
+            // The Chinese marquee table ships with the arcade platform pack;
+            // one read per built answer keeps it out of the per-tile path.
+            let titles = slot_store::arcade_titles::ArcadeTitles::load(&shared.root);
+            let games: Vec<Value> = entries
+                .iter()
+                .map(|entry| entry_value(entry, language, &titles))
+                .collect();
             let body = match serde_json::to_vec(&json!({ "games": games })) {
                 Ok(body) => body,
                 Err(e) => return Response::error(500, format!("序列化游戏库失败：{e}")),
             };
             if let Ok(mut cache) = shared.library_cache.lock() {
-                *cache = Some((generation, Instant::now(), body.clone()));
+                *cache = Some((generation, language, Instant::now(), body.clone()));
             }
             Response::new(200, "application/json; charset=utf-8", body)
                 .with_header("Cache-Control", "no-store")
@@ -2141,12 +2153,24 @@ fn duplicate_content(
     size: u64,
 ) -> Option<String> {
     if let Some(meta) = slot_store::cart_meta::read_by_sha(root, platform, digest) {
-        return Some(meta.rom);
+        // Metadata intentionally survives a ROM delete (covers, shells, saves).
+        // A missing file means the row is only a tombstone; it must not block a
+        // fresh upload of the same bytes.
+        if root.join(&meta.rom).is_file() {
+            return Some(meta.rom);
+        }
+        crate::link_log::warn(format!(
+            "rom add: ignoring stale metadata for missing {}",
+            meta.rom
+        ));
     }
     const HASH_BUDGET: u64 = 32 * 1024 * 1024;
     const HASH_LIMIT: usize = 4;
     let mut spent = 0;
     for candidate in slot_store::cart_meta::candidates_by_size(root, platform, size) {
+        if !root.join(&candidate.rom).is_file() {
+            continue;
+        }
         if let Some(sha) = candidate.sha256.as_deref() {
             if sha.eq_ignore_ascii_case(digest) {
                 return Some(candidate.rom);
@@ -2282,12 +2306,40 @@ pub(super) fn rom_put(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
-fn entry_value(entry: &Entry) -> Value {
+/// The name the Web library shows for a game.
+///
+/// Cartridge machines are named by their file stem, which is the ROM's own
+/// name.  Arcade sets are named after their MAME/FBNeo set (`nbbatman`), so the
+/// Chinese UI gets the short Chinese marquee title (shipped by the platform
+/// pack) and both languages fall back to the DAT title before the raw set name.
+fn display_title(
+    entry: &Entry,
+    language: slot_i18n::Language,
+    titles: &slot_store::arcade_titles::ArcadeTitles,
+) -> Option<String> {
+    if !slot_store::platform_packs::is_hosted(entry.cart.platform) {
+        return None;
+    }
+    if language == slot_i18n::Language::ZhCn {
+        if let Some(title) = titles.marquee(entry.cart.platform, &entry.cart.stem) {
+            return Some(title.to_string());
+        }
+    }
+    let title = entry.cart.title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+fn entry_value(
+    entry: &Entry,
+    language: slot_i18n::Language,
+    titles: &slot_store::arcade_titles::ArcadeTitles,
+) -> Value {
     let cover = format!("/api/rom/cover?rom={}", util::encode_query(&entry.rom));
     json!({
         "rom": &entry.rom,
         "platform": entry.cart.platform.dir_name(),
         "stem": &entry.cart.stem,
+        "title": display_title(entry, language, titles),
         "model": entry.cart.model.to_value(),
         "file": entry.cart.rom.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         "size": entry.size,

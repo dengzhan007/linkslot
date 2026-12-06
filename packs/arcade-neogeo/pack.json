@@ -3,8 +3,8 @@
   "kind": "platform",
   "id": "arcade-neogeo",
   "name": "街机 & NeoGeo · FBNeo",
-  "version": "1.0.0",
-  "min_app": "1.1.0",
+  "version": "1.0.1",
+  "min_app": "1.1.24",
   "extension_api": 1,
   "license": "Non-commercial",
   "source": "https://github.com/libretro/FBNeo/tree/3f0de7fefbb7cc4b46e832647215cbe41eaf37b0",
@@ -20,7 +20,7 @@
       "input": "arcade_6button_v1",
       "core_ids": ["fbneo"],
       "default_core": "fbneo",
-      "bios": []
+      "bios": ["pgm.zip"]
     },
     {
       "id": "neogeo",

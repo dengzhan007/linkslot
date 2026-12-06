@@ -102,7 +102,7 @@ pub const DEFAULT_ORDER: i32 = 100;
 /// Web-UI grouping categories a manifest may declare. Order here is the order
 /// the list renders in; anything undeclared is inferred, then falls back to
 /// `other`.
-pub const CATEGORIES: [&str; 4] = ["sync", "info", "tool", "theme"];
+pub const CATEGORIES: [&str; 5] = ["sync", "info", "tool", "theme", "config"];
 
 /// Capabilities an action may declare in `action.json`（v1.0.0 只解析与展示；
 /// v1.1 起才按集合收紧运行时权限）。

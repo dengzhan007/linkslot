@@ -32,6 +32,8 @@ pub struct GamePass {
     power: f32,
     src: [f32; 4],
     fit: bool,
+    /// 街机开局/大屏模式：把整幅游戏画到指定输出矩形（x,y,w,h）。
+    target: Option<[f32; 4]>,
 }
 
 impl GamePass {
@@ -92,6 +94,7 @@ impl GamePass {
             power: 1.0,
             src: WHOLE_TEXTURE,
             fit: false,
+            target: None,
         })
     }
 
@@ -155,6 +158,13 @@ impl GamePass {
         self.src = rect;
     }
 
+    /// Draw the whole game into this output rectangle. `None` restores the
+    /// normal full-screen layout. The arcade launch uses this to grow the CRT
+    /// into the 600×450 game frame without re-uploading frames.
+    pub fn set_target_rect(&mut self, rect: Option<[f32; 4]>) {
+        self.target = rect;
+    }
+
     /// Keep the source aspect while filling the screen height (SFC/FC L1).
     pub fn set_fit(&mut self, fit: bool) {
         self.fit = fit;
@@ -212,7 +222,9 @@ impl GamePass {
     }
 
     fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4]) {
-        let (x, y, w, h) = if self.fit {
+        let (x, y, w, h) = if let Some(rect) = self.target {
+            (rect[0], rect[1], rect[2], rect[3])
+        } else if self.fit {
             crate::power::screen_rect_fit(self.src_w, self.src_h, self.power)
         } else {
             crate::power::screen_rect(self.src_w, self.src_h, self.power)

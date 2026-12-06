@@ -411,7 +411,15 @@ fn the_python_builder_output_installs_activates_and_scans() {
     std::fs::write(&arcade_file, dat_json("arcade")).unwrap();
     let neogeo_file = work.path().join("neogeo.dat.json");
     std::fs::write(&neogeo_file, dat_json("neogeo")).unwrap();
-    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.0.0.lsp");
+    // 中文 marquee 名表是平台包数据：随包发布，不编进主程序。
+    let titles_file = work.path().join("arcade-titles.zh-CN.json");
+    let titles = r#"{"schema":1,"language":"zh-CN","titles":{"nbbatman":"忍者棒球"}}"#;
+    std::fs::write(&titles_file, titles).unwrap();
+    // 街机依赖：BIOS 也走同一个打包脚本进包。
+    let bios_file = work.path().join("neogeo.zip");
+    let bios = b"PK\x03\x04 neogeo bios";
+    std::fs::write(&bios_file, bios).unwrap();
+    let out = work.path().join("linkslot-pack-arcade-neogeo-v1.1.0.lsp");
 
     let repo = repo_root();
     let output = Command::new(python)
@@ -432,6 +440,13 @@ fn the_python_builder_output_installs_activates_and_scans() {
             "{}={}",
             dat_path(PACK, "neogeo"),
             neogeo_file.display()
+        ))
+        .arg("--payload")
+        .arg(format!("BIOS/fbneo/neogeo.zip={}", bios_file.display()))
+        .arg("--payload")
+        .arg(format!(
+            "System/linkSlot/extensions/platforms/{PACK}/metadata/arcade-titles.zh-CN.json={}",
+            titles_file.display()
         ))
         .arg("--out")
         .arg(&out)
@@ -466,8 +481,8 @@ fn the_python_builder_output_installs_activates_and_scans() {
         vec!["arcade".to_string(), "neogeo".to_string()]
     );
     assert_eq!(installed_pack.cores, vec!["fbneo".to_string()]);
-    assert_eq!(installed_pack.version, "1.0.0");
-    assert_eq!(installed_pack.min_app, "1.1.0");
+    assert_eq!(installed_pack.version, "1.0.1");
+    assert_eq!(installed_pack.min_app, "1.1.24");
 
     // 落盘位置与字节。
     assert_eq!(
@@ -482,6 +497,30 @@ fn the_python_builder_output_installs_activates_and_scans() {
             "{platform}.dat.json 字节与打包前不一致"
         );
     }
+    // BIOS 也由同一个包装进 FBNeo 的 system 目录。
+    assert_eq!(
+        std::fs::read(card.path().join("BIOS/fbneo/neogeo.zip")).unwrap(),
+        bios,
+        "包里的 BIOS 字节与打包前不一致"
+    );
+    let titles_path = format!(
+        "System/linkSlot/extensions/platforms/{PACK}/metadata/arcade-titles.zh-CN.json"
+    );
+    assert_eq!(
+        std::fs::read(card.path().join(&titles_path)).unwrap(),
+        titles.as_bytes(),
+        "中文名表字节与打包前不一致"
+    );
+    assert_eq!(
+        slot_store::arcade_titles::ArcadeTitles::load(card.path())
+            .marquee(Platform::Arcade, "nbbatman"),
+        Some("忍者棒球"),
+        "装完包后机柜 marquee 没有读到中文名"
+    );
+    assert_eq!(
+        crate::arcade::bios_state(card.path(), Platform::Neogeo),
+        crate::arcade::BiosState::Present
+    );
 
     // 记录。
     let listed = installed(card.path());
@@ -492,6 +531,14 @@ fn the_python_builder_output_installs_activates_and_scans() {
         vec!["arcade".to_string(), "neogeo".to_string()]
     );
     assert_eq!(listed[0].cores, vec!["fbneo".to_string()]);
+    assert!(
+        listed[0]
+            .files
+            .iter()
+            .any(|path| path == "BIOS/fbneo/neogeo.zip"),
+        "安装记录里没有 BIOS：{:?}",
+        listed[0].files
+    );
 
     // 激活门 + 选择器 + 扫描器。
     assert!(platform_packs::active(card.path(), Platform::Arcade));
@@ -574,6 +621,78 @@ fn uninstall_keeps_user_data_and_only_removes_pack_files() {
         boot(card.path()),
         vec![(Platform::Arcade, "a".to_string())],
         "重装后只该看见 Arcade 那张卡（b.zip 属于 NeoGeo）"
+    );
+}
+
+// ---------------------------------------------------------------- 2b. 包带 BIOS
+
+/// 平台包可以把街机依赖的 BIOS 一起装进 `BIOS/fbneo/`，NeoGeo 的缺 BIOS
+/// 红字应当随安装消失；卸载只删包里的那一份，用户自己的依赖文件保持原样。
+#[test]
+fn a_platform_pack_can_install_its_own_bios() {
+    let card = tempfile::tempdir().unwrap();
+    let core = b"\x7fELF fbneo for the device".to_vec();
+    let bios = b"PK\x03\x04 neogeo bios";
+    let draft = Draft::valid(&core).with_file("BIOS/fbneo/neogeo.zip", bios);
+    install(card.path(), &draft.bytes()).expect("带 BIOS 的平台包应能安装");
+
+    assert_eq!(
+        std::fs::read(card.path().join("BIOS/fbneo/neogeo.zip")).unwrap(),
+        bios
+    );
+    assert_eq!(
+        crate::arcade::bios_state(card.path(), Platform::Neogeo),
+        crate::arcade::BiosState::Present,
+        "装了包里的 neogeo.zip，NeoGeo 不该再显示缺 BIOS"
+    );
+
+    // 用户自己的另一个依赖文件（例如 hiscore.dat）：卸载时必须还在。
+    write_file(card.path(), "BIOS/fbneo/hiscore.dat", b"user hiscore");
+
+    uninstall(card.path(), PACK).expect("卸载");
+    assert!(
+        !card.path().join("BIOS/fbneo/neogeo.zip").exists(),
+        "包带的 BIOS 必须删除"
+    );
+    assert_eq!(
+        std::fs::read(card.path().join("BIOS/fbneo/hiscore.dat")).unwrap(),
+        b"user hiscore",
+        "卸载动了用户自己的 BIOS/依赖文件"
+    );
+    assert_eq!(
+        crate::arcade::bios_state(card.path(), Platform::Neogeo),
+        crate::arcade::BiosState::Missing
+    );
+}
+
+/// 卡上已经有**不同内容**的同名 BIOS：安装成功，但保留用户文件、不记成包所有。
+#[test]
+fn a_platform_pack_does_not_overwrite_a_different_user_bios() {
+    let card = tempfile::tempdir().unwrap();
+    write_file(card.path(), "BIOS/fbneo/neogeo.zip", b"user bios");
+    let core = b"\x7fELF fbneo for the device".to_vec();
+    let draft = Draft::valid(&core).with_file("BIOS/fbneo/neogeo.zip", b"pack bios");
+
+    let record = install(card.path(), &draft.bytes()).expect("已有同名 BIOS 不应挡住安装");
+    assert_eq!(record.id, PACK);
+    assert_eq!(
+        std::fs::read(card.path().join("BIOS/fbneo/neogeo.zip")).unwrap(),
+        b"user bios",
+        "安装覆盖了用户已有的 BIOS"
+    );
+    assert!(
+        !record
+            .files
+            .iter()
+            .any(|path| path == "BIOS/fbneo/neogeo.zip"),
+        "已有的 BIOS 不该记成包所有：{:?}",
+        record.files
+    );
+
+    uninstall(card.path(), PACK).expect("卸载");
+    assert!(
+        card.path().join("BIOS/fbneo/neogeo.zip").is_file(),
+        "卸载删了用户原有的 BIOS"
     );
 }
 
@@ -1163,10 +1282,10 @@ fn the_shipped_template_matches_the_design() {
         .map(|decl| decl["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["arcade", "neogeo"]);
-    // §5.2：arcade 不需要 BIOS，neogeo 需要 neogeo.zip；folder / profile 一一对应。
+    // arcade 声明 PGM 板子的 BIOS，neogeo 声明 neogeo.zip；folder / profile 一一对应。
     assert_eq!(platforms[0]["folder"], json!("Games/Arcade"));
     assert_eq!(platforms[0]["ui_profile"], json!("arcade"));
-    assert_eq!(platforms[0]["bios"], json!([]));
+    assert_eq!(platforms[0]["bios"], json!(["pgm.zip"]));
     assert_eq!(platforms[1]["folder"], json!("Games/NeoGeo"));
     assert_eq!(platforms[1]["ui_profile"], json!("neogeo"));
     assert_eq!(platforms[1]["bios"], json!(["neogeo.zip"]));

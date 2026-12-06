@@ -53,7 +53,7 @@ fn english_about_and_thanks_pages_are_not_chinese() {
     // Names are proper nouns and stay as they are; only the prose is checked.
     let names = [
         "@bilibili 泡面loading",
-        "@Bilibili仲冬临沧的十一月",
+        "@Bilibili 仲冬临沧的十一月",
         "@bilibili CrazySix",
         "@QQ 无聊的乌贼",
     ];
