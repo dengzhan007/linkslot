@@ -43,6 +43,23 @@ fn card_w() -> f32 {
 const STATUS_TOP: f32 = 92.0;
 const STATUS_H: f32 = 34.0;
 const LIST_TOP: f32 = 134.0;
+
+/// 480 高的表单在更高画布上整体下移居中（Wide/640 上为 0）。
+fn tall() -> f32 {
+    crate::layout::tall_offset()
+}
+
+fn list_top() -> f32 {
+    LIST_TOP + tall()
+}
+
+fn test_top() -> f32 {
+    TEST_TOP + tall()
+}
+
+fn switch_top() -> f32 {
+    SWITCH_TOP + tall()
+}
 const LIST_ROWS: usize = 3;
 const ROW_H: f32 = 56.0;
 const ROW_GAP: f32 = 8.0;
@@ -78,7 +95,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             15.0,
             card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 14.0,
+            list_top() + 14.0,
             32.0,
             sw::ink(),
         );
@@ -89,7 +106,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             12.0,
             card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 56.0,
+            list_top() + 56.0,
             26.0,
             sw::ink(),
         );
@@ -100,7 +117,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             11.0,
             card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 88.0,
+            list_top() + 88.0,
             22.0,
             sw::ink_dim(),
         );
@@ -111,11 +128,11 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             11.0,
             card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 114.0,
+            list_top() + 114.0,
             22.0,
             sw::ink_dim(),
         );
-        action_card(&mut face, lang, TEST_TOP, "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, true);
+        action_card(&mut face, lang, test_top(), "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, true);
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.start_hint"),
@@ -161,7 +178,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             19.0,
             13.0,
             SIDE,
-            LIST_TOP,
+            list_top(),
             card_w(),
             120.0,
             sw::ink_dim(),
@@ -175,7 +192,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             0
         };
         for (at, row) in view.rows.iter().enumerate().skip(start).take(LIST_ROWS) {
-            let y = LIST_TOP + (at - start) as f32 * (ROW_H + ROW_GAP);
+            let y = list_top() + (at - start) as f32 * (ROW_H + ROW_GAP);
             let selected = at == view.selected;
             card(&mut face, y, ROW_H, selected);
             let row_ink = if selected { sw::ink_selected() } else { sw::ink() };
@@ -235,7 +252,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     action_card(
         &mut face,
         lang,
-        TEST_TOP,
+        test_top(),
         "A",
         if view.testing {
             slot_i18n::t(lang, "device.quick.sync.testing_short")
@@ -253,7 +270,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     action_card(
         &mut face,
         lang,
-        SWITCH_TOP,
+        switch_top(),
         "X",
         switch_text,
         view.can_switch,

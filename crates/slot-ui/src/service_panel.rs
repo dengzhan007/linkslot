@@ -38,6 +38,23 @@ const TAB_PX: f32 = 14.0;
 const TAB_H: f32 = 30.0;
 const TAB_Y: f32 = 76.0;
 const SECTION_Y: f32 = 112.0;
+
+/// 480 高的表单在更高画布上整体下移居中（Wide/640 上为 0）。
+fn tall() -> f32 {
+    crate::layout::tall_offset()
+}
+
+fn section_y() -> f32 {
+    SECTION_Y + tall()
+}
+
+fn row_top() -> f32 {
+    ROW_TOP + tall()
+}
+
+fn dip_row_top() -> f32 {
+    DIP_ROW_TOP + tall()
+}
 const ROW_TOP: f32 = 134.0;
 const ROW_H: f32 = 56.0;
 const ROW_PITCH: f32 = 62.0;
@@ -496,7 +513,7 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
         face,
         &view.section,
         SIDE,
-        SECTION_Y,
+        section_y(),
         400.0,
         12.0,
         10.0,
@@ -509,7 +526,7 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
             face,
             meta,
             296.0,
-            SECTION_Y,
+            section_y(),
             400.0,
             12.0,
             10.0,
@@ -522,7 +539,7 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
 
 fn overview(face: &mut UndoFace, view: &ServiceView) {
     for (index, row) in view.rows.iter().enumerate() {
-        let y = ROW_TOP + index as f32 * ROW_PITCH;
+        let y = row_top() + index as f32 * ROW_PITCH;
         let selected = index == view.focus;
         card(face, SIDE, y, content_w(), ROW_H, 11.0, selected);
         if selected {
@@ -631,7 +648,7 @@ fn overview(face: &mut UndoFace, view: &ServiceView) {
 }
 
 fn board(face: &mut UndoFace, board: &ServiceBoardView) {
-    card(face, SIDE, ROW_TOP, content_w(), BOARD_CARD_H, 12.0, false);
+    card(face, SIDE, row_top(), content_w(), BOARD_CARD_H, 12.0, false);
     line_text(
         face,
         &board.title,
@@ -782,7 +799,7 @@ fn board(face: &mut UndoFace, board: &ServiceBoardView) {
 }
 
 fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
-    card(face, SIDE, ROW_TOP, content_w(), INFO_CARD_H, 12.0, false);
+    card(face, SIDE, row_top(), content_w(), INFO_CARD_H, 12.0, false);
     if let Some(empty) = &view.empty {
         icon(face, ServiceIcon::Chip, 343.0, 158.0, sw::ink());
         line_text(
@@ -920,7 +937,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
             face,
             &meta,
             296.0,
-            SECTION_Y,
+            section_y(),
             400.0,
             12.0,
             10.0,
@@ -930,7 +947,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
         );
     }
     if let Some(empty) = &view.empty {
-        card(face, SIDE, ROW_TOP, content_w(), INFO_CARD_H, 12.0, false);
+        card(face, SIDE, row_top(), content_w(), INFO_CARD_H, 12.0, false);
         icon(face, ServiceIcon::Dip, 343.0, 158.0, sw::ink());
         line_text(
             face,
@@ -978,7 +995,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
         face,
         &meta,
         296.0,
-        SECTION_Y,
+        section_y(),
         400.0,
         12.0,
         10.0,
@@ -988,7 +1005,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
     );
     let focus = focus.min(len - 1);
     for (slot, index) in (start..start + take).enumerate() {
-        let y = DIP_ROW_TOP + slot as f32 * DIP_PITCH;
+        let y = dip_row_top() + slot as f32 * DIP_PITCH;
         let selected = index == focus;
         card(face, SIDE, y, content_w(), DIP_ROW_H, 11.0, selected);
         if selected {
