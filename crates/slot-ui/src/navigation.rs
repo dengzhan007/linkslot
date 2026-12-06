@@ -21,7 +21,10 @@ const ROW_GAP: f32 = 4.0;
 const LIST_ROWS: usize = 6;
 const EMPTY_CARD_H: f32 = 200.0;
 const PAGE_Y: f32 = 392.0;
-const HINT_Y: f32 = 424.0;
+/// 页脚提示带顶边：Wide 上 424（离底 56），方屏跟着到底边。
+fn hint_y() -> f32 {
+    out_h() as f32 - 56.0
+}
 const HINT_H: f32 = 28.0;
 
 const PICKER_COLS: usize = 7;
@@ -404,7 +407,7 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
         crate::plate::draw_hint_bar(
             &mut face,
             SIDE,
-            HINT_Y,
+            hint_y(),
             card_w(),
             &[
                 (
@@ -429,7 +432,7 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
             18.0,
             12.0,
             SIDE,
-            HINT_Y,
+            hint_y(),
             card_w(),
             HINT_H,
             sw::ink_dim(),
@@ -468,7 +471,7 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_Y,
+        hint_y(),
         card_w(),
         &[(
             crate::plate::HintCap::Key("A/B"),
@@ -596,7 +599,7 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_Y,
+        hint_y(),
         out_w() as f32 - 2.0 * SIDE,
         &[
             (
@@ -812,7 +815,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         + crate::plate::HINT_GAP * pills.len().saturating_sub(1) as f32;
     let mut x = (out_w() as f32 - total) / 2.0;
     for pill in &pills {
-        blit_rgba(&mut face, &pill.rgba, pill.w, pill.h, x, HINT_Y + 8.0, 1.0);
+        blit_rgba(&mut face, &pill.rgba, pill.w, pill.h, x, hint_y() + 8.0, 1.0);
         x += pill.w as f32 + crate::plate::HINT_GAP;
     }
     face
@@ -935,7 +938,7 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_Y,
+        hint_y(),
         card_w(),
         &[
             (
@@ -990,7 +993,7 @@ pub fn panel_with_limit(
         crate::plate::draw_hint_bar(
             &mut face,
             SIDE,
-            HINT_Y,
+            hint_y(),
             card_w(),
             &[(
                 crate::plate::HintCap::Key("B"),
@@ -1071,7 +1074,7 @@ pub fn panel_with_limit(
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_Y,
+        hint_y(),
         card_w(),
         &[
             (
@@ -1300,7 +1303,7 @@ pub fn panel_badged(
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        HINT_Y,
+        hint_y(),
         card_w(),
         &[
             (

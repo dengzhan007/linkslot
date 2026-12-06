@@ -56,7 +56,10 @@ const TAG_PX: f32 = 14.0;
 const TAG_MIN_PX: f32 = 12.0;
 const TAG_MAX_W: f32 = 84.0;
 const TAG_H: f32 = 24.0;
-const HINT_Y: f32 = 424.0;
+/// 页脚提示带顶边：Wide 上 424，方屏跟着到底边。
+fn hint_y() -> f32 {
+    out_h() as f32 - 56.0
+}
 const HINT_H: f32 = 24.0;
 
 /// The translucent candidate strip shown under the keyboard input card.
@@ -424,7 +427,7 @@ pub fn results_face(
         15.0,
         12.0,
         SIDE,
-        HINT_Y,
+        hint_y(),
         out_w() as f32 - 2.0 * SIDE,
         HINT_H,
         sw::ink_dim(),

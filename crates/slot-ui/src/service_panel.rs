@@ -43,7 +43,10 @@ const ROW_H: f32 = 56.0;
 const ROW_PITCH: f32 = 62.0;
 const STATUS_Y: f32 = 352.0;
 const STATUS_H: f32 = 44.0;
-const FOOTER_Y: f32 = 440.0;
+/// 页脚提示行顶边：Wide 上 440。
+fn footer_y() -> f32 {
+    out_h() as f32 - 40.0
+}
 const BOARD_CARD_H: f32 = 170.0;
 const BOARD_ACTION_Y: f32 = 318.0;
 const INFO_CARD_H: f32 = 150.0;
@@ -1079,7 +1082,7 @@ fn footer(face: &mut UndoFace, view: &ServiceView, lang: Language) {
             Hint::UpDown => vertical_arrows_hint_face(label),
             Hint::LeftRight => arrows_hint_face(label),
         };
-        stamp(face, &hint, x.round() as i32, FOOTER_Y.round() as i32);
+        stamp(face, &hint, x.round() as i32, footer_y().round() as i32);
         x += hint.w as f32 - HINT_EDGE as f32 + 14.0;
     }
 }

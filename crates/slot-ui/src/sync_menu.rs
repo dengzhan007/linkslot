@@ -263,7 +263,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        446.0,
+        out_h() as f32 - 34.0,
         card_w(),
         &[
             (

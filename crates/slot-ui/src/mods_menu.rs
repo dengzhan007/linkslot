@@ -44,7 +44,10 @@ const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;
 const MAX_ROWS: usize = 5;
 const ERROR_TOP: f32 = 402.0;
-const HINT_TOP: f32 = 434.0;
+/// 页脚提示带顶边：Wide 上 434。
+fn hint_top() -> f32 {
+    out_h() as f32 - 46.0
+}
 const RAIL_W: f32 = 88.0;
 const RAIL_H: f32 = 30.0;
 const KNOB: f32 = 26.0;
@@ -152,7 +155,7 @@ fn hint(face: &mut UndoFace, lang: Language) {
     crate::plate::draw_hint_bar(
         face,
         SIDE,
-        HINT_TOP,
+        hint_top(),
         card_w(),
         &[
             (
