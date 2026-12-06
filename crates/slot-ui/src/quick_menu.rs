@@ -1455,11 +1455,6 @@ const RIGHT_PAD: f32 = 18.0;
 const CARET_PX: f32 = 18.0;
 const LEGEND_Y: f32 = 444.0;
 
-/// 480 高的菜单在更高画布上下移居中（Wide/640 上为 0）。
-fn tall() -> f32 {
-    crate::layout::tall_offset()
-}
-
 /// 页脚图例贴底：Wide 上 444。
 fn legend_y() -> f32 {
     out_h() as f32 - 36.0
@@ -1771,7 +1766,7 @@ impl QuickMenu<'_> {
         let page = self.row.page();
         let (offset, take) = page_window(page, self.row.position());
         for (at, &row) in page.iter().enumerate().skip(offset).take(take) {
-            let y = CARD_Y + tall() + QUICK_PITCH * (at - offset) as f32;
+            let y = CARD_Y + QUICK_PITCH * (at - offset) as f32;
             let lit = row == self.row;
             let state = lit as usize;
             let (card_tex, card_w, card_h) = faces.cards[state];
@@ -1879,7 +1874,7 @@ fn colour(c: [u8; 4]) -> [f32; 4] {
 }
 
 pub fn row_top(row: QuickRow) -> f32 {
-    CARD_Y + tall() + QUICK_PITCH * row.position() as f32
+    CARD_Y + QUICK_PITCH * row.position() as f32
 }
 
 const MAX_ROWS: usize = 6;

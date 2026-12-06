@@ -39,21 +39,16 @@ const TAB_H: f32 = 30.0;
 const TAB_Y: f32 = 76.0;
 const SECTION_Y: f32 = 112.0;
 
-/// 480 高的表单在更高画布上整体下移居中（Wide/640 上为 0）。
-fn tall() -> f32 {
-    crate::layout::tall_offset()
-}
-
 fn section_y() -> f32 {
-    SECTION_Y + tall()
+    SECTION_Y
 }
 
 fn row_top() -> f32 {
-    ROW_TOP + tall()
+    ROW_TOP
 }
 
 fn dip_row_top() -> f32 {
-    DIP_ROW_TOP + tall()
+    DIP_ROW_TOP
 }
 const ROW_TOP: f32 = 134.0;
 const ROW_H: f32 = 56.0;

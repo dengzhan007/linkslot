@@ -41,17 +41,12 @@ fn card_w() -> f32 {
 }
 const LIST_TOP: f32 = 96.0;
 
-/// 480 高的页面在更高画布上下移居中（Wide/640 上为 0）。
-fn tall() -> f32 {
-    crate::layout::tall_offset()
-}
-
 fn list_top() -> f32 {
-    LIST_TOP + tall()
+    LIST_TOP
 }
 
 fn error_top() -> f32 {
-    ERROR_TOP + tall()
+    ERROR_TOP
 }
 const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;

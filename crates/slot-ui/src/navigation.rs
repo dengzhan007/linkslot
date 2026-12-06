@@ -1012,13 +1012,10 @@ pub fn panel_with_limit(
     // 高画布上把列表块在标题与页脚之间居中（Wide/640 上偏移为 0，逐像素不变）。
     let shown = rows.len().min(rows_per_page).max(1);
     let block_h = shown as f32 * (row_h + row_gap) - row_gap;
+    // 列表贴着标题往下排（三种画布一致）；多出来的高度留给底部，而不是把列表
+    // 垂直居中——那样标题和第一行之间会空出一大块。
     let tall = out_h() > 520;
-    let list_top = if tall {
-        let bottom = hint_y() - 40.0;
-        ROW_TOP + ((bottom - ROW_TOP - block_h) / 2.0).max(0.0)
-    } else {
-        ROW_TOP
-    };
+    let list_top = ROW_TOP;
     let start = selected / rows_per_page * rows_per_page;
     for (i, text) in rows.iter().enumerate().skip(start).take(rows_per_page) {
         let row = i - start;

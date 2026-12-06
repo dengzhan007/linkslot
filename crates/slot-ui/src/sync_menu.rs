@@ -44,13 +44,8 @@ const STATUS_TOP: f32 = 92.0;
 const STATUS_H: f32 = 34.0;
 const LIST_TOP: f32 = 134.0;
 
-/// 480 高的表单在更高画布上整体下移居中（Wide/640 上为 0）。
-fn tall() -> f32 {
-    crate::layout::tall_offset()
-}
-
 fn list_top() -> f32 {
-    LIST_TOP + tall()
+    LIST_TOP
 }
 
 /// 可见配置行数：方屏多一行（4 行 + 操作块仍放得下）。
@@ -68,11 +63,11 @@ fn extra_rows_shift() -> f32 {
 }
 
 fn test_top() -> f32 {
-    TEST_TOP + tall() + extra_rows_shift()
+    TEST_TOP + extra_rows_shift()
 }
 
 fn switch_top() -> f32 {
-    SWITCH_TOP + tall() + extra_rows_shift()
+    SWITCH_TOP + extra_rows_shift()
 }
 const LIST_ROWS: usize = 3;
 const ROW_H: f32 = 56.0;
