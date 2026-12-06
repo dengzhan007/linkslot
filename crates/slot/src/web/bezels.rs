@@ -85,12 +85,15 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
         }
         let (width, height) = png_size(&request.body)
             .ok_or_else(|| Response::error(400, "遮罩图只支持 PNG"))?;
-        // The handheld screen is 4:3 and the frontend only picks a matching
-        // overlay; accept exactly what the picker would use.
-        if u64::from(width) * 3 != u64::from(height) * 4 {
+        // The frontend picks an overlay whose aspect matches the panel; with the
+        // v1.2.0 canvases that is 4:3 (640×480 / 720×540 / 960×720) or 1:1
+        // (720×720).  Accept exactly what the picker would use.
+        let ratio_ok = u64::from(width) * 3 == u64::from(height) * 4
+            || u64::from(width) == u64::from(height);
+        if !ratio_ok {
             return Err(Response::error(
                 400,
-                "遮罩图必须是 4:3，例如 720×540、960×720",
+                "遮罩图必须是 4:3 或 1:1，例如 640×480、960×720、720×720",
             ));
         }
         let dir = shared.root.join(DIR_REL);

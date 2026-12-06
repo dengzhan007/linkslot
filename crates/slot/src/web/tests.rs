@@ -2357,6 +2357,12 @@ fn png_4x3() -> Vec<u8> {
         .unwrap()
 }
 
+fn png_1x1() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEUlEQVR4nGNgYGD4TwCPBAUAgkg/weiby3kAAAAASUVORK5CYII=")
+        .unwrap()
+}
+
 fn png_16x9() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAYAAAA7KqwyAAAAGklEQVR4nGNkYPjfwEABYKJE86gBEDAMAhEAfUEBkeh8HyQAAAAASUVORK5CYII=")
@@ -2411,7 +2417,22 @@ fn a_screen_overlay_can_be_uploaded_and_removed() {
 }
 
 #[test]
-fn a_non_4x3_screen_overlay_is_refused() {
+fn a_square_screen_overlay_is_accepted_for_the_1x1_panel() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = put(&shared, "/api/bezel", "", &png_1x1(), true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Bezel/8x8.png").is_file());
+    let info = body_json(&get(&shared, "/api/bezel", ""));
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["width"], 8);
+    assert_eq!(info["height"], 8);
+    let removed = post(&shared, "/api/bezel/delete", serde_json::json!({}), true);
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+}
+
+#[test]
+fn an_overlay_that_is_neither_4x3_nor_1x1_is_refused() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
     let refused = put(&shared, "/api/bezel", "", &png_16x9(), true);

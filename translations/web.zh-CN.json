@@ -1011,7 +1011,7 @@
     "web.settings.backdropsResetDone": "已恢复默认背景",
     "web.settings.backdropsResetFailed": "恢复默认背景失败：{message}",
     "web.settings.bezelTitle": "屏幕遮罩",
-    "web.settings.bezelHint": "上传一张 4:3 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 720×540 或 960×720；上传后重启掌机生效。",
+    "web.settings.bezelHint": "上传一张 4:3 或 1:1 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 640×480、960×720、720×720；上传后重启掌机生效。",
     "web.settings.bezelUpload": "上传遮罩",
     "web.settings.bezelReset": "恢复默认遮罩",
     "web.settings.bezelSet": "已启用 {width}×{height} 遮罩",

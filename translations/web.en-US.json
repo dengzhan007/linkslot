@@ -1011,7 +1011,7 @@
     "web.settings.backdropsResetDone": "Default backgrounds restored",
     "web.settings.backdropsResetFailed": "Restoring the default backgrounds failed: {message}",
     "web.settings.bezelTitle": "Screen overlay",
-    "web.settings.bezelHint": "Upload a 4:3 PNG used as the handheld's screen overlay (frame/decoration), for example 720×540 or 960×720. Restart the handheld to apply it.",
+    "web.settings.bezelHint": "Upload a 4:3 or 1:1 PNG used as the handheld's screen overlay (frame/decoration), for example 640×480, 960×720 or 720×720. Restart the handheld to apply it.",
     "web.settings.bezelUpload": "Upload overlay",
     "web.settings.bezelReset": "Restore default overlay",
     "web.settings.bezelSet": "Overlay active: {width}×{height}",
