@@ -119,11 +119,13 @@ fn shifted_draw(draw: Draw, dy: f32) -> Draw {
 
 /// 街机游戏的画面矩形：街机柜是 4:3 的 CRT，所以画面按 4:3 铺。
 ///
-/// 720x480/640x480 保持历史值（600x450，x=60, y=20——开柜动画的落点）；
-/// 更高的画布（720x720）按宽度铺满，上下留黑边。
+/// 480 高的画布（720×480 / 640×480）保持 600×450 的"街机显示器"画面并水平居中
+/// ——640 上原来写死 x=60 会把右边裁掉 20px；更高的画布（720×720）按宽度铺满，
+/// 上下留黑边。
 fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
     if canvas_h <= 480.0 {
-        return [60.0, 20.0, 600.0, 450.0];
+        let x = ((canvas_w - 600.0) / 2.0).round();
+        return [x, 20.0, 600.0, 450.0];
     }
     let h = (canvas_w * 3.0 / 4.0).min(canvas_h);
     [0.0, ((canvas_h - h) / 2.0).round(), canvas_w, h]
@@ -23790,10 +23792,12 @@ impl App {
                 h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 0.55 * k],
             });
-            let x = parts.screen.x + (60.0 - parts.screen.x) * k;
-            let y = parts.screen.y + (20.0 + oy - parts.screen.y) * k;
-            let w = parts.screen.w + (600.0 - parts.screen.w) * k;
-            let h = parts.screen.h + (450.0 - parts.screen.h) * k;
+            // 开柜动画的落点必须和游戏画面矩形一致（640 上写死 x=60 会在右边欠 20px）。
+            let target = arcade_game_rect_for(slot_ui::out_w() as f32, slot_ui::out_h() as f32);
+            let x = parts.screen.x + (target[0] - parts.screen.x) * k;
+            let y = parts.screen.y + (target[1] - parts.screen.y) * k;
+            let w = parts.screen.w + (target[2] - parts.screen.w) * k;
+            let h = parts.screen.h + (target[3] - parts.screen.h) * k;
             if let Some((tex, _, _)) = self.arcade_faces.crt {
                 out.push(Draw::Tex {
                     x,
@@ -27399,7 +27403,7 @@ mod arcade_rect_tests {
     #[test]
     fn the_arcade_picture_rect_fills_a_square_canvas() {
         assert_eq!(arcade_game_rect_for(720.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
-        assert_eq!(arcade_game_rect_for(640.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
+        assert_eq!(arcade_game_rect_for(640.0, 480.0), [20.0, 20.0, 600.0, 450.0]);
         assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
     }
 }
