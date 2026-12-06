@@ -64,7 +64,11 @@ pub fn rest_y(h: f32) -> f32 {
     // 这样卡带始终"坐"在插槽上（设计 S2），不会被吊在半空。
     let chrome = crate::layout::chrome();
     let square = crate::canvas::canvas().class() == crate::canvas::Class::Square;
-    let foot = if h > CART_H as f32 && !square {
+    let foot = if square {
+        // 方屏：卡带在标题与插槽带之间居中，上方不再空出一大块。
+        let centre = (chrome.stage_top + chrome.mouth_top) / 2.0;
+        centre + h / 2.0
+    } else if h > CART_H as f32 {
         (chrome.mouth_top + h) / 2.0
     } else {
         chrome.cart_foot
