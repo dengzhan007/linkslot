@@ -59,12 +59,17 @@ pub fn panel_middle_y() -> f32 {
 }
 
 pub fn rest_y(h: f32) -> f32 {
-    let y = if h > CART_H as f32 {
-        (out_h() as f32 - MOUTH_H - h) / 2.0
+    // 脚线来自锚点表：Wide 上就是旧公式（h<=202 → 341；更高的卡带居中在
+    // 插槽带上方 → (422+h)/2），1:1 画布上空间够，所有卡带都直接踩脚线，
+    // 这样卡带始终"坐"在插槽上（设计 S2），不会被吊在半空。
+    let chrome = crate::layout::chrome();
+    let square = crate::canvas::canvas().class() == crate::canvas::Class::Square;
+    let foot = if h > CART_H as f32 && !square {
+        (chrome.mouth_top + h) / 2.0
     } else {
-        (out_h() + CART_H) as f32 / 2.0 - h
+        chrome.cart_foot
     };
-    y - raise()
+    foot - h - raise()
 }
 
 pub fn foot_y(h: f32) -> f32 {

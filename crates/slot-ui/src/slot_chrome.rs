@@ -13,7 +13,8 @@ pub const ALERT_PX: f32 = 44.0;
 pub const MOUTH_H: f32 = 58.0;
 
 fn band_y() -> f32 {
-    out_h() as f32 - MOUTH_H
+    // 插槽带顶边来自锚点表：Wide/640 上还是 422，方屏是 568（S2 贴底）。
+    crate::layout::chrome().mouth_top
 }
 /// The resting slot lip (alias kept for layout tests).
 pub fn slot_y() -> f32 {
