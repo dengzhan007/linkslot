@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use slot_gfx::Canvas;
 use slot_ui::conflict::{conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView};
+use slot_ui::sync_menu::{sync_menu_face, SyncMenuRow, SyncMenuView};
 use slot_ui::{guide, keyboard, navigation, search, Language, UndoFace};
 
 fn write(dir: &PathBuf, name: &str, canvas: Canvas, face: &UndoFace) {
@@ -103,6 +104,111 @@ fn render_every_canvas() {
             write(&dir, "about", canvas, &face);
             let face = slot_ui::quick_background_face();
             write(&dir, "quick", canvas, &face);
+
+            let rows = [
+                SyncMenuRow {
+                    name: "主 NAS",
+                    detail: "https://nas.example/dav · 已保存密码",
+                    active: true,
+                    password_set: true,
+                },
+                SyncMenuRow {
+                    name: "备用 NAS",
+                    detail: "https://backup.example/dav · 已保存密码",
+                    active: false,
+                    password_set: true,
+                },
+                SyncMenuRow {
+                    name: "公司盘",
+                    detail: "https://work.example/dav · 需要密码",
+                    active: false,
+                    password_set: false,
+                },
+                SyncMenuRow {
+                    name: "家里旧盘",
+                    detail: "https://old.example/dav · 已保存密码",
+                    active: false,
+                    password_set: true,
+                },
+                SyncMenuRow {
+                    name: "测试服务器",
+                    detail: "https://test.example/dav · 已保存密码",
+                    active: false,
+                    password_set: true,
+                },
+            ];
+            let view = SyncMenuView {
+                rows: &rows,
+                selected: 1,
+                test_ready: true,
+                testing: false,
+                active: true,
+                can_switch: true,
+                status: Some("上次同步 2 分钟前"),
+                error: None,
+                needs_setup: false,
+            };
+            let face = sync_menu_face(&view, lang);
+            write(&dir, "sync", canvas, &face);
+
+            let seats = [
+                slot_ui::room_panel::RoomSeatView {
+                    seat: 1,
+                    name: "主机".to_string(),
+                    status: "已就绪".to_string(),
+                    tag: "主机".to_string(),
+                    accent: true,
+                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                },
+                slot_ui::room_panel::RoomSeatView {
+                    seat: 2,
+                    name: "玩家二".to_string(),
+                    status: "已就绪".to_string(),
+                    tag: String::new(),
+                    accent: false,
+                    state: slot_ui::room_panel::RoomSeatState::Ready,
+                },
+                slot_ui::room_panel::RoomSeatView {
+                    seat: 3,
+                    ..Default::default()
+                },
+                slot_ui::room_panel::RoomSeatView {
+                    seat: 4,
+                    ..Default::default()
+                },
+            ];
+            let actions = [
+                slot_ui::room_panel::RoomActionView {
+                    key: "A".to_string(),
+                    label: "开始".to_string(),
+                    primary: true,
+                },
+                slot_ui::room_panel::RoomActionView {
+                    key: "Y".to_string(),
+                    label: "对传".to_string(),
+                    primary: false,
+                },
+                slot_ui::room_panel::RoomActionView {
+                    key: "B".to_string(),
+                    label: "返回".to_string(),
+                    primary: false,
+                },
+            ];
+            let room = slot_ui::room_panel::RoomPanelView {
+                title: "对传房间".to_string(),
+                subtitle: "同一热点下，插着同一张卡".to_string(),
+                badge: "2 / 4".to_string(),
+                badge_warm: false,
+                cards: seats.to_vec(),
+                actions: actions.to_vec(),
+                action: String::new(),
+                status: "等待玩家加入…".to_string(),
+                hint: "B 返回游戏".to_string(),
+                selected: 0,
+                capacity: 4,
+            };
+            let face = slot_ui::room_panel::room_panel(&room);
+            write(&dir, "room", canvas, &face);
         });
     }
 }

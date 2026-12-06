@@ -53,12 +53,26 @@ fn list_top() -> f32 {
     LIST_TOP + tall()
 }
 
+/// 可见配置行数：方屏多一行（4 行 + 操作块仍放得下）。
+fn list_rows() -> usize {
+    if crate::canvas::out_h() > 520 {
+        LIST_ROWS + 1
+    } else {
+        LIST_ROWS
+    }
+}
+
+/// 多出来的那一行把下面的测试/开关块再往下推一格。
+fn extra_rows_shift() -> f32 {
+    (list_rows() - LIST_ROWS) as f32 * (ROW_H + ROW_GAP)
+}
+
 fn test_top() -> f32 {
-    TEST_TOP + tall()
+    TEST_TOP + tall() + extra_rows_shift()
 }
 
 fn switch_top() -> f32 {
-    SWITCH_TOP + tall()
+    SWITCH_TOP + tall() + extra_rows_shift()
 }
 const LIST_ROWS: usize = 3;
 const ROW_H: f32 = 56.0;
@@ -184,14 +198,14 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             sw::ink_dim(),
         );
     } else {
-        let start = if view.rows.len() > LIST_ROWS {
+        let start = if view.rows.len() > list_rows() {
             view.selected
-                .saturating_sub(LIST_ROWS - 1)
-                .min(view.rows.len() - LIST_ROWS)
+                .saturating_sub(list_rows() - 1)
+                .min(view.rows.len() - list_rows())
         } else {
             0
         };
-        for (at, row) in view.rows.iter().enumerate().skip(start).take(LIST_ROWS) {
+        for (at, row) in view.rows.iter().enumerate().skip(start).take(list_rows()) {
             let y = list_top() + (at - start) as f32 * (ROW_H + ROW_GAP);
             let selected = at == view.selected;
             card(&mut face, y, ROW_H, selected);

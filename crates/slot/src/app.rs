@@ -13859,7 +13859,10 @@ impl App {
             (now.saturating_sub(start) as f32 / 160.0).clamp(0.0, 1.0)
         });
         let alpha = (slot_ui::ease(open) * (1.0 - slot_ui::ease(close))).clamp(0.0, 1.0);
-        let dy = 10.0 * (1.0 - slot_ui::ease(open)) + 8.0 * slot_ui::ease(close);
+        // 高画布上整张卡（含进度条/箭头/清单）下移居中；Wide/640 上偏移为 0。
+        let dy = 10.0 * (1.0 - slot_ui::ease(open))
+            + 8.0 * slot_ui::ease(close)
+            + slot_ui::tall_offset();
         let (dx, top) = slot_ui::transfer_docket::DOCKET_AT;
         let top = top + dy;
 
