@@ -109,9 +109,19 @@ fn rule(face: &mut UndoFace, x: f32, y: f32, width: f32) {
     fill(face, x, y, width, 1.0, sw::surface_border());
 }
 
+/// 面板内层宽度：Wide 上 670（外框 672 减 2）。
+fn panel_w() -> f32 {
+    crate::layout::row_w() - 2.0
+}
+
+/// 面板内文字的可用宽度：Wide 上 632。
+fn text_w() -> f32 {
+    crate::layout::row_w() - 40.0
+}
+
 fn draw_panel(face: &mut UndoFace) {
     sw::fill_round(face, 24.0, 88.0, crate::layout::row_w(), 336.0, 12.0, sw::surface_border());
-    sw::fill_round(face, 25.0, 89.0, 670.0, 334.0, 11.0, sw::surface());
+    sw::fill_round(face, 25.0, 89.0, panel_w(), 334.0, 11.0, sw::surface());
 }
 
 
@@ -128,7 +138,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.title"),
         32.0,
         48.0,
-        600.0,
+        text_w() - 32.0,
         26.0,
         22.0,
         sw::ink(),
@@ -141,7 +151,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         "linkSlot",
         44.0,
         102.0,
-        500.0,
+        text_w() - 132.0,
         24.0,
         18.0,
         sw::ink(),
@@ -155,7 +165,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         136.0,
-        500.0,
+        text_w() - 132.0,
         12.0,
         9.0,
         sw::ink_dim(),
@@ -165,12 +175,12 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.free_use"),
         44.0,
         162.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 188.0, 632.0);
+    rule(&mut face, 44.0, 188.0, text_w());
 
     // Author and the actual machine name.
     line(
@@ -195,7 +205,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     line(&mut face, f.device, 128.0, 227.0, 548.0, 11.0, 9.0, sw::ink());
-    rule(&mut face, 44.0, 250.0, 632.0);
+    rule(&mut face, 44.0, 250.0, text_w());
 
     // Thanks list entry.
     line(
@@ -218,7 +228,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 292.0, 632.0);
+    rule(&mut face, 44.0, 292.0, text_w());
 
     // Where this build lives.
     line(
@@ -226,7 +236,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.project_title"),
         44.0,
         312.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
@@ -236,12 +246,12 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         PROJECT_URL,
         44.0,
         336.0,
-        632.0,
+        text_w(),
         11.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 352.0, 632.0);
+    rule(&mut face, 44.0, 352.0, text_w());
 
     // Build footer and key hints.
     line(
@@ -257,7 +267,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         402.0,
-        500.0,
+        text_w() - 132.0,
         10.0,
         8.0,
         sw::ink_dim(),
@@ -307,7 +317,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.thanks_list"),
         32.0,
         48.0,
-        600.0,
+        text_w() - 32.0,
         26.0,
         22.0,
         sw::ink(),
@@ -319,7 +329,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.thanks_note"),
         44.0,
         102.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
@@ -337,7 +347,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     line(&mut face, AUTHOR, 128.0, 122.0, 548.0, 16.0, 12.0, sw::ink());
-    rule(&mut face, 44.0, 146.0, 632.0);
+    rule(&mut face, 44.0, 146.0, text_w());
 
     // Contributors.
     line(
@@ -345,24 +355,24 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.label_thanks"),
         44.0,
         162.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
     );
-    line(&mut face, CONTRIBUTOR, 44.0, 192.0, 632.0, 16.0, 12.0, sw::ink());
-    line(&mut face, CRAZY_SIX, 44.0, 216.0, 632.0, 16.0, 12.0, sw::ink());
+    line(&mut face, CONTRIBUTOR, 44.0, 192.0, text_w(), 16.0, 12.0, sw::ink());
+    line(&mut face, CRAZY_SIX, 44.0, 216.0, text_w(), 16.0, 12.0, sw::ink());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_footer"),
         44.0,
         244.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 268.0, 632.0);
+    rule(&mut face, 44.0, 268.0, text_w());
 
     // Testers get their own labelled line under the contributors.
     line(
@@ -370,13 +380,13 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.label_testers"),
         44.0,
         284.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
     );
-    line(&mut face, TESTER, 44.0, 314.0, 632.0, 16.0, 12.0, sw::ink());
-    rule(&mut face, 44.0, 338.0, 632.0);
+    line(&mut face, TESTER, 44.0, 314.0, text_w(), 16.0, 12.0, sw::ink());
+    rule(&mut face, 44.0, 338.0, text_w());
 
     line(
         &mut face,
@@ -391,7 +401,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         402.0,
-        500.0,
+        text_w() - 132.0,
         10.0,
         8.0,
         sw::ink_dim(),
