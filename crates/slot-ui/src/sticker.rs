@@ -119,6 +119,34 @@ fn text_w() -> f32 {
     crate::layout::row_w() - 40.0
 }
 
+/// 关于/感谢页按 480 高绘制；更高画布上整页下移居中。
+fn page_body_h() -> u32 {
+    about_h().min(480)
+}
+
+fn centred_page(body: UndoFace) -> UndoFace {
+    if body.h >= about_h() {
+        return body;
+    }
+    let mut out = UndoFace {
+        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        w: about_w(),
+        h: about_h(),
+    };
+    let (ow, oh) = (out.w as f32, out.h as f32);
+    fill(&mut out, 0.0, 0.0, ow, oh, sw::bg());
+    crate::plate::blit(
+        &mut out.rgba,
+        out.w,
+        &body.rgba,
+        body.w,
+        body.h,
+        0,
+        crate::layout::tall_offset() as u32,
+    );
+    out
+}
+
 fn draw_panel(face: &mut UndoFace) {
     sw::fill_round(face, 24.0, 88.0, crate::layout::row_w(), 336.0, 12.0, sw::surface_border());
     sw::fill_round(face, 25.0, 89.0, panel_w(), 334.0, 11.0, sw::surface());
@@ -127,11 +155,12 @@ fn draw_panel(face: &mut UndoFace) {
 
 pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        rgba: vec![0u8; (about_w() * page_body_h() * 4) as usize],
         w: about_w(),
-        h: about_h(),
+        h: page_body_h(),
     };
-    fill(&mut face, 0.0, 0.0, about_w() as f32, about_h() as f32, sw::bg());
+    let (fw, fh) = (face.w as f32, face.h as f32);
+    fill(&mut face, 0.0, 0.0, fw, fh, sw::bg());
     fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
@@ -301,16 +330,17 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ],
     );
 
-    face
+    centred_page(face)
 }
 
 pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        rgba: vec![0u8; (about_w() * page_body_h() * 4) as usize],
         w: about_w(),
-        h: about_h(),
+        h: page_body_h(),
     };
-    fill(&mut face, 0.0, 0.0, about_w() as f32, about_h() as f32, sw::bg());
+    let (fw, fh) = (face.w as f32, face.h as f32);
+    fill(&mut face, 0.0, 0.0, fw, fh, sw::bg());
     fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
@@ -419,7 +449,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         )],
     );
     // Only B/M returns from this page; the right-hand key hint already says so.
-    face
+    centred_page(face)
 }
 
 pub fn draw_about(face: Option<TexId>, out: &mut Vec<Draw>) {
