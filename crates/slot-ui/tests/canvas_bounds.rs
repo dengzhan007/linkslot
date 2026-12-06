@@ -111,6 +111,29 @@ fn the_full_screen_faces_fill_the_canvas() {
             assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");
             let face = slot_ui::keyboard::panel(0, "WiFi", &[], slot_ui::Language::ZhCn);
             assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");
+            // 整页列表/阅读/结果页：这些 face 在 v1.2.0 之前写死 720×480，
+            // 少改一处就会被拉伸（尺寸断言比肉眼可靠）。
+            let rows = vec!["语言".to_string(), "WiFi".to_string()];
+            let face = slot_ui::navigation::panel("设置", &rows, 0, slot_ui::Language::ZhCn);
+            assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");
+            let face = slot_ui::guide::page_face(
+                "攻略",
+                &["第一行".to_string()],
+                0,
+                0,
+                0,
+                1,
+                slot_ui::Language::ZhCn,
+            );
+            assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");
+            let face = slot_ui::search::results_face(
+                "mario",
+                &[(slot_store::Platform::Gba, "Super Mario".to_string())],
+                0,
+                0,
+                slot_ui::Language::ZhCn,
+            );
+            assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");
         });
     }
 }
@@ -161,4 +184,29 @@ fn every_keyboard_key_fits_the_narrow_canvas() {
             assert!(iy + keyboard::INPUT_H as f32 <= canvas.h() as f32);
         });
     }
+}
+
+#[test]
+fn the_wide_rows_fit_the_narrow_canvas() {
+    slot_ui::with_canvas(Canvas::WIDE, || {
+        // 这两个数是 v1.1.34 的整宽行：672（左右各 24）与 624（左右各 48）。
+        assert_eq!(slot_ui::row_w(), 672.0);
+        assert_eq!(slot_ui::wide_card_w(), 624.0);
+    });
+    for canvas in Canvas::ALL {
+        slot_ui::with_canvas(canvas, || {
+            assert!(
+                slot_ui::row_w() <= canvas.w() as f32 - 48.0,
+                "{canvas}: a 672-px row still does not fit"
+            );
+            assert!(
+                slot_ui::wide_card_w() <= canvas.w() as f32 - 96.0,
+                "{canvas}: a 624-px card still does not fit"
+            );
+        });
+    }
+    slot_ui::with_canvas(Canvas::STANDARD, || {
+        assert_eq!(slot_ui::row_w(), 592.0);
+        assert_eq!(slot_ui::wide_card_w(), 544.0);
+    });
 }

@@ -4,7 +4,7 @@ mod backdrop;
 pub mod cabinet;
 mod canvas;
 pub use canvas::{canvas, out_h, out_w, set_canvas, with_canvas, Canvas, Class};
-pub use layout::{chrome, tall_offset, Chrome};
+pub use layout::{chrome, row_w, tall_offset, wide_card_w, Chrome};
 pub mod arcade_filter_modal;
 mod barcode;
 mod battery;
@@ -128,7 +128,7 @@ pub use quick_menu::{
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
     quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
-    QUICK_CARD_W, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
+    quick_card_w, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;

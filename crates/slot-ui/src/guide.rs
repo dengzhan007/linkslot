@@ -16,7 +16,10 @@ use crate::switch_style as sw;
 use crate::text;
 
 pub const TEXT_PX: f32 = 18.0;
-pub const TEXT_W: f32 = 624.0;
+/// 正文宽度：Wide 上 624（左右各 48）。
+pub fn text_w() -> f32 {
+    crate::layout::wide_card_w()
+}
 
 const TEXT_X: f32 = 48.0;
 const TEXT_TOP: f32 = 92.0;
@@ -35,7 +38,10 @@ const BAR_MIN_H: f32 = 20.0;
 
 const IMAGE_X: f32 = 24.0;
 const IMAGE_Y: f32 = 88.0;
-const IMAGE_W: f32 = 672.0;
+/// 插图宽度：Wide 上 672（左右各 24）。
+fn image_w() -> f32 {
+    crate::layout::row_w()
+}
 /// 插图高度：Wide 上 342（480 - 88 - 50），方屏上吃满剩余高度。
 fn image_h() -> f32 {
     out_h() as f32 - IMAGE_Y - 50.0
@@ -66,7 +72,7 @@ pub fn page_face(
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
 
-    let (heading, px) = kb::fit_line(title, TEXT_W, 26.0, 15.0);
+    let (heading, px) = kb::fit_line(title, text_w(), 26.0, 15.0);
     kb::draw_text(&mut face, &heading, px, 32.0, 48.0, sw::ink());
 
     let line_h = line_step();
@@ -84,7 +90,7 @@ pub fn page_face(
             ("pages", pages.max(1).to_string().as_str()),
         ],
     );
-    let (footer, px) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
+    let (footer, px) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
     kb::draw_text(&mut face, &footer, px, TEXT_X, out_h() as f32 - 30.0, sw::ink_dim());
     face
 }
@@ -131,16 +137,16 @@ pub fn image_face(
 ) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
-    kb::fill(&mut face, IMAGE_X, IMAGE_Y, IMAGE_W, image_h(), [0x0b, 0x0b, 0x10, 0xff]);
+    kb::fill(&mut face, IMAGE_X, IMAGE_Y, image_w(), image_h(), [0x0b, 0x0b, 0x10, 0xff]);
 
     let (heading, px) = kb::fit_line(title, 600.0, 26.0, 15.0);
     kb::draw_text(&mut face, &heading, px, 32.0, 48.0, sw::ink());
 
     if width > 0 && height > 0 && rgba.len() >= (width as usize * height as usize * 4) {
-        let scale = (IMAGE_W / width as f32).min(image_h() / height as f32);
-        let draw_w = ((width as f32 * scale).round() as u32).clamp(1, IMAGE_W as u32);
+        let scale = (image_w() / width as f32).min(image_h() / height as f32);
+        let draw_w = ((width as f32 * scale).round() as u32).clamp(1, image_w() as u32);
         let draw_h = ((height as f32 * scale).round() as u32).clamp(1, image_h() as u32);
-        let left = IMAGE_X + (IMAGE_W - draw_w as f32) / 2.0;
+        let left = IMAGE_X + (image_w() - draw_w as f32) / 2.0;
         let top = IMAGE_Y + (image_h() - draw_h as f32) / 2.0;
         kb::fill(&mut face, left - 2.0, top - 2.0, draw_w as f32 + 4.0, 2.0, [0x3a, 0x3a, 0x42, 0xff]);
         kb::fill(&mut face, left - 2.0, top + draw_h as f32, draw_w as f32 + 4.0, 2.0, [0x3a, 0x3a, 0x42, 0xff]);
@@ -163,7 +169,7 @@ pub fn image_face(
             ("pages", pages.max(1).to_string().as_str()),
         ],
     );
-    let (footer, px) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
+    let (footer, px) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
     kb::draw_text(&mut face, &footer, px, 48.0, out_h() as f32 - 30.0, sw::ink_dim());
     face
 }
@@ -242,7 +248,7 @@ mod tests {
                     key,
                     &[("page", "999"), ("pages", "999")],
                 );
-                let (fit, _) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
+                let (fit, _) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
                 assert_eq!(fit, footer, "{lang:?} {key} was truncated: {footer}");
             }
         }

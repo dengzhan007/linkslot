@@ -1442,7 +1442,10 @@ fn shortcut_chord(device: Device) -> &'static str {
 pub const QUICK_PITCH: f32 = 58.0;
 pub const QUICK_TOP: f32 = 90.0;
 pub const QUICK_EDGE: f32 = 24.0;
-pub const QUICK_CARD_W: u32 = 672;
+/// 快捷菜单卡宽：Wide 上 672，640 上 592。
+pub fn quick_card_w() -> u32 {
+    crate::layout::row_w() as u32
+}
 pub const QUICK_CARD_H: u32 = 52;
 const CARD_Y: f32 = 90.0;
 const ICON_BOX: f32 = 34.0;
@@ -1466,7 +1469,7 @@ pub(crate) const VALUE_H: u32 = 22;
 pub fn quick_card_face(selected: bool) -> UndoFace {
     if selected {
         switch_style::rounded_face(
-            QUICK_CARD_W,
+            quick_card_w(),
             QUICK_CARD_H,
             11.0,
             switch_style::selected(),
@@ -1474,8 +1477,8 @@ pub fn quick_card_face(selected: bool) -> UndoFace {
         )
     } else {
         UndoFace {
-            rgba: vec![0u8; (QUICK_CARD_W * QUICK_CARD_H * 4) as usize],
-            w: QUICK_CARD_W,
+            rgba: vec![0u8; (quick_card_w() * QUICK_CARD_H * 4) as usize],
+            w: quick_card_w(),
             h: QUICK_CARD_H,
         }
     }

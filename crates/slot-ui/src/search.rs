@@ -44,7 +44,9 @@ const QUERY_PX: f32 = 16.0;
 const PAGE_LABEL_PX: f32 = 13.0;
 const LIST_TOP: f32 = 96.0;
 const ROW_X: f32 = 24.0;
-const ROW_W: f32 = 672.0;
+fn row_w() -> f32 {
+    crate::layout::row_w()
+}
 const ROW_H: f32 = 46.0;
 const ROW_PITCH: f32 = 52.0;
 const ROWS: usize = 6;
@@ -431,7 +433,7 @@ pub fn results_face(
 }
 
 fn result_row(face: &mut UndoFace, y: f32, platform: Platform, name: &str, selected: bool) {
-    card_at(face, ROW_X, y, ROW_W, ROW_H, selected);
+    card_at(face, ROW_X, y, row_w(), ROW_H, selected);
     let style = collection_style::platform(platform);
     let tag = {
         let (text, px) = kb::fit_line(platform.dir_name(), TAG_MAX_W, TAG_PX, TAG_MIN_PX);
@@ -464,7 +466,7 @@ fn result_row(face: &mut UndoFace, y: f32, platform: Platform, name: &str, selec
         collection_style::ink(style, selected),
     );
     let name_x = tag_x + tag_w + 18.0;
-    let name_w = (ROW_X + ROW_W - 16.0 - name_x).max(40.0);
+    let name_w = (ROW_X + row_w() - 16.0 - name_x).max(40.0);
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     kb::draw_left(
         face,

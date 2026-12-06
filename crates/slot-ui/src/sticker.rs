@@ -110,7 +110,7 @@ fn rule(face: &mut UndoFace, x: f32, y: f32, width: f32) {
 }
 
 fn draw_panel(face: &mut UndoFace) {
-    sw::fill_round(face, 24.0, 88.0, 672.0, 336.0, 12.0, sw::surface_border());
+    sw::fill_round(face, 24.0, 88.0, crate::layout::row_w(), 336.0, 12.0, sw::surface_border());
     sw::fill_round(face, 25.0, 89.0, 670.0, 334.0, 11.0, sw::surface());
 }
 

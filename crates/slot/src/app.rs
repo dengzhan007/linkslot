@@ -1815,7 +1815,7 @@ fn guide_text_page(text: &str) -> Option<GuidePage> {
     let lines = slot_ui::text::wrap_paragraphs(
         text,
         slot_ui::guide::TEXT_PX,
-        slot_ui::guide::TEXT_W,
+        slot_ui::guide::text_w(),
     );
     (!lines.is_empty()).then_some(GuidePage::Text(lines))
 }

@@ -193,10 +193,21 @@ const SIDE: f32 = CARD_X;
 /// must never show through a conflict page.
 pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-        let x = 48.0;
-    let y = 32.0;
-    let w = 624.0;
-    let h = 400.0;
+    // 对话框跟着画布走：Wide 上还是 (48,32,624,400)，640 上收到 544 宽，
+    // 方屏上长高到 600 并垂直居中。
+    let w = crate::layout::wide_card_w();
+    let tall = out_h() > 520;
+    let h = if tall {
+        (out_h() as f32 - 96.0).min(600.0)
+    } else {
+        400.0
+    };
+    let x = (out_w() as f32 - w) / 2.0;
+    let y = if tall {
+        (out_h() as f32 - h) / 2.0
+    } else {
+        32.0
+    };
     sw::fill_round(&mut face, x, y, w, h, 12.0, sw::surface_border());
     sw::fill_round(&mut face, x + 1.0, y + 1.0, w - 2.0, h - 2.0, 11.0, sw::surface());
     kb::draw_left(
@@ -242,12 +253,14 @@ pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
     if matches!(view.page, ConflictPage::All) {
         for page in [ConflictPage::State, ConflictPage::Sav] {
             if let Some(unit) = view.unit(page) {
-                modal_unit_row(&mut face, x + 20.0, top, w - 40.0, 94.0, page.tab(lang), unit);
-                top += 100.0;
+                let row_h = if tall { 132.0 } else { 94.0 };
+                modal_unit_row(&mut face, x + 20.0, top, w - 40.0, row_h, page.tab(lang), unit);
+                top += row_h + 6.0;
             }
         }
     } else if let Some(unit) = view.page_unit() {
-        modal_unit_row(&mut face, x + 20.0, top, w - 40.0, 108.0, view.page.tab(lang), unit);
+        let row_h = if tall { 150.0 } else { 108.0 };
+        modal_unit_row(&mut face, x + 20.0, top, w - 40.0, row_h, view.page.tab(lang), unit);
     }
     if let Some(notice) = view.notice.as_deref() {
         kb::draw_left(&mut face, notice, 15.0, 12.0, w - 40.0, x + 20.0, y + h - 92.0, 24.0, sw::ink_dim());

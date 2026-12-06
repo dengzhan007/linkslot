@@ -2,7 +2,7 @@
 //! / utility panel, the game-title heading and the letter picker.  Only the
 //! drawing changed; the pagination and A/B/left-right input logic is untouched.
 
-use crate::canvas::{out_w};
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
@@ -347,7 +347,7 @@ pub fn folder_hold_fill() -> [f32; 4] {
 /// on charcoal, unavailable ones are dimmer and the selection is a white cell
 /// with a red rim and dark type.
 pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.quick.nav.picker_title"));
     let index = (index as usize).min(available.len().saturating_sub(1));
     let grid_w = PICKER_COLS as f32 * PICKER_CELL_W + (PICKER_COLS - 1) as f32 * PICKER_GAP;
@@ -444,7 +444,7 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
 /// Use this wherever a dialog would ask the player to "confirm" something whose
 /// every key already did the same thing — a menu there is just a keypress tax.
 pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     let height = NOTICE_CARD_H.min(ROW_TOP + 200.0);
     card_at(&mut face, SIDE, ROW_TOP, card_w(), height, false);
@@ -481,7 +481,7 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
 /// Hotspot band picker: two big cards, the focused one a cream capsule, the
 /// saved one tagged `当前`, and 5 GHz greyed out when the radio cannot use it.
 pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Language) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
     let ink = sw::ink();
     let dim = sw::ink_dim();
@@ -504,16 +504,19 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
         let y = 104.0 + i as f32 * 112.0;
         let chosen = i == cursor && *enabled;
         let current = i == active && *enabled;
+        // 卡片宽度跟着画布收：Wide 上 624（x=48），640 上 544。
+        let card_w = crate::layout::wide_card_w();
+        let card_x = (out_w() as f32 - card_w) / 2.0;
         if !*enabled {
             // The radio cannot do 5 GHz: a dark card that still reads as one of
             // the two choices instead of a floating line of text.
-            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, [0x1c, 0x1d, 0x26, 0xff]);
+            sw::fill_round(&mut face, card_x, y, card_w, 100.0, 11.0, [0x1c, 0x1d, 0x26, 0xff]);
         } else {
             // Every enabled card is a card; only the focused one is a capsule.
-            sw::fill_round(&mut face, 48.0, y, 624.0, 100.0, 11.0, sw::surface_border());
-            sw::fill_round(&mut face, 50.0, y + 2.0, 620.0, 96.0, 9.0, sw::surface());
+            sw::fill_round(&mut face, card_x, y, card_w, 100.0, 11.0, sw::surface_border());
+            sw::fill_round(&mut face, card_x + 2.0, y + 2.0, card_w - 4.0, 96.0, 9.0, sw::surface());
             if chosen {
-                card_at(&mut face, 48.0, y, 624.0, 100.0, true);
+                card_at(&mut face, card_x, y, card_w, 100.0, true);
             }
         }
         let mark = if *enabled { if chosen { "●" } else { "○" } } else { "×" };
@@ -630,7 +633,7 @@ fn clear_rect(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32) {
 /// three choices on the right. Host, join and idle each get a mode colour and
 /// status lamp, but the panels stay neutral Console Flat surfaces.
 pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     let selected = selected.min(2);
     let (mode_colour, status_key) = match selected {
         0 => (HOST_MODE, "device.app.transfer.create_hint"),
@@ -820,12 +823,14 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
 /// 0 = cart only, 1 = saves only, 2 = cart and saves.
 pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) -> UndoFace {
     const ROW_X: f32 = 24.0;
-    const ROW_W: f32 = 672.0;
+    fn row_w() -> f32 {
+    crate::layout::row_w()
+}
     const ROW_H: f32 = 64.0;
     const ROW_GAP: f32 = 8.0;
     const ROW_TOP: f32 = 96.0;
 
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.app.transfer.content"));
     let dim = sw::ink_dim();
     kb::draw_text(
@@ -856,7 +861,7 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
         let y = ROW_TOP + index as f32 * (ROW_H + ROW_GAP);
         let lit = index == selected.min(2);
         if lit {
-            sw::fill_round(&mut face, ROW_X, y, ROW_W, ROW_H, 11.0, sw::selected());
+            sw::fill_round(&mut face, ROW_X, y, row_w(), ROW_H, 11.0, sw::selected());
             sw::fill_round(&mut face, ROW_X - 8.0, y + 20.0, 3.0, 24.0, 2.0, accent());
         }
         let title_ink = if lit { sw::ink_selected() } else { sw::ink() };
@@ -911,7 +916,7 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
             let label = slot_i18n::t(lang, "device.app.transfer.content_current");
             let tag_px = 10.0;
             let tag_w = kb::ink_width(label, tag_px) + 14.0;
-            let tag_x = ROW_X + ROW_W - 16.0 - tag_w;
+            let tag_x = ROW_X + row_w() - 16.0 - tag_w;
             let border = if lit { [0xd0, 0xd0, 0xd2, 0xff] } else { sw::surface_border() };
             sw::fill_round(&mut face, tag_x, y + 22.0, tag_w, 20.0, 6.0, border);
             let fill = if lit { sw::selected() } else { sw::bg() };
@@ -967,7 +972,7 @@ pub fn panel_with_limit(
     rows_per_page: usize,
     lang: Language,
 ) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     if rows.is_empty() {
         card_at(&mut face, SIDE, ROW_TOP, card_w(), EMPTY_CARD_H, false);
@@ -1113,7 +1118,7 @@ pub fn panel_badged(
     const ICON_H: f32 = 52.0;
     const ICON_GAP: f32 = 6.0;
     const ICON_ROWS: usize = 5;
-    let mut face = kb::blank(out_w(), 480, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     // The game name and the unlock count ride the heading band to the right of
     // the title; at the old size they were drawn across it.
@@ -1368,7 +1373,7 @@ pub fn hold_fill() -> [f32; 4] {
 /// it with [`HOLD_BAR`] and the progress it has — so this face is built once
 /// and never rebuilt, and the bar moves at frame rate for free.
 pub fn hold_card(lang: Language) -> UndoFace {
-    let mut face = kb::blank(out_w(), 480, [0, 0, 0, 0]);
+    let mut face = kb::blank(out_w(), out_h(), [0, 0, 0, 0]);
     let [x, y, w, h] = HOLD_CARD;
     sw::fill_round(&mut face, x, y, w, h, 16.0, sw::surface());
     // An accent spine on the left, the way the page headings carry one: this

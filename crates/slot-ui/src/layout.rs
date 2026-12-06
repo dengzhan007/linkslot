@@ -79,6 +79,16 @@ pub fn tall_offset() -> f32 {
     ((crate::canvas::out_h() as f32 - 480.0) * 0.5).max(0.0)
 }
 
+/// 一行内容的宽度：Wide 上 672（左右各 24）；640 上 592。
+pub fn row_w() -> f32 {
+    (crate::canvas::out_w() as f32 - 48.0).min(672.0)
+}
+
+/// 一张宽卡片/对话框的宽度：Wide 上 624（左右各 48）；640 上 544。
+pub fn wide_card_w() -> f32 {
+    (crate::canvas::out_w() as f32 - 96.0).min(624.0)
+}
+
 /// 当前画布的锚点表。
 pub fn chrome() -> &'static Chrome {
     match canvas().class() {
