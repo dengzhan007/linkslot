@@ -9,10 +9,21 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use slot::app::{App, GameMenu, LinkRow};
+use slot::app::{App, GameMenu, LinkCapacity, LinkRow};
+use slot_ui::{Draw, TexId};
 use slot::link_radio::{RadioJob, RadioJobs};
 use slot_input::{Action, Btn};
+use slot_retro::LinkChannel;
 use slot_store::{Core, Platform, SlotState};
+
+struct NullWire;
+
+impl LinkChannel for NullWire {
+    fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+    fn try_recv(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
 
 #[derive(Clone, Default)]
 struct RadioLog(Arc<Mutex<Vec<RadioJob>>>);
@@ -138,8 +149,8 @@ fn a_famicom_link_ends_when_leaving_the_game() {
     );
 }
 
-/// While linked, MENU is a question about the session: the link page, not the
-/// end-of-link prompt (which is what the Advance's cable gets).
+/// While linked, MENU opens the same room page as a 4P room instead of the
+/// old "联机管理" option list.
 #[test]
 fn the_link_page_reports_the_session() {
     let d = fc_root_with(&["Mario", "Contra"]);
@@ -149,19 +160,13 @@ fn the_link_page_reports_the_session() {
 
     a.apply(Action::GameMenu);
 
-    let (title, rows, _) = a.utility_text().expect("the link page did not open");
-    assert_eq!(title, "联机管理");
+    let view = a.room_panel_view().expect("the link page did not open");
+    assert_eq!(view.title, "双人联机");
+    assert_eq!(view.capacity, 2);
+    assert_eq!(view.cards.len(), 2);
     assert!(
-        rows.iter().any(|row| row.contains("主机")),
-        "the page does not say this device is the host: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row == "断开联机"),
-        "a linked session offers no way out: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row == "开始联机"),
-        "a linked session still offers to start another: {rows:?}"
+        view.actions.iter().any(|action| action.label.contains("断开联机")),
+        "a linked session offers no way out: {view:?}"
     );
 }
 
@@ -274,6 +279,190 @@ fn following_a_famicom_cart_adopts_the_hosts_core() {
 
 /// what makes "连一次，玩好几张卡" possible. This walks the real path,
 /// SELECT+M → 联机管理 → 开始联机.
+/// A four-pad capacity is a Famicom/fceumm property.  The same flag on a
+/// Game Boy or Nestopia must not promise a port path the core does not have.
+#[test]
+fn a_joiner_roster_fills_the_other_seats() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(2);
+    a.apply_room_roster(&[slot::cable::RoomRosterEntry {
+        seat: 1,
+        ready: true,
+        name: "客厅机".into(),
+        game: "Mario".into(),
+    }]);
+    a.room_peer_ready(1);
+    a.show_room_panel();
+
+    let view = a.room_panel_view().expect("joiner room page");
+    let p2 = view.cards.iter().find(|card| card.seat == 2).unwrap();
+    assert_eq!(p2.name, "客厅机");
+    assert!(
+        p2.status.contains("就绪") || p2.status.contains("Ready"),
+        "the roster game was not shown as ready: {}",
+        p2.status
+    );
+}
+
+#[test]
+fn a_host_eject_ends_the_four_pad_room() {
+    let d = fc_root_with(&["Mario", "Contra"]);
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.accept_room_wire(1, Box::new(NullWire));
+
+    // A room lives with its game.  A kept listener re-armed the old room page on
+    // the next cart, so the host saw a stale 1/4 lobby instead of a clean link
+    // menu; the next game must start with no link state at all.
+    a.apply(Action::Eject);
+    assert!(!a.link_active(), "the host kept the stale room across a game exit");
+    assert!(!a.room_panel_open(), "the room page survived the game exit");
+    assert_eq!(
+        a.link_capacity(),
+        LinkCapacity::Two,
+        "the next game inherited the four-pad room"
+    );
+}
+
+#[test]
+fn a_different_host_cart_offers_the_follow_action() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(1);
+    a.set_peer_game(Some(slot::cable::GameStart {
+        platform: Platform::Fc as u8,
+        core: Core::Nes as u8,
+        rom: Default::default(),
+        name: "Contra".into(),
+    }));
+    a.show_room_panel();
+
+    let view = a.room_panel_view().expect("joiner room page");
+    let host = view.cards.iter().find(|card| card.seat == 1).unwrap();
+    assert_eq!(host.state, slot_ui::room_panel::RoomSeatState::Mismatch);
+    assert!(
+        view.action.contains("跟随") || view.action.contains("Follow"),
+        "the mismatch page did not offer following: {}",
+        view.action
+    );
+}
+
+#[test]
+fn a_four_pad_room_opens_the_seat_page() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.accept_room_wire(1, Box::new(NullWire));
+    let rom = slot::rom_id::digest_file(&d.path().join("Games/FC/Mario.nes")).unwrap();
+    a.room_peer_game(
+        1,
+        Some(slot::cable::GameStart {
+            platform: Platform::Fc.index() as u8,
+            core: Core::Nes.index() as u8,
+            rom,
+            name: "Mario".into(),
+        }),
+    );
+    a.room_peer_ready(1);
+
+    assert!(a.room_panel_open(), "the room page did not open");
+    let view = a.room_panel_view().expect("a four-pad room needs a panel");
+    assert_eq!(view.cards.len(), 4);
+    assert_eq!(view.badge, "2 / 4");
+    assert!(
+        view.action.contains('2'),
+        "the start action lost its player count: {}",
+        view.action
+    );
+    assert!(
+        view.cards[2].status.contains("空") || view.cards[2].status.contains("Empty"),
+        "P3 was not an empty seat: {}",
+        view.cards[2].status
+    );
+
+    a.apply(Action::GbaDown(Btn::Right));
+    a.apply(Action::GbaDown(Btn::Y));
+    assert_eq!(a.take_room_kick(), Some(1), "Y did not remove P2");
+}
+
+#[test]
+fn the_host_picker_draws_the_visible_two_four_segment() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    let two = TexId::from_raw(901);
+    let four = TexId::from_raw(902);
+    a.set_link_capacity_faces(vec![(two, 210, 42), (four, 210, 42)]);
+
+    a.apply(Action::GameMenu);
+    let mut out = Vec::new();
+    a.draw(&mut out);
+    assert!(
+        out.iter().any(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == two)),
+        "the host picker did not draw the 2P side of the segment"
+    );
+
+    a.apply(Action::GbaDown(Btn::X));
+    let mut out = Vec::new();
+    a.draw(&mut out);
+    assert!(
+        out.iter().any(|draw| matches!(*draw, Draw::Tex { tex, .. } if tex == four)),
+        "X did not switch the visible segment to 4P"
+    );
+}
+
+#[test]
+fn a_four_pad_capacity_only_opens_the_famicom_on_fceumm() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    assert!(!a.link_four_player(), "two pads became four without being asked");
+
+    a.set_link_capacity(LinkCapacity::Four);
+    assert!(
+        a.link_four_player(),
+        "the Famicom/fceumm pair stayed two-player"
+    );
+
+    a.set_core(Core::Nestopia);
+    assert!(
+        !a.link_four_player(),
+        "Nestopia was promised a four-pad path before it was verified"
+    );
+
+    a.set_core(Core::Nes);
+    a.set_platform(Platform::Gba);
+    assert!(
+        !a.link_four_player(),
+        "a Game Boy cart was opened for a Famicom four-pad room"
+    );
+}
+
+#[test]
+fn a_room_remembers_its_seats_and_the_joiner_learns_its_own() {
+    let d = fc_root("Mario");
+    let (mut a, _log) = playing_fc(d.path(), "Mario");
+    a.set_link_capacity(LinkCapacity::Four);
+    a.begin_link(0);
+    a.room_peer_joined(1, Some("P2"));
+    a.room_peer_joined(3, Some("P4"));
+    assert_eq!(
+        a.room_peers().iter().map(|peer| peer.seat).collect::<Vec<_>>(),
+        vec![1, 3],
+        "the room lost a seat"
+    );
+
+    // A joiner gets the host's assignment, not its provisional client id.
+    let (mut joiner, _log) = playing_fc(d.path(), "Mario");
+    joiner.begin_link(1);
+    joiner.set_room_seat(2, 4);
+    assert_eq!(joiner.link_client_id(), Some(2));
+    assert_eq!(joiner.link_capacity(), LinkCapacity::Four);
+}
+
 #[test]
 fn the_fc_mask_only_applies_to_the_famicom_and_only_when_switched_on() {
     let d = fc_root_with(&["Mario"]);

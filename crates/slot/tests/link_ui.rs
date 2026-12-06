@@ -17,7 +17,7 @@ use slot::link_start::{LinkFail, LinkStarter, LinkStep};
 use slot::persist::{self, Snapshot};
 use slot::session::Session;
 use slot_input::{Action, Btn, Millis, RawEvent};
-use slot_retro::{ButtonMask, LinkChannel};
+use slot_retro::{ButtonMask, LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{write_slot_state, Core, Platform, SlotState};
 use slot_ui::{arrows_hint_face, hint_face, Draw, TexId, Toast, HINT_EDGE, OUT_H, OUT_W};
 use tempfile::TempDir;
@@ -48,6 +48,16 @@ fn fake_starter(
         0,
         Box::new(socket),
     )
+}
+
+/// A raw far end that speaks the first LINK_MODE frame like a current host.
+fn dummy_host(port: u16) -> TcpLink {
+    let mut host = TcpLink::host("127.0.0.1", port).expect("host");
+    host.send(
+        NETPACKET_RELIABLE,
+        &slot::cable::link_mode_packet(slot::cable::LinkMode::Pair, 2),
+    );
+    host
 }
 
 fn io_err(kind: io::ErrorKind) -> io::Error {
@@ -275,7 +285,7 @@ fn a_link_that_comes_up_holds_linked_for_a_second_then_hands_the_game_back() {
     let (mut app, _d) = playing_on(Core::Gpsp);
     app.apply(Action::GameMenu);
     let port = common::free_port();
-    let far = std::thread::spawn(move || TcpLink::host("127.0.0.1", port).expect("host"));
+    let far = std::thread::spawn(move || dummy_host(port));
     std::thread::sleep(Duration::from_millis(150));
     app.start_link(
         fake_starter(move |_, _| TcpLink::join("127.0.0.1", port)),
@@ -324,7 +334,7 @@ fn a_peer_lost_during_the_hold_closes_the_screen_and_breaks_the_badge() {
     let (mut app, _d) = playing_on(Core::Gpsp);
     app.apply(Action::GameMenu);
     let port = common::free_port();
-    let far = std::thread::spawn(move || TcpLink::host("127.0.0.1", port).expect("host"));
+    let far = std::thread::spawn(move || dummy_host(port));
     std::thread::sleep(Duration::from_millis(150));
     app.start_link(
         fake_starter(move |_, _| TcpLink::join("127.0.0.1", port)),
@@ -400,6 +410,10 @@ fn a_shut_lid_cancels_the_link_it_interrupted() {
     );
     app.update(1.0 / 60.0);
     app.apply(Action::LidClose);
+    // The app ends the link; the session finalises it (says goodbye on the
+    // wires, then cancels the starter and takes the radio down).  This test
+    // drives the app alone, so it answers with `link_closed`.
+    app.link_closed();
     assert!(
         !app.game_menu_open(),
         "the overlay outlived the game it was drawn over"
@@ -452,16 +466,9 @@ fn a_ends_the_session_and_says_so() {
     let (mut app, _d) = playing_on(Core::Gpsp);
     app.begin_link(0);
     app.apply(Action::GameMenu);
-    // 联机 while linked opens the page; 断开联机 asks before dropping the peer.
-    let (_, rows, _) = app.utility_text().expect("the link page did not open");
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    for _ in 0..stop {
-        app.apply(Action::GbaDown(Btn::Down));
-    }
-    app.apply(Action::GbaDown(Btn::A));
+    // 联机 while linked opens the room page; Y asks before dropping the peer.
+    app.room_panel_view().expect("the link page did not open");
+    app.apply(Action::GbaDown(Btn::Y));
     let log = watched(&mut app);
     app.apply(Action::GbaDown(Btn::A));
     assert!(!app.link_active(), "A left the session running");
@@ -475,6 +482,14 @@ fn a_ends_the_session_and_says_so() {
         app.update(1.0 / 60.0);
     }
     assert!(!app.game_menu_open(), "the screen stayed up over the game");
+    // The radio waits for the session to say goodbye on its wires first; the
+    // session answers with `link_closed` (this test drives the app alone).
+    assert!(
+        log.jobs().is_empty(),
+        "the radio went down before the session could say goodbye: {:?}",
+        log.jobs()
+    );
+    app.link_closed();
     assert_eq!(log.jobs(), vec![RadioJob::Down, RadioJob::Cool]);
 }
 
@@ -606,7 +621,7 @@ fn the_open_menu_pauses_the_game_underneath_it() {
 fn a_started_link_reaches_the_emulator_thread_with_its_transport() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     let port = common::free_port();
-    let far = std::thread::spawn(move || TcpLink::host("127.0.0.1", port).expect("host"));
+    let far = std::thread::spawn(move || dummy_host(port));
     std::thread::sleep(Duration::from_millis(150));
     s.app_mut().start_link(
         fake_starter(move |_, _| TcpLink::join("127.0.0.1", port)),
@@ -653,7 +668,7 @@ fn a_button_the_menu_is_using_never_reaches_the_game() {
 fn a_dropped_peer_breaks_the_badge_and_ends_the_session_end_to_end() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     let port = common::free_port();
-    let far = std::thread::spawn(move || TcpLink::host("127.0.0.1", port).expect("host"));
+    let far = std::thread::spawn(move || dummy_host(port));
     std::thread::sleep(Duration::from_millis(150));
     s.app_mut().start_link(
         fake_starter(move |_, _| TcpLink::join("127.0.0.1", port)),
@@ -707,7 +722,7 @@ fn a_dropped_peer_breaks_the_badge_and_ends_the_session_end_to_end() {
 fn a_peer_that_ends_the_link_ends_this_session_without_waiting_out_the_timeout() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     let port = common::free_port();
-    let far = std::thread::spawn(move || TcpLink::host("127.0.0.1", port).expect("host"));
+    let far = std::thread::spawn(move || dummy_host(port));
     std::thread::sleep(Duration::from_millis(150));
     s.app_mut().start_link(
         fake_starter(move |_, _| TcpLink::join("127.0.0.1", port)),
@@ -1277,6 +1292,7 @@ fn pick_names_cancel_mode_swap_and_link_across_the_strip() {
         LinkLegend::Link => hint_face("A", "Link").w,
         LinkLegend::Ok => hint_face("A", "OK").w,
         LinkLegend::Back => hint_face("B", "Back").w,
+        LinkLegend::Capacity => hint_face("X", "4").w,
         LinkLegend::EndLink => hint_face("A", "End Link").w,
     };
     let faces: Vec<(TexId, u32)> = LinkLegend::ALL

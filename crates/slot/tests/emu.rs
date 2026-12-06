@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -696,6 +696,69 @@ impl LinkChannel for PairedLink {
     fn try_recv(&mut self) -> Option<Vec<u8>> {
         self.rx.try_recv().ok()
     }
+}
+
+/// A transport whose "written" count the test moves by hand, so a slow (but
+/// moving) state hand-over can be simulated without a real socket.
+#[derive(Default)]
+struct ProgressLink {
+    state_out: Arc<AtomicU64>,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl LinkChannel for ProgressLink {
+    fn send(&mut self, _flags: i32, buf: &[u8]) {
+        if slot::cable::is_state_frame(buf) {
+            self.sent.lock().unwrap().push(buf.to_vec());
+        }
+    }
+
+    fn try_recv(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn state_bytes_out(&self) -> u64 {
+        self.state_out.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn a_moving_state_hand_over_is_not_restarted_but_a_stalled_one_is() {
+    let emu = spawn();
+    let wire = ProgressLink::default();
+    let state_out = wire.state_out.clone();
+    let sent = wire.sent.clone();
+    emu.begin_cable(0, Box::new(wire), slot::cable::Pairing::PairedGba);
+    let count = |sent: &Arc<Mutex<Vec<Vec<u8>>>>| sent.lock().unwrap().len();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while count(&sent) == 0 {
+        assert!(Instant::now() < deadline, "the mock state was never sent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // A slow socket still moving: keep the clock alive.  The old fixed 3 s
+    // repeat would restart this transfer from chunk 0 every time.
+    let until = Instant::now() + Duration::from_millis(3_200);
+    while Instant::now() < until {
+        state_out.fetch_add(1_024, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        count(&sent),
+        1,
+        "a live hand-over was restarted mid-transfer"
+    );
+
+    // Once it stops moving, a repeat is exactly what should happen.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&sent) == 1 {
+        assert!(
+            Instant::now() < deadline,
+            "a stalled hand-over was never repeated"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    emu.end_link();
 }
 
 fn wait_for_packet(mut poll: impl FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {

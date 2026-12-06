@@ -18,8 +18,10 @@
 //! new password, but leaving [`WebdavEdit::password`] as `None` keeps the
 //! existing one.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -321,8 +323,13 @@ const DEFAULT_REMOTE_ROOT: &str = "/linkSlot";
 /// Default idle minutes before the device turns Wi-Fi off (`0` = never).
 const DEFAULT_AUTO_OFF_MINUTES: u16 = 10;
 /// How long the fallback `linkSlot config init` may take before it is killed.
-const INIT_TIMEOUT: Duration = Duration::from_secs(15);
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long `linkslot.sh config init` may run before it is killed.  These
+/// callers sit on the UI and web threads, so the budget is a stall ceiling, not
+/// a real timeout: a shell script plus a native binary answers in well under a
+/// second on the handheld, and a hung one must not freeze the screen for the
+/// 15 s it used to.
+const INIT_TIMEOUT: Duration = Duration::from_secs(3);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// WebDAV part of the config, as shown by the settings screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1727,12 +1734,28 @@ fn ensure_config(root: &Path) -> Result<String, String> {
     if let Some(text) = read_non_empty(&path) {
         return Ok(text);
     }
-    let _ = init_via_cli(root);
-    if let Some(text) = read_non_empty(&path) {
-        return Ok(text);
+    // Ask the CLI for the canonical template at most once per root: a hung
+    // script used to freeze the settings screen (or the web handler) for its
+    // full spin budget on *every* write while the file stayed missing.
+    if !cli_init_tried(root) && init_via_cli(root) {
+        if let Some(text) = read_non_empty(&path) {
+            return Ok(text);
+        }
     }
     write_config(root, MINIMAL_TEMPLATE)?;
     Ok(MINIMAL_TEMPLATE.to_string())
+}
+
+/// Whether the CLI template migration already ran for this root in this
+/// process.  Keyed by root because tests (and, in principle, more than one
+/// card) use several roots in one process.
+fn cli_init_tried(root: &Path) -> bool {
+    static TRIED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let mut tried = TRIED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    !tried.insert(root.to_path_buf())
 }
 
 fn read_non_empty(path: &Path) -> Option<String> {
@@ -2948,6 +2971,78 @@ EOF
             read(root.path()).wifi.auto_off_minutes,
             10,
             "write_webdav must keep auto_off_minutes from the CLI template"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_template_migration_runs_once_per_root() {
+        let root = temp_root();
+        let system = root.path().join(crate::root::SYSTEM_SHELL);
+        std::fs::create_dir_all(&system).expect("create System");
+        std::fs::write(
+            system.join("linkslot.sh"),
+            r#"#!/bin/sh
+root=/mnt/sdcard
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = "--root" ]; then root="$2"; fi
+	shift
+done
+mkdir -p "$root/linkSlot/Config" || exit 1
+cat > "$root/linkSlot/Config/config.toml" <<'EOF'
+# generated-by-cli
+[webdav]
+url = "http://placeholder/dav"
+remote_root = "/linkSlot"
+username = "u"
+password = "p"
+ca_cert = ""
+insecure = false
+
+[device]
+id = ""
+EOF
+"#,
+        )
+        .expect("write fake cli");
+
+        write_webdav(root.path(), sample_edit()).expect("first write asks the cli");
+        assert!(
+            read_text(root.path()).contains("# generated-by-cli"),
+            "the first missing-config write should still prefer the cli template"
+        );
+
+        // The player removed the config: the CLI was already tried for this
+        // root, so the fallback template must be used instead of paying the
+        // script's spin budget again.
+        std::fs::remove_file(config_path(root.path())).expect("drop config");
+        write_webdav(root.path(), sample_edit()).expect("second write skips the cli");
+        let text = read_text(root.path());
+        assert!(
+            !text.contains("# generated-by-cli"),
+            "the cli ran twice for the same root: {text}"
+        );
+        assert!(
+            text.contains("[wifi]"),
+            "the fallback template is broken: {text}"
+        );
+    }
+
+    #[test]
+    fn the_cli_migration_is_remembered_per_root_not_globally() {
+        let first = temp_root();
+        let second = temp_root();
+        assert!(
+            !cli_init_tried(first.path()),
+            "the first attempt for a root must reach the CLI"
+        );
+        assert!(
+            cli_init_tried(first.path()),
+            "a second attempt for the same root must be skipped"
+        );
+        assert!(
+            !cli_init_tried(second.path()),
+            "a different root must still get its own attempt"
         );
     }
 

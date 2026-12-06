@@ -35,7 +35,12 @@ struct Host {
     canvas_h: u32,
     format: PixelFormat,
     audio: Vec<i16>,
-    inputs: [u16; 2],
+    /// One mask per libretro controller port.  The Famicom can be four pads
+    /// (Four Score / Famicom 4-player adapter), so ports 2 and 3 are real.
+    inputs: [u16; 4],
+    /// Bit `n` is set once the core has asked for port `n`; a diagnostic for
+    /// "did the Four Score ports actually get polled?".
+    polled_ports: u8,
     system_dir: CString,
     save_dir: CString,
     rumble: Rumble,
@@ -57,6 +62,12 @@ struct Host {
     /// its own turn, so this is captured for the picture geometry only.
     rotation: Option<u32>,
     memory_regions: Vec<MemoryRegion>,
+    /// How many times the core has handed us a picture.  Compared with the
+    /// frame counter it tells "the core stopped presenting" apart from "the
+    /// picture went somewhere else".
+    video_epoch: u64,
+    /// Geometry of the last picture the core handed over.
+    video_geom: (u32, u32, usize),
 }
 
 impl Host {
@@ -414,10 +425,22 @@ unsafe extern "C" fn video_refresh(
         return;
     }
     with_host(|h| {
+        h.video_epoch = h.video_epoch.wrapping_add(1);
+        h.video_geom = (width, height, pitch);
         let canvas_w = h.canvas_w as usize;
         let canvas_h = h.canvas_h as usize;
         let cols = width.min(h.canvas_w) as usize;
         let rows = height.min(h.canvas_h) as usize;
+        // A core may not promise a smaller stride than the row it hands over.
+        // If `pitch` says it can, copying would read past the caller's buffer:
+        // keep the recorded geometry for diagnostics, present nothing.
+        let row_bytes = match h.format {
+            PixelFormat::Xrgb8888 => cols * 4,
+            PixelFormat::Rgb565 => cols * 2,
+        };
+        if pitch < row_bytes {
+            return;
+        }
         let ox = (canvas_w - cols) / 2;
         let oy = (canvas_h - rows) / 2;
         if cols != canvas_w || rows != canvas_h {
@@ -448,17 +471,31 @@ unsafe extern "C" fn video_refresh(
     });
 }
 
+/// The frame's audio staging is drained by the frontend every present.  This
+/// cap (~20 s of stereo at any rate the cores use) only exists so a core that
+/// samples while nobody drains cannot grow the buffer without bound; frames
+/// past it are dropped, matching what a muted output would have done.
+const AUDIO_CAP: usize = 48_000 * 2 * 20;
+
 unsafe extern "C" fn audio_sample(left: i16, right: i16) {
-    with_host(|h| h.audio.extend_from_slice(&[left, right]));
+    with_host(|h| {
+        if h.audio.len() < AUDIO_CAP {
+            h.audio.extend_from_slice(&[left, right]);
+        }
+    });
 }
 
 unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
     if !data.is_null() {
         with_host(|h| {
-            h.audio
-                .extend_from_slice(std::slice::from_raw_parts(data, frames * 2))
+            if h.audio.len() < AUDIO_CAP {
+                h.audio
+                    .extend_from_slice(std::slice::from_raw_parts(data, frames * 2))
+            }
         });
     }
+    // Always report the batch as consumed: a core that honours back-pressure
+    // must not spin against a buffer nobody is draining.
     frames
 }
 
@@ -469,6 +506,9 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, i
         return 0;
     }
     with_host(|h| {
+        if (port as usize) < 4 {
+            h.polled_ports |= 1 << port;
+        }
         let Some(&input) = h.inputs.get(port as usize) else {
             return 0;
         };
@@ -490,7 +530,8 @@ pub struct LibretroCore {
     loaded: bool,
     /// Ask for the six-button pad on both ports (Mega Drive).
     six_button: bool,
-    state_size: Option<(usize, usize)>,
+    /// Turn the Famicom's third and fourth pads on after `load`.
+    four_player: bool,
     _lib: Library,
 }
 
@@ -575,6 +616,39 @@ impl LibretroCore {
         }
     }
 
+    /// Open the Famicom for a Four Score / 4-player session.
+    ///
+    /// Call it before [`RetroCore::load`].  The core only polls players 3 and
+    /// 4 after its ports 2/3 are told the fceumm gamepad subclass, which is
+    /// also the call that enables the Four Score adapter.  A Famicom
+    /// 4-player adapter game uses port 4 instead; that path is verified
+    /// separately and is not forced here.
+    pub fn set_four_player(&mut self, on: bool) {
+        self.enable_four_player(on);
+        if on {
+            eprintln!("slot: input: Famicom four-player pads (Four Score)");
+        }
+    }
+
+    fn apply_four_player_ports(&mut self) {
+        self.set_port_device(2, DEVICE_FC_GAMEPAD);
+        self.set_port_device(3, DEVICE_FC_GAMEPAD);
+    }
+
+    /// Whether this core was opened for four Famicom pads.
+    pub fn four_player(&self) -> bool {
+        self.four_player
+    }
+
+    /// Ports the core has asked for since the last `load`, as a bitmask.
+    ///
+    /// Ports 2 and 3 only appear when the Four Score / 4-player path is
+    /// active; the link page and the smoke tests use this to tell "the core
+    /// loaded" apart from "players 3 and 4 are actually wired".
+    pub fn polled_ports(&self) -> u8 {
+        self.host.polled_ports
+    }
+
     pub fn asked_for_rumble(&self) -> bool {
         self.host.asked_for_rumble
     }
@@ -629,7 +703,8 @@ impl LibretroCore {
             canvas_h: GBA_H,
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
-            inputs: [0; 2],
+            inputs: [0; 4],
+            polled_ports: 0,
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
             rumble: Rumble::default(),
@@ -645,6 +720,8 @@ impl LibretroCore {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_epoch: 0,
+            video_geom: (0, 0, 0),
         });
         unsafe {
             let _a = Active::bind(&mut host);
@@ -667,7 +744,7 @@ impl LibretroCore {
             },
             loaded: false,
             six_button: false,
-            state_size: None,
+            four_player: false,
             _lib: lib,
         })
     }
@@ -676,9 +753,29 @@ impl LibretroCore {
         if !self.loaded {
             return;
         }
-        let _a = Active::bind(&mut self.host);
-        unsafe { (self.api.unload_game)() };
+        {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.unload_game)() };
+        }
         self.loaded = false;
+        // `retro_unload_game` frees the buffers the memory maps pointed at.
+        // `load` clears these too, but waiting for the *next* game leaves a
+        // dangling window on `self.host`; anything that reads them before then
+        // would copy from freed memory.
+        self.host.memory_regions.clear();
+        self.host.polled_ports = 0;
+    }
+
+    /// Tell the core which device sits on a controller port.
+    ///
+    /// Optional on purpose: a core that does not export the entry point keeps
+    /// its default two pads, which is exactly what a non-FC machine wants.
+    fn set_port_device(&mut self, port: c_uint, device: c_uint) {
+        let Some(set) = self.api.set_controller_port_device else {
+            return;
+        };
+        let _a = Active::bind(&mut self.host);
+        unsafe { set(port, device) };
     }
 
     fn serialize_at(&mut self, size: usize) -> Option<Vec<u8>> {
@@ -768,8 +865,8 @@ impl RetroCore for LibretroCore {
 
     fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
         self.host.memory_regions.clear();
+        self.host.polled_ports = 0;
         self.unload();
-        self.state_size = None;
         // The pad comes from the ROM header: advertise the six-button code in
         // the copy the core reads (the file on disk is untouched).  Forcing the
         // device through `retro_set_controller_port_device` is deliberately
@@ -800,6 +897,12 @@ impl RetroCore for LibretroCore {
             return Err(CoreError::Load(format!("core refused {}", rom.display())));
         }
         self.loaded = true;
+        if self.four_player {
+            // fceumm reads the four-player list at load; the ports have to be
+            // told afterwards, or players 3 and 4 stay disconnected.  Ports 2
+            // and 3 on the fceumm gamepad subclass are the Four Score path.
+            self.apply_four_player_ports();
+        }
         let mut av = SystemAvInfo::default();
         unsafe { (self.api.get_system_av_info)(&mut av) };
         self.av = AvInfo {
@@ -810,16 +913,32 @@ impl RetroCore for LibretroCore {
     }
 
     fn run_frame(&mut self, input: ButtonMask) {
-        self.run_frame_linked(input, ButtonMask::default());
+        self.run_frame_pads([
+            input,
+            ButtonMask::default(),
+            ButtonMask::default(),
+            ButtonMask::default(),
+        ]);
     }
 
     fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
+        self.run_frame_pads([p1, p2, ButtonMask::default(), ButtonMask::default()]);
+    }
+
+    fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
         if !self.loaded {
             return;
         }
-        self.host.inputs = [p1.0, p2.0];
+        self.host.inputs = pads.map(|pad| pad.0);
         let _a = Active::bind(&mut self.host);
         unsafe { (self.api.run)() };
+    }
+
+    fn enable_four_player(&mut self, on: bool) {
+        self.four_player = on;
+        if on && self.loaded {
+            self.apply_four_player_ports();
+        }
     }
 
     fn set_frame_skip(&mut self, skip: bool) {
@@ -832,6 +951,18 @@ impl RetroCore for LibretroCore {
         &self.host.video[..bytes]
     }
 
+    fn video_epoch(&self) -> u64 {
+        self.host.video_epoch
+    }
+
+    fn video_ptr(&self) -> usize {
+        self.host.video.as_ptr() as usize
+    }
+
+    fn video_geom(&self) -> (u32, u32, usize) {
+        self.host.video_geom
+    }
+
     fn frame_size(&self) -> (u32, u32) {
         (self.host.canvas_w, self.host.canvas_h)
     }
@@ -841,17 +972,23 @@ impl RetroCore for LibretroCore {
     }
 
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
-        let chip = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
-        if let Some(buf) = self
-            .state_size
-            .filter(|&(_, at)| at == chip)
-            .and_then(|(size, _)| self.serialize_at(size))
-        {
-            return Ok(buf);
-        }
-        let size = unsafe { (self.api.serialize_size)() };
-        self.state_size = (size > 0).then_some((size, chip));
+        // Ask the core for the size every time. The old cache keyed on the
+        // SAVE_RAM chip size: a core that re-configures itself mid-session
+        // (the `GET_VARIABLE_UPDATE` path) can change its serialize size
+        // while the SRAM stays put, and a stale size means either the core
+        // writing past the buffer or a zero-padded state that later refuses
+        // to load.
+        let size = {
+            let _a = Active::bind(&mut self.host);
+            unsafe { (self.api.serialize_size)() }
+        };
         if size == 0 {
+            eprintln!(
+                "slot: core: serialize_size=0 loaded={} rom={:?} geom={:?}",
+                self.loaded,
+                self.rom_path.is_some(),
+                self.host.video_geom
+            );
             return Err(CoreError::State("core reports no state".into()));
         }
         self.serialize_at(size)
@@ -1004,7 +1141,8 @@ mod tests {
             canvas_h: GBA_H,
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
-            inputs: [0; 2],
+            inputs: [0; 4],
+            polled_ports: 0,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
             rumble: Rumble::default(),
@@ -1020,6 +1158,8 @@ mod tests {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_epoch: 0,
+            video_geom: (0, 0, 0),
         })
     }
 
@@ -1855,7 +1995,12 @@ mod tests {
     #[test]
     fn input_state_answers_each_port_from_its_own_mask() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [ButtonMask::A, ButtonMask::B | ButtonMask::START];
+        host.inputs = [
+            ButtonMask::A,
+            ButtonMask::B | ButtonMask::START,
+            ButtonMask::UP,
+            ButtonMask::DOWN,
+        ];
         let _active = Active::bind(&mut host);
 
         let mask = |port| unsafe { input_state(port, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16;
@@ -1866,7 +2011,7 @@ mod tests {
     #[test]
     fn input_state_answers_single_buttons_on_port_1() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [0, ButtonMask::B];
+        host.inputs = [0, ButtonMask::B, 0, 0];
         let _active = Active::bind(&mut host);
 
         let button = |id| unsafe { input_state(1, DEVICE_JOYPAD, 0, id) };
@@ -1875,12 +2020,19 @@ mod tests {
     }
 
     #[test]
-    fn input_state_answers_nothing_past_port_1() {
+    fn input_state_answers_the_famicoms_third_and_fourth_pads() {
         let mut host = host_with(HashMap::new(), false);
-        host.inputs = [u16::MAX, u16::MAX];
+        host.inputs = [u16::MAX; 4];
         let _active = Active::bind(&mut host);
 
-        assert_eq!(unsafe { input_state(2, DEVICE_JOYPAD, 0, JOYPAD_MASK) }, 0);
+        let mask = |port| unsafe { input_state(port, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16;
+        assert_eq!(mask(2), u16::MAX, "port 2 is not the third pad");
+        assert_eq!(mask(3), u16::MAX, "port 3 is not the fourth pad");
+        assert_eq!(
+            unsafe { input_state(4, DEVICE_JOYPAD, 0, JOYPAD_MASK) },
+            0,
+            "a fifth pad must stay silent"
+        );
     }
 
     #[test]

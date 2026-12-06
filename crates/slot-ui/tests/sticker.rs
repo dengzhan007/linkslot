@@ -1,7 +1,6 @@
 use slot_ui::{switch_style as sw, Language,
     about_face, about_lines, thanks_lines, AboutFields, ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR,
-    TESTER,
-    ORIGINAL_AUTHOR, ORIGINAL_LICENSE, ORIGINAL_URL, ORIGINAL_VERSION,
+    PROJECT_URL, TESTER,
 };
 
 fn fields() -> AboutFields<'static> {
@@ -22,25 +21,20 @@ fn the_about_page_has_the_requested_credits() {
         "the main About page should only keep the author"
     );
     assert_eq!(AUTHOR, "@bilibili 泡面loading");
-    assert_eq!(CONTRIBUTOR, "@Bilibili仲冬临沧的十一月");
+    assert_eq!(CONTRIBUTOR, "@Bilibili 仲冬临沧的十一月");
     let thanks = thanks_lines(Language::ZhCn).join("\n");
     assert!(thanks.contains(CONTRIBUTOR), "{thanks}");
     assert!(thanks.contains(TESTER), "the tester is missing: {thanks}");
 }
 
 #[test]
-fn the_about_page_introduces_the_original_slot_project() {
+fn the_about_page_links_to_the_project() {
     let all = about_lines(&fields(), Language::ZhCn).join("\n");
-    for expected in [
-        ORIGINAL_AUTHOR,
-        ORIGINAL_VERSION,
-        ORIGINAL_LICENSE,
-        ORIGINAL_URL,
-        "中文定制 fork",
-    ] {
-        assert!(all.contains(expected), "missing {expected:?} in {all}");
+    assert!(all.contains(PROJECT_URL), "missing {PROJECT_URL:?} in {all}");
+    assert_eq!(PROJECT_URL, "https://github.com/luguiyi/linkslot");
+    for gone in ["原项目", "BrandonKowalski", "slot-cfw", "GPL-3.0"] {
+        assert!(!all.contains(gone), "old upstream credit {gone:?} in {all}");
     }
-    assert!(all.contains("GBA / GB / GBC"));
 }
 
 #[test]

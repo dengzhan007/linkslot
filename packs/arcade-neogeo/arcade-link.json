@@ -1,0 +1,1931 @@
+{
+  "schema": 1,
+  "sets": [
+    {
+      "set": "19xx",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a94cc812286632dd36a1b2d9a0d5d4f19421d305f5b46033a7ec45b711d3dc69"
+    },
+    {
+      "set": "2020bb",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d33e534d599196a607b5e513a860fdacbc4da357857e931d655e1e05833238f3"
+    },
+    {
+      "set": "3countb",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a9f66818e00599753f6ac62ff08a4223d4d9fe6f4c6f6ec6ce2207e66c04ac33"
+    },
+    {
+      "set": "3on3dunk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "03685198d3f39edfd0d8db365d8a7751b7dfebd358f7e4799c73fbb85e373364"
+    },
+    {
+      "set": "3wonders",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "83b381b12270ab3ea478245640302e19d5657aebb46369afff5336698bcb8659"
+    },
+    {
+      "set": "64streetj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b4eee10e38119a5b17ba9cd15f0e605e9411da7a3fddfb5452438ba749f02166"
+    },
+    {
+      "set": "airbustr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3dd1b3661bae17a2a9df6f3691ad92b288abfd269184b5556c5f29b3b6f1084b"
+    },
+    {
+      "set": "airwolf",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3abf32ff2de6b20f30756e87ab166ec033fa2e974b02a33c5944a2fa3a88c2df"
+    },
+    {
+      "set": "aliens",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bf1f11d3543ba730bfdc5fb92f757e848d022f732525d84358396f6c6a57abae"
+    },
+    {
+      "set": "aligator",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e9d55763a2e7faea948c360e4d4be96ac954d93905411b9699208844e3c2ab04"
+    },
+    {
+      "set": "altbeastj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bc722d5301aa06308af9579e20ba2426407b2294226c737a6077cb34fdc08b5a"
+    },
+    {
+      "set": "androdun",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "eb09082d280bb0664c601e8f6ad2ad55594c44106ee237c00a00c4cf76c98bf1"
+    },
+    {
+      "set": "aodk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "91f8afd6f007b1b3a136a2fd87a53495b7989a219dace91eef6b993cd25a54be"
+    },
+    {
+      "set": "aof",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3fd67342124390013df674dbd35e1addf274d93d1a14718e03196850114e73e3"
+    },
+    {
+      "set": "aof2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6cafa761eb7b9d90fa89dd876a3bff577081fac15ec3303e2169968270578f00"
+    },
+    {
+      "set": "aof3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "786cf18326622e0eb67f4f37ab3f030525775fddfddb765bb771ec8fbb8a0c60"
+    },
+    {
+      "set": "aoh",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7649c57ef34f55af30fd3cca48ad9a006be41cc72c585fe844f1bbd4f30fa9ad"
+    },
+    {
+      "set": "aquario",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "da0cce3b42b732c38096809f99d28fb7e7768f3440fba9caa01b03ca593ec6dc"
+    },
+    {
+      "set": "arabfgtj",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "ccb7359fcaa1b345e5f066237d9a479238ab71e1426b20f5392a9abc519d9079"
+    },
+    {
+      "set": "arabianm",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ee12638f55230f0c9a28c2c8033d9294bc982c3ebd339dce5858326f963fc3e7"
+    },
+    {
+      "set": "asterix",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "539010fb3013b1d98b5ae8bc7994483fe982ed9b487a5c1f0bd2010358bf2d36"
+    },
+    {
+      "set": "astormj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f4fd0ab5a50cf36901baa4389e09726c8561db12afaa5e9d749ec9a2aa12403b"
+    },
+    {
+      "set": "astyanax",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c8b27c4212ebfa3f7e103c991106e51261bb6e1786d32513bf730f8e67865b1c"
+    },
+    {
+      "set": "aurail",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e3d0290681a15813536fe7ebfa40da5bd231cbc123eeeda4b31f4026106a4bb1"
+    },
+    {
+      "set": "avspj",
+      "players": 3,
+      "verified": "2026-12-01",
+      "sha256": "4cc7243df20851534d30a2e2e6fac304bbf89953f2a32c63b31c492a674a3748"
+    },
+    {
+      "set": "bangbead",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6af8ae915327c682875ccc44ddc4100d9ca88219061c48f47040f12cea5b71ab"
+    },
+    {
+      "set": "batcirj",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "4a2d0c4d919f6963f474664c2db19d7fc15d2ff33fcdeb98a92bcb18e21873af"
+    },
+    {
+      "set": "batman",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "88d6844f3ee0bdfd7b920944df391cc69cca3b02c83094fbb2f52816680753d2"
+    },
+    {
+      "set": "bayroute",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "58ec706ecf09cf261080d1d70ba92ad73dc03fa65b54a269edd056a1a9f85687"
+    },
+    {
+      "set": "bbmanw",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "882cb2d11f965ae98d07059a9eb3ec5b7203d647a416ffa067cb739cefba1705"
+    },
+    {
+      "set": "bchopper",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7bf68622a191a9c2169f088dd84412ad71daa37542757744082caa3070c62272"
+    },
+    {
+      "set": "berabohm",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3f46d9134c47b3243d3abadc2a24cced0c8f5d3b9135c204ea00f1bbc2c4c7c4"
+    },
+    {
+      "set": "bigkarnk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bb99537b03987a14e10a4b4b79d8760020956c106f1e91fbec9849440cc32be1"
+    },
+    {
+      "set": "biomtoy",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0130e7cba72952baf81d8a903202b58c8a14d4c56f9269677a5bca70bc50ada2"
+    },
+    {
+      "set": "bjourney",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "41574047ce5f0922d81c9209d4ca0f7e29d7e731fc24f6af466d3ea3d74ad049"
+    },
+    {
+      "set": "blazeon",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "80add683ad884238d480a397bf38c730cac3399e6ec12e73fb5286416ee12ae5"
+    },
+    {
+      "set": "blazstar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4b1bfe585fc4d21a379058d2ee522bf4d1c26c2240e26287a93adf3d5b509399"
+    },
+    {
+      "set": "blktiger",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "080b023692d2743097b0227199359b86d82a7a482de3675d94429084e7b3ec44"
+    },
+    {
+      "set": "bloodbro",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "58ecc81955c07ed2c94e84acb82398ec573c9589e6a3117992e80cdb9741754b"
+    },
+    {
+      "set": "bonkadv",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7511fc85493d2daec38159f432a223fcba77909c76066d9533c028a20e2c89a1"
+    },
+    {
+      "set": "boogwing",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bdf41a08c171876e8d9251762c1efdf3e9f3fffeea45505a4d6c8e499520e84c"
+    },
+    {
+      "set": "brapboyspj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "49927a7fb1d2c085aef9af0e6011927a3113aa3a49b23231f0899f00b3955f4c"
+    },
+    {
+      "set": "breakers",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4627809b9944dc9d74a9725113e22d1a1ace11a1a231e11afa1ae5a2e8be6c31"
+    },
+    {
+      "set": "breakrev",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "eb220630679dcf8a485ba8cee6cf62c575541f9d4fefb26917d9aab6f822f972"
+    },
+    {
+      "set": "bstars",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "457dcb290f630f525273ccd8824e44f1dd31c2bc45c766f01d1d6dd6b08df63b"
+    },
+    {
+      "set": "bstars2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cbfb016c977510d25fac93a92a751cee14e1054a0ccb4476bfb5ce7e4ebfe082"
+    },
+    {
+      "set": "bucky",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "d9eab6109959a7a77e83871ea775954d10f0a607fa320b81d75713dc12f38987"
+    },
+    {
+      "set": "bullet",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "259bb186fc8eb3ebda71afa2912c4b422fa443c09476f206f3a741cd223e3f18"
+    },
+    {
+      "set": "burningf",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c5d8f83c8db7492a655947c5e48065e7aa693b5b30671e474a8b88a538855279"
+    },
+    {
+      "set": "candance",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "633f246d1c7579bb57e8f5dce1f6e374f0bd5d47c6a6e20cfb9301f9e337a5ae"
+    },
+    {
+      "set": "captaven",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "d74ef4b7431f5318353de1355bf6166517f4513c674dc1dae93141569e19b528"
+    },
+    {
+      "set": "captcomm",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "b2167f169025261e0d029cde92e028ddf8934666861f43d064d00f800b610d0f"
+    },
+    {
+      "set": "cawing",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "18328c25f6f264656b9881e2c14b295b3ae9b5f6060b657ab1cd4ece98d5b181"
+    },
+    {
+      "set": "cbombers",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e3af59d9804ee902d74e394974211a2e9242b10a1adcb49e39cc4e66429433d5"
+    },
+    {
+      "set": "charlien",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1b91a50fe061d243bdc82c3c1be5e98ac3751652b885942fc98bfcf1f25f5756"
+    },
+    {
+      "set": "chukatai",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c987f184b8844dbf5e5b936f4c7ffce863587a52bf8597480efd00e869f39f7b"
+    },
+    {
+      "set": "cninja",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6974d38922bdb00bf34f5800c93bdf818f6d5683aa323da1850caaa5141418a8"
+    },
+    {
+      "set": "cosmccop",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b7e55a5a43ce8662636e0faf98872b518e0741415cb4f9248c1cb2c62320b7af"
+    },
+    {
+      "set": "cotton",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "90712490bb6e6d3a5fdc8e1c0496227241489b7a8531491b12da08515aa07f0a"
+    },
+    {
+      "set": "cphd",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ea1e17e2753f4234c60336b9d017288ed3dc8ad14071469c062fe270fb619b0c"
+    },
+    {
+      "set": "crazywar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6196e8fe99d9ec314bfca27bae4580c1e5e45d166c27fa6cea47eee97c11f6a6"
+    },
+    {
+      "set": "crimec",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2b584d2430ba142a82aa526681f2ca346539dfebdd68c34a202d997689451b65"
+    },
+    {
+      "set": "crossbld",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ad78f2a72dda7fbe2d0cecfba6eca9dc70e68c2ebd78ba8bf880c246c5ba00f1"
+    },
+    {
+      "set": "crswd2bl",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8508c98404d3ad45cfc0ec2cf3e562eff6740c73440446452c1cab80f4ebf5d2"
+    },
+    {
+      "set": "crsword",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "672d063e361142d982d3f60cfea20a81ceedd842bee5f66a029543eedd5fa5a3"
+    },
+    {
+      "set": "ctribej",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c75002d55a842b302b16318d5b93b521dbf61ede354cf81ca8c6adcac1046b31"
+    },
+    {
+      "set": "cyborgforce",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3d8035aca87543b9bfe6c4d9581b665036faac61865933b519acdffb782be1c9"
+    },
+    {
+      "set": "darius2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "54b1cea2d2c359a6f94d7acb97d052094da1f27e5f89ce404fcc067e86c5d9e9"
+    },
+    {
+      "set": "dariusg",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c6d0507eb771e6d22b8e860daff24ec2e129ba93c33c0020b84589e8a7a8e3d5"
+    },
+    {
+      "set": "dariusgx",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "524267f6034af4405086c79c41c828fe304c1510fff1eeba46fc9fd1e3845245"
+    },
+    {
+      "set": "darkseal2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a4ab94488b57157983764ce31d32df5d3b2c8020820b212759d56282952892ac"
+    },
+    {
+      "set": "darksealj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4d4294f1b0ea9dfeaa22c316db9d95f3353ad8d815e827b9be0b3a0902b9f80a"
+    },
+    {
+      "set": "dbreed",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "551f6475a6c9263145c25fd8caa332dbee69518eb6e8240f301a40281941af20"
+    },
+    {
+      "set": "ddcrewj",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "6346566d8ff17f74498f729332b9265784dbc153cdae83f81b1b3e88e99f8936"
+    },
+    {
+      "set": "ddragon2j",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "70e5aab34845d70885faa35a02412960b9b85eaf8685a83ecd69766eea3216aa"
+    },
+    {
+      "set": "ddragon3j",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "5dcb006e0c683a521e2f2c60bd8a2d55c7af138da11a9377172e08bad38982a2"
+    },
+    {
+      "set": "ddragonj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9d64151ded05c955b72ff9be0f0950b4c8168cd2cd294d1a78f46b062d0f2c86"
+    },
+    {
+      "set": "ddsom",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "9cddd2bfb40ae081deff9b2fb49c3ab49f9d4156aa2da68c2b3e0cab2364817e"
+    },
+    {
+      "set": "ddtod",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "01e72a08f462ef927778860a73cb9e40eb3cb7ecade7c511eac3f5b2d3e6b819"
+    },
+    {
+      "set": "denjinmk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "22f6b4c3ef88767544d83e7c2656fc45fe61f6b97bf85c8bc78cd3bc6b006668"
+    },
+    {
+      "set": "devilw",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b161b9a6c63eb37307091329a68de641dc2c645ab82c327f6978f0561a5d8518"
+    },
+    {
+      "set": "dino",
+      "players": 3,
+      "verified": "2026-12-01",
+      "sha256": "f5aa26f893994008df11e1b0c1f30c78214c27fa4644e6473e5cfb4065b5184e"
+    },
+    {
+      "set": "djboyj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "260ef097423d30873037ace06a51311eaf4c5ba4b16c816cdf184eca1faa643a"
+    },
+    {
+      "set": "dmnfrnt",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "82586edd11f97bd018cea0e292291233c3a606a9571c8d05081f0016a9f1f058"
+    },
+    {
+      "set": "doubledr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "98b4daa54519896f90af09f682e57d244def20e662b9773eaacc39ca59486625"
+    },
+    {
+      "set": "drgnunit",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "faab2de4f48f583831fb9a62db1b14a96cc00f8722f39806cf950448c84d7d6a"
+    },
+    {
+      "set": "drifto94",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "25a3f4e80c9fd9f373ce47765d32f127dada7b73975bbc01021555177a2483d0"
+    },
+    {
+      "set": "dynwarj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ffc4c5389428811fa9626bd25a0e41083a1a49d4180f58e8d790936156070471"
+    },
+    {
+      "set": "ecofghtr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0a1e9d884803800b16f93cf269fab714724f0ed415d239658bca49b7d17e6e90"
+    },
+    {
+      "set": "edf",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f18ccde128f82c572aae6fee4c1dd6e4efd80246659b9d33cc4dc5846b8b25fe"
+    },
+    {
+      "set": "edrandyj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4ac4f9048f955fe8aaabff0b198d341249581213a69da92583edc0337f443850"
+    },
+    {
+      "set": "esckids",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "0ad1f7ed1df07e935e84626d2e85b2129cddb3a7e16100ef93f94fc720b0f364"
+    },
+    {
+      "set": "extdwnhl",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fa5d6370cfa62109f0301cc9b3dfbb03fba4ad15c29a221a0d4993cfb362eda4"
+    },
+    {
+      "set": "exzisus",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "be0dce833cb4edc21ca25aade8d7dc9dd25edaef8d2297b4632f267c59342b91"
+    },
+    {
+      "set": "fatfursp",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cc6a550271877ba011414f45907c026df5d0964b1dc11c834114422ebf252fcb"
+    },
+    {
+      "set": "fatfury1",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "766054ba8e13146ccf307db5c90774796ba93ea9b7734e563dc59b7f703d12ab"
+    },
+    {
+      "set": "fatfury2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4920f9437abc5da296dbdd8d5130750229b14a31c0aeeb0da3a6ef8859b81ca3"
+    },
+    {
+      "set": "fatfury3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f3c22a190d8d9817d20b3352ed03f94634023ac4f6ce420e5bb6c17ec57dc5ac"
+    },
+    {
+      "set": "fbfrenzy",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "380d32abd405c0455dc73f92a61c2bb82da9657a24cb2032514b00f3bb07a99c"
+    },
+    {
+      "set": "ffightj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8e2932f9999159cf3dfd8df84515793a59f6315e809c65e9293bd2279956f15f"
+    },
+    {
+      "set": "finehour",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9815852ee81af08c66d0e2af965f5b2fd1e8652cdcb14f0857af185790294255"
+    },
+    {
+      "set": "forgottn",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "619279056ac5493c9fbe8953e1afce328cbfdeddbc5c1d17a496e9ebc5b320ed"
+    },
+    {
+      "set": "ga2j",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "d89dcdd4eebb33ada4f2098b08451782c4cbb326b2ffabfdcdbb83afe4e7a6d0"
+    },
+    {
+      "set": "gaia",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "431c8155d170d3fc56c3268574641cec8e645101900b8e5757aa767ed2dd02cb"
+    },
+    {
+      "set": "gaialast",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ccdf30e96e070ae4c6492f71d4411318dbcdb6b0d2fcd1e163b4f1099f6f2cf5"
+    },
+    {
+      "set": "galaxyfg",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "953141446f0832745f2f92f9586c037480072bc0e0756ecc41b92695f25e135a"
+    },
+    {
+      "set": "ganryu",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "abe899d7e9848af16bc4e1920f17088b6e01f75e55e5c4d5b45c888435916c12"
+    },
+    {
+      "set": "garou",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "024a2640246ebab379e88357db24d6f07ef70fa077e7c879e2a58a674944fae2"
+    },
+    {
+      "set": "garyoret",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "096f4f4d4d56eb5722c85ffc5c5e3e6cdb68e5d39ae3ac82fc7b0143fe51152f"
+    },
+    {
+      "set": "ghostb",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "68545af8a9b8e6b38493818d10fa37bf5205f58f1bfd88c7799037448f51e941"
+    },
+    {
+      "set": "ghouls",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f02f998cc4b170888dd8c3efdcd314248e282c7111a4eb648068fe36d1f6e81e"
+    },
+    {
+      "set": "gigawing",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b836fb35ff344408632868999305d783df5ba3d1a9bbcc4064b0dcb6d0b51bad"
+    },
+    {
+      "set": "gijoe",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "7ce473c93cbc79188d79da4baa6f861c4f1752d41b277612f3bea3b50e6dc6a8"
+    },
+    {
+      "set": "goalx3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7f524e37d27d0ab0b4bb4aed0e1fb96adc09e3977200540fb2c6ec6eeece7828"
+    },
+    {
+      "set": "goldnaxej",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2dc740c973bd1eba2514010eac9b190da3c53632233881bb9a01852a164144e5"
+    },
+    {
+      "set": "gowcaizr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c572530cb459d07f5c75e3606eb8584fd1608eb1c8ab2093e08a5368df45d8e5"
+    },
+    {
+      "set": "gradius3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "971508853a5ffd95e639d22ed807ef0f7508611f15acd231b4c68e92c623891b"
+    },
+    {
+      "set": "grainbow",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "dc3a249af661b1cf96d53dae73ad9739b35f82b5910d9e02f263657824aeafda"
+    },
+    {
+      "set": "gratia",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "deee12ed63c13b66b6051a04ba30740e5a1593133db1419d4fbb30e6ea886c7e"
+    },
+    {
+      "set": "grdians",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8dfb9101d2cb0eec47182b18321deee6ae3f2b0daf05500fbedbaf2d6fc7c396"
+    },
+    {
+      "set": "gunforc2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9ab5d5cc705e3033aca8a6ede1a296057ff985778143de895d056a00a4deab0e"
+    },
+    {
+      "set": "gunforce",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d275f044fa32e6d436e5097936ad34483f0220289b2576ea2b563e488bfeb06d"
+    },
+    {
+      "set": "gunmast",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a230e20f523abcb7f96d8a314d1a250465c376662d14208a168cab292b150a77"
+    },
+    {
+      "set": "hangzo",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "de99fb224a1a40c9a706c0d413a18c53a1f86b640a7709ed9ad60b32157c80c7"
+    },
+    {
+      "set": "hellfire",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "72b51d45cf8518169452082ddca58aa97697b609fb40786dea439627c6f93a43"
+    },
+    {
+      "set": "hook",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "f2663cc24b10d4a107a2447c70bfd58169e4f6c5f1063deaebed6841e935e2d2"
+    },
+    {
+      "set": "hotchase",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b88d966fdde532bc7048c3b2789ca773d08e5a27b1678c5fcdac425b5d075c77"
+    },
+    {
+      "set": "hvysmsh",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "548d0b10d08637c96955c63d1f681e91b8739d89002cbe698c02bb1e521fa772"
+    },
+    {
+      "set": "hvyunit",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2ec5a83788d28ddc5fd6ec547c52ba41dcf77e152ae7cccf795113616bbc733a"
+    },
+    {
+      "set": "hyprduel",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8e43982d2a0577d24f46e44f8106ab0923a998ffbbbc878585fa07bbc30c414b"
+    },
+    {
+      "set": "ichir",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "15643efd3598cf8917d18e5f2a1ebfccba343c761a329e8c63236e996e714df4"
+    },
+    {
+      "set": "insectx",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "777477410e428ead577d233797e5a32335a3a950695454216c0191576e2f192a"
+    },
+    {
+      "set": "inthunt",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4c67fc7e7ddd1e71ad547f4034af09ec1d449da474dc7dd8b7927994e3fae534"
+    },
+    {
+      "set": "ironclad",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3210943367ea3f1476205c41101d619f0cd54f513fe4cb958e7be411351628f0"
+    },
+    {
+      "set": "jdreddp",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "947a8c2b295aaae3658c66654e1735251389a2b4110e2158349de7c05cb9da70"
+    },
+    {
+      "set": "jjsquawk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1a62736b69f09707c35d6b70f594caf4e924cecaa3036c164b6958b9a3e22310"
+    },
+    {
+      "set": "joemacr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e22cb107633586120039473a5a783d8943da1f9e285ab15a9e9876adc8e848fe"
+    },
+    {
+      "set": "kabukikl",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2b6b404c48a92c5aeeea4f9e3fe68a878a1144a4964f43a0d0ca18839512f8b5"
+    },
+    {
+      "set": "karnovr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a3747965836b0a430529857912e9b2f826236cd92122ccd181e996046774aee2"
+    },
+    {
+      "set": "kbash",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a409f291172fcdbfd4dca51784c6f799128ede90cb157d8c823d1f42120d93f2"
+    },
+    {
+      "set": "kbash2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "14fe1eb2cc5dbe4ecb6a7f804a5b00f8b3d2d92613f7d94887b1ff1f25803feb"
+    },
+    {
+      "set": "kf2k5uni",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0b6c20530185857c075dad7f513a53b41e5baff8a188c7188cb19a930f0895eb"
+    },
+    {
+      "set": "kizuna",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "76f1c0d596a06ea7aef3b2746e2e572e25ed3017af47c8ea5fde3d728ed51a46"
+    },
+    {
+      "set": "knights",
+      "players": 3,
+      "verified": "2026-12-01",
+      "sha256": "8f649230241ee796cab262651b233c370fd0a27b692d11ecdcfe1f1a7348489e"
+    },
+    {
+      "set": "kod",
+      "players": 3,
+      "verified": "2026-12-01",
+      "sha256": "431ea057f50889fceec96a8f2b9bb7ff138e7884472df4846734aa9d7b3925f6"
+    },
+    {
+      "set": "kof2000",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "da0aaebe98e7f97ccfbbb7e4295809ab6a0ab41eb095c5dd988a666e0db91aca"
+    },
+    {
+      "set": "kof2001",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2bea51f1f13592ec055199589edc2bc35c102d2b7a38dbb3715946dc092893d1"
+    },
+    {
+      "set": "kof2002",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2c30a27b01d23f428d80d662a4d26fee8910dce9c6b28f314f0829c17ad23e18"
+    },
+    {
+      "set": "kof94",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0a5871ad7088cd31647b9a0fe895089d271c2f98d083f279984bc89468c76f6c"
+    },
+    {
+      "set": "kof95",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "525c61eadc03ccd630791da7256138ad189c7ef8b58bd9eb86839fa86e245dc3"
+    },
+    {
+      "set": "kof96",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "55631ec503b5c56ec77556c1f11b97e3e7c5ecccd1cef78d252899c261fd3aec"
+    },
+    {
+      "set": "kof97",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6d26cfc02f43a19794d2c28ac45b46bd0d1d53b256213ee61cf79d810031245a"
+    },
+    {
+      "set": "kof97plc",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "70540e3da7a8c836ac3d0b0bfcafec469fdb68e885d6d1ff2444af1cfff4743c"
+    },
+    {
+      "set": "kof98",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "83d576c2df8ac255c556c609cc70b675f3a0da39a4fb842f093da61c99dff690"
+    },
+    {
+      "set": "kof98ult",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "692deda7f0f370eebf1a36aa4aa57cf147b4c39133c5d50bc6862a7d0523145f"
+    },
+    {
+      "set": "kof99",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7d2fe2469ab76815b59ca296f0a8d9068b686bd4457fadf30a8092715e600d99"
+    },
+    {
+      "set": "kotm",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "796dab51777880d15cb4b24b648390d0c9219443189f0dfd8a8240852d8eb75a"
+    },
+    {
+      "set": "kotm2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f9ca58af5b2319e68ff7fb83ac14459a8d07c30e896d617698c1f402888458b5"
+    },
+    {
+      "set": "kov",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "be347c6898010e9d2a9288ddecd406d937682225e9eddea028816730328d1525"
+    },
+    {
+      "set": "kov2",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "3e635f6278593ed7bdea46b5fe4816f7c4adcc0aee6d1aa76fec56106df5f0f8"
+    },
+    {
+      "set": "kovplus",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "f4ebccf9e2e73f16de81dc198dc867ca16188d9dd0355d3823d5a9ca8ce808ac"
+    },
+    {
+      "set": "kovsh",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "4eae6feaed4a40eba0756e8e2f7b629dea9187f8c8cabb1ada6ce813dc7cf3e6"
+    },
+    {
+      "set": "lastblad",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "aa70a89500f0a6d976ec1251910e63417db1dd719642c5822014a7a6c947e24d"
+    },
+    {
+      "set": "lastbld2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1a791fe0164341e31589efe9d060691071b2be159fd0b10735fae30abc390e1a"
+    },
+    {
+      "set": "lbowling",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c806cd4d260d1fa41a6fae9bf2d9ab2b98f91df4d95c197478686de2e50d48e3"
+    },
+    {
+      "set": "legendoh",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "de47054dbff7f39be7d68ed54aafb8cf7b9fb3bc0bd07d11dbea9d5ed62aa7d9"
+    },
+    {
+      "set": "legionna",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9128768fee0ced58d6e3af5ef544802754e4ee79f5147f7c61466a4be6c4b125"
+    },
+    {
+      "set": "liquidk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1f68551569098f425d544ed5057db068e81a590074fd353216200745933ebe9d"
+    },
+    {
+      "set": "macross2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0b5cb286e9c5dc23d7843e0700bdec3d64edf86132f9165a040bd1e2b62e2eba"
+    },
+    {
+      "set": "madmotor",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "64e43adac753f2043f5c55ce493e8bc5260876f37e4472cf5161d8ad9bc52732"
+    },
+    {
+      "set": "matrim",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "714af4840a6f5cbce13c566ed007fecfb9ae952503c6b2d3f6088d86b4a7d268"
+    },
+    {
+      "set": "mercs",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "349fd006f449a92e1f32caee790e6a7e327247b32a041e1824e2f9104eee299b"
+    },
+    {
+      "set": "metamrph",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "0e6b528f82c08223e50c8223358012a3197ed402240fb01bb0700072f20af0a1"
+    },
+    {
+      "set": "midres",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "70ce328f37635618928f7c1f7fadf8e9b41c0399adc4a311b41e16d401245818"
+    },
+    {
+      "set": "mirninja",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ea8ee1c1797ccc49af7987a03f4708fe2dda0c3edee28f29d2f07089642dfa8f"
+    },
+    {
+      "set": "mmatrix",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "feb694ba16432a1a5b9cb5409b219cea2f7c393552abd7677d38b27312b136ff"
+    },
+    {
+      "set": "mmaze",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d98e0f6454ce320b0526e2977158a7cfcd426c7e95ebd011a4ccdae2c8d11fa3"
+    },
+    {
+      "set": "moomesa",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "ed8741c410b87b2901e2139ec880c521d6c2208f4649f636877e91e73c067738"
+    },
+    {
+      "set": "mslug",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3ebe7ca4166f956a65ae98d86f9172f8b5d4462efa13723a5ea72fcf59adcbf8"
+    },
+    {
+      "set": "mslug2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1ce417aab63ae267773c2ba42b68c1174da533f5e9a6f753e64658a3cc6bbd64"
+    },
+    {
+      "set": "mslug3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "de7c54c071e9d293883b5fffe467564d1d6101b7144d5dae15a32c93d461d619"
+    },
+    {
+      "set": "mslug4",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "5d5d5ec42279bda4396842e7eb3ab40b42bcf1d691a8bdd1d17e81370dbb90d9"
+    },
+    {
+      "set": "mslug5",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0d1a5e06a93d3da674c87af08c4e2a38ddd07bb7affb0d7a8b4d9c1320e8ad02"
+    },
+    {
+      "set": "mslugx",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9678a794d64e6a519284d2fa95fc855064ca2c843634bfb529c0883b2e30d381"
+    },
+    {
+      "set": "msword",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bb816397b11f227a56990a2ac7e23220918c94e5c8c83006ed222dd63de6c2a9"
+    },
+    {
+      "set": "mtwins",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d16a9a817949ebfb61d5c5528807855269725dc28de9dcd75d9a104be95377d3"
+    },
+    {
+      "set": "mutnat",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e5932ac21816209781d1b88619d38861792a2639c2ae634a28e38eeabcf6784d"
+    },
+    {
+      "set": "mwalk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6c4ffd6fd32ec94bd9f77430b7ddf87f2eb23085a5c80e3260634cd0f93645dc"
+    },
+    {
+      "set": "mysticri",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "07f03b062f776e44fa2852fade82f5ed62716f811ec2fe39622ab49f15c3d9a1"
+    },
+    {
+      "set": "mystwarr",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "98b1a8d5cf0c745ec96f157f82b432feb05c0519a9d6ac49733ce56c76f1ce5b"
+    },
+    {
+      "set": "nastar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "5e5a00055005f770b09870a277247114c6a9ceb9a07324e26bee8589a98fc14e"
+    },
+    {
+      "set": "nbbatman",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "aee3bd3dce4888b65703a7af12c01862f3e036fc0c64f64cdcb49140288c7133"
+    },
+    {
+      "set": "ncombat",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bcff02636c54379aeea9d04cf9761c061a686ce445fe35f25447e47586a9906c"
+    },
+    {
+      "set": "nemo",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8ba6ee930d69c8de409ff1aab8dc3645baa2f2f3c0c1a8ceb5bfa99b3034ac4e"
+    },
+    {
+      "set": "ninjamas",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ed3b794976250cffc498a593601052d0853431eb67ad1701602b89763a1d9a48"
+    },
+    {
+      "set": "nitd",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "35b831f081c5278fbc963114d42484698ca53d1e12481e655f312a4722e8fe95"
+    },
+    {
+      "set": "nslasherj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "42479a39d934abfd9de216fcb6d1abcaa69152c2b262f172a285216f67e1cfb2"
+    },
+    {
+      "set": "olds",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "58f6ce46cc4f89177883173c880f2b1ec945d54e5929294d9f532efee95cbece"
+    },
+    {
+      "set": "oldsplusok",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "77db4168faa7a6aeb871f5ae93dab5b5f645505ec083ad4f0b97351bfb1281ac"
+    },
+    {
+      "set": "ordyne",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9d37c15d55fb0a576408a80c4e86fd644bbce913ee006a12a2c95f2ac39c7b9a"
+    },
+    {
+      "set": "orlegend",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "0435f8f2df51775836f48b70e6067485e0aeb415bfef27217f4144003c922994"
+    },
+    {
+      "set": "oscar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e24fc2e680750bcc5e4a659242d1286599012054b00b09429a3017cc264a9420"
+    },
+    {
+      "set": "overtop",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "2c21b0dbe85289b3b5f1fbdcb36b85e501f6d195e5ae656f27f79273e19c79e4"
+    },
+    {
+      "set": "p47",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7cffbdf8621f6f0244715b02aadd78be350e186ffb86697d0c180c6b56b7b2f4"
+    },
+    {
+      "set": "p47aces",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c133e3b036665c9aaf070dc784567bbf0bdc70e9af21fa0babacf2829c5ef27e"
+    },
+    {
+      "set": "parodius",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9859db9cb088e4f7528632ecf59551a89996682206687d086c0d765ef93d8496"
+    },
+    {
+      "set": "pastelis",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d08fe9f131e0929b78d0fea0b5df8930052854e9f7d3a28d64ea67a0e3b934d3"
+    },
+    {
+      "set": "pbobbl2n",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3186778a0c0c1cd19ba28c200a4ca275832aed1efed2f4f44f37b2a330d19a47"
+    },
+    {
+      "set": "pbobble3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d3603b812dba79c674d8fc8cf246887be55cd5426be4d55f7746063d6ac5b7e9"
+    },
+    {
+      "set": "pbobble4",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8a8936dd1248c4d3aa108f29e6686e374193d4c31ca14fe84e2dfbdb951ef010"
+    },
+    {
+      "set": "pgear",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "88af9a14678ec2905b27483bc9a5ac0ef3d779921bc1a203fd8d94b9b2f445c9"
+    },
+    {
+      "set": "prehisle",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0ba13fa0e4e804771ae5f49bb88b0f964792e8ad8cb7900afd228c3ad0625e1e"
+    },
+    {
+      "set": "preisle2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "8e9ca1969fc0f83afcc861792468326d393fa670442752c3fbcac12a471260a9"
+    },
+    {
+      "set": "punisher",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b943df9244dddc6ae8fd735da3d58ecbecf2dafe54eac057ac9ae0e2caa5a983"
+    },
+    {
+      "set": "ragnagrd",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bb2d4d05eca3f183c8fe88f56534f78e8dd275babf645c0686e27e5eeedc1c29"
+    },
+    {
+      "set": "rbff1",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4c37ccb64df9461c67d9ff0f3698b0823fd1e3873a20cfa7725e7c8b1d0547bd"
+    },
+    {
+      "set": "rbff2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cb3d42b7e4fa087b30cd10986966013dec32df3ce2b517ee58f77b6f7dded442"
+    },
+    {
+      "set": "rbffspec",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "16849b2c1ff2a9311fcd9e0ee1f1247d5782fa74d3cc95158d69bf48a8adbd46"
+    },
+    {
+      "set": "recalh",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "918f5f12e371d624556aa33c64435240a50dfeba8988569517b9a121c0047c2f"
+    },
+    {
+      "set": "rezon",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "dc8ca00f758c8be9b78c6f43742e372defc733820477242a2a8bca78b84e1055"
+    },
+    {
+      "set": "ridhero",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fa91af0fe7697567cfdc352d3a83c63160ff07dfcfea189fbba15915a9c9c8bc"
+    },
+    {
+      "set": "riotcity",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "97f34850606040dd9865cf99626c3d2521e5fd5d78626dd61d59c93dc0f813ec"
+    },
+    {
+      "set": "roboarmy",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ae338d30a3b4dceeab546eb6f292031d28bbe2a1cefde711f81b2a04bd5e3046"
+    },
+    {
+      "set": "robocop",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bce7ebedd68463f9de9e9fbe06aa4837e911ae882c174de2f59b964db890badf"
+    },
+    {
+      "set": "robocop2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "14408bd6ce40e82b7ead18470af4e954708b7ab8049599b28a974b73370c7647"
+    },
+    {
+      "set": "robokid",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0aaa558e56f8b8809bacfd9c0a1f83d7fc9c18656f1aa9cbc95531b05012cf27"
+    },
+    {
+      "set": "rodlandj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "463764a760ee793bb30aecc0d96f65039d931ce1c11d8808677b253c776e364a"
+    },
+    {
+      "set": "rohga",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3820daee00a63fe8c9d2cf3656b06fd304ec79e3337d2062ca06dacf83ef1ede"
+    },
+    {
+      "set": "rotd",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d72e76edcd4f4449310db87c78fe22227750950b3ca46dd0edb8550260d7d0b4"
+    },
+    {
+      "set": "rthun2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6c97638e6bc5bbc9327f08ef65ef6166d931eb33d08e7a98902ec90f5be5e833"
+    },
+    {
+      "set": "rthunder",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e74305610dec9434cace5afca3bcf63d80b4026e673977fff65a32ded80ba315"
+    },
+    {
+      "set": "rtype",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b4687450358825ff1953765ac66fd9e61657d756296d8081cd77f4273ce1f2a3"
+    },
+    {
+      "set": "rtype2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cba2ba6137d84db54437f0dbd72b27f1998a403eda8c34c0e8846192c127c9ec"
+    },
+    {
+      "set": "sailormn",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e593c61ac028d77fa9dd97c399d7061887898148179057b21e63d0ea8ebdc83d"
+    },
+    {
+      "set": "saiyugou",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "b0ff1de0443a9258ddddc08addc99a5d150f18420d3f3deabbc61b4c6bb1e4f6"
+    },
+    {
+      "set": "samsh5sp",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "7f8279c6f4d9d28b73b843cc8c6fb3807b908e26ea690b5910900d77aa7a9515"
+    },
+    {
+      "set": "samsho",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e226dc49e9d3fa4b4eb18a867d80cc0901a700e28f3c367d9ee17a9f58426b76"
+    },
+    {
+      "set": "samsho2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0da100d4da4aa173079ad7c5e872432e0b9c2fde78ee497dc47f557e9c5a10d7"
+    },
+    {
+      "set": "samsho3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c8d9aba7a2efc07e4a3d3f70f19d4d7146ef74d3d13cd646b96f46fe0d850c13"
+    },
+    {
+      "set": "samsho4",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "87c8c48929575325cc7cebfda24858d08f32cae24c715220ad6fe3a5ac649607"
+    },
+    {
+      "set": "samsho5",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "42322e791d3cdb382cb3a4219aabea590aa14e879414db89dfcd18da48c43669"
+    },
+    {
+      "set": "savagere",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d0898caaa88a81d5402a2e2c57701014510b732c177c7b8dca3c4ac3ae684325"
+    },
+    {
+      "set": "sdgndmps",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "77a8a3ab1b73c785e337954f140ade25617e3b4d4f3b272ad609bec4bf8e1c3c"
+    },
+    {
+      "set": "sdodgeb",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "743c0c0b345f29e23ba739de2aeef2e5f6ec415e33af0bf197f86775da79307a"
+    },
+    {
+      "set": "secretag",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "9f44639fd42ac664d64334fa8f7bd87d20587b1112a00f28438bb5c021efa1e8"
+    },
+    {
+      "set": "sengoku",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a81294d2b73164b6dd566a71fd87a005d740c3af6548643a569a4954665cf2de"
+    },
+    {
+      "set": "sengoku2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "78e61f6fb94136736e0b21e15a880cc50aed51b11e20b4b8fa5dd243a66584dd"
+    },
+    {
+      "set": "sengoku3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6f8b45dba74be509c8eadf8f59c7d1cc0314ebd6d37990f727885098e67a9298"
+    },
+    {
+      "set": "shadfrcej",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "62cfc1b216cfdbf94b8008521f1f206362074e27085dfe642aea8d4d75ce5ffd"
+    },
+    {
+      "set": "shdancer",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "662d05704aa415abb2e0c496939301bfcfbfda7c25f775f99a9e8be146461fc0"
+    },
+    {
+      "set": "shocktr2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6e0d19a637baafefdf471b1cc2464406f54e8b9c745bbea94e73671a741c9962"
+    },
+    {
+      "set": "shocktro",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "49a887ee68461505bef0cf5b021a8554e569b9d77336d5c7c7149be5b53e067a"
+    },
+    {
+      "set": "sidearms",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "390d1846408b0a162aa5985816de57089ef07c2201418a237107e3638ca0ed05"
+    },
+    {
+      "set": "simpsons",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "87d9942ba4b9ccb0e14dfeeb25f602504a25ba4bff613365f975a03447839368"
+    },
+    {
+      "set": "skullxbo",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c8d8484667677255926552583713c2da711100ff1204f87cfdd6585db7b58184"
+    },
+    {
+      "set": "slapshot",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "717282e6972c2dfa8da2ff6c19d39e62eb6a3ea5dcf017caa221e8b2e2d5106d"
+    },
+    {
+      "set": "smashtv",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "efddb0209966d26e486f3bc9988ac5ffae01d8264f7c2b0870ebb064571c599d"
+    },
+    {
+      "set": "snowboar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "73f80c95405ae02e28b494d9da2f6397e53568b12c2a1e4fd2b3f969dddadbdd"
+    },
+    {
+      "set": "snowbro2",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "b11e3d7d4d3fce4499dbd9ed5ff52b1d67797d0e00f1e6fbaa87501ca032bdb0"
+    },
+    {
+      "set": "snowbro3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e4d1949cd3d89048c995c658cdc4426d3866c7e08cdc4c387a8bfbec58d24fcd"
+    },
+    {
+      "set": "snowbros",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ea79d22fdbdd4690828f3532f78ef73fb6b6f00e1f7f1af3d82f1604e6392396"
+    },
+    {
+      "set": "socbrawl",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4413aa501307d17d76699d2276222734f7a35d96f52d5e91880445f7d53e4219"
+    },
+    {
+      "set": "soldivid",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "22fc1203f572fe4729316a4dbf7d83f2974de8d755475bc1f1602fba2dd6532b"
+    },
+    {
+      "set": "spang",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4cdd52a6fe4845728832fca4aca73d42209fb588cdefec85b14cfdad7f2d33f2"
+    },
+    {
+      "set": "spidman",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "6156ef218a77fa1de20fa0db3eff3700ca68faabbecf32e97b61d9c66d580ead"
+    },
+    {
+      "set": "spinmast",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cbc030e10f012fde6ad595ca9d4606c208d9a3a76e03474e250b34862623fb5d"
+    },
+    {
+      "set": "splatterj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fbae3b9f683fbb7ccf291c06e63bad19b2212312d98bbee38fe6582384243b97"
+    },
+    {
+      "set": "ssideki",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "cc3d697d658d7cc87706ac8f24882c40b0a4b24f2f2db8300a930342bc989880"
+    },
+    {
+      "set": "ssideki2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1cba6e05771ea99832cdadea8eb248d85ee1ca1dfe9c9e96b3cc6ee9e1275d47"
+    },
+    {
+      "set": "ssideki3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "5d450d0c0ac8e69a9d0e96b10a07e837cbe33d391fee33c687bfd1f36500367b"
+    },
+    {
+      "set": "ssriders",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "ba79421e58418928f6efc26a3d8a035c6ce4cc82b88c3c17871acc68cc573d60"
+    },
+    {
+      "set": "stakwin",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fac8e9ed5d40a9f9c03d5fba69767787f855fffe03e2cd4d752c86d898d6a890"
+    },
+    {
+      "set": "stakwin2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "4e143f52bc616db944c702889ca04e38b5c3072875e892e61046d1f076109a6c"
+    },
+    {
+      "set": "stdragon",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "6aa4f9f93e1e0925a16356b5eeec9aa58e98052c7880d5ffb4272aba89fd1e7c"
+    },
+    {
+      "set": "stlforce",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "87f50fb672b41abc657b78112ecc12eeaa39b651f9f73e2e8bea2d396697e165"
+    },
+    {
+      "set": "stratof",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "af0b32ac54cd62923a7fadc6ea29d45e9598d35a71fc18c53fac2ae9e83ff860"
+    },
+    {
+      "set": "strhoop",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ddbd87a89f18b6ea0b2acdf57e74cd85ea2801c468e34fe042dd7ad4fc0a1fc4"
+    },
+    {
+      "set": "striderj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d3fd282adc83a6af4f53702e7fae07eb8a2d40a34a85c4406c301cdd40af68ab"
+    },
+    {
+      "set": "supbtime",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "522c4da8f1487884f43dcc41fadea410a62f6fe979b33fd9b4370fc267c05bfa"
+    },
+    {
+      "set": "suratk",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "81acb97763661813abee746d7c796b0c8d70055e1153f6e2997ad7fd24ba46d7"
+    },
+    {
+      "set": "svc",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "62176722618d498e2b36c2c8a9ac74445f05c28f83704070cd6b58d54c9465f2"
+    },
+    {
+      "set": "svcsplus",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "847b48422f98e21771d732dc857cf7b32d73d99f342f87f6f00f3d1f1b40cbaf"
+    },
+    {
+      "set": "tengaij",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "36546ef0c21e99a0d32772efd86dde1a7bdb944118a1350c5fd15ae3e8566638"
+    },
+    {
+      "set": "tfrceac",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "bebf7e443d26feacbd09467ee94b561439dc7d673f50da2fafaf44b85f9a5454"
+    },
+    {
+      "set": "theglad",
+      "players": 4,
+      "verified": "2026-12-03",
+      "sha256": "1ac590df6e59221958f351aacd96f4ab73087dc3795159454915b6743b059058"
+    },
+    {
+      "set": "theroes",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "03dde762a0a745cd6961d247b0e513777d095bee15ba144f6109135eb5a7c9e6"
+    },
+    {
+      "set": "thndrx2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "f931fb7d681cd00ce0617e9895271dde8637777998c0edb7caacfe797e9f79e8"
+    },
+    {
+      "set": "thunderx",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e2e7fcc164c8e244583bef4306b286086832ea4f3d298287ab16e5b70f07891b"
+    },
+    {
+      "set": "tigeroad",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "684c342e0d7ad8a520e7720d109bcfbda71678d70ea6b959c68e25a366810fb8"
+    },
+    {
+      "set": "tinklpit",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3b4dd925a59449f8d38a8858f7220eca5d3732266baa01d79568d21deee731f4"
+    },
+    {
+      "set": "tknight",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "0ed2f1f3c268f44aec67f1a68651a21fe9266470c875e49c0cc5bc39aa6144ff"
+    },
+    {
+      "set": "tmnt2",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "09ec2f5aa8cbcd599ef4c93c68d73dfb32c58f4798e643646630ac25bbbae5f2"
+    },
+    {
+      "set": "tmntj",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "b6693bae70c08ee46a883db90bb5f993c62d37dfc226766ff7e53d7fb930d693"
+    },
+    {
+      "set": "tophuntr",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "c96bb2612b70e71d2de947e8786c2d4b0fd92e00e160f2f508b3a4c6287a8651"
+    },
+    {
+      "set": "totcarn",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "e1a3b371e106d9da9bb0c987d2c6b877905dabf19471ebf889795732d94e6ce8"
+    },
+    {
+      "set": "tpgolf",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fa3b0c084e46756a37cf7e81fbf760940557b014cb9fc202683a2329ad8137d7"
+    },
+    {
+      "set": "trally",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d332ca427aabe60d380b94d8eb810b749e7a0119861f9cfc3d1fb5695e22b915"
+    },
+    {
+      "set": "tumblep",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ce120903c950b94bc677c015f8c3942baa82e6c7a888b7a1312f2c916d819471"
+    },
+    {
+      "set": "turfmast",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fb0c49b6ed1af4b99dbb8933d4f7a16d72043892d3d62fd9153912841017da40"
+    },
+    {
+      "set": "uccops",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1f1ea988e833a32c04fa045eb98dab1f0431f6c070aba504920cb32a2c44e94d"
+    },
+    {
+      "set": "unsquad",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "d8b2190352ede25d321afe325422c73c3868fae7a44368c19e0826b99f395a78"
+    },
+    {
+      "set": "vendetta",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "98ad85a86e4989545b92a1588d12420e61a0a9635200c47934236e992e550e02"
+    },
+    {
+      "set": "viostormj",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "57b008a2f88dbb70e8021d7941a3e21965d8c68118392373aae9ded653931e55"
+    },
+    {
+      "set": "wakuwak7",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "29b1d4e097c9442cc6b73e1d45b74b8c6b82c3ffdc330413a4a79ec21c09f9a6"
+    },
+    {
+      "set": "wb3",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a7831ad7d52af65a43c9fa6ff817417fec7fb52e4d44b4f7deed29455a1b6369"
+    },
+    {
+      "set": "wh1",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "85659dd65def16eacddf012ba6a79eff54514d3f2a9d3fa3ff2b7455def7da54"
+    },
+    {
+      "set": "wh2",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "269ebbc62ee45fcb7de6980386d38938c5744ad2cd6f2705533c5d4fe138f3fb"
+    },
+    {
+      "set": "wh2j",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "fa5f9ef60ba51836f89bf08713993856f35f1839a4e8befc88c0329917c1ca61"
+    },
+    {
+      "set": "whp",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "3a43ea344950afa35c9eadbb66d996fe3a0d55ede3773c00eeed14ec10115823"
+    },
+    {
+      "set": "willow",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "ecc0a5f188c7844b710effa5c3d02b5d1373d072a3d090e6d73ab4fb6e0e57c2"
+    },
+    {
+      "set": "wjammers",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "1846a55eaa394a3b3c84c74309847656178b46a539adf2df6bf176d4abb4348d"
+    },
+    {
+      "set": "wof",
+      "players": 3,
+      "verified": "2026-12-01",
+      "sha256": "e6acb72fe50cc38e3fc9e2566cfd3187c2e84f3b0f2f009e45ceafd87413e76c"
+    },
+    {
+      "set": "wwfmania",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "02d803eff7cf4dd90194761a0d27572e39dc12ae4b599b45b6aea6231070a188"
+    },
+    {
+      "set": "wwfsstar",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "a2093d6d26b80cbfff779c8abdb02fad594073e42b385013c59efe823a811bdc"
+    },
+    {
+      "set": "wwfwfest",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "3d89329c34b21cb44ae38881d10853aa7e536b7396eb3f23314845e58c21ebf7"
+    },
+    {
+      "set": "xexex",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "38d46ea383ec902ab9108cb641fc42627ca8df038cfa57e5143dc749054a9fc6"
+    },
+    {
+      "set": "xmen",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "d74eb63df6ca305439f995e278bab6d06b15d096b5d27e3bb3158c9d4ab41675"
+    },
+    {
+      "set": "xmultipl",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "40f37ad0643fa3d7c3c3f93a32891876971a7da80d0b02698c08a25204619bad"
+    },
+    {
+      "set": "zeroteam",
+      "players": 4,
+      "verified": "2026-12-01",
+      "sha256": "00445e17e86ecc7d65341c5f78f8f2120d779d62c46f796d8f7d37dbdfb42954"
+    },
+    {
+      "set": "zerowing",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "47809237ea91c88a936a141d193bdc36cd9a02b1bf6ac784588b9da3ec8ac3fa"
+    },
+    {
+      "set": "zupapa",
+      "players": 2,
+      "verified": "2026-12-01",
+      "sha256": "99231d56a544f5a995aebda9e3507d89edef73907e565dd43d6997f832f9e948"
+    }
+  ]
+}

@@ -8,8 +8,8 @@
   'use strict';
 
   var WRITE_HEADERS = { 'X-Slot-Web': '1' };
-  var MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
-  var MAX_UPLOAD_MB = 32;
+  var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+  var MAX_UPLOAD_MB = 512;
   var STATUS_POLL_MS = 30000;
   var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
@@ -47,7 +47,7 @@
     exportPlan: null,
     exportPlanBusy: false,
     batchImport: null,
-    addGameFile: null,
+    addGameFiles: [],
     savesView: null,
     selectedRom: null,
     frontEditor: null,
@@ -233,6 +233,14 @@
     );
   }
 
+  // The name shown for a game.  Cartridges are named by their file stem;
+  // arcade sets get a display title from the server — the short Chinese name
+  // on a Chinese page, the DAT title otherwise — so `nbbatman` reads as
+  // 忍者棒球 instead of a set name.
+  function gameName(game) {
+    return (game && (game.title || game.stem)) || '';
+  }
+
   function pad2(number) {
     return number < 10 ? '0' + number : String(number);
   }
@@ -256,14 +264,33 @@
     return Math.max(1, Math.floor(value % 60)) + 's';
   }
 
+  // 服务端读请求体是一次性进内存的，另有一道硬顶（http.rs 的 MAX_BODY_BYTES）。
+  // 分块上传（游戏包 / 整合包）按块走，不受它影响；只有"整包一次 POST"的路径受。
+  var MAX_BODY_MB = 256;
+  var MAX_BODY_BYTES = MAX_BODY_MB * 1024 * 1024;
+
+  // 单次请求路径真正能用到的上限。
+  function singleUploadCap() {
+    return Math.min(MAX_UPLOAD_BYTES, MAX_BODY_BYTES);
+  }
+
+  function singleUploadLimitText() {
+    return Math.min(MAX_UPLOAD_MB, MAX_BODY_MB) + ' MB';
+  }
+
   function uploadLimitText() {
     return MAX_UPLOAD_MB + ' MB';
   }
 
-  function useUploadLimit(mb) {
+  function useUploadLimit(mb, bodyMb) {
     if (!mb || mb < 1) return;
     MAX_UPLOAD_MB = mb;
     MAX_UPLOAD_BYTES = mb * 1024 * 1024;
+    // 服务端报的单次请求内存硬顶（分块上传不受它限制）。
+    if (bodyMb && bodyMb > 0) {
+      MAX_BODY_MB = bodyMb;
+      MAX_BODY_BYTES = bodyMb * 1024 * 1024;
+    }
   }
 
   function fmtTime(seconds) {
@@ -313,9 +340,19 @@
     return String(iso).replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '');
   }
 
+  // 模态 <dialog> 打开时它整个在浏览器的顶层（top layer）里，普通元素的
+  // z-index 再高也压不过它——提示会躲在弹窗后面，用户关掉弹窗才看得到。
+  // 把提示节点挪进当前最上层的那个 dialog，它就落在同一个顶层里，画在弹窗之上。
+  function toastHost() {
+    var dialogs = document.querySelectorAll('dialog[open]');
+    return dialogs.length ? dialogs[dialogs.length - 1] : document.body;
+  }
+
   function toast(message, kind, duration) {
     var element = $('toast');
     if (!element) return;
+    var host = toastHost();
+    if (host && element.parentElement !== host) host.appendChild(element);
     element.textContent = message;
     element.className = 'toast ' + (kind || 'ok');
     if (state.toastTimer) {
@@ -325,6 +362,10 @@
     var shown = duration || 3200;
     state.toastTimer = setTimeout(function () {
       element.classList.add('hidden');
+      // 弹窗要是先关了，别把提示遗留在里面：下一条提示自己会挪回去，
+      // 这里顺手挪回 body，免得一直挂在已关闭的 dialog 上。
+      var home = toastHost();
+      if (home && element.parentElement !== home) home.appendChild(element);
     }, shown);
   }
 
@@ -524,6 +565,25 @@
     }
   }
 
+  // Batch pack installs reuse one progress overlay; only its title/file line
+  // changes between files. Keep the bar itself where the last upload left it
+  // and reset it explicitly when the next file starts.
+  function setUploadLabels(title, fileLabel) {
+    if (state.uploadInline) {
+      var row = inlineUploadRow();
+      if (!row) return;
+      var label = row.querySelector('[data-upload-title]');
+      if (label) label.textContent = title || t('web.upload.uploading');
+      var file = row.querySelector('[data-upload-file]');
+      if (file) file.textContent = fileLabel || '';
+      return;
+    }
+    if ($('uploadProgressTitle')) {
+      $('uploadProgressTitle').textContent = title || t('web.upload.uploading');
+    }
+    if ($('uploadProgressFile')) $('uploadProgressFile').textContent = fileLabel || '';
+  }
+
   function endUpload() {
     var inline = state.uploadInline;
     state.uploadBusy = false;
@@ -639,6 +699,7 @@
       loadBezel();
     } else if (wanted === 'network') {
       loadNetworkStatus();
+      loadLinkTrust();
     } else if (wanted === 'maintenance') {
       loadUpgradeStatus();
       loadWebSettings();
@@ -859,7 +920,7 @@
         rows.push(
           '<div class="ov-game">' +
             '<span class="ov-cover ' + overviewCoverClass(game.platform) + '"></span>' +
-            '<span><div class="ov-game-name">' + esc(game.stem || t('web.roms.unnamed')) + '</div>' +
+            '<span><div class="ov-game-name">' + esc(gameName(game) || t('web.roms.unnamed')) + '</div>' +
             '<div class="ov-game-meta">' + esc((game.platform || '—') + ' · ' + t('web.overview.local')) + '</div></span>' +
             '<span class="ov-game-time">' + esc(fmtBytes(game.size)) + '</span>' +
           '</div>'
@@ -1317,8 +1378,8 @@
       toast(t('web.upgrade.not_zip'), 'error');
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.upgrade.too_large', { limit: uploadLimitText() }), 'error');
+    if (file.size > singleUploadCap()) {
+      toast(t('web.upgrade.too_large', { limit: singleUploadLimitText() }), 'error');
       return;
     }
     var button = $('upgradeUpload');
@@ -1519,6 +1580,7 @@
       if (state.romFilter && game.platform !== state.romFilter) return false;
       if (!query) return true;
       return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.file || '').toLowerCase().indexOf(query) >= 0
       );
@@ -1599,7 +1661,7 @@
     var ratio = (game.cover_width || 532) + ' / ' + (game.cover_height || 276);
     var cover = game.has_cover
       ? '<img loading="lazy" decoding="async" alt="' +
-        esc(t('web.roms.cover_alt', { name: game.stem })) +
+        esc(t('web.roms.cover_alt', { name: gameName(game) })) +
         '" src="' +
         esc(romCoverUrl(game)) +
         '">'
@@ -1615,7 +1677,7 @@
       '</span>' +
       '<span class="rom-card-info">' +
       '<strong>' +
-      esc(game.stem || t('web.roms.unnamed')) +
+      esc(gameName(game) || t('web.roms.unnamed')) +
       '</strong>' +
       '<span class="rom-meta">' +
       '<span class="pill">' +
@@ -4174,8 +4236,8 @@
         toast(t('web.rom.video_must_mp4'), 'warn');
         return;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        toast(t('web.rom.video_too_large', { limit: uploadLimitText() }), 'warn');
+      if (file.size > singleUploadCap()) {
+        toast(t('web.rom.video_too_large', { limit: singleUploadLimitText() }), 'warn');
         return;
       }
     } else {
@@ -4205,11 +4267,19 @@
         }
         renderRomAssets(game);
         toast(isVideo ? t('web.rom.video_uploaded') : t('web.rom.intro_uploaded'));
+        endUpload();
       })
       .catch(function (error) {
-        toast((error && error.message) || (isVideo ? t('web.rom.video_upload_failed') : t('web.rom.intro_upload_failed')), 'warn');
-      })
-      .then(endUpload);
+        // The server's rejection is a specific sentence (codec, profile,
+        // resolution, frame rate).  Show that sentence instead of a generic
+        // "upload failed", and clear the progress overlay first so it is not
+        // hidden behind the bar.
+        endUpload();
+        showError(
+          error,
+          isVideo ? t('web.rom.video_upload_failed') : t('web.rom.intro_upload_failed')
+        );
+      });
   }
 
 
@@ -4354,7 +4424,7 @@
       });
     }
     // A file picked for the previous platform may not fit the new one.
-    state.addGameFile = null;
+    state.addGameFiles = [];
     if ($('addGameName')) $('addGameName').value = '';
     if (input) input.value = '';
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
@@ -4375,40 +4445,101 @@
     if (dialog && dialog.open) dialog.close();
   }
 
-  function pickAddGameFile(file) {
-    state.addGameFile = file || null;
-    if ($('addGameName')) $('addGameName').value = file ? file.name : '';
-    if ($('addGameSubmit')) $('addGameSubmit').disabled = !file;
+  // 一个机种可以一次选多个 ROM：选中项存成数组，名栏显示"已选 N 个文件"。
+  function pickAddGameFiles(files) {
+    state.addGameFiles = files || [];
+    var name = $('addGameName');
+    if (name) {
+      if (!state.addGameFiles.length) {
+        name.value = '';
+      } else if (state.addGameFiles.length === 1) {
+        name.value = state.addGameFiles[0].name;
+      } else {
+        name.value = t('web.addGame.selected_many', { count: state.addGameFiles.length });
+      }
+    }
+    if ($('addGameSubmit')) $('addGameSubmit').disabled = !state.addGameFiles.length;
   }
 
   function submitAddGame() {
-    var file = state.addGameFile;
-    if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.addGame.too_large', { limit: uploadLimitText() }), 'warn');
-      return;
+    var files = state.addGameFiles;
+    if (!files || !files.length) return;
+    // 一个文件超限就整批拒绝：比"悄悄少传几个"更好预期。
+    for (var i = 0; i < files.length; i += 1) {
+      if (files[i].size > singleUploadCap()) {
+        toast(t('web.addGame.too_large', { limit: singleUploadLimitText() }), 'warn');
+        return;
+      }
     }
     var platform = addGamePlatform();
-    if (!beginUpload(t('web.addGame.uploading', { platform: platform }), file.name)) return;
+    var title =
+      files.length === 1
+        ? t('web.addGame.uploading', { platform: platform })
+        : t('web.addGame.uploading_many', { count: files.length, platform: platform });
+    if (!beginUpload(title, files[0].name)) return;
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
-    uploadWithProgress(
-      'POST',
-      '/api/rom/add?platform=' + encodeURIComponent(platform) + '&name=' + encodePath(file.name),
-      file,
-      'application/octet-stream',
-      setUploadProgress
-    )
-      .then(function (data) {
+    var ok = 0;
+    var failed = 0;
+    var failures = [];
+    var firstAdded = '';
+    var lastError = '';
+    var chain = Promise.resolve();
+    files.forEach(function (file, index) {
+      chain = chain.then(function () {
+        // 一次只传一个；进度条复用它自己的那两个节点，文件名换成"第 i/N 个"。
+        var row = inlineUploadRow();
+        if (row) {
+          var label = row.querySelector('[data-upload-file]');
+          if (label) {
+            label.textContent =
+              files.length === 1
+                ? file.name
+                : t('web.addGame.uploading_nth', {
+                    index: index + 1,
+                    total: files.length,
+                    name: file.name
+                  });
+          }
+        }
+        setUploadProgress(0, 0);
+        return uploadWithProgress(
+          'POST',
+          '/api/rom/add?platform=' + encodeURIComponent(platform) + '&name=' + encodePath(file.name),
+          file,
+          'application/octet-stream',
+          setUploadProgress
+        ).then(
+          function (data) {
+            ok += 1;
+            if (index === 0) firstAdded = (data && (data.stem || data.rom)) || file.name;
+          },
+          function (error) {
+            failed += 1;
+            lastError = (error && error.message) || t('web.addGame.failed');
+            failures.push(file.name + ': ' + lastError);
+          }
+        );
+      });
+    });
+    chain
+      .then(function () {
+        if (files.length === 1) {
+          // 单文件保留原来的报错文案（服务端会说清是重名还是格式不对）。
+          if (failed) toast(lastError || t('web.addGame.failed'), 'warn', 12000);
+          else toast(t('web.addGame.added', { name: firstAdded || files[0].name }));
+        } else {
+          var summary = t('web.addGame.added_many', { ok: ok, failed: failed });
+          if (failures.length) summary += ' ' + failures.join('；');
+          toast(summary, failed ? 'warn' : 'ok', failed ? 12000 : 3200);
+        }
+        if (!ok) {
+          // 一个都没成功：留着对话框，换个文件就能重试。
+          if ($('addGameSubmit')) $('addGameSubmit').disabled = false;
+          return;
+        }
         closeAddGame();
-        toast(t('web.addGame.added', {
-          name: (data && (data.stem || data.rom)) || file.name
-        }));
         state.romFilter = '';
         return loadRoms();
-      })
-      .catch(function (error) {
-        toast((error && error.message) || t('web.addGame.failed'), 'warn');
-        if ($('addGameSubmit')) $('addGameSubmit').disabled = !state.addGameFile;
       })
       .then(endUpload);
   }
@@ -4845,6 +4976,7 @@
       if (platform && game.platform !== platform) return false;
       if (!query) return true;
       return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.stem || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.file || '').toLowerCase().indexOf(query) >= 0 ||
         String(game.rom || '').toLowerCase().indexOf(query) >= 0
@@ -4886,7 +5018,7 @@
       html.push(
         '<label class="export-plan-row">' +
           '<input type="checkbox" data-bulk-delete-rom="' + esc(game.rom) + '"' + checked + '>' +
-          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-name">' + esc(gameName(game) || game.rom) + '</span>' +
           '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
         '</label>'
       );
@@ -4971,7 +5103,7 @@
           })[0];
           return (
             '<div class="export-plan-row">' +
-            '<span class="plan-name">' + esc((game && game.stem) || rom) + '</span>' +
+            '<span class="plan-name">' + esc((game && gameName(game)) || rom) + '</span>' +
             '<span class="plan-meta">' + esc(rom) + '</span>' +
             '</div>'
           );
@@ -5031,7 +5163,7 @@
       html.push(
         '<label class="export-plan-row">' +
           '<input type="checkbox" data-plan-rom="' + esc(game.rom) + '"' + checked + '>' +
-          '<span class="plan-name">' + esc(game.stem || game.rom) + '</span>' +
+          '<span class="plan-name">' + esc(gameName(game) || game.rom) + '</span>' +
           '<span class="plan-meta">' + esc(game.platform) + ' · ' + esc(fmtBytes(game.size)) + '</span>' +
         '</label>'
       );
@@ -5462,7 +5594,7 @@
   }
 
 
-  // ------------------------------------------------------- 批量导入
+  // ------------------------------------------------------- 整合包批量导入
   function openBatchImportPick() {
     if (!isWritable()) {
       toast(t('web.collection.readonly_import'), 'warn');
@@ -5948,7 +6080,7 @@
     if (!game) return;
     state.selectedRom = game;
     $('romDialogPlatform').textContent = game.platform;
-    $('romDialogTitle').textContent = game.stem || t('web.rom.detail');
+    $('romDialogTitle').textContent = gameName(game) || t('web.rom.detail');
     $('romDialogPlatformText').value = game.platform;
     $('romDialogFile').value = game.file || '';
     $('romDialogPath').value = game.rom || '';
@@ -6296,8 +6428,8 @@
   function replaceRom(file) {
     var game = state.selectedRom;
     if (!game || !file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      toast(t('web.rom.replace_too_large', { limit: uploadLimitText() }), 'error', 5000);
+    if (file.size > singleUploadCap()) {
+      toast(t('web.rom.replace_too_large', { limit: singleUploadLimitText() }), 'error', 5000);
       return;
     }
     var extension = String(file.name || '').split('.').pop().toLowerCase();
@@ -6377,9 +6509,9 @@
     var addFile = $('addGameFile');
     if (addFile) {
       addFile.addEventListener('change', function () {
-        var file = this.files && this.files[0] ? this.files[0] : null;
+        var files = this.files ? Array.prototype.slice.call(this.files) : [];
         this.value = '';
-        pickAddGameFile(file);
+        pickAddGameFiles(files);
       });
     }
     var addSubmit = $('addGameSubmit');
@@ -6393,9 +6525,15 @@
     var collectionImportFile = $('collectionImportFile');
     if (collectionImportFile) {
       collectionImportFile.addEventListener('change', function () {
-        var file = this.files && this.files[0];
+        var files = this.files ? Array.prototype.slice.call(this.files) : [];
         this.value = '';
-        uploadCollection(file);
+        // 一个就是普通的单包导入（走列表下方的进度条）；多选直接交给批量导入，
+        // 逐个上传、逐个导入，每个文件都有自己的结果。
+        if (files.length > 1) {
+          startBatchImport(files);
+        } else {
+          uploadCollection(files[0]);
+        }
       });
     }
     var collectionCancel = $('collectionCancel');
@@ -7224,10 +7362,10 @@
   }
 
   function uploadBrowserFile(file, onProgress) {
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > singleUploadCap()) {
       return Promise.reject(new Error(t('web.files.too_large', {
         name: file.name,
-        limit: uploadLimitText()
+        limit: singleUploadLimitText()
       })));
     }
     var target = (state.files.path ? state.files.path + '/' : '') + file.name;
@@ -8190,6 +8328,7 @@
     { key: 'info', labelKey: 'web.mod.category.info' },
     { key: 'tool', labelKey: 'web.mod.category.tool' },
     { key: 'theme', labelKey: 'web.mod.category.theme' },
+    { key: 'config', labelKey: 'web.mod.category.config' },
     { key: 'other', labelKey: 'web.mod.category.other' }
   ];
 
@@ -10046,6 +10185,168 @@
     }
   }
 
+  // ------------------------------------------------------------ 跨版本联机
+  //
+  // The device asks; this block is where the player changes the policy and
+  // repairs the list.  Both sides read-modify-write the same file, so a verdict
+  // written mid-session and a change here cannot undo each other.
+
+  function linkTrustTime(stamp) {
+    if (!stamp) return '—';
+    var date = new Date(Number(stamp) * 1000);
+    if (isNaN(date.getTime())) return '—';
+    return (
+      date.getFullYear() +
+      '-' +
+      pad2(date.getMonth() + 1) +
+      '-' +
+      pad2(date.getDate()) +
+      ' ' +
+      pad2(date.getHours()) +
+      ':' +
+      pad2(date.getMinutes())
+    );
+  }
+
+  function loadLinkTrust() {
+    if (!$('linkTrustList')) return Promise.resolve();
+    return api('/api/link/trust')
+      .then(renderLinkTrust)
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function renderLinkTrust(data) {
+    var trust = data || { policy: 'ask', pairs: [] };
+    state.linkTrust = trust;
+    if ($('linkPolicy')) $('linkPolicy').value = trust.policy || 'ask';
+    var container = $('linkTrustList');
+    if (!container) return;
+    var pairs = trust.pairs || [];
+    if (!pairs.length) {
+      container.innerHTML =
+        '<div class="empty">' + esc(t('web.settings.linkEmpty')) + '</div>';
+      return;
+    }
+    var html = [];
+    for (var index = 0; index < pairs.length; index += 1) {
+      var pair = pairs[index];
+      var stateLabel =
+        pair.state === 'allowed'
+          ? t('web.settings.linkAllowed')
+          : pair.state === 'blocked'
+            ? t('web.settings.linkBlocked')
+            : t('web.settings.linkPending');
+      var evidence;
+      if (pair.outcome === 'data') {
+        evidence = t('web.settings.linkData', {
+          kb: Math.max(1, Math.round((Number(pair.last_bytes) || 0) / 1024))
+        });
+      } else if (pair.outcome) {
+        evidence = t('web.settings.linkNoData');
+      } else {
+        evidence = t('web.settings.linkNoAttempt');
+      }
+      var label = pair.note || pair.a.slice(0, 8) + ' ↔ ' + pair.b.slice(0, 8);
+      var key = pair.a + ':' + pair.b;
+      var actions = '';
+      if (pair.state !== 'allowed') {
+        actions +=
+          '<button class="btn small" type="button" data-link-pair="' +
+          esc(key) +
+          '" data-link-state="allowed">' +
+          esc(t('web.settings.linkAllow')) +
+          '</button>';
+      }
+      if (pair.state !== 'blocked') {
+        actions +=
+          '<button class="btn ghost small danger" type="button" data-link-pair="' +
+          esc(key) +
+          '" data-link-state="blocked">' +
+          esc(t('web.settings.linkBlock')) +
+          '</button>';
+      }
+      actions +=
+        '<button class="btn ghost small danger" type="button" data-link-pair="' +
+        esc(key) +
+        '" data-link-state="delete">' +
+        esc(t('web.settings.linkDelete')) +
+        '</button>';
+      html.push(
+        '<div class="net-item"><div class="grow"><b>' +
+          esc(label) +
+          '</b><div class="net-sub">' +
+          esc(stateLabel) +
+          ' · ' +
+          esc(evidence) +
+          ' · ' +
+          esc(linkTrustTime(pair.last_at)) +
+          ' · ' +
+          esc(t('web.settings.linkAttempts', { n: pair.attempts || 0 })) +
+          '</div></div><span class="net-actions">' +
+          actions +
+          '</span></div>'
+      );
+    }
+    container.innerHTML = html.join('');
+  }
+
+  function saveLinkPolicy() {
+    var select = $('linkPolicy');
+    if (!select) return;
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    apiWrite('/api/link/trust', { policy: select.value }, 'PUT')
+      .then(function (data) {
+        renderLinkTrust(data);
+        toast(t('web.settings.linkSaved'), 'ok');
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function saveLinkPair(key, action) {
+    var parts = (key || '').split(':');
+    if (parts.length !== 2) return;
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    apiWrite('/api/link/trust/entry', {
+      a: parts[0],
+      b: parts[1],
+      state: action
+    })
+      .then(function (data) {
+        renderLinkTrust(data);
+        toast(t('web.settings.linkSaved'), 'ok');
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.linkError'));
+      });
+  }
+
+  function bindLinkTrust() {
+    var select = $('linkPolicy');
+    if (select) select.addEventListener('change', saveLinkPolicy);
+    var list = $('linkTrustList');
+    if (!list) return;
+    list.addEventListener('click', function (event) {
+      var button = event.target.closest
+        ? event.target.closest('[data-link-pair]')
+        : null;
+      if (!button) return;
+      saveLinkPair(
+        button.getAttribute('data-link-pair'),
+        button.getAttribute('data-link-state')
+      );
+    });
+  }
+
   function signalBars(signal) {
     var strength = 1;
     if (signal >= -55) strength = 5;
@@ -10384,9 +10685,15 @@
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
-        useUploadLimit(Number(data.max_upload_mb));
+        useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
+        if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
+        if ($('webFcSettingsStatus')) {
+          $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
+            state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
+          });
+        }
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
             max: data.max_upload_mb,
@@ -10431,6 +10738,33 @@
           status.textContent = t('web.settings.save_failed', {
             message: error.message
           });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// FC 的「无精灵限制」：写卡上的 core-options.txt，掌机进入游戏时读取，
+  /// 正在跑的 fceumm 约一秒内也会切换（它每帧看 GET_VARIABLE_UPDATE）。
+  function saveWebFcSettings() {
+    var status = $('webFcSettingsStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webFcNoSpriteLimit') && $('webFcNoSpriteLimit').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { fc_no_sprite_limit: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.fc_no_sprite_limit);
+        if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.settings.fcSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.save_failed', { message: error.message });
         }
         showError(error, t('web.settings.save_error'));
       });
@@ -10648,6 +10982,13 @@
         saveWebSettings(parseInt(value('webUploadMb'), 10));
       });
     }
+    var fcForm = $('webFcSettingsForm');
+    if (fcForm) {
+      fcForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebFcSettings();
+      });
+    }
     var savePermissions = $('saveModPermissions');
     if (savePermissions) {
       savePermissions.addEventListener('click', saveModPermissions);
@@ -10734,9 +11075,9 @@
         }
         target.save = null;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
+      if (file.size > singleUploadCap()) {
         toast(
-          t('web.saves.upload_too_large', { limit: uploadLimitText() }),
+          t('web.saves.upload_too_large', { limit: singleUploadLimitText() }),
           'error',
           5000
         );
@@ -11430,6 +11771,15 @@
         });
         filesBox.appendChild(filesList);
         text.appendChild(filesBox);
+        var adopted = pack.adopted || [];
+        if (adopted.length || pack.kind === 'platform') {
+          var adoptedNote = document.createElement('p');
+          adoptedNote.className = 'muted small';
+          adoptedNote.textContent = adopted.length
+            ? t('web.about.packsAdopted', { count: adopted.length })
+            : t('web.about.packsBiosKept');
+          text.appendChild(adoptedNote);
+        }
       }
       var remove = document.createElement('button');
       remove.type = 'button';
@@ -11474,7 +11824,15 @@
   }
 
   function installPackFile(file) {
-    return uploadWithProgress('POST', '/api/packs/install', file, 'application/zip', null);
+    // The bar is the actual byte upload; the server-side unzip/validation
+    // finishes after the XHR has already hit 100%.
+    return uploadWithProgress(
+      'POST',
+      '/api/packs/install',
+      file,
+      'application/zip',
+      setUploadProgress
+    );
   }
 
   function installPack() {
@@ -11489,6 +11847,7 @@
       return;
     }
     if (!validPackFile(file)) return;
+    if (!beginUpload(t('web.about.packsInstalling'), file.name)) return;
     var status = $('packStatus');
     if (status) {
       status.className = 'hint';
@@ -11513,6 +11872,7 @@
         loadPacks();
       })
       .then(function () {
+        endUpload();
         setPackBusy(false);
         if (input) input.value = '';
       });
@@ -11566,9 +11926,20 @@
     var ok = 0;
     var failed = [];
     var total = files.length;
+    if (!beginUpload(
+      t('web.about.packsBatchRunning', {
+        index: 1,
+        total: total,
+        name: files[0].name
+      }),
+      files[0].name
+    )) {
+      return;
+    }
     setPackBusy(true);
     var next = function (index) {
       if (index >= total) {
+        endUpload();
         if (status) {
           status.className = failed.length ? 'hint warn' : 'hint';
           status.textContent =
@@ -11593,6 +11964,15 @@
           name: file.name
         });
       }
+      setUploadLabels(
+        t('web.about.packsBatchRunning', {
+          index: index + 1,
+          total: total,
+          name: file.name
+        }),
+        file.name
+      );
+      setUploadProgress(0, file.size);
       if (!validPackFile(file)) {
         failed.push(file.name);
         return next(index + 1);
@@ -11848,6 +12228,7 @@
     bindModTabs();
     bindMods();
     bindWifiForm();
+    bindLinkTrust();
     bindLogLevel();
     bindRefreshButtons();
     bindScan();

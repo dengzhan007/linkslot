@@ -348,6 +348,7 @@ fn legend_faces() -> Vec<(TexId, Face)> {
                 LinkLegend::Link => hint_face("A", "Link"),
                 LinkLegend::Ok => hint_face("A", "OK"),
                 LinkLegend::Back => hint_face("B", "Back"),
+                LinkLegend::Capacity => hint_face("X", "4"),
                 LinkLegend::EndLink => hint_face("A", "End Link"),
             }
             .into();
@@ -382,7 +383,7 @@ fn legend_pixels(title: &str, code: &str, name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn the_shortcut_over_a_live_session_opens_the_link_admin_page() {
+fn the_shortcut_over_a_live_session_opens_the_room_page() {
     let d = common::tmp_root_with_carts(&["Zzz"]);
     common::write_retail_header(&d, "Cart", "POKEMON RUBY", "AXVE");
     let mut app = common::boot(d.path());
@@ -395,16 +396,15 @@ fn the_shortcut_over_a_live_session_opens_the_link_admin_page() {
     app.begin_link(0);
     app.apply(Action::GameMenu);
 
-    // v0.1.2 moved the shortcut onto the same door as the in-game 「联机」 row:
-    // the 联机管理 page, which is where a live link is ended from. The older
-    // connected screen, with its Back / End Link row, is not opened any more.
-    let (title, rows, _) = app
-        .utility_text()
+    // A live 2P session opens the same room page as 4P; Y is the end action.
+    let view = app
+        .room_panel_view()
         .expect("the shortcut over a live session opened no page");
-    assert_eq!(title, "联机管理", "the shortcut opened the wrong page");
+    assert_eq!(view.title, "双人联机", "the shortcut opened the wrong page");
+    assert_eq!(view.capacity, 2);
     assert!(
-        rows.iter().any(|row| row.contains("断开联机")),
-        "the link page cannot end the link: {rows:?}"
+        view.actions.iter().any(|action| action.label.contains("断开联机")),
+        "the link page cannot end the link: {view:?}"
     );
 }
 

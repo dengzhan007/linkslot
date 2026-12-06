@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use std::time::Instant;
 use crate::gba::header_title_code;
 use crate::Platform;
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Cart {
     pub platform: Platform,
     pub stem: String,
@@ -76,6 +77,21 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
         carts.len(),
         root.join("Games").display()
     );
+    let report_started = Instant::now();
+    if let Err(error) = write_library_report(root, &carts) {
+        eprintln!("slot: library report: {error}");
+    }
+    eprintln!(
+        "slot: scan: collect {:.1} ms, report {:.1} ms",
+        collected.as_secs_f64() * 1e3,
+        report_started.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(carts)
+}
+
+/// Write the human-readable scan report.  The startup cache path calls this
+/// too, so `slot-library.log` never goes stale just because the cache hit.
+fn write_library_report(root: &Path, carts: &[Cart]) -> Result<(), StoreError> {
     // The report promises what the scan looks for. Deriving both lines from the
     // same platform list the collector walks keeps that promise true when a
     // machine is added, where a hand-written list silently goes stale.
@@ -105,7 +121,7 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
         expected.join(", "),
         supported.join(" / ")
     );
-    for c in &carts {
+    for c in carts {
         report.push_str(&format!(
             "{}\t{}\t{}\n",
             c.platform.dir_name(),
@@ -113,20 +129,10 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
             c.rom.strip_prefix(root).unwrap_or(&c.rom).display()
         ));
     }
-    let report_started = Instant::now();
     let log_dir = root.join("linkSlot/Logs");
-    let log_path = log_dir.join("slot-library.log");
-    if let Err(e) = std::fs::create_dir_all(&log_dir)
-        .and_then(|_| std::fs::write(&log_path, report))
-    {
-        eprintln!("slot: library report: {e}");
-    }
-    eprintln!(
-        "slot: scan: collect {:.1} ms, report {:.1} ms",
-        collected.as_secs_f64() * 1e3,
-        report_started.elapsed().as_secs_f64() * 1e3
-    );
-    Ok(carts)
+    std::fs::create_dir_all(&log_dir)?;
+    std::fs::write(log_dir.join("slot-library.log"), report)?;
+    Ok(())
 }
 
 /// Scan the library without writing the report log.
@@ -136,6 +142,261 @@ pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
 /// with [`scan`] through [`collect`].
 pub fn scan_quiet(root: &Path) -> Result<Vec<Cart>, StoreError> {
     collect(root)
+}
+
+const CACHE_VERSION: u32 = 1;
+const CACHE_FILE: &str = "linkSlot/Metadata/library.cache";
+const RESCAN_FILE: &str = "linkSlot/Metadata/library.rescan";
+
+#[derive(Serialize, Deserialize)]
+struct LibraryCache {
+    version: u32,
+    signature: u64,
+    carts: Vec<Cart>,
+}
+
+/// Startup scan: reuse the cart list when the Games/Labels tree still matches
+/// the cache; otherwise run the full scan.  A one-shot marker (set by the
+/// system menu or a restart path) forces the full scan even on a matching
+/// cache.
+pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
+    let forced = rescan_requested(root);
+    if forced {
+        eprintln!("slot: scan: full rescan requested");
+        // The card may not be mounted yet.  Do not clear the marker or overwrite
+        // the cache with an empty list in that state.
+        if !root.join("Games").is_dir() {
+            if let Some(cached) = load_cache_any(root) {
+                eprintln!("slot: scan: Games missing; using the cached list");
+                return Ok(cached);
+            }
+        }
+    } else {
+        let started = Instant::now();
+        if let Some(mut cached) = load_cache(root, true) {
+            refresh_metadata(root, &mut cached);
+            eprintln!(
+                "slot: scan: cache hit ({} games, {:.1} ms)",
+                cached.len(),
+                started.elapsed().as_secs_f64() * 1e3
+            );
+            if let Err(error) = write_library_report(root, &cached) {
+                eprintln!("slot: library report: {error}");
+            }
+            return Ok(cached);
+        }
+        eprintln!("slot: scan: cache miss; full scan");
+    }
+
+    match scan(root) {
+        Ok(carts) => {
+            match save_cache(root, &carts) {
+                Ok(()) => {
+                    if forced {
+                        clear_rescan(root);
+                    }
+                }
+                Err(error) => eprintln!("slot: library cache: {error}"),
+            }
+            Ok(carts)
+        }
+        Err(error) => {
+            if forced {
+                if let Some(mut cached) = load_cache_any(root) {
+                    refresh_metadata(root, &mut cached);
+                    eprintln!(
+                        "slot: scan: forced scan failed ({error}); using the cached list"
+                    );
+                    if let Err(report) = write_library_report(root, &cached) {
+                        eprintln!("slot: library report: {report}");
+                    }
+                    return Ok(cached);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Ask the next startup to ignore the cache once and run the full scan.
+pub fn request_rescan(root: &Path) -> Result<(), StoreError> {
+    let path = root.join(RESCAN_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(path)?;
+    use std::io::Write as _;
+    file.write_all(b"1\n")?;
+    file.sync_all()?;
+    Ok(())
+}
+
+pub fn rescan_requested(root: &Path) -> bool {
+    root.join(RESCAN_FILE).is_file()
+}
+
+fn clear_rescan(root: &Path) {
+    let _ = std::fs::remove_file(root.join(RESCAN_FILE));
+}
+
+fn cache_path(root: &Path) -> PathBuf {
+    root.join(CACHE_FILE)
+}
+
+fn load_cache(root: &Path, require_signature: bool) -> Option<Vec<Cart>> {
+    let bytes = std::fs::read(cache_path(root)).ok()?;
+    let cache: LibraryCache = serde_json::from_slice(&bytes).ok()?;
+    if cache.version != CACHE_VERSION {
+        return None;
+    }
+    if require_signature && cache.signature != library_signature(root) {
+        return None;
+    }
+    Some(cache.carts)
+}
+
+fn load_cache_any(root: &Path) -> Option<Vec<Cart>> {
+    let bytes = std::fs::read(cache_path(root)).ok()?;
+    let cache: LibraryCache = serde_json::from_slice(&bytes).ok()?;
+    (cache.version == CACHE_VERSION).then_some(cache.carts)
+}
+
+/// Re-apply the metadata database to a cache hit.  The signature deliberately
+/// does not include `library.db` (the app writes it during boot), so cover,
+/// shell and custom-front edits made while the device was off must be picked
+/// up here without forcing a full directory walk.
+fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
+    let cached = crate::cart_meta::read_all(root);
+    for cart in carts {
+        let key = crate::cart_meta::relative(root, &cart.rom);
+        let Some(meta) = cached.get(&key) else {
+            continue;
+        };
+        if let Some(cover) = meta.cover_path(root) {
+            cart.label = Some(cover);
+        }
+        if let Some(shell) = meta.shell_choice() {
+            cart.shell = Some(shell);
+        }
+        if cart.platform == Platform::Fc {
+            cart.model = crate::CartModel::from_meta(&meta.extra);
+        }
+        cart.front = crate::fronts::selected_path(root, cart, Some(meta));
+    }
+}
+
+fn save_cache(root: &Path, carts: &[Cart]) -> Result<(), StoreError> {
+    let cache = LibraryCache {
+        version: CACHE_VERSION,
+        signature: library_signature(root),
+        carts: carts.to_vec(),
+    };
+    let bytes = serde_json::to_vec(&cache)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+    let path = cache_path(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("cache.tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(windows)]
+    {
+        // Windows rename does not replace an existing file.
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn library_signature(root: &Path) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = DefaultHasher::new();
+    for platform in crate::platform_packs::available_platforms(root) {
+        platform.dir_name().hash(&mut hasher);
+    }
+    hash_tree(&root.join("Games"), &mut hasher, true);
+    hash_tree(&root.join("Labels"), &mut hasher, false);
+    for file in [
+        crate::CART_SHELL_FILE,
+        crate::LABELS_SHELL_FILE,
+        crate::cart_color::CART_COLOR_FILE,
+    ] {
+        hash_file_stamp(root, file, &mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Hash directory entries without following directory symlinks, matching the
+/// collector's traversal.  `with_stats` also hashes file size/mtime so a
+/// replaced ROM invalidates the cache even when its name did not change.
+fn hash_tree(base: &Path, hasher: &mut impl std::hash::Hasher, with_stats: bool) {
+    use std::hash::Hash as _;
+
+    if !base.is_dir() {
+        "missing".hash(hasher);
+        return;
+    }
+    let mut pending = vec![base.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap_or(&path);
+            rel.to_string_lossy().hash(hasher);
+            let kind = entry.file_type().ok();
+            if kind.is_some_and(|kind| kind.is_dir()) {
+                "dir".hash(hasher);
+                if with_stats {
+                    if let Ok(meta) = entry.metadata() {
+                        hash_stamp(&meta, hasher);
+                    }
+                }
+                pending.push(path);
+            } else {
+                "file".hash(hasher);
+                if with_stats {
+                    if let Ok(meta) = entry.metadata() {
+                        hash_stamp(&meta, hasher);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hash_file_stamp(root: &Path, file: &str, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+
+    match std::fs::metadata(root.join(file)) {
+        Ok(meta) => {
+            "present".hash(hasher);
+            hash_stamp(&meta, hasher);
+        }
+        Err(_) => "missing".hash(hasher),
+    }
+}
+
+fn hash_stamp(meta: &std::fs::Metadata, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    use std::time::UNIX_EPOCH;
+
+    meta.len().hash(hasher);
+    if let Ok(modified) = meta.modified() {
+        if let Ok(age) = modified.duration_since(UNIX_EPOCH) {
+            age.as_secs().hash(hasher);
+            age.subsec_nanos().hash(hasher);
+        }
+    }
 }
 
 fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
@@ -397,4 +658,63 @@ pub fn is_hidden(p: &Path) -> bool {
     p.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with('.'))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn root() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn rom(dir: &Path, name: &str) {
+        let path = dir.join("Games/GBA").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; 0x100]).unwrap();
+    }
+
+    #[test]
+    fn a_matching_cache_is_reused_and_a_new_rom_invalidates_it() {
+        let dir = root();
+        rom(dir.path(), "one.gba");
+        assert_eq!(scan_cached(dir.path()).unwrap().len(), 1);
+        assert!(load_cache(dir.path(), true).is_some());
+
+        // Same tree: the cached list is valid and still has the cart.
+        assert_eq!(scan_cached(dir.path()).unwrap().len(), 1);
+
+        rom(dir.path(), "two.gba");
+        assert!(
+            load_cache(dir.path(), true).is_none(),
+            "the signature did not notice the new ROM"
+        );
+        assert_eq!(scan_cached(dir.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_corrupt_cache_falls_back_to_the_full_scan() {
+        let dir = root();
+        rom(dir.path(), "one.gba");
+        let cache = cache_path(dir.path());
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(cache, b"not json").unwrap();
+        assert_eq!(scan_cached(dir.path()).unwrap().len(), 1);
+        assert!(load_cache(dir.path(), true).is_some());
+    }
+
+    #[test]
+    fn the_rescan_marker_forces_a_scan_and_is_cleared_after_success() {
+        let dir = root();
+        rom(dir.path(), "one.gba");
+        scan_cached(dir.path()).unwrap();
+        request_rescan(dir.path()).unwrap();
+        assert!(rescan_requested(dir.path()));
+        assert_eq!(scan_cached(dir.path()).unwrap().len(), 1);
+        assert!(
+            !rescan_requested(dir.path()),
+            "the one-shot marker survived a successful scan"
+        );
+        assert!(load_cache(dir.path(), true).is_some());
+    }
 }

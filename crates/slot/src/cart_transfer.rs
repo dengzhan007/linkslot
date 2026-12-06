@@ -8,14 +8,33 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::rom_id::{self, Digest};
 use slot_retro::LinkChannel;
 use slot_store::{Cart, Core, Outline, Platform, ShellChoice, ShellFinish};
-use crate::rom_id::{self, Digest};
 
 use crate::link_radio::LinkRole;
 use crate::link_start::{LinkFail, LinkProgress, LinkStarter, LinkTransport};
+
+/// 卡带传输支持的机种白名单。
+///
+/// 这条链路只搬"卡带"：一张 ROM + 外壳 + 存档。街机 / NeoGeo 是 JAMMA 板，
+/// 没有卡带可搬（它们的双机玩法是联机锁步，走 `slot_store::arcade_link` 那套
+/// 另一张白名单），所以这里明确只留六个卡带机种。
+pub const TRANSFER_PLATFORMS: [Platform; 6] = [
+    Platform::Gb,
+    Platform::Gbc,
+    Platform::Gba,
+    Platform::Fc,
+    Platform::Sfc,
+    Platform::Md,
+];
+
+/// 这个机种能不能用卡带传输。
+pub fn supports(platform: Platform) -> bool {
+    TRANSFER_PLATFORMS.contains(&platform)
+}
 
 const MAGIC: &[u8; 4] = b"SCX4";
 const KIND_OFFER: u8 = 1;
@@ -209,6 +228,10 @@ pub struct Transfer {
     pub error: Option<String>,
     sending_index: usize,
     sending_at: u64,
+    /// When the current offer started waiting for an answer.  A silent peer
+    /// (old build, dead socket that never reports closed) must not leave the
+    /// sender parked in `OfferSent` until the player presses B.
+    offer_sent_at: Option<Instant>,
     receiving: Vec<IncomingAsset>,
     receiving_total: u64,
     received_total: u64,
@@ -238,6 +261,7 @@ impl Transfer {
             error: None,
             sending_index: 0,
             sending_at: 0,
+            offer_sent_at: None,
             receiving: Vec::new(),
             receiving_total: 0,
             received_total: 0,
@@ -272,6 +296,7 @@ impl Transfer {
             match starter.poll() {
                 None => return,
                 Some(LinkProgress::At(_)) => return,
+                Some(LinkProgress::Host(_)) => return,
                 Some(LinkProgress::Ready(wire)) => {
                     self.wire = Some(Box::new(wire));
                     self.starter = None;
@@ -313,6 +338,25 @@ impl Transfer {
             self.error = Some("对方已断开".into());
             self.abort_receive();
             return;
+        }
+        // An offer nobody answers must expire: an old peer that cannot parse
+        // it, or a socket that never reports closed, used to park the sender
+        // in `OfferSent` until the player pressed B by hand.
+        if self.stage == Stage::OfferSent {
+            match self.offer_sent_at {
+                None => self.offer_sent_at = Some(Instant::now()),
+                Some(at) if at.elapsed() > Duration::from_secs(60) => {
+                    self.error = Some("对方没有回应".into());
+                    self.stage = Stage::Failed;
+                    self.selected = None;
+                    self.progress = 0.0;
+                    self.offer_sent_at = None;
+                    self.send_message(KIND_CANCEL);
+                }
+                Some(_) => {}
+            }
+        } else {
+            self.offer_sent_at = None;
         }
         if self.stage == Stage::Sending {
             let mut wire = self.wire.take();
@@ -423,6 +467,9 @@ impl Transfer {
         if self.stage != Stage::Shelf || self.wire.is_none() {
             return Err("对方还没有就绪".into());
         }
+        if !supports(cart.platform) {
+            return Err("这个机种没有卡带可传".into());
+        }
         let extension = cart
             .rom
             .extension()
@@ -471,6 +518,7 @@ impl Transfer {
         self.send_offer(&offer)?;
         self.selected = Some(Selected { offer, assets });
         self.stage = Stage::OfferSent;
+        self.offer_sent_at = Some(Instant::now());
         self.sending_index = 0;
         self.sending_at = 0;
         self.progress = 0.0;
@@ -498,6 +546,18 @@ impl Transfer {
             .ok_or_else(|| "没有待接收的卡带".to_string())?;
         if offer.size > 64 * 1024 * 1024 {
             return Err("卡带超过 64MB 上限".into());
+        }
+        // 白名单在接收侧也要挡一次：对端可能是旧版本，会把机台板当卡带发过来。
+        if !supports(offer.platform) {
+            return Err("对方发来的机种不支持卡带传输".into());
+        }
+        // `offer.size` is the sender's own claim: it has to equal the sum of
+        // the per-asset sizes, or a peer could declare a small total and then
+        // stream chunks far past it (`accept_parts` already sums from the
+        // assets themselves — the two accept paths must not disagree).
+        let declared = offer.assets.iter().map(|asset| asset.size).sum::<u64>();
+        if declared > 64 * 1024 * 1024 || declared != offer.size {
+            return Err("对方声明的尺寸与内容不符".into());
         }
         if !offer
             .platform
@@ -762,10 +822,20 @@ impl Transfer {
         match kind {
             KIND_OFFER => {
                 if self.stage == Stage::Shelf {
-                    if let Some(offer) = parse_offer(payload) {
-                        self.peer = Some(offer.name.clone());
-                        self.incoming = Some(offer);
-                        self.stage = Stage::Incoming;
+                    match parse_offer(payload) {
+                        Some(offer) => {
+                            self.peer = Some(offer.name.clone());
+                            self.incoming = Some(offer);
+                            self.stage = Stage::Incoming;
+                        }
+                        // A silently swallowed offer left the sender in
+                        // `OfferSent` with no answer at all.  Reject it and
+                        // tell the local player why.
+                        None => {
+                            self.error = Some("收到无法识别的卡带要约".into());
+                            self.stage = Stage::Failed;
+                            self.send_message(KIND_REJECT);
+                        }
                     }
                 }
             }
@@ -860,6 +930,16 @@ impl Transfer {
             self.abort_receive();
             return;
         }
+        // Order alone does not bound the volume: an endless stream of
+        // correctly-offset chunks used to fill the card before the final
+        // size check ever ran. Cap each chunk at what this asset declared.
+        let room = asset.meta.size.saturating_sub(asset.received);
+        if (payload.len() - 9) as u64 > room {
+            self.error = Some("传输数据超出声明大小".into());
+            self.stage = Stage::Failed;
+            self.abort_receive();
+            return;
+        }
         if asset
             .file
             .write_all(&payload[9..])
@@ -898,6 +978,26 @@ impl Transfer {
                 return false;
             }
         }
+        // The offer's hash is the sender's claim.  Before committing anything,
+        // recompute the ROM we actually received from it: recording the claimed
+        // hash without checking lets a buggy or malicious sender poison the
+        // local duplicate index and the sync metadata.  A parts-only transfer
+        // carries no ROM (the receiver already has the matching one), so it is
+        // exempt.
+        if let Some(offer) = &self.incoming {
+            if let Some(rom) = self
+                .receiving
+                .iter()
+                .find(|asset| asset.meta.kind == ASSET_ROM)
+            {
+                if rom_id::digest_file(&rom.temp).ok().as_ref() != Some(&offer.hash) {
+                    self.error = Some("收到的 ROM 与对方声明的哈希不符".into());
+                    self.stage = Stage::Failed;
+                    self.abort_receive();
+                    return false;
+                }
+            }
+        }
         for asset in &self.receiving {
             // Save data replaces whatever is already there, so the old file is
             // copied aside first — the player gets one undo, and a failed
@@ -910,6 +1010,11 @@ impl Transfer {
             if std::fs::rename(&asset.temp, &asset.target).is_err() {
                 self.error = Some("保存卡带文件失败".into());
                 self.stage = Stage::Failed;
+                // The temp files still uncommitted must not linger as `.part`
+                // until the wire closes; `abort_receive` removes them, and the
+                // `backups` list keeps the player's undo for those already
+                // renamed.
+                self.abort_receive();
                 return false;
             }
         }
@@ -1053,12 +1158,19 @@ fn parse(frame: &[u8]) -> Option<(u8, &[u8])> {
 
 fn parse_offer(payload: &[u8]) -> Option<Offer> {
     let first = *payload.first()?;
+    // The same platforms the shelf can offer: `select` only filters by
+    // extension, so an offer must not be limited to five of the eight
+    // `Platform::ALL` entries — the rest used to fail parsing and then be
+    // dropped in silence.
     let platform = [
         Platform::Gba,
         Platform::Gb,
         Platform::Gbc,
         Platform::Fc,
         Platform::Sfc,
+        Platform::Md,
+        Platform::Arcade,
+        Platform::Neogeo,
     ]
     .into_iter()
     .find(|p| p.index() as u8 == first)?;
@@ -1380,6 +1492,7 @@ impl Transfer {
             error: None,
             sending_index: 0,
             sending_at: 0,
+            offer_sent_at: None,
             receiving: Vec::new(),
             receiving_total: 0,
             received_total: 0,
@@ -1416,6 +1529,7 @@ mod tests {
             error: None,
             sending_index: 0,
             sending_at: 0,
+            offer_sent_at: None,
             receiving: Vec::new(),
             receiving_total: 0,
             received_total: 0,
@@ -1425,14 +1539,37 @@ mod tests {
     }
 
     fn pair() -> (Transfer, Transfer) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let host = std::thread::spawn(move || TcpLink::host("127.0.0.1", port));
-        std::thread::sleep(Duration::from_millis(80));
-        let client = TcpLink::join("127.0.0.1", port).unwrap();
-        let host = host.join().unwrap().unwrap();
-        (attached(host), attached(client))
+        // Port reuse races with the other tests' ephemeral sockets: the OS can
+        // hand the just-released port to someone else before our side binds,
+        // and the old helper then failed the whole test on `EADDRINUSE`.  Try
+        // a few fresh ports, each with a short accept bound so a lost race
+        // does not leave a thread waiting for the 60 s default.
+        for attempt in 0..20 {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let cancel = crate::link_net::Cancel::new();
+            let host = std::thread::spawn(move || {
+                TcpLink::host_until("127.0.0.1", port, Duration::from_millis(300), &cancel)
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            match TcpLink::join("127.0.0.1", port) {
+                Ok(client) => match host.join().expect("host thread") {
+                    Ok(host) => return (attached(host), attached(client)),
+                    // A stranger took the port between release and bind: the
+                    // client talked to them, so drop it and try a fresh one.
+                    Err(_) => continue,
+                },
+                Err(error) if attempt == 19 => {
+                    let _ = host.join();
+                    panic!("no local pair after 20 fresh ports: {error}");
+                }
+                Err(_) => {
+                    let _ = host.join();
+                }
+            }
+        }
+        unreachable!("the loop returns or panics")
     }
 
     fn source_cart(root: &Path) -> Cart {
@@ -1628,6 +1765,91 @@ mod tests {
             .path()
             .join("linkSlot/Config/cart_shell.txt")
             .exists());
+    }
+
+    #[test]
+    fn chunks_beyond_the_declared_size_fail_the_transfer() {
+        // A peer may not stream past what an asset declared: without the
+        // per-chunk cap the old code wrote to the card until it was full and
+        // only then noticed at `finish_receive`.
+        let root = tempfile::tempdir().unwrap();
+        let mut receiver = Transfer::stub(false, Stage::Incoming);
+        receiver.incoming = Some(Offer {
+            platform: Platform::Gba,
+            extension: "gba".into(),
+            name: "Flooded".into(),
+            size: 16,
+            hash: [0u8; 32],
+            assets: vec![AssetMeta {
+                kind: ASSET_ROM,
+                size: 16,
+            }],
+            shell: None,
+            mode: TransferMode::CartOnly,
+            core: Core::default(),
+        });
+        receiver.accept(root.path()).unwrap();
+        assert_eq!(receiver.stage, Stage::Receiving);
+        let mut within = vec![ASSET_ROM];
+        within.extend_from_slice(&0u64.to_le_bytes());
+        within.extend_from_slice(&[7u8; 8]);
+        receiver.receive_chunk(&within);
+        assert_eq!(receiver.stage, Stage::Receiving);
+        let mut over = vec![ASSET_ROM];
+        over.extend_from_slice(&8u64.to_le_bytes());
+        over.extend_from_slice(&[7u8; 16]);
+        receiver.receive_chunk(&over);
+        assert_eq!(receiver.stage, Stage::Failed);
+        assert_eq!(receiver.error.as_deref(), Some("传输数据超出声明大小"));
+        let leftovers: Vec<String> = std::fs::read_dir(root.path().join("Games/GBA"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "the .part file survived: {leftovers:?}");
+    }
+
+    #[test]
+    fn a_rom_that_does_not_match_the_declared_hash_is_rejected() {
+        // The offer's hash is the sender's claim: it must be checked against
+        // the bytes actually received before anything is committed, or a
+        // lying peer poisons the duplicate index and the sync metadata.
+        let root = tempfile::tempdir().unwrap();
+        let mut receiver = Transfer::stub(false, Stage::Incoming);
+        receiver.incoming = Some(Offer {
+            platform: Platform::Gba,
+            extension: "gba".into(),
+            name: "Fake".into(),
+            size: 4,
+            hash: [9u8; 32],
+            assets: vec![AssetMeta {
+                kind: ASSET_ROM,
+                size: 4,
+            }],
+            shell: None,
+            mode: TransferMode::CartOnly,
+            core: Core::default(),
+        });
+        receiver.accept(root.path()).unwrap();
+        let mut chunk = vec![ASSET_ROM];
+        chunk.extend_from_slice(&0u64.to_le_bytes());
+        chunk.extend_from_slice(b"rom!");
+        receiver.receive_chunk(&chunk);
+        assert_eq!(receiver.received_total, 4);
+        assert!(
+            !receiver.finish_receive(root.path()),
+            "a wrong declared hash must not commit"
+        );
+        assert_eq!(receiver.stage, Stage::Failed);
+        assert_eq!(
+            receiver.error.as_deref(),
+            Some("收到的 ROM 与对方声明的哈希不符")
+        );
+        assert!(
+            !root.path().join("Games/GBA/Fake.gba").exists(),
+            "the mismatched rom still reached the shelf"
+        );
     }
 
     #[test]
@@ -2077,5 +2299,28 @@ mod tests {
         assert!(assets.iter().all(|asset| asset.progress == 1000));
         assert_eq!(transfer.view_bytes(), (672_000, 672_000));
     }
+}
 
+#[cfg(test)]
+mod platform_whitelist_tests {
+    use super::{supports, TRANSFER_PLATFORMS};
+    use slot_store::Platform;
+
+    /// 只有六个卡带机种能走卡带传输：机台（街机 / NeoGeo）没有卡带可搬。
+    #[test]
+    fn only_cartridge_platforms_can_transfer() {
+        for platform in [
+            Platform::Gb,
+            Platform::Gbc,
+            Platform::Gba,
+            Platform::Fc,
+            Platform::Sfc,
+            Platform::Md,
+        ] {
+            assert!(supports(platform), "{platform:?} 应当在白名单里");
+        }
+        assert!(!supports(Platform::Arcade), "街机不走卡带传输");
+        assert!(!supports(Platform::Neogeo), "NeoGeo 也不走卡带传输");
+        assert_eq!(TRANSFER_PLATFORMS.len(), 6, "白名单就六个机种");
+    }
 }

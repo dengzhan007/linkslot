@@ -1799,8 +1799,20 @@ fn x_on_a_saved_wifi_opens_the_password_editor() {
         radio_job: None,
         radio_pending: None,
         auto_off_minutes: 10,
+        prompt: None,
     });
     press(&mut a, Btn::X);
+    let prompt = a
+        .wifi_ui
+        .as_ref()
+        .and_then(|ui| ui.prompt.as_ref())
+        .expect("X did not open the manage prompt");
+    assert_eq!(prompt.ssid, "home");
+    assert_eq!(
+        prompt.selected, 0,
+        "the prompt should default to changing the password"
+    );
+    press(&mut a, Btn::A);
     let keyboard = a.keyboard.as_ref().expect("saved password editor did not open");
     assert!(matches!(
         keyboard.purpose,
@@ -1829,6 +1841,7 @@ fn refreshing_wifi_turns_the_radio_on_when_it_was_never_connected() {
         radio_job: None,
         radio_pending: None,
         auto_off_minutes: 10,
+        prompt: None,
     });
     press(&mut a, Btn::Y);
     let ui = a.wifi_ui.as_ref().expect("WiFi page closed");
@@ -1858,6 +1871,7 @@ fn wifi_manual_entry_opens_the_ssid_keyboard_and_cancels() {
         radio_job: None,
         radio_pending: None,
         auto_off_minutes: 10,
+        prompt: None,
     });
     press(&mut a, Btn::A);
     let kb = a.keyboard.as_ref().expect("the manual row did not open a keyboard");

@@ -115,7 +115,7 @@ fn a_slot_state_missing_a_key_reads_as_default_not_half_populated() {
 fn an_out_of_range_level_reads_as_default() {
     let d = tmp_root();
     for body in [
-        "cart=\nbrightness=10\nblue_light=1\nvolume=50\n",
+        "cart=\nbrightness=20\nblue_light=1\nvolume=50\n",
         "cart=\nbrightness=3\nblue_light=10\nvolume=50\n",
         "cart=\nbrightness=3\nblue_light=1\nvolume=101\n",
     ] {
@@ -137,6 +137,34 @@ fn a_first_boot_is_neither_dark_nor_silent() {
     assert!(s.volume > 0, "boots muted");
 }
 
+/// 亮度从 10 档改成 20 档：老卡（没有 `brightness_scale`）要按比例换算，
+/// 新卡原样读回。0 保持 0（关背光）。
+#[test]
+fn an_old_card_brightness_rescales_to_the_new_twenty_step_scale() {
+    let d = tmp_root();
+    let known = "blue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
+    for (old, new) in [(0, 0), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
+        std::fs::write(
+            d.path().join("linkSlot/Config/slot.state"),
+            format!("cart=Emerald\nbrightness={old}\n{known}"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_slot_state(d.path()).brightness,
+            new,
+            "old brightness {old} should read as {new}"
+        );
+    }
+    // 新格式写出去之后按原值读回，不再二次换算。
+    let state = SlotState {
+        brightness: 19,
+        ..SlotState::default()
+    };
+    write_slot_state(d.path(), &state).unwrap();
+    assert_eq!(read_slot_state(d.path()).brightness, 19);
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(text.contains("\nbrightness_scale=20\n"), "{text}");
+}
 #[test]
 fn slot_state_round_trips_a_negative_utc_offset() {
     let d = tmp_root();
@@ -159,7 +187,7 @@ fn a_line_the_reader_does_not_know_is_skipped() {
     let d = tmp_root();
     std::fs::write(
         d.path().join("linkSlot/Config/slot.state"),
-        "cart=Emerald\nbrightness=3\nfrom_a_later_build=7\nblue_light=1\nvolume=40\nmuted=1\n\
+        "cart=Emerald\nbrightness=3\nbrightness_scale=20\nfrom_a_later_build=7\nblue_light=1\nvolume=40\nmuted=1\n\
          no equals sign at all\nclock_set=1\nutc_offset_min=-300\n",
     )
     .unwrap();
@@ -207,7 +235,9 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
         SlotState {
             cart: Some("Emerald".into()),
             cart_platform: None,
-            brightness: 3,
+            // 老卡没有 `brightness_scale`：0..9 的旧刻度按比例换算到 0..19，
+            // 所以文件里的 3 读出来是 6（见 `rescale_brightness`）。
+            brightness: 6,
             blue_light: 1,
             volume: 40,
             volume_hp: 40,
@@ -331,7 +361,7 @@ fn an_older_build_reads_the_new_speed_as_its_own_default() {
 #[test]
 fn an_out_of_range_setting_falls_back_to_its_default() {
     let d = tmp_root();
-    let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
+    let known = "cart=Emerald\nbrightness=3\nbrightness_scale=20\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
     for bad in [
         "rumble=2\nff_speed=5\nff_sound=9\n",
         "rumble=\nff_speed=1\nff_sound=on\n",
@@ -401,7 +431,7 @@ fn an_empty_slot_writes_an_empty_platform() {
 #[test]
 fn an_unreadable_platform_reads_as_a_card_that_never_said() {
     let d = tmp_root();
-    let known = "cart=Tetris\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
+    let known = "cart=Tetris\nbrightness=3\nbrightness_scale=20\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
     for (line, want) in [
         ("cart_platform=\n", None),
         ("cart_platform=nes\n", None),
@@ -437,7 +467,7 @@ fn an_offset_outside_the_range_of_real_zones_reads_as_default() {
 #[test]
 fn a_missing_or_unknown_palette_falls_back_to_dmg_green() {
     let d = tmp_root();
-    let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
+    let known = "cart=Emerald\nbrightness=3\nbrightness_scale=20\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
     for bad in [
         "",
         "gb_palette=\n",

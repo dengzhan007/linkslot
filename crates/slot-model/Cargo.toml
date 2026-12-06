@@ -7,3 +7,4 @@ license.workspace = true
 description = "linkSlot domain contract: machines, cores, units, layout and protocol constants (no I/O)"
 
 [dependencies]
+serde = { workspace = true }

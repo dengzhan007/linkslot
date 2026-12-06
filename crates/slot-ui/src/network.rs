@@ -26,6 +26,15 @@ pub struct WifiEntry {
     pub saved: bool,
 }
 
+/// One choice dialog laid over the panel: the saved-network manage prompt
+/// ("改密码 / 忘记网络 / 取消").  The app owns the strings.
+#[derive(Clone, Copy, Debug)]
+pub struct WifiPromptView<'a> {
+    pub question: &'a str,
+    pub choices: &'a [String],
+    pub selected: usize,
+}
+
 /// Everything the Wi-Fi panel prints.  The app owns the scan results and the
 /// selection; the face is only a snapshot.
 #[derive(Clone, Debug, Default)]
@@ -55,6 +64,8 @@ pub struct WifiPanelView<'a> {
     pub radio_known: bool,
     /// Value printed on the right of the slot_i18n::t(lang, "device.quick.wifi.auto_off") row, e.g. "10 分钟".
     pub auto_off_label: &'a str,
+    /// 已保存网络的管理弹窗；`None` = 没开弹窗。
+    pub prompt: Option<WifiPromptView<'a>>,
 }
 
 const SIDE: f32 = 24.0;
@@ -71,7 +82,6 @@ const ROW_GAP: f32 = 6.0;
 const LIST_ROWS: usize = 3;
 const MANUAL_TOP: f32 = LIST_TOP + LIST_ROWS as f32 * (ROW_H + ROW_GAP);
 const HINT_TOP: f32 = 452.0;
-const HINT_H: f32 = 22.0;
 const READING_TOP: f32 = 120.0;
 const READING_H: f32 = 64.0;
 
@@ -107,6 +117,24 @@ pub fn signal_bars(signal: i32) -> usize {
 /// radio is off or its state is still unknown; the two setting cards stay
 /// reachable while the radio is off.
 pub fn wifi_panel(view: &WifiPanelView, lang: Language) -> UndoFace {
+    let mut face = wifi_panel_base(view, lang);
+    // 管理弹窗压在面板上（面板本身不透明，弹窗自带一层 45% 黑底 + 圆角卡）。
+    if let Some(prompt) = view.prompt {
+        let dialog = crate::service_dialog::service_confirm_face(
+            &crate::service_dialog::ServiceConfirmView {
+                question: prompt.question,
+                choices: prompt.choices,
+                selected: prompt.selected,
+            },
+            lang,
+        );
+        blit_over(&mut face, &dialog);
+    }
+    face
+}
+
+/// 面板本体（弹窗关掉时看到的就是它）。
+fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
     let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.quick.wifi.title"));
 
@@ -189,7 +217,7 @@ fn hint(face: &mut UndoFace, lang: Language) {
         &[
             (HintCap::Key("A"), slot_i18n::t(lang, "device.quick.wifi.key_select")),
             (HintCap::Arrows, slot_i18n::t(lang, "device.quick.wifi.key_auto_off")),
-            (HintCap::Key("X"), slot_i18n::t(lang, "device.quick.wifi.key_password")),
+            (HintCap::Key("X"), slot_i18n::t(lang, "device.quick.wifi.key_manage")),
             (HintCap::Key("Y"), slot_i18n::t(lang, "device.quick.wifi.key_refresh")),
             (HintCap::Key("B"), slot_i18n::t(lang, "device.quick.wifi.key_back")),
         ],
@@ -635,3 +663,25 @@ pub fn web_dialog(url: Option<&str>, error: Option<&str>, lang: Language) -> Und
     face
 }
 
+
+/// 把一张带透明度的贴图叠到面板上（弹窗用）。
+fn blit_over(dst: &mut UndoFace, src: &UndoFace) {
+    if src.w != dst.w || src.h != dst.h {
+        return;
+    }
+    for (d, s) in dst.rgba.chunks_exact_mut(4).zip(src.rgba.chunks_exact(4)) {
+        let a = s[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a == 255 {
+            d.copy_from_slice(s);
+            continue;
+        }
+        let inv = 255 - a;
+        for c in 0..3 {
+            d[c] = ((s[c] as u32 * a + d[c] as u32 * inv + 127) / 255) as u8;
+        }
+        d[3] = 255;
+    }
+}

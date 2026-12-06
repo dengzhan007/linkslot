@@ -68,6 +68,14 @@ pub(crate) enum MenuIcon {
     /// GBA / GB shader: wide vs tall screen, same scanline family.
     ShaderGba,
     ShaderGb,
+    /// Arcade service door: free play is a coin/token.
+    Coin,
+    /// Arcade service door: leave the board / close the door.
+    Eject,
+    /// Arcade service door: a core or BIOS chip.
+    Chip,
+    /// Arcade service door: a DIP bank.
+    Dip,
 }
 
 /// The small 6-9px badge drawn at the bottom-right of the glyph.
@@ -230,13 +238,17 @@ pub enum QuickRow {
     ControlReset,
     /// 竖屏（TATE）街机板的画面朝哪边转。
     TateFlip,
+    /// 系统 → 导入整合包: import every pack dropped in `linkSlot/import/`.
+    ImportPacks,
+    /// 系统 → 重新扫描游戏库: queue a one-shot full scan for the next boot.
+    LibraryRescan,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 99] = [
+    pub const ALL: [QuickRow; 101] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -336,6 +348,8 @@ impl QuickRow {
         QuickRow::ShelfJump,
         QuickRow::ControlReset,
         QuickRow::TateFlip,
+        QuickRow::ImportPacks,
+        QuickRow::LibraryRescan,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -393,10 +407,12 @@ impl QuickRow {
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
     /// 语言 comes second so it is one press below the date, the row people
     /// reach for first when the screen is in a language they cannot read.
-    pub const SYSTEM_SETTINGS: [QuickRow; 6] = [
+    pub const SYSTEM_SETTINGS: [QuickRow; 8] = [
         QuickRow::DateTime,
         QuickRow::Language,
         QuickRow::LidTimeout,
+        QuickRow::ImportPacks,
+        QuickRow::LibraryRescan,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
         QuickRow::About,
@@ -575,6 +591,8 @@ impl QuickRow {
             QuickRow::DateTime
             | QuickRow::Language
             | QuickRow::LidTimeout
+            | QuickRow::ImportPacks
+            | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
@@ -704,6 +722,8 @@ impl QuickRow {
             QuickRow::RomTitle => MenuIcon::Text,
             QuickRow::FallbackCover | QuickRow::ShelfLook => MenuIcon::Cover,
             QuickRow::LidTimeout => MenuIcon::Calendar,
+            QuickRow::ImportPacks => MenuIcon::Transfer,
+            QuickRow::LibraryRescan => MenuIcon::Reset,
             QuickRow::SystemSettings => MenuIcon::Gear,
             QuickRow::Shortcuts => MenuIcon::Keyboard,
             QuickRow::Network => MenuIcon::Router,
@@ -814,6 +834,8 @@ impl QuickRow {
             QuickRow::RomTitle => "device.quick.label.rom_title",
             QuickRow::FallbackCover => "device.quick.label.fallback_cover",
             QuickRow::LidTimeout => "device.quick.label.lid_timeout",
+            QuickRow::ImportPacks => "device.quick.label.import_packs",
+            QuickRow::LibraryRescan => "device.quick.label.library_rescan",
             QuickRow::ButtonSettings => "device.quick.label.button_settings",
             QuickRow::SystemSettings => "device.quick.label.system_settings",
             QuickRow::Shortcuts => "device.quick.label.shortcuts",
@@ -1015,6 +1037,8 @@ impl QuickRow {
             QuickRow::DateTime
             | QuickRow::Language
             | QuickRow::LidTimeout
+            | QuickRow::ImportPacks
+            | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::About => Some(QuickRow::SystemSettings),
@@ -1098,6 +1122,16 @@ pub enum QuickValue {
     Level7,
     Level8,
     Level9,
+    Level10,
+    Level11,
+    Level12,
+    Level13,
+    Level14,
+    Level15,
+    Level16,
+    Level17,
+    Level18,
+    Level19,
     Palette(GbPalette),
     Control(Device),
     Shortcut(Device),
@@ -1140,7 +1174,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 40] = [
+    pub const ALL: [QuickValue; 50] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1157,6 +1191,16 @@ impl QuickValue {
         QuickValue::Level7,
         QuickValue::Level8,
         QuickValue::Level9,
+        QuickValue::Level10,
+        QuickValue::Level11,
+        QuickValue::Level12,
+        QuickValue::Level13,
+        QuickValue::Level14,
+        QuickValue::Level15,
+        QuickValue::Level16,
+        QuickValue::Level17,
+        QuickValue::Level18,
+        QuickValue::Level19,
         QuickValue::Lcd3x,
         QuickValue::Grid,
         QuickValue::Dot,
@@ -1258,6 +1302,16 @@ impl QuickValue {
             QuickValue::Level7 => "7",
             QuickValue::Level8 => "8",
             QuickValue::Level9 => "9",
+            QuickValue::Level10 => "10",
+            QuickValue::Level11 => "11",
+            QuickValue::Level12 => "12",
+            QuickValue::Level13 => "13",
+            QuickValue::Level14 => "14",
+            QuickValue::Level15 => "15",
+            QuickValue::Level16 => "16",
+            QuickValue::Level17 => "17",
+            QuickValue::Level18 => "18",
+            QuickValue::Level19 => "19",
             QuickValue::Palette(p) => palette_name(p, lang),
             QuickValue::Control(d) => d.label(),
             QuickValue::Shortcut(d) => shortcut_chord(d),
@@ -1319,7 +1373,17 @@ impl QuickValue {
             QuickValue::Level7,
             QuickValue::Level8,
             QuickValue::Level9,
-        ][usize::from(n).min(9)]
+            QuickValue::Level10,
+            QuickValue::Level11,
+            QuickValue::Level12,
+            QuickValue::Level13,
+            QuickValue::Level14,
+            QuickValue::Level15,
+            QuickValue::Level16,
+            QuickValue::Level17,
+            QuickValue::Level18,
+            QuickValue::Level19,
+        ][usize::from(n).min(19)]
     }
 }
 
@@ -1424,7 +1488,7 @@ pub fn quick_label_face_state(row: QuickRow, lit: bool, lang: Language) -> UndoF
     quick_text_face_at(
         row.label(lang),
         if lit {
-            [0x1B, 0x1B, 0x1E]
+            switch_style::ink_selected()
         } else {
             switch_style::ink()
         },
@@ -1440,9 +1504,9 @@ pub fn quick_value_face(text: &str, lit: bool) -> UndoFace {
     quick_text_face_at(
         text,
         if lit {
-            [0x3A, 0x3A, 0x40]
+            switch_style::ink_selected_dim()
         } else {
-            [0xA6, 0xA6, 0xAD]
+            switch_style::ink_dim()
         },
         17.0,
         13.0,
@@ -1496,7 +1560,7 @@ pub fn quick_icon_face(row: QuickRow, lit: bool, _lang: Language) -> crate::cart
 /// a design preview can ask for 136px and get the same edges the panel shows at
 /// 34px instead of an enlargement of a small raster.
 pub fn quick_icon_face_at(row: QuickRow, lit: bool, size: u32) -> crate::cart::CartFace {
-    let ink = if lit { [0x1B, 0x1B, 0x1E] } else { switch_style::ink() };
+    let ink = if lit { switch_style::ink_selected() } else { switch_style::ink() };
     let tile = crate::menu_icon::glyph(row.menu_icon(), row.menu_badge(), ink, size);
     crate::cart::CartFace {
         rgba: tile.rgba,
@@ -1538,9 +1602,9 @@ pub fn quick_caret_face(right: bool) -> UndoFace {
 pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
     let glyph = if right { '\u{f0da}' } else { '\u{f0d9}' };
     let ink = if lit {
-        [0x6C, 0x6C, 0x72]
+        switch_style::ink_selected_dim()
     } else {
-        [0xA6, 0xA6, 0xAD]
+        switch_style::ink_dim()
     };
     let (Some(symbols), Some(label)) = (crate::icon::symbols_font(), text::label_font()) else {
         return UndoFace {
@@ -1599,7 +1663,7 @@ pub fn quick_background_face() -> UndoFace {
         h: OUT_H,
     };
     for px in face.rgba.chunks_exact_mut(4) {
-        px.copy_from_slice(&[0x1B, 0x1B, 0x1E, 0xFF]);
+        px.copy_from_slice(&switch_style::bg());
     }
     face
 }
@@ -1659,7 +1723,7 @@ impl QuickMenu<'_> {
             y: 40.0,
             w: OUT_W as f32 - 56.0,
             h: 1.0,
-            colour: colour([0x3A, 0x3A, 0x42, 255]),
+            colour: colour(switch_style::surface_border()),
         });
         let Some(faces) = self.faces else {
             return;
@@ -1704,7 +1768,7 @@ impl QuickMenu<'_> {
                     y: y + 14.0,
                     w: 3.0,
                     h: 26.0,
-                    colour: colour([0xC4, 0x3B, 0x32, 255]),
+                    colour: colour([switch_style::accent()[0], switch_style::accent()[1], switch_style::accent()[2], 255]),
                 });
             }
             if let Some(&(tex, w, h)) = faces.icons.get(row.index()).map(|f| &f[state]) {

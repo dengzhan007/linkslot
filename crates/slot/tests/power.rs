@@ -536,6 +536,15 @@ fn a_shut_lid_over_a_session_takes_its_network_down_too() {
     a.set_radio_jobs(Box::new(log.clone()));
     a.begin_link(0);
     a.apply(Action::LidClose);
+    // The app defers the radio to the session, which says goodbye on the
+    // wires first and reports back with `link_closed` (this test drives the
+    // app alone).
+    assert!(
+        log.jobs().is_empty(),
+        "the radio went down before the session could say goodbye: {:?}",
+        log.jobs()
+    );
+    a.link_closed();
     let jobs = log.jobs();
     assert_eq!(
         jobs.first(),

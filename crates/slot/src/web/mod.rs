@@ -25,6 +25,7 @@ mod files;
 mod gbastation;
 mod http;
 mod i18n;
+mod link_trust;
 mod logs;
 mod backdrops;
 mod bezels;
@@ -96,8 +97,8 @@ pub(crate) struct Shared {
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
-    /// `(generation, built_at, json)` of the last `/api/roms` answer.
-    pub(crate) library_cache: Mutex<Option<(u64, Instant, Vec<u8>)>>,
+    /// `(generation, language, built_at, json)` of the last `/api/roms` answer.
+    pub(crate) library_cache: Mutex<Option<(u64, slot_i18n::Language, Instant, Vec<u8>)>>,
     /// `(built_at, network json)`: the Wi-Fi probe forks a script, so page
     /// polls must not reach it every time.
     pub(crate) network_cache: Mutex<Option<(Instant, serde_json::Value)>>,

@@ -847,6 +847,30 @@ fn draw_glyph(c: &mut Ink, icon: MenuIcon) {
             c.line((17.0, 24.0), (17.0, 26.0), w);
             c.line((12.0, 28.0), (22.0, 28.0), w);
         }
+        MenuIcon::Coin => {
+            c.ring(17.0, 17.0, 11.0, w);
+            c.line((17.0, 12.5), (17.0, 21.5), 3.0);
+        }
+        MenuIcon::Eject => {
+            c.stroke(&[(17.0, 7.0), (27.0, 19.0), (7.0, 19.0), (17.0, 7.0)], w);
+            c.line((7.0, 26.0), (27.0, 26.0), w);
+        }
+        MenuIcon::Chip => {
+            c.rrect(7.0, 9.0, 20.0, 16.0, 3.0, w);
+            for y in [13.0, 17.0, 21.0] {
+                c.line((3.0, y), (7.0, y), w);
+                c.line((27.0, y), (31.0, y), w);
+            }
+            c.rrect(13.0, 14.0, 8.0, 6.0, 1.5, 1.5);
+        }
+        MenuIcon::Dip => {
+            c.rrect(5.0, 10.0, 24.0, 14.0, 2.0, w);
+            for (index, x) in [10.0, 14.7, 19.4, 24.1].into_iter().enumerate() {
+                c.line((x, 14.0), (x, 20.0), 1.8);
+                let top = if index % 2 == 0 { 14.0 } else { 17.0 };
+                c.rect_fill(x - 2.0, top, 4.0, 3.0);
+            }
+        }
     }
 }
 

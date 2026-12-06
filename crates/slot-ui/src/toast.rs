@@ -3,10 +3,10 @@ use slot_i18n::Language;
 use slot_store::GbPalette;
 
 use crate::hud::HUD_INK;
+use crate::plate::UndoFace;
 use crate::quick_menu::palette_name;
 use crate::switch_style as sw;
 use crate::text;
-use crate::plate::UndoFace;
 use crate::CartFace;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -17,6 +17,8 @@ pub enum Toast {
     NoLink,
     /// The selected core (armGBA) has no linkslot-compatible link.
     CoreNoLink,
+    /// 机台（街机 / NeoGeo）没有卡带可搬，卡带传输只对白名单机种开放。
+    TransferUnsupported,
     /// The extension core disappeared while the picker was open.
     CoreMissing,
     /// An extension pack was installed/removed through the Web page.
@@ -81,15 +83,20 @@ pub enum Toast {
     FolderNone,
     /// The saved folder no longer exists; the shelf fell back to 全部.
     FolderMissing,
+    /// 街机选中的板没有简介：长按 B 本来什么都不会发生，明说一句。
+    NoIntro,
+    /// 金手指开了：这一局的成就不再发放。
+    CheatsNoAchievements,
 }
 
 impl Toast {
-    const FIXED: [Toast; 50] = [
+    const FIXED: [Toast; 53] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
         Toast::NoLink,
         Toast::CoreNoLink,
+        Toast::TransferUnsupported,
         Toast::CoreMissing,
         Toast::PacksChanged,
         Toast::LinkEnded,
@@ -135,6 +142,8 @@ impl Toast {
         Toast::ThemeSaved,
         Toast::FolderNone,
         Toast::FolderMissing,
+        Toast::NoIntro,
+        Toast::CheatsNoAchievements,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -213,6 +222,9 @@ impl Toast {
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
+            Toast::TransferUnsupported => {
+                slot_i18n::t(lang, "device.toast.transfer_unsupported")
+            }
             Toast::CoreMissing => slot_i18n::t(lang, "device.toast.core_missing"),
             Toast::PacksChanged => slot_i18n::t(lang, "device.toast.packs_changed"),
             Toast::ServiceBusy => slot_i18n::t(lang, "device.toast.service_busy"),
@@ -247,11 +259,17 @@ impl Toast {
             Toast::CartTransferWaiting => slot_i18n::t(lang, "device.toast.cart_transfer_waiting"),
             Toast::CartTransferReady => slot_i18n::t(lang, "device.toast.cart_transfer_ready"),
             Toast::CartTransferSending => slot_i18n::t(lang, "device.toast.cart_transfer_sending"),
-            Toast::CartTransferReceiving => slot_i18n::t(lang, "device.toast.cart_transfer_receiving"),
+            Toast::CartTransferReceiving => {
+                slot_i18n::t(lang, "device.toast.cart_transfer_receiving")
+            }
             Toast::CartTransferDone => slot_i18n::t(lang, "device.toast.cart_transfer_done"),
             Toast::CartTransferFailed => slot_i18n::t(lang, "device.toast.cart_transfer_failed"),
-            Toast::CartTransferDuplicate => slot_i18n::t(lang, "device.toast.cart_transfer_duplicate"),
-            Toast::CartTransferAlreadyOwned => slot_i18n::t(lang, "device.toast.cart_transfer_already_owned"),
+            Toast::CartTransferDuplicate => {
+                slot_i18n::t(lang, "device.toast.cart_transfer_duplicate")
+            }
+            Toast::CartTransferAlreadyOwned => {
+                slot_i18n::t(lang, "device.toast.cart_transfer_already_owned")
+            }
             Toast::CartDeleted => slot_i18n::t(lang, "device.toast.cart_deleted"),
             Toast::CartDeleteFailed => slot_i18n::t(lang, "device.toast.cart_delete_failed"),
             Toast::NetworkTimeSynced => slot_i18n::t(lang, "device.toast.network_time_synced"),
@@ -259,6 +277,8 @@ impl Toast {
             Toast::ThemeSaved => slot_i18n::t(lang, "device.toast.theme_saved"),
             Toast::FolderNone => slot_i18n::t(lang, "device.toast.folder_none"),
             Toast::FolderMissing => slot_i18n::t(lang, "device.toast.folder_missing"),
+            Toast::NoIntro => slot_i18n::t(lang, "device.toast.no_intro"),
+            Toast::CheatsNoAchievements => slot_i18n::t(lang, "device.toast.cheats_no_ach"),
         }
     }
 }
@@ -330,7 +350,15 @@ fn tone_plate(w: u32, h: u32, tone: ToastTone) -> UndoFace {
     };
     let (fill, rim) = tone_card(tone);
     sw::fill_round(&mut face, 0.0, 0.0, w as f32, h as f32, 10.0, rim);
-    sw::fill_round(&mut face, 1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 9.0, fill);
+    sw::fill_round(
+        &mut face,
+        1.0,
+        1.0,
+        w as f32 - 2.0,
+        h as f32 - 2.0,
+        9.0,
+        fill,
+    );
     face
 }
 
@@ -358,7 +386,14 @@ fn draw_badge(face: &mut UndoFace, tone: ToastTone) {
             kb_fill(face, 21.5, 24.0, 3.0, 3.0, white);
         }
         _ => {
-            for (dx, dy) in [(2.0, 9.0), (4.0, 11.0), (6.0, 13.0), (8.0, 11.0), (10.0, 9.0), (12.0, 7.0)] {
+            for (dx, dy) in [
+                (2.0, 9.0),
+                (4.0, 11.0),
+                (6.0, 13.0),
+                (8.0, 11.0),
+                (10.0, 9.0),
+                (12.0, 7.0),
+            ] {
                 kb_fill(face, 14.0 + dx, 11.0 + dy, 2.0, 2.0, white);
             }
         }
@@ -422,11 +457,19 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
     let text_x = 38.0;
     let text_w = w.saturating_sub(50);
     let layout = text::fit(font, toast.text(lang), text_w as f32, 1, s.px, s.min_px);
-    let mut title = UndoFace { rgba: vec![0u8; (text_w * s.h * 4) as usize], w: text_w, h: s.h };
+    let mut title = UndoFace {
+        rgba: vec![0u8; (text_w * s.h * 4) as usize],
+        w: text_w,
+        h: s.h,
+    };
     text::draw_left(&mut title.rgba, text_w, s.h, &layout, HUD_INK, 0.0);
     blit_face(&mut face, &title, text_x as u32, TOAST_PAD);
     let (face_w, face_h) = (face.w, face.h);
-    CartFace { rgba: face.rgba, w: face_w, h: face_h }
+    CartFace {
+        rgba: face.rgba,
+        w: face_w,
+        h: face_h,
+    }
 }
 
 /// A sync result on the small 378x40 notification shell: the same card as the
@@ -472,14 +515,23 @@ fn small_face(text: &str, glyph: SmallGlyph, tone: ToastTone) -> CartFace {
     }
     let text_w = w.saturating_sub(50);
     let layout = text::fit(font, text, text_w as f32, 1, TOAST_PX, TOAST_MIN_PX);
-    let mut title = UndoFace { rgba: vec![0u8; (text_w * 22 * 4) as usize], w: text_w, h: 22 };
+    let mut title = UndoFace {
+        rgba: vec![0u8; (text_w * 22 * 4) as usize],
+        w: text_w,
+        h: 22,
+    };
     text::draw_left(&mut title.rgba, text_w, 22, &layout, HUD_INK, 0.0);
     blit_face(&mut face, &title, 38, TOAST_PAD);
     let (face_w, face_h) = (face.w, face.h);
-    CartFace { rgba: face.rgba, w: face_w, h: face_h }
+    CartFace {
+        rgba: face.rgba,
+        w: face_w,
+        h: face_h,
+    }
 }
 
-fn kb_fill(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, colour: [u8; 4]) {    for py in y as u32..(y + h) as u32 {
+fn kb_fill(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, colour: [u8; 4]) {
+    for py in y as u32..(y + h) as u32 {
         for px in x as u32..(x + w) as u32 {
             if px < face.w && py < face.h {
                 let at = ((py * face.w + px) * 4) as usize;
@@ -499,10 +551,9 @@ fn blit_face(dst: &mut UndoFace, src: &UndoFace, x: u32, y: u32) {
                 continue;
             }
             for c in 0..3 {
-                dst.rgba[di + c] = ((src.rgba[si + c] as u32 * a
-                    + dst.rgba[di + c] as u32 * (255 - a)
-                    + 127)
-                    / 255) as u8;
+                dst.rgba[di + c] =
+                    ((src.rgba[si + c] as u32 * a + dst.rgba[di + c] as u32 * (255 - a) + 127)
+                        / 255) as u8;
             }
             dst.rgba[di + 3] = 255;
         }
@@ -516,7 +567,14 @@ mod tests {
     fn ink_width(toast: Toast) -> u32 {
         let font = text::label_font().expect("label font");
         let s = setting(toast);
-        let layout = text::fit(font, toast.text(Language::ZhCn), s.w as f32, 1, s.px, s.min_px);
+        let layout = text::fit(
+            font,
+            toast.text(Language::ZhCn),
+            s.w as f32,
+            1,
+            s.px,
+            s.min_px,
+        );
         let cov = text::coverage(s.w, s.h, &layout);
         let cols: Vec<u32> = (0..s.w)
             .filter(|x| (0..s.h).any(|y| cov[(y * s.w + x) as usize] > 0))

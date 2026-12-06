@@ -39,13 +39,11 @@ impl LinkChannel for End {
 }
 
 fn spawn(ring: Arc<Ring>) -> EmuHandle {
-    let emu = EmuHandle::spawn(
-        Box::new(MockCore::new()),
-        PathBuf::from("mock"),
-        ring,
-        None,
-        None,
-    );
+    spawn_with(ring, MockCore::new())
+}
+
+fn spawn_with(ring: Arc<Ring>, core: MockCore) -> EmuHandle {
+    let emu = EmuHandle::spawn(Box::new(core), PathBuf::from("mock"), ring, None, None);
     let deadline = Instant::now() + Duration::from_secs(5);
     while emu.state() == CoreState::Loading {
         assert!(Instant::now() < deadline, "the core never settled");
@@ -89,6 +87,51 @@ fn a_cable_session_steps_both_consoles() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The GBA pair state the device logs move is 1,057,876 bytes, which crosses
+/// the transport in eighteen 60002-byte frames.  The in-memory wire above never
+/// exercises that: the 2026-12-05 device logs stall after the first frame, so
+/// the real framing and the pair arming have to be tested on a real socket.
+#[test]
+fn a_one_megabyte_state_crosses_a_real_socket_and_arms_the_pair() {
+    let state = 1_057_876;
+    let port = common::free_port();
+    let server = std::thread::spawn(move || {
+        slot::link_net::TcpLink::host("127.0.0.1", port).expect("host")
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let join_wire = slot::link_net::TcpLink::join("127.0.0.1", port).expect("join");
+    let host_wire = server.join().expect("host thread");
+
+    let host = spawn_with(
+        Arc::new(Ring::new(1 << 16)),
+        MockCore::new().with_state_bytes(state),
+    );
+    let join = spawn_with(
+        Arc::new(Ring::new(1 << 16)),
+        MockCore::new().with_state_bytes(state),
+    );
+    host.begin_cable(0, Box::new(host_wire), Pairing::PairedGba);
+    join.begin_cable(1, Box::new(join_wire), Pairing::PairedGba);
+    host.set_speed(Speed::Normal);
+    join.set_speed(Speed::Normal);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.linked_frames() < 20 || join.linked_frames() < 20 {
+        assert!(
+            Instant::now() < deadline,
+            "the 1 MB pair stalled at host {} / joiner {} linked frames \
+             (state progress host {} / joiner {} bytes)",
+            host.linked_frames(),
+            join.linked_frames(),
+            host.link_state_progress(),
+            join.link_state_progress()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    host.end_link();
+    join.end_link();
 }
 
 #[test]
@@ -231,8 +274,7 @@ fn a_frameskew_asks_both_ends_to_rearm() {
 
 /// A single-machine hello: `platform`/`core` are the `slot-store`
 /// discriminants. Famicom is 3/2, Super Famicom 4/3.
-fn single(platform: u8, core: u8, rom: [u8; 32]) -> Pairing {
-    Pairing::SingleMachine(slot::cable::Hello {
+fn single(platform: u8, core: u8, rom: [u8; 32]) -> Pairing {    Pairing::SingleMachine(slot::cable::Hello {
         version: slot::cable::HELLO_VERSION,
         platform,
         core,

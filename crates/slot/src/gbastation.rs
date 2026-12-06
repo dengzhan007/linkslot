@@ -584,9 +584,16 @@ fn import_zip(
             skipped += 1;
             continue;
         }
+        // Early bail on the *declared* size so a zip that announces an absurd
+        // total never gets read at all. This is only a hint though: a crafted
+        // archive can under-declare and still emit far more, so the real
+        // accounting happens below from the bytes actually decompressed.
         total = total.saturating_add(entry.size());
         if total > MAX_ZIP_BYTES {
-            return Err(format!("压缩包解压后超过 {} MiB 上限", MAX_ZIP_BYTES / 1024 / 1024));
+            return Err(format!(
+                "压缩包解压后超过 {} MiB 上限",
+                MAX_ZIP_BYTES / 1024 / 1024
+            ));
         }
         let mut data = Vec::with_capacity(entry.size().min(MAX_ROM_BYTES) as usize);
         entry
@@ -595,8 +602,22 @@ fn import_zip(
             .read_to_end(&mut data)
             .map_err(|error| format!("读取压缩包内 {name} 失败：{error}"))?;
         if data.len() as u64 > MAX_ROM_BYTES {
-            return Err(format!("压缩包内 {name} 超过 {} MiB 上限", MAX_ROM_BYTES / 1024 / 1024));
+            return Err(format!(
+                "压缩包内 {name} 超过 {} MiB 上限",
+                MAX_ROM_BYTES / 1024 / 1024
+            ));
         }
+        // Count what actually came out, not what the header promised: the
+        // per-entry cap alone would let MAX_ZIP_ENTRIES small-declared
+        // multi-megabyte files blow the whole-archive budget by 256×.
+        let actual = total - entry.size() + data.len() as u64;
+        if actual > MAX_ZIP_BYTES {
+            return Err(format!(
+                "压缩包解压后超过 {} MiB 上限",
+                MAX_ZIP_BYTES / 1024 / 1024
+            ));
+        }
+        total = actual;
         match write_rom(games_dir, &name, &data, overwrite, created) {
             Ok((1, 0)) => imported += 1,
             Ok((_, skipped_count)) => skipped += skipped_count,

@@ -7,9 +7,9 @@
 use std::path::Path;
 
 pub const FILE_REL: &str = "linkSlot/Config/web.toml";
-pub const DEFAULT_UPLOAD_MB: u16 = 32;
+pub const DEFAULT_UPLOAD_MB: u16 = 512;
 pub const MIN_UPLOAD_MB: u16 = 1;
-pub const MAX_UPLOAD_MB: u16 = 256;
+pub const MAX_UPLOAD_MB: u16 = 4096;
 
 pub fn upload_mb(root: &Path) -> u16 {
     let Ok(text) = std::fs::read_to_string(root.join(FILE_REL)) else {
@@ -61,12 +61,12 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn missing_file_means_32_mb_and_values_are_clamped() {
+    fn missing_file_means_512_mb_and_values_are_clamped() {
         let dir = tempdir().unwrap();
         let root = dir.path();
         assert_eq!(upload_mb(root), DEFAULT_UPLOAD_MB);
         std::fs::create_dir_all(root.join("linkSlot/Config")).unwrap();
-        std::fs::write(root.join(FILE_REL), "max_upload_mb = 999\n").unwrap();
+        std::fs::write(root.join(FILE_REL), "max_upload_mb = 5000\n").unwrap();
         assert_eq!(upload_mb(root), MAX_UPLOAD_MB);
         std::fs::write(root.join(FILE_REL), "max_upload_mb = 7\n").unwrap();
         assert_eq!(upload_bytes(root), 7 * 1024 * 1024);

@@ -599,3 +599,55 @@ fn a_web_dialog_is_a_dark_card_on_a_translucent_mask() {
         "the address is not drawn"
     );
 }
+
+/// 已保存网络的管理弹窗：压在面板上（整页压暗）、写着网络名、三个选项都在。
+#[test]
+fn the_saved_network_prompt_dims_the_panel_and_lists_three_choices() {
+    let rows = [WifiEntry {
+        ssid: "home".to_string(),
+        signal: 3,
+        secured: true,
+        saved: true,
+    }];
+    let choices = vec![
+        "改密码".to_string(),
+        "忘记网络".to_string(),
+        "取消".to_string(),
+    ];
+    let plain = wifi_panel(
+        &WifiPanelView {
+            rows: &rows,
+            radio_on: true,
+            radio_known: true,
+            ..WifiPanelView::default()
+        },
+        Language::ZhCn,
+    );
+    let dialog = wifi_panel(
+        &WifiPanelView {
+            rows: &rows,
+            radio_on: true,
+            radio_known: true,
+            prompt: Some(slot_ui::network::WifiPromptView {
+                question: "已保存：home",
+                choices: &choices,
+                selected: 1,
+            }),
+            ..WifiPanelView::default()
+        },
+        Language::ZhCn,
+    );
+    // 弹窗自带 45% 黑底：页面四角一定比开弹窗前暗。
+    let corner = |f: &slot_ui::UndoFace| pixel(f, 4, 4)[0] as u32;
+    assert!(
+        corner(&dialog) < corner(&plain),
+        "弹窗没有压暗面板：{} vs {}",
+        corner(&dialog),
+        corner(&plain)
+    );
+    // 选中的那一行（「忘记网络」）是奶油胶囊，真画出来了。
+    assert!(
+        white_pixels_between(&dialog, 100, 400) > 0,
+        "弹窗里没有选中行"
+    );
+}

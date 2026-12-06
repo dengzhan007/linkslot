@@ -1,8 +1,10 @@
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Instant;
 
+use crate::cable::LinkMode;
 use crate::link_net::{Cancel, TcpLink, HOST_BOUND};
 use crate::link_radio::{self, LinkRole, RadioFail};
+use crate::link_wifi::HostAdvert;
 
 #[cfg(feature = "device")]
 pub const HOST_ADDR: &str = "10.42.0.1";
@@ -80,6 +82,9 @@ pub enum LinkFail {
     /// The other end cannot switch right now (read-only card, write in
     /// flight, one-cart card).
     PeerBusy,
+    /// This end kept failing to open its own listener: another copy is almost
+    /// certainly already hosting on the same port.
+    HostBusy,
 }
 
 impl LinkStep {
@@ -105,7 +110,7 @@ impl LinkStep {
 }
 
 impl LinkFail {
-    pub const SHOWN: [LinkFail; 8] = [
+    pub const SHOWN: [LinkFail; 9] = [
         LinkFail::Radio,
         LinkFail::NobodyCame,
         LinkFail::PeerVanished,
@@ -114,6 +119,7 @@ impl LinkFail {
         LinkFail::MissingRom,
         LinkFail::PeerMissingRom,
         LinkFail::PeerDeclined,
+        LinkFail::HostBusy,
     ];
 
     pub fn shown(self) -> Option<usize> {
@@ -132,14 +138,193 @@ impl LinkFail {
             LinkFail::PeerMissingRom => "对方没有这张卡",
             LinkFail::PeerDeclined => "对方没有切换",
             LinkFail::PeerBusy => "对方现在无法切换",
+            LinkFail::HostBusy => "端口被占用：这台机器上可能已经有一个主机在等待",
         }
     }
 }
 
 pub enum LinkProgress {
     At(LinkStep),
+    /// The WiFi discovery reply told us the host's mode before TCP connect.
+    Host(HostAdvert),
     Ready(TcpLink),
     Failed(LinkFail),
+}
+
+/// What a Famicom room host reports while it keeps listening.
+pub enum RoomProgress {
+    At(LinkStep),
+    /// The actual address the listener bound (useful when the port was 0 in a
+    /// test, and for the host page).
+    Bound(std::net::SocketAddr),
+    Peer(u8, TcpLink),
+    Failed(LinkFail),
+}
+
+/// A host listener that keeps accepting joiners for a four-pad room.
+///
+/// Unlike [`LinkStarter`], this never hands over "the" peer: it reports every
+/// accepted seat until the room is closed, and a released seat can be taken
+/// by the next joiner.
+pub struct RoomStarter {
+    rx: Receiver<RoomProgress>,
+    cancel: Cancel,
+    release: std::sync::mpsc::Sender<u8>,
+    done: bool,
+}
+
+impl RoomStarter {
+    pub fn spawn(port: u16, transport: LinkTransport) -> RoomStarter {
+        match transport {
+            LinkTransport::Hotspot => RoomStarter::spawn_with(
+                Box::new(link_radio::up),
+                Box::new(link_radio::down),
+                HOST_ADDR,
+                port,
+            ),
+            LinkTransport::Wifi => RoomStarter::spawn_wifi(port),
+        }
+    }
+
+    fn spawn_wifi(port: u16) -> RoomStarter {
+        let (tx, rx) = channel();
+        let (release, release_rx) = channel();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(RoomProgress::At(LinkStep::Radio));
+            crate::link_wifi::advertise(
+                port.saturating_add(1),
+                flag.clone(),
+                LinkMode::Room,
+                4,
+            );
+            let _ = tx.send(RoomProgress::At(LinkStep::Waiting));
+            run_room_listener(tx, flag, release_rx, "0.0.0.0", port, Box::new(|| {}));
+        });
+        RoomStarter {
+            rx,
+            cancel,
+            release,
+            done: false,
+        }
+    }
+
+    /// Testable host starter: `radio_up`/`radio_down` stand in for the real
+    /// AP script and `addr` lets a test bind the loopback interface.
+    pub fn spawn_with(
+        mut radio_up: RadioUp,
+        mut radio_down: RadioDown,
+        addr: &str,
+        port: u16,
+    ) -> RoomStarter {
+        let (tx, rx) = channel();
+        let (release, release_rx) = channel();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let addr = addr.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(RoomProgress::At(LinkStep::Radio));
+            if let Err(error) = radio_up(LinkRole::Host, &flag) {
+                let fail = match error {
+                    RadioFail::NoHost => LinkFail::NobodyCame,
+                    RadioFail::Cancelled => LinkFail::Cancelled,
+                    RadioFail::Radio(_) => LinkFail::Radio,
+                };
+                radio_down();
+                let _ = tx.send(RoomProgress::Failed(fail));
+                return;
+            }
+            let _ = tx.send(RoomProgress::At(LinkStep::Waiting));
+            run_room_listener(tx, flag, release_rx, &addr, port, radio_down);
+        });
+        RoomStarter {
+            rx,
+            cancel,
+            release,
+            done: false,
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<RoomProgress> {
+        if self.done {
+            return None;
+        }
+        match self.rx.try_recv() {
+            Ok(progress) => {
+                if matches!(progress, RoomProgress::Failed(_)) {
+                    self.done = true;
+                }
+                Some(progress)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.done = true;
+                Some(RoomProgress::Failed(LinkFail::PeerVanished))
+            }
+        }
+    }
+
+    /// Let the next joiner take a seat whose socket has closed.
+    pub fn release(&self, seat: u8) {
+        let _ = self.release.send(seat);
+    }
+
+    pub fn cancel(&mut self) {
+        crate::link_log::debug("room starter: cancelled explicitly");
+        self.done = true;
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for RoomStarter {
+    fn drop(&mut self) {
+        crate::link_log::debug("room starter: dropped");
+        self.cancel.cancel();
+    }
+}
+
+fn run_room_listener(
+    tx: std::sync::mpsc::Sender<RoomProgress>,
+    cancel: Cancel,
+    release: Receiver<u8>,
+    addr: &str,
+    port: u16,
+    mut radio_down: RadioDown,
+) {
+    let mut listener = match crate::link_net::RoomListener::bind(addr, port) {
+        Ok(listener) => listener,
+        Err(error) => {
+            crate::link_log::warn(format!("room listener failed addr={addr}:{port}: {error}"));
+            let _ = tx.send(RoomProgress::Failed(LinkFail::Radio));
+            radio_down();
+            return;
+        }
+    };
+    let _ = tx.send(RoomProgress::Bound(listener.local_addr()));
+    loop {
+        while let Ok(seat) = release.try_recv() {
+            listener.release(seat);
+        }
+        if cancel.is_cancelled() {
+            break;
+        }
+        match listener.accept() {
+            Ok(Some((seat, link))) => {
+                if tx.send(RoomProgress::Peer(seat, link)).is_err() {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::link_log::warn(format!("room accept failed: {error}"));
+                let _ = tx.send(RoomProgress::Failed(LinkFail::PeerVanished));
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    radio_down();
 }
 
 fn classify(e: &std::io::Error) -> LinkFail {
@@ -195,10 +380,17 @@ impl LinkStarter {
             ));
             let _ = tx.send(LinkProgress::At(LinkStep::Radio));
             let host = if role == LinkRole::Host {
-                crate::link_wifi::advertise(port.saturating_add(1), flag.clone());
+                crate::link_wifi::advertise(
+                    port.saturating_add(1),
+                    flag.clone(),
+                    LinkMode::Pair,
+                    2,
+                );
                 None
             } else {
-                let Some(ip) = crate::link_wifi::discover(port.saturating_add(1), &flag) else {
+                let Some((ip, advert)) =
+                    crate::link_wifi::discover(port.saturating_add(1), &flag)
+                else {
                     let fail = if flag.is_cancelled() {
                         LinkFail::Cancelled
                     } else {
@@ -212,9 +404,12 @@ impl LinkStarter {
                     return;
                 };
                 crate::link_log::debug(format!(
-                    "link wifi role={role:?}: host={ip} after {} ms",
+                    "link wifi role={role:?}: host={ip} mode={:?} capacity={} after {} ms",
+                    advert.mode,
+                    advert.capacity,
                     started.elapsed().as_millis()
                 ));
+                let _ = tx.send(LinkProgress::Host(advert));
                 Some(ip)
             };
             let _ = tx.send(LinkProgress::At(LinkStep::Waiting));
@@ -432,6 +627,65 @@ mod port_tests {
         std::env::set_var(PORT_ENV, "0");
         assert_eq!(link_port(), DEFAULT_LINK_PORT);
         std::env::remove_var(PORT_ENV);
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    fn wait_bound(starter: &mut RoomStarter) -> u16 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match starter.poll() {
+                Some(RoomProgress::Bound(addr)) => return addr.port(),
+                Some(RoomProgress::Failed(fail)) => panic!("room failed: {fail:?}"),
+                Some(RoomProgress::At(_)) | Some(RoomProgress::Peer(..)) | None => {}
+            }
+            assert!(Instant::now() < deadline, "the room never bound");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_peer(starter: &mut RoomStarter) -> (u8, TcpLink) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match starter.poll() {
+                Some(RoomProgress::Peer(seat, link)) => return (seat, link),
+                Some(RoomProgress::Failed(fail)) => panic!("room failed: {fail:?}"),
+                Some(RoomProgress::At(_)) | Some(RoomProgress::Bound(_)) | None => {}
+            }
+            assert!(Instant::now() < deadline, "no joiner arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_room_starter_accepts_three_and_reuses_a_released_seat() {
+        let mut starter = RoomStarter::spawn_with(
+            Box::new(|_, _| Ok(())),
+            Box::new(|| {}),
+            "127.0.0.1",
+            0,
+        );
+        let port = wait_bound(&mut starter);
+
+        let mut clients = Vec::new();
+        for expected in 1..=3u8 {
+            clients.push(TcpStream::connect(("127.0.0.1", port)).expect("client"));
+            let (seat, link) = wait_peer(&mut starter);
+            assert_eq!(seat, expected);
+            drop(link);
+        }
+
+        starter.release(2);
+        clients.push(TcpStream::connect(("127.0.0.1", port)).expect("replacement"));
+        let (seat, link) = wait_peer(&mut starter);
+        assert_eq!(seat, 2, "the released seat was not reused");
+        drop(link);
+        starter.cancel();
     }
 }
 

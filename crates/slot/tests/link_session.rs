@@ -615,19 +615,12 @@ fn the_link_confirmation_over_a_session_leaves_the_core_running() {
 
     s.app_mut().begin_link(0);
     s.app_mut().apply(Action::GameMenu);
-    let (title, rows, _) = s
+    let view = s
         .app()
-        .utility_text()
+        .room_panel_view()
         .expect("the link page did not open while linked");
-    assert_eq!(title, "联机管理");
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    for _ in 0..stop {
-        s.app_mut().apply(Action::GbaDown(Btn::Down));
-    }
-    s.app_mut().apply(Action::GbaDown(Btn::A));
+    assert_eq!(view.title, "双人联机");
+    s.app_mut().apply(Action::GbaDown(Btn::Y));
     assert!(
         s.app().link_popup_open(),
         "the end-link confirmation never opened"
@@ -957,7 +950,7 @@ fn a_host_stays_hosting_after_a_peer_leaves() {
     for _ in 0..122 {
         app.update(1.0 / 60.0);
     }
-    assert!(app.link_active(), "the host room ended with the peer");
+    assert!(app.link_active(), "the host ended during the reconnect window");
     assert_eq!(app.link_badge(), LinkBadge::HostingLost);
     assert!(!app.link_popup_open(), "a host should not sit behind a popup");
 }
@@ -969,21 +962,14 @@ fn a_long_m_while_linked_opens_the_page_and_ending_it_asks_first() {
     app.begin_link(0);
 
     app.apply(Action::GameMenu);
-    let (title, rows, _) = app
-        .utility_text()
+    let view = app
+        .room_panel_view()
         .expect("long M did not open the link page");
-    assert_eq!(title, "联机管理");
+    assert_eq!(view.title, "双人联机");
     assert!(app.link_active(), "long M ended the link before asking");
 
-    // 断开联机 is the page's own question; B leaves the peer in place.
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    for _ in 0..stop {
-        app.apply(Action::GbaDown(Btn::Down));
-    }
-    app.apply(Action::GbaDown(Btn::A));
+    // Y on the room page is the page's own end question; B leaves the peer in place.
+    app.apply(Action::GbaDown(Btn::Y));
     assert!(app.link_popup_open(), "no end-of-link question");
     assert!(app.link_active());
     app.apply(Action::GbaDown(Btn::B));
@@ -992,27 +978,25 @@ fn a_long_m_while_linked_opens_the_page_and_ending_it_asks_first() {
 
     // A second time, A confirms.
     app.apply(Action::GameMenu);
-    let (_, rows, _) = app.utility_text().expect("the page did not reopen");
-    let stop = rows
-        .iter()
-        .position(|row| row == "断开联机")
-        .expect("断开联机 row");
-    for _ in 0..stop {
-        app.apply(Action::GbaDown(Btn::Down));
-    }
-    app.apply(Action::GbaDown(Btn::A));
+    app.room_panel_view().expect("the page did not reopen");
+    app.apply(Action::GbaDown(Btn::Y));
     app.apply(Action::GbaDown(Btn::A));
     assert!(!app.link_popup_open());
     assert!(!app.link_active(), "A did not confirm ending the link");
 }
 
 #[test]
-fn a_host_reconnect_clears_the_lost_badge() {
+fn a_host_keeps_the_session_after_the_notice_window() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut app = common::app_playing_in(d.path(), "Emerald");
     app.begin_link(0);
     app.peer_lost();
-    assert_eq!(app.link_badge(), LinkBadge::HostingLost);
+    assert!(app.link_active(), "the host skipped its reconnect window");
+    app.update(5.1);
+    assert!(
+        app.link_active(),
+        "the persistent 2P host ended after the notice window"
+    );
     app.link_reconnected();
     assert_eq!(app.link_badge(), LinkBadge::Hosting);
     assert!(!app.link_popup_open());
@@ -1035,7 +1019,10 @@ fn a_peer_ending_the_link_keeps_the_host_open() {
     app.begin_link(0);
     app.peer_ended();
 
-    assert!(app.link_active(), "the host room ended with the peer");
+    assert!(
+        app.link_active(),
+        "the host ended before the reconnect window"
+    );
     assert_eq!(app.link_badge(), LinkBadge::HostingLost);
     assert!(!app.link_popup_open(), "the host should keep its screen clear");
 }

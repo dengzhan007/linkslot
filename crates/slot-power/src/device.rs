@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{Battery, Charge, LedState, Platform, RepairResult};
 
-const TOP_STEP: u32 = 9;
+/// 亮度档位上限：0 = 关背光，1..=19 有效（共 20 档，和 `slot_store::BRIGHTNESS_MAX` 一致）。
+const TOP_STEP: u32 = 19;
 
 const BACKLIGHT_FLOOR: f64 = 8.0 / 255.0;
 

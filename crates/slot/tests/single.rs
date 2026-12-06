@@ -32,15 +32,25 @@ fn one_cart_boots_even_when_slot_state_names_a_cart_that_is_gone() {
 }
 
 #[test]
-fn eject_is_refused_with_only_one_cart() {
+fn eject_is_allowed_with_only_one_cart() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::Eject);
     assert!(
-        matches!(a.phase(), Phase::Playing { .. }),
-        "it ejected with nowhere to go"
+        matches!(a.phase(), Phase::Ejecting { .. }),
+        "a single-cart library still has a valid shelf to return to"
     );
-    assert!(a.refusal_active(a.now()), "the held MENU said nothing");
+    assert!(!a.refusal_active(a.now()), "the exit was refused");
+    for _ in 0..240 {
+        a.update(1.0 / 60.0);
+        if matches!(a.phase(), Phase::Shelf) {
+            break;
+        }
+    }
+    assert!(
+        matches!(a.phase(), Phase::Shelf),
+        "the single cart never reached the shelf"
+    );
 }
 
 #[test]

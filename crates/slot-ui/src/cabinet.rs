@@ -910,6 +910,142 @@ pub fn crt_video_frame(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> 
     crt_ground(&art, w, h)
 }
 
+/// 没有封面也没有视频时的 CRT 画面：一张**标题卡**，不是霓虹占位。
+///
+/// 之前这块玻璃在没有封面时画的是设计稿的霓虹城市（紫底 + 两个彩色小人），
+/// 它和整个 Console Flat 调色板不是一套，插板后停在 attract 上显得像占位图。
+/// 这里改成机台自己的待机画面：深底 + 顶部一条 accent 光带 + 居中标题 +
+/// 一行 `系统 · 年份`，压上扫描线——和网格里那张「NO COVER」卡是同一套语气，
+/// 但读起来是"这台机台正在等着投币"，而不是"贴了张海报"。
+pub fn crt_idle_face(title: &str, meta: Option<&str>, w: u32, h: u32) -> crate::cart::CartFace {
+    let (lw, lh) = (w.max(32), h.max(24));
+    let mut rgba = vec![0u8; (lw * lh * 4) as usize];
+    // 竖向渐变：上深蓝灰、下近黑（显像管没信号时的底色）。
+    let top = [0x11u8, 0x14, 0x1c];
+    let bottom = [0x05u8, 0x06, 0x09];
+    for y in 0..lh {
+        let t = y as f32 / lh as f32;
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            for c in 0..3 {
+                rgba[at + c] = (top[c] as f32 * (1.0 - t) + bottom[c] as f32 * t) as u8;
+            }
+            rgba[at + 3] = 255;
+        }
+    }
+    // 顶部 2px 的 accent 光带，和网格卡面同一套边。
+    let accent = crate::switch_style::accent();
+    for y in 0..2u32 {
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            rgba[at..at + 3].copy_from_slice(&accent);
+        }
+    }
+    let Some(font) = crate::text::label_font() else {
+        return crate::cart::CartFace { rgba, w: lw, h: lh };
+    };
+    let cream = [0xf2, 0xf0, 0xea];
+    let muted = [0x9a, 0x9c, 0xa6];
+    // 标题：最多三行，按玻璃宽度折行，整块压在玻璃上方 1/3——下半留给
+    // INSERT COIN / CREDIT 那几行 OSD（它们自带 45% 黑底，压在字上会打架）。
+    let title_layout = crate::text::fit_box(
+        font,
+        title,
+        lw as f32 * 0.84,
+        lh as f32 * 0.50,
+        3,
+        24.0,
+        14.0,
+    );
+    let line_h = crate::text::line_height(title_layout.px);
+    let block_h = line_h * title_layout.lines.len() as f32;
+    let title_top = ((lh as f32 * 0.30) - block_h * 0.5).max(lh as f32 * 0.12);
+    paint_lines(&mut rgba, lw, lh, &title_layout, cream, title_top);
+    // 标题下的一条细 accent 线。
+    let rule_w = (lw as f32 * 0.24).max(24.0);
+    let rule_y = (title_top + block_h + 10.0).min(lh as f32 - 30.0);
+    for y in 0..2u32 {
+        let py = rule_y.round() as u32 + y;
+        if py >= lh {
+            break;
+        }
+        for x in 0..rule_w.round() as u32 {
+            let px = ((lw as f32 - rule_w) * 0.5).round() as u32 + x;
+            if px >= lw {
+                continue;
+            }
+            let at = ((py * lw + px) * 4) as usize;
+            rgba[at..at + 3].copy_from_slice(&accent);
+        }
+    }
+    // 系统 · 年份（灰色小字），贴着底边上方一行。
+    if let Some(meta) = meta.filter(|text| !text.trim().is_empty()) {
+        let meta_layout = crate::text::fit(font, meta, lw as f32 * 0.80, 1, 14.0, 10.0);
+        let meta_top = (rule_y + 14.0).min(lh as f32 - 20.0);
+        paint_lines(&mut rgba, lw, lh, &meta_layout, muted, meta_top);
+    }
+    // 扫描线：每三行压一档，和封面/视频走的 `crt_ground` 一致。
+    for y in (0..lh).step_by(3) {
+        for x in 0..lw {
+            let at = ((y * lw + x) * 4) as usize;
+            for c in 0..3 {
+                rgba[at + c] = (rgba[at + c] as f32 * 0.86) as u8;
+            }
+        }
+    }
+    crate::cart::CartFace { rgba, w: lw, h: lh }
+}
+
+/// 把一行行文字居中画进 RGBA 面片，`top` 是第一行的顶边。
+fn paint_lines(
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    layout: &crate::text::Layout,
+    colour: [u8; 3],
+    top: f32,
+) {
+    let Some(font) = crate::text::label_font() else {
+        return;
+    };
+    let Some(vm) = font.horizontal_line_metrics(layout.px) else {
+        return;
+    };
+    let mut baseline = top + vm.ascent;
+    for line in &layout.lines {
+        let width = crate::text::line_width(font, line, layout.px, layout.tracking);
+        let mut pen = ((dw as f32 - width) * 0.5).max(0.0);
+        for ch in line.chars() {
+            let (m, cov) = font.rasterize(ch, layout.px);
+            let gx = (pen + m.xmin as f32).round() as i32;
+            let gy = (baseline - (m.height as f32 + m.ymin as f32)).round() as i32;
+            for y in 0..m.height as i32 {
+                for x in 0..m.width as i32 {
+                    let alpha = cov[(y * m.width as i32 + x) as usize];
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let px = gx + x;
+                    let py = gy + y;
+                    if px < 0 || py < 0 || px as u32 >= dw || py as u32 >= dh {
+                        continue;
+                    }
+                    let at = ((py as u32 * dw + px as u32) * 4) as usize;
+                    let a = alpha as u32;
+                    let inv = 255 - a;
+                    for c in 0..3 {
+                        dst[at + c] =
+                            ((colour[c] as u32 * a + dst[at + c] as u32 * inv + 127) / 255) as u8;
+                    }
+                    dst[at + 3] = 255;
+                }
+            }
+            pen += m.advance_width + layout.tracking;
+        }
+        baseline += vm.new_line_size;
+    }
+}
+
 /// CRT 玻璃底色 + 扫描线：`art` 是已经 contain 好的 `w x h` RGBA（留白处透明）。
 fn crt_ground(art: &[u8], w: u32, h: u32) -> Vec<u8> {
     // CRT ground: the glass colour the cabinet uses, so the letterbox margins
@@ -930,6 +1066,101 @@ fn crt_ground(art: &[u8], w: u32, h: u32) -> Vec<u8> {
             for channel in 0..3 {
                 rgba[at + channel] = (rgba[at + channel] as f32 * 0.86) as u8;
             }
+        }
+    }
+    rgba
+}
+
+/// 投币门的几个小特效贴图（金币 / 火花环）。
+///
+/// 前端只画 `Draw::Rect` + `Draw::Tex`，所以圆和光环都得先烘成贴图：这里用
+/// 距离场逐像素算，边缘自带抗锯齿，缩放时也不会出现台阶。
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 * (1.0 - t) + b[0] as f32 * t).round() as u8,
+        (a[1] as f32 * (1.0 - t) + b[1] as f32 * t).round() as u8,
+        (a[2] as f32 * (1.0 - t) + b[2] as f32 * t).round() as u8,
+    ]
+}
+
+/// 金币：外缘暗环 → 本体 → 内压印圈 → 左上高光 → 中线缺口。
+///
+/// 贴图是正圆；下落时前端只改宽高（横向挤压）来表现翻转，所以这里不用管角度。
+pub fn coin_token(w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.max(4), h.max(4));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let rim = [0x6c, 0x52, 0x1e];
+    let body = [0xd4, 0xac, 0x46];
+    let face = [0xe8, 0xc0, 0x5c];
+    let dark = [0x8e, 0x6c, 0x28];
+    let sheen = [0xff, 0xf2, 0xcc];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let d = (nx * nx + ny * ny).sqrt();
+            let mut colour = rim;
+            if d < 0.87 {
+                colour = body;
+            }
+            if d < 0.72 {
+                colour = face;
+            }
+            // 内压印圈
+            let ring = (d - 0.46).abs();
+            if ring < 0.07 {
+                colour = mix_rgb(colour, dark, (1.0 - ring / 0.07) * 0.85);
+            }
+            // 左上高光
+            let hd = ((nx + 0.30).powi(2) + (ny + 0.34).powi(2)).sqrt();
+            if hd < 0.34 {
+                let t = 1.0 - hd / 0.34;
+                colour = mix_rgb(colour, sheen, t * t * 0.82);
+            }
+            // 中线缺口（投币孔的感觉）
+            if nx.abs().max(ny.abs()) < 0.11 {
+                colour = mix_rgb(colour, dark, 0.85);
+            }
+            let alpha = if d >= 1.0 {
+                0.0
+            } else if d > 0.93 {
+                (1.0 - d) / 0.07
+            } else {
+                1.0
+            };
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at] = colour[0];
+            rgba[at + 1] = colour[1];
+            rgba[at + 2] = colour[2];
+            rgba[at + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    rgba
+}
+
+/// 光环的可见半径（相对贴图半宽）：前端按 `size = 2 * r / COIN_RING_RADIUS`
+/// 换算贴图尺寸，就能让亮环正好落在半径 `r` 上。
+pub const COIN_RING_RADIUS: f32 = 0.86;
+
+/// 入槽火花环：一圈软边金色光环 + 一点内辉光。前端放大 + 降 alpha 就是扩散。
+pub fn coin_ring(w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w.max(4), h.max(4));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let colour = [0xff, 0xe4, 0x9c];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let d = (nx * nx + ny * ny).sqrt();
+            let ring = (-(((d - COIN_RING_RADIUS) / 0.13).powi(2))).exp();
+            let inner = (-((d / 0.55).powi(2))).exp() * 0.18;
+            let alpha = (ring + inner).clamp(0.0, 1.0);
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at] = colour[0];
+            rgba[at + 1] = colour[1];
+            rgba[at + 2] = colour[2];
+            rgba[at + 3] = (alpha * 255.0).round() as u8;
         }
     }
     rgba
@@ -1041,8 +1272,8 @@ pub fn default_cover(w: u32, h: u32, base: [u8; 3], on_dark: [u8; 3]) -> Vec<u8>
 /// 卡槽口高度（信息卡顶部）。
 pub const SLOT_MOUTH_H: f32 = 20.0;
 
-/// 卡带落定后露在槽口外的顶边高度。
-pub const SEAT_LIP: f32 = 13.0;
+/// 卡带落定后留在槽口里的接触边高度（不再露出整块卡带）。
+pub const SEAT_EDGE: f32 = 3.0;
 
 /// 插槽卡的槽口指示灯。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1167,6 +1398,7 @@ pub fn draw_grid_card(
     accent: [f32; 4],
     surface: [f32; 4],
     border: [f32; 4],
+    cover_alpha: f32,
 ) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
@@ -1178,7 +1410,7 @@ pub fn draw_grid_card(
     let cover_h = (rect.h - title_h - fingers_h).max(1.0);
     let cover_rect = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, cover_h);
     match cover {
-        Some(tex) => tex_in(out, rect, cover_rect, tex, 1.0),
+        Some(tex) => tex_in(out, rect, cover_rect, tex, cover_alpha),
         None => fill_in(out, rect, cover_rect, [0.10, 0.11, 0.13, 1.0]),
     }
     let title_rect = Rect::new(rect.x + 1.0, rect.y + cover_h, rect.w - 2.0, title_h);
@@ -1220,21 +1452,32 @@ pub fn draw_grid_card(
     }
 }
 
-/// 咬合条：槽口外露出的卡带顶边（PCB 条 + 奶油标签 + 金手指反光线）。
+/// 咬合条：槽口里露出的卡带接触边（PCB 边 + 金手指反光线）。
+///
+/// 只在槽口内部画一条很窄的边，不再把整块 PCB/奶油标签露在信息卡外面。
 pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     if seat.w <= 0.0 || seat.h <= 0.0 {
         return;
     }
     fill_in(out, seat, seat, [0.078, 0.090, 0.082, 1.0]);
     frame_in(out, seat, seat, 1.0, [0.42, 0.43, 0.40, 1.0]);
-    // 槽口里金手指的反光线（卡带底沿）。
+    // 槽口里金手指的反光线（卡带底沿）。窄边时只取 2px，避免画出槽口。
+    let gold_h = seat.h.min(2.0);
     fill_in(
         out,
         seat,
-        Rect::new(seat.x + 1.0, seat.bottom() - 4.0, (seat.w - 2.0).max(1.0), 2.0),
+        Rect::new(
+            seat.x + 1.0,
+            seat.bottom() - gold_h,
+            (seat.w - 2.0).max(1.0),
+            gold_h,
+        ),
         [0.60, 0.50, 0.26, 1.0],
     );
     if let Some(tex) = label {
+        if seat.h < 8.0 {
+            return;
+        }
         let tab = Rect::new(
             seat.x + seat.w * 0.15,
             seat.y + 1.0,
@@ -1247,27 +1490,6 @@ pub fn draw_seated_cart(out: &mut Vec<Draw>, seat: Rect, label: Option<TexId>) {
     }
 }
 
-/// 架位上的空槽（卡带被抽走后的轮廓）。
-pub fn draw_empty_slot(out: &mut Vec<Draw>, rect: Rect) {
-    if rect.w <= 0.0 || rect.h <= 0.0 {
-        return;
-    }
-    fill_in(out, rect, rect, [0.055, 0.055, 0.065, 1.0]);
-    frame_in(out, rect, rect, 1.0, [0.18, 0.18, 0.20, 1.0]);
-    for index in 0..5 {
-        fill_in(
-            out,
-            rect,
-            Rect::new(
-                rect.x + rect.w * (0.10 + 0.17 * index as f32),
-                rect.bottom() - 16.0,
-                (rect.w * 0.06).max(1.0),
-                6.0,
-            ),
-            [0.10, 0.10, 0.12, 1.0],
-        );
-    }
-}
 
 pub fn draw_pcb(
     out: &mut Vec<Draw>,
@@ -1704,5 +1926,162 @@ mod tests {
             _ => false,
         });
         assert!(has_accent, "选中态缺 accent 色条");
+    }
+}
+
+#[cfg(test)]
+mod crt_idle_tests {
+    use super::crt_idle_face;
+
+    /// 没有封面/视频时玻璃上要是一张**标题卡**：深底 + 顶部 accent 光带 + 浅色标题，
+    /// 而不是一片空白或旧那套霓虹占位。
+    #[test]
+    fn the_idle_card_prints_the_title_on_a_dark_tube() {
+        let face = crt_idle_face(
+            "TEENAGE MUTANT NINJA TURTLES",
+            Some("KONAMI · 1991 · 4P"),
+            320,
+            240,
+        );
+        assert_eq!((face.w, face.h), (320, 240));
+        let accent = crate::switch_style::accent();
+        // 顶部 2px 是 accent 光带；第 0 行被扫描线压暗，取第 1 行看原色。
+        let bar = ((1 * face.w + 16) * 4) as usize;
+        assert_eq!(&face.rgba[bar..bar + 3], &accent[..], "顶部要有 accent 光带");
+        let ground = ((200 * face.w + 16) * 4) as usize;
+        assert!(
+            face.rgba[ground] < 40,
+            "玻璃底子不该是亮的：{}",
+            face.rgba[ground]
+        );
+        let bright = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] > 200 && px[1] > 200 && px[2] > 190)
+            .count();
+        assert!(bright > 800, "标题没画出来：{bright} 个亮像素");
+    }
+
+    /// 长标题要折行、短标题不折；两种情况都不能画到玻璃外面（越界会被柜子边框截断）。
+    #[test]
+    fn a_long_title_wraps_and_a_short_one_does_not() {
+        let long = crt_idle_face("TEENAGE MUTANT NINJA TURTLES: TURTLES IN TIME", None, 320, 240);
+        let short = crt_idle_face("DINO", None, 320, 240);
+        let rows_with_ink = |face: &crate::cart::CartFace| {
+            (0..face.h)
+                .filter(|y| {
+                    (0..face.w).any(|x| {
+                        let at = ((y * face.w + x) * 4) as usize;
+                        face.rgba[at] > 200
+                    })
+                })
+                .count()
+        };
+        assert!(
+            rows_with_ink(&long) > rows_with_ink(&short),
+            "长标题应当占更多行"
+        );
+        // 不留黑边以外的越界（整张面的 alpha 必须全不透明）。
+        assert!(long.rgba.chunks_exact(4).all(|px| px[3] == 255));
+    }
+}
+
+
+/// 「已插卡」角标：accent 胶囊 + 主题的 ink 字。
+///
+/// 卡带插进机器后，架位上那一格仍然画卡面（封面压暗），这枚角标负责说清
+/// "它在机器里，不在架上"——比把整格画成空槽更容易一眼对上位置。
+pub fn seated_badge_face(text: &str, px: f32) -> Option<crate::cart::CartFace> {
+    let font = crate::text::label_font()?;
+    let layout = crate::text::fit(font, text, px * 14.0, 1, px, px * 0.7);
+    let text_w = layout.lines.first().map_or(0.0, |line| {
+        crate::text::line_width(font, line, layout.px, layout.tracking)
+    });
+    let pad = (px * 0.75).round().max(3.0);
+    let w = (text_w.ceil() as u32 + (pad * 2.0) as u32).max(14);
+    let h = (px * 1.7).round().max(9.0) as u32;
+    let accent = crate::switch_style::accent();
+    let mut face = crate::switch_style::rounded_face(
+        w,
+        h,
+        h as f32 / 2.0,
+        [accent[0], accent[1], accent[2], 255],
+        None,
+    );
+    crate::text::draw_centred(&mut face.rgba, w, h, &layout, crate::switch_style::ink());
+    Some(crate::cart::CartFace {
+        rgba: face.rgba,
+        w,
+        h,
+    })
+}
+#[cfg(test)]
+mod seated_card_tests {
+    use super::{draw_grid_card, seated_badge_face, Rect};
+    use slot_gfx::{Draw, TexId};
+
+    fn theme_rgba(c: [u8; 4]) -> [f32; 4] {
+        [
+            c[0] as f32 / 255.0,
+            c[1] as f32 / 255.0,
+            c[2] as f32 / 255.0,
+            1.0,
+        ]
+    }
+
+    /// 卡带在机器里时卡面还在：只是封面那张贴图的 alpha 被压到 0.2。
+    #[test]
+    fn the_seated_card_keeps_the_face_with_a_dimmed_cover() {
+        let rect = Rect::new(10.0, 10.0, 150.0, 300.0);
+        let mut list = Vec::new();
+        draw_grid_card(
+            &mut list,
+            rect,
+            Some(TexId::from_raw(7)),
+            None,
+            true,
+            theme_rgba([0xff, 0x00, 0x00, 0xff]),
+            theme_rgba(crate::switch_style::surface()),
+            theme_rgba(crate::switch_style::surface_border()),
+            0.20,
+        );
+        let cover = list.iter().find_map(|item| match *item {
+            Draw::Tex { tex, alpha, .. } if tex == TexId::from_raw(7) => Some(alpha),
+            _ => None,
+        });
+        let alpha = cover.expect("封面贴图没画");
+        assert!(
+            (alpha - 0.20).abs() < 0.001,
+            "插卡后封面应当压到 20%，实际 {alpha}"
+        );
+        // 卡片本身还在（不是黑洞）。
+        assert!(
+            list.iter().any(|item| matches!(
+                *item,
+                Draw::Rect { w, .. } if (w - 150.0).abs() < 0.01
+            )),
+            "卡面底板不该消失"
+        );
+    }
+
+    /// 「已插卡」角标：accent 胶囊 + ink 字，字要真画出来。
+    #[test]
+    fn the_badge_is_an_accent_pill_with_ink_text() {
+        let face = seated_badge_face("已插卡", 11.0).expect("badge");
+        assert!(face.w > 20 && face.h >= 16, "角标尺寸不对: {}x{}", face.w, face.h);
+        let accent = crate::switch_style::accent();
+        let ink = crate::switch_style::ink();
+        let has_accent = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200 && (px[0] as i32 - accent[0] as i32).abs() < 6)
+            .count();
+        let has_ink = face
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200 && (px[0] as i32 - ink[0] as i32).abs() < 24)
+            .count();
+        assert!(has_accent > 100, "胶囊底色没画出来: {has_accent}");
+        assert!(has_ink > 20, "accent 胶囊上没有字: {has_ink}");
     }
 }

@@ -1,13 +1,27 @@
 mod common;
 
 use slot::link_kind::{serial_option, LinkKind};
-use slot_retro::LibretroCore;
+use slot_retro::{LibretroCore, RetroCore};
 use slot_store::Core;
 
 fn dylib_for(core: Core) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../vendor")
         .join(slot::core::dylib_name(core))
+}
+
+/// The FC core may have been built into the workspace target for the desktop
+/// tests instead of copied to `vendor/`.  Prefer the vendored binary, then the
+/// debug build.
+fn fc_dylib_for_test() -> Option<std::path::PathBuf> {
+    let vendored = dylib_for(Core::Nes);
+    if vendored.exists() {
+        return Some(vendored);
+    }
+    let debug = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .join(slot::core::dylib_name(Core::Nes));
+    debug.exists().then_some(debug)
 }
 
 fn every_serial_mode() -> Vec<&'static str> {
@@ -109,6 +123,42 @@ fn both_cores_declare_a_colour_correction_option() {
             which.as_str()
         );
     }
+}
+
+#[test]
+fn a_famicom_four_player_room_asks_for_four_pads() {
+    let _g = common::core_lock();
+    let Some(path) = fc_dylib_for_test() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let mut core = LibretroCore::open(&path).expect("open fceumm");
+    assert!(!core.four_player(), "fceumm started in a four-pad room");
+    slot::core::apply_link_options(
+        &mut core,
+        Core::Nes,
+        slot::core::LinkSetup::FcFourPlayer,
+    );
+    assert!(core.four_player(), "the Famicom four-pad flag was not set");
+}
+
+#[test]
+fn only_fceumm_gets_the_famicom_four_pad_flag() {
+    let _g = common::core_lock();
+    let Some(path) = fc_dylib_for_test() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let mut core = LibretroCore::open(&path).expect("open fceumm");
+    slot::core::apply_link_options(
+        &mut core,
+        Core::Nestopia,
+        slot::core::LinkSetup::FcFourPlayer,
+    );
+    assert!(
+        !core.four_player(),
+        "Nestopia was promised a Famicom four-pad path"
+    );
 }
 
 #[test]
@@ -262,4 +312,77 @@ fn mgba_always_answers_the_game_boy_player_logo() {
             "Pokemon Pinball Ruby and Sapphire only rumbles on a Game Boy Player"
         );
     }
+}
+
+/// A mapper-0 ROM with one 16 KiB PRG bank and one 8 KiB CHR bank whose reset
+/// vector jumps to itself: enough for a real fceumm to load without borrowing
+/// a commercial cart.  Same shape as the one in `fc_four_player.rs`.
+fn tiny_nes() -> Vec<u8> {
+    const PRG: usize = 16 * 1024;
+    const CHR: usize = 8 * 1024;
+    let mut rom = vec![0u8; 16 + PRG + CHR];
+    rom[0..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 1;
+    rom[5] = 1;
+    let prg = &mut rom[16..16 + PRG];
+    prg.fill(0xea);
+    prg[0..3].copy_from_slice(&[0x4c, 0x00, 0xc0]);
+    prg[0x3ffc] = 0x00;
+    prg[0x3ffd] = 0xc0;
+    rom
+}
+
+/// FC 的「无精灵限制」住在卡上的 `core-options.txt`；进入游戏时读一次，
+/// 默认必须是 fceumm 出厂的 hardware-accurate 值（off）。
+#[test]
+fn the_fc_no_sprite_limit_switch_reaches_fceumm_and_no_other_core() {
+    let _g = common::core_lock();
+    let Some(dylib) = fc_dylib_for_test() else {
+        eprintln!("no fceumm dylib on this host, skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let system = root.join("system");
+    let saves = root.join("saves");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&saves).unwrap();
+    let rom = root.join("sprite-limit.nes");
+    std::fs::write(&rom, tiny_nes()).unwrap();
+
+    // 卡上没有开关：核心必须收到 disabled。
+    let mut core = LibretroCore::open_with(&dylib, &system, &saves).expect("open fceumm");
+    core.set_canvas(256, 224);
+    slot::core::apply_card_options(&mut core, Core::Nes, root);
+    core.load(&rom).expect("fceumm refused a minimal NES ROM");
+    let set: std::collections::HashMap<String, String> = core.options().into_iter().collect();
+    assert_eq!(
+        set.get("fceumm_nospritelimit").map(String::as_str),
+        Some("disabled"),
+        "a card with no switch must leave the hardware limit on"
+    );
+    every_option_is_one_the_core_has(&core, "FC sprite limit off");
+    drop(core);
+
+    // Web 打开开关：同一个键变成 enabled。
+    slot_store::set_fc_no_sprite_limit(root, true).unwrap();
+    let mut core = LibretroCore::open_with(&dylib, &system, &saves).expect("open fceumm");
+    core.set_canvas(256, 224);
+    slot::core::apply_card_options(&mut core, Core::Nes, root);
+    core.load(&rom).expect("fceumm refused a minimal NES ROM");
+    let set: std::collections::HashMap<String, String> = core.options().into_iter().collect();
+    assert_eq!(
+        set.get("fceumm_nospritelimit").map(String::as_str),
+        Some("enabled")
+    );
+    every_option_is_one_the_core_has(&core, "FC sprite limit on");
+    drop(core);
+
+    // 同一个卡上的开关不能漏到别的机种：mGBA 不认识 fceumm 的键。
+    let mut core = LibretroCore::open(&dylib).expect("open fceumm");
+    slot::core::apply_card_options(&mut core, Core::Mgba, root);
+    assert!(
+        core.options().is_empty(),
+        "a GBA core received fceumm's sprite hack"
+    );
 }

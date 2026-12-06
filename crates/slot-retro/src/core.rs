@@ -101,9 +101,36 @@ pub trait RetroCore: Send {
     fn set_cheats(&mut self, _codes: &[String]) {}
     fn load(&mut self, rom: &Path) -> Result<(), CoreError>;
     fn run_frame(&mut self, input: ButtonMask);
-    fn run_frame_linked(&mut self, p1: ButtonMask, _p2: ButtonMask) {
-        self.run_frame(p1);
+    /// One frame with one mask per controller port.
+    ///
+    /// The Famicom can carry four pads (Four Score / 4-player adapter); every
+    /// other machine only uses the first one or two entries.  Cores that do
+    /// not know about extra pads fall back to player one.
+    fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
+        self.run_frame(pads[0]);
     }
+    fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
+        self.run_frame_pads([p1, p2, ButtonMask::default(), ButtonMask::default()]);
+    }
+    /// How many pictures the core has handed the frontend.  A diagnostic: it
+    /// separates "the core stopped presenting" from "the picture changed
+    /// nowhere we can see".
+    fn video_epoch(&self) -> u64 {
+        0
+    }
+    /// Address of the buffer the last picture went into.
+    fn video_ptr(&self) -> usize {
+        0
+    }
+    /// Width, height and pitch of the last picture the core handed over.
+    fn video_geom(&self) -> (u32, u32, usize) {
+        (0, 0, 0)
+    }
+    /// Turn the Famicom's third and fourth pads on after the core is loaded.
+    ///
+    /// A joiner may have opened the cart before the host told it this is a
+    /// four-pad room; it must not need a full core reload just to add ports.
+    fn enable_four_player(&mut self, _on: bool) {}
     fn set_option(&mut self, _key: &str, _value: &str) {}
     /// The libretro DIP switch value (`"0|1|0"`) handed to the core at load,
     /// overriding the core's own defaults.  Machines without DIPs ignore it.
@@ -184,14 +211,22 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct Recorder(Vec<ButtonMask>);
+    struct Recorder(Vec<[ButtonMask; 4]>);
 
     impl RetroCore for Recorder {
         fn load(&mut self, _rom: &Path) -> Result<(), CoreError> {
             Ok(())
         }
         fn run_frame(&mut self, input: ButtonMask) {
-            self.0.push(input);
+            self.run_frame_pads([
+                input,
+                ButtonMask::default(),
+                ButtonMask::default(),
+                ButtonMask::default(),
+            ]);
+        }
+        fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
+            self.0.push(pads);
         }
         fn video_xrgb8888(&self) -> &[u8] {
             &[]
@@ -230,7 +265,28 @@ mod tests {
     fn a_core_without_link_mode_runs_player_1_alone() {
         let mut core = Recorder::default();
         core.run_frame_linked(ButtonMask(ButtonMask::A), ButtonMask(ButtonMask::B));
-        assert_eq!(core.0, vec![ButtonMask(ButtonMask::A)]);
+        assert_eq!(
+            core.0,
+            vec![[
+                ButtonMask(ButtonMask::A),
+                ButtonMask(ButtonMask::B),
+                ButtonMask::default(),
+                ButtonMask::default(),
+            ]]
+        );
+    }
+
+    #[test]
+    fn four_pads_reach_a_core_in_port_order() {
+        let mut core = Recorder::default();
+        let pads = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B),
+            ButtonMask(ButtonMask::START),
+            ButtonMask(ButtonMask::SELECT),
+        ];
+        core.run_frame_pads(pads);
+        assert_eq!(core.0, vec![pads]);
     }
 
     #[test]

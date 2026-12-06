@@ -16,8 +16,16 @@ const LABEL_MAX_W: f32 = 140.0;
 pub const TITLE_W: u32 = 360;
 pub const TITLE_H: u32 = 24;
 
-const INK: [u8; 3] = [0xf6, 0xf4, 0xef];
-const CAP_INK: [u8; 3] = [0x1a, 0x19, 0x17];
+/// 键帽条的两支墨水：胶囊底色与胶囊上的字母。
+///
+/// 走主题 token 而不是写死奶油色——键帽条画在 `surface()` 上，浅色主题里
+/// `surface()` 近白，写死奶油色的字母会整条消失。
+fn hint_ink() -> [u8; 3] {
+    crate::switch_style::ink()
+}
+fn hint_cap_ink() -> [u8; 3] {
+    crate::switch_style::ink_selected()
+}
 const KEY_PX: f32 = 14.0;
 const LABEL_PX: f32 = 16.0;
 const LABEL_MIN_PX: f32 = 10.0;
@@ -69,7 +77,7 @@ pub fn hint_width(key: &str, label: &str) -> u32 {
 }
 
 pub fn hint_face(key: &str, label: &str) -> UndoFace {
-    hint_face_ink(key, label, INK, CAP_INK, INK)
+    hint_face_ink(key, label, hint_ink(), hint_cap_ink(), hint_ink())
 }
 
 /// Same row on a light surface: `cap_fill`/`cap_ink` paint the key, and
@@ -142,7 +150,7 @@ pub fn hint_face_ink(
 /// keycap and the row height grow with `px` so the proportions of
 /// [`hint_face`] are kept.
 pub fn hint_face_sized(key: &str, label: &str, px: f32) -> UndoFace {
-    hint_face_sized_ink(key, label, px, INK, CAP_INK, INK)
+    hint_face_sized_ink(key, label, px, hint_ink(), hint_cap_ink(), hint_ink())
 }
 
 /// [`hint_face_sized`] with the colours spelled out, so a light menu ground can
@@ -225,7 +233,7 @@ pub fn word_width(text: &str) -> u32 {
 }
 
 pub fn word_face(text: &str) -> UndoFace {
-    word_face_ink(text, INK)
+    word_face_ink(text, hint_ink())
 }
 
 /// Like [`word_face`], but rasterised with an explicit ink colour.  The shelf
@@ -353,7 +361,7 @@ pub fn title_face(text: &str) -> UndoFace {
     let mut rgba = vec![0u8; (TITLE_W * TITLE_H * 4) as usize];
     if let Some(font) = text::label_font() {
         let layout = text::fit(font, text, TITLE_W as f32, 1, TITLE_PX, TITLE_MIN_PX);
-        text::draw_centred(&mut rgba, TITLE_W, TITLE_H, &layout, INK);
+        text::draw_centred(&mut rgba, TITLE_W, TITLE_H, &layout, hint_ink());
     }
     UndoFace {
         rgba,
@@ -479,7 +487,7 @@ pub fn vertical_arrows_hint_face(label: &str) -> UndoFace {
     let mut band = vec![0u8; (text_w * HINT_H * 4) as usize];
     if let Some(font) = text::label_font() {
         let layout = text::fit(font, label, text_w as f32, 1, LABEL_PX, LABEL_MIN_PX);
-        text::draw_centred(&mut band, text_w, HINT_H, &layout, INK);
+        text::draw_centred(&mut band, text_w, HINT_H, &layout, hint_ink());
     }
     blit(&mut rgba, w, &band, text_w, HINT_H, CAP + CAP_GAP, 0);
     UndoFace { rgba, w, h: HINT_H }
@@ -491,7 +499,7 @@ fn vertical_arrows_cap() -> Vec<u8> {
     // empty box.
     let mut cap = vec![0u8; (CAP * CAP * 4) as usize];
     for px in cap.chunks_exact_mut(4) {
-        px.copy_from_slice(&[INK[0], INK[1], INK[2], 255]);
+        px.copy_from_slice(&{ let c = hint_ink(); [c[0], c[1], c[2], 255] });
     }
     let cx = CAP as i32 / 2;
     // Two slim triangles with a clear gap: 5 rows tall, 9 px at the base, and
@@ -512,9 +520,10 @@ fn cap_ink(cap: &mut [u8], x: i32, y: i32) {
         return;
     }
     let at = ((y as u32 * CAP + x as u32) * 4) as usize;
-    cap[at] = CAP_INK[0];
-    cap[at + 1] = CAP_INK[1];
-    cap[at + 2] = CAP_INK[2];
+    let c = hint_cap_ink();
+    cap[at] = c[0];
+    cap[at + 1] = c[1];
+    cap[at + 2] = c[2];
     cap[at + 3] = 255;
 }
 
@@ -536,7 +545,7 @@ pub fn arrows_hint_face(label: &str) -> UndoFace {
     let mut band = vec![0u8; (text_w * HINT_H * 4) as usize];
     if let Some(font) = text::label_font() {
         let layout = text::fit(font, label, text_w as f32, 1, LABEL_PX, LABEL_MIN_PX);
-        text::draw_centred(&mut band, text_w, HINT_H, &layout, INK);
+        text::draw_centred(&mut band, text_w, HINT_H, &layout, hint_ink());
     }
     blit(
         &mut rgba,
@@ -553,7 +562,7 @@ pub fn arrows_hint_face(label: &str) -> UndoFace {
 fn glyph_cap(glyph: char) -> Vec<u8> {
     let mut cap = Vec::with_capacity((CAP * CAP * 4) as usize);
     for _ in 0..CAP * CAP {
-        cap.extend_from_slice(&[INK[0], INK[1], INK[2], 255]);
+        cap.extend_from_slice(&{ let c = hint_ink(); [c[0], c[1], c[2], 255] });
     }
     let Some(font) = crate::icon::symbols_font() else {
         return cap;
@@ -571,7 +580,7 @@ fn glyph_cap(glyph: char) -> Vec<u8> {
             let at = ((dy as u32 * CAP + dx as u32) * 4) as usize;
             for k in 0..3 {
                 cap[at + k] =
-                    ((CAP_INK[k] as u32 * a + cap[at + k] as u32 * (255 - a)) / 255) as u8;
+                    (({ let c = hint_cap_ink(); c[k] } as u32 * a + cap[at + k] as u32 * (255 - a)) / 255) as u8;
             }
         }
     }

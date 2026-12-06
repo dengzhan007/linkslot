@@ -34,6 +34,54 @@ const KIND_PING: u8 = 0x13;
 const KIND_PONG: u8 = 0x14;
 /// The host's clock, so the joiner's time matches the moment it joins.
 const KIND_TIME_SYNC: u8 = 0x1b;
+
+/// Host → every joiner: one frame's four pad masks.
+///
+/// The per-seat `Cable` only knows its own pair, so a four-pad room needs one
+/// combined packet that every joiner can run from.
+const KIND_PADS: u8 = 0x20;
+/// Host → joiner: which seat this device drives.
+const KIND_SEAT: u8 = 0x21;
+/// Host → every joiner: a seat left the room.
+const KIND_SEAT_LOST: u8 = 0x22;
+/// Host → every joiner: the room is over.
+const KIND_ROOM_END: u8 = 0x23;
+/// Host → every joiner: who is connected, and which cart they announced.
+const KIND_ROSTER: u8 = 0x24;
+/// Either side → the other: the device name, used by the room page before the
+/// per-seat cable hello has been pumped.
+const KIND_NAME: u8 = 0x25;
+/// Joiner → host: this seat has read the room and pressed A to get ready.
+const KIND_ROOM_READY: u8 = 0x26;
+/// Host → joiners: every seat is ready; hand the wire to the room runtime.
+const KIND_ROOM_START: u8 = 0x27;
+/// Host → joiner: a paused picture/state snapshot for the room page.  This is
+/// separate from the cable `KIND_STATE` stream, which belongs to a live link.
+const KIND_ROOM_PREVIEW: u8 = 0x28;
+/// Both ways, once every two seconds: the save-state signature at a lockstep
+/// frame.  Two ends that disagree there have silently diverged.
+const KIND_SIG: u8 = 0x29;
+/// Host → joiner: the host's link mode and protocol revision, sent before any
+/// pair/room decision.
+const KIND_LINK_MODE: u8 = 0x2a;
+/// Joiner → host: the joiner's protocol revision and four-pad capability.  The
+/// host uses it to reject an old client before it can occupy a room seat.
+const KIND_LINK_JOIN: u8 = 0x2b;
+/// Joiner → host: the joiner is leaving the room cleanly before START.  The
+/// host can release the seat immediately instead of waiting for the socket
+/// close grace.
+const KIND_ROOM_LEAVE: u8 = 0x2c;
+/// Host → late joiner: the frame at which the new seat starts.  It precedes
+/// the late seat's state so both sides agree on the first pad frame.
+const KIND_ROOM_FRAME: u8 = 0x2d;
+/// Host → late joiner: the host denied or timed out the join request.
+const KIND_ROOM_REJECT: u8 = 0x2e;
+/// Host → late joiner: the request is waiting for the host's confirmation.
+/// This extends the joiner's SEAT wait past the normal 3 s handshake window.
+const KIND_ROOM_PENDING: u8 = 0x2f;
+/// `[kind, frame (8), signature (8)]`
+pub const SIG_LEN: usize = 17;
+pub const NAME_MAX: usize = 16;
 /// Why one end will not follow the other into a game.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum FollowRefusal {
@@ -172,7 +220,211 @@ pub fn is_control(buf: &[u8]) -> bool {
             | Some(&KIND_PING)
             | Some(&KIND_PONG)
             | Some(&KIND_TIME_SYNC)
+            | Some(&KIND_SEAT)
+            | Some(&KIND_SEAT_LOST)
+            | Some(&KIND_ROOM_END)
+            | Some(&KIND_ROSTER)
+            | Some(&KIND_NAME)
+            | Some(&KIND_ROOM_READY)
+            | Some(&KIND_ROOM_START)
+            | Some(&KIND_ROOM_PREVIEW)
+            | Some(&KIND_LINK_MODE)
+            | Some(&KIND_LINK_JOIN)
+            | Some(&KIND_ROOM_LEAVE)
+            | Some(&KIND_ROOM_FRAME)
+            | Some(&KIND_ROOM_REJECT)
+            | Some(&KIND_ROOM_PENDING)
     )
+}
+
+/// Whether a frame carries part of a save-state hand-over.  These are the bytes
+/// the session counts to tell a slow transfer from a dead one; masks, hellos
+/// and pings are excluded so a quiet pair's heartbeat never looks like progress.
+pub fn is_state_frame(buf: &[u8]) -> bool {
+    matches!(buf.first(), Some(&KIND_STATE) | Some(&KIND_STATE_END))
+}
+
+/// Bytes in a four-pad frame: kind, frame number, four masks.
+pub const PADS_LEN: usize = 1 + 8 + 4 * 2;
+
+/// The host's complete input picture for one frame.
+pub fn pads_packet(frame: u64, pads: [ButtonMask; 4]) -> [u8; PADS_LEN] {
+    let mut out = [0u8; PADS_LEN];
+    out[0] = KIND_PADS;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    for (index, pad) in pads.iter().enumerate() {
+        let at = 9 + index * 2;
+        out[at..at + 2].copy_from_slice(&pad.0.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_pads(buf: &[u8]) -> Option<(u64, [ButtonMask; 4])> {
+    if buf.len() != PADS_LEN || buf[0] != KIND_PADS {
+        return None;
+    }
+    let frame = u64::from_le_bytes(buf[1..9].try_into().ok()?);
+    let mut pads = [ButtonMask::default(); 4];
+    for (index, pad) in pads.iter_mut().enumerate() {
+        let at = 9 + index * 2;
+        *pad = ButtonMask(u16::from_le_bytes(buf[at..at + 2].try_into().ok()?));
+    }
+    Some((frame, pads))
+}
+
+pub fn is_pads(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_PADS)
+}
+
+/// Tell a joiner which seat it owns and how wide the room is.
+pub fn seat_packet(seat: u8, capacity: u8) -> [u8; 3] {
+    [KIND_SEAT, seat, capacity]
+}
+
+pub fn decode_seat(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() != 3 || buf[0] != KIND_SEAT {
+        return None;
+    }
+    Some((buf[1], buf[2]))
+}
+
+/// A seat left (or was dropped from) the room.
+pub fn seat_lost_packet(seat: u8) -> [u8; 2] {
+    [KIND_SEAT_LOST, seat]
+}
+
+pub fn decode_seat_lost(buf: &[u8]) -> Option<u8> {
+    if buf.len() != 2 || buf[0] != KIND_SEAT_LOST {
+        return None;
+    }
+    Some(buf[1])
+}
+
+/// One connected seat on the host's roster.  The joiner page cannot see the
+/// other joiners otherwise: each one only owns a single star-topology socket.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RoomRosterEntry {
+    pub seat: u8,
+    /// Whether this seat pressed A on its room page.
+    pub ready: bool,
+    pub name: String,
+    pub game: String,
+}
+
+pub const ROSTER_NAME_MAX: usize = 24;
+
+/// Host → every joiner: the connected P2–P4 seats and the carts they announced.
+pub fn roster_packet(entries: &[RoomRosterEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + entries.len() * (2 + ROSTER_NAME_MAX + 1 + GAME_NAME_MAX));
+    out.push(KIND_ROSTER);
+    out.push(entries.len().min(4) as u8);
+    for entry in entries.iter().take(4) {
+        out.push(entry.seat);
+        out.push(u8::from(entry.ready));
+        let name = entry.name.as_bytes();
+        let name = &name[..name.len().min(ROSTER_NAME_MAX)];
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        let game = entry.game.as_bytes();
+        let game = &game[..game.len().min(GAME_NAME_MAX)];
+        out.push(game.len() as u8);
+        out.extend_from_slice(game);
+    }
+    out
+}
+
+pub fn decode_roster(buf: &[u8]) -> Option<Vec<RoomRosterEntry>> {
+    if buf.len() < 2 || buf[0] != KIND_ROSTER {
+        return None;
+    }
+    let count = buf[1] as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut at = 2;
+    for _ in 0..count {
+        let seat = *buf.get(at)?;
+        at += 1;
+        let ready = *buf.get(at)? != 0;
+        at += 1;
+        let name_len = *buf.get(at)? as usize;
+        at += 1;
+        let name = std::str::from_utf8(buf.get(at..at + name_len)?).ok()?.to_string();
+        at += name_len;
+        let game_len = *buf.get(at)? as usize;
+        at += 1;
+        let game = std::str::from_utf8(buf.get(at..at + game_len)?).ok()?.to_string();
+        at += game_len;
+        out.push(RoomRosterEntry {
+            seat,
+            ready,
+            name,
+            game,
+        });
+    }
+    (at == buf.len()).then_some(out)
+}
+
+pub fn is_roster(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROSTER)
+}
+
+pub fn name_packet(name: &str) -> Vec<u8> {
+    let bytes = name.as_bytes();
+    let len = bytes.len().min(NAME_MAX);
+    let mut out = Vec::with_capacity(2 + len);
+    out.push(KIND_NAME);
+    out.push(len as u8);
+    out.extend_from_slice(&bytes[..len]);
+    out
+}
+
+pub fn decode_name(buf: &[u8]) -> Option<String> {
+    if buf.len() < 2 || buf[0] != KIND_NAME {
+        return None;
+    }
+    let len = buf[1] as usize;
+    if len > NAME_MAX || buf.len() != 2 + len {
+        return None;
+    }
+    std::str::from_utf8(&buf[2..]).ok().map(str::to_string)
+}
+
+pub fn is_name(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_NAME)
+}
+
+pub fn room_ready_packet(ready: bool) -> [u8; 2] {
+    [KIND_ROOM_READY, u8::from(ready)]
+}
+
+pub fn decode_room_ready(buf: &[u8]) -> Option<bool> {
+    (buf.len() == 2 && buf[0] == KIND_ROOM_READY).then(|| buf[1] != 0)
+}
+
+pub fn room_start_packet() -> [u8; 1] {
+    [KIND_ROOM_START]
+}
+
+pub fn is_room_start(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_START)
+}
+
+pub fn room_preview_packet(state: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(state.len() + 1);
+    packet.push(KIND_ROOM_PREVIEW);
+    packet.extend_from_slice(state);
+    packet
+}
+
+pub fn decode_room_preview(buf: &[u8]) -> Option<&[u8]> {
+    (buf.first() == Some(&KIND_ROOM_PREVIEW)).then(|| &buf[1..])
+}
+
+pub fn room_end_packet() -> [u8; 1] {
+    [KIND_ROOM_END]
+}
+
+pub fn is_room_end(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_ROOM_END)
 }
 
 /// The host's clock, packed for the joiner: UTC seconds and the owner's offset.
@@ -199,6 +451,166 @@ const CHUNK: usize = 60_000;
 /// The cable protocol's own version. Bumped when a packet's meaning changes;
 /// the single-machine handshake (FC/SFC/MD) requires the two ends to agree on it.
 pub const HELLO_VERSION: u8 = 2;
+
+/// Link-session protocol revision.  The host announces this in
+/// [`link_mode_packet`] before any cable traffic; a joiner that does not see a
+/// matching mode packet is told to update instead of silently falling back to
+/// the old pair path.
+pub const LINK_PROTOCOL_VERSION: u8 = 4;
+
+/// Which shape the host opened on this socket.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum LinkMode {
+    Pair,
+    Room,
+}
+
+impl LinkMode {
+    fn wire(self) -> u8 {
+        match self {
+            LinkMode::Pair => 0,
+            LinkMode::Room => 1,
+        }
+    }
+
+    fn from_wire(value: u8) -> Option<LinkMode> {
+        match value {
+            0 => Some(LinkMode::Pair),
+            1 => Some(LinkMode::Room),
+            _ => None,
+        }
+    }
+}
+
+/// `[kind, protocol_version, mode, capacity]`.
+pub const LINK_MODE_LEN: usize = 4;
+
+pub fn link_mode_packet(mode: LinkMode, capacity: u8) -> [u8; LINK_MODE_LEN] {
+    [KIND_LINK_MODE, LINK_PROTOCOL_VERSION, mode.wire(), capacity]
+}
+
+/// The same announcement with the host's game appended (a `GAME_START` frame).
+///
+/// The GAME_START announce is the only other place the two ends tell each other
+/// which cart they run, and it can be missed (a late core, a slow link), which
+/// used to let two *different* games attach and trade save states.  The mode
+/// handshake is the first thing on the wire, so the identity belongs there too:
+/// the joiner checks it before it even hands its wire to the cable.
+pub fn link_mode_packet_with_game(mode: LinkMode, capacity: u8, game: &GameStart) -> Vec<u8> {
+    let mut out = link_mode_packet(mode, capacity).to_vec();
+    out.extend_from_slice(&game_start_packet(game));
+    out
+}
+
+pub fn decode_link_mode(buf: &[u8]) -> Option<(u8, LinkMode, u8)> {
+    if buf.len() != LINK_MODE_LEN || buf[0] != KIND_LINK_MODE {
+        return None;
+    }
+    let mode = LinkMode::from_wire(buf[2])?;
+    Some((buf[1], mode, buf[3]))
+}
+
+/// [`decode_link_mode`] plus the optional game the host appended.
+///
+/// The game is `None` for a peer that does not know its cart yet (or an older
+/// build's short packet); the caller then falls back to the GAME_START announce.
+pub fn decode_link_mode_game(buf: &[u8]) -> Option<(u8, LinkMode, u8, Option<GameStart>)> {
+    if buf.len() < LINK_MODE_LEN || buf[0] != KIND_LINK_MODE {
+        return None;
+    }
+    let mode = LinkMode::from_wire(buf[2])?;
+    let game = decode_game_start(&buf[LINK_MODE_LEN..]);
+    Some((buf[1], mode, buf[3], game))
+}
+
+/// `[kind, protocol_version, flags]`.  Bit 0 is the four-pad capability.
+pub const LINK_JOIN_LEN: usize = 3;
+pub const LINK_JOIN_FOUR_PAD: u8 = 0x01;
+
+pub fn link_join_packet(four_pad: bool) -> [u8; LINK_JOIN_LEN] {
+    [
+        KIND_LINK_JOIN,
+        LINK_PROTOCOL_VERSION,
+        if four_pad { LINK_JOIN_FOUR_PAD } else { 0 },
+    ]
+}
+
+/// The joiner's same announcement with its own game appended; see
+/// [`link_mode_packet_with_game`] for why the identity travels in the handshake.
+pub fn link_join_packet_with_game(four_pad: bool, game: &GameStart) -> Vec<u8> {
+    let mut out = link_join_packet(four_pad).to_vec();
+    out.extend_from_slice(&game_start_packet(game));
+    out
+}
+
+pub fn decode_link_join(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() != LINK_JOIN_LEN || buf[0] != KIND_LINK_JOIN {
+        return None;
+    }
+    Some((buf[1], buf[2]))
+}
+
+/// [`decode_link_join`] plus the optional game the joiner appended.
+pub fn decode_link_join_game(buf: &[u8]) -> Option<(u8, u8, Option<GameStart>)> {
+    if buf.len() < LINK_JOIN_LEN || buf[0] != KIND_LINK_JOIN {
+        return None;
+    }
+    let game = decode_game_start(&buf[LINK_JOIN_LEN..]);
+    Some((buf[1], buf[2], game))
+}
+
+/// `[kind]`.
+pub fn room_leave_packet() -> [u8; 1] {
+    [KIND_ROOM_LEAVE]
+}
+
+pub fn is_room_leave(buf: &[u8]) -> bool {
+    buf.len() == 1 && buf[0] == KIND_ROOM_LEAVE
+}
+
+pub const ROOM_FRAME_LEN: usize = 9;
+
+pub fn room_frame_packet(frame: u64) -> [u8; ROOM_FRAME_LEN] {
+    let mut out = [0u8; ROOM_FRAME_LEN];
+    out[0] = KIND_ROOM_FRAME;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    out
+}
+
+pub fn decode_room_frame(buf: &[u8]) -> Option<u64> {
+    if buf.len() != ROOM_FRAME_LEN || buf[0] != KIND_ROOM_FRAME {
+        return None;
+    }
+    Some(u64::from_le_bytes(buf[1..9].try_into().ok()?))
+}
+
+pub const ROOM_REJECT_LEN: usize = 2;
+
+/// Reason byte on a room reject; the app uses it for the joiner's notice.
+pub const ROOM_REJECT_DENIED: u8 = 0;
+pub const ROOM_REJECT_TIMEOUT: u8 = 1;
+pub const ROOM_REJECT_FULL: u8 = 2;
+pub const ROOM_REJECT_BUSY: u8 = 3;
+pub const ROOM_REJECT_CLOSED: u8 = 4;
+
+pub fn room_reject_packet(reason: u8) -> [u8; ROOM_REJECT_LEN] {
+    [KIND_ROOM_REJECT, reason]
+}
+
+pub fn decode_room_reject(buf: &[u8]) -> Option<u8> {
+    if buf.len() != ROOM_REJECT_LEN || buf[0] != KIND_ROOM_REJECT {
+        return None;
+    }
+    Some(buf[1])
+}
+
+pub fn room_pending_packet() -> [u8; 1] {
+    [KIND_ROOM_PENDING]
+}
+
+pub fn is_room_pending(buf: &[u8]) -> bool {
+    buf == [KIND_ROOM_PENDING]
+}
 
 /// Bytes a device name may take in a hello. See `linkcfg::DEVICE_NAME_MAX`.
 pub const HELLO_DEVICE: usize = 16;
@@ -355,21 +767,66 @@ pub fn is_resync(buf: &[u8]) -> bool {
     buf.first() == Some(&KIND_RESYNC)
 }
 
+/// One end's save-state signature at a lockstep frame.
+pub fn sig_packet(frame: u64, sig: u64) -> [u8; SIG_LEN] {
+    let mut out = [0u8; SIG_LEN];
+    out[0] = KIND_SIG;
+    out[1..9].copy_from_slice(&frame.to_le_bytes());
+    out[9..17].copy_from_slice(&sig.to_le_bytes());
+    out
+}
+
+pub fn is_sig(buf: &[u8]) -> bool {
+    buf.first() == Some(&KIND_SIG)
+}
+
+pub fn decode_sig(buf: &[u8]) -> Option<(u64, u64)> {
+    if buf.len() != SIG_LEN || buf[0] != KIND_SIG {
+        return None;
+    }
+    let frame = u64::from_le_bytes(buf[1..9].try_into().ok()?);
+    let sig = u64::from_le_bytes(buf[9..17].try_into().ok()?);
+    Some((frame, sig))
+}
+
 pub fn state_packets(state: &[u8]) -> Vec<Vec<u8>> {
+    // Each chunk carries its index, and a chunk 0 starts a new transfer: a
+    // piece lost in the hand-over (or a resend) then re-assembles instead of
+    // gluing half a state to a whole one.  The final chunk also carries a FNV-1a
+    // checksum so a truncated/mixed assembly is never handed to the core.
     let mut out: Vec<Vec<u8>> = state
         .chunks(CHUNK)
-        .map(|c| {
-            let mut p = Vec::with_capacity(c.len() + 1);
+        .enumerate()
+        .map(|(index, c)| {
+            let mut p = Vec::with_capacity(c.len() + 2);
             p.push(KIND_STATE);
+            p.push(index as u8);
             p.extend_from_slice(c);
             p
         })
         .collect();
+    let checksum = state_checksum(state).to_le_bytes();
     match out.last_mut() {
-        Some(last) => last[0] = KIND_STATE_END,
-        None => out.push(vec![KIND_STATE_END]),
+        Some(last) => {
+            last[0] = KIND_STATE_END;
+            last.extend_from_slice(&checksum);
+        }
+        None => {
+            let mut empty = vec![KIND_STATE_END, 0];
+            empty.extend_from_slice(&checksum);
+            out.push(empty);
+        }
     }
     out
+}
+
+fn state_checksum(state: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5u32;
+    for byte in state {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// How the two ends of a cable link are shaped.
@@ -401,16 +858,31 @@ pub struct Cable {
     peer_hello: Option<Hello>,
     /// This cable has already asked for one re-arm.
     resync_sent: bool,
+    /// The host state packets, kept so a lost chunk can be sent again.
+    state_out: Vec<Vec<u8>>,
+    /// State bytes this cable has accepted.  The session reads it to tell a slow
+    /// hand-over (keep the pair paused) from a dead one (give up).
+    state_in: u64,
+    /// Every frame this cable has accepted, for the hand-over timeout log: it
+    /// tells "no state arrived" from "nothing at all arrived".
+    frames_in: u64,
 }
 
 impl Cable {
     pub fn new(player: u8, pairing: Pairing) -> Self {
+        Self::new_at_frame(player, pairing, 0)
+    }
+
+    /// A cable whose first stepped frame is `frame`.  A late-joining room seat
+    /// must start at the host's current frame, not at zero.
+    pub(crate) fn new_at_frame(player: u8, pairing: Pairing, frame: u64) -> Self {
         let idle = ButtonMask::default();
-        let seed: BTreeMap<u64, ButtonMask> = (0..DELAY).map(|f| (f, idle)).collect();
+        let seed: BTreeMap<u64, ButtonMask> =
+            (frame..frame + DELAY as u64).map(|f| (f, idle)).collect();
         Cable {
             player,
             pairing,
-            frame: 0,
+            frame,
             local: seed.clone(),
             remote: seed,
             stalled: 0,
@@ -420,6 +892,9 @@ impl Cable {
             peer_ready: player != 0,
             peer_hello: None,
             resync_sent: false,
+            state_out: Vec::new(),
+            state_in: 0,
+            frames_in: 0,
         }
     }
 
@@ -447,8 +922,28 @@ impl Cable {
         }
     }
 
+    /// Keep the state packets the host sent, so they can be repeated when the
+    /// peer never reports READY (a lost chunk leaves it stuck at frame 0).
+    pub fn remember_state(&mut self, packets: Vec<Vec<u8>>) {
+        self.state_out = packets;
+    }
+
+    pub fn state_packets_to_resend(&self) -> &[Vec<u8>] {
+        &self.state_out
+    }
+
     pub fn primed(&self) -> bool {
         self.primed
+    }
+
+    /// State bytes this cable has accepted so far.
+    pub fn state_bytes_in(&self) -> u64 {
+        self.state_in
+    }
+
+    /// Frames this cable has accepted so far (any kind).
+    pub fn frames_in(&self) -> u64 {
+        self.frames_in
     }
 
     pub fn armed(&self) -> bool {
@@ -516,6 +1011,7 @@ impl Cable {
     }
 
     pub fn accept(&mut self, buf: &[u8]) -> bool {
+        self.frames_in = self.frames_in.saturating_add(1);
         match buf.first() {
             Some(&KIND_READY) => {
                 self.peer_ready = true;
@@ -532,13 +1028,49 @@ impl Cable {
                 }
                 return false;
             }
-            Some(&KIND_STATE) => {
-                self.incoming.extend_from_slice(&buf[1..]);
-                return true;
-            }
-            Some(&KIND_STATE_END) => {
-                self.incoming.extend_from_slice(&buf[1..]);
-                self.complete = true;
+            Some(&KIND_STATE) | Some(&KIND_STATE_END) => {
+                // Counted even when the checksum turns out bad: the session's
+                // question is "is bytes of a hand-over still arriving?", not
+                // "has this cable primed yet".
+                self.state_in = self.state_in.saturating_add(buf.len() as u64);
+                let end = buf[0] == KIND_STATE_END;
+                // `buf[1]` is the chunk index; 0 means "a new transfer starts",
+                // so anything half-received before it is dropped.
+                let Some((&index, data)) = buf.split_first().and_then(|(_, rest)| rest.split_first())
+                else {
+                    return false;
+                };
+                if index == 0 {
+                    self.incoming.clear();
+                    // The host repeats the same state packets when READY is
+                    // slow.  A new chunk 0 must start a fresh transfer, not
+                    // leave `complete` set from the previous one: otherwise a
+                    // large PGM state (KOV2 is ~380 KB) can be taken while only
+                    // the first chunks of the repeat have arrived, and
+                    // `decode_single_payload` fails on the truncated payload.
+                    self.complete = false;
+                }
+                if end {
+                    // `data` carries the four checksum bytes after the payload.
+                    if data.len() < 4 {
+                        self.complete = false;
+                        return false;
+                    }
+                    let (payload, tail) = data.split_at(data.len() - 4);
+                    self.incoming.extend_from_slice(payload);
+                    let expected =
+                        u32::from_le_bytes(tail.try_into().unwrap_or([0u8; 4]));
+                    if state_checksum(&self.incoming) == expected {
+                        self.complete = true;
+                    } else {
+                        crate::link_log::warn(
+                            "cable: state checksum mismatch; waiting for a full resend",
+                        );
+                        self.complete = false;
+                    }
+                } else {
+                    self.incoming.extend_from_slice(data);
+                }
                 return true;
             }
             _ => {}
@@ -588,8 +1120,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_first_ask_on_a_cable_is_sent() {
-        let mut cable = Cable::new(0, Pairing::PairedGba);
+    fn only_state_frames_count_towards_the_hand_over() {
+        let state = state_packets(&vec![7u8; 5_000]);
+        assert!(state.iter().all(|frame| is_state_frame(frame)));
+        assert!(!is_state_frame(&pads_packet(
+            1,
+            [ButtonMask::default(); 4]
+        )));
+        assert!(!is_state_frame(&ping_packet()));
+        assert!(!is_state_frame(&pong_packet()));
+        assert!(!is_state_frame(&room_end_packet()));
+        assert!(!is_state_frame(&[]));
+    }
+
+    #[test]
+    fn a_cable_counts_the_state_bytes_it_accepts() {
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+        assert_eq!(cable.state_bytes_in(), 0);
+        let packets = state_packets(&vec![7u8; 130_000]);
+        let total: u64 = packets.iter().map(|frame| frame.len() as u64).sum();
+        for frame in &packets {
+            cable.accept(frame);
+        }
+        assert_eq!(cable.state_bytes_in(), total);
+        // Masks and pings are not hand-over progress.
+        cable.accept(&pads_packet(0, [ButtonMask::default(); 4]));
+        cable.accept(&ping_packet());
+        assert_eq!(cable.state_bytes_in(), total);
+    }
+
+    #[test]
+    fn a_room_reject_keeps_its_reason() {
+        let packet = room_reject_packet(ROOM_REJECT_FULL);
+        assert!(is_control(&packet));
+        assert_eq!(decode_room_reject(&packet), Some(ROOM_REJECT_FULL));
+        assert_eq!(decode_room_reject(&packet[..1]), None);
+    }
+
+    #[test]
+    fn a_room_pending_packet_is_a_control_frame() {
+        let packet = room_pending_packet();
+        assert!(is_control(&packet));
+        assert!(is_room_pending(&packet));
+        assert!(!is_room_pending(&[]));
+    }
+
+    #[test]
+    fn only_the_first_ask_on_a_cable_is_sent() {        let mut cable = Cable::new(0, Pairing::PairedGba);
         assert!(cable.request_resync());
         assert!(!cable.request_resync());
         // The re-attach builds a fresh cable, which may ask once more.
@@ -602,5 +1179,195 @@ mod tests {
         assert!(is_resync(&resync_packet()));
         assert!(decode(&resync_packet()).is_none());
         assert!(!is_control(&resync_packet()));
+    }
+
+    #[test]
+    fn link_join_control_round_trips() {
+        let join = link_join_packet(true);
+        assert!(is_control(&join));
+        assert_eq!(
+            decode_link_join(&join),
+            Some((LINK_PROTOCOL_VERSION, LINK_JOIN_FOUR_PAD))
+        );
+        let pair = link_join_packet(false);
+        assert_eq!(
+            decode_link_join(&pair),
+            Some((LINK_PROTOCOL_VERSION, 0))
+        );
+        assert!(decode_link_join(&[KIND_LINK_JOIN, 1]).is_none());
+    }
+
+    #[test]
+    fn the_handshake_can_carry_the_game_identity() {
+        let game = GameStart {
+            platform: 1,
+            core: 0,
+            rom: [7u8; 32],
+            name: "口袋妖怪 红宝石".into(),
+        };
+        let mode = link_mode_packet_with_game(LinkMode::Pair, 2, &game);
+        assert!(is_control(&mode));
+        let (version, kind, capacity, peer) = decode_link_mode_game(&mode).expect("mode");
+        assert_eq!(
+            (version, kind, capacity),
+            (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2)
+        );
+        assert_eq!(peer.map(|game| game.rom), Some([7u8; 32]));
+        // The short packet still decodes, so a peer that does not know its cart
+        // yet is not refused; it just falls back to the GAME_START announce.
+        assert_eq!(
+            decode_link_mode_game(&link_mode_packet(LinkMode::Room, 4))
+                .expect("short mode")
+                .3,
+            None
+        );
+
+        let join = link_join_packet_with_game(true, &game);
+        assert!(is_control(&join));
+        let (version, flags, peer) = decode_link_join_game(&join).expect("join");
+        assert_eq!((version, flags), (LINK_PROTOCOL_VERSION, LINK_JOIN_FOUR_PAD));
+        assert_eq!(
+            peer.map(|game| game.name),
+            Some("口袋妖怪 红宝石".to_string())
+        );
+        assert_eq!(
+            decode_link_join_game(&link_join_packet(false))
+                .expect("short join")
+                .2,
+            None
+        );
+        // A game blob with a bad name length does not take the packet down.
+        let mut broken = link_mode_packet_with_game(LinkMode::Pair, 2, &game);
+        broken[LINK_MODE_LEN + 35] = 255;
+        assert!(decode_link_mode_game(&broken).is_some());
+    }
+
+    #[test]
+    fn link_mode_control_round_trips() {
+        let pair = link_mode_packet(LinkMode::Pair, 2);
+        assert!(is_control(&pair));
+        assert_eq!(
+            decode_link_mode(&pair),
+            Some((LINK_PROTOCOL_VERSION, LinkMode::Pair, 2))
+        );
+
+        let room = link_mode_packet(LinkMode::Room, 4);
+        assert!(is_control(&room));
+        assert_eq!(
+            decode_link_mode(&room),
+            Some((LINK_PROTOCOL_VERSION, LinkMode::Room, 4))
+        );
+        assert!(decode_link_mode(&[KIND_LINK_MODE, LINK_PROTOCOL_VERSION, 9, 4]).is_none());
+        assert!(decode_link_mode(&[KIND_SEAT, 1, 4]).is_none());
+    }
+
+    #[test]
+    fn a_four_pad_frame_round_trips() {
+        let pads = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B | ButtonMask::START),
+            ButtonMask(ButtonMask::UP),
+            ButtonMask(ButtonMask::SELECT),
+        ];
+        let packet = pads_packet(42, pads);
+        assert_eq!(packet.len(), PADS_LEN);
+        assert!(is_pads(&packet));
+        assert!(!is_control(&packet), "a frame of pads is cable data");
+        assert_eq!(decode_pads(&packet), Some((42, pads)));
+    }
+
+    #[test]
+    fn seat_control_packets_round_trip() {
+        let seat = seat_packet(2, 4);
+        assert!(is_control(&seat));
+        assert_eq!(decode_seat(&seat), Some((2, 4)));
+
+        let lost = seat_lost_packet(3);
+        assert!(is_control(&lost));
+        assert_eq!(decode_seat_lost(&lost), Some(3));
+
+        assert!(is_control(&room_end_packet()));
+        assert!(is_room_end(&room_end_packet()));
+        assert!(is_control(&room_leave_packet()));
+        assert!(is_room_leave(&room_leave_packet()));
+        assert!(!is_room_leave(&room_end_packet()));
+    }
+
+    #[test]
+    fn a_state_signature_round_trips() {
+        let packet = sig_packet(4321, 0x0123_4567_89ab_cdef);
+        assert!(is_sig(&packet));
+        assert!(
+            !is_control(&packet),
+            "a signature is cable traffic, not a session control frame"
+        );
+        assert_eq!(decode_sig(&packet), Some((4321, 0x0123_4567_89ab_cdef)));
+        assert!(decode_sig(&[KIND_SIG, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn a_room_roster_round_trips() {
+        let entries = vec![
+            RoomRosterEntry {
+                seat: 2,
+                ready: true,
+                name: "客厅机".into(),
+                game: "Mario".into(),
+            },
+            RoomRosterEntry {
+                seat: 3,
+                ready: false,
+                name: String::new(),
+                game: "Contra".into(),
+            },
+        ];
+        let packet = roster_packet(&entries);
+        assert!(is_control(&packet));
+        assert!(is_roster(&packet));
+        assert_eq!(decode_roster(&packet), Some(entries));
+        assert!(decode_roster(&[KIND_ROSTER, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn a_corrupt_state_transfer_is_not_taken() {
+        let payload = vec![0x5a; CHUNK + 32];
+        let packets = state_packets(&payload);
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+        for packet in &packets[..packets.len() - 1] {
+            assert!(cable.accept(packet));
+        }
+        let mut corrupt = packets.last().expect("last state packet").clone();
+        *corrupt.last_mut().expect("checksum") ^= 0x80;
+        assert!(cable.accept(&corrupt));
+        assert!(
+            cable.take_state().is_none(),
+            "a corrupt transfer was handed to the core"
+        );
+        for packet in &packets {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn a_repeated_state_transfer_restarts_cleanly() {
+        let payload = vec![0x5a; CHUNK * 2 + 10];
+        let packets = state_packets(&payload);
+        let mut cable = Cable::new(1, Pairing::PairedGba);
+
+        for packet in &packets {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
+
+        // The host repeats the state when READY is slow.  Its new chunk 0 must
+        // clear the previous completion; otherwise take_state can hand back
+        // only the first chunk of the repeat.
+        assert!(cable.accept(&packets[0]));
+        assert!(cable.take_state().is_none(), "a partial repeat was taken");
+        for packet in &packets[1..] {
+            assert!(cable.accept(packet));
+        }
+        assert_eq!(cable.take_state().as_deref(), Some(payload.as_slice()));
     }
 }

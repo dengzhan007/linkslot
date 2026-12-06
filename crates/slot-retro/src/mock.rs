@@ -20,6 +20,11 @@ pub struct MockCore {
     skip_next: bool,
     /// What `rotation()` answers; `None` mimics a core that never asks.
     rotation: Option<u32>,
+    /// The masks the last frame was run with, so tests can see four ports.
+    last_pads: [ButtonMask; 4],
+    /// Bytes `serialize` produces.  The real mGBA pair state is ~1 MB; a test
+    /// that moves it through a real socket needs more than the default 8 bytes.
+    state_bytes: usize,
 }
 
 impl Default for MockCore {
@@ -37,6 +42,8 @@ impl MockCore {
             sram: None,
             skip_next: false,
             rotation: None,
+            last_pads: [ButtonMask::default(); 4],
+            state_bytes: 8,
         };
         c.render();
         c
@@ -46,6 +53,23 @@ impl MockCore {
     pub fn with_rotation(mut self, rotation: u32) -> Self {
         self.rotation = Some(rotation);
         self
+    }
+
+    /// How many bytes this core's save state occupies.  The mGBA two-console
+    /// pair is ~1 MB, which crosses the transport in 60002-byte frames.
+    pub fn with_state_bytes(mut self, bytes: usize) -> Self {
+        self.state_bytes = bytes.max(8);
+        self
+    }
+
+    /// The four masks the last frame was run with.
+    pub fn last_pads(&self) -> [ButtonMask; 4] {
+        self.last_pads
+    }
+
+    /// Frames this mock has run since it was created or loaded.
+    pub fn frames(&self) -> u64 {
+        self.frame
     }
 
     fn render(&mut self) {
@@ -79,7 +103,17 @@ impl RetroCore for MockCore {
         Ok(())
     }
 
-    fn run_frame(&mut self, _input: ButtonMask) {
+    fn run_frame(&mut self, input: ButtonMask) {
+        self.run_frame_pads([
+            input,
+            ButtonMask::default(),
+            ButtonMask::default(),
+            ButtonMask::default(),
+        ]);
+    }
+
+    fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
+        self.last_pads = pads;
         let start = samples_at(self.frame);
         self.frame += 1;
         let end = samples_at(self.frame);
@@ -119,13 +153,23 @@ impl RetroCore for MockCore {
     }
 
     fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
-        Ok(self.frame.to_le_bytes().to_vec())
+        let mut state = vec![0u8; self.state_bytes];
+        state[..8].copy_from_slice(&self.frame.to_le_bytes());
+        Ok(state)
     }
 
     fn unserialize(&mut self, data: &[u8]) -> Result<(), CoreError> {
         let bytes: [u8; 8] = data
-            .try_into()
-            .map_err(|_| CoreError::State(format!("expected 8 bytes, got {}", data.len())))?;
+            .get(..8)
+            .and_then(|head| head.try_into().ok())
+            .filter(|_| data.len() == self.state_bytes)
+            .ok_or_else(|| {
+                CoreError::State(format!(
+                    "expected {} bytes, got {}",
+                    self.state_bytes,
+                    data.len()
+                ))
+            })?;
         self.frame = u64::from_le_bytes(bytes);
         self.audio.clear();
         self.render();
@@ -156,5 +200,38 @@ impl RetroCore for MockCore {
             fps: FPS,
             sample_rate: SAMPLE_RATE,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_frame_pads_keeps_every_port() {
+        let mut core = MockCore::new();
+        let pads = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B),
+            ButtonMask(ButtonMask::START),
+            ButtonMask(ButtonMask::SELECT),
+        ];
+        core.run_frame_pads(pads);
+        assert_eq!(core.last_pads(), pads);
+    }
+
+    #[test]
+    fn a_single_pad_frame_zeroes_the_other_ports() {
+        let mut core = MockCore::new();
+        core.run_frame(ButtonMask(ButtonMask::A));
+        assert_eq!(
+            core.last_pads(),
+            [
+                ButtonMask(ButtonMask::A),
+                ButtonMask::default(),
+                ButtonMask::default(),
+                ButtonMask::default(),
+            ]
+        );
     }
 }

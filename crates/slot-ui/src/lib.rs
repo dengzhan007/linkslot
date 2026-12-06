@@ -7,6 +7,7 @@ mod barcode;
 mod battery;
 mod board;
 mod cart;
+pub mod arcade_filter_modal;
 mod clock;
 pub mod conflict;
 pub mod collection_style;
@@ -17,6 +18,8 @@ mod hud;
 mod icon;
 pub mod keyboard;
 mod link_art;
+pub mod room_panel;
+pub mod link_status;
 pub mod link_dialog;
 mod menu_icon;
 pub mod mod_choice;
@@ -33,6 +36,8 @@ mod quick_menu;
 mod rebuild;
 mod refusal;
 pub mod search;
+pub mod service_dialog;
+pub mod service_panel;
 mod shelf;
 mod shelf_header;
 mod shell;
@@ -81,8 +86,7 @@ pub use cart::{
 };
 pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPicker, Field};
 pub use conflict::{
-    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView, SAV_ACCENT,
-    STATE_ACCENT,
+    conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
 pub use draw::{Draw, TexId, OUT_H, OUT_W};
 pub use footer::Printed;
@@ -92,7 +96,8 @@ pub use hud::{
 };
 pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
 pub use link_art::{
-    link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
+    capacity_face, link_art, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W, ARCS, ARROW_H,
+    CAPACITY_H, CAPACITY_W, MODE_ART_H, MODE_ART_W, ROUTER_H, ROUTER_W,
     ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CLICKS_H, CLICKS_W, CLICKS_X, CLICKS_Y, PLUG_H,
     PLUG_TIP_X, PLUG_W, PORT_H, PORT_W, PORT_Y,
 };
@@ -146,9 +151,8 @@ pub use theme::{current as theme, set_theme};
 pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_lines, about_thanks_face, draw_about, thanks_lines, AboutFields, AboutPage,
-    ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, ORIGINAL_AUTHOR, ORIGINAL_LICENSE,
-    TESTER,
-    ORIGINAL_URL, ORIGINAL_VERSION, PROJECT_VERSION, TEST_WARNING, THANKS,
+    ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
+    TESTER, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{
