@@ -24130,9 +24130,9 @@ impl App {
             let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
             let rect = if card_view.index < screen.index {
-                slot_ui::cabinet::Rect::new(357.0, 114.0, 90.0, 140.0)
+                slot_ui::cabinet::Rect::new(357.0, 114.0 + oy, 90.0, 140.0)
             } else {
-                slot_ui::cabinet::Rect::new(613.0, 114.0, 90.0, 140.0)
+                slot_ui::cabinet::Rect::new(613.0, 114.0 + oy, 90.0, 140.0)
             };
             slot_ui::cabinet::draw_grid_card(
                 out, rect, cover, title, false, accent_f, surface, border, 1.0,
@@ -24186,7 +24186,7 @@ impl App {
             }
         }
         // 落槽 / 升出的卡带：从选中卡的位置飞向卡槽；不画红框。
-        let card = slot_ui::cabinet::Rect::new(348.0, 320.0, 364.0, 108.0);
+        let card = slot_ui::cabinet::Rect::new(348.0, 320.0 + oy, 364.0, 108.0);
         // 落定时整块卡带收进槽口：槽内只留 3px 接触边，槽外不再挂一截卡带。
         let seat_y = card.y + 2.0;
         let seat_x = card.x + (card.w - selected_rect.w) / 2.0;
@@ -24505,7 +24505,7 @@ impl App {
             // Two-row window with more results: a slim scrollbar on the
             // modal's right edge tells the player there is another row.
             if modal.total > 8 {
-                let track = slot_ui::cabinet::Rect::new(674.0, 116.0, 3.0, 304.0);
+                let track = slot_ui::cabinet::Rect::new(674.0, 116.0 + oy, 3.0, 304.0);
                 out.push(Draw::Rect {
                     x: track.x,
                     y: track.y,
