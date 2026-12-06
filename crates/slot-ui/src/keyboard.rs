@@ -11,9 +11,9 @@
 //! draws [`input_line`] on top of it so the typed text can change every frame
 //! without re-rasterising the keycaps.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use crate::draw::{OUT_H, OUT_W};
 use crate::plate::{draw_hint_bar, HintCap, UndoFace};
 use crate::switch_style as sw;
 use crate::text;
@@ -228,7 +228,7 @@ fn key_origin(layout: usize, row: usize, col: usize) -> (f32, f32) {
     let keys = page[row];
     let col = col.min(keys.len() - 1);
     let row_w = keys.len() as f32 * KEY_W + keys.len().saturating_sub(1) as f32 * KEY_GAP;
-    let x = ((OUT_W as f32 - row_w) / 2.0).round() + col as f32 * (KEY_W + KEY_GAP);
+    let x = ((out_w() as f32 - row_w) / 2.0).round() + col as f32 * (KEY_W + KEY_GAP);
     let y = page_top(page.len()) + row as f32 * (KEY_H + KEY_GAP);
     (x, y)
 }
@@ -292,9 +292,9 @@ fn keyboard_face(
     selected: Option<Cursor>,
     lang: Language,
 ) -> UndoFace {
-    let mut face = blank(OUT_W, OUT_H, sw::bg());
-    fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
-    let text_w = OUT_W as f32 - TITLE_X - 32.0;
+    let mut face = blank(out_w(), out_h(), sw::bg());
+    fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
+    let text_w = out_w() as f32 - TITLE_X - 32.0;
     draw_box(
         &mut face,
         title,
@@ -331,7 +331,7 @@ fn keyboard_face(
         }
     }
     // The same cream keycap bar as every other footer in the menu.
-    draw_hint_bar(&mut face, SIDE, HINT_TOP, OUT_W as f32 - 2.0 * SIDE, hints);
+    draw_hint_bar(&mut face, SIDE, HINT_TOP, out_w() as f32 - 2.0 * SIDE, hints);
     face
 }
 

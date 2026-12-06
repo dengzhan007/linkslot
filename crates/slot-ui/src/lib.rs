@@ -2,6 +2,9 @@ mod art;
 pub use art::{contain, cover, cover_trimmed, decode, decode_bytes};
 mod backdrop;
 pub mod cabinet;
+mod canvas;
+pub use canvas::{canvas, out_h, out_w, set_canvas, with_canvas, Canvas, Class};
+pub use layout::{chrome, Chrome};
 #[cfg(test)] mod cabinet_qa;
 mod barcode;
 mod battery;
@@ -17,6 +20,7 @@ pub mod guide;
 mod hud;
 mod icon;
 pub mod keyboard;
+mod layout;
 mod link_art;
 pub mod room_panel;
 pub mod link_status;
@@ -88,7 +92,8 @@ pub use clock::{clock_label, date_time_text, hhmm, set_clock_hint_face, ClockPic
 pub use conflict::{
     conflict_face, ConflictDirection, ConflictPage, ConflictUnitView, ConflictView,
 };
-pub use draw::{Draw, TexId, OUT_H, OUT_W};
+pub use draw::{Draw, TexId};
+pub use slot_gfx::{OUT_H, OUT_W};
 pub use footer::Printed;
 pub use hud::{
     badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_BAR_H, HUD_ICON_PX,
@@ -128,7 +133,7 @@ pub use refusal::Refusal;
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
-pub use shelf::{display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, Shelf, SHELF_CART_FOOT};
+pub use shelf::{display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, shelf_cart_foot, Shelf};
 pub use shelf_header::{
     design_plate_face,
     game_title as shelf_game_title_face, game_title_compact as shelf_game_title_compact,
@@ -145,13 +150,13 @@ pub use shell::{
 pub use silhouette::{gb_silhouette, silhouette, GbShell};
 pub use slot_chrome::{
     draw_empty_slot, draw_empty_slot_with, draw_slot_back_layer, draw_slot_front_layer, draw_slot_name, draw_slot_plate, ease, edge, housing,
-    opening, recess, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W, SLOT_Y,
+    opening, recess, SlotChrome, ALERT_PX, LIP_H, MOUTH_H, MOUTH_W, slot_y,
 };
 pub use theme::{current as theme, set_theme};
 pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_lines, about_thanks_face, draw_about, thanks_lines, AboutFields, AboutPage,
-    ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
+    about_h, about_w, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
     TESTER, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};

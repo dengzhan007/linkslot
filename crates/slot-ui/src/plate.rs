@@ -1,4 +1,5 @@
-use crate::draw::{Draw, TexId, OUT_W};
+use crate::canvas::{out_w};
+use crate::draw::{Draw, TexId};
 use crate::switch_style;
 use crate::text;
 
@@ -305,7 +306,7 @@ pub fn centred_hints(hints: &[(TexId, u32)], gap: f32) -> Vec<(TexId, u32, f32)>
     let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
     let total = hints.iter().map(|&(_, w)| seen(w)).sum::<f32>()
         + gap * hints.len().saturating_sub(1) as f32;
-    let mut x = ((OUT_W as f32 - total) / 2.0).round();
+    let mut x = ((out_w() as f32 - total) / 2.0).round();
     hints
         .iter()
         .map(|&(tex, w)| {

@@ -1,6 +1,6 @@
 use slot_ui::{
     ease, Draw, Millis, TexId, ADAPTER_BASE_X, ADAPTER_BASE_Y, ARCS, ARROW_LEFT_X, ARROW_RIGHT_X,
-    ARROW_Y, CLICKS_X, CLICKS_Y, OUT_W, PLUG_H, PLUG_TIP_X, PORT_Y,
+    ARROW_Y, CLICKS_X, CLICKS_Y, PLUG_H, PLUG_TIP_X, PORT_Y,
 };
 
 use crate::app::{GameMenu, LinkRow};
@@ -202,7 +202,7 @@ pub fn draw_link_art_transport(
 ) {
     let host = role_of(menu) == LinkRow::Host;
     let alpha = art_alpha(menu, now);
-    let centre = OUT_W as f32 / 2.0;
+    let centre = slot_ui::out_w() as f32 / 2.0;
     if single_machine {
         let art = match (transport, host) {
             (LinkTransport::Hotspot, true) => s.hotspot_host,
@@ -271,7 +271,7 @@ pub fn draw_link_art_transport(
                 }
                 let (x, y, w, _) = ARCS[i];
                 tex(out, s.arcs_right[i], x, y + dy, a);
-                tex(out, s.arcs_left[i], OUT_W as f32 - x - w as f32, y + dy, a);
+                tex(out, s.arcs_left[i], slot_ui::out_w() as f32 - x - w as f32, y + dy, a);
             }
         }
     }

@@ -5,7 +5,7 @@
 //! app supplies already-localised labels and a tiny state enum; this module only
 //! lays the page out.
 
-use crate::draw::{OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -100,7 +100,7 @@ const CARD_TOP: f32 = 112.0;
 const CARD_RADIUS: f32 = 12.0;
 
 pub fn room_panel(view: &RoomPanelView) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     kb::draw_text(&mut face, &view.title, 27.0, SIDE, 20.0, sw::ink());
     kb::draw_text(&mut face, &view.subtitle, 14.0, SIDE, 58.0, sw::ink_dim());
     if !view.badge.is_empty() {
@@ -115,7 +115,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
             [0x20, 0x2A, 0x26, 0xFF]
         };
         let w = text_width(&view.badge, 13.0) + 28.0;
-        let x = OUT_W as f32 - SIDE - w;
+        let x = out_w() as f32 - SIDE - w;
         sw::fill_round(&mut face, x, 20.0, w, 26.0, 13.0, fill);
         draw_centred(&mut face, &view.badge, 13.0, x + w / 2.0, 27.0, ink);
     }
@@ -163,7 +163,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
             .unwrap_or(("A", view.action.as_str()));
         let x = SIDE;
         let y = 378.0;
-        let w = OUT_W as f32 - 2.0 * SIDE;
+        let w = out_w() as f32 - 2.0 * SIDE;
         let h = 44.0;
         sw::fill_round(&mut face, x, y, w, h, 10.0, rgba(sw::accent()));
         kb::draw_text(&mut face, key, 16.0, x + 20.0, y + 13.0, sw::ink());
@@ -183,7 +183,7 @@ fn draw_action_cards(face: &mut UndoFace, actions: &[RoomActionView]) {
     let x0 = SIDE;
     let y = 382.0;
     let h = 42.0;
-    let w = (OUT_W as f32 - 2.0 * SIDE - gap * (n - 1.0)) / n;
+    let w = (out_w() as f32 - 2.0 * SIDE - gap * (n - 1.0)) / n;
     for (index, action) in actions.iter().enumerate() {
         let x = x0 + index as f32 * (w + gap);
         let (fill, border, key_ink, label_ink) = if action.primary {

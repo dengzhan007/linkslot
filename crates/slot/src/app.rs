@@ -5,7 +5,6 @@ use std::sync::{Mutex, OnceLock};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use slot_gfx::{OUT_H, OUT_W};
 use slot_i18n::Language;
 use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
@@ -1220,8 +1219,8 @@ fn transform_intro_draws(
     target: (f32, f32, f32, f32),
     alpha: f32,
 ) -> Vec<Draw> {
-    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+    let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+    let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
     let (tx, ty, tw, th) = target;
     let sx = tw / INTRO_PLATE_W;
     let sy = th / INTRO_PLATE_H;
@@ -5950,7 +5949,7 @@ impl App {
         let fade = (elapsed as f32 / 180.0).min(1.0)
             * ((ARCADE_PLAQUE_MS - elapsed) as f32 / 400.0).min(1.0);
         let alpha = fade.clamp(0.0, 1.0);
-        let plate = slot_ui::cabinet::Rect::new(16.0, OUT_H as f32 - 62.0, 268.0, 46.0);
+        let plate = slot_ui::cabinet::Rect::new(16.0, slot_ui::out_h() as f32 - 62.0, 268.0, 46.0);
         let surface = switch_colour(slot_ui::switch_style::surface());
         out.push(Draw::Rect {
             x: plate.x,
@@ -17848,8 +17847,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 1.0],
             });
             let which = if self.repairing {
@@ -17861,8 +17860,8 @@ impl App {
             };
             if let Some((tex, w, h)) = self.shutdown_faces.get(which.index()).copied() {
                 out.push(Draw::Tex {
-                    x: ((OUT_W - w) / 2) as f32,
-                    y: ((OUT_H - h) / 2) as f32,
+                    x: ((slot_ui::out_w() - w) / 2) as f32,
+                    y: ((slot_ui::out_h() - h) / 2) as f32,
                     w: w as f32,
                     h: h as f32,
                     tex,
@@ -17980,8 +17979,8 @@ impl App {
                         out.push(Draw::Rect {
                             x: 0.0,
                             y: 0.0,
-                            w: OUT_W as f32,
-                            h: OUT_H as f32,
+                            w: slot_ui::out_w() as f32,
+                            h: slot_ui::out_h() as f32,
                             colour: [0.015, 0.025, 0.045, 0.62],
                         });
                         let seat = self.transfer_card_seat().unwrap_or(1.0);
@@ -18220,8 +18219,8 @@ impl App {
                 out.push(Draw::Rect {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     colour: [0.0, 0.0, 0.0, 1.0],
                 });
                 return;
@@ -18247,8 +18246,8 @@ impl App {
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -18267,8 +18266,8 @@ impl App {
             out.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -18305,8 +18304,8 @@ impl App {
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -18767,8 +18766,8 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, rect)| rect)
             .unwrap_or((
-                (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
-                (OUT_H as f32 - INTRO_PLATE_H) / 2.0,
+                (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0,
+                (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0,
                 1.0,
                 1.0,
             ));
@@ -18777,8 +18776,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 0.72 * ease((p / 0.62).min(1.0))],
         });
         if !intro.armed && intro.cancel.is_none() && intro.closing.is_none() {
@@ -18808,8 +18807,8 @@ impl App {
             });
         }
 
-        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+        let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+        let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
 
         if let Some(since) = intro.closing {
             let close = ease(((now.saturating_sub(since) as f32) / INTRO_CLOSE_MS as f32).min(1.0));
@@ -18961,8 +18960,8 @@ impl App {
         let Some(faces) = &intro.faces else {
             return;
         };
-        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+        let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+        let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
         let (plate, pw, ph) = faces.plate;
         out.push(Draw::Tex {
             x: plate_x,
@@ -19188,8 +19187,8 @@ impl App {
         let e = ease(t);
         let (sw, sh) = slot_ui::seated_box(self.platform);
         let (x1, y1) = (
-            (OUT_W as f32 - sw as f32) / 2.0,
-            OUT_H as f32 - slot_ui::MOUTH_H + 6.0,
+            (slot_ui::out_w() as f32 - sw as f32) / 2.0,
+            slot_ui::out_h() as f32 - slot_ui::MOUTH_H + 6.0,
         );
         let x = x1 + (x0 - x1) * e;
         let y = y1 + (y0 - y1) * e;
@@ -19204,8 +19203,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, veil],
             });
         }
@@ -19239,7 +19238,7 @@ impl App {
             let aspect = insert.h as f32 / insert.w as f32;
             let h0 = 196.0 - 18.0;
             let w0 = h0 / aspect;
-            let x0 = (OUT_W as f32 - w0) / 2.0;
+            let x0 = (slot_ui::out_w() as f32 - w0) / 2.0;
             let y0 = 70.0 + 92.0 + (196.0 - h0) / 2.0;
             (x0, y0, w0, h0)
         };
@@ -19247,8 +19246,8 @@ impl App {
         let fit = (seated_w as f32 / w0).min(seated_h as f32 / h0);
         let w1 = w0 * fit;
         let h1 = h0 * fit;
-        let x1 = (OUT_W as f32 - w1) / 2.0;
-        let y1 = OUT_H as f32 - slot_ui::MOUTH_H + 8.0;
+        let x1 = (slot_ui::out_w() as f32 - w1) / 2.0;
+        let y1 = slot_ui::out_h() as f32 - slot_ui::MOUTH_H + 8.0;
         let (x, y) = (x0 + (x1 - x0) * e, y0 + (y1 - y0) * e);
         let (w, h) = (w0 + (w1 - w0) * e, h0 + (h1 - h0) * e);
         if let Some(shadow) = insert.shadow {
@@ -19275,18 +19274,18 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 0.44],
         });
-        let panel_x = (OUT_W as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
+        let panel_x = (slot_ui::out_w() as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
         let panel_y = 92.0;
         if let Some((tex, w, h)) = self.power_panel {
             out.push(Draw::Tex {
@@ -19312,7 +19311,7 @@ impl App {
             return;
         };
         let (_, card_w, card_h) = cards[0];
-        let card_x = (OUT_W as f32 - card_w as f32) / 2.0;
+        let card_x = (slot_ui::out_w() as f32 - card_w as f32) / 2.0;
         for choice in PowerChoice::ALL {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
@@ -19373,14 +19372,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 190.0 / 255.0],
         });
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: slot_ui::out_w() as f32 - 56.0,
             h: 1.0,
             colour: switch_colour(slot_ui::switch_style::surface_border()),
         });
@@ -19396,7 +19395,7 @@ impl App {
         }
         if let Some((tex, w, h)) = self.front_deck_counter {
             out.push(Draw::Tex {
-                x: OUT_W as f32 - 32.0 - w as f32,
+                x: slot_ui::out_w() as f32 - 32.0 - w as f32,
                 y: 54.0,
                 w: w as f32,
                 h: h as f32,
@@ -19434,7 +19433,7 @@ impl App {
             let card_w = w as f32 * scale;
             let card_h = h as f32 * scale;
             let step = if count >= 6 { 128.0 } else { 148.0 };
-            let x = OUT_W as f32 / 2.0 + offset * step - card_w / 2.0;
+            let x = slot_ui::out_w() as f32 / 2.0 + offset * step - card_w / 2.0;
             let y = 220.0 - card_h / 2.0 + distance * 18.0;
             if selected {
                 selected_rect = Some((x, y, card_w, card_h));
@@ -19454,9 +19453,9 @@ impl App {
         // the information instead.
         if let Some((_, y, _, h)) = selected_rect {
             if let Some((tex, w, nh)) = self.front_deck_names.get(deck.selected).copied() {
-                let name_y = (y + h + 10.0).min(OUT_H as f32 - 112.0);
+                let name_y = (y + h + 10.0).min(slot_ui::out_h() as f32 - 112.0);
                 out.push(Draw::Tex {
-                    x: (OUT_W as f32 - w as f32) / 2.0,
+                    x: (slot_ui::out_w() as f32 - w as f32) / 2.0,
                     y: name_y,
                     w: w as f32,
                     h: nh as f32,
@@ -19465,11 +19464,11 @@ impl App {
                 });
             }
             // A calm page indicator sits between the name and the controls.
-            let dot_y = OUT_H as f32 - 100.0;
+            let dot_y = slot_ui::out_h() as f32 - 100.0;
             let dot_width = |active: bool| if active { 22.0 } else { 6.0 };
             let dots_total = (0..count).map(|index| dot_width(index == deck.selected)).sum::<f32>()
                 + 6.0 * count.saturating_sub(1) as f32;
-            let mut dot_x = (OUT_W as f32 - dots_total) / 2.0;
+            let mut dot_x = (slot_ui::out_w() as f32 - dots_total) / 2.0;
             for index in 0..count {
                 let active = index == deck.selected;
                 let width = dot_width(active);
@@ -19489,7 +19488,7 @@ impl App {
         }
 
         // The controls sit directly on the dimmed shelf; no old black plate.
-        let bar_y = OUT_H as f32 - 50.0;
+        let bar_y = slot_ui::out_h() as f32 - 50.0;
         if !self.front_deck_controls.is_empty() {
             let scale = 1.45;
             let gap = 14.0;
@@ -19499,7 +19498,7 @@ impl App {
                 .map(|(_, w)| w.saturating_sub(4) as f32 * scale)
                 .sum::<f32>()
                 + gap * self.front_deck_controls.len().saturating_sub(1) as f32;
-            let mut x = (OUT_W as f32 - total) / 2.0;
+            let mut x = (slot_ui::out_w() as f32 - total) / 2.0;
             let y = bar_y + (50.0 - 24.0 * scale) / 2.0;
             for (tex, w) in &self.front_deck_controls {
                 let w = w.saturating_sub(4) as f32 * scale;
@@ -19686,14 +19685,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: slot_ui::out_w() as f32 - 56.0,
             h: 1.0,
             colour: switch_colour(slot_ui::switch_style::surface_border()),
         });
@@ -20092,7 +20091,7 @@ impl App {
             let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
             let mut hints = vec![(cancel.0, cancel.1, BOARD_X)];
             if !single {
-                hints.push((swap.0, swap.1, (OUT_W as f32 - seen(swap.1)) / 2.0));
+                hints.push((swap.0, swap.1, (slot_ui::out_w() as f32 - seen(swap.1)) / 2.0));
                 hints.push((choose.0, choose.1, right - seen(choose.1)));
             }
             for (tex, w, x) in hints {
@@ -20111,7 +20110,7 @@ impl App {
             if !extras.is_empty() {
                 let total: f32 = extras.iter().map(|(_, w)| seen(*w)).sum::<f32>()
                     + 18.0 * extras.len().saturating_sub(1) as f32;
-                let mut x = ((OUT_W as f32 - total) / 2.0).round();
+                let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
                 for (tex, w) in extras {
                     out.push(Draw::Tex {
                         x,
@@ -20139,16 +20138,16 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.78 * lift],
         });
 
-        let target_w = (OUT_W as f32 - 180.0).min(360.0);
+        let target_w = (slot_ui::out_w() as f32 - 180.0).min(360.0);
         let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
         let w = target_w * (0.72 + 0.28 * lift);
         let h = target_h * (0.72 + 0.28 * lift);
-        let x = (OUT_W as f32 - w) / 2.0;
+        let x = (slot_ui::out_w() as f32 - w) / 2.0;
         let y = 188.0 - h / 2.0 + 42.0;
         // A vertical switch slides the outgoing chip out and the incoming one
         // in, both in the direction the user pressed.
@@ -20217,7 +20216,7 @@ impl App {
             });
             if let Some((tex, width)) = vertical {
                 out.push(Draw::Tex {
-                    x: ((OUT_W as f32 - seen(width)) / 2.0).round(),
+                    x: ((slot_ui::out_w() as f32 - seen(width)) / 2.0).round(),
                     y: CORE_LEGEND_Y,
                     w: width as f32,
                     h: HINT_H as f32,
@@ -20226,7 +20225,7 @@ impl App {
                 });
             }
             out.push(Draw::Tex {
-                x: (OUT_W as f32 - seen(choose.1) - 44.0).round(),
+                x: (slot_ui::out_w() as f32 - seen(choose.1) - 44.0).round(),
                 y: CORE_LEGEND_Y,
                 w: choose.1 as f32,
                 h: HINT_H as f32,
@@ -20240,14 +20239,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
+            w: slot_ui::out_w() as f32,
             h: 96.0,
             colour: switch_colour(slot_ui::switch_style::bg_top()),
         });
@@ -20338,7 +20337,7 @@ impl App {
                 .copied()
             {
                 out.push(Draw::Tex {
-                    x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                    x: ((slot_ui::out_w() as f32 - w as f32) / 2.0).round(),
                     y: 2.0,
                     w: w as f32,
                     h: h as f32,
@@ -20361,7 +20360,7 @@ impl App {
         };
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
-                x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                x: ((slot_ui::out_w() as f32 - w as f32) / 2.0).round(),
                 // Centre the 24px line face on the 22px arrow pair.
                 y: LINK_TEXT_Y,
                 w: w as f32,
@@ -20413,7 +20412,7 @@ impl App {
         let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
         let total: f32 = faces.iter().map(|(_, w)| seen(*w)).sum::<f32>()
             + LINK_LEGEND_GAP * faces.len().saturating_sub(1) as f32;
-        let mut x = ((OUT_W as f32 - total) / 2.0).round();
+        let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
         for (tex, w) in faces {
             out.push(Draw::Tex {
                 x,
@@ -23479,8 +23478,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         if let Some((tex, w, h)) = self.service_faces.page {
@@ -23690,8 +23689,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 0.55 * k],
             });
             let x = parts.screen.x + (60.0 - parts.screen.x) * k;
@@ -23835,8 +23834,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: bg,
         });
         StatusBar {
@@ -24001,7 +24000,7 @@ impl App {
         // 轮播上方的计数：与「街机游戏」同一条中线（y=63），右缘 696。
         if let Some((tex, w, h)) = self.arcade_faces.boards {
             out.push(Draw::Tex {
-                x: OUT_W as f32 - 24.0 - w as f32,
+                x: slot_ui::out_w() as f32 - 24.0 - w as f32,
                 y: 51.0,
                 w: w as f32,
                 h: h as f32,
@@ -24377,8 +24376,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 168.0 / 255.0],
             });
             if let Some((tex, w, h)) = self.arcade_faces.filter_modal {
@@ -24451,10 +24450,10 @@ impl App {
         let bg = [0x1b as f32 / 255.0, 0x1b as f32 / 255.0, 0x1e as f32 / 255.0, 1.0];
         let stage = [0x20 as f32 / 255.0, 0x20 as f32 / 255.0, 0x24 as f32 / 255.0, 1.0];
         let line = [0x2a as f32 / 255.0, 0x2a as f32 / 255.0, 0x30 as f32 / 255.0, 1.0];
-        out.push(Draw::Rect { x: 0.0, y: 0.0, w: OUT_W as f32, h: OUT_H as f32, colour: bg });
-        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 273.0, colour: stage });
-        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 1.0, colour: line });
-        out.push(Draw::Rect { x: 0.0, y: 364.0, w: OUT_W as f32, h: 1.0, colour: line });
+        out.push(Draw::Rect { x: 0.0, y: 0.0, w: slot_ui::out_w() as f32, h: slot_ui::out_h() as f32, colour: bg });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: slot_ui::out_w() as f32, h: 273.0, colour: stage });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: slot_ui::out_w() as f32, h: 1.0, colour: line });
+        out.push(Draw::Rect { x: 0.0, y: 364.0, w: slot_ui::out_w() as f32, h: 1.0, colour: line });
     }
 
     fn slot_name_alpha(&self) -> f32 {
@@ -24629,8 +24628,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.52],
         });
 
@@ -24757,7 +24756,7 @@ impl App {
         let chip_h = small_h + (target_h - small_h) * zoom;
         let small_cx = small_x + small_w / 2.0;
         let small_cy = small_y + small_h / 2.0;
-        let cx = small_cx + (OUT_W as f32 / 2.0 - small_cx) * zoom;
+        let cx = small_cx + (slot_ui::out_w() as f32 / 2.0 - small_cx) * zoom;
         let cy = small_cy + (200.0 - small_cy) * zoom;
         let chip_x = cx - chip_w / 2.0;
         let chip_y = cy - chip_h / 2.0 - 10.0 * zoom;
@@ -24765,8 +24764,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.48 * zoom],
         });
         if let Some(shadow) = self.core_chip_shadow_face {
@@ -24875,8 +24874,8 @@ impl App {
                 out,
             );
         }
-        let bx = (OUT_W as f32 - SYNC_HOLD_BAR_W) / 2.0;
-        let by = (y + h + 14.0).min(OUT_H as f32 - 58.0 - SYNC_HOLD_BAR_H - 4.0);
+        let bx = (slot_ui::out_w() as f32 - SYNC_HOLD_BAR_W) / 2.0;
+        let by = (y + h + 14.0).min(slot_ui::out_h() as f32 - 58.0 - SYNC_HOLD_BAR_H - 4.0);
         out.push(Draw::Rect {
             x: bx,
             y: by,
@@ -24973,8 +24972,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: SYNC_PAGE_BG,
         });
         let Some(art) = self.sync_art.as_ref() else {
@@ -30498,7 +30497,7 @@ mod arcade_key_tests {
         // 36 px 横带：书架那条状态条，而不是街机原来的 44 px 页头。
         assert!(
             out.iter().any(|draw| matches!(draw, Draw::Rect { x, y, w, h, .. }
-                if *x == 0.0 && *y == 0.0 && *w == OUT_W as f32 && (*h - 36.0).abs() < 0.01)),
+                if *x == 0.0 && *y == 0.0 && *w == slot_ui::out_w() as f32 && (*h - 36.0).abs() < 0.01)),
             "the cabinet has no shelf status bar"
         );
         // 时钟回到书架的位置（x=24、y=6），不再是旧页头的 (20, 12) 标题。
@@ -30514,7 +30513,7 @@ mod arcade_key_tests {
         assert!(
             out.iter().any(|draw| matches!(draw, Draw::Tex { x, y, tex, .. }
                 if *tex == TexId::from_raw(74)
-                    && (*x - (OUT_W as f32 - 24.0 - 39.0)).abs() < 0.01
+                    && (*x - (slot_ui::out_w() as f32 - 24.0 - 39.0)).abs() < 0.01
                     && (*y - 51.0).abs() < 0.01)),
             "the board count is not above the carousel"
         );
@@ -30610,7 +30609,7 @@ mod arcade_key_tests {
             app.draw(&mut out);
             out.iter().any(|draw| {
                 matches!(draw, Draw::Tex { tex: id, w, h, .. }
-                    if *id == tex && (*w - OUT_W as f32).abs() < 0.01 && (*h - OUT_H as f32).abs() < 0.01)
+                    if *id == tex && (*w - slot_ui::out_w() as f32).abs() < 0.01 && (*h - slot_ui::out_h() as f32).abs() < 0.01)
             })
         };
 

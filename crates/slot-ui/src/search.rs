@@ -9,11 +9,11 @@
 //!
 //! Only drawing lives here; paging, focus and query state are owned by the app.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 use slot_store::Platform;
 
 use crate::collection_style;
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -124,7 +124,7 @@ pub fn candidate_bar(
         &mut face,
         &page_label,
         PAGE_PX,
-        OUT_W.min(BAR_W) as f32 - PAD,
+        out_w().min(BAR_W) as f32 - PAD,
         0.0,
         BAR_H as f32,
         sw::ink_dim(),
@@ -315,8 +315,8 @@ pub fn results_face(
     offset: usize,
     lang: Language,
 ) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
-    kb::fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
+    kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     let title = slot_i18n::t(lang, "device.app.search.results_title");
     kb::draw_left(
         &mut face,
@@ -354,7 +354,7 @@ pub fn results_face(
     // The header is one band: the title on the left, then the query and the
     // page coordinate on the right.  The old code drew the query at the title's
     // own x, so the two labels printed on top of each other.
-    let mut header_right = OUT_W as f32 - 32.0;
+    let mut header_right = out_w() as f32 - 32.0;
     if !rows.is_empty() {
         let pages = rows.len().div_ceil(ROWS);
         let page = first / ROWS + 1;
@@ -400,7 +400,7 @@ pub fn results_face(
             16.0,
             SIDE,
             180.0,
-            OUT_W as f32 - 2.0 * SIDE,
+            out_w() as f32 - 2.0 * SIDE,
             60.0,
             sw::ink_dim(),
         );
@@ -423,7 +423,7 @@ pub fn results_face(
         12.0,
         SIDE,
         HINT_Y,
-        OUT_W as f32 - 2.0 * SIDE,
+        out_w() as f32 - 2.0 * SIDE,
         HINT_H,
         sw::ink_dim(),
     );

@@ -1,15 +1,21 @@
 //! The Switch-style About page: linkSlot credits, the current version, the
 //! machine it runs on and where the project lives.
 
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw, TexId};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
 
-pub const ABOUT_W: u32 = OUT_W;
-pub const ABOUT_H: u32 = OUT_H;
+pub fn about_w() -> u32 {
+    out_w()
+}
+
+pub fn about_h() -> u32 {
+    out_h()
+}
 
 pub const AUTHOR: &str = "@bilibili 泡面loading";
 pub const CONTRIBUTOR: &str = "@Bilibili 仲冬临沧的十一月";
@@ -111,12 +117,12 @@ fn draw_panel(face: &mut UndoFace) {
 
 pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (ABOUT_W * ABOUT_H * 4) as usize],
-        w: ABOUT_W,
-        h: ABOUT_H,
+        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        w: about_w(),
+        h: about_h(),
     };
-    fill(&mut face, 0.0, 0.0, ABOUT_W as f32, ABOUT_H as f32, sw::bg());
-    fill(&mut face, 28.0, 40.0, ABOUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    fill(&mut face, 0.0, 0.0, about_w() as f32, about_h() as f32, sw::bg());
+    fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.title"),
@@ -290,12 +296,12 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
 
 pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (ABOUT_W * ABOUT_H * 4) as usize],
-        w: ABOUT_W,
-        h: ABOUT_H,
+        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        w: about_w(),
+        h: about_h(),
     };
-    fill(&mut face, 0.0, 0.0, ABOUT_W as f32, ABOUT_H as f32, sw::bg());
-    fill(&mut face, 28.0, 40.0, ABOUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    fill(&mut face, 0.0, 0.0, about_w() as f32, about_h() as f32, sw::bg());
+    fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_list"),
@@ -413,8 +419,8 @@ pub fn draw_about(face: Option<TexId>, out: &mut Vec<Draw>) {
     out.push(Draw::Tex {
         x: 0.0,
         y: 0.0,
-        w: ABOUT_W as f32,
-        h: ABOUT_H as f32,
+        w: about_w() as f32,
+        h: about_h() as f32,
         tex,
         alpha: 1.0,
     });
@@ -441,7 +447,7 @@ mod tests {
     #[test]
     fn the_about_page_is_full_screen_and_has_the_switch_header() {
         let face = about_face(&fields(), Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         let bg = sw::bg();
         assert_eq!(rgb(&face, 10, 10), [bg[0], bg[1], bg[2]]);
         let line = sw::surface_border();
@@ -522,7 +528,7 @@ mod tests {
             "the thanks list should not separate contributor roles"
         );
         let face = about_thanks_face(&fields(), Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         let line = sw::surface_border();
         assert_eq!(rgb(&face, 100, 40), [line[0], line[1], line[2]]);
     }
@@ -543,6 +549,6 @@ mod tests {
             dirty: true,
             device: "未知设备",
         }, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
     }
 }

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
 use slot::input::HostInput;
-use slot_gfx::{Compositor, HostSurface, Surface};
+use slot_gfx::{Canvas, Compositor, HostSurface, Surface};
 use slot_power::SimPlatform;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -52,6 +52,8 @@ fn picture_stalled(output_unchanged: bool, source_changed: bool) -> bool {
 
 struct Slot {
     gfx: Option<(HostSurface, Compositor)>,
+    /// 启动时定下的画布（D2：运行期不换）。
+    canvas: Canvas,
     frontend: Frontend,
     input: HostInput,
     last_frame: Instant,
@@ -76,6 +78,7 @@ impl Slot {
     fn new() -> Self {
         Slot {
             gfx: None,
+            canvas: Canvas::WIDE,
             frontend: Frontend::boot(Box::new(SimPlatform::new())),
             input: HostInput::new(),
             last_frame: Instant::now(),
@@ -145,7 +148,7 @@ impl Slot {
                 // Last resort: a new compositor owns none of the textures the
                 // frontend cached (faces, the room page), so this must stay
                 // limited to a genuinely stuck renderer.
-                match Compositor::new(surface) {
+                match Compositor::new(surface, self.canvas) {
                     Ok(fresh) => {
                         *compositor = fresh;
                         self.rebuilds = self.rebuilds.saturating_add(1);
@@ -226,8 +229,13 @@ impl ApplicationHandler<()> for Slot {
         if self.gfx.is_some() {
             return;
         }
-        let built = HostSurface::new(events).and_then(|s| Compositor::new(&s).map(|c| (s, c)));
-        let (surface, mut compositor) = match built {
+        let built = HostSurface::new(events).and_then(|s| {
+            let canvas = slot::screen::boot_canvas(s.window_size());
+            slot_ui::set_canvas(canvas);
+            eprintln!("slot: host canvas {}", slot::screen::describe(canvas));
+            Compositor::new(&s, canvas).map(|c| (s, c, canvas))
+        });
+        let (surface, mut compositor, canvas) = match built {
             Ok(gfx) => gfx,
             Err(e) => {
                 eprintln!("slot: {e}");
@@ -235,6 +243,7 @@ impl ApplicationHandler<()> for Slot {
                 return;
             }
         };
+        self.canvas = canvas;
         self.frontend.upload_faces(&mut compositor);
         self.frontend
             .upload_bezel(&mut compositor, surface.window_size());

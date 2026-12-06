@@ -1,4 +1,5 @@
-use slot_gfx::{Draw, TexId, OUT_W};
+use crate::canvas::{out_w};
+use slot_gfx::{Draw, TexId};
 use slot_store::{BLUE_LIGHT_MAX, BRIGHTNESS_MAX, VOLUME_MAX};
 
 use crate::icon::icon_box;
@@ -31,7 +32,7 @@ const BAR_W: f32 = 350.0;
 const BAR_H: f32 = 2.0;
 
 pub fn badge_at(w: f32, h: f32) -> (f32, f32) {
-    (OUT_W as f32 - BADGE_MARGIN - w, (PLATE_H - h) / 2.0)
+    (out_w() as f32 - BADGE_MARGIN - w, (PLATE_H - h) / 2.0)
 }
 
 pub(crate) const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.18];
@@ -294,7 +295,7 @@ impl Hud {
     /// notification shell: a 3x24 marker, a 16px glyph, a 13px kind label, an
     /// 18px value on the right and a 2px track along the bottom.
     pub fn draw_bar_at(&self, alpha: f32, y: f32, out: &mut Vec<Draw>) {
-        let x = (OUT_W as f32 - HUD_PANEL_W) / 2.0;
+        let x = (out_w() as f32 - HUD_PANEL_W) / 2.0;
         if let Some(tex) = self.panel {
             out.push(Draw::Tex {
                 x,
@@ -418,7 +419,7 @@ impl Hud {
     /// Draw the persistent storage-card alarm with its top edge at `y`.
     pub fn draw_alarm_at(&self, y: f32, out: &mut Vec<Draw>) {
         let (w, h) = (crate::notice::NOTICE_W, crate::notice::NOTICE_H);
-        let x = (OUT_W as f32 - w) / 2.0;
+        let x = (out_w() as f32 - w) / 2.0;
         if let Some(tex) = self.alarm_face {
             out.push(Draw::Tex {
                 x,

@@ -4,7 +4,7 @@
 //! peer, a failed cartridge transfer.  It never takes input and never covers
 //! the game — five seconds and it is gone.
 
-use slot_gfx::OUT_W;
+use crate::canvas::{out_w};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
@@ -26,7 +26,7 @@ pub const NOTICE_FADE_MS: u64 = 300;
 pub const BADGE_PX: u32 = 48;
 
 pub fn notice_rect() -> (f32, f32, f32, f32) {
-    ((OUT_W as f32 - NOTICE_W) / 2.0, NOTICE_TOP, NOTICE_W, NOTICE_H)
+    ((out_w() as f32 - NOTICE_W) / 2.0, NOTICE_TOP, NOTICE_W, NOTICE_H)
 }
 
 /// 0..1 visibility for a notice that appeared at `shown` milliseconds.

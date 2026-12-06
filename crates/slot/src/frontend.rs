@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use slot_gfx::{Compositor, Draw, ScreenEffect, TexId, OUT_H, OUT_W};
+use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
@@ -1661,7 +1661,7 @@ impl Frontend {
                 self.session.app_mut().set_collection_backdrop(kind, None);
                 continue;
             };
-            let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+            let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
             self.session.app_mut().set_collection_backdrop(kind, Some(id));
         }
     }
@@ -1680,7 +1680,7 @@ impl Frontend {
             return;
         };
         crate::boot_time::mark("wallpaper decoded");
-        let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+        let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
         self.session.app_mut().set_wallpaper(id);
     }
 
@@ -1688,7 +1688,7 @@ impl Frontend {
         if !slot_gfx::framed(panel) {
             return;
         }
-        slot_ui::set_shelf_slack((OUT_W * panel.1 / panel.0).saturating_sub(OUT_H) as f32);
+        slot_ui::set_shelf_slack((slot_ui::out_w() * panel.1 / panel.0).saturating_sub(slot_ui::out_h()) as f32);
         let Some(path) = self
             .session
             .app()
@@ -2773,11 +2773,11 @@ impl Frontend {
                     let loaded = root
                         .map(|root| root.join("Overlay").join(dir).join(&name))
                         .filter(|path| path.is_file())
-                        .and_then(|path| bezel_face(&path, OUT_W, OUT_H).map(|rgba| (path, rgba)));
+                        .and_then(|path| bezel_face(&path, slot_ui::out_w(), slot_ui::out_h()).map(|rgba| (path, rgba)));
                     match loaded {
                         Some((path, rgba)) => {
                             self.fc_mask_tex =
-                                Some(compositor.create_texture(OUT_W, OUT_H, &rgba));
+                                Some(compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba));
                             self.fc_mask_tex_name = Some(key);
                             self.fc_mask_missing = false;
                             eprintln!("slot: {dir} mask {}", path.display());
@@ -3049,7 +3049,7 @@ impl Frontend {
                     let y = crate::app::TRANSFER_HEADER_Y
                         + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
-                        x: (OUT_W as f32 - w) / 2.0,
+                        x: (slot_ui::out_w() as f32 - w) / 2.0,
                         y: y.round(),
                         w,
                         h,
@@ -3504,7 +3504,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some(face) = face else {
             return;
         };
-        let x = (slot_gfx::OUT_W as f32 - face.w as f32) / 2.0;
+        let x = (slot_ui::out_w() as f32 - face.w as f32) / 2.0;
         self.draws.push(Draw::Tex {
             x,
             y: top,

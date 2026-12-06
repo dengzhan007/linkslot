@@ -1,4 +1,4 @@
-use slot_ui::{Language, about_face, AboutFields, ABOUT_H, ABOUT_W};
+use slot_ui::{about_face, about_h, about_w, AboutFields, Language};
 
 fn write(path: &str, px: &[u8], w: usize, h: usize) {
     let f = std::fs::File::create(path).unwrap();
@@ -19,7 +19,7 @@ fn render_sticker() {
         dirty: false,
         device: "Anbernic RG34XX SP",
     }, Language::ZhCn);
-    let (w, h) = (ABOUT_W as usize, ABOUT_H as usize);
+    let (w, h) = (about_w() as usize, about_h() as usize);
     write(&out, &face.rgba, w, h);
 
     if let Ok(crop) = std::env::var("SCRATCH_CROP") {

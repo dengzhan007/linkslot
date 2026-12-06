@@ -1,9 +1,10 @@
+use crate::canvas::Canvas;
 use crate::draw::{Draw, Sprites, TexId};
 use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
 use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, TURN_VERT};
-use crate::surface::{blit_rect, GfxError, Surface, OUT_H, OUT_W};
+use crate::surface::{blit_rect, GfxError, Surface};
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
@@ -16,6 +17,7 @@ struct Turn {
 }
 
 pub struct Compositor {
+    canvas: Canvas,
     fbo: gl::types::GLuint,
     tex: gl::types::GLuint,
     size: (u32, u32),
@@ -38,7 +40,7 @@ pub struct Compositor {
 }
 
 impl Compositor {
-    pub fn new(surface: &dyn Surface) -> Result<Self, GfxError> {
+    pub fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
         crate::gl::load(surface);
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
         let bezel_prog = match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
@@ -48,7 +50,14 @@ impl Compositor {
                 return Err(e);
             }
         };
-        let tex = crate::gl::texture(OUT_W, OUT_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::RGBA, None);
+        let tex = crate::gl::texture(
+            canvas.w(),
+            canvas.h(),
+            gl::NEAREST,
+            gl::CLAMP_TO_EDGE,
+            gl::RGBA,
+            None,
+        );
         let mut fbo = 0;
         unsafe {
             gl::GenFramebuffers(1, &mut fbo);
@@ -89,14 +98,14 @@ impl Compositor {
             // The passes own GL objects with their own `Drop`; if either
             // fails the already-made fbo/tex/programs have no owner yet, so
             // free them by hand before the error leaves this function.
-            let game = match GamePass::new() {
+            let game = match GamePass::new(canvas) {
                 Ok(g) => g,
                 Err(e) => {
                     Self::release(fbo, tex, blit, bezel_prog);
                     return Err(e);
                 }
             };
-            let sprites = match Sprites::new() {
+            let sprites = match Sprites::new(canvas) {
                 Ok(s) => s,
                 Err(e) => {
                     drop(game);
@@ -106,9 +115,10 @@ impl Compositor {
             };
 
             Ok(Compositor {
+                canvas,
                 fbo,
                 tex,
-                size: (OUT_W, OUT_H),
+                size: (canvas.w(), canvas.h()),
                 blit,
                 u_gain,
                 u_blit_uv,
@@ -127,6 +137,11 @@ impl Compositor {
                 turn: None,
             })
         }
+    }
+
+    /// Wide 基线的合成器：测试与"720×480 语义"用。
+    pub fn wide(surface: &dyn Surface) -> Result<Self, GfxError> {
+        Self::new(surface, Canvas::WIDE)
     }
 
     unsafe fn release(
@@ -233,7 +248,7 @@ impl Compositor {
     }
 
     pub fn fit(&mut self, window: (u32, u32)) {
-        let size = canvas_size(window);
+        let size = canvas_size(self.canvas, window);
         if size == self.size {
             return;
         }
@@ -299,7 +314,15 @@ impl Compositor {
         unsafe {
             gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
             gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
-            gl::ReadPixels(0, 0, w as i32, h as i32, gl::RGBA, gl::UNSIGNED_BYTE, buf.as_mut_ptr() as *mut std::ffi::c_void);
+            gl::ReadPixels(
+                0,
+                0,
+                w as i32,
+                h as i32,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                buf.as_mut_ptr() as *mut std::ffi::c_void,
+            );
         }
         let mut top_down = Vec::with_capacity(buf.len());
         for row in buf.chunks_exact(stride).rev() {
@@ -334,8 +357,8 @@ impl Compositor {
 
     pub fn begin_frame(&mut self) {
         self.game.set_fbo_scale(
-            self.size.0 as f32 / OUT_W as f32,
-            self.size.1 as f32 / OUT_H as f32,
+            self.size.0 as f32 / self.canvas.w() as f32,
+            self.size.1 as f32 / self.canvas.h() as f32,
         );
         unsafe {
             gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
@@ -410,8 +433,10 @@ impl Compositor {
     }
 
     fn output(&mut self, window: (u32, u32), target: gl::types::GLuint) {
-        let framed = crate::bezel::framed(window);
-        let (x, mut y, w, h) = blit_rect(window, self.shake);
+        // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
+        let native = self.canvas.is_native(window);
+        let framed = !native && self.canvas.is_wide() && crate::bezel::framed(window);
+        let (x, mut y, w, h) = blit_rect(self.canvas, window, self.shake);
         let drop = if framed {
             crate::bezel::lifted_rect(window, self.lift).1
         } else {
@@ -431,7 +456,7 @@ impl Compositor {
         let cut = self
             .split
             .filter(|_| framed && drop == 0)
-            .map(|c| (c * h as f32 / OUT_H as f32).round() as i32)
+            .map(|c| (c * h as f32 / self.canvas.h() as f32).round() as i32)
             .filter(|c| (1..h).contains(c));
         match cut {
             Some(cut) => {
@@ -453,7 +478,11 @@ impl Compositor {
             }
             None => self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]),
         }
-        let Some(bezel) = self.bezel.filter(|_| framed && self.screen > 0.0) else {
+        // 遮罩可以叠在原生画布上（SP 的整屏贴纸）；旧的"抬屏"路径仍只给 4:3 面板。
+        let Some(bezel) = self
+            .bezel
+            .filter(|_| (native || framed) && self.screen > 0.0)
+        else {
             return;
         };
         let alpha = self.screen.clamp(0.0, 1.0);
@@ -481,14 +510,21 @@ impl Compositor {
     }
 }
 
-pub fn canvas_size(window: (u32, u32)) -> (u32, u32) {
-    let (_, _, w, h) = blit_rect(window, 0.0);
+pub fn canvas_size(canvas: Canvas, window: (u32, u32)) -> (u32, u32) {
+    if canvas.is_native(window) {
+        return (canvas.w(), canvas.h());
+    }
+    let (_, _, w, h) = blit_rect(canvas, window, 0.0);
     let (w, h) = (w.max(1) as u32, h.max(1) as u32);
-    if w % OUT_W == 0 && h % OUT_H == 0 && w / OUT_W == h / OUT_H {
-        (OUT_W, OUT_H)
+    if w % canvas.w() == 0 && h % canvas.h() == 0 && w / canvas.w() == h / canvas.h() {
+        (canvas.w(), canvas.h())
     } else {
         (w, h)
     }
+}
+
+pub fn canvas_size_wide(window: (u32, u32)) -> (u32, u32) {
+    canvas_size(Canvas::WIDE, window)
 }
 
 impl Drop for Compositor {

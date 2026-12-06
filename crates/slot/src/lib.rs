@@ -67,6 +67,7 @@ pub mod room;
 pub mod root;
 mod rom_index;
 pub mod rom_id;
+pub mod screen;
 pub mod session;
 pub mod state_writer;
 pub mod storage_test;

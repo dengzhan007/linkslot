@@ -8,9 +8,9 @@
 //! adding new GPU primitives; the confirmation dialog is stamped on top of the
 //! same face.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::menu_icon;
 use crate::plate::{
@@ -21,8 +21,13 @@ use crate::service_dialog::{service_confirm_face, ServiceConfirmView};
 use crate::switch_style as sw;
 use crate::text;
 
-pub const PAGE_W: f32 = OUT_W as f32;
-pub const PAGE_H: f32 = OUT_H as f32;
+pub fn page_w() -> f32 {
+    out_w() as f32
+}
+
+pub fn page_h() -> f32 {
+    out_h() as f32
+}
 const SIDE: f32 = 24.0;
 const CONTENT_W: f32 = 672.0;
 const TITLE_PX: f32 = 24.0;
@@ -370,7 +375,7 @@ fn chip(face: &mut UndoFace, x: f32, y: f32, label: &str, tone: ServiceTone) {
 }
 
 fn header(face: &mut UndoFace, view: &ServiceView, lang: Language) {
-    fill(face, 0.0, 0.0, PAGE_W, 2.0, accent4());
+    fill(face, 0.0, 0.0, page_w(), 2.0, accent4());
 
     let title = view.title.to_uppercase();
     kb::draw_left(
@@ -1078,7 +1083,7 @@ fn footer(face: &mut UndoFace, view: &ServiceView, lang: Language) {
 }
 
 pub fn service_page_face(view: &ServiceView, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     header(&mut face, view, lang);
     tabs(&mut face, view);
     section(&mut face, view);

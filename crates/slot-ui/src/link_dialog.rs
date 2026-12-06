@@ -2,29 +2,29 @@
 //! confirmations.  They are drawn over a dimmed picture, so the alpha channel
 //! is part of the texture rather than a solid full-screen face.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
 use crate::plate::{draw_hint_bar, HintCap, UndoFace};
 use crate::switch_style as sw;
-use slot_gfx::{OUT_H, OUT_W};
 
 const DIALOG_W: f32 = 560.0;
 const DIALOG_H: f32 = 300.0;
 
 fn face(title: &str, heading: &str, body: &str, confirm: &str, cancel: &str) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
+    let mut face = kb::blank(out_w(), out_h(), [0, 0, 0, 0]);
     kb::fill(
         &mut face,
         0.0,
         0.0,
-        OUT_W as f32,
-        OUT_H as f32,
+        out_w() as f32,
+        out_h() as f32,
         [0, 0, 0, 168],
     );
 
-    let x = ((OUT_W as f32 - DIALOG_W) / 2.0).round();
-    let y = ((OUT_H as f32 - DIALOG_H) / 2.0).round();
+    let x = ((out_w() as f32 - DIALOG_W) / 2.0).round();
+    let y = ((out_h() as f32 - DIALOG_H) / 2.0).round();
     sw::fill_round(
         &mut face,
         x,
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn the_end_link_dialog_is_full_size_and_has_a_card() {
         let confirm = end_link(Language::ZhCn);
-        assert_eq!((confirm.w, confirm.h), (OUT_W, OUT_H));
+        assert_eq!((confirm.w, confirm.h), (out_w(), out_h()));
         assert!(
             confirm
                 .rgba
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn the_cart_delete_dialog_is_full_size_and_has_a_card() {
         let confirm = cart_delete(Language::ZhCn);
-        assert_eq!((confirm.w, confirm.h), (OUT_W, OUT_H));
+        assert_eq!((confirm.w, confirm.h), (out_w(), out_h()));
         assert!(
             confirm
                 .rgba
@@ -222,12 +222,12 @@ mod tests {
     #[test]
     fn the_dialog_ends_in_a_keycap_bar() {
         let face = end_link(Language::ZhCn);
-        let top = ((OUT_H - DIALOG_H as u32) / 2 + 250) as usize;
+        let top = ((out_h() - DIALOG_H as u32) / 2 + 250) as usize;
         let ink = sw::ink();
         let mut caps = 0;
         for y in top..top + 24 {
-            for x in 0..OUT_W as usize {
-                let at = (y * OUT_W as usize + x) * 4;
+            for x in 0..out_w() as usize {
+                let at = (y * out_w() as usize + x) * 4;
                 if face.rgba[at] == ink[0] && face.rgba[at + 1] == ink[1] && face.rgba[at + 3] > 0 {
                     caps += 1;
                 }

@@ -120,7 +120,7 @@ fn power_on_a_dozing_device_brings_the_screen_back_before_the_menu() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);

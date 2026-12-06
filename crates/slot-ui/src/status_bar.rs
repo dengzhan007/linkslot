@@ -5,14 +5,14 @@
 //! to sync and X for letter search on the left, long-press A to restart the
 //! selected game on the right.
 
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::out_w;
+use slot_gfx::{Draw, TexId};
 use slot_model::Battery;
 
 use crate::battery::{draw_gauge, gauge_width, GAUGE_H};
 use crate::cart::CartFace;
 use crate::footer::{draw_printed, Printed};
 use crate::plate::{hint_quad, HINT_EDGE, HINT_GAP, HINT_H};
-use crate::slot_chrome::MOUTH_H;
 
 /// Height of the header band at the top of the shelf.
 pub const STATUS_H: f32 = 36.0;
@@ -54,7 +54,7 @@ impl StatusBar {
             });
         }
         let gauge = gauge_width(self.percent);
-        let battery_x = OUT_W as f32 - STATUS_MARGIN - gauge;
+        let battery_x = out_w() as f32 - STATUS_MARGIN - gauge;
         let gauge_y = y + 7.0;
         draw_gauge(battery_x, gauge_y, self.battery, self.percent, self.bolt, out);
         if let Some((tex, w, h)) = self.wifi {
@@ -76,14 +76,14 @@ impl StatusBar {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
+            w: out_w() as f32,
             h: STATUS_H,
             colour: BAR,
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: STATUS_H - 1.0,
-            w: OUT_W as f32,
+            w: out_w() as f32,
             h: 1.0,
             colour: BAR_EDGE,
         });
@@ -92,7 +92,7 @@ impl StatusBar {
         draw_printed(STATUS_MARGIN, text_y, self.clock, out);
 
         let gauge = gauge_width(self.percent);
-        let battery_x = OUT_W as f32 - STATUS_MARGIN - gauge;
+        let battery_x = out_w() as f32 - STATUS_MARGIN - gauge;
         draw_gauge(
             battery_x,
             (STATUS_H - GAUGE_H) / 2.0,
@@ -119,7 +119,7 @@ impl StatusBar {
 /// Draw the shelf's bottom key legend: `left` hugs the left case margin and
 /// `right` is right-aligned to the right one.
 pub fn draw_shelf_legend(left: &[(TexId, u32)], right: &[(TexId, u32)], out: &mut Vec<Draw>) {
-    let y = OUT_H as f32 - MOUTH_H + (MOUTH_H - HINT_H as f32) / 2.0;
+    let y = crate::layout::chrome().hint_top;
     let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
 
     let mut x = STATUS_MARGIN;
@@ -130,7 +130,7 @@ pub fn draw_shelf_legend(left: &[(TexId, u32)], right: &[(TexId, u32)], out: &mu
 
     let total: f32 = right.iter().map(|(_, w)| seen(*w)).sum::<f32>()
         + HINT_GAP * right.len().saturating_sub(1) as f32;
-    let mut x = OUT_W as f32 - STATUS_MARGIN - total;
+    let mut x = out_w() as f32 - STATUS_MARGIN - total;
     for (tex, w) in right {
         out.push(hint_quad(x, y, *w as f32, Some(*tex)));
         x += seen(*w) + HINT_GAP;

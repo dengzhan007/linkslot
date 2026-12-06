@@ -2,7 +2,8 @@
 //! for intermediate passes and viewport size for the last pass. Filtering
 //! inherits Slot's nearest-neighbour default; no per-pass override is applied.
 use crate::gl::{texture, uniform_location};
-use crate::surface::{GfxError, OUT_H, OUT_W};
+use crate::canvas::Canvas;
+use crate::surface::GfxError;
 
 const SOURCES: [&str; 4] = [
     include_str!("../assets/four-pass/gba-color.glsl"),
@@ -72,15 +73,16 @@ pub struct FourPass {
     vbo: u32,
     vao: u32,
     size: (u32, u32),
+    canvas: Canvas,
 }
 
 impl FourPass {
-    pub fn new(w: u32, h: u32) -> Result<Self, GfxError> {
+    pub fn new(canvas: Canvas, w: u32, h: u32) -> Result<Self, GfxError> {
         #[cfg(feature = "test-support")]
         if std::env::var_os("SLOT_TEST_FOUR_PASS_ERROR").is_some() {
             return Err(GfxError::Shader("injected QA failure".into()));
         }
-        let mut this = Self { programs: Vec::new(), textures: [0;2], fbos: [0;2], vbo: 0, vao: 0, size: (w, h) };
+        let mut this = Self { programs: Vec::new(), textures: [0;2], fbos: [0;2], vbo: 0, vao: 0, size: (w, h), canvas };
         for src in SOURCES {
             // The presets are written for RetroArch's shader preprocessor: its
             // `#pragma parameter "…"` lines are not GLSL, and a driver rejects
@@ -137,8 +139,8 @@ impl FourPass {
                     gl::BindFramebuffer(gl::FRAMEBUFFER, target as u32);
                     gl::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
                     let [x,y,w,h] = rect;
-                    ([w * viewport[2] as f32 / OUT_W as f32, h * viewport[3] as f32 / OUT_H as f32],
-                     [2.0*w/OUT_W as f32,0.0,0.0,0.0, 0.0,-2.0*h/OUT_H as f32,0.0,0.0, 0.0,0.0,1.0,0.0, 2.0*x/OUT_W as f32-1.0,1.0-2.0*y/OUT_H as f32,0.0,1.0])
+                    ([w * viewport[2] as f32 / self.canvas.w() as f32, h * viewport[3] as f32 / self.canvas.h() as f32],
+                     [2.0*w/self.canvas.w() as f32,0.0,0.0,0.0, 0.0,-2.0*h/self.canvas.h() as f32,0.0,0.0, 0.0,0.0,1.0,0.0, 2.0*x/self.canvas.w() as f32-1.0,1.0-2.0*y/self.canvas.h() as f32,0.0,1.0])
                 } else {
                     gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbos[i % 2]);
                     gl::Viewport(0, 0, src_w as i32, src_h as i32);

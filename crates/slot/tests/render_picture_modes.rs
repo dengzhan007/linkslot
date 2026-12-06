@@ -134,7 +134,7 @@ fn l_fills_the_panel_and_r_gives_back_the_centred_picture() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
 

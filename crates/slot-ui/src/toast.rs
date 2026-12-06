@@ -1,4 +1,4 @@
-use slot_gfx::OUT_W;
+use crate::canvas::{out_w};
 use slot_i18n::Language;
 use slot_store::GbPalette;
 
@@ -424,13 +424,13 @@ fn setting(_toast: Toast) -> Setting {
 pub fn toast_rect(toast: Toast) -> (f32, f32, f32, f32) {
     let (w, h) = toast_box(toast);
     let (w, h) = (w as f32, h as f32);
-    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+    ((out_w() as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
 
 /// The storage-card alarm: a persistent large notification in the top stack.
 pub fn alarm_rect() -> (f32, f32, f32, f32) {
     let (w, h) = (crate::notice::NOTICE_W, crate::notice::NOTICE_H);
-    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+    ((out_w() as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
 
 const TOAST_PAD: u32 = 9;

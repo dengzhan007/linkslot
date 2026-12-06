@@ -1,4 +1,5 @@
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw, TexId};
 use slot_store::Cart;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -19,9 +20,9 @@ pub fn playtime_plate(cart: (f32, f32, f32, f32), face: (u32, u32)) -> (f32, f32
     let w = face.0 as f32 + 2.0 * PLAYTIME_PAD;
     let h = face.1 as f32 + 2.0 * PLAYTIME_PAD;
     let min_x = STATUS_MARGIN;
-    let max_x = (OUT_W as f32 - STATUS_MARGIN - w).max(min_x);
+    let max_x = (out_w() as f32 - STATUS_MARGIN - w).max(min_x);
     let x = (cart_x + cart_w / 2.0 - w / 2.0).clamp(min_x, max_x);
-    let mouth_top = OUT_H as f32 - MOUTH_H;
+    let mouth_top = out_h() as f32 - MOUTH_H;
     let max_y = (mouth_top - PLAYTIME_MOUTH_GAP - h).max(STATUS_H + 4.0);
     let y = (cart_y + cart_h + PLAYTIME_GAP).min(max_y);
     (x, y, w, h)
@@ -33,7 +34,9 @@ const SIDE_ALPHA: f32 = 0.55;
 
 /// Kept for callers/tests that describe the shelf's resting foot.  The shelf
 /// itself uses `foot_y`; this is the no-slack GBA foot.
-pub const SHELF_CART_FOOT: f32 = (OUT_H as f32 + CART_H as f32) / 2.0;
+pub fn shelf_cart_foot() -> f32 {
+    (out_h() as f32 + CART_H as f32) / 2.0
+}
 
 /// Compatibility wrapper for the v1.0.50 `display_box` spelling.
 pub fn display_box(platform: slot_store::Platform) -> (f32, f32) {
@@ -52,14 +55,14 @@ fn raise() -> f32 {
 }
 
 pub fn panel_middle_y() -> f32 {
-    OUT_H as f32 / 2.0 + raise()
+    out_h() as f32 / 2.0 + raise()
 }
 
 pub fn rest_y(h: f32) -> f32 {
     let y = if h > CART_H as f32 {
-        (OUT_H as f32 - MOUTH_H - h) / 2.0
+        (out_h() as f32 - MOUTH_H - h) / 2.0
     } else {
-        (OUT_H + CART_H) as f32 / 2.0 - h
+        (out_h() + CART_H) as f32 / 2.0 - h
     };
     y - raise()
 }
@@ -377,7 +380,7 @@ impl Shelf {
         };
         let offset = target - scroll;
         let scale = shrink(offset);
-        (OUT_W as f32 / 2.0 + offset * w - w * scale / 2.0, scale)
+        (out_w() as f32 / 2.0 + offset * w - w * scale / 2.0, scale)
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -461,8 +464,8 @@ impl Shelf {
             let (cw, ch) = cart_box(cart.platform);
             let (w, h) = (cw as f32 * scale, ch as f32 * scale);
             let away = offset.signum() * (1.0 + offset.abs());
-            let x = OUT_W as f32 / 2.0 + offset * cw as f32 - w / 2.0 + away * PART * recede;
-            if x + w <= 0.0 || x >= OUT_W as f32 || alpha <= 0.0 {
+            let x = out_w() as f32 / 2.0 + offset * cw as f32 - w / 2.0 + away * PART * recede;
+            if x + w <= 0.0 || x >= out_w() as f32 || alpha <= 0.0 {
                 continue;
             }
             let x = x + shake;

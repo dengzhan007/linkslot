@@ -1,4 +1,5 @@
 mod bezel;
+mod canvas;
 mod draw;
 #[cfg(unix)]
 mod fbdev;
@@ -20,10 +21,11 @@ mod surface;
 mod system;
 
 pub use bezel::{framed, lifted_rect, screen_rect};
+pub use canvas::{Canvas, Class};
 pub use draw::{Draw, TexId};
 #[cfg(unix)]
 pub use fbdev::FbdevSurface;
-pub use fbo::{canvas_size, Compositor, BACKDROP};
+pub use fbo::{canvas_size, canvas_size_wide, Compositor, BACKDROP};
 pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
 #[cfg(target_os = "macos")]
 pub use headless::HeadlessSurface;
@@ -32,9 +34,14 @@ pub use host::HostSurface;
 pub use lcd3x::{lcd3x_factors, lcd3x_mask, ScreenEffect};
 pub use panel::{egl_error, panel_mode, panel_size};
 pub use pipeline::WHOLE_TEXTURE;
-pub use power::{screen_brightness, screen_scale, screen_width};
+pub use power::{
+    screen_brightness, screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width,
+};
 pub use surface::{
-    blit_rect, blit_rect_fit, fit_rect, fit_scale, rotate_ccw, rotate_cw, GfxError, Surface, OUT_H,
+    blit_rect, blit_rect_fit, blit_rect_fit_wide, blit_rect_wide, fit_rect, fit_rect_wide,
+    fit_scale, fit_scale_wide, output, rotate_ccw, rotate_cw, GfxError, Output, Surface, OUT_H,
     OUT_W,
 };
-pub use system::{base_rect, base_rect_fit, scale_for};
+pub use system::{
+    base_rect, base_rect_fit, base_rect_fit_wide, base_rect_wide, scale_for, scale_for_wide,
+};

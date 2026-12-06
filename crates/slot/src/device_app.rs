@@ -84,7 +84,10 @@ pub fn run() {
         }
     };
     slot::boot_time::mark("surface");
-    let mut compositor = match Compositor::new(&surface) {
+    let panel = surface.window_size();
+    let canvas = slot::screen::boot_canvas(panel);
+    slot_ui::set_canvas(canvas);
+    let mut compositor = match Compositor::new(&surface, canvas) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("slot: {e}");
@@ -92,15 +95,18 @@ pub fn run() {
         }
     };
     slot::boot_time::mark("compositor");
-    let panel = surface.window_size();
     let turned = panel.0 < panel.1;
     let window = if turned { (panel.1, panel.0) } else { panel };
     let ccw = std::env::var("SLOT_ROTATE")
         .map(|v| v.trim().eq_ignore_ascii_case("ccw"))
         .unwrap_or(false);
     eprintln!(
-        "slot: panel {}x{}, canvas {}x{}, turned {turned}, ccw {ccw}",
-        panel.0, panel.1, window.0, window.1
+        "slot: panel {}x{}, window {}x{}, canvas {}, turned {turned}, ccw {ccw}",
+        panel.0,
+        panel.1,
+        window.0,
+        window.1,
+        slot::screen::describe(canvas)
     );
     if turned {
         if let Err(e) = compositor.set_panel_turn(panel, ccw) {

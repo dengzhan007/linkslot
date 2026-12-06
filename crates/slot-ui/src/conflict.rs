@@ -7,7 +7,7 @@
 //! ([`ConflictView`]); [`conflict_face`] rasterises the whole 720×480 page in
 //! one go so the frontend can upload and draw a single opaque texture.
 
-use slot_gfx::{OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
@@ -174,7 +174,9 @@ pub const TAB_UNDERLINE_Y: f32 = 52.0;
 pub const TITLE_Y: f32 = 64.0;
 pub const CONTENT_Y: f32 = 118.0;
 pub const CARD_X: f32 = 36.0;
-pub const CARD_W: f32 = OUT_W as f32 - 2.0 * CARD_X;
+pub fn card_w() -> f32 {
+    out_w() as f32 - 2.0 * CARD_X
+}
 /// Mixed-direction hint, always visible on the "全部" page (§7.7).
 pub fn mixed_hint(lang: Language) -> &'static str {
     slot_i18n::t(lang, "device.quick.conflict.mixed_hint")
@@ -190,7 +192,7 @@ const SIDE: f32 = CARD_X;
 /// Rasterise the whole conflict screen.  The face is opaque: the shelf behind
 /// must never show through a conflict page.
 pub fn conflict_face(view: &ConflictView, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
         let x = 48.0;
     let y = 32.0;
     let w = 624.0;
@@ -441,7 +443,7 @@ fn draw_tabs(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         px,
         11.0,
         ink.max(1.0),
-        OUT_W as f32 - SIDE - ink,
+        out_w() as f32 - SIDE - ink,
         TAB_Y,
         TAB_H,
         sw::ink_dim(),
@@ -456,7 +458,7 @@ fn draw_title(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         view.page.title(lang),
         26.0,
         16.0,
-        OUT_W as f32 - 2.0 * SIDE - 180.0,
+        out_w() as f32 - 2.0 * SIDE - 180.0,
         SIDE + 16.0,
         TITLE_Y,
         32.0,
@@ -475,7 +477,7 @@ fn draw_title(face: &mut UndoFace, view: &ConflictView, lang: Language) {
             &subtitle,
             16.0,
             11.0,
-            OUT_W as f32 - 2.0 * SIDE,
+            out_w() as f32 - 2.0 * SIDE,
             SIDE + 16.0,
             TITLE_Y + 32.0,
             20.0,
@@ -503,7 +505,7 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         } else {
             sav_accent()
         };
-        card(face, SIDE, y, CARD_W, 118.0, accent, false);
+        card(face, SIDE, y, card_w(), 118.0, accent, false);
         let Some(unit) = view.unit(page) else {
             kb::draw_box(
                 face,
@@ -530,7 +532,7 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
             sw::ink(),
         );
         let text_x = SIDE + 22.0;
-        let text_w = CARD_W - 250.0;
+        let text_w = card_w() - 250.0;
         kb::draw_left(
             face,
             &unit.cloud_line,
@@ -553,8 +555,8 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
             22.0,
             sw::ink_dim(),
         );
-        direction_art(face, SIDE + CARD_W - 150.0, y + 16.0, view.direction, accent);
-        let label_x = SIDE + CARD_W - 190.0;
+        direction_art(face, SIDE + card_w() - 150.0, y + 16.0, view.direction, accent);
+        let label_x = SIDE + card_w() - 190.0;
         kb::draw_box(
             face,
             view.direction.label(lang),
@@ -570,7 +572,7 @@ fn draw_all_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
 }
 
 fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
-    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, state_accent(), true);
+    card(face, SIDE, CONTENT_Y, card_w(), 196.0, state_accent(), true);
     let y = CONTENT_Y;
     kb::draw_left(
         face,
@@ -584,7 +586,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         sw::ink(),
     );
     if let Some(unit) = &view.state {
-        let text_w = CARD_W - 250.0;
+        let text_w = card_w() - 250.0;
         kb::draw_left(
             face,
             &unit.cloud_line,
@@ -615,7 +617,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
             11.0,
             SIDE,
             y,
-            CARD_W,
+            card_w(),
             196.0,
             sw::ink_dim(),
         );
@@ -633,7 +635,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
     );
     direction_art(
         face,
-        SIDE + CARD_W - 150.0,
+        SIDE + card_w() - 150.0,
         y + 30.0,
         view.direction,
         state_accent(),
@@ -643,7 +645,7 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         view.direction.label(lang),
         15.0,
         10.0,
-        SIDE + CARD_W - 200.0,
+        SIDE + card_w() - 200.0,
         y + 154.0,
         160.0,
         24.0,
@@ -652,11 +654,11 @@ fn draw_state_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
 }
 
 fn draw_sav_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
-    card(face, SIDE, CONTENT_Y, CARD_W, 196.0, sav_accent(), true);
+    card(face, SIDE, CONTENT_Y, card_w(), 196.0, sav_accent(), true);
     let y = CONTENT_Y;
     draw_sav_icon(face, SIDE + 24.0, y + 36.0);
     let text_x = SIDE + 172.0;
-    let text_w = CARD_W - 350.0;
+    let text_w = card_w() - 350.0;
     kb::draw_left(
         face,
         slot_i18n::t(lang, "device.quick.conflict.tab_sav"),
@@ -717,7 +719,7 @@ fn draw_sav_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
     );
     direction_art(
         face,
-        SIDE + CARD_W - 150.0,
+        SIDE + card_w() - 150.0,
         y + 30.0,
         view.direction,
         sav_accent(),
@@ -727,7 +729,7 @@ fn draw_sav_page(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         view.direction.label(lang),
         15.0,
         10.0,
-        SIDE + CARD_W - 200.0,
+        SIDE + card_w() - 200.0,
         y + 154.0,
         160.0,
         24.0,
@@ -804,7 +806,7 @@ fn draw_hint(face: &mut UndoFace, view: &ConflictView, lang: Language) {
         HintCap::Key("B"),
         slot_i18n::t(lang, "device.quick.conflict.key_give_up"),
     ));
-    draw_hint_bar(face, SIDE, OUT_H as f32 - 46.0, CARD_W, &hints);
+    draw_hint_bar(face, SIDE, out_h() as f32 - 46.0, card_w(), &hints);
 }
 
 // ---------------------------------------------------------------------------

@@ -168,7 +168,7 @@ fn sfc_fc_and_md_fill_the_height_only_in_stretch() {
 
 #[test]
 fn the_sfc_fill_keeps_the_aspect_without_top_or_bottom_bars() {
-    let (x, y, w, h) = slot_gfx::base_rect_fit(256, 224);
+    let (x, y, w, h) = slot_gfx::base_rect_fit_wide(256, 224);
     assert!((y - 0.0).abs() < 1e-4, "top bar survived: {y}");
     assert!((h - 480.0).abs() < 1e-4, "height is {h}");
     assert!(

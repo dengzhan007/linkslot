@@ -1,0 +1,140 @@
+//! 锚点表：每个画幅的排版基准线。
+//!
+//! v1.2.0 的三种画幅只有几条基准线不同（设计 D9）：顶部状态栏、书架地板、
+//! 卡带脚线、插槽带、底部提示带。把这些数值集中在一张表里，屏幕代码只问
+//! "脚线在哪"，不再自己算 `out_h() - 58`。
+//!
+//! **Wide 列逐值照抄 v1.1.34 的表达式**，这是"720×480 零回归"的硬约束
+//! （设计 D5）：表里的数字改了，金标就该报警。
+
+use crate::canvas::{canvas, Class};
+
+/// 一条画幅的全部排版基准线（单位：画布像素）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chrome {
+    /// 顶部状态栏高度。
+    pub status_h: f32,
+    /// 书架地板（可放卡带的区域）上沿。
+    pub stage_top: f32,
+    /// 卡带脚线：CART_H 高的卡带底边落在这里。
+    pub cart_foot: f32,
+    /// 插槽带顶边。
+    pub mouth_top: f32,
+    /// 插槽带高度。
+    pub mouth_h: f32,
+    /// 底部键位提示行顶边。
+    pub hint_top: f32,
+}
+
+/// Wide 基线（720×480）。数值 = v1.1.34 的表达式，不许改（D5）。
+pub const WIDE: Chrome = Chrome {
+    status_h: 36.0,
+    stage_top: 92.0,
+    cart_foot: (480.0 + 202.0) / 2.0,
+    mouth_top: 480.0 - 58.0,
+    mouth_h: 58.0,
+    hint_top: 480.0 - 58.0 + (58.0 - 24.0) / 2.0,
+};
+
+/// 640×480：高度与 Wide 相同，y 轴一个数都不动（设计 D4）。
+pub const STANDARD: Chrome = Chrome {
+    status_h: 36.0,
+    stage_top: 92.0,
+    cart_foot: 341.0,
+    mouth_top: 422.0,
+    mouth_h: 58.0,
+    hint_top: 439.0,
+};
+
+/// 720×720（S2 贴底版，设计 §5.3）：插槽带贴着卡带脚线，多出的 240px
+/// 分给上方地板和下方的"机壳"暗部。
+pub const SQUARE: Chrome = Chrome {
+    status_h: 36.0,
+    stage_top: 96.0,
+    cart_foot: 560.0,
+    mouth_top: 568.0,
+    mouth_h: 58.0,
+    hint_top: 636.0,
+};
+
+/// 当前画布的锚点表。
+pub fn chrome() -> &'static Chrome {
+    match canvas().class() {
+        Class::Wide => &WIDE,
+        Class::Standard => &STANDARD,
+        Class::Square => &SQUARE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{set_canvas, with_canvas, Canvas};
+
+    #[test]
+    fn the_wide_table_is_the_historical_layout() {
+        // 这些等式就是 v1.1.34 的代码本身。
+        assert_eq!(WIDE.status_h, 36.0);
+        assert_eq!(WIDE.stage_top, 92.0);
+        assert_eq!(WIDE.cart_foot, 341.0);
+        assert_eq!(WIDE.mouth_top, 422.0);
+        assert_eq!(WIDE.mouth_h, 58.0);
+        assert_eq!(WIDE.hint_top, 439.0);
+    }
+
+    #[test]
+    fn the_standard_table_keeps_every_vertical_anchor() {
+        // 640×480 与 720×480 同高：y 轴不动是设计 D4 的核心。
+        assert_eq!(STANDARD, WIDE);
+    }
+
+    #[test]
+    fn the_square_table_keeps_the_cart_above_the_slot() {
+        assert!(
+            SQUARE.cart_foot <= SQUARE.mouth_top,
+            "cart overlaps the slot"
+        );
+        assert!(SQUARE.mouth_top + SQUARE.mouth_h <= 720.0);
+        assert!(SQUARE.hint_top >= SQUARE.mouth_top);
+        assert!(SQUARE.status_h < SQUARE.stage_top);
+        assert!(SQUARE.stage_top < SQUARE.cart_foot);
+        // 多出来的 240 px 至少要有一半落在卡带上方，方屏不该只把内容顶在角落。
+        assert!(SQUARE.cart_foot - SQUARE.status_h >= 480.0);
+    }
+
+    #[test]
+    fn every_canvas_gets_its_own_table() {
+        with_canvas(Canvas::WIDE, || assert_eq!(chrome(), &WIDE));
+        with_canvas(Canvas::STANDARD, || assert_eq!(chrome(), &STANDARD));
+        with_canvas(Canvas::SQUARE, || assert_eq!(chrome(), &SQUARE));
+        assert_eq!(
+            crate::canvas::out_h(),
+            480,
+            "the thread canvas was restored"
+        );
+    }
+
+    #[test]
+    fn every_anchor_lands_inside_its_own_canvas() {
+        for canvas in Canvas::ALL {
+            with_canvas(canvas, || {
+                let c = chrome();
+                let h = canvas.h() as f32;
+                let w = canvas.w() as f32;
+                assert!(c.status_h > 0.0 && c.status_h < h, "{canvas}");
+                assert!(c.stage_top < c.cart_foot, "{canvas}");
+                assert!(c.mouth_top + c.mouth_h <= h, "{canvas}");
+                assert!(c.hint_top + 24.0 <= h, "{canvas}");
+                assert!(c.stage_top < h && w > 0.0, "{canvas}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_tables_follow_the_thread_canvas() {
+        set_canvas(Canvas::SQUARE);
+        assert_eq!(chrome().mouth_top, 568.0);
+        set_canvas(Canvas::WIDE);
+        assert_eq!(chrome().mouth_top, 422.0);
+    }
+}

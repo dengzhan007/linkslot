@@ -1,9 +1,10 @@
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 use slot_store::{Device, GbPalette};
 
 use slot_store::{Platform, ResumeKind};
 
-use crate::draw::{Draw, TexId, OUT_H, OUT_W};
+use crate::draw::{Draw, TexId};
 use crate::plate::{hint_face_sized, UndoFace};
 use crate::power_menu::{MENU_H, MENU_PAD, MENU_PX};
 use crate::switch_style;
@@ -1579,7 +1580,7 @@ fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32, height
     };
     // Long labels shrink instead of being special-cased per language: English
     // strings are routinely wider than the Chinese they replace.
-    let layout = text::fit(font, label, OUT_W as f32, 1, px, min_px);
+    let layout = text::fit(font, label, out_w() as f32, 1, px, min_px);
     let set = layout
         .lines
         .iter()
@@ -1658,9 +1659,9 @@ pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
 /// Old warm menu ground: warm charcoal top fading into a darker foot.
 pub fn quick_background_face() -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
     for px in face.rgba.chunks_exact_mut(4) {
         px.copy_from_slice(&switch_style::bg());
@@ -1710,8 +1711,8 @@ impl QuickMenu<'_> {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: out_w() as f32,
+            h: out_h() as f32,
             colour: colour(switch_style::bg()),
         });
         if let Some(faces) = self.faces {
@@ -1721,7 +1722,7 @@ impl QuickMenu<'_> {
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: out_w() as f32 - 56.0,
             h: 1.0,
             colour: colour(switch_style::surface_border()),
         });
@@ -1747,7 +1748,7 @@ impl QuickMenu<'_> {
         push(
             out,
             meta_tex,
-            OUT_W as f32 - 32.0 - meta_w as f32,
+            out_w() as f32 - 32.0 - meta_w as f32,
             50.0,
             meta_w,
             meta_h,
@@ -1847,7 +1848,7 @@ impl QuickMenu<'_> {
         push(
             out,
             close_tex,
-            OUT_W as f32 - 28.0 - close_w as f32,
+            out_w() as f32 - 28.0 - close_w as f32,
             legend_y,
             close_w,
             LEGEND_H,

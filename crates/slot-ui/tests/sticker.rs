@@ -1,5 +1,5 @@
 use slot_ui::{switch_style as sw, Language,
-    about_face, about_lines, thanks_lines, AboutFields, ABOUT_H, ABOUT_W, AUTHOR, CONTRIBUTOR,
+    about_face, about_h, about_w, about_lines, thanks_lines, AboutFields, AUTHOR, CONTRIBUTOR,
     PROJECT_URL, TESTER,
 };
 
@@ -55,7 +55,7 @@ fn the_old_sticker_and_barcode_content_is_gone() {
 #[test]
 fn the_about_face_is_full_screen_and_has_the_switch_header() {
     let face = about_face(&fields(), Language::ZhCn);
-    assert_eq!((face.w, face.h), (ABOUT_W, ABOUT_H));
+    assert_eq!((face.w, face.h), (about_w(), about_h()));
     let pixel = |x: u32, y: u32| -> [u8; 3] {
         let at = ((y * face.w + x) * 4) as usize;
         [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2]]
@@ -78,5 +78,5 @@ fn a_missing_build_value_does_not_panic() {
         dirty: true,
         device: "未知设备",
     }, Language::ZhCn);
-    assert_eq!((face.w, face.h), (ABOUT_W, ABOUT_H));
+    assert_eq!((face.w, face.h), (about_w(), about_h()));
 }

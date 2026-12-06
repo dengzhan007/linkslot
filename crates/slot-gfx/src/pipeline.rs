@@ -1,8 +1,9 @@
+use crate::canvas::Canvas;
 use crate::lcd3x::ScreenEffect;
 use crate::power::screen_brightness;
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
-use crate::surface::{GfxError, OUT_H, OUT_W};
+use crate::surface::GfxError;
 
 pub const WHOLE_TEXTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
@@ -17,6 +18,7 @@ pub struct GamePass {
     src_w: u32,
     src_h: u32,
     scale: u32,
+    canvas: Canvas,
     u_rect: gl::types::GLint,
     u_bright: gl::types::GLint,
     u_uv: gl::types::GLint,
@@ -37,7 +39,7 @@ pub struct GamePass {
 }
 
 impl GamePass {
-    pub fn new() -> Result<Self, GfxError> {
+    pub fn new(canvas: Canvas) -> Result<Self, GfxError> {
         let prog = crate::shaders::program(RECT_VERT, GAME_FRAG)?;
         let (src_w, src_h) = (DEFAULT_SRC_W, DEFAULT_SRC_H);
         let game = crate::gl::texture(src_w, src_h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
@@ -60,8 +62,8 @@ impl GamePass {
             );
             gl::Uniform2f(
                 crate::gl::uniform_location(prog, "u_target"),
-                OUT_W as f32,
-                OUT_H as f32,
+                canvas.w() as f32,
+                canvas.h() as f32,
             );
             u_rect = crate::gl::uniform_location(prog, "u_rect");
             u_bright = crate::gl::uniform_location(prog, "u_bright");
@@ -78,7 +80,7 @@ impl GamePass {
             game,
             src_w,
             src_h,
-            scale: crate::system::scale_for(src_w, src_h),
+            scale: crate::system::scale_for(canvas, src_w, src_h),
             u_rect,
             u_bright,
             u_uv,
@@ -86,6 +88,7 @@ impl GamePass {
             u_paper_size,
             u_fbo,
             fbo_scale: [1.0, 1.0],
+            canvas,
             u_pic,
             pic: WHOLE_TEXTURE,
             paper,
@@ -110,7 +113,7 @@ impl GamePass {
         self.game = game;
         self.src_w = w;
         self.src_h = h;
-        self.scale = crate::system::scale_for(w, h);
+        self.scale = crate::system::scale_for(self.canvas, w, h);
         // four-pass 的中间帧缓冲也是按旧画布建的，必须让它下次按新尺寸重建，
         // 否则新机种会被裁进旧 FBO。
         self.four_pass = std::cell::OnceCell::new();
@@ -225,21 +228,25 @@ impl GamePass {
         let (x, y, w, h) = if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
         } else if self.fit {
-            crate::power::screen_rect_fit(self.src_w, self.src_h, self.power)
+            crate::power::screen_rect_fit(self.canvas, self.src_w, self.src_h, self.power)
         } else {
-            crate::power::screen_rect(self.src_w, self.src_h, self.power)
+            crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };
         if self.effect == ScreenEffect::FourPass && self.power > 0.0 {
             let chain = self.four_pass.get_or_init(|| {
                 eprintln!("slot: four-pass: initializing on first use");
-                crate::four_pass::FourPass::new(self.src_w, self.src_h).map_err(|err| {
-                    let message = err.to_string();
-                    eprintln!("slot: four-pass: unavailable; using unfiltered picture: {message}");
-                    message
-                })
+                crate::four_pass::FourPass::new(self.canvas, self.src_w, self.src_h).map_err(
+                    |err| {
+                        let message = err.to_string();
+                        eprintln!(
+                            "slot: four-pass: unavailable; using unfiltered picture: {message}"
+                        );
+                        message
+                    },
+                )
             });
             if let Ok(chain) = chain {
-                chain.draw(tex, src, [x,y,w,h], screen_brightness(self.power));
+                chain.draw(tex, src, [x, y, w, h], screen_brightness(self.power));
                 return;
             }
         }
@@ -248,7 +255,11 @@ impl GamePass {
             gl::Uniform4f(self.u_rect, x, y, w, h);
             gl::Uniform4f(self.u_uv, src[0], src[1], src[2], src[3]);
             gl::Uniform1f(self.u_bright, screen_brightness(self.power));
-            let mode = if self.effect == ScreenEffect::FourPass { 0.0 } else { self.effect.mode() };
+            let mode = if self.effect == ScreenEffect::FourPass {
+                0.0
+            } else {
+                self.effect.mode()
+            };
             gl::Uniform1f(self.u_mode, mode);
             gl::Uniform1f(self.u_paper_size, self.paper_size);
             gl::Uniform2f(self.u_fbo, self.fbo_scale[0], self.fbo_scale[1]);
