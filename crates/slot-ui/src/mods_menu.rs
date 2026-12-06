@@ -40,6 +40,19 @@ fn card_w() -> f32 {
     out_w() as f32 - 2.0 * SIDE
 }
 const LIST_TOP: f32 = 96.0;
+
+/// 480 高的页面在更高画布上下移居中（Wide/640 上为 0）。
+fn tall() -> f32 {
+    crate::layout::tall_offset()
+}
+
+fn list_top() -> f32 {
+    LIST_TOP + tall()
+}
+
+fn error_top() -> f32 {
+    ERROR_TOP + tall()
+}
 const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;
 const MAX_ROWS: usize = 5;
@@ -69,7 +82,7 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
         card_at(
             &mut face,
             SIDE,
-            LIST_TOP + 24.0,
+            list_top() + 24.0,
             card_w(),
             76.0,
             false,
@@ -80,7 +93,7 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
             24.0,
             16.0,
             SIDE,
-            LIST_TOP + 24.0,
+            list_top() + 24.0,
             card_w(),
             76.0,
             colour,
@@ -99,7 +112,7 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
         .skip(start)
         .take(MAX_ROWS)
     {
-        let y = LIST_TOP + (index - start) as f32 * (ROW_H + ROW_GAP);
+        let y = list_top() + (index - start) as f32 * (ROW_H + ROW_GAP);
         mod_row(&mut face, y, row, index == selected, lang);
     }
 
@@ -111,7 +124,7 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
             12.0,
             card_w(),
             SIDE,
-            ERROR_TOP,
+            error_top(),
             24.0,
             accent_ink(),
         );

@@ -19303,7 +19303,9 @@ impl App {
             colour: [0.0, 0.0, 0.0, 0.44],
         });
         let panel_x = (slot_ui::out_w() as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
-        let panel_y = 92.0;
+        // 高画布上整块下移居中；Wide/640 上偏移为 0（数值与旧版逐像素一致）。
+        let oy = slot_ui::tall_offset();
+        let panel_y = 92.0 + oy;
         if let Some((tex, w, h)) = self.power_panel {
             out.push(Draw::Tex {
                 x: panel_x,
@@ -19317,7 +19319,7 @@ impl App {
         if let Some((tex, w, h)) = self.power_title {
             out.push(Draw::Tex {
                 x: panel_x + 24.0,
-                y: 108.0,
+                y: 108.0 + oy,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -19332,7 +19334,7 @@ impl App {
         for choice in PowerChoice::ALL {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
-            let y = 170.0 + 64.0 * choice.index() as f32;
+            let y = 170.0 + oy + 64.0 * choice.index() as f32;
             if selected {
                 out.push(Draw::Tex {
                     x: card_x,
