@@ -117,6 +117,18 @@ fn shifted_draw(draw: Draw, dy: f32) -> Draw {
     }
 }
 
+/// 街机游戏的画面矩形：街机柜是 4:3 的 CRT，所以画面按 4:3 铺。
+///
+/// 720x480/640x480 保持历史值（600x450，x=60, y=20——开柜动画的落点）；
+/// 更高的画布（720x720）按宽度铺满，上下留黑边。
+fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
+    if canvas_h <= 480.0 {
+        return [60.0, 20.0, 600.0, 450.0];
+    }
+    let h = (canvas_w * 3.0 / 4.0).min(canvas_h);
+    [0.0, ((canvas_h - h) / 2.0).round(), canvas_w, h]
+}
+
 fn link_rearm_delay(fails: u8) -> Millis {
     500u64 << (fails.saturating_sub(1).min(4))
 }
@@ -17189,7 +17201,10 @@ impl App {
         {
             return None;
         }
-        Some([60.0, 20.0, 600.0, 450.0])
+        Some(arcade_game_rect_for(
+            slot_ui::out_w() as f32,
+            slot_ui::out_h() as f32,
+        ))
     }
 
     pub fn game_visible(&self) -> bool {
@@ -27373,6 +27388,19 @@ mod sync_stage_tests {
         assert_eq!(sync_stage_step(Some(SyncStage::Download)), Some(3));
         assert_eq!(sync_stage_step(Some(SyncStage::Verify)), Some(4));
         assert_eq!(sync_stage_step(Some(SyncStage::Commit)), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod arcade_rect_tests {
+    use super::*;
+
+    /// 街机画面在 480 高的画布上保持历史矩形；方屏按宽度铺满、上下留黑边。
+    #[test]
+    fn the_arcade_picture_rect_fills_a_square_canvas() {
+        assert_eq!(arcade_game_rect_for(720.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
+        assert_eq!(arcade_game_rect_for(640.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
+        assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
     }
 }
 
