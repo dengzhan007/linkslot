@@ -483,11 +483,9 @@ impl Compositor {
             }
             None => self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]),
         }
-        // 遮罩可以叠在原生画布上（SP 的整屏贴纸）；旧的"抬屏"路径仍只给 4:3 面板。
-        let Some(bezel) = self
-            .bezel
-            .filter(|_| (native || framed) && self.screen > 0.0)
-        else {
+        // 旧遮罩只服务"非原生 + 4:3"那条兼容路径：它按 640×427 的旧取景开的
+        // 透明窗口，叠到原生 640×480 上会盖掉底部 53px（SP 的旧壳就是这样）。
+        let Some(bezel) = self.bezel.filter(|_| framed && self.screen > 0.0) else {
             return;
         };
         let alpha = self.screen.clamp(0.0, 1.0);

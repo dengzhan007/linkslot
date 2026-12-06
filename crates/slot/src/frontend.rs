@@ -1685,7 +1685,9 @@ impl Frontend {
     }
 
     pub fn upload_bezel(&mut self, compositor: &mut Compositor, panel: (u32, u32)) {
-        if !slot_gfx::framed(panel) {
+        // 原生画布不需要旧遮罩：那张图是按 640×427 的屏幕窗口做的，叠上去会
+        // 盖住底部 53px。它只剩"非原生 + 4:3"的兼容路径在用。
+        if !slot_gfx::framed(panel) || slot_ui::canvas().is_native(panel) {
             return;
         }
         slot_ui::set_shelf_slack((slot_ui::out_w() * panel.1 / panel.0).saturating_sub(slot_ui::out_h()) as f32);

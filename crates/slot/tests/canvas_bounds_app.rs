@@ -92,7 +92,8 @@ fn the_quick_menu_stays_inside_every_canvas() {
 fn the_core_picker_stays_inside_every_canvas() {
     for canvas in Canvas::ALL {
         slot_ui::with_canvas(canvas, || {
-            let (_d, mut app) = shelf_app();
+            let (_d, app) = shelf_app();
+            let mut app = app;
             app.apply(Action::GbaDown(Btn::Start));
             let mut out = Vec::new();
             app.draw(&mut out);
