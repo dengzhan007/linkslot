@@ -1771,7 +1771,7 @@ impl QuickMenu<'_> {
         let page = self.row.page();
         let (offset, take) = page_window(page, self.row.position());
         for (at, &row) in page.iter().enumerate().skip(offset).take(take) {
-            let y = CARD_Y + QUICK_PITCH * (at - offset) as f32;
+            let y = CARD_Y + tall() + QUICK_PITCH * (at - offset) as f32;
             let lit = row == self.row;
             let state = lit as usize;
             let (card_tex, card_w, card_h) = faces.cards[state];

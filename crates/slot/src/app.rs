@@ -20097,7 +20097,12 @@ impl App {
 
         let faces = &self.core_legend_faces;
         // The spare strip no longer takes the band under the board.
-        let legend_y = CORE_LEGEND_Y;
+        // 高画布上板子本身下移居中，图例跟着板子下沿走；Wide/640 保持 386。
+        let legend_y = if slot_ui::out_h() > 520 {
+            board.y + board.h + 12.0
+        } else {
+            CORE_LEGEND_Y
+        };
         if faces.len() >= 3 {
             let cancel = faces[0];
             let swap = if three {

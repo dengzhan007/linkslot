@@ -1,29 +1,34 @@
 <#
 .SYNOPSIS
-  Launch the Windows host build at a given canvas size, capture its window, close it.
+  Launch the Windows host build at a given canvas, replay an input script, capture the window, close it.
 
 .DESCRIPTION
-  Used for reviewing the three v1.2.0 canvases without hardware. The host build paints its
-  frame with GDI, so PrintWindow(PW_RENDERFULLCONTENT) captures it even when occluded.
+  This is the "virtual handheld screen": the host build renders the real canvas/UI stack into a
+  window, and PrintWindow captures the exact frame (the host paints it with GDI, so an occluded
+  window still captures).
 
-  Run with an execution-policy bypass, for example:
-    powershell -ExecutionPolicy Bypass -File tools/capture-host.ps1 -Canvas 720x720 -Out artifacts/host-square.png
+  -Canvas   canvas to render: 720x480 | 640x480 | 720x720
+  -Script   optional `SLOT_SCRIPT` input replay, e.g. "tap:Menu@6000;tap:Down@6600"
+            (times in ms from the first frame; tap = down + up 120 ms later)
+  -Wait     seconds to wait before capturing
+  -Out      output PNG path (relative to the repo root)
 
-  The capture shows whatever screen the app is on. With one cart in the card root the app
-  auto-plays it (game picture); a clean card (no linkSlot/Config) and two carts stay on the shelf.
+  Run with an execution-policy bypass, e.g.:
+    powershell -ExecutionPolicy Bypass -File tools/capture-host.ps1 -Canvas 720x720 -Script "tap:Menu@6000" -Wait 8 -Out artifacts/quick-square.png
 #>
 param(
     [string]$Canvas = "720x720",
     [string]$Out = "artifacts/host.png",
-    [string]$Root = "tmp/host-card",
-    [int]$WaitSeconds = 7
+    [string]$Script = "",
+    [int]$Wait = 7,
+    [string]$Root = "tmp/host-card"
 )
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repo
 
-# A minimal card with two carts so the shelf (not the auto-played game) is on screen.
+# Two minimal carts so the shelf shows (one cart auto-plays instead).
 $games = Join-Path $repo "tmp/host-card/Games/GBA"
 New-Item -ItemType Directory -Force -Path $games | Out-Null
 foreach ($stem in "matcha", "oolong") {
@@ -39,6 +44,7 @@ $env:SLOT_ROOT = (Resolve-Path (Join-Path $repo $Root)).Path
 $env:SLOT_CANVAS = $Canvas
 $env:SLOT_WINDOW = $Canvas
 $env:SLOT_SILENT = "1"
+if ($Script) { $env:SLOT_SCRIPT = $Script } else { Remove-Item Env:SLOT_SCRIPT -ErrorAction SilentlyContinue }
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -55,7 +61,7 @@ $exe = Join-Path $repo "target/debug/slot.exe"
 if (-not (Test-Path $exe)) { throw "build it first: cargo build -p slot --bin slot" }
 $proc = Start-Process -FilePath $exe -PassThru
 try {
-    Start-Sleep -Seconds $WaitSeconds
+    Start-Sleep -Seconds $Wait
     $proc.Refresh()
     $hwnd = $proc.MainWindowHandle
     if ($hwnd -eq [IntPtr]::Zero) { throw "no window yet" }
