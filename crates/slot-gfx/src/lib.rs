@@ -35,7 +35,9 @@ pub use lcd3x::{lcd3x_factors, lcd3x_mask, ScreenEffect};
 pub use panel::{egl_error, panel_mode, panel_size};
 pub use pipeline::WHOLE_TEXTURE;
 pub use power::{
-    screen_brightness, screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width,
+    screen_brightness, screen_rect_aspect, screen_rect_fit, screen_rect_fit_wide, screen_rect_wide,
+    screen_scale,
+    screen_width,
 };
 pub use surface::{
     blit_rect, blit_rect_fit, blit_rect_fit_wide, blit_rect_wide, fit_rect, fit_rect_wide,
@@ -43,5 +45,6 @@ pub use surface::{
     OUT_W,
 };
 pub use system::{
-    base_rect, base_rect_fit, base_rect_fit_wide, base_rect_wide, scale_for, scale_for_wide,
+    base_rect, base_rect_aspect, base_rect_fit, base_rect_fit_wide, base_rect_wide, scale_for,
+    scale_for_wide,
 };
