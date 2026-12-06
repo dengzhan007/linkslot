@@ -65,7 +65,7 @@ fn shelf_app() -> (tempfile::TempDir, slot::app::App) {
 fn the_shelf_frame_stays_inside_every_canvas() {
     for canvas in Canvas::ALL {
         slot_ui::with_canvas(canvas, || {
-            let (_d, mut app) = shelf_app();
+            let (_d, app) = shelf_app();
             let mut out = Vec::new();
             app.draw(&mut out);
             // 只查不透明绘制：邻卡的半透明投影是有意露出去的。
