@@ -36,6 +36,9 @@ pub struct GamePass {
     fit: bool,
     /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上要这个）。
     fit_from_picture: bool,
+    /// Fit to a display aspect (4:3 for FC/SFC/MD) instead of the source pixel
+    /// aspect.  `None` keeps the historical source-aspect fit.
+    fit_aspect: Option<f32>,
     /// 街机开局/大屏模式：把整幅游戏画到指定输出矩形（x,y,w,h）。
     target: Option<[f32; 4]>,
 }
@@ -99,6 +102,7 @@ impl GamePass {
             power: 1.0,
             src: WHOLE_TEXTURE,
             fit: false,
+            fit_aspect: None,
             fit_from_picture: false,
             target: None,
         })
@@ -176,6 +180,11 @@ impl GamePass {
         self.fit = fit;
     }
 
+    /// Fit to a fixed display aspect (e.g. 4:3) instead of the source aspect.
+    pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
+        self.fit_aspect = aspect;
+    }
+
     /// 目标矩形按裁剪后的画面算，而不是按核心帧算。
     ///
     /// GB/GBC 的核心帧是 240×160，画面只有中间的 160×144。Wide 画幅上
@@ -249,7 +258,10 @@ impl GamePass {
         let (x, y, w, h) = if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
         } else if self.fit {
-            crate::power::screen_rect_fit(self.canvas, fit_w, fit_h, self.power)
+            match self.fit_aspect {
+                Some(aspect) => crate::power::screen_rect_aspect(self.canvas, aspect, self.power),
+                None => crate::power::screen_rect_fit(self.canvas, fit_w, fit_h, self.power),
+            }
         } else {
             crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };

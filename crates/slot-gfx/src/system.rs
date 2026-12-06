@@ -51,11 +51,25 @@ pub fn base_rect_fit(canvas: Canvas, src_w: u32, src_h: u32) -> (f32, f32, f32, 
     )
 }
 
+/// 能塞进画布的最大指定宽高比矩形（居中）。
+///
+/// 主机画面（FC/SFC/MD）在 CRT 上是 4:3，而源帧的像素是方的（256×224 等）；
+/// 新画幅要按"显示宽高比"铺满，而不是按源像素比例留两侧黑边。
+pub fn base_rect_aspect(canvas: Canvas, aspect: f32) -> (f32, f32, f32, f32) {
+    if aspect <= 0.0 {
+        return base_rect_fit(canvas, 1, 1);
+    }
+    let cw = canvas.w() as f32;
+    let ch = canvas.h() as f32;
+    let w = cw.min(ch * aspect);
+    let h = w / aspect;
+    ((cw - w) / 2.0, (ch - h) / 2.0, w, h)
+}
+
 /// Wide 基线包装（720×480 的历史语义）。
 pub fn scale_for_wide(src_w: u32, src_h: u32) -> u32 {
     scale_for(Canvas::WIDE, src_w, src_h)
 }
-
 pub fn base_rect_wide(src_w: u32, src_h: u32) -> (f32, f32, f32, f32) {
     base_rect(Canvas::WIDE, src_w, src_h)
 }

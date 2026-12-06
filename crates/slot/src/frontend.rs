@@ -2870,6 +2870,7 @@ impl Frontend {
         compositor.set_picture(self.session.app().picture_rect());
         compositor.set_screen_fit(self.session.app().picture_fit());
         compositor.set_fit_from_picture(self.session.app().picture_from_picture());
+        compositor.set_fit_aspect(self.session.app().picture_aspect());
         compositor.set_screen_effect(match self.session.app().screen_shader() {
             slot_store::Shader::Off => ScreenEffect::None,
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,

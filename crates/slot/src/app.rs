@@ -119,16 +119,37 @@ fn shifted_draw(draw: Draw, dy: f32) -> Draw {
 
 /// 街机游戏的画面矩形：街机柜是 4:3 的 CRT，所以画面按 4:3 铺。
 ///
-/// 480 高的画布（720×480 / 640×480）保持 600×450 的"街机显示器"画面并水平居中
-/// ——640 上原来写死 x=60 会把右边裁掉 20px；更高的画布（720×720）按宽度铺满，
-/// 上下留黑边。
-fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
-    if canvas_h <= 480.0 {
-        let x = ((canvas_w - 600.0) / 2.0).round();
-        return [x, 20.0, 600.0, 450.0];
+/// 480 高、720 宽的 Wide 保留历史值 600×450（开柜动画的落点）；其它画幅一律取
+/// 能塞进画布的最大 4:3 矩形——4:3 画布（640×480）正好全屏，1:1 画布（720×720）
+/// 是 720×540 上下留边，绝不再出现"上下左右都有黑边"。
+/// 主机（FC/SFC/MD）在 CRT 上是 4:3：非 Wide 画幅按这个比例铺满。
+/// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
+fn picture_aspect_for(
+    class: slot_ui::Class,
+    platform: Platform,
+    mode: VideoMode,
+) -> Option<f32> {
+    if class == slot_ui::Class::Wide || mode != VideoMode::Stretch {
+        return None;
     }
-    let h = (canvas_w * 3.0 / 4.0).min(canvas_h);
-    [0.0, ((canvas_h - h) / 2.0).round(), canvas_w, h]
+    match platform {
+        Platform::Fc | Platform::Sfc | Platform::Md => Some(4.0 / 3.0),
+        _ => None,
+    }
+}
+
+fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
+    if canvas_h <= 480.0 && canvas_w > 640.0 {
+        return [60.0, 20.0, 600.0, 450.0];
+    }
+    let w = canvas_w.min(canvas_h * 4.0 / 3.0);
+    let h = w * 3.0 / 4.0;
+    [
+        ((canvas_w - w) / 2.0).round(),
+        ((canvas_h - h) / 2.0).round(),
+        w,
+        h,
+    ]
 }
 
 fn link_rearm_delay(fails: u8) -> Millis {
@@ -7933,6 +7954,11 @@ impl App {
     ///
     /// 它们的核心帧是 240×160，画面只有中间的 160×144；Wide 上"裁边再拉伸"
     /// 是既定行为，新画幅则要保比铺满（设计 D6-1）。
+    /// 主机画面在 CRT 上是 4:3（FC/SFC/MD）：非 Wide 画幅按 4:3 铺满。
+    pub fn picture_aspect(&self) -> Option<f32> {
+        picture_aspect_for(slot_ui::canvas().class(), self.platform, self.video_mode)
+    }
+
     pub fn picture_from_picture(&self) -> bool {
         slot_ui::canvas().class() != slot_ui::Class::Wide
             && self.video_mode == VideoMode::Stretch
@@ -27401,9 +27427,21 @@ mod arcade_rect_tests {
 
     /// 街机画面在 480 高的画布上保持历史矩形；方屏按宽度铺满、上下留黑边。
     #[test]
+    fn console_machines_fill_the_frame_on_the_new_canvases() {
+        use slot_ui::Class;
+        assert_eq!(picture_aspect_for(Class::Wide, Platform::Fc, VideoMode::Stretch), None);
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Stretch), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(Class::Square, Platform::Sfc, VideoMode::Stretch), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(Class::Square, Platform::Md, VideoMode::Stretch), Some(4.0 / 3.0));
+        // 整数缩放和 GBA/GB 不参与 4:3 铺满。
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Actual), None);
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch), None);
+    }
+
+    #[test]
     fn the_arcade_picture_rect_fills_a_square_canvas() {
         assert_eq!(arcade_game_rect_for(720.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
-        assert_eq!(arcade_game_rect_for(640.0, 480.0), [20.0, 20.0, 600.0, 450.0]);
+        assert_eq!(arcade_game_rect_for(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
         assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
     }
 }

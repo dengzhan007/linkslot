@@ -248,6 +248,11 @@ impl Compositor {
         self.game.set_fit_from_picture(on);
     }
 
+    /// 按固定显示宽高比铺满（FC/SFC/MD 在非 Wide 画幅上的 4:3）。
+    pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
+        self.game.set_fit_aspect(aspect);
+    }
+
     pub fn set_paper(&mut self, size: u32, gray: &[u8]) {
         self.game.set_paper(size, gray);
     }

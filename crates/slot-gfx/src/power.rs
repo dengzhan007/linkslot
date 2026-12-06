@@ -44,6 +44,12 @@ pub fn screen_rect_fit(canvas: Canvas, src_w: u32, src_h: u32, t: f32) -> (f32, 
     screen_rect_from(canvas, base_w, base_h, t)
 }
 
+/// 同 [`screen_rect_fit`]，但终态按指定显示宽高比铺满（主机 4:3 画面用）。
+pub fn screen_rect_aspect(canvas: Canvas, aspect: f32, t: f32) -> (f32, f32, f32, f32) {
+    let (_, _, base_w, base_h) = crate::system::base_rect_aspect(canvas, aspect);
+    screen_rect_from(canvas, base_w, base_h, t)
+}
+
 fn screen_rect_from(canvas: Canvas, base_w: f32, base_h: f32, t: f32) -> (f32, f32, f32, f32) {
     let w = base_w * screen_width_on(canvas, t);
     let h = base_h * screen_scale_on(canvas, t);
@@ -103,5 +109,22 @@ mod tests {
         let (x, y, w, h) = screen_rect(Canvas::SQUARE, 240, 160, 0.0);
         assert!(w <= 2.0 && h <= 2.0, "collapsed to {w}x{h} at t=0");
         assert!((x - 359.0).abs() < 1.0 && (y - 359.0).abs() < 1.0);
+    }
+
+    /// 4:3 的画面只允许两侧或上下有黑边，不能四边都留。
+    #[test]
+    fn a_four_three_picture_touches_two_edges() {
+        assert_eq!(
+            screen_rect_aspect(Canvas::STANDARD, 4.0 / 3.0, 1.0),
+            (0.0, 0.0, 640.0, 480.0)
+        );
+        assert_eq!(
+            screen_rect_aspect(Canvas::SQUARE, 4.0 / 3.0, 1.0),
+            (0.0, 90.0, 720.0, 540.0)
+        );
+        assert_eq!(
+            screen_rect_aspect(Canvas::WIDE, 4.0 / 3.0, 1.0),
+            (40.0, 0.0, 640.0, 480.0)
+        );
     }
 }
