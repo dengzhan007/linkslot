@@ -2516,6 +2516,18 @@ this line is not toml
     }
 
     #[test]
+    fn a_chinese_wifi_name_round_trips_and_keeps_its_byte_length() {
+        let root = temp_root();
+        write_wifi(root.path(), "中文网络", "secret123").expect("chinese ssid");
+        assert_eq!(parse_raw(&read_text(root.path())).ssid, "中文网络");
+
+        // The 32-byte limit is on the raw UTF-8 name, not on an escaped form:
+        // 10 Chinese characters are 30 bytes, 11 are 33.
+        write_wifi(root.path(), &"网".repeat(10), "secret123").expect("30-byte ssid");
+        assert!(write_wifi(root.path(), &"网".repeat(11), "secret123").is_err());
+    }
+
+    #[test]
     fn rejects_invalid_webdav_edits_without_creating_a_file() {
         let root = temp_root();
         let base = sample_edit();
