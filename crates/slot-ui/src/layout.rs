@@ -90,10 +90,14 @@ pub fn chrome() -> &'static Chrome {
 
 #[cfg(test)]
 mod tests {
+    // 这些断言是"Wide 数值不许动"的红线，常量比较是有意的。
+    #![allow(clippy::assertions_on_constants)]
+
     use super::*;
     use crate::canvas::{set_canvas, with_canvas, Canvas};
 
     #[test]
+    #[allow(clippy::assertions_on_constants)] // 这些等式就是零回归红线
     fn the_wide_table_is_the_historical_layout() {
         // 这些等式就是 v1.1.34 的代码本身。
         assert_eq!(WIDE.status_h, 36.0);
