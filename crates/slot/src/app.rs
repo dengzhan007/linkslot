@@ -65,6 +65,58 @@ use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 const LINK_REARM_LIMIT: u8 = 5;
 
 /// Backoff before the next host arm: 500 ms doubling to 8 s.
+/// Move a draw by `dy` (used to centre a 480-tall composition on a taller canvas).
+fn shifted_draw(draw: Draw, dy: f32) -> Draw {
+    match draw {
+        Draw::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour,
+        } => Draw::Rect {
+            x,
+            y: y + dy,
+            w,
+            h,
+            colour,
+        },
+        Draw::Tex {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+        } => Draw::Tex {
+            x,
+            y: y + dy,
+            w,
+            h,
+            tex,
+            alpha,
+        },
+        Draw::Turned {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+            turn,
+        } => Draw::Turned {
+            x,
+            y: y + dy,
+            w,
+            h,
+            tex,
+            alpha,
+            turn,
+        },
+        other => other,
+    }
+}
+
 fn link_rearm_delay(fails: u8) -> Millis {
     500u64 << (fails.saturating_sub(1).min(4))
 }
@@ -24989,6 +25041,7 @@ impl App {
     /// status line, five stage labels and a single key hint.  The ring is the
     /// only progress indicator; red marks the current segment, the direction
     /// arrow and the completion seal.
+    /// 云同步动画：先铺整屏底色，再把 720x480 的构图整体按方屏偏移居中。
     fn draw_sync_anim(
         &self,
         started: Millis,
@@ -24999,7 +25052,6 @@ impl App {
         noop: bool,
         out: &mut Vec<Draw>,
     ) {
-        let now = self.now();
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -25007,6 +25059,27 @@ impl App {
             h: slot_ui::out_h() as f32,
             colour: SYNC_PAGE_BG,
         });
+        let start = out.len();
+        self.draw_sync_anim_body(started, direction, stage, ui, settled, noop, out);
+        let oy = slot_ui::tall_offset();
+        if oy != 0.0 {
+            for draw in &mut out[start..] {
+                *draw = shifted_draw(*draw, oy);
+            }
+        }
+    }
+
+    fn draw_sync_anim_body(
+        &self,
+        started: Millis,
+        direction: Option<Direction>,
+        stage: Option<SyncStage>,
+        ui: Option<&slot_mods::ActionUi>,
+        settled: bool,
+        noop: bool,
+        out: &mut Vec<Draw>,
+    ) {
+        let now = self.now();
         let Some(art) = self.sync_art.as_ref() else {
             return;
         };
@@ -27300,6 +27373,32 @@ mod sync_stage_tests {
         assert_eq!(sync_stage_step(Some(SyncStage::Download)), Some(3));
         assert_eq!(sync_stage_step(Some(SyncStage::Verify)), Some(4));
         assert_eq!(sync_stage_step(Some(SyncStage::Commit)), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod shifted_draw_tests {
+    use super::*;
+
+    /// The sync sheet is drawn for 720x480 and moved down on a square canvas;
+    /// only the vertical anchor may change, and non-positional draws stay put.
+    #[test]
+    fn a_shifted_draw_moves_only_its_vertical_anchor() {
+        let rect = shifted_draw(
+            Draw::Rect {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+                colour: [0.5; 4],
+            },
+            120.0,
+        );
+        match rect {
+            Draw::Rect { x, y, w, h, .. } => assert_eq!((x, y, w, h), (1.0, 122.0, 3.0, 4.0)),
+            other => panic!("rect changed shape: {other:?}"),
+        }
+        assert!(matches!(shifted_draw(Draw::Game, 120.0), Draw::Game));
     }
 }
 
