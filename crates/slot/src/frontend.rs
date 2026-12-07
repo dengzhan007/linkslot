@@ -1019,7 +1019,7 @@ impl Frontend {
             Some(rx) => self.ui_faces = Some(rx),
             None => {
                 // No worker thread: build here so the menu still gets labels.
-                let faces = UiFaces::build(lang);
+                let faces = build_ui_faces(lang, slot_ui::canvas());
                 self.faces_lang.baked_now(lang);
                 self.place_ui_faces(compositor, faces);
             }
@@ -1295,7 +1295,7 @@ impl Frontend {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
-                    let faces = UiFaces::build(lang);
+                    let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
                     self.place_ui_faces(compositor, faces);
                 }
@@ -1313,10 +1313,15 @@ impl Frontend {
         generation: u64,
     ) -> Option<std::sync::mpsc::Receiver<(u64, UiFaces)>> {
         let (tx, rx) = std::sync::mpsc::channel();
+        // `slot_ui` 的画布是线程局部的：新线程默认拿到 720×480。而这一批贴图
+        // 里有按画布宽高算的东西（快捷菜单卡宽、街机柜的信息卡），640×480 的
+        // 面板上会按 720 算出 672 宽，右边 80px 直接冲出屏幕。画出画布之前必须
+        // 把画布带进线程。
+        let canvas = slot_ui::canvas();
         let spawned = std::thread::Builder::new()
             .name("slot-ui-faces".into())
             .spawn(move || {
-                let _ = tx.send((generation, UiFaces::build(lang)));
+                let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
         match spawned {
             Ok(_) => Some(rx),
@@ -4757,6 +4762,16 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
         .collect()
 }
 
+/// 为一块画布构建整套 UI 贴图。
+///
+/// 贴图尺寸取决于画布（快捷菜单卡宽按 `row_w()`、街机柜信息卡按画面比例…），
+/// 而 `slot_ui` 的画布是线程局部的——所以这里显式把画布带进来，后台线程和
+/// 主线程走同一条路，谁也不会拿到默认的 720×480。
+fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
+    slot_ui::set_canvas(canvas);
+    UiFaces::build(lang)
+}
+
 struct UiFaces {
     link_badges: Vec<CartFace>,
     shutdown: Vec<UndoFace>,
@@ -5707,6 +5722,31 @@ mod faces_lang_tests {
         state.abandon();
         assert!(!state.is_building());
         assert!(state.want(Language::EnUs).is_some(), "a retry must be possible");
+    }
+
+    /// 贴图必须按**设备画布**构建，后台线程也一样。
+    ///
+    /// 快捷菜单卡宽来自 `row_w()`（画布宽 − 48）。画布是线程局部状态，新线程
+    /// 默认拿 720×480，所以在 640×480 的 35XXSP 上卡宽被算成 672，右边 80px
+    /// 直接冲出屏幕——系统页的数值列、街机柜的信息卡都会被切掉。
+    #[test]
+    fn ui_faces_follow_the_canvas_even_on_a_worker_thread() {
+        for canvas in [
+            slot_ui::Canvas::WIDE,
+            slot_ui::Canvas::STANDARD,
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 768, slot_gfx::Class::Standard),
+        ] {
+            let handle =
+                std::thread::spawn(move || build_ui_faces(Language::ZhCn, canvas));
+            let faces = handle.join().expect("the face thread panicked");
+            let want = (canvas.w() - 48) as u32;
+            assert_eq!(
+                faces.quick_cards[0].w, want,
+                "{canvas}: the quick-menu card was sized for another canvas"
+            );
+            assert_eq!(faces.quick_cards[1].w, want, "{canvas}: selected card");
+        }
     }
 
     #[test]
