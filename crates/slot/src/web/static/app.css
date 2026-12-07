@@ -1054,6 +1054,20 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
 .mask-field input[type="text"] { width: 100%; }
 .mask-field input[type="range"] { width: 100%; }
 .mask-side .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 方向键微调：十字排列，1 像素一步。 */
+.mask-nudge {
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  grid-template-rows: repeat(2, 32px);
+  gap: 6px;
+  justify-content: start;
+}
+.mask-nudge .btn { padding: 0; font-size: 16px; line-height: 1; }
+#maskNudgeUp { grid-column: 2; grid-row: 1; }
+#maskNudgeLeft { grid-column: 1; grid-row: 2; }
+#maskNudgeDown { grid-column: 2; grid-row: 2; }
+#maskNudgeRight { grid-column: 3; grid-row: 2; }
+#maskCanvas:focus-visible { outline: 2px solid var(--accent, #5ac8fa); outline-offset: 2px; }
 @media (max-width: 900px) {
   .mask-editor { grid-template-columns: 1fr; }
 }

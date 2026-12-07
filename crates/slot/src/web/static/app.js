@@ -10828,6 +10828,18 @@
     if (work.image) maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
   }
 
+  /// 把一个像素级别的位移加到当前工作图上。
+  ///
+  /// 拖动适合粗调，最后一两个像素总对不准；这里给按钮和方向键用，步长默认 1
+  /// 像素（画布像素，不是屏幕像素），按住 Shift 变 10。
+  function maskNudge(dx, dy) {
+    var work = maskWork(masks.platform);
+    if (!work.image) return;
+    work.dx += dx;
+    work.dy += dy;
+    drawMaskStage();
+  }
+
   function renderMaskTabs() {
     var host = $('maskTabs');
     if (!host) return;
@@ -11130,6 +11142,18 @@
     var save = $('maskSave');
     if (save) save.addEventListener('click', saveMask);
 
+    var nudge = function (id, dx, dy) {
+      var button = $(id);
+      if (!button) return;
+      button.addEventListener('click', function (event) {
+        maskNudge(dx * (event.shiftKey ? 10 : 1), dy * (event.shiftKey ? 10 : 1));
+      });
+    };
+    nudge('maskNudgeUp', 0, -1);
+    nudge('maskNudgeDown', 0, 1);
+    nudge('maskNudgeLeft', -1, 0);
+    nudge('maskNudgeRight', 1, 0);
+
     var canvas = maskCanvasEl();
     if (canvas) {
       canvas.addEventListener('pointerdown', function (event) {
@@ -11168,6 +11192,18 @@
       };
       canvas.addEventListener('pointerup', endDrag);
       canvas.addEventListener('pointercancel', endDrag);
+      // 方向键微调：canvas 带 tabindex，点一下就能聚焦；不拦默认行为会滚动页面。
+      canvas.addEventListener('keydown', function (event) {
+        var step = event.shiftKey ? 10 : 1;
+        var move = null;
+        if (event.key === 'ArrowUp') move = [0, -step];
+        else if (event.key === 'ArrowDown') move = [0, step];
+        else if (event.key === 'ArrowLeft') move = [-step, 0];
+        else if (event.key === 'ArrowRight') move = [step, 0];
+        if (!move) return;
+        event.preventDefault();
+        maskNudge(move[0], move[1]);
+      });
     }
   }
 

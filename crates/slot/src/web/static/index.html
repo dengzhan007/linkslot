@@ -601,7 +601,7 @@
         <div class="mask-tabs" id="maskTabs" role="tablist"></div>
         <div class="mask-editor">
           <div class="mask-stage">
-            <canvas id="maskCanvas" width="720" height="480"></canvas>
+            <canvas id="maskCanvas" width="720" height="480" tabindex="0"></canvas>
           </div>
           <div class="mask-side">
             <p class="hint" id="maskCanvasInfo" role="status"></p>
@@ -617,6 +617,15 @@
               <span data-i18n="web.settings.masksZoom">缩放</span>
               <input type="range" id="maskZoom" min="10" max="300" step="1" value="100">
             </label>
+            <div class="mask-nudge" role="group" data-i18n-aria="web.settings.masksNudgeGroup" aria-label="微调位置">
+              <button class="btn" type="button" id="maskNudgeUp" data-i18n-title="web.settings.masksNudgeUp" data-i18n-aria="web.settings.masksNudgeUp" title="上移 1 像素">↑</button>
+              <button class="btn" type="button" id="maskNudgeLeft" data-i18n-title="web.settings.masksNudgeLeft" data-i18n-aria="web.settings.masksNudgeLeft" title="左移 1 像素">←</button>
+              <button class="btn" type="button" id="maskNudgeRight" data-i18n-title="web.settings.masksNudgeRight" data-i18n-aria="web.settings.masksNudgeRight" title="右移 1 像素">→</button>
+              <button class="btn" type="button" id="maskNudgeDown" data-i18n-title="web.settings.masksNudgeDown" data-i18n-aria="web.settings.masksNudgeDown" title="下移 1 像素">↓</button>
+            </div>
+            <p class="hint" data-i18n="web.settings.masksNudgeHint">
+              方向键或上面的按钮可以一个像素一个像素地挪；按住 Shift 一次挪 10 像素。
+            </p>
             <div class="actions">
               <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
               <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>
