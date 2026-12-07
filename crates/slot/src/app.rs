@@ -30453,6 +30453,69 @@ mod arcade_key_tests {
         }
     }
 
+    /// 竖屏板子必须在**所有真实板型**和**三种画幅**上都铺满一根轴。
+    ///
+    /// 这条是上一格那个修复的通用护栏：不针对 1941，只要求"转过的画面按核心
+    /// 上报的真实尺寸裁边、按真实比例铺屏、并且至少顶满一条边"。板型取自
+    /// FBNeo 街机实际会交出的尺寸（CPS/Konami/PGM/Irem 的竖板都在里面）。
+    #[test]
+    fn every_turned_board_fills_one_axis_on_every_canvas() {
+        // (板子宽, 板子高)：核心交出来的 landscape 帧。
+        let boards = [
+            (320, 224), // Konami / Video System 竖板
+            (384, 224), // 1941、CPS 竖板
+            (448, 224), // PGM 竖板（怒首领蜂 等）
+            (256, 224), // 8:7 竖板
+            (320, 240), // 240 线
+            (288, 224), // 非整数的板子
+        ];
+        let canvases = [
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 1024, slot_gfx::Class::Square),
+            slot_ui::Canvas::STANDARD,
+            slot_ui::Canvas::WIDE,
+            slot_gfx::Canvas::new(960, 640, slot_gfx::Class::Wide),
+        ];
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        launch_board(&mut app, 1);
+        app.set_core_rotation(Some(1));
+        for (w, h) in boards {
+            app.set_core_picture(Some((w, h)));
+            assert!(app.tate(), "{w}x{h}: not in TATE mode");
+            // 裁切矩形 = 转向后纹理里那块真实画面，四周都不许留补边。
+            let [sx, sy, sw, sh] = app.source_rect();
+            let (tw, th) = app.frame_size(); // 转向后的纹理
+            let cw = (sw * tw as f32).round() as u32;
+            let ch = (sh * th as f32).round() as u32;
+            assert_eq!((cw, ch), (h, w), "{w}x{h}: the crop is not the picture");
+            assert!(
+                (sx - (tw - h) as f32 / 2.0 / tw as f32).abs() < 0.01,
+                "{w}x{h}: crop x off on {tw}x{th}"
+            );
+            assert!(
+                (sy - (th - w) as f32 / 2.0 / th as f32).abs() < 0.01,
+                "{w}x{h}: crop y off on {tw}x{th}"
+            );
+            for canvas in canvases {
+                slot_ui::with_canvas(canvas, || {
+                    let (_, _, dw, dh) = slot_gfx::screen_rect_fit(canvas, cw, ch, 1.0);
+                    let fills_one_axis = dw >= canvas.w() as f32 - 0.5
+                        || dh >= canvas.h() as f32 - 0.5;
+                    assert!(
+                        fills_one_axis,
+                        "{w}x{h} on {canvas}: picture {dw}x{dh} leaves bars on both axes"
+                    );
+                    let want = h as f32 / w as f32;
+                    assert!(
+                        (dw / dh - want).abs() < 0.01,
+                        "{w}x{h} on {canvas}: aspect {dw}x{dh} is not {want}"
+                    );
+                });
+            }
+        }
+    }
+
     /// Start the board at `index` straight from the cabinet: FREE PLAY, attract,
     /// START.  Leaves the app in `Inserting` with `arcade_return` set.
     fn launch_board(app: &mut App, index: usize) {
