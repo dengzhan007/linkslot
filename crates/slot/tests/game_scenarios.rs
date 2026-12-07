@@ -62,7 +62,7 @@ fn app_for(platform: Platform, canvas: Canvas, core: (u32, u32)) -> App {
     let mut app = App::new(vec![cart(platform)]);
     app.set_platform(platform);
     // 卡上没有 video_mode.txt 时的默认值（Wide → Actual，新画幅 → Stretch）。
-    app.set_video_mode(VideoMode::default_for(canvas.class()));
+    app.set_video_mode(VideoMode::default_for(canvas));
     if matches!(platform, Platform::Arcade | Platform::Neogeo) {
         app.set_core_picture(Some(core));
     }

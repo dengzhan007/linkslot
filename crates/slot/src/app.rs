@@ -141,12 +141,13 @@ pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
 /// 见 [`crate::picture_aspect`]；`aspect` 就是那个选择。
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
 fn picture_aspect_for(
-    class: slot_ui::Class,
+    legacy_wide: bool,
     platform: Platform,
     mode: VideoMode,
     aspect: ConsoleAspect,
 ) -> Option<f32> {
-    if class == slot_ui::Class::Wide || mode != VideoMode::Stretch {
+    // 只有 720×480 的历史基线不套 4:3；同比例但更大的 3:2 面板按新画幅处理。
+    if legacy_wide || mode != VideoMode::Stretch {
         return None;
     }
     match platform {
@@ -8030,13 +8031,13 @@ impl App {
     /// 屏幕变大而画面不变小才是这几个机型的正常观感（设计 D6）。
     /// Wide 保持 v1.1.34 的行为不变（零回归）。
     pub fn picture_fit(&self) -> bool {
-        let wide = slot_ui::canvas().class() == slot_ui::Class::Wide;
+        let legacy = slot_ui::canvas().is_legacy_wide();
         match self.platform {
             Platform::Arcade | Platform::Neogeo => true,
             Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
             // GBA 与两个 Game Boy：Wide 上维持 v1.1.34 的整数倍；新画幅才铺满。
             Platform::Gba | Platform::Gb | Platform::Gbc => {
-                !wide && self.video_mode == VideoMode::Stretch
+                !legacy && self.video_mode == VideoMode::Stretch
             }
         }
     }
@@ -8049,7 +8050,7 @@ impl App {
     /// 玩家把 Web 设置改成「按源像素」后返回 `None`，改为按源画面比例。
     pub fn picture_aspect(&self) -> Option<f32> {
         picture_aspect_for(
-            slot_ui::canvas().class(),
+            slot_ui::canvas().is_legacy_wide(),
             self.platform,
             self.video_mode,
             self.console_aspect,
@@ -8057,7 +8058,7 @@ impl App {
     }
 
     pub fn picture_from_picture(&self) -> bool {
-        slot_ui::canvas().class() != slot_ui::Class::Wide
+        !slot_ui::canvas().is_legacy_wide()
             && self.video_mode == VideoMode::Stretch
             && matches!(self.platform, Platform::Gb | Platform::Gbc)
     }
@@ -27558,37 +27559,35 @@ mod arcade_rect_tests {
     /// 街机画面在 480 高的画布上保持历史矩形；方屏按宽度铺满、上下留黑边。
     #[test]
     fn console_machines_fill_the_frame_on_the_new_canvases() {
-        use slot_ui::Class;
         let crt = ConsoleAspect::Crt;
-        assert_eq!(picture_aspect_for(Class::Wide, Platform::Fc, VideoMode::Stretch, crt), None);
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
-        assert_eq!(picture_aspect_for(Class::Square, Platform::Sfc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
-        assert_eq!(picture_aspect_for(Class::Square, Platform::Md, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(true, Platform::Fc, VideoMode::Stretch, crt), None);
+        assert_eq!(picture_aspect_for(false, Platform::Fc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(false, Platform::Sfc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(false, Platform::Md, VideoMode::Stretch, crt), Some(4.0 / 3.0));
         // 整数缩放和 GBA/GB 不参与 4:3 铺满。
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Actual, crt), None);
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch, crt), None);
+        assert_eq!(picture_aspect_for(false, Platform::Fc, VideoMode::Actual, crt), None);
+        assert_eq!(picture_aspect_for(false, Platform::Gba, VideoMode::Stretch, crt), None);
     }
 
     /// Web 设置选了「按源像素」后，主机画面回到 256×224 自己的比例（8:7）。
     #[test]
     fn the_pixel_choice_turns_the_four_three_fill_off() {
-        use slot_ui::Class;
         let pixel = ConsoleAspect::Pixel;
         for platform in [Platform::Fc, Platform::Sfc, Platform::Md] {
             assert_eq!(
-                picture_aspect_for(Class::Standard, platform, VideoMode::Stretch, pixel),
+                picture_aspect_for(false, platform, VideoMode::Stretch, pixel),
                 None,
                 "{platform:?} must fall back to its source ratio"
             );
         }
         // 方屏上同样不再固定 4:3。
         assert_eq!(
-            picture_aspect_for(Class::Square, Platform::Fc, VideoMode::Stretch, pixel),
+            picture_aspect_for(false, Platform::Fc, VideoMode::Stretch, pixel),
             None
         );
         // 其它机种本来就不参与，设置不能把它们改变。
         assert_eq!(
-            picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch, pixel),
+            picture_aspect_for(false, Platform::Gba, VideoMode::Stretch, pixel),
             None
         );
     }

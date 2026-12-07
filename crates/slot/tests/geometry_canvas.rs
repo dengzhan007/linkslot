@@ -1,9 +1,13 @@
 //! 游戏画面在新画幅上的默认策略（设计 §6.4 / D6 / D6-1）。
 //!
 //! 这里钉住的是"决策"，像素表本身由 `slot-gfx` 的 `system` 单测保证：
-//! - Wide 保持 v1.1.34 的行为（GBA/GB/GBC 不因 Stretch 而改路）；
-//! - 640×480 与 720×720 默认铺满保比；
+//! - **720×480 是唯一的历史基线**（方案 B）：GBA/GB/GBC 不因 Stretch 而改路；
+//! - 其余面板——640×480、720×720，以及**同比例但更大的 3:2（960×640 等）**——
+//!   默认铺满保比；
 //! - GB/GBC 在新画幅上按"裁剪后的画面"算目标矩形。
+//!
+//! 历史：v1.2.0 时按 `Class::Wide` 判定，于是 960×640 这种新 3:2 面板会跟着
+//! 720×480 走整数倍，四边留黑。方案 B 之后判定改成"是不是 720×480"。
 
 mod common;
 
@@ -11,6 +15,9 @@ use slot::app::App;
 use slot::video_mode::{video_mode_for_on, VideoMode};
 use slot_gfx::{Canvas, Class};
 use slot_store::Platform;
+
+/// 同比例、比 720×480 大的 3:2 面板。
+const NEW_WIDE: Canvas = Canvas::new(960, 640, Class::Wide);
 
 #[test]
 fn the_wide_canvas_keeps_the_legacy_picture_rules() {
@@ -30,6 +37,46 @@ fn the_wide_canvas_keeps_the_legacy_picture_rules() {
 }
 
 #[test]
+fn a_bigger_3_by_2_panel_uses_the_new_rules() {
+    // 方案 B：960×640 这类新 3:2 面板不再继承 720×480 的整数倍老路。
+    slot_ui::with_canvas(NEW_WIDE, || {
+        let d = common::tmp_root_with_carts(&[]);
+        let mut app = App::boot(d.path());
+        for platform in [
+            Platform::Gba,
+            Platform::Gb,
+            Platform::Gbc,
+            Platform::Fc,
+            Platform::Sfc,
+            Platform::Md,
+        ] {
+            app.set_platform(platform);
+            let mode = VideoMode::default_for(NEW_WIDE);
+            assert_eq!(
+                mode,
+                VideoMode::Stretch,
+                "a new 3:2 panel should default to fill"
+            );
+            app.set_video_mode(mode);
+            assert!(app.picture_fit(), "{platform:?} did not fill on 960×640");
+        }
+        // GB/GBC 按裁剪后的 160×144 算目标矩形，FC/SFC/MD 按 4:3 铺满。
+        for platform in [Platform::Gb, Platform::Gbc] {
+            app.set_platform(platform);
+            assert!(app.picture_from_picture(), "{platform:?} on 960×640");
+        }
+        for platform in [Platform::Fc, Platform::Sfc, Platform::Md] {
+            app.set_platform(platform);
+            assert_eq!(
+                app.picture_aspect(),
+                Some(4.0 / 3.0),
+                "{platform:?} should fill 4:3 on a new 3:2 panel"
+            );
+        }
+    });
+}
+
+#[test]
 fn the_new_canvases_fill_by_default() {
     for canvas in [Canvas::STANDARD, Canvas::SQUARE] {
         slot_ui::with_canvas(canvas, || {
@@ -44,7 +91,7 @@ fn the_new_canvases_fill_by_default() {
                 Platform::Md,
             ] {
                 app.set_platform(platform);
-                app.set_video_mode(VideoMode::default_for(canvas.class()));
+                app.set_video_mode(VideoMode::default_for(canvas));
                 assert!(app.picture_fit(), "{platform:?} did not fill on {canvas}");
             }
         });
@@ -84,12 +131,17 @@ fn only_the_handhelds_need_the_cropped_picture_rect() {
 #[test]
 fn a_card_without_a_video_mode_record_follows_the_canvas_default() {
     let d = common::tmp_root_with_carts(&[]);
-    for (class, want) in [
-        (Class::Wide, VideoMode::Actual),
-        (Class::Standard, VideoMode::Stretch),
-        (Class::Square, VideoMode::Stretch),
+    for (canvas, want) in [
+        (Canvas::WIDE, VideoMode::Actual),
+        (Canvas::STANDARD, VideoMode::Stretch),
+        (Canvas::SQUARE, VideoMode::Stretch),
+        // 方案 B：同比例但更大的 3:2 面板按新画幅处理。
+        (
+            Canvas::new(960, 640, Class::Wide),
+            VideoMode::Stretch,
+        ),
     ] {
-        assert_eq!(video_mode_for_on(d.path(), "NoSuchStem", class), want);
+        assert_eq!(video_mode_for_on(d.path(), "NoSuchStem", canvas), want);
     }
 }
 

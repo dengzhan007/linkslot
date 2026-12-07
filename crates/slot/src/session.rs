@@ -1622,7 +1622,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.app.set_core(core);
         self.app.set_platform(platform);
         self.app.set_video_mode(
-            crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas().class()),
+            crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas()),
         );
         // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app

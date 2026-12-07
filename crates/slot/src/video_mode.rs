@@ -33,26 +33,29 @@ impl VideoMode {
 
     /// 没有 per-ROM 记录时的默认值（玩家选过的仍优先）。
     ///
-    /// 720×480 保持 v1.1.34 的"整数倍"观感；4:3 与 1:1 画布上整数倍会让画面
-    /// 反而变小（GBA 在 640 上只有 2 倍 = 480×320），所以默认铺满保比。
-    pub fn default_for(class: slot_ui::Class) -> VideoMode {
-        match class {
-            slot_ui::Class::Wide => VideoMode::Actual,
-            slot_ui::Class::Standard | slot_ui::Class::Square => VideoMode::Stretch,
+    /// **720×480 是唯一的历史基线**，保持 v1.1.34 的"整数倍"观感；其余面板
+    /// （4:3、1:1，以及同比例但更大的 3:2，例如 960×640）都默认铺满保比——
+    /// 整数倍在更大的屏上会让画面反而变小（GBA 在 640 上只有 2 倍 = 480×320），
+    /// 而且 GB/FC 那类会四边留黑。
+    pub fn default_for(canvas: slot_ui::Canvas) -> VideoMode {
+        if canvas.is_legacy_wide() {
+            VideoMode::Actual
+        } else {
+            VideoMode::Stretch
         }
     }
 }
 
 pub fn video_mode_for(root: &Path, stem: &str) -> VideoMode {
-    video_mode_for_on(root, stem, slot_ui::Class::Wide)
+    video_mode_for_on(root, stem, slot_ui::Canvas::WIDE)
 }
 
-/// 按画幅取默认值：卡上没记录时用 [`VideoMode::default_for`]。
-pub fn video_mode_for_on(root: &Path, stem: &str, class: slot_ui::Class) -> VideoMode {
+/// 按画布取默认值：卡上没记录时用 [`VideoMode::default_for`]。
+pub fn video_mode_for_on(root: &Path, stem: &str, canvas: slot_ui::Canvas) -> VideoMode {
     ini::value(root, VIDEO_MODE_FILE, stem)
         .as_deref()
         .and_then(VideoMode::parse)
-        .unwrap_or_else(|| VideoMode::default_for(class))
+        .unwrap_or_else(|| VideoMode::default_for(canvas))
 }
 
 pub fn write_video_mode(root: &Path, stem: &str, mode: VideoMode) -> std::io::Result<()> {

@@ -151,6 +151,14 @@ impl Canvas {
         matches!(self.class, Class::Wide)
     }
 
+    /// 是不是**历史基线**画布：`Wide` 而且就是 720×480。
+    ///
+    /// 只有它保留 v1.1.34 那套"整数倍、不裁补边"的观感。同比例但更大的 3:2
+    /// 面板（960×640 之类）按新画幅处理：铺满、保比、只在一根轴留黑。
+    pub const fn is_legacy_wide(self) -> bool {
+        matches!(self.class, Class::Wide) && self.w == 720 && self.h == 480
+    }
+
     /// 画布是否就是这块面板（也就是 1:1 出屏）。
     pub fn is_native(self, panel: (u32, u32)) -> bool {
         (self.w, self.h) == panel
