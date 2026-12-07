@@ -1692,9 +1692,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         };
         emu.set_volume(self.app.output_volume());
         // The Super Famicom has real X/Y buttons, so they go to the core like
-        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  Only
-        // the Famicom (and the Game Boys) still use X/Y as the turbo keys.
-        let direct_xy = matches!(platform, Platform::Md | Platform::Sfc);
+        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  The
+        // same holds for an arcade board / NeoGeo: its third and fourth buttons
+        // (C/D) are X/Y on this pad, so treating them as turbo aliases made
+        // both dead.  Only the Famicom and the Game Boys use X/Y as turbo keys.
+        let direct_xy = !platform.xy_is_turbo();
         emu.set_direct_xy(direct_xy);
         if direct_xy {
             eprintln!("slot: input: X/Y reach the core as real buttons");

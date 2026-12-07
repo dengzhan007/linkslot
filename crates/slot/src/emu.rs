@@ -2430,8 +2430,9 @@ fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
 
 /// The one place a physical mask becomes the mask the core (and the cable)
 /// sees.  A `direct_xy` platform (the Mega Drive's six-button X/Z, the Super
-/// Famicom's X/Y) keeps those bits; the Famicom and the Game Boys use them
-/// for turbo A/B instead.
+/// Famicom's X/Y, an arcade board's C/D) keeps those bits; the Famicom and the
+/// Game Boys use them for turbo A/B instead.  [`slot_store::Platform::xy_is_turbo`]
+/// decides which, since getting it wrong leaves a real button dead.
 fn frame_input(input: ButtonMask, turbo: bool, direct_xy: bool, frame: u32) -> ButtonMask {
     if direct_xy {
         input
@@ -2467,6 +2468,34 @@ mod tests {
         let x_and_y = ButtonMask(ButtonMask::X | ButtonMask::Y);
         assert_eq!(frame_input(x_and_y, false, true, 0), x_and_y);
         assert_eq!(frame_input(x_and_y, true, true, 0), x_and_y);
+    }
+
+    /// 街机 / NeoGeo 的四键：X/Y 就是核心的第三、四键（C/D），连发不能把它们吃掉。
+    ///
+    /// 这条以前只认得 MD / SFC，于是 NeoGeo 的 C/D 永远按不出来：连发关着时
+    /// X/Y 被 `without_turbo` 直接剥掉，开着时又被当成 A/B 的连发。
+    #[test]
+    fn an_arcade_pad_never_turns_its_third_and_fourth_button_into_turbo() {
+        let x_and_y = ButtonMask(ButtonMask::X | ButtonMask::Y);
+        for platform in [
+            slot_store::Platform::Arcade,
+            slot_store::Platform::Neogeo,
+            slot_store::Platform::Sfc,
+            slot_store::Platform::Md,
+        ] {
+            assert!(!platform.xy_is_turbo(), "{platform:?} must pass X/Y through");
+            let direct = !platform.xy_is_turbo();
+            assert_eq!(frame_input(x_and_y, true, direct, 0), x_and_y, "{platform:?}");
+            assert_eq!(frame_input(x_and_y, false, direct, 0), x_and_y, "{platform:?}");
+        }
+        for platform in [
+            slot_store::Platform::Fc,
+            slot_store::Platform::Gb,
+            slot_store::Platform::Gbc,
+            slot_store::Platform::Gba,
+        ] {
+            assert!(platform.xy_is_turbo(), "{platform:?} keeps the turbo keys");
+        }
     }
 
     #[test]

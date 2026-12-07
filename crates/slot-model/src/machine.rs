@@ -329,6 +329,18 @@ impl Platform {
         self.machine().canvas
     }
 
+    /// X / Y 是不是 A / B 的「连发」别名。
+    ///
+    /// 只有 FC / GBA / GB / GBC 这么做：它们的原机没有这么些键，前端就拿
+    /// X/Y 当连发用。街机 / NeoGeo 的四键、MD 的六键、SFC 的 X/Y 都是真按键，
+    /// 必须原样交给核心——否则第三、四个键（NeoGeo 的 C/D）会完全按不出来。
+    pub fn xy_is_turbo(self) -> bool {
+        matches!(
+            self,
+            Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Fc
+        )
+    }
+
     pub fn accepts(self, path: &Path) -> bool {
         path.extension()
             .and_then(|e| e.to_str())
