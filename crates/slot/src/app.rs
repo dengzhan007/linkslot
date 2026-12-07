@@ -2701,9 +2701,9 @@ pub struct App {
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
     /// 方向信号；DAT 只作为核心还没加载时的回退。
     core_rotation: Option<u32>,
-    /// 核心这一局真正交出的画面尺寸（不含 wrapper 补在机种画布两侧的黑边）。
-    /// `None` = 还没有帧，按整幅画布铺。街机柜的画布是 384×224，Konami 那种
-    /// 320×224 的板子两侧各补 32px，铺屏时要按这里裁掉。
+    /// 核心这一局真正交出的画面尺寸（不含 wrapper 补在机种画布上的黑边）。
+    /// `None` = 还没有帧，按整幅画布铺。街机柜的画布是 512×256（要装得下
+    /// 448×224 的 PGM 板子），比板子大的部分是补边，铺屏时要按这里裁掉。
     core_picture: Option<(u32, u32)>,
     /// 主机画面（FC/SFC/MD）铺屏用的比例：CRT 的 4:3 或按源像素。
     /// 卡上 `linkSlot/Config/picture_aspect.txt`，开局时读一次（Web 设置写它）。
@@ -7993,10 +7993,10 @@ impl App {
 
     /// 街机 / NeoGeo：裁掉 wrapper 补在机种画布两侧的黑边，只留核心交出来的画面。
     ///
-    /// 画布是 384×224，Konami 那种板子只给 320×224，wrapper 会居中补齐。三条
-    /// 路都不对：按 `picture()`（PCB 贴纸 240×163）裁会切掉 HUD；整幅直通会把
-    /// 384 宽的画布压进 4:3，画面被压窄 22%。按核心上报的尺寸裁补边，画面既完整
-    /// 又是 CRT 的比例。
+    /// 画布是 512×256，板子从 320×224（Konami）到 448×224（PGM）不等，wrapper
+    /// 会居中补齐。三条路都不对：按 `picture()`（PCB 贴纸 240×163）裁会切掉 HUD；
+    /// 整幅直通会把带补边的画布压进 4:3，画面被压窄。按核心上报的尺寸裁补边，
+    /// 画面既完整又是 CRT 的比例。
     fn arcade_source_rect(&self) -> [f32; 4] {
         let whole = [0.0, 0.0, 1.0, 1.0];
         let (fw, fh) = self.frame_size();
@@ -30350,7 +30350,7 @@ mod arcade_key_tests {
         ));
 
         // Landscape board: the canvas stays as the machine defines it.
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
         assert!(!app.tate());
 
         // Move to the vertical board and start it.
@@ -30374,7 +30374,7 @@ mod arcade_key_tests {
 
         // The running picture is portrait and needs no bezel mask.
         assert!(app.tate(), "a vertical board is not in TATE mode");
-        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.frame_size(), (256, 512), "the canvas was not turned");
         assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(
             app.source_rect(),
@@ -30439,7 +30439,7 @@ mod arcade_key_tests {
         // shipped pack can give: its DAT has no orientation field at all.
         app.set_core_rotation(Some(1));
         assert!(app.tate(), "the core's TATE request was ignored");
-        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.frame_size(), (256, 512), "the canvas was not turned");
         assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
         assert!(
             !app.tate_flip(),
@@ -30462,7 +30462,7 @@ mod arcade_key_tests {
         // A core that explicitly says "no turn" overrules a stale DAT row.
         app.set_core_rotation(Some(0));
         assert!(!app.tate(), "rotation 0 must win over the DAT");
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
     }
 
     #[test]
@@ -30534,7 +30534,7 @@ mod arcade_key_tests {
         }
         app.arcade_input(Action::GbaDown(Btn::Start));
         assert!(!app.tate(), "a landscape board entered TATE mode");
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
     }
 
     #[test]

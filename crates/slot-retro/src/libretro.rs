@@ -62,6 +62,8 @@ struct Host {
     /// its own turn, so this is captured for the picture geometry only.
     rotation: Option<u32>,
     memory_regions: Vec<MemoryRegion>,
+    /// A frame bigger than the canvas has been clipped and reported once.
+    video_clamped: bool,
     /// How many times the core has handed us a picture.  Compared with the
     /// frame counter it tells "the core stopped presenting" apart from "the
     /// picture went somewhere else".
@@ -431,6 +433,17 @@ unsafe extern "C" fn video_refresh(
         let canvas_h = h.canvas_h as usize;
         let cols = width.min(h.canvas_w) as usize;
         let rows = height.min(h.canvas_h) as usize;
+        // 板子比机种画布还大的时候，下面只能按画布切：右边/下边会被切掉。
+        // 记一行日志（每局一次），下次遇到"画面缺一截"能直接从 slot.log 看出来
+        // 是哪块板子超宽了，而不是又去翻代码。
+        if (width > h.canvas_w || height > h.canvas_h) && !h.video_clamped {
+            h.video_clamped = true;
+            eprintln!(
+                "slot: video: core frame {width}x{height} exceeds the {canvas_w}x{canvas_h} canvas; the picture is clipped",
+                canvas_w = h.canvas_w,
+                canvas_h = h.canvas_h
+            );
+        }
         // A core may not promise a smaller stride than the row it hands over.
         // If `pitch` says it can, copying would read past the caller's buffer:
         // keep the recorded geometry for diagnostics, present nothing.
@@ -720,6 +733,7 @@ impl LibretroCore {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_clamped: false,
             video_epoch: 0,
             video_geom: (0, 0, 0),
         });
@@ -1158,6 +1172,7 @@ mod tests {
             dip_layout: None,
             rotation: None,
             memory_regions: Vec::new(),
+            video_clamped: false,
             video_epoch: 0,
             video_geom: (0, 0, 0),
         })
@@ -2062,6 +2077,44 @@ mod tests {
         }
         let corner = unsafe { with_host(|h| h.video[0]) }.unwrap();
         assert_eq!(corner, 0, "the previous picture is still in the margin");
+    }
+
+    /// 板子比画布窄：居中补黑，一个像素都不丢（补边由上层按真实尺寸裁掉）。
+    #[test]
+    fn a_four_by_three_board_sits_inside_the_cabinet_canvas() {
+        let mut host = host_with(HashMap::new(), false);
+        host.canvas_w = 512;
+        host.canvas_h = 256;
+        let _active = Active::bind(&mut host);
+        // 320×224：Konami 那类板子。
+        let frame = vec![0xffu8; 320 * 224 * 4];
+        unsafe { video_refresh(frame.as_ptr() as *const c_void, 320, 224, 320 * 4) };
+        let lit = |x: usize, y: usize| unsafe { with_host(|h| h.video[(y * 512 + x) * 4]) }.unwrap() != 0;
+        // (512-320)/2 = 96, (256-224)/2 = 16
+        assert!(lit(96, 16), "the picture does not start at (96, 16)");
+        assert!(lit(415, 239), "the picture does not end at (415, 239)");
+        assert!(!lit(95, 16), "the margin was not left clear");
+    }
+
+    /// 板子比画布宽：以前会被按画布宽度切掉右边（三国战记 448 宽被切成 384）。
+    #[test]
+    fn a_board_wider_than_the_old_canvas_keeps_its_right_edge() {
+        let mut host = host_with(HashMap::new(), false);
+        host.canvas_w = 512;
+        host.canvas_h = 256;
+        let _active = Active::bind(&mut host);
+        // 448×224 的 PGM 板子；最右一列涂成 0x7f 以便检查它落到了哪里。
+        let mut frame = vec![0x11u8; 448 * 224 * 4];
+        for y in 0..224 {
+            let at = (y * 448 + 447) * 4;
+            frame[at] = 0x7f;
+        }
+        unsafe { video_refresh(frame.as_ptr() as *const c_void, 448, 224, 448 * 4) };
+        // (512-448)/2 = 32 → 最右列落在 32 + 447 = 479。
+        let right = unsafe { with_host(|h| h.video[(100 * 512 + 479) * 4]) }.unwrap();
+        assert_eq!(right, 0x7f, "the 448-wide board lost its right edge");
+        let after = unsafe { with_host(|h| h.video[(100 * 512 + 480) * 4]) }.unwrap();
+        assert_eq!(after, 0, "the margin after the board is not clear");
     }
 
     fn gradient(w: usize, h: usize) -> Vec<u8> {

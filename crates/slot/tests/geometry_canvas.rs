@@ -178,9 +178,11 @@ fn an_arcade_picture_is_never_cropped() {
 
 #[test]
 fn an_arcade_board_loses_its_padded_margin_but_not_its_picture() {
-    // wrapper 把核心帧居中塞进机种画布：384×224 的柜子画布装 320×224 的板子，
-    // 两侧各补 32px 黑。铺屏要裁掉补边（否则压进 4:3 会窄 22%），但不能碰画面
-    // 本身（否则顶上的 HUD 就没了）。
+    // wrapper 把核心帧居中塞进机种画布：512×256 的柜子画布装 320×224 的板子，
+    // 四周都补黑。铺屏要裁掉补边（否则压进 4:3 会变窄），但不能碰画面本身
+    // （否则顶上的 HUD 就没了）。
+    const FW: f32 = 512.0;
+    const FH: f32 = 256.0;
     for canvas in [Canvas::WIDE, Canvas::STANDARD, Canvas::SQUARE] {
         slot_ui::with_canvas(canvas, || {
             let d = common::tmp_root_with_carts(&[]);
@@ -189,14 +191,21 @@ fn an_arcade_board_loses_its_padded_margin_but_not_its_picture() {
             app.set_core_picture(Some((320, 224)));
             assert_eq!(
                 app.source_rect(),
-                [32.0 / 384.0, 0.0, 320.0 / 384.0, 1.0],
-                "a 320-wide board on {canvas} keeps its 32px margins"
+                [96.0 / FW, 16.0 / FH, 320.0 / FW, 224.0 / FH],
+                "a 320-wide board on {canvas} keeps its margins"
             );
             // A board that is shorter as well: both axes lose their margin.
             app.set_core_picture(Some((256, 192)));
-            assert_eq!(app.source_rect(), [64.0 / 384.0, 16.0 / 224.0, 256.0 / 384.0, 192.0 / 224.0]);
-            // A 384×224 board fills the cabinet canvas: nothing to crop.
-            app.set_core_picture(Some((384, 224)));
+            assert_eq!(app.source_rect(), [128.0 / FW, 32.0 / FH, 256.0 / FW, 192.0 / FH]);
+            // 三国战记那类 448×224 的 PGM 板子：画布必须装得下它，右边不能被切。
+            app.set_core_picture(Some((448, 224)));
+            assert_eq!(
+                app.source_rect(),
+                [32.0 / FW, 16.0 / FH, 448.0 / FW, 224.0 / FH],
+                "the 448-wide board must keep its full width"
+            );
+            // A board that fills the canvas: nothing to crop.
+            app.set_core_picture(Some((512, 256)));
             assert_eq!(app.source_rect(), [0.0, 0.0, 1.0, 1.0]);
             // No frame yet: draw the whole canvas rather than guessing.
             app.set_core_picture(None);

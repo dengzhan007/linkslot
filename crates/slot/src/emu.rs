@@ -227,8 +227,8 @@ struct Shared {
     requested: AtomicBool,
     /// 核心这次真正交出来的画面尺寸（`video_geom`），不含机种画布两侧的补边。
     ///
-    /// 街机柜的画布是 384×224，而 Konami 的板子只给 320×224：wrapper 把画面
-    /// 居中塞进画布、两边补黑。铺屏时按这个尺寸裁掉补边，画面才既完整又不变形。
+    /// 街机柜的画布是 512×256，而板子从 320×224 到 448×224 不等：wrapper 把画面
+    /// 居中塞进画布、四周补黑。铺屏时按这个尺寸裁掉补边，画面才既完整又不变形。
     video_w: AtomicU32,
     video_h: AtomicU32,
     /// Session frames (game start/end) the worker saw but must not act on.
@@ -731,7 +731,7 @@ impl EmuHandle {
 
     /// 核心真正交出来的画面尺寸；`None` 表示还没有帧。
     ///
-    /// 机种画布可能比它大（街机的 384×224 画布装 320×224 的板子），多出来的
+    /// 机种画布可能比它大（街机的 512×256 画布装 320×224 的板子），多出来的
     /// 是 wrapper 补的黑边，铺屏时要按这个尺寸裁掉。
     pub fn video_size(&self) -> Option<(u32, u32)> {
         let w = self.shared.video_w.load(Ordering::Relaxed);

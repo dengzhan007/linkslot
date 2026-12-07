@@ -219,7 +219,12 @@ pub const ARCADE: Machine = Machine {
     dir: "Arcade",
     name: "Arcade",
     rom_ext: &["zip"],
-    canvas: (384, 224),
+    // 柜子画布要装得下最宽的板子：PGM（三国战记那类）是 448×224，Irem M92
+    // （海底大战争）是 384×240，CPS 是 384×224。画布比板子窄时 wrapper 会按
+    // 画布宽度把帧切掉（右边直接没了），所以这里取 512×256 留足余量。
+    // 板子比画布小的时候 wrapper 会居中补黑，`App::arcade_source_rect` 再按
+    // 核心上报的真实尺寸把补边裁回去。
+    canvas: (512, 256),
     // PCB 贴纸的尺寸；Phase 4 换成街机柜子的画面框。
     picture: (240, 163),
     cores: &["fbneo"],
