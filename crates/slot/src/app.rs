@@ -7981,8 +7981,14 @@ impl App {
 
     pub fn source_rect(&self) -> [f32; 4] {
         if self.tate() {
-            // The crop table is authored against the landscape canvas; a turned
-            // picture is shown whole instead of being sliced by it.
+            // 转过的画面：wrapper 补的边**跟着一起转**，裁切矩形要在转向后的
+            // 纹理坐标里表达（x/y 与 w/h 互换）。不裁的话，竖板会把自己缩进
+            // 那圈补边里——1941 在 1:1 屏上只占 44% 宽就是这个问题。
+            if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+                let (fw, fh) = self.frame_size(); // 已互换：(256, 512)
+                let [x, y, w, h] = self.arcade_crop(fh, fw); // 补边按转前的画布补
+                return [y, x, h, w];
+            }
             return [0.0, 0.0, 1.0, 1.0];
         }
         if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
@@ -7998,8 +8004,16 @@ impl App {
     /// 整幅直通会把带补边的画布压进 4:3，画面被压窄。按核心上报的尺寸裁补边，
     /// 画面既完整又是 CRT 的比例。
     fn arcade_source_rect(&self) -> [f32; 4] {
-        let whole = [0.0, 0.0, 1.0, 1.0];
         let (fw, fh) = self.frame_size();
+        self.arcade_crop(fw, fh)
+    }
+
+    /// 以 `(fw, fh)` 为纹理尺寸裁掉 wrapper 补的边。
+    ///
+    /// 单独拆出来是因为竖屏板子的 `frame_size()` 已经是转过之后的尺寸，而
+    /// 补边是在转之前按柜子画布补的。
+    fn arcade_crop(&self, fw: u32, fh: u32) -> [f32; 4] {
+        let whole = [0.0, 0.0, 1.0, 1.0];
         let Some((w, h)) = self.core_picture else {
             return whole;
         };
@@ -8057,7 +8071,16 @@ impl App {
         )
     }
 
+    /// 目标矩形要不要按"裁剪后的画面"算。
+    ///
+    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；新画幅上要按画面
+    ///   的尺寸铺，才能保比铺满（设计 D6-1）；
+    /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
+    ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
+        if self.tate() {
+            return matches!(self.platform, Platform::Arcade | Platform::Neogeo);
+        }
         !slot_ui::canvas().is_legacy_wide()
             && self.video_mode == VideoMode::Stretch
             && matches!(self.platform, Platform::Gb | Platform::Gbc)
@@ -30381,6 +30404,53 @@ mod arcade_key_tests {
             [0.0, 0.0, 1.0, 1.0],
             "the landscape crop table sliced the turned picture"
         );
+    }
+
+    /// 竖屏板子的补边要跟着画面一起裁掉。
+    ///
+    /// 1941 是 384×224 的竖板：wrapper 把它塞进 512×256 的柜子画布（左右各补
+    /// 64、上下各补 16），前端再把整幅纹理逆时针转成 256×512。以前转过的画面
+    /// 一律整幅直通，于是补边被当成画面的一部分——1:1 屏上 1941 只占 44% 宽、
+    /// 75% 高，看起来"没铺满"。现在按转向后的坐标裁回 224×384，再按这个尺寸
+    /// 铺满高度。
+    #[test]
+    fn a_turned_arcade_board_crops_its_padding_so_it_fills_the_screen() {
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.set_core_picture(Some((384, 224)));
+        launch_board(&mut app, 1);
+        app.set_core_rotation(Some(1));
+        assert!(app.tate(), "the board is not in TATE mode");
+
+        // 转向后的纹理是 256×512，画面在中间的 224×384：x=16/256, y=64/512。
+        let [x, y, w, h] = app.source_rect();
+        assert!((x - 16.0 / 256.0).abs() < 1e-6, "x = {x}");
+        assert!((y - 64.0 / 512.0).abs() < 1e-6, "y = {y}");
+        assert!((w - 224.0 / 256.0).abs() < 1e-6, "w = {w}");
+        assert!((h - 384.0 / 512.0).abs() < 1e-6, "h = {h}");
+        // 目标矩形按裁剪后的 224×384 算，不是补过边的 256×512。
+        assert!(app.picture_from_picture());
+
+        for canvas in [
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 1024, slot_gfx::Class::Square),
+        ] {
+            slot_ui::with_canvas(canvas, || {
+                let (fw, fh) = app.frame_size();
+                let (fit_w, fit_h) = (
+                    (app.source_rect()[2] * fw as f32).round() as u32,
+                    (app.source_rect()[3] * fh as f32).round() as u32,
+                );
+                assert_eq!((fit_w, fit_h), (224, 384), "{canvas}: cropped size");
+                let (_, _, dw, dh) = slot_gfx::screen_rect_fit(canvas, fit_w, fit_h, 1.0);
+                assert_eq!(
+                    dh,
+                    canvas.h() as f32,
+                    "{canvas}: the turned board must fill the height"
+                );
+                assert!(dw / dh - 224.0 / 384.0 < 1e-3, "{canvas}: aspect {dw}x{dh}");
+            });
+        }
     }
 
     /// Start the board at `index` straight from the cabinet: FREE PLAY, attract,
