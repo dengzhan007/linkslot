@@ -47,6 +47,16 @@ fn catrap_with_colour_flag(cgb: u8, palettes: bool) -> Option<TempDir> {
     Some(d)
 }
 
+/// 最小的 GB 卡：只有卡带头，够 `dmg_only` 判断就够了。
+fn plain_gb_cart(cgb: u8) -> TempDir {
+    let d = tmp_root_with_gb_carts(&["Demo"]);
+    let path = d.path().join("Games/GB/Demo.gb");
+    let mut rom = std::fs::read(&path).expect("read rom");
+    rom[0x143] = cgb;
+    std::fs::write(&path, rom).expect("write rom");
+    d
+}
+
 fn palettes_on(root: &Path, on: bool) {
     write_slot_state(
         root,
@@ -114,14 +124,49 @@ fn select_r2_does_nothing_with_palettes_off_or_in_a_colour_game() {
         assert!(!s.app().palette_live(), "cgb={cgb:#x} on={on}");
         let before = read_slot_state(d.path()).gb_palette;
         s.app_mut().apply(Action::PaletteNext);
-        assert_eq!(
-            s.app().toast(),
-            None,
-            "cgb={cgb:#x} on={on}: a palette toast showed"
-        );
+        // 色板关掉时按了就是按了；CGB 增强卡则要说明"这张卡用不了 DMG 色板"。
+        let want = if cgb & 0x80 != 0 {
+            Some(Toast::PaletteUnsupported)
+        } else {
+            None
+        };
+        assert_eq!(s.app().toast(), want, "cgb={cgb:#x} on={on}");
         assert_eq!(read_slot_state(d.path()).gb_palette, before);
         assert_eq!(GbPalette::DEFAULT, before);
     }
+}
+
+/// CGB 增强卡：按 SEL+L2 要**说明原因**，而不是静默吞掉。
+///
+/// 用最小合成卡跑，不依赖卡上有没有真 ROM。
+#[test]
+fn a_colour_game_says_why_the_palette_did_nothing() {
+    let d = plain_gb_cart(0x80);
+    let (mut s, _motor) = session_with_platform(d.path());
+    let mut now = 0;
+    play(&mut s, &mut now);
+    s.app_mut().apply(Action::PaletteNext);
+    assert_eq!(s.app().toast(), Some(Toast::PaletteUnsupported));
+    assert!(!s.app().palette_live(), "a CGB cart must not latch palettes on");
+    assert_eq!(
+        read_slot_state(d.path()).gb_palette,
+        GbPalette::DEFAULT,
+        "the picked palette changed anyway"
+    );
+}
+
+/// 纯 DMG 卡：第一次按就把色板打开并应用第一个色板（回归护栏）。
+#[test]
+fn a_plain_game_latches_palettes_on_the_first_press() {
+    let d = plain_gb_cart(0x00);
+    let (mut s, _motor) = session_with_platform(d.path());
+    let mut now = 0;
+    play(&mut s, &mut now);
+    s.app_mut().apply(Action::PaletteNext);
+    assert!(s.app().palette_live(), "the first press did not latch");
+    let picked = s.app().gb_palette().expect("palettes are on");
+    assert_eq!(s.app().toast(), Some(Toast::Palette(picked)));
+    assert_eq!(read_slot_state(d.path()).gb_palette, picked);
 }
 
 #[test]

@@ -345,6 +345,7 @@
     "device.toast.no_link": "不支持联机",
     "device.toast.transfer_unsupported": "这个机种没有卡带可传（街机走联机）",
     "device.toast.core_no_link": "该核心不支持联机",
+    "device.toast.palette_unsupported": "这张卡不能用 DMG 色板（CGB 卡或联机中）",
     "device.toast.core_missing": "扩展核心已卸载",
     "device.toast.packs_changed": "扩展包已变更",
     "device.toast.repair_clean": "存储卡检查完成，未发现问题",

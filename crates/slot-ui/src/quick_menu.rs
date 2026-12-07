@@ -1718,6 +1718,9 @@ pub struct QuickMenuFaces {
 pub struct QuickMenu<'a> {
     pub row: QuickRow,
     pub values: [Option<QuickValue>; QuickRow::ALL.len()],
+    /// 这一行在当前卡上不可用（灰色、没有值、按了只给提示）。
+    /// GB 色板是第一个用例：CGB 增强卡跑在 CGB 模式，DMG 色板无效。
+    pub unavailable: Option<QuickRow>,
     pub clock: Option<[(TexId, u32, u32); 2]>,
     /// Mask values are file names, so they arrive as ready faces.
     pub fc_mask_value: Option<(TexId, u32, u32)>,
@@ -1792,6 +1795,9 @@ impl QuickMenu<'_> {
             let y = CARD_Y + QUICK_PITCH * (at - offset) as f32;
             let lit = row == self.row;
             let state = lit as usize;
+            // 当前卡上不可用的行：字号照样画，但调暗、不画值也不画箭头——按下去
+            // 只会弹一句原因（GB 色板遇到 CGB 增强卡就是这样）。
+            let dim = if self.unavailable == Some(row) { 0.4 } else { 1.0 };
             let (card_tex, card_w, card_h) = faces.cards[state];
             if lit {
                 push(out, card_tex, card_x, y, card_w, card_h);
@@ -1805,10 +1811,13 @@ impl QuickMenu<'_> {
             }
             if let Some(&(tex, w, h)) = faces.icons.get(row.index()).map(|f| &f[state]) {
                 let _ = ICON_BOX;
-                push(out, tex, ICON_X, y + (card_h as f32 - h as f32) / 2.0, w, h);
+                push_alpha(out, tex, ICON_X, y + (card_h as f32 - h as f32) / 2.0, w, h, dim);
             }
             if let Some(&(tex, w, h)) = faces.labels.get(row.index()).map(|f| &f[state]) {
-                push(out, tex, LABEL_X, y + (card_h as f32 - h as f32) / 2.0, w, h);
+                push_alpha(out, tex, LABEL_X, y + (card_h as f32 - h as f32) / 2.0, w, h, dim);
+            }
+            if dim < 1.0 {
+                continue;
             }
             let value = match row {
                 QuickRow::DateTime => self.clock.map(|c| c[state]),
@@ -2024,12 +2033,17 @@ mod tests {
 }
 
 fn push(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32) {
+    push_alpha(out, tex, x, y, w, h, 1.0);
+}
+
+/// 同上，但带透明度（不可用的行要画得淡一点）。
+fn push_alpha(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32, alpha: f32) {
     out.push(Draw::Tex {
         x: x.round(),
         y: y.round(),
         w: w as f32,
         h: h as f32,
         tex,
-        alpha: 1.0,
+        alpha,
     });
 }

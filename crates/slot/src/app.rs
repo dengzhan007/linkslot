@@ -2530,6 +2530,10 @@ pub struct App {
     colour_pending: Option<bool>,
     palette_live: bool,
     palette_pending: Option<GbPalette>,
+    /// 开局时按卡带头记下的「这张卡能不能用 DMG 色板」。
+    /// 快捷菜单打开时 `phase` 已经不是 `Playing`，`seated_cart()` 也查不到，
+    /// 所以这个判断必须提前存下来。
+    palette_capable: bool,
     link_player: Option<u8>,
     /// Two pads on every machine except a Famicom four-pad room.
     link_capacity: LinkCapacity,
@@ -3517,6 +3521,7 @@ impl App {
             colour_pending: None,
             palette_live: false,
             palette_pending: None,
+            palette_capable: false,
             link_player: None,
             link_capacity: LinkCapacity::Two,
             host_link_hint: None,
@@ -11228,14 +11233,24 @@ impl App {
         self.state.gb_palettes.then_some(self.state.gb_palette)
     }
 
+    /// 快捷菜单「GB 色板」这一行在当前卡上是不是不可用（画成灰色、按了给提示）。
+    fn quick_unavailable_row(&self) -> Option<QuickRow> {
+        // 只在"卡正在跑"的时候置灰；书架上这一行仍然可以用来预先设定。
+        (self.game_visible() && !self.gb_palette_possible()).then_some(QuickRow::GbPalettes)
+    }
+
     /// Whether the running cart can take a forced DMG palette.  GBC-only carts
     /// ignore `mgba_gb_colors`; a link session also owns the core options.
     fn gb_palette_possible(&self) -> bool {
         if self.link_active() || !matches!(self.platform, Platform::Gb | Platform::Gbc) {
             return false;
         }
-        self.seated_cart()
-            .is_some_and(|cart| crate::core::dmg_only(&cart.rom))
+        self.palette_capable
+    }
+
+    /// 开局时由 `Session` 按卡带头写进来（`dmg_only`）。
+    pub fn set_palette_capable(&mut self, on: bool) {
+        self.palette_capable = on;
     }
 
     /// The palette shortcut is advertised in the help page even while the
@@ -11243,6 +11258,10 @@ impl App {
     /// press instead of silently swallowing SELECT+L2/R2.
     fn enable_gb_palette(&mut self, next: bool) -> bool {
         if !self.gb_palette_possible() {
+            // 只有 GB/GBC 上"按了没反应"才值得解释；别的机种本来就不适用。
+            if matches!(self.platform, Platform::Gb | Platform::Gbc) {
+                self.hud.toast(Toast::PaletteUnsupported, self.now());
+            }
             return false;
         }
         self.state.gb_palettes = true;
@@ -16529,6 +16548,12 @@ impl App {
             self.cycle_language(right);
             return;
         }
+        // GB 色板在 CGB 增强卡 / 联机时不可用：这一行是灰的、没有值，按下去
+        // 只说明原因——以前是静默吞掉，用户只会觉得"按了没用"。
+        if row == QuickRow::GbPalettes && self.quick_unavailable_row() == Some(QuickRow::GbPalettes) {
+            self.hud.toast(Toast::PaletteUnsupported, self.now());
+            return;
+        }
         if let Some(action) = Self::carousel_action(row) {
             self.change_carousel(action, right);
             return;
@@ -18164,6 +18189,7 @@ impl App {
                     version_value: self.quick_version_faces,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
+                    unavailable: self.quick_unavailable_row(),
                     faces: self.quick_menu_faces.as_ref(),
                 }
                 .draw(out);
@@ -27572,6 +27598,58 @@ mod sync_stage_tests {
         assert_eq!(sync_stage_step(Some(SyncStage::Download)), Some(3));
         assert_eq!(sync_stage_step(Some(SyncStage::Verify)), Some(4));
         assert_eq!(sync_stage_step(Some(SyncStage::Commit)), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod gb_palette_row_tests {
+    use super::*;
+
+    fn app(platform: Platform, capable: bool) -> App {
+        let mut app = App::new(Vec::new());
+        app.set_platform(platform);
+        app.set_palette_capable(capable);
+        app
+    }
+
+    /// 色板这一行只在"卡正在跑、且这张卡吃不下 DMG 色板"时置灰。
+    ///
+    /// 书架/柜台上它仍然是可用的（用来预先设定）；DMG 卡上也不置灰。
+    #[test]
+    fn the_palette_row_greys_out_only_for_a_running_colour_cart() {
+        // 没有游戏在跑：永远不置灰。
+        let shelf = app(Platform::Gb, false);
+        assert!(!shelf.game_visible());
+        assert_eq!(shelf.quick_unavailable_row(), None);
+
+        // 跑着 CGB 增强卡：置灰。
+        let mut cgb = app(Platform::Gb, false);
+        cgb.game_ready = true;
+        cgb.screen = 1.0;
+        assert_eq!(cgb.quick_unavailable_row(), Some(QuickRow::GbPalettes));
+
+        // 跑着纯 DMG 卡：正常。
+        let mut dmg = app(Platform::Gb, true);
+        dmg.game_ready = true;
+        dmg.screen = 1.0;
+        assert_eq!(dmg.quick_unavailable_row(), None);
+
+        // 别的机种上没有 GB 色板可言，也置灰（这一行本来就不适用）。
+        let mut gba = app(Platform::Gba, true);
+        gba.game_ready = true;
+        gba.screen = 1.0;
+        assert_eq!(gba.quick_unavailable_row(), Some(QuickRow::GbPalettes));
+    }
+
+    /// 置灰的行按 A / 左右时只说明原因，不改任何状态。
+    #[test]
+    fn a_greyed_row_explains_itself_instead_of_changing() {
+        let mut app = app(Platform::Gb, false);
+        app.game_ready = true;
+        app.screen = 1.0;
+        app.change_setting(QuickRow::GbPalettes, true);
+        assert_eq!(app.toast(), Some(Toast::PaletteUnsupported));
+        assert!(!app.state.gb_palettes, "the row changed anyway");
     }
 }
 

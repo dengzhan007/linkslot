@@ -43,6 +43,9 @@ pub enum Toast {
     LogDebug,
     LogDebugFailed,
     Palette(GbPalette),
+    /// 这张卡不能用 DMG 色板：CGB 增强卡 / GBC 专用卡会按 CGB 模式跑，
+    /// 纯 DMG 调色板对它们无效；联机时核心选项归联机方管。
+    PaletteUnsupported,
     Duplicate,
     UpgradeNoPackage,
     UpgradeStarted,
@@ -219,6 +222,9 @@ impl Toast {
     pub fn text(self, lang: Language) -> &'static str {
         match self {
             Toast::Palette(p) => palette_name(p, lang),
+            Toast::PaletteUnsupported => {
+                slot_i18n::t(lang, "device.toast.palette_unsupported")
+            }
             Toast::StateSaved => slot_i18n::t(lang, "device.toast.state_saved"),
             Toast::StateLoaded => slot_i18n::t(lang, "device.toast.state_loaded"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
