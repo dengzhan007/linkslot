@@ -1,4 +1,4 @@
-# Windows 入口（P2-07）：探测环境后转发给 build/dist.sh。
+﻿# Windows 入口（P2-07）：探测环境后转发给 build/dist.sh。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist.ps1            # 出 h700 整包
 #   powershell -ExecutionPolicy Bypass -File build\dist.ps1 host       # 桌面构建
