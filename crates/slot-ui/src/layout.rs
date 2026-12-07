@@ -1,13 +1,15 @@
-//! 锚点表：每个画幅的排版基准线。
+//! 锚点表：画布上的排版基准线。
 //!
 //! v1.2.0 的三种画幅只有几条基准线不同（设计 D9）：顶部状态栏、书架地板、
-//! 卡带脚线、插槽带、底部提示带。把这些数值集中在一张表里，屏幕代码只问
-//! "脚线在哪"，不再自己算 `out_h() - 58`。
+//! 卡带脚线、插槽带、底部提示带。屏幕代码只问"脚线在哪"，不自己算
+//! `out_h() - 58`。
 //!
-//! **Wide 列逐值照抄 v1.1.34 的表达式**，这是"720×480 零回归"的硬约束
-//! （设计 D5）：表里的数字改了，金标就该报警。
+//! 基准线**按画布尺寸推导**（[`chrome_for`]）：顶部固定的（状态栏、地板）写死，
+//! 底部固定的按高度往下推，所以同比例的任意分辨率都拿到一套对齐自己的表。
+//! 三个参考尺寸（720×480 / 640×480 / 720×720）的结果由
+//! `the_formula_reproduces_the_historical_tables` 逐值钉死——那是"零回归"红线。
 
-use crate::canvas::{canvas, Class};
+use crate::canvas::{canvas, Class, Canvas};
 
 /// 一条画幅的全部排版基准线（单位：画布像素）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +34,10 @@ pub struct Chrome {
 }
 
 /// Wide 基线（720×480）。数值 = v1.1.34 的表达式，不许改（D5）。
+///
+/// 这是**历史基线**：`chrome_for` 在 720×480 上必须逐值等于它，参数化时拿它当
+/// 对账基准（见 `the_formula_reproduces_the_historical_tables`）。
+#[cfg(test)]
 pub const WIDE: Chrome = Chrome {
     status_h: 36.0,
     stage_top: 92.0,
@@ -45,6 +51,7 @@ pub const WIDE: Chrome = Chrome {
 };
 
 /// 640×480：高度与 Wide 相同，y 轴一个数都不动（设计 D4）。
+#[cfg(test)]
 pub const STANDARD: Chrome = Chrome {
     status_h: 36.0,
     stage_top: 92.0,
@@ -59,6 +66,7 @@ pub const STANDARD: Chrome = Chrome {
 
 /// 720×720（S2 贴底版，设计 §5.3）：插槽带贴着卡带脚线，多出的 240px
 /// 分给上方地板和下方的"机壳"暗部。
+#[cfg(test)]
 pub const SQUARE: Chrome = Chrome {
     status_h: 36.0,
     stage_top: 96.0,
@@ -90,11 +98,60 @@ pub fn wide_card_w() -> f32 {
 }
 
 /// 当前画布的锚点表。
-pub fn chrome() -> &'static Chrome {
-    match canvas().class() {
-        Class::Wide => &WIDE,
-        Class::Standard => &STANDARD,
-        Class::Square => &SQUARE,
+///
+/// 按画布尺寸现算，不再查三张常数表：同比例的任意分辨率（1024×768、800×600、
+/// 1024×1024…）都拿到一套与自己的高度对齐的基准线，底部那几条永远贴着底边。
+/// 三个参考尺寸的结果与 [`WIDE`] / [`STANDARD`] / [`SQUARE`] 逐值相等。
+pub fn chrome() -> Chrome {
+    chrome_for(canvas())
+}
+
+/// 任意画布的锚点表：顶部固定的留在顶部，底部固定的按 `h` 往下推。
+///
+/// 规则（与历史表的对账见 `the_formula_reproduces_the_historical_tables`）：
+/// - 3:2 / 4:3：`stage_top` 92、`cart_foot` 距底 139、`mouth_top` 距底 58、
+///   `hint_top` 距底 41；
+/// - 1:1（S2 贴底版）：`stage_top` 96、`cart_foot` 距底 160、`mouth_top` 距底 152、
+///   `hint_top` 距底 84；
+/// - `board_rest.x` 一律把 372 宽的 PCB 居中；`stage_w/h` 是美术尺寸，按画幅固定。
+pub fn chrome_for(canvas: Canvas) -> Chrome {
+    let w = canvas.w() as f32;
+    let h = canvas.h() as f32;
+    let board_x = (w - 372.0) / 2.0;
+    match canvas.class() {
+        Class::Wide => Chrome {
+            status_h: 36.0,
+            stage_top: 92.0,
+            cart_foot: h - 139.0,
+            mouth_top: h - 58.0,
+            mouth_h: 58.0,
+            hint_top: h - 41.0,
+            board_rest: (board_x, 150.0),
+            stage_w: 276.0,
+            stage_h: 228.0,
+        },
+        Class::Standard => Chrome {
+            status_h: 36.0,
+            stage_top: 92.0,
+            cart_foot: h - 139.0,
+            mouth_top: h - 58.0,
+            mouth_h: 58.0,
+            hint_top: h - 41.0,
+            board_rest: (board_x, 150.0),
+            stage_w: 264.0,
+            stage_h: 220.0,
+        },
+        Class::Square => Chrome {
+            status_h: 36.0,
+            stage_top: 96.0,
+            cart_foot: h - 160.0,
+            mouth_top: h - 152.0,
+            mouth_h: 58.0,
+            hint_top: h - 84.0,
+            board_rest: (board_x, 250.0),
+            stage_w: 320.0,
+            stage_h: 420.0,
+        },
     }
 }
 
@@ -150,11 +207,23 @@ mod tests {
         assert!(SQUARE.cart_foot - SQUARE.status_h >= 480.0);
     }
 
+    /// 参数化后的公式必须在三个参考尺寸上**逐值**等于历史表（零回归红线）。
+    #[test]
+    fn the_formula_reproduces_the_historical_tables() {
+        for (canvas, table) in [
+            (Canvas::WIDE, WIDE),
+            (Canvas::STANDARD, STANDARD),
+            (Canvas::SQUARE, SQUARE),
+        ] {
+            assert_eq!(chrome_for(canvas), table, "{canvas} 的锚点被公式改动了");
+        }
+    }
+
     #[test]
     fn every_canvas_gets_its_own_table() {
-        with_canvas(Canvas::WIDE, || assert_eq!(chrome(), &WIDE));
-        with_canvas(Canvas::STANDARD, || assert_eq!(chrome(), &STANDARD));
-        with_canvas(Canvas::SQUARE, || assert_eq!(chrome(), &SQUARE));
+        with_canvas(Canvas::WIDE, || assert_eq!(chrome(), WIDE));
+        with_canvas(Canvas::STANDARD, || assert_eq!(chrome(), STANDARD));
+        with_canvas(Canvas::SQUARE, || assert_eq!(chrome(), SQUARE));
         assert_eq!(
             crate::canvas::out_h(),
             480,

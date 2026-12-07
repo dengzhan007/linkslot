@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::cart::{cart_box, gb_shell_of, label_colour, label_text, CART_H, CART_W};
 use crate::hud::Millis;
 use crate::silhouette::GbShell;
-use crate::slot_chrome::{draw_empty_slot, MOUTH_H};
+use crate::slot_chrome::draw_empty_slot;
 use crate::status_bar::{STATUS_H, STATUS_MARGIN};
 
 const PLAYTIME_GAP: f32 = 6.0;
@@ -22,7 +22,9 @@ pub fn playtime_plate(cart: (f32, f32, f32, f32), face: (u32, u32)) -> (f32, f32
     let min_x = STATUS_MARGIN;
     let max_x = (out_w() as f32 - STATUS_MARGIN - w).max(min_x);
     let x = (cart_x + cart_w / 2.0 - w / 2.0).clamp(min_x, max_x);
-    let mouth_top = out_h() as f32 - MOUTH_H;
+    // 插槽带顶边从锚点表拿：方屏是 S2 贴底版（568），不是 `h - 58`。
+    // 以前这里自己算 `out_h() - MOUTH_H`，方屏上会把时长牌放进插槽带里。
+    let mouth_top = crate::layout::chrome().mouth_top;
     let max_y = (mouth_top - PLAYTIME_MOUTH_GAP - h).max(STATUS_H + 4.0);
     let y = (cart_y + cart_h + PLAYTIME_GAP).min(max_y);
     (x, y, w, h)
