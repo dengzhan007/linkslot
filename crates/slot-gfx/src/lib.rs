@@ -38,9 +38,8 @@ pub use lcd3x::{
 pub use panel::{egl_error, panel_mode, panel_size};
 pub use pipeline::WHOLE_TEXTURE;
 pub use power::{
-    screen_brightness, screen_rect_aspect, screen_rect_fit, screen_rect_fit_wide, screen_rect_wide,
-    screen_scale,
-    screen_width,
+    screen_brightness, screen_rect as screen_rect_integer, screen_rect_aspect, screen_rect_fit,
+    screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width,
 };
 pub use surface::{
     blit_rect, blit_rect_fit, blit_rect_fit_wide, blit_rect_wide, fit_rect, fit_rect_wide,
