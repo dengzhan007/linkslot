@@ -77,7 +77,7 @@
     "device.quick.help.state_shortcuts": "SELECT + R1 即时存档；SELECT + L1 读最新档",
     "device.quick.help.swap_shoulders": "交换肩键：上述 L1/R1 与 L2/R2 一并互换",
     "device.quick.help.sync_conflict": "云同步中：B 取消；冲突时左右选方向，A 确认",
-    "device.quick.help.turbo": "X / Y：FC / GBA 为 A / B 连发（需开启；开启时会关掉 XY 替代 LR）",
+    "device.quick.help.turbo": "X / Y：FC / GB / GBC / GBA 为 A / B 连发（需开启；开启时会关掉 XY 替代 LR；街机与 MD / SFC 的 X / Y 是真按键）",
     "device.quick.help.volume": "音量加 / 减调音量；同时按切换静音",
     "device.quick.help.xy_shoulders": "XY替代LR：X=L，Y=R；自动关闭连发",
     "device.quick.label.about": "关于",

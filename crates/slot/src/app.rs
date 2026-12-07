@@ -138,7 +138,9 @@ fn picture_aspect_for(
     }
     match platform {
         Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
-        _ => None,
+        // 这几个的画面本来就是方块像素、或者画布就是画面：不套 4:3。
+        // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
+        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
     }
 }
 
@@ -8033,7 +8035,10 @@ impl App {
         match self.platform {
             Platform::Arcade | Platform::Neogeo => true,
             Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
-            _ => !wide && self.video_mode == VideoMode::Stretch,
+            // GBA 与两个 Game Boy：Wide 上维持 v1.1.34 的整数倍；新画幅才铺满。
+            Platform::Gba | Platform::Gb | Platform::Gbc => {
+                !wide && self.video_mode == VideoMode::Stretch
+            }
         }
     }
 
