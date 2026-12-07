@@ -101,6 +101,27 @@ fn the_quick_menu_stays_inside_every_canvas() {
     }
 }
 
+/// 快捷菜单**每一页**都要待在画布里。
+///
+/// 原来只查了第一页（返回按钮）。系统页、机种页这些长行/右对齐数值用的是
+/// 另一套排版，掉到画布外面时第一页查不出来。
+#[test]
+fn every_quick_menu_page_stays_inside_the_canvas() {
+    for canvas in canvases() {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = shelf_app();
+            app.apply(Action::QuickMenu);
+            // 逐页往下翻，边翻边画；翻到底再翻一次会跳回第一页。
+            for page in 0..20 {
+                let mut out = Vec::new();
+                app.draw(&mut out);
+                assert_inside(&format!("quick menu page {page}"), &out, canvas, false);
+                app.apply(Action::GbaDown(Btn::Down));
+            }
+        });
+    }
+}
+
 #[test]
 fn the_core_picker_stays_inside_every_canvas() {
     for canvas in canvases() {
