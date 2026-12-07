@@ -136,6 +136,19 @@ fn join_reader(handle: Option<std::io::Result<std::thread::JoinHandle<Vec<u8>>>>
     }
 }
 
+/// PNG width and height from the IHDR chunk (the file signature is checked).
+///
+/// Both image uploads (the boot-level bezel and the per-machine masks) need the
+/// size before they accept a file, and neither may link a decoder for it.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// File modification time in seconds since the Unix epoch (0 when unknown).
 pub fn mtime_secs(metadata: &std::fs::Metadata) -> u64 {
     metadata
@@ -329,6 +342,20 @@ mod tests {
     fn tail_lines_of_missing_file_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(tail_lines(&dir.path().join("nope.log"), 10, 1024).is_empty());
+    }
+
+    #[test]
+    fn a_png_reports_its_header_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&960u32.to_be_bytes());
+        png.extend_from_slice(&720u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((960, 720)));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        assert_eq!(png_size(b"not an image"), None);
+        assert_eq!(png_size(b"\xff\xd8\xff\xe0jpeg"), None);
     }
 
     #[test]

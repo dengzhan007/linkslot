@@ -696,6 +696,7 @@
       loadClock();
     } else if (wanted === 'backdrops') {
       loadBackdrops();
+      loadMasks();
       loadBezel();
     } else if (wanted === 'network') {
       loadNetworkStatus();
@@ -10627,6 +10628,519 @@
       });
   }
 
+  // -------------------------------------------------- 机种遮罩（Overlay/<机种>/）
+  //
+  // The device draws one canvas-sized PNG over the game picture and cycles
+  // through whatever is in Overlay/<machine>/.  The editor below previews that,
+  // lets the player pan/zoom, and bakes the result into the PNG before upload —
+  // so the handheld needs no transform of its own.
+
+  // The picture each machine feeds the canvas, for the placeholder rect.  It is
+  // only a hint: the real rect follows the emulator's aspect policy.
+  var MASK_GAME_ASPECT = {
+    GBA: 240 / 160,
+    GB: 160 / 144,
+    GBC: 160 / 144,
+    FC: 256 / 240,
+    SFC: 256 / 224,
+    MD: 320 / 224
+  };
+
+  var masks = {
+    loaded: false,
+    canvas: { width: 720, height: 480 },
+    platform: 'GBA',
+    rows: [],
+    work: {},
+    backdrops: {},
+    drag: null
+  };
+
+  function maskPlatforms() {
+    var list = (masks.rows || []).map(function (row) { return row.platform; });
+    return list.length ? list : ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD'];
+  }
+
+  function maskRow(platform) {
+    for (var i = 0; i < masks.rows.length; i++) {
+      if (masks.rows[i].platform === platform) return masks.rows[i];
+    }
+    return null;
+  }
+
+  function maskWork(platform) {
+    if (!masks.work[platform]) {
+      masks.work[platform] = {
+        image: null,
+        name: '',
+        zoom: 1,
+        dx: 0,
+        dy: 0
+      };
+    }
+    return masks.work[platform];
+  }
+
+  function maskCanvasEl() {
+    return $('maskCanvas');
+  }
+
+  // The scale that makes the image cover the canvas, before the zoom slider.
+  function maskCoverScale(image) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    return Math.max(cw / image.naturalWidth, ch / image.naturalHeight);
+  }
+
+  function maskDrawImage(ctx, image, zoom, dx, dy) {
+    var scale = maskCoverScale(image) * zoom;
+    var w = image.naturalWidth * scale;
+    var h = image.naturalHeight * scale;
+    ctx.drawImage(
+      image,
+      masks.canvas.width / 2 + dx - w / 2,
+      masks.canvas.height / 2 + dy - h / 2,
+      w,
+      h
+    );
+  }
+
+  function maskFit(platform) {
+    var work = maskWork(platform);
+    work.zoom = 1;
+    work.dx = 0;
+    work.dy = 0;
+  }
+
+  function maskBackdrop(platform) {
+    if (masks.backdrops[platform] !== undefined) {
+      return masks.backdrops[platform];
+    }
+    masks.backdrops[platform] = null;
+    var image = new Image();
+    image.onload = function () {
+      masks.backdrops[platform] = image;
+      if (masks.platform === platform) drawMaskStage();
+    };
+    image.onerror = function () {
+      masks.backdrops[platform] = null;
+    };
+    // Only machines with an uploaded backdrop have one; the shelf otherwise
+    // uses its built-in ground.
+    image.src =
+      '/api/files/view?path=' +
+      encodePath('linkSlot/Backdrops/' + platform.toLowerCase() + '.png');
+    return null;
+  }
+
+  function maskDrawBackdrop(ctx) {
+    var image = maskBackdrop(masks.platform);
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    if (image && image.naturalWidth) {
+      var scale = Math.max(cw / image.naturalWidth, ch / image.naturalHeight);
+      var w = image.naturalWidth * scale;
+      var h = image.naturalHeight * scale;
+      ctx.drawImage(image, (cw - w) / 2, (ch - h) / 2, w, h);
+      return;
+    }
+    var ground = ctx.createLinearGradient(0, 0, 0, ch);
+    ground.addColorStop(0, '#2a2a31');
+    ground.addColorStop(1, '#121216');
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, 0, cw, ch);
+  }
+
+  // The picture rect, drawn under the mask so the player can see what stays
+  // visible through the transparent part of their PNG.
+  function maskDrawGameFrame(ctx) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var aspect = MASK_GAME_ASPECT[masks.platform] || 4 / 3;
+    var w = cw;
+    var h = Math.round(w / aspect);
+    if (h > ch) {
+      h = ch;
+      w = Math.round(h * aspect);
+    }
+    var x = Math.round((cw - w) / 2);
+    var y = Math.round((ch - h) / 2);
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 8, 10, 0.55)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.font = '600 ' + Math.max(12, Math.round(ch / 30)) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t('web.settings.masksGameFrame'), cw / 2, y + h / 2);
+    ctx.restore();
+  }
+
+  function drawMaskStage() {
+    var canvas = maskCanvasEl();
+    if (!canvas) return;
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    maskDrawBackdrop(ctx);
+    maskDrawGameFrame(ctx);
+    var work = maskWork(masks.platform);
+    if (work.image) maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
+  }
+
+  function renderMaskTabs() {
+    var host = $('maskTabs');
+    if (!host) return;
+    host.textContent = '';
+    maskPlatforms().forEach(function (platform) {
+      var button = document.createElement('button');
+      button.className = 'btn small';
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('data-mask-tab', platform);
+      button.setAttribute('aria-selected', masks.platform === platform ? 'true' : 'false');
+      button.textContent = platform;
+      host.appendChild(button);
+    });
+  }
+
+  function renderMaskList() {
+    var host = $('maskList');
+    if (!host) return;
+    var row = maskRow(masks.platform);
+    var list = (row && row.masks) || [];
+    host.textContent = '';
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = t('web.settings.masksEmpty');
+      host.appendChild(empty);
+      return;
+    }
+    list.forEach(function (mask) {
+      var item = document.createElement('div');
+      item.className = 'net-item';
+      var info = document.createElement('div');
+      info.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = mask.name;
+      info.appendChild(title);
+      if (row.selected === mask.name) {
+        var active = document.createElement('div');
+        active.className = 'net-sub';
+        active.textContent = t('web.settings.masksActive');
+        info.appendChild(active);
+      }
+      item.appendChild(info);
+      var load = document.createElement('button');
+      load.className = 'btn small';
+      load.type = 'button';
+      load.textContent = t('web.settings.masksEdit');
+      load.setAttribute('data-mask-edit', mask.name);
+      item.appendChild(load);
+      var remove = document.createElement('button');
+      remove.className = 'btn danger small';
+      remove.type = 'button';
+      remove.textContent = t('web.settings.masksDelete');
+      remove.setAttribute('data-mask-delete', mask.name);
+      item.appendChild(remove);
+      host.appendChild(item);
+    });
+  }
+
+  function maskNextName(platform) {
+    var row = maskRow(platform);
+    var taken = {};
+    ((row && row.masks) || []).forEach(function (mask) {
+      taken[mask.name.toLowerCase()] = true;
+    });
+    for (var index = 1; index < 100; index++) {
+      var name = platform + (index < 10 ? '0' + index : String(index)) + '.png';
+      if (!taken[name.toLowerCase()]) return name;
+    }
+    return platform + '.png';
+  }
+
+  function renderMaskStatus(message) {
+    var info = $('maskCanvasInfo');
+    var status = $('maskStatus');
+    if (info) {
+      info.textContent = t('web.settings.masksCanvas', {
+        width: masks.canvas.width,
+        height: masks.canvas.height
+      });
+    }
+    if (status) status.textContent = message || '';
+  }
+
+  function renderMaskEditor(message) {
+    renderMaskTabs();
+    renderMaskList();
+    var name = $('maskName');
+    var work = maskWork(masks.platform);
+    if (name && document.activeElement !== name) {
+      name.value = work.name || maskNextName(masks.platform);
+    }
+    var zoom = $('maskZoom');
+    if (zoom) zoom.value = String(Math.round(work.zoom * 100));
+    renderMaskStatus(message);
+    drawMaskStage();
+  }
+
+  function loadMasks() {
+    var host = $('maskTabs');
+    if (!host) return Promise.resolve();
+    return api('/api/masks')
+      .then(function (data) {
+        masks.loaded = true;
+        masks.rows = (data && data.platforms) || [];
+        if (data && data.canvas) {
+          masks.canvas.width = data.canvas.width || masks.canvas.width;
+          masks.canvas.height = data.canvas.height || masks.canvas.height;
+        }
+        if (maskPlatforms().indexOf(masks.platform) < 0) masks.platform = maskPlatforms()[0];
+        var work = maskWork(masks.platform);
+        if (!work.name) work.name = maskNextName(masks.platform);
+        renderMaskEditor();
+      })
+      .catch(function (error) {
+        host.textContent = t('web.settings.masksFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function maskSelectPlatform(platform) {
+    masks.platform = platform;
+    var work = maskWork(platform);
+    if (!work.name) work.name = maskNextName(platform);
+    renderMaskEditor();
+  }
+
+  function maskLoadImage(src, platform, name, message) {
+    var image = new Image();
+    image.onload = function () {
+      var work = maskWork(platform);
+      work.image = image;
+      work.name = name;
+      maskFit(platform);
+      if (masks.platform === platform) {
+        var input = $('maskName');
+        if (input) input.value = name;
+        renderMaskEditor(message);
+      }
+    };
+    image.onerror = function () {
+      renderMaskStatus(t('web.settings.masksBadImage'));
+    };
+    // Same-origin GET; cache-bust so a replaced mask does not show old bytes.
+    image.src = src;
+  }
+
+  function maskPickFile(file) {
+    if (!file) return;
+    var platform = masks.platform;
+    var reader = new FileReader();
+    reader.onload = function () {
+      maskLoadImage(
+        reader.result,
+        platform,
+        maskNextName(platform),
+        t('web.settings.masksLoaded', { name: '' })
+      );
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function maskCompositeBlob() {
+    var work = maskWork(masks.platform);
+    if (!work.image) return Promise.resolve(null);
+    var canvas = document.createElement('canvas');
+    canvas.width = masks.canvas.width;
+    canvas.height = masks.canvas.height;
+    var ctx = canvas.getContext('2d');
+    // Transparent background: only the mask itself is uploaded, never the
+    // preview's backdrop or placeholder.
+    maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
+    if (!canvas.toBlob) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      canvas.toBlob(function (blob) {
+        resolve(blob);
+      }, 'image/png');
+    });
+  }
+
+  function maskCleanName(raw) {
+    var name = (raw || '').trim();
+    if (!name) return '';
+    name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim();
+    if (!name) return '';
+    if (!/\.png$/i.test(name)) name += '.png';
+    return name;
+  }
+
+  function saveMask() {
+    var platform = masks.platform;
+    var work = maskWork(platform);
+    var input = $('maskName');
+    var name = maskCleanName(input && input.value);
+    if (!name) {
+      renderMaskStatus(t('web.settings.masksNameRequired'));
+      return Promise.resolve();
+    }
+    if (!work.image) {
+      renderMaskStatus(t('web.settings.masksNoImage'));
+      return Promise.resolve();
+    }
+    return maskCompositeBlob()
+      .then(function (blob) {
+        if (!blob) {
+          renderMaskStatus(t('web.settings.masksBadImage'));
+          return null;
+        }
+        return putBinary(
+          '/api/masks?platform=' +
+            encodeURIComponent(platform) +
+            '&name=' +
+            encodeURIComponent(name),
+          blob,
+          'image/png'
+        ).then(function () {
+          work.name = name;
+          toast(t('web.settings.masksSaved', { name: name }), 'ok');
+          return loadMasks();
+        });
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.masksFailed', { message: '' }));
+      });
+  }
+
+  function deleteMask(name) {
+    if (!window.confirm(t('web.settings.masksDeleteConfirm', { name: name }))) {
+      return Promise.resolve();
+    }
+    return apiWrite('/api/masks/delete', { platform: masks.platform, name: name })
+      .then(function () {
+        toast(t('web.settings.masksDeleted', { name: name }), 'ok');
+        return loadMasks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.masksFailed', { message: '' }));
+      });
+  }
+
+  function bindMaskEditor() {
+    var tabs = $('maskTabs');
+    if (tabs) {
+      tabs.addEventListener('click', function (event) {
+        var button = event.target.closest('[data-mask-tab]');
+        if (button) maskSelectPlatform(button.getAttribute('data-mask-tab'));
+      });
+    }
+    var pick = $('maskPick');
+    var input = $('maskInput');
+    if (pick && input) {
+      pick.addEventListener('click', function () {
+        input.click();
+      });
+      input.addEventListener('change', function () {
+        if (input.files && input.files[0]) maskPickFile(input.files[0]);
+        input.value = '';
+      });
+    }
+    var list = $('maskList');
+    if (list) {
+      list.addEventListener('click', function (event) {
+        var remove = event.target.closest('[data-mask-delete]');
+        if (remove) {
+          deleteMask(remove.getAttribute('data-mask-delete'));
+          return;
+        }
+        var edit = event.target.closest('[data-mask-edit]');
+        if (!edit) return;
+        var name = edit.getAttribute('data-mask-edit');
+        var row = maskRow(masks.platform);
+        if (!row) return;
+        maskLoadImage(
+          '/api/files/view?path=' + encodePath(row.dir + '/' + name) + '&v=' + Date.now(),
+          masks.platform,
+          name,
+          t('web.settings.masksLoaded', { name: name })
+        );
+      });
+    }
+    var zoom = $('maskZoom');
+    if (zoom) {
+      zoom.addEventListener('input', function () {
+        var work = maskWork(masks.platform);
+        work.zoom = Math.max(0.1, Math.min(3, Number(zoom.value) / 100 || 1));
+        drawMaskStage();
+      });
+    }
+    var fit = $('maskFit');
+    if (fit) {
+      fit.addEventListener('click', function () {
+        maskFit(masks.platform);
+        var range = $('maskZoom');
+        if (range) range.value = '100';
+        drawMaskStage();
+      });
+    }
+    var save = $('maskSave');
+    if (save) save.addEventListener('click', saveMask);
+
+    var canvas = maskCanvasEl();
+    if (canvas) {
+      canvas.addEventListener('pointerdown', function (event) {
+        var work = maskWork(masks.platform);
+        if (!work.image) return;
+        var rect = canvas.getBoundingClientRect();
+        masks.drag = {
+          x: event.clientX,
+          y: event.clientY,
+          dx: work.dx,
+          dy: work.dy,
+          // Screen pixels per canvas pixel: the canvas is CSS-scaled down.
+          ratio: rect.width ? masks.canvas.width / rect.width : 1
+        };
+        canvas.classList.add('dragging');
+        if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+      });
+      canvas.addEventListener('pointermove', function (event) {
+        if (!masks.drag) return;
+        var work = maskWork(masks.platform);
+        work.dx = masks.drag.dx + (event.clientX - masks.drag.x) * masks.drag.ratio;
+        work.dy = masks.drag.dy + (event.clientY - masks.drag.y) * masks.drag.ratio;
+        drawMaskStage();
+      });
+      var endDrag = function (event) {
+        if (!masks.drag) return;
+        masks.drag = null;
+        canvas.classList.remove('dragging');
+        if (canvas.releasePointerCapture && event.pointerId !== undefined) {
+          try {
+            canvas.releasePointerCapture(event.pointerId);
+          } catch (error) {
+            // The pointer may already be gone.
+          }
+        }
+      };
+      canvas.addEventListener('pointerup', endDrag);
+      canvas.addEventListener('pointercancel', endDrag);
+    }
+  }
+
   function loadCryptoKeyStatus() {
     var status = $('webCryptoStatus');
     if (!status) return Promise.resolve();
@@ -12236,6 +12750,7 @@
     bindLogExport();
     bindPacks();
     bindSettings();
+    bindMaskEditor();
     loadI18n().then(function () {
       applyI18n();
       restoreExportPlan();

@@ -100,6 +100,10 @@ pub struct SlotState {
     pub gb_mask: Option<String>,
     pub gbc_mask: Option<String>,
     pub sfc_mask: Option<String>,
+    /// The Advance and Mega Drive rows added once the Web page could upload a
+    /// mask per machine; cards without the lines read as 无.
+    pub gba_mask: Option<String>,
+    pub md_mask: Option<String>,
     pub recents: Vec<Recent>,
     pub favorites: Vec<Recent>,
     pub shelf: Option<String>,
@@ -320,6 +324,8 @@ impl Default for SlotState {
             gb_mask: None,
             gbc_mask: None,
             sfc_mask: None,
+            gba_mask: None,
+            md_mask: None,
             recents: Vec::new(),
             favorites: Vec::new(),
             shelf: None,
@@ -427,6 +433,15 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("auto_load={}\n", resume_csv(&s.resume_load)));
     text.push_str(&format!("auto_save={}\n", resume_csv(&s.resume_save)));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
+    // The Advance and Mega Drive masks joined the four older ones when the Web
+    // page started uploading masks per machine. Appended rather than put in
+    // the main format so a card written by an older build keeps its exact
+    // byte layout; readers without these keys fall back to 无.
+    text.push_str(&format!(
+        "gba_mask={}\nmd_mask={}\n",
+        fc_mask_line(s.gba_mask.as_deref()),
+        fc_mask_line(s.md_mask.as_deref())
+    ));
     text.push_str(&format!(
         "shelf={}\n",
         s.shelf.as_deref().unwrap_or("")
@@ -503,6 +518,8 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut gb_mask: Option<Option<String>> = None;
     let mut gbc_mask: Option<Option<String>> = None;
     let mut sfc_mask: Option<Option<String>> = None;
+    let mut gba_mask: Option<Option<String>> = None;
+    let mut md_mask: Option<Option<String>> = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -581,6 +598,8 @@ fn parse(text: &str) -> Option<SlotState> {
             "gb_mask" => gb_mask = fc_mask_value(value),
             "gbc_mask" => gbc_mask = fc_mask_value(value),
             "sfc_mask" => sfc_mask = fc_mask_value(value),
+            "gba_mask" => gba_mask = fc_mask_value(value),
+            "md_mask" => md_mask = fc_mask_value(value),
             "shader_gb" => shader_gb = Shader::parse(value).filter(|s| Shader::GB.contains(s)),
             _ => {}
         }
@@ -651,6 +670,8 @@ fn parse(text: &str) -> Option<SlotState> {
         gb_mask: gb_mask.unwrap_or(None),
         gbc_mask: gbc_mask.unwrap_or(None),
         sfc_mask: sfc_mask.unwrap_or(None),
+        gba_mask: gba_mask.unwrap_or(None),
+        md_mask: md_mask.unwrap_or(None),
         recents: Vec::new(),
         favorites: Vec::new(),
         shelf,

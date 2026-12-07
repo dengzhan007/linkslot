@@ -107,7 +107,14 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::MASKS.map(|row| row.label(Language::ZhCn)),
-        ["FC 遮罩", "GB 遮罩", "GBC 遮罩", "SFC 遮罩"]
+        [
+            "FC 遮罩",
+            "GB 遮罩",
+            "GBC 遮罩",
+            "SFC 遮罩",
+            "GBA 遮罩",
+            "MD 遮罩",
+        ]
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),

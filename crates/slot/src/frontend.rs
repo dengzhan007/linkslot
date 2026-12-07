@@ -246,6 +246,10 @@ pub struct Frontend {
     gbc_mask_value_shown: Option<String>,
     sfc_mask_value_tex: Option<TexId>,
     sfc_mask_value_shown: Option<String>,
+    gba_mask_value_tex: Option<TexId>,
+    gba_mask_value_shown: Option<String>,
+    md_mask_value_tex: Option<TexId>,
+    md_mask_value_shown: Option<String>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     clocks: Clocks,
@@ -494,6 +498,10 @@ impl Frontend {
             gbc_mask_value_shown: None,
             sfc_mask_value_tex: None,
             sfc_mask_value_shown: None,
+            gba_mask_value_tex: None,
+            gba_mask_value_shown: None,
+            md_mask_value_tex: None,
+            md_mask_value_shown: None,
             undo_tex: None,
             switcher: Switcher::default(),
             clocks: Clocks::default(),
@@ -2841,6 +2849,26 @@ impl Frontend {
             self.session
                 .app_mut()
                 .set_sfc_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Gba);
+        if self.gba_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.gba_mask_value_tex = Some(tex);
+            self.gba_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_gba_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Md);
+        if self.md_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.md_mask_value_tex = Some(tex);
+            self.md_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_md_mask_value(Some((tex, face.w, face.h)));
         }
     }
 

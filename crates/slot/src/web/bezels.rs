@@ -10,19 +10,10 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::web::http::{Request, Response};
+use crate::web::util::png_size;
 use crate::web::Shared;
 
 pub const DIR_REL: &str = "linkSlot/Bezel";
-
-/// PNG width and height from the IHDR chunk (the file signature is checked).
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return None;
-    }
-    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    (width > 0 && height > 0).then_some((width, height))
-}
 
 fn user_files(shared: &Shared) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(shared.root.join(DIR_REL)) else {
@@ -141,23 +132,4 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
         Ok(Response::json(200, json!({ "ok": true, "configured": false })))
     })();
     handled.unwrap_or_else(|response| response)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::png_size;
-
-    #[test]
-    fn a_png_reports_its_header_size() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend_from_slice(&960u32.to_be_bytes());
-        png.extend_from_slice(&720u32.to_be_bytes());
-        assert_eq!(png_size(&png), Some((960, 720)));
-    }
-
-    #[test]
-    fn anything_else_is_refused() {
-        assert_eq!(png_size(b"not an image"), None);
-        assert_eq!(png_size(b"\xff\xd8\xff\xe0jpeg"), None);
-    }
 }

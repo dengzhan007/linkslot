@@ -468,6 +468,17 @@ fn badge_glyph(ink: &mut Ink, badge: Badge) {
             ink.disc(22.0, 27.2, 0.9);
             ink.disc(26.5, 27.2, 0.9);
         }
+        // The Advance: a wide landscape screen with its two shoulder tabs.
+        Badge::ScreenGba => {
+            ink.rrect(17.5, 23.0, 15.0, 8.0, 1.5, W);
+            ink.line((20.0, 21.0), (20.0, 23.0), W);
+            ink.line((30.0, 21.0), (30.0, 23.0), W);
+        }
+        // The Mega Drive: a squarer screen on a raised plinth.
+        Badge::ScreenMd => {
+            ink.rrect(19.5, 22.5, 11.0, 8.0, 1.0, W);
+            ink.line((21.0, 32.0), (29.0, 32.0), W);
+        }
         Badge::DpadUp => ink.rect_fill(23.5, 19.5, 5.0, 7.0),
         Badge::DpadDown => ink.rect_fill(23.5, 25.5, 5.0, 7.0),
         Badge::DpadLeft => ink.rect_fill(19.5, 23.5, 7.0, 5.0),

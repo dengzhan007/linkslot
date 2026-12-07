@@ -2569,7 +2569,8 @@ pub struct App {
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
-    /// Every Overlay/{FC,GB,GBC,SFC}/*.png on the card, sorted; index 0 is 无.
+    /// Every Overlay/{GBA,GB,GBC,FC,SFC,MD}/*.png on the card, sorted; index 0
+    /// is 无.
     fc_masks: Vec<String>,
     fc_mask_index: usize,
     gb_masks: Vec<String>,
@@ -2578,11 +2579,17 @@ pub struct App {
     gbc_mask_index: usize,
     sfc_masks: Vec<String>,
     sfc_mask_index: usize,
-    /// File names drawn in the four mask rows (dynamic faces).
+    gba_masks: Vec<String>,
+    gba_mask_index: usize,
+    md_masks: Vec<String>,
+    md_mask_index: usize,
+    /// File names drawn in the mask rows (dynamic faces).
     fc_mask_value: Option<(TexId, u32, u32)>,
     gb_mask_value: Option<(TexId, u32, u32)>,
     gbc_mask_value: Option<(TexId, u32, u32)>,
     sfc_mask_value: Option<(TexId, u32, u32)>,
+    gba_mask_value: Option<(TexId, u32, u32)>,
+    md_mask_value: Option<(TexId, u32, u32)>,
     /// The marker the previous run left behind when it died mid-game or while
     /// linked; `Some` means this boot follows an unclean exit.
     previous_run_note: Option<String>,
@@ -3533,10 +3540,16 @@ impl App {
             gbc_mask_index: 0,
             sfc_masks: Vec::new(),
             sfc_mask_index: 0,
+            gba_masks: Vec::new(),
+            gba_mask_index: 0,
+            md_masks: Vec::new(),
+            md_mask_index: 0,
             fc_mask_value: None,
             gb_mask_value: None,
             gbc_mask_value: None,
             sfc_mask_value: None,
+            gba_mask_value: None,
+            md_mask_value: None,
             previous_run_note: None,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
@@ -6933,6 +6946,8 @@ impl App {
             QuickRow::GbMask => Some(QuickValue::flag(self.gb_mask_index > 0)),
             QuickRow::GbcMask => Some(QuickValue::flag(self.gbc_mask_index > 0)),
             QuickRow::SfcMask => Some(QuickValue::flag(self.sfc_mask_index > 0)),
+            QuickRow::GbaMask => Some(QuickValue::flag(self.gba_mask_index > 0)),
+            QuickRow::MdMask => Some(QuickValue::flag(self.md_mask_index > 0)),
             QuickRow::SplitLink => None,
             QuickRow::ShortcutReset => None,
             QuickRow::Shortcuts | QuickRow::DateTime | QuickRow::Mods | QuickRow::ButtonSettings
@@ -7179,6 +7194,14 @@ impl App {
         self.sfc_mask_value = value;
     }
 
+    pub fn set_gba_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.gba_mask_value = value;
+    }
+
+    pub fn set_md_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.md_mask_value = value;
+    }
+
     pub fn fc_mask_value(&self) -> Option<(TexId, u32, u32)> {
         self.fc_mask_value
     }
@@ -7195,6 +7218,14 @@ impl App {
         self.sfc_mask_value
     }
 
+    pub fn gba_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.gba_mask_value
+    }
+
+    pub fn md_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.md_mask_value
+    }
+
     /// Directory below `Overlay/` for a mask-capable machine.
     pub fn mask_dir(platform: Platform) -> Option<&'static str> {
         match platform {
@@ -7202,8 +7233,8 @@ impl App {
             Platform::Gb => Some("GB"),
             Platform::Gbc => Some("GBC"),
             Platform::Sfc => Some("SFC"),
-            Platform::Md => None,
-            Platform::Gba => None,
+            Platform::Gba => Some("GBA"),
+            Platform::Md => Some("MD"),
             // TODO(phase 5): 街机 / NeoGeo 的"叠加层"是柜子的 CRT 玻璃框，
             // 与这里的 Overlay 遮罩不是一回事；先声明为 none。
             Platform::Arcade | Platform::Neogeo => None,
@@ -7220,13 +7251,14 @@ impl App {
             Platform::Gb => Some((&self.gb_masks, self.gb_mask_index)),
             Platform::Gbc => Some((&self.gbc_masks, self.gbc_mask_index)),
             Platform::Sfc => Some((&self.sfc_masks, self.sfc_mask_index)),
-            Platform::Md => None,
-            Platform::Gba => None,
+            Platform::Gba => Some((&self.gba_masks, self.gba_mask_index)),
+            Platform::Md => Some((&self.md_masks, self.md_mask_index)),
             Platform::Arcade | Platform::Neogeo => None,
         }
     }
 
-    /// Re-read Overlay/{FC,GB,GBC,SFC}/*.png and resolve each saved selection.
+    /// Re-read Overlay/{GBA,GB,GBC,FC,SFC,MD}/*.png and resolve each saved
+    /// selection.
     pub fn refresh_masks(&mut self) {
         let root = self.root.clone();
         let scan = |dir: &str| {
@@ -7238,10 +7270,14 @@ impl App {
         self.gb_masks = scan("GB");
         self.gbc_masks = scan("GBC");
         self.sfc_masks = scan("SFC");
+        self.gba_masks = scan("GBA");
+        self.md_masks = scan("MD");
         self.fc_mask_index = resolve_mask_index(&self.fc_masks, self.state.fc_mask.as_deref());
         self.gb_mask_index = resolve_mask_index(&self.gb_masks, self.state.gb_mask.as_deref());
         self.gbc_mask_index = resolve_mask_index(&self.gbc_masks, self.state.gbc_mask.as_deref());
         self.sfc_mask_index = resolve_mask_index(&self.sfc_masks, self.state.sfc_mask.as_deref());
+        self.gba_mask_index = resolve_mask_index(&self.gba_masks, self.state.gba_mask.as_deref());
+        self.md_mask_index = resolve_mask_index(&self.md_masks, self.state.md_mask.as_deref());
     }
 
     /// Compatibility wrapper for the FC mask tests.
@@ -7277,7 +7313,15 @@ impl App {
                 self.sfc_mask_index = next;
                 self.state.sfc_mask = name;
             }
-            Platform::Md | Platform::Gba | Platform::Arcade | Platform::Neogeo => {}
+            Platform::Gba => {
+                self.gba_mask_index = next;
+                self.state.gba_mask = name;
+            }
+            Platform::Md => {
+                self.md_mask_index = next;
+                self.state.md_mask = name;
+            }
+            Platform::Arcade | Platform::Neogeo => {}
         }
     }
 
@@ -14447,7 +14491,9 @@ impl App {
             | QuickRow::FcMask
             | QuickRow::GbMask
             | QuickRow::GbcMask
-            | QuickRow::SfcMask => {}
+            | QuickRow::SfcMask
+            | QuickRow::GbaMask
+            | QuickRow::MdMask => {}
             QuickRow::SplitLink => self.open_link_admin(),
             QuickRow::ShortcutReset => self.reset_shortcuts(),
             QuickRow::Screen
@@ -15841,11 +15887,17 @@ impl App {
             return;
         };
         self.web_popup = Some(WebPopup::Starting);
+        // The per-machine mask editor composes a mask at exactly the canvas
+        // size, so the page has to learn which of the three this panel uses.
+        let canvas = {
+            let canvas = slot_ui::canvas();
+            (canvas.w(), canvas.h())
+        };
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-web-start".into())
             .spawn(move || {
-                let _ = tx.send(WebServer::start(root));
+                let _ = tx.send(WebServer::start_with(root, canvas));
             });
         match spawned {
             Ok(_) => self.web_starting = Some(rx),
@@ -16461,6 +16513,8 @@ impl App {
             QuickRow::GbMask => self.cycle_mask(Platform::Gb, right),
             QuickRow::GbcMask => self.cycle_mask(Platform::Gbc, right),
             QuickRow::SfcMask => self.cycle_mask(Platform::Sfc, right),
+            QuickRow::GbaMask => self.cycle_mask(Platform::Gba, right),
+            QuickRow::MdMask => self.cycle_mask(Platform::Md, right),
             QuickRow::DefaultLoad => s.toggle_resume_default(ResumeKind::Load),
             QuickRow::DefaultSave => s.toggle_resume_default(ResumeKind::Save),
             QuickRow::LoadGba => s.toggle_resume(Platform::Gba, ResumeKind::Load),
@@ -18007,6 +18061,8 @@ impl App {
                     gb_mask_value: self.gb_mask_value,
                     gbc_mask_value: self.gbc_mask_value,
                     sfc_mask_value: self.sfc_mask_value,
+                    gba_mask_value: self.gba_mask_value,
+                    md_mask_value: self.md_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
                     chord_values: self.quick_chord_values.clone(),

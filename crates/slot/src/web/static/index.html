@@ -577,6 +577,39 @@
         <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
       </section>
         <section class="card settings-wide">
+        <h2 data-i18n="web.settings.masksTitle">机种遮罩</h2>
+        <p class="hint" data-i18n="web.settings.masksHint">
+          按机种做一张盖在游戏画面上的遮罩：选机种、传图、拖动和缩放调好位置，保存后会出现在掌机「画面 → 遮罩」里，可以随时切换。
+        </p>
+        <div class="mask-tabs" id="maskTabs" role="tablist"></div>
+        <div class="mask-editor">
+          <div class="mask-stage">
+            <canvas id="maskCanvas" width="720" height="480"></canvas>
+          </div>
+          <div class="mask-side">
+            <p class="hint" id="maskCanvasInfo" role="status"></p>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksName">名称</span>
+              <input type="text" id="maskName" maxlength="64" autocomplete="off" spellcheck="false">
+            </label>
+            <input id="maskInput" type="file" accept="image/png" hidden>
+            <div class="actions">
+              <button class="btn" type="button" id="maskPick" data-i18n="web.settings.masksPick">选择遮罩图</button>
+            </div>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksZoom">缩放</span>
+              <input type="range" id="maskZoom" min="10" max="300" step="1" value="100">
+            </label>
+            <div class="actions">
+              <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
+              <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>
+            </div>
+            <p class="hint" id="maskStatus"></p>
+            <div id="maskList" class="net-list"></div>
+          </div>
+        </div>
+      </section>
+        <section class="card settings-wide">
         <h2 data-i18n="web.settings.bezelTitle">屏幕遮罩</h2>
         <p class="hint" data-i18n="web.settings.bezelHint">
           上传一张 4:3 或 1:1 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 640×480、960×720、720×720；上传后重启掌机生效。

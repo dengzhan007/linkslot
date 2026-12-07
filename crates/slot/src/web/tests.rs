@@ -24,7 +24,18 @@ fn next_ports() -> std::ops::RangeInclusive<u16> {
 }
 
 fn start_server(root: &Path) -> WebServer {
-    WebServer::bind(root.to_path_buf(), "127.0.0.1".to_string(), next_ports())
+    WebServer::bind(
+        root.to_path_buf(),
+        "127.0.0.1".to_string(),
+        next_ports(),
+        super::DEFAULT_CANVAS,
+    )
+    .expect("loopback Web server starts")
+}
+
+/// A server that believes the frontend draws on `canvas`, for the mask tests.
+fn start_server_on(root: &Path, canvas: (u32, u32)) -> WebServer {
+    WebServer::bind(root.to_path_buf(), "127.0.0.1".to_string(), next_ports(), canvas)
         .expect("loopback Web server starts")
 }
 
@@ -1368,11 +1379,16 @@ fn serves_static_page_and_api_over_tcp() {
     assert!(!header.to_ascii_lowercase().contains("access-control-allow"));
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("linkSlot"));
+    // The per-machine mask editor ships with the page: a canvas whose backing
+    // size the server fills in, and the container the JS builds the tabs into.
+    assert!(html.contains("id=\"maskCanvas\""));
+    assert!(html.contains("id=\"maskTabs\""));
 
     let raw = send_raw(port, "GET /app.js HTTP/1.1\r\nHost: slot\r\n\r\n");
     let (header, body) = split_response(&raw);
     assert!(header.contains("application/javascript"));
     assert!(!body.is_empty());
+    assert!(String::from_utf8_lossy(&body).contains("loadMasks"));
 
     let raw = send_raw(port, "GET /api/status HTTP/1.1\r\nHost: slot\r\n\r\n");
     let (header, body) = split_response(&raw);
@@ -2447,6 +2463,129 @@ fn a_non_png_screen_overlay_is_refused() {
     let refused = put(&shared, "/api/bezel", "", b"GIF89a not a png", true);
     assert_eq!(refused.status, 400, "{}", body_text(&refused));
     assert!(!dir.path().join("linkSlot/Bezel").exists());
+}
+
+/// A valid, opaque PNG of exactly `w`×`h`, for the canvas-sized mask tests.
+fn png_of(w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let edge = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            rgba.extend_from_slice(&if edge { [255, 0, 0, 255] } else { [0, 0, 0, 0] });
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgba).unwrap();
+    }
+    out
+}
+
+#[test]
+fn a_mask_is_uploaded_per_machine_and_listed_back() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    let body = png_of(64, 48);
+    let saved = put(
+        &shared,
+        "/api/masks",
+        "platform=GBA&name=My%20GBA.png",
+        &body,
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("Overlay/GBA/My GBA.png").is_file());
+
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    assert_eq!(list["canvas"]["width"], 64);
+    assert_eq!(list["canvas"]["height"], 48);
+    let rows = list["platforms"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let gba = rows.iter().find(|row| row["platform"] == "GBA").unwrap();
+    assert_eq!(gba["masks"][0]["name"], "My GBA.png");
+    assert_eq!(gba["selected"], serde_json::Value::Null);
+    // Uploading twice under the same name replaces it, it does not duplicate.
+    let again = put(&shared, "/api/masks", "platform=GBA&name=My%20GBA.png", &body, true);
+    assert_eq!(again.status, 200, "{}", body_text(&again));
+    let rows = body_json(&get(&shared, "/api/masks", ""))["platforms"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let gba = rows.iter().find(|row| row["platform"] == "GBA").unwrap();
+    assert_eq!(gba["masks"].as_array().unwrap().len(), 1);
+
+    let removed = post(
+        &shared,
+        "/api/masks/delete",
+        serde_json::json!({ "platform": "GBA", "name": "My GBA.png" }),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("Overlay/GBA/My GBA.png").exists());
+}
+
+#[test]
+fn a_mask_must_match_the_canvas_exactly() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    // A 32×24 picture has the right 4:3 aspect but the wrong size: it would be
+    // stretched on the device, so the upload is refused.
+    let refused = put(&shared, "/api/masks", "platform=FC&name=Small.png", &png_of(32, 24), true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(body_text(&refused).contains("64×48"));
+    assert!(!dir.path().join("Overlay/FC/Small.png").exists());
+    let refused = put(&shared, "/api/masks", "platform=FC&name=Small.png", b"not a png", true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+}
+
+#[test]
+fn a_mask_name_cannot_escape_its_machine_directory() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    let saved = put(
+        &shared,
+        "/api/masks",
+        "platform=GB&name=..%2F..%2Fescape.png",
+        &png_of(64, 48),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("Overlay/GB/escape.png").is_file());
+    assert!(!dir.path().join("escape.png").exists());
+    assert!(!dir.path().join("Overlay/escape.png").exists());
+
+    for platform in ["arcade", "", "nope"] {
+        let refused = put(
+            &shared,
+            "/api/masks",
+            &format!("platform={platform}&name=A.png"),
+            &png_of(64, 48),
+            true,
+        );
+        assert_eq!(refused.status, 400, "platform {platform:?} was accepted");
+    }
+}
+
+#[test]
+fn a_mask_upload_needs_the_slot_header() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let refused = put(
+        &server.shared,
+        "/api/masks",
+        "platform=FC&name=A.png",
+        &png_of(64, 48),
+        false,
+    );
+    assert_eq!(refused.status, 403, "{}", body_text(&refused));
+    assert!(!dir.path().join("Overlay/FC/A.png").exists());
 }
 
 #[test]

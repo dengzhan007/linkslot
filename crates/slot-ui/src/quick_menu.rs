@@ -96,6 +96,9 @@ pub(crate) enum Badge {
     ScreenGb,
     ScreenGbc,
     ScreenSfc,
+    /// The Advance's widescreen, and the Mega Drive's 4:3 box.
+    ScreenGba,
+    ScreenMd,
     DpadUp,
     DpadDown,
     DpadLeft,
@@ -243,13 +246,18 @@ pub enum QuickRow {
     ImportPacks,
     /// 系统 → 重新扫描游戏库: queue a one-shot full scan for the next boot.
     LibraryRescan,
+    /// 画面 → 遮罩 → GBA: `Overlay/GBA/*.png`.  Added just before `SplitLink`
+    /// (which is outside `QuickRow::ALL`) so no existing row's index moves.
+    GbaMask,
+    /// 画面 → 遮罩 → MD: `Overlay/MD/*.png`, same placement rule.
+    MdMask,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 101] = [
+    pub const ALL: [QuickRow; 103] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -351,6 +359,8 @@ impl QuickRow {
         QuickRow::TateFlip,
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
+        QuickRow::GbaMask,
+        QuickRow::MdMask,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -382,11 +392,16 @@ impl QuickRow {
         QuickRow::ColourCorrection,
     ];
 
-    pub const MASKS: [QuickRow; 4] = [
+    /// The four original rows keep their order; the Advance and Mega Drive were
+    /// appended when the Web page started uploading a mask per machine, so no
+    /// existing row moves under the cursor.
+    pub const MASKS: [QuickRow; 6] = [
         QuickRow::FcMask,
         QuickRow::GbMask,
         QuickRow::GbcMask,
         QuickRow::SfcMask,
+        QuickRow::GbaMask,
+        QuickRow::MdMask,
     ];
 
     /// One shipped theme.  `ThemeDefault`/`ThemeWeb` remain as compatibility
@@ -555,9 +570,8 @@ impl QuickRow {
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => &QuickRow::DISPLAY_EFFECTS,
-            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask => {
-                &QuickRow::MASKS
-            }
+            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
+            | QuickRow::GbaMask | QuickRow::MdMask => &QuickRow::MASKS,
             QuickRow::ShelfLook | QuickRow::ShelfKeys => &QuickRow::SHELF,
             QuickRow::ThemeDefault | QuickRow::ThemeWarm => &QuickRow::THEMES,
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
@@ -693,7 +707,9 @@ impl QuickRow {
             | QuickRow::FcMask
             | QuickRow::GbMask
             | QuickRow::GbcMask
-            | QuickRow::SfcMask => MenuIcon::Mask,
+            | QuickRow::SfcMask
+            | QuickRow::GbaMask
+            | QuickRow::MdMask => MenuIcon::Mask,
             QuickRow::Brightness | QuickRow::ShortcutBrightnessUp | QuickRow::ShortcutBrightnessDown => {
                 MenuIcon::Sun
             }
@@ -774,6 +790,8 @@ impl QuickRow {
             QuickRow::GbMask => Badge::ScreenGb,
             QuickRow::GbcMask => Badge::ScreenGbc,
             QuickRow::SfcMask => Badge::ScreenSfc,
+            QuickRow::GbaMask => Badge::ScreenGba,
+            QuickRow::MdMask => Badge::ScreenMd,
             QuickRow::ControlUp => Badge::DpadUp,
             QuickRow::ControlDown => Badge::DpadDown,
             QuickRow::ControlLeft => Badge::DpadLeft,
@@ -892,6 +910,8 @@ impl QuickRow {
             QuickRow::GbMask => "device.quick.label.gb_mask",
             QuickRow::GbcMask => "device.quick.label.gbc_mask",
             QuickRow::SfcMask => "device.quick.label.sfc_mask",
+            QuickRow::GbaMask => "device.quick.label.gba_mask",
+            QuickRow::MdMask => "device.quick.label.md_mask",
             QuickRow::Masks => "device.quick.label.masks",
             QuickRow::Theme => "device.quick.label.theme",
             QuickRow::ThemeDefault => "device.quick.label.theme_default",
@@ -958,9 +978,8 @@ impl QuickRow {
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => Some(QuickRow::DisplayEffects),
-            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask => {
-                Some(QuickRow::Masks)
-            }
+            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
+            | QuickRow::GbaMask | QuickRow::MdMask => Some(QuickRow::Masks),
             QuickRow::ShelfLook | QuickRow::ShelfKeys => Some(QuickRow::Shelf),
             QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => {
                 Some(QuickRow::Theme)
@@ -1703,6 +1722,8 @@ pub struct QuickMenu<'a> {
     pub gb_mask_value: Option<(TexId, u32, u32)>,
     pub gbc_mask_value: Option<(TexId, u32, u32)>,
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
+    pub gba_mask_value: Option<(TexId, u32, u32)>,
+    pub md_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
@@ -1793,6 +1814,8 @@ impl QuickMenu<'_> {
                 QuickRow::GbMask => self.gb_mask_value,
                 QuickRow::GbcMask => self.gbc_mask_value,
                 QuickRow::SfcMask => self.sfc_mask_value,
+                QuickRow::GbaMask => self.gba_mask_value,
+                QuickRow::MdMask => self.md_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::ControlUp

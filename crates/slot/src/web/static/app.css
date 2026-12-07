@@ -1017,6 +1017,47 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
   border: 1px solid var(--line);
 }
 
+/* ============================================================ 机种遮罩编辑器 */
+
+.mask-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.mask-tabs .btn[aria-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mask-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 16px;
+  align-items: start;
+}
+.mask-stage {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  display: flex;
+  justify-content: center;
+}
+/* The canvas keeps the device canvas as its backing size; CSS only shrinks it. */
+#maskCanvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  touch-action: none;
+  cursor: grab;
+}
+#maskCanvas.dragging { cursor: grabbing; }
+.mask-side { display: flex; flex-direction: column; gap: 10px; }
+.mask-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.mask-field input[type="text"] { width: 100%; }
+.mask-field input[type="range"] { width: 100%; }
+.mask-side .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .mask-editor { grid-template-columns: 1fr; }
+}
+
 .signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
 .signal i { width: 3px; border-radius: 1px; background: var(--border); }
 .signal i:nth-child(1) { height: 4px; }
