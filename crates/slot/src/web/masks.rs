@@ -115,14 +115,28 @@ fn effective<'a>(state: &slot_store::SlotState, platform: &str, masks: &'a [(Str
 
 pub(crate) fn list(shared: &Shared, _request: &Request) -> Response {
     let state = slot_store::read_slot_state(&shared.root);
+    // 预览里那块"游戏画面"按实机同一套规则算：画幅、主机画面比例（4:3 / 8:7）
+    // 和整数倍都在服务端定下来，浏览器只负责画——以前 Web 端自己写死比例表，
+    // FC 按 8:7 画虚线、实机按 4:3 出画面，遮罩就对不上了。
+    // 画布就按 Web 端拿到的那块尺寸算（预览也是这么大的），画幅按比例推断；
+    // 认不出比例时退回 Wide，和实机选画布的兜底一致。
+    let canvas = slot_gfx::Class::of_panel(shared.canvas)
+        .map(|class| slot_gfx::Canvas::new(shared.canvas.0, shared.canvas.1, class))
+        .unwrap_or(slot_gfx::Canvas::WIDE);
+    let aspect = crate::picture_aspect::read(&shared.root);
     let rows: Vec<Value> = PLATFORMS
         .iter()
         .map(|platform| {
             let masks = files(&shared.root.join(DIR_REL).join(platform));
             let chosen = effective(&state, platform, &masks);
+            let game = platform_of(platform).map(|machine| {
+                let (x, y, w, h) = crate::app::machine_picture_rect(canvas, machine, aspect);
+                json!({ "x": x, "y": y, "w": w, "h": h })
+            });
             json!({
                 "platform": platform,
                 "dir": format!("{DIR_REL}/{platform}"),
+                "game": game,
                 "masks": masks
                     .iter()
                     .map(|(name, size)| json!({ "name": name, "size": size }))
@@ -138,6 +152,20 @@ pub(crate) fn list(shared: &Shared, _request: &Request) -> Response {
             "platforms": rows,
         }),
     )
+}
+
+/// `PLATFORMS` 的目录名 → 机种。
+fn platform_of(id: &str) -> Option<slot_model::Platform> {
+    use slot_model::Platform;
+    Some(match id {
+        "FC" => Platform::Fc,
+        "GB" => Platform::Gb,
+        "GBC" => Platform::Gbc,
+        "SFC" => Platform::Sfc,
+        "GBA" => Platform::Gba,
+        "MD" => Platform::Md,
+        _ => return None,
+    })
 }
 
 pub(crate) fn save(shared: &Shared, request: &Request) -> Response {

@@ -10635,13 +10635,15 @@
   // lets the player pan/zoom, and bakes the result into the PNG before upload —
   // so the handheld needs no transform of its own.
 
-  // The picture each machine feeds the canvas, for the placeholder rect.  It is
-  // only a hint: the real rect follows the emulator's aspect policy.
+  // The picture rect comes from the server (`/api/masks` -> `game`), because it
+  // depends on the canvas class and on the 主机画面比例 setting: FC is 4:3 by
+  // default now, and 8:7 only when the player asks for it.  The fallback below
+  // is the old 8:7-era table, used only if an older server omits the field.
   var MASK_GAME_ASPECT = {
     GBA: 240 / 160,
     GB: 160 / 144,
     GBC: 160 / 144,
-    FC: 256 / 240,
+    FC: 256 / 224,
     SFC: 256 / 224,
     MD: 320 / 224
   };
@@ -10751,11 +10753,23 @@
     ctx.fillRect(0, 0, cw, ch);
   }
 
-  // The picture rect, drawn under the mask so the player can see what stays
-  // visible through the transparent part of their PNG.
-  function maskDrawGameFrame(ctx) {
+  /// The rect the machine's picture takes on the device's canvas.
+  ///
+  /// Prefers the server's `game` rect, which uses the same rules the handheld
+  /// does; falls back to fitting the machine's source aspect into the canvas.
+  function maskGameRect() {
     var cw = masks.canvas.width;
     var ch = masks.canvas.height;
+    var row = maskRow(masks.platform);
+    var game = row && row.game;
+    if (game && game.w > 0 && game.h > 0) {
+      return {
+        x: Math.round(game.x),
+        y: Math.round(game.y),
+        w: Math.round(game.w),
+        h: Math.round(game.h)
+      };
+    }
     var aspect = MASK_GAME_ASPECT[masks.platform] || 4 / 3;
     var w = cw;
     var h = Math.round(w / aspect);
@@ -10763,8 +10777,24 @@
       h = ch;
       w = Math.round(h * aspect);
     }
-    var x = Math.round((cw - w) / 2);
-    var y = Math.round((ch - h) / 2);
+    return {
+      x: Math.round((cw - w) / 2),
+      y: Math.round((ch - h) / 2),
+      w: w,
+      h: h
+    };
+  }
+
+  // The picture rect, drawn under the mask so the player can see what stays
+  // visible through the transparent part of their PNG.
+  function maskDrawGameFrame(ctx) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var game = maskGameRect();
+    var x = game.x;
+    var y = game.y;
+    var w = game.w;
+    var h = game.h;
     ctx.save();
     ctx.fillStyle = 'rgba(8, 8, 10, 0.55)';
     ctx.fillRect(x, y, w, h);

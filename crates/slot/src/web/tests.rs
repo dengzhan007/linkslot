@@ -2558,6 +2558,21 @@ fn a_mask_is_uploaded_per_machine_and_listed_back() {
     let gba = rows.iter().find(|row| row["platform"] == "GBA").unwrap();
     assert_eq!(gba["masks"][0]["name"], "My GBA.png");
     assert_eq!(gba["selected"], serde_json::Value::Null);
+    // 预览用的画面矩形由服务端按实机规则给出（以前 Web 端自己写死比例表，
+    // FC 按 8:7 画、实机按 4:3 出，遮罩对不上）。
+    for row in rows {
+        let game = &row["game"];
+        assert!(game["w"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(game["h"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(
+            game["x"].as_f64().unwrap() + game["w"].as_f64().unwrap() <= 64.0 + 0.5,
+            "{row}: the preview rect leaves the canvas"
+        );
+    }
+    // 这块测试画布是 4:3，FC 默认就是 4:3 铺满。
+    let fc = rows.iter().find(|row| row["platform"] == "FC").unwrap();
+    assert_eq!(fc["game"]["w"], 64.0, "{fc}");
+    assert_eq!(fc["game"]["h"], 48.0, "{fc}");
     // Uploading twice under the same name replaces it, it does not duplicate.
     let again = put(&shared, "/api/masks", "platform=GBA&name=My%20GBA.png", &body, true);
     assert_eq!(again.status, 200, "{}", body_text(&again));

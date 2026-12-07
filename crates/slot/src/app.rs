@@ -140,6 +140,47 @@ pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
 /// 玩家可以在 Web 设置里改成「按源像素」（FC/SFC 的 256×224 = 8:7），
 /// 见 [`crate::picture_aspect`]；`aspect` 就是那个选择。
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
+/// 某机种在给定画布上的画面矩形（画布像素、左上角原点），给 Web 遮罩预览用。
+///
+/// 遮罩是**按机种**做的，所以这里用"这块画布的默认视频模式"代表该机种，
+/// 判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
+/// [`App::picture_from_picture`] 完全一致——以前 Web 端自己写死一张比例表，
+/// FC 按 8:7 画虚线，实机默认是 4:3，遮罩就对不上了。
+pub fn machine_picture_rect(
+    canvas: slot_gfx::Canvas,
+    platform: Platform,
+    aspect: ConsoleAspect,
+) -> (f32, f32, f32, f32) {
+    let mode = VideoMode::default_for(canvas);
+    let legacy = canvas.is_legacy_wide();
+    let stretch = mode == VideoMode::Stretch;
+    let fit = match platform {
+        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Fc | Platform::Sfc | Platform::Md => stretch,
+        Platform::Gba | Platform::Gb | Platform::Gbc => !legacy && stretch,
+    };
+    let (fw, fh) = platform.frame();
+    let (pw, ph) = platform.picture();
+    let from_picture = !legacy && stretch && matches!(platform, Platform::Gb | Platform::Gbc);
+    let (fit_w, fit_h) = if from_picture { (pw, ph) } else { (fw, fh) };
+    let wanted = if !legacy && stretch && matches!(platform, Platform::Fc | Platform::Sfc | Platform::Md)
+    {
+        aspect.aspect()
+    } else {
+        None
+    };
+    let (x, y, w, h) = if !fit {
+        slot_gfx::screen_rect_integer(canvas, fw, fh, 1.0)
+    } else if let Some(wanted) = wanted {
+        slot_gfx::screen_rect_aspect(canvas, wanted, 1.0)
+    } else {
+        slot_gfx::screen_rect_fit(canvas, fit_w, fit_h, 1.0)
+    };
+    // `screen_rect*` 用的是 GL 坐标（y 从底边数），预览用左上角原点。
+    let top = canvas.h() as f32 - (y + h);
+    (x, top, w, h)
+}
+
 fn picture_aspect_for(
     legacy_wide: bool,
     platform: Platform,
@@ -27598,6 +27639,65 @@ mod sync_stage_tests {
         assert_eq!(sync_stage_step(Some(SyncStage::Download)), Some(3));
         assert_eq!(sync_stage_step(Some(SyncStage::Verify)), Some(4));
         assert_eq!(sync_stage_step(Some(SyncStage::Commit)), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod machine_picture_tests {
+    use super::*;
+    use slot_gfx::{Canvas, Class};
+
+    const SQUARE: Canvas = Canvas::new(720, 720, Class::Square);
+
+    /// Web 遮罩预览用的矩形必须和实机一致：FC 默认 4:3，选「按源像素」才 8:7。
+    #[test]
+    fn the_preview_rect_follows_the_picture_rules() {
+        let crt = ConsoleAspect::Crt;
+        let pixel = ConsoleAspect::Pixel;
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, crt), (0.0, 90.0, 720.0, 540.0));
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Sfc, crt), (0.0, 90.0, 720.0, 540.0));
+        // 8:7：256×224 铺满高度 → 720×630。
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, pixel), (0.0, 45.0, 720.0, 630.0));
+        // GB 按裁剪后的 160×144 铺满宽度，上下各 36。
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Gb, crt), (0.0, 36.0, 720.0, 648.0));
+        // 720×480 是历史基线：FC 仍按整数倍 2 倍居中。
+        assert_eq!(
+            machine_picture_rect(Canvas::WIDE, Platform::Fc, crt),
+            (104.0, 16.0, 512.0, 448.0)
+        );
+    }
+
+    /// 矩形必须落在画布内（Web 端直接拿它画虚线）。
+    #[test]
+    fn the_preview_rect_stays_inside_the_canvas() {
+        for canvas in [
+            Canvas::WIDE,
+            Canvas::STANDARD,
+            Canvas::SQUARE,
+            Canvas::new(1024, 768, Class::Standard),
+            Canvas::new(960, 640, Class::Wide),
+        ] {
+            for platform in [
+                Platform::Gba,
+                Platform::Gb,
+                Platform::Gbc,
+                Platform::Fc,
+                Platform::Sfc,
+                Platform::Md,
+            ] {
+                for aspect in [ConsoleAspect::Crt, ConsoleAspect::Pixel] {
+                    let (x, y, w, h) = machine_picture_rect(canvas, platform, aspect);
+                    assert!(w > 0.0 && h > 0.0, "{canvas} {platform:?}");
+                    assert!(x >= -0.5 && y >= -0.5, "{canvas} {platform:?} starts outside");
+                    assert!(
+                        x + w <= canvas.w() as f32 + 0.5 && y + h <= canvas.h() as f32 + 0.5,
+                        "{canvas} {platform:?} {aspect:?}: {}x{} at {x},{y} leaves the canvas",
+                        w,
+                        h
+                    );
+                }
+            }
+        }
     }
 }
 
