@@ -120,6 +120,30 @@ fn the_picture_table_matches_the_design() {
 }
 
 #[test]
+fn an_arcade_picture_is_never_cropped() {
+    // 街机 / NeoGeo 的画布就是游戏画面；`picture()` 是 PCB 贴纸尺寸，拿它裁
+    // UV 会把顶上那行血条和两侧一起切掉。Wide 以前默认 Actual，整幅直通，
+    // 所以这个问题只在 640×480 / 720×720 的默认 Stretch 上露出来。
+    for canvas in [Canvas::WIDE, Canvas::STANDARD, Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let d = common::tmp_root_with_carts(&[]);
+            let mut app = App::boot(d.path());
+            for platform in [Platform::Arcade, Platform::Neogeo] {
+                app.set_platform(platform);
+                for mode in [VideoMode::Actual, VideoMode::Stretch] {
+                    app.set_video_mode(mode);
+                    assert_eq!(
+                        app.source_rect(),
+                        [0.0, 0.0, 1.0, 1.0],
+                        "{platform:?} in {mode:?} on {canvas} was cropped"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn the_wide_pixels_are_unchanged() {
     // 720×480 的整数倍表（README §2.2）不许动。
     let cases = [

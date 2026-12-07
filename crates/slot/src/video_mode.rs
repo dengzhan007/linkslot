@@ -59,7 +59,47 @@ pub fn write_video_mode(root: &Path, stem: &str, mode: VideoMode) -> std::io::Re
     ini::write(root, VIDEO_MODE_FILE, stem, mode.as_str())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arcade_canvas_is_never_cropped_to_its_pcb_sticker() {
+        // 384×224 的街机画布、240×163 的贴纸尺寸：按贴纸裁会切掉上下各 30px
+        // （顶上的血条）和两侧各 72px。两种模式都必须整幅直通。
+        for platform in [Platform::Arcade, Platform::Neogeo] {
+            for mode in [VideoMode::Actual, VideoMode::Stretch] {
+                assert_eq!(
+                    source_rect(platform, mode),
+                    WHOLE_TEXTURE,
+                    "{platform:?} {mode:?} must keep the whole frame"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_handhelds_still_crop_their_padded_frame() {
+        // GB / GBC 的 240×160 帧里只有中间 160×144 是画面，Wide 上"裁边再拉伸"
+        // 是既定行为，别被上一条豁免带走。
+        let src = source_rect(Platform::Gb, VideoMode::Stretch);
+        assert_eq!(src, [40.0 / 240.0, 8.0 / 160.0, 160.0 / 240.0, 144.0 / 160.0]);
+        assert_eq!(source_rect(Platform::Gb, VideoMode::Actual), WHOLE_TEXTURE);
+        // 帧与画面等大的机种不裁。
+        for platform in [Platform::Gba, Platform::Fc, Platform::Sfc, Platform::Md] {
+            assert_eq!(source_rect(platform, VideoMode::Stretch), WHOLE_TEXTURE);
+        }
+    }
+}
+
 pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
+    // 街机 / NeoGeo 的画布**就是**游戏画面：它们的 `picture()` 是 PCB 贴纸的
+    // 尺寸（240×163），不是画面框。拿它裁 UV 会把最上面那行 HUD 和两侧一起
+    // 切掉。以前只有 Wide 画布、默认 Actual，整幅直通；v1.2.0 起 4:3 / 1:1
+    // 默认 Stretch，这条裁剪才露出来（见 `App::picture_rect` 里同样的豁免）。
+    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+        return WHOLE_TEXTURE;
+    }
     // The canvas the core hands over, not a fixed 240x160: an FC frame is
     // 256x224 and its picture fills it, so the two rects coincide there and
     // "stretch" selects the same source; the fit is done by the destination
