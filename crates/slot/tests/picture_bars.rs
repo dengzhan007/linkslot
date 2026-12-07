@@ -76,6 +76,29 @@ fn four_three_consoles_fill_the_four_three_canvas() {
     }
 }
 
+/// 街机单独走 `arcade_game_rect_for`：三种画幅都只能在一根轴上留黑边。
+///
+/// 720×480 以前用历史值 600×450（四边都留）；按"最大化利用屏幕"的口径改成了
+/// 640×480（左右各 40），这条护栏从此也覆盖 Wide。
+#[test]
+fn the_arcade_picture_never_leaves_bars_on_both_axes() {
+    use slot::app::arcade_game_rect_for;
+    for canvas in Canvas::ALL {
+        let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
+        let (left, top, right, bottom) = bars((r[0], r[1], r[2], r[3]), canvas);
+        let horizontal = left > 0.5 || right > 0.5;
+        let vertical = top > 0.5 || bottom > 0.5;
+        assert!(
+            !(horizontal && vertical),
+            "{canvas} 街机四边都有黑边了（{left}/{right} 左右，{top}/{bottom} 上下）"
+        );
+    }
+    // 逐画幅钉死：4:3 整屏、方屏上下 90、宽屏左右 40。
+    assert_eq!(arcade_game_rect_for(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
+    assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
+    assert_eq!(arcade_game_rect_for(720.0, 480.0), [40.0, 0.0, 640.0, 480.0]);
+}
+
 /// 把每种机种的实际结果打出来，方便人工过目（`cargo test -- --nocapture`）。
 #[test]
 fn the_picture_table_is_what_the_devices_should_show() {

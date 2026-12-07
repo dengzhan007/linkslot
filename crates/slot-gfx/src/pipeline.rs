@@ -170,7 +170,7 @@ impl GamePass {
 
     /// Draw the whole game into this output rectangle. `None` restores the
     /// normal full-screen layout. The arcade launch uses this to grow the CRT
-    /// into the 600×450 game frame without re-uploading frames.
+    /// into the arcade game frame without re-uploading frames.
     pub fn set_target_rect(&mut self, rect: Option<[f32; 4]>) {
         self.target = rect;
     }

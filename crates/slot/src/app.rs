@@ -120,10 +120,23 @@ fn shifted_draw(draw: Draw, dy: f32) -> Draw {
 
 /// 街机游戏的画面矩形：街机柜是 4:3 的 CRT，所以画面按 4:3 铺。
 ///
-/// 480 高、720 宽的 Wide 保留历史值 600×450（开柜动画的落点）；其它画幅一律取
-/// 能塞进画布的最大 4:3 矩形——4:3 画布（640×480）正好全屏，1:1 画布（720×720）
-/// 是 720×540 上下留边，绝不再出现"上下左右都有黑边"。
+/// 三种画幅都取"能塞进画布的最大 4:3 矩形"：640×480 正好整屏，720×720 是
+/// 720×540 上下留边，720×480 是 640×480 左右留边——每块屏都只在一根轴上留黑。
+/// （720×480 以前用历史值 600×450，四边都有黑边，2026-12-07 按"最大化利用
+/// 屏幕"的用户口径改掉了。）
+pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
+    let w = canvas_w.min(canvas_h * 4.0 / 3.0);
+    let h = w * 3.0 / 4.0;
+    [
+        ((canvas_w - w) / 2.0).round(),
+        ((canvas_h - h) / 2.0).round(),
+        w,
+        h,
+    ]
+}
+
 /// 主机（FC/SFC/MD）在 CRT 上是 4:3：非 Wide 画幅按这个比例铺满。
+///
 /// 玩家可以在 Web 设置里改成「按源像素」（FC/SFC 的 256×224 = 8:7），
 /// 见 [`crate::picture_aspect`]；`aspect` 就是那个选择。
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
@@ -142,20 +155,6 @@ fn picture_aspect_for(
         // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
         Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
     }
-}
-
-fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
-    if canvas_h <= 480.0 && canvas_w > 640.0 {
-        return [60.0, 20.0, 600.0, 450.0];
-    }
-    let w = canvas_w.min(canvas_h * 4.0 / 3.0);
-    let h = w * 3.0 / 4.0;
-    [
-        ((canvas_w - w) / 2.0).round(),
-        ((canvas_h - h) / 2.0).round(),
-        w,
-        h,
-    ]
 }
 
 fn link_rearm_delay(fails: u8) -> Millis {
@@ -17345,8 +17344,8 @@ impl App {
         self.game_ready
     }
 
-    /// 街机游戏的大屏矩形。开局放大和之后的游戏画面共用同一块 600×450，
-    /// 避免从柜内 CRT 放大到 600×450 后又跳回满屏。
+    /// 街机游戏的大屏矩形。开局放大和之后的游戏画面共用同一块矩形，
+    /// 避免从柜内 CRT 放大到位后又跳一下。
     pub fn arcade_game_rect(&self) -> Option<[f32; 4]> {
         if self.arcade_return.is_none()
             || !matches!(
@@ -18423,7 +18422,7 @@ impl App {
             Phase::Playing { .. } => {
                 self.push_game(out);
                 if let Some([x, y, w, h]) = self.arcade_game_rect() {
-                    // The game is rendered into this 600×450 target; a thin
+                    // The game is rendered into this target; a thin
                     // edge keeps the dark surround reading as a bezel.
                     let edge = switch_colour(slot_ui::switch_style::surface_border());
                     for (bx, by, bw, bh) in [
@@ -23903,7 +23902,7 @@ impl App {
 
     /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
     /// 换成载入玻璃，右侧压暗。核心 ready 后先用选中封面把 CRT 推到
-    /// 600×450，再交给 `Playing` 的游戏画面。
+    /// 街机画面矩形，再交给 `Playing` 的游戏画面。
     fn draw_arcade_launch(
         &self,
         out: &mut Vec<Draw>,
@@ -27595,8 +27594,10 @@ mod arcade_rect_tests {
     }
 
     #[test]
-    fn the_arcade_picture_rect_fills_a_square_canvas() {
-        assert_eq!(arcade_game_rect_for(720.0, 480.0), [60.0, 20.0, 600.0, 450.0]);
+    /// 街机画面按画幅取最大 4:3：三块屏都只在一根轴上留黑。
+    fn the_arcade_picture_rect_is_the_largest_four_by_three() {
+        // 720×480：按高度顶满，左右各 40 —— 只在一根轴上留黑。
+        assert_eq!(arcade_game_rect_for(720.0, 480.0), [40.0, 0.0, 640.0, 480.0]);
         assert_eq!(arcade_game_rect_for(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
         assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
     }
@@ -30136,9 +30137,9 @@ mod arcade_key_tests {
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };
-        assert_eq!(app.arcade_game_rect(), Some([60.0, 20.0, 600.0, 450.0]));
+        assert_eq!(app.arcade_game_rect(), Some([40.0, 0.0, 640.0, 480.0]));
         // TATE boards keep the pipeline's portrait letterboxing; stretching
-        // their rotated frame into a 600×450 landscape would squash them.
+        // their rotated frame into a 4:3 landscape would squash them.
         app.set_core_rotation(Some(1));
         assert_eq!(app.arcade_game_rect(), None);
         app.phase = Phase::Shelf;
