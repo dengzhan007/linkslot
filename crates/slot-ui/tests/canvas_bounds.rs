@@ -7,7 +7,20 @@
 //! 应用层（`slot` crate 的 App 绘制）另有集成测试；这里钉住的是"最底层的
 //! 坐标计算"——设计文档 §8.2 的 IV3。
 
-use slot_gfx::{Canvas, Draw, TexId};
+use slot_gfx::{Canvas, Class, Draw, TexId};
+
+/// 参考画布 + 同比例的其它分辨率（C2：任意尺寸都该撑得住）。
+fn canvases() -> Vec<Canvas> {
+    let mut all: Vec<Canvas> = Canvas::ALL.to_vec();
+    all.extend([
+        Canvas::new(960, 640, Class::Wide),
+        Canvas::new(800, 600, Class::Standard),
+        Canvas::new(1024, 768, Class::Standard),
+        Canvas::new(1280, 960, Class::Standard),
+        Canvas::new(1024, 1024, Class::Square),
+    ]);
+    all
+}
 use slot_ui::cabinet::{self, Rect, Skin};
 use slot_ui::keyboard::{self, Cursor};
 
@@ -83,7 +96,7 @@ fn shelf_scene(out: &mut Vec<Draw>) {
 
 #[test]
 fn the_shelf_primitives_stay_inside_every_canvas() {
-    for canvas in Canvas::ALL {
+    for canvas in canvases() {
         slot_ui::with_canvas(canvas, || {
             let mut out = Vec::new();
             shelf_scene(&mut out);
@@ -95,7 +108,7 @@ fn the_shelf_primitives_stay_inside_every_canvas() {
 
 #[test]
 fn the_full_screen_faces_fill_the_canvas() {
-    for canvas in Canvas::ALL {
+    for canvas in canvases() {
         slot_ui::with_canvas(canvas, || {
             let face = slot_ui::quick_background_face();
             assert_eq!((face.w, face.h), (canvas.w(), canvas.h()), "{canvas}");

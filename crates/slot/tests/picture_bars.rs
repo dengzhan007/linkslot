@@ -83,7 +83,15 @@ fn four_three_consoles_fill_the_four_three_canvas() {
 #[test]
 fn the_arcade_picture_never_leaves_bars_on_both_axes() {
     use slot::app::arcade_game_rect_for;
-    for canvas in Canvas::ALL {
+    let mut canvases: Vec<Canvas> = Canvas::ALL.to_vec();
+    canvases.extend([
+        Canvas::new(960, 640, slot_gfx::Class::Wide),
+        Canvas::new(800, 600, slot_gfx::Class::Standard),
+        Canvas::new(1024, 768, slot_gfx::Class::Standard),
+        Canvas::new(1280, 960, slot_gfx::Class::Standard),
+        Canvas::new(1024, 1024, slot_gfx::Class::Square),
+    ]);
+    for canvas in canvases {
         let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
         let (left, top, right, bottom) = bars((r[0], r[1], r[2], r[3]), canvas);
         let horizontal = left > 0.5 || right > 0.5;
@@ -97,6 +105,11 @@ fn the_arcade_picture_never_leaves_bars_on_both_axes() {
     assert_eq!(arcade_game_rect_for(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
     assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
     assert_eq!(arcade_game_rect_for(720.0, 480.0), [40.0, 0.0, 640.0, 480.0]);
+    // 更高的同比例画布：4:3 整屏、3:2 左右各留约 53（宽度是 640 的 4/3，非整数）。
+    assert_eq!(arcade_game_rect_for(1024.0, 768.0), [0.0, 0.0, 1024.0, 768.0]);
+    let wide = arcade_game_rect_for(960.0, 640.0);
+    assert_eq!((wide[0], wide[1], wide[3]), (53.0, 0.0, 640.0));
+    assert!((wide[2] - 853.3333).abs() < 0.01, "got {wide:?}");
 }
 
 /// 把每种机种的实际结果打出来，方便人工过目（`cargo test -- --nocapture`）。

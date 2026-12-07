@@ -9,7 +9,7 @@
 mod common;
 
 use common::{boot, clocked, tmp_root_with_carts};
-use slot_gfx::{Canvas, Draw};
+use slot_gfx::{Canvas, Class, Draw};
 use slot_input::{Action, Btn};
 
 /// UI 里允许的轻微出血（投影、抖动）。
@@ -54,6 +54,19 @@ fn assert_inside(what: &str, out: &[Draw], canvas: Canvas, opaque_only: bool) {
     }
 }
 
+/// 参考画布 + 同比例的其它分辨率（C2：任意尺寸都该撑得住）。
+fn canvases() -> Vec<Canvas> {
+    let mut all: Vec<Canvas> = Canvas::ALL.to_vec();
+    all.extend([
+        Canvas::new(960, 640, Class::Wide),
+        Canvas::new(800, 600, Class::Standard),
+        Canvas::new(1024, 768, Class::Standard),
+        Canvas::new(1280, 960, Class::Standard),
+        Canvas::new(1024, 1024, Class::Square),
+    ]);
+    all
+}
+
 fn shelf_app() -> (tempfile::TempDir, slot::app::App) {
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
     clocked(d.path());
@@ -63,7 +76,7 @@ fn shelf_app() -> (tempfile::TempDir, slot::app::App) {
 
 #[test]
 fn the_shelf_frame_stays_inside_every_canvas() {
-    for canvas in Canvas::ALL {
+    for canvas in canvases() {
         slot_ui::with_canvas(canvas, || {
             let (_d, app) = shelf_app();
             let mut out = Vec::new();
@@ -77,7 +90,7 @@ fn the_shelf_frame_stays_inside_every_canvas() {
 
 #[test]
 fn the_quick_menu_stays_inside_every_canvas() {
-    for canvas in Canvas::ALL {
+    for canvas in canvases() {
         slot_ui::with_canvas(canvas, || {
             let (_d, mut app) = shelf_app();
             app.apply(Action::QuickMenu);
@@ -90,7 +103,7 @@ fn the_quick_menu_stays_inside_every_canvas() {
 
 #[test]
 fn the_core_picker_stays_inside_every_canvas() {
-    for canvas in Canvas::ALL {
+    for canvas in canvases() {
         slot_ui::with_canvas(canvas, || {
             let (_d, app) = shelf_app();
             let mut app = app;
