@@ -59,6 +59,7 @@ pub mod packs;
 #[cfg(test)] mod arcade_save_qa;
 #[cfg(test)] mod service_qa;
 pub mod persist;
+pub mod picture_aspect;
 pub mod playtime;
 pub mod prefetch;
 pub mod resample;

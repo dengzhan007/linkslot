@@ -47,6 +47,7 @@ use crate::link_start::{
     RoomStarter,
 };
 use crate::linkcfg;
+use crate::picture_aspect::ConsoleAspect;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
 use crate::rom_index::RomIndex;
@@ -123,17 +124,20 @@ fn shifted_draw(draw: Draw, dy: f32) -> Draw {
 /// 能塞进画布的最大 4:3 矩形——4:3 画布（640×480）正好全屏，1:1 画布（720×720）
 /// 是 720×540 上下留边，绝不再出现"上下左右都有黑边"。
 /// 主机（FC/SFC/MD）在 CRT 上是 4:3：非 Wide 画幅按这个比例铺满。
+/// 玩家可以在 Web 设置里改成「按源像素」（FC/SFC 的 256×224 = 8:7），
+/// 见 [`crate::picture_aspect`]；`aspect` 就是那个选择。
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
 fn picture_aspect_for(
     class: slot_ui::Class,
     platform: Platform,
     mode: VideoMode,
+    aspect: ConsoleAspect,
 ) -> Option<f32> {
     if class == slot_ui::Class::Wide || mode != VideoMode::Stretch {
         return None;
     }
     match platform {
-        Platform::Fc | Platform::Sfc | Platform::Md => Some(4.0 / 3.0),
+        Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
         _ => None,
     }
 }
@@ -2699,6 +2703,9 @@ pub struct App {
     /// `None` = 还没有帧，按整幅画布铺。街机柜的画布是 384×224，Konami 那种
     /// 320×224 的板子两侧各补 32px，铺屏时要按这里裁掉。
     core_picture: Option<(u32, u32)>,
+    /// 主机画面（FC/SFC/MD）铺屏用的比例：CRT 的 4:3 或按源像素。
+    /// 卡上 `linkSlot/Config/picture_aspect.txt`，开局时读一次（Web 设置写它）。
+    console_aspect: ConsoleAspect,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 主界面右下角那枚状态标签的另一个版本：服务门里关掉免费游玩时显示「投币游玩」。
@@ -3619,6 +3626,7 @@ impl App {
             arcade_coin_down: false,
             core_rotation: None,
             core_picture: None,
+            console_aspect: ConsoleAspect::default(),
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_legend_paid: Vec::new(),
             arcade_intro_legend: (Vec::new(), Vec::new()),
@@ -8034,8 +8042,14 @@ impl App {
     /// 它们的核心帧是 240×160，画面只有中间的 160×144；Wide 上"裁边再拉伸"
     /// 是既定行为，新画幅则要保比铺满（设计 D6-1）。
     /// 主机画面在 CRT 上是 4:3（FC/SFC/MD）：非 Wide 画幅按 4:3 铺满。
+    /// 玩家把 Web 设置改成「按源像素」后返回 `None`，改为按源画面比例。
     pub fn picture_aspect(&self) -> Option<f32> {
-        picture_aspect_for(slot_ui::canvas().class(), self.platform, self.video_mode)
+        picture_aspect_for(
+            slot_ui::canvas().class(),
+            self.platform,
+            self.video_mode,
+            self.console_aspect,
+        )
     }
 
     pub fn picture_from_picture(&self) -> bool {
@@ -9279,6 +9293,15 @@ impl App {
     /// 交给几何的是「画面」，不是「画布」：两者在街机柜上不一样大。
     pub fn set_core_picture(&mut self, picture: Option<(u32, u32)>) {
         self.core_picture = picture;
+    }
+
+    /// 主机画面的铺屏比例。开局时由 session 从卡上读一次；Web 设置改的就是那张卡。
+    pub fn set_console_aspect(&mut self, aspect: ConsoleAspect) {
+        self.console_aspect = aspect;
+    }
+
+    pub fn console_aspect(&self) -> ConsoleAspect {
+        self.console_aspect
     }
 
     pub fn frame_size(&self) -> (u32, u32) {
@@ -27530,13 +27553,38 @@ mod arcade_rect_tests {
     #[test]
     fn console_machines_fill_the_frame_on_the_new_canvases() {
         use slot_ui::Class;
-        assert_eq!(picture_aspect_for(Class::Wide, Platform::Fc, VideoMode::Stretch), None);
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Stretch), Some(4.0 / 3.0));
-        assert_eq!(picture_aspect_for(Class::Square, Platform::Sfc, VideoMode::Stretch), Some(4.0 / 3.0));
-        assert_eq!(picture_aspect_for(Class::Square, Platform::Md, VideoMode::Stretch), Some(4.0 / 3.0));
+        let crt = ConsoleAspect::Crt;
+        assert_eq!(picture_aspect_for(Class::Wide, Platform::Fc, VideoMode::Stretch, crt), None);
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(Class::Square, Platform::Sfc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(Class::Square, Platform::Md, VideoMode::Stretch, crt), Some(4.0 / 3.0));
         // 整数缩放和 GBA/GB 不参与 4:3 铺满。
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Actual), None);
-        assert_eq!(picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch), None);
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Fc, VideoMode::Actual, crt), None);
+        assert_eq!(picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch, crt), None);
+    }
+
+    /// Web 设置选了「按源像素」后，主机画面回到 256×224 自己的比例（8:7）。
+    #[test]
+    fn the_pixel_choice_turns_the_four_three_fill_off() {
+        use slot_ui::Class;
+        let pixel = ConsoleAspect::Pixel;
+        for platform in [Platform::Fc, Platform::Sfc, Platform::Md] {
+            assert_eq!(
+                picture_aspect_for(Class::Standard, platform, VideoMode::Stretch, pixel),
+                None,
+                "{platform:?} must fall back to its source ratio"
+            );
+        }
+        // 方屏上同样不再固定 4:3。
+        assert_eq!(
+            picture_aspect_for(Class::Square, Platform::Fc, VideoMode::Stretch, pixel),
+            None
+        );
+        // 其它机种本来就不参与，设置不能把它们改变。
+        assert_eq!(
+            picture_aspect_for(Class::Standard, Platform::Gba, VideoMode::Stretch, pixel),
+            None
+        );
     }
 
     #[test]

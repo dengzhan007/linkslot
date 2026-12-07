@@ -94,6 +94,39 @@ fn a_card_without_a_video_mode_record_follows_the_canvas_default() {
 }
 
 #[test]
+fn the_console_aspect_setting_only_changes_the_new_canvases() {
+    // Web 设置「4:3 / 8:7」：默认那张卡还是 4:3 铺满；选 8:7 后 FC/SFC 按源像素
+    // 比例（256×224 = 8:7 → 640×480 上 549×480），Wide 和 GB/GBA 一律不受影响。
+    use slot::picture_aspect::ConsoleAspect;
+    for canvas in [Canvas::STANDARD, Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let d = common::tmp_root_with_carts(&[]);
+            let mut app = App::boot(d.path());
+            app.set_platform(Platform::Fc);
+            app.set_video_mode(VideoMode::Stretch);
+            app.set_console_aspect(ConsoleAspect::Crt);
+            assert_eq!(app.picture_aspect(), Some(4.0 / 3.0), "crt default on {canvas}");
+            app.set_console_aspect(ConsoleAspect::Pixel);
+            assert_eq!(app.picture_aspect(), None, "8:7 falls back to 256×224");
+            // 其他机种本来就不按 4:3 铺，设置不影响它们。
+            app.set_platform(Platform::Gba);
+            assert_eq!(app.picture_aspect(), None);
+        });
+    }
+    // 720×480 的 Wide 永远不看这个设置。
+    slot_ui::with_canvas(Canvas::WIDE, || {
+        let d = common::tmp_root_with_carts(&[]);
+        let mut app = App::boot(d.path());
+        app.set_platform(Platform::Fc);
+        app.set_video_mode(VideoMode::Stretch);
+        for aspect in [ConsoleAspect::Crt, ConsoleAspect::Pixel] {
+            app.set_console_aspect(aspect);
+            assert_eq!(app.picture_aspect(), None, "Wide ignores the setting");
+        }
+    });
+}
+
+#[test]
 fn the_picture_table_matches_the_design() {
     // 设计 §6.4 的像素表：宽、高按画布算，比例保持。
     let cases = [

@@ -1949,6 +1949,55 @@ fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
 }
 
 #[test]
+fn the_console_picture_aspect_is_saved_for_the_next_launch() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["picture_aspect"], "4:3", "the CRT fill is the default");
+    // 页面靠这个判断要不要显示那个选项（只有 4:3 的屏才有意义）。
+    assert_eq!(value["canvas"]["width"], 720);
+    assert_eq!(value["canvas"]["height"], 480);
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "8:7"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/picture_aspect.txt").is_file());
+    // 掌机开局时读的就是这个文件。
+    assert_eq!(
+        crate::picture_aspect::read(dir.path()),
+        crate::picture_aspect::ConsoleAspect::Pixel
+    );
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["picture_aspect"],
+        "8:7"
+    );
+
+    let back = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "4:3"}),
+        true,
+    );
+    assert_eq!(back.status, 200, "{}", body_text(&back));
+    assert_eq!(
+        crate::picture_aspect::read(dir.path()),
+        crate::picture_aspect::ConsoleAspect::Crt
+    );
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "16:9"}),
+        true,
+    );
+    assert_eq!(bad.status, 400, "{}", body_text(&bad));
+}
+
+#[test]
 fn the_clock_endpoint_queues_a_validated_request() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());

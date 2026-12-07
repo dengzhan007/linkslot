@@ -11208,6 +11208,16 @@
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
           });
         }
+        // 主机画面比例只对 4:3 的屏有意义，页面按服务端报的画布尺寸决定显示。
+        var pictureForm = $('webPictureForm');
+        if (pictureForm) {
+          var canvas = data.canvas || {};
+          var fourThree = !!(canvas.width && canvas.height && canvas.width * 3 === canvas.height * 4);
+          pictureForm.hidden = !fourThree;
+          if (fourThree && $('webPictureAspect')) {
+            $('webPictureAspect').value = data.picture_aspect === '8:7' ? '8:7' : '4:3';
+          }
+        }
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
             max: data.max_upload_mb,
@@ -11252,6 +11262,35 @@
           status.textContent = t('web.settings.save_failed', {
             message: error.message
           });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// 主机画面比例（FC/SFC/MD 铺 4:3 还是按源像素）：写卡上的 picture_aspect.txt，
+  /// 掌机在开局时读一次。只有 4:3 的屏会显示这个表单。
+  function saveWebPicture() {
+    var status = $('webPictureStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var select = $('webPictureAspect');
+    var aspect = select && select.value === '8:7' ? '8:7' : '4:3';
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { picture_aspect: aspect })
+      .then(function (data) {
+        var saved = data && data.picture_aspect === '8:7' ? '8:7' : '4:3';
+        if (select) select.value = saved;
+        var text = t('web.settings.pictureAspectSaved', {
+          aspect: t(saved === '8:7' ? 'web.settings.pictureAspectPixel' : 'web.settings.pictureAspectCrt')
+        });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.save_failed', { message: error.message });
         }
         showError(error, t('web.settings.save_error'));
       });
@@ -11501,6 +11540,13 @@
       fcForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebFcSettings();
+      });
+    }
+    var pictureForm = $('webPictureForm');
+    if (pictureForm) {
+      pictureForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebPicture();
       });
     }
     var savePermissions = $('saveModPermissions');

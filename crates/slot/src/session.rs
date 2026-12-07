@@ -1624,6 +1624,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.app.set_video_mode(
             crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas().class()),
         );
+        // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
+        self.app
+            .set_console_aspect(crate::picture_aspect::read(&self.root));
         let resume = (!self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();

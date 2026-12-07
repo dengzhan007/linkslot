@@ -562,6 +562,10 @@ fn settings_info(shared: &Shared) -> Response {
             // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
             // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
             "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+            // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
+            // 这个选择，页面靠 `canvas` 判断要不要显示它。
+            "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
+            "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -628,10 +632,26 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                     .ok_or_else(|| localized_error(shared, 400, "web_api.error.invalid_fc_sprite"))?,
             ),
         };
+        let picture_aspect = match value.get("picture_aspect") {
+            None => None,
+            Some(field) => {
+                let Some(raw) = field.as_str() else {
+                    return Err(localized_error(
+                        shared,
+                        400,
+                        "web_api.error.invalid_picture_aspect",
+                    ));
+                };
+                Some(crate::picture_aspect::ConsoleAspect::parse(raw).ok_or_else(|| {
+                    localized_error(shared, 400, "web_api.error.invalid_picture_aspect")
+                })?)
+            }
+        };
         if language.is_none()
             && upload.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
+            && picture_aspect.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -660,6 +680,10 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             slot_store::set_fc_no_sprite_limit(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(aspect) = picture_aspect {
+            crate::picture_aspect::write(&shared.root, aspect)
+                .map_err(|error| Response::error(400, error.to_string()))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -672,6 +696,8 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
                 "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+                "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
+                "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
             }),
         ))
     })();
