@@ -1,13 +1,15 @@
 //! Which canvas the frontend draws on.
 //!
-//! One decision, taken once, at boot: the panel's exact size picks a native
-//! canvas (720×480 / 640×480 / 720×720), everything else keeps the Wide
-//! baseline and the old "scale to fit" path. `SLOT_CANVAS` overrides the
-//! choice so a desktop window can render any of the three layouts.
+//! One decision, taken once, at boot: a panel whose ratio is 3:2 / 4:3 / 1:1 and
+//! which is at least as large as that class's reference size gets a native canvas
+//! of **its own size** (1024×768 → a 1024×768 `standard` canvas), so the picture
+//! is drawn 1:1 with no scaling. Everything else keeps the Wide baseline and the
+//! old "scale to fit" path. `SLOT_CANVAS` overrides the choice so a desktop
+//! window can render any layout.
 
 use slot_gfx::{Canvas, Class};
 
-/// The canvas for a panel. `SLOT_CANVAS` (`640x480`, `square`, …) wins.
+/// The canvas for a panel. `SLOT_CANVAS` (`640x480`, `square`, `1024x768`, …) wins.
 pub fn boot_canvas(panel: (u32, u32)) -> Canvas {
     let forced = std::env::var("SLOT_CANVAS")
         .ok()
@@ -39,7 +41,26 @@ mod tests {
         assert_eq!(boot_canvas((720, 480)), Canvas::WIDE);
         assert_eq!(boot_canvas((640, 480)), Canvas::STANDARD);
         assert_eq!(boot_canvas((720, 720)), Canvas::SQUARE);
-        assert_eq!(boot_canvas((1280, 960)), Canvas::WIDE);
+    }
+
+    /// 同比例、更大的面板拿到与面板同尺寸的原生画布。
+    #[test]
+    fn a_bigger_panel_of_the_same_ratio_is_native() {
+        assert_eq!(
+            boot_canvas((1280, 960)),
+            Canvas::new(1280, 960, Class::Standard)
+        );
+        assert_eq!(
+            boot_canvas((1024, 768)),
+            Canvas::new(1024, 768, Class::Standard)
+        );
+        assert_eq!(
+            boot_canvas((1024, 1024)),
+            Canvas::new(1024, 1024, Class::Square)
+        );
+        // 装不下排版的小面板、以及别的比例，仍走缩放。
+        assert_eq!(boot_canvas((480, 320)), Canvas::WIDE);
+        assert_eq!(boot_canvas((1280, 720)), Canvas::WIDE);
     }
 
     #[test]

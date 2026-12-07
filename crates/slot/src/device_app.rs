@@ -85,7 +85,11 @@ pub fn run() {
     };
     slot::boot_time::mark("surface");
     let panel = surface.window_size();
-    let canvas = slot::screen::boot_canvas(panel);
+    // 转屏面板（fb 报竖着）要先摆正再选画布：一块 640×480 的面板会报 480×640，
+    // 拿原始尺寸去判比例会把 4:3 认成未知，白白掉进缩放路径。
+    let turned = panel.0 < panel.1;
+    let window = if turned { (panel.1, panel.0) } else { panel };
+    let canvas = slot::screen::boot_canvas(window);
     slot_ui::set_canvas(canvas);
     let mut compositor = match Compositor::new(&surface, canvas) {
         Ok(c) => c,
@@ -95,8 +99,6 @@ pub fn run() {
         }
     };
     slot::boot_time::mark("compositor");
-    let turned = panel.0 < panel.1;
-    let window = if turned { (panel.1, panel.0) } else { panel };
     let ccw = std::env::var("SLOT_ROTATE")
         .map(|v| v.trim().eq_ignore_ascii_case("ccw"))
         .unwrap_or(false);
