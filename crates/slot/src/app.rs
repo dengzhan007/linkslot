@@ -2695,6 +2695,10 @@ pub struct App {
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
     /// 方向信号；DAT 只作为核心还没加载时的回退。
     core_rotation: Option<u32>,
+    /// 核心这一局真正交出的画面尺寸（不含 wrapper 补在机种画布两侧的黑边）。
+    /// `None` = 还没有帧，按整幅画布铺。街机柜的画布是 384×224，Konami 那种
+    /// 320×224 的板子两侧各补 32px，铺屏时要按这里裁掉。
+    core_picture: Option<(u32, u32)>,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 主界面右下角那枚状态标签的另一个版本：服务门里关掉免费游玩时显示「投币游玩」。
@@ -3614,6 +3618,7 @@ impl App {
             arcade_coin_until: 0,
             arcade_coin_down: false,
             core_rotation: None,
+            core_picture: None,
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_legend_paid: Vec::new(),
             arcade_intro_legend: (Vec::new(), Vec::new()),
@@ -7970,7 +7975,37 @@ impl App {
             // picture is shown whole instead of being sliced by it.
             return [0.0, 0.0, 1.0, 1.0];
         }
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            return self.arcade_source_rect();
+        }
         video_mode::source_rect(self.platform, self.video_mode)
+    }
+
+    /// 街机 / NeoGeo：裁掉 wrapper 补在机种画布两侧的黑边，只留核心交出来的画面。
+    ///
+    /// 画布是 384×224，Konami 那种板子只给 320×224，wrapper 会居中补齐。三条
+    /// 路都不对：按 `picture()`（PCB 贴纸 240×163）裁会切掉 HUD；整幅直通会把
+    /// 384 宽的画布压进 4:3，画面被压窄 22%。按核心上报的尺寸裁补边，画面既完整
+    /// 又是 CRT 的比例。
+    fn arcade_source_rect(&self) -> [f32; 4] {
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        let (fw, fh) = self.frame_size();
+        let Some((w, h)) = self.core_picture else {
+            return whole;
+        };
+        // 比画布大的帧由 wrapper 自己裁过了；0 是还没有帧。
+        if w == 0 || h == 0 || w > fw || h > fh || (w == fw && h == fh) {
+            return whole;
+        }
+        // 与 wrapper 的 `ox = (canvas_w - cols) / 2` 一致。
+        let x = (fw - w) / 2;
+        let y = (fh - h) / 2;
+        [
+            x as f32 / fw as f32,
+            y as f32 / fh as f32,
+            w as f32 / fw as f32,
+            h as f32 / fh as f32,
+        ]
     }
 
     /// L1's "fill the height" mode for the 8:7 machines. It keeps the picture's
@@ -9234,6 +9269,16 @@ impl App {
     /// once per frame; `None` means "the core never asked".
     pub fn set_core_rotation(&mut self, rotation: Option<u32>) {
         self.core_rotation = rotation;
+    }
+
+    /// 核心这一局真正交出的画面尺寸；`None` = 按机种画布整幅铺。
+    pub fn core_picture(&self) -> Option<(u32, u32)> {
+        self.core_picture
+    }
+
+    /// 交给几何的是「画面」，不是「画布」：两者在街机柜上不一样大。
+    pub fn set_core_picture(&mut self, picture: Option<(u32, u32)>) {
+        self.core_picture = picture;
     }
 
     pub fn frame_size(&self) -> (u32, u32) {

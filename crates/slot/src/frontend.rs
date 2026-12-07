@@ -2888,6 +2888,8 @@ impl Frontend {
         // A TATE core (FBNeo) names its turn while loading; publish it before the
         // canvas/picture rects below are derived from it.
         self.session.sync_core_rotation();
+        // 核心本轮实际交出的画面尺寸：街机画布比板子的分辨率大，补边要裁掉。
+        self.session.sync_core_picture();
         // The canvas the picture is composited into: the Advance's 240x160, or a
         // Famicom's 256x224. It has to be told before the picture/source rects
         // are, because those are ratios of *this* canvas and the pipeline sizes

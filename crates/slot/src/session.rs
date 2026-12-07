@@ -373,6 +373,16 @@ impl Session {
         }
     }
 
+    /// Publish the size of the frame the core actually hands over, so the app can
+    /// crop the black margin the wrapper pads the machine canvas with.  Cleared
+    /// between games, exactly like the rotation.
+    pub fn sync_core_picture(&mut self) {
+        let picture = self.emu.as_ref().and_then(EmuHandle::video_size);
+        if self.app.core_picture() != picture {
+            self.app.set_core_picture(picture);
+        }
+    }
+
     pub fn set_driven(&mut self, driven: bool) {
         self.driven = driven;
         if let Some(emu) = &self.emu {

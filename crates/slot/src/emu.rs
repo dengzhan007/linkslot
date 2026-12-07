@@ -225,6 +225,12 @@ struct Shared {
     locked: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
+    /// 核心这次真正交出来的画面尺寸（`video_geom`），不含机种画布两侧的补边。
+    ///
+    /// 街机柜的画布是 384×224，而 Konami 的板子只给 320×224：wrapper 把画面
+    /// 居中塞进画布、两边补黑。铺屏时按这个尺寸裁掉补边，画面才既完整又不变形。
+    video_w: AtomicU32,
+    video_h: AtomicU32,
     /// Session frames (game start/end) the worker saw but must not act on.
     /// The app drains this each frame; the transport belongs to the session.
     controls: Mutex<Vec<Vec<u8>>>,
@@ -359,6 +365,8 @@ impl EmuHandle {
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
+            video_w: AtomicU32::new(0),
+            video_h: AtomicU32::new(0),
             controls: Mutex::new(Vec::new()),
             link_armed: AtomicBool::new(false),
             link_state_progress: AtomicU64::new(0),
@@ -719,6 +727,16 @@ impl EmuHandle {
 
     pub fn latest_frame(&self) -> Option<FrameRef> {
         self.frames.latest()
+    }
+
+    /// 核心真正交出来的画面尺寸；`None` 表示还没有帧。
+    ///
+    /// 机种画布可能比它大（街机的 384×224 画布装 320×224 的板子），多出来的
+    /// 是 wrapper 补的黑边，铺屏时要按这个尺寸裁掉。
+    pub fn video_size(&self) -> Option<(u32, u32)> {
+        let w = self.shared.video_w.load(Ordering::Relaxed);
+        let h = self.shared.video_h.load(Ordering::Relaxed);
+        (w > 0 && h > 0).then_some((w, h))
     }
 
     pub fn set_speed(&self, speed: Speed) {
@@ -2258,6 +2276,11 @@ impl Worker {
     /// machine's frame was that one; a Famicom's 256x224 is not.
     fn publish(&self, core: &dyn RetroCore, video: &[u8]) {
         let (w, h) = core.frame_size();
+        // What the core actually handed over, before the wrapper centred it in
+        // the machine canvas.  The renderer crops the padding back off with it.
+        let (pw, ph, _) = core.video_geom();
+        self.shared.video_w.store(pw, Ordering::Relaxed);
+        self.shared.video_h.store(ph, Ordering::Relaxed);
         let mut buf = self.frames.take_write();
         buf.clear();
         buf.extend_from_slice(video);
