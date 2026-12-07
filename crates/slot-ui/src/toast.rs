@@ -32,6 +32,7 @@ pub enum Toast {
     ShaderLcd3x,
     ShaderGrid,
     ShaderDot,
+    ShaderHalftone,
     ShaderSimpletex,
     ShaderFourPass,
     FavoriteOn,
@@ -90,7 +91,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 53] = [
+    const FIXED: [Toast; 54] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -106,6 +107,7 @@ impl Toast {
         Toast::ShaderLcd3x,
         Toast::ShaderGrid,
         Toast::ShaderDot,
+        Toast::ShaderHalftone,
         Toast::ShaderSimpletex,
         Toast::ShaderFourPass,
         Toast::FavoriteOn,
@@ -235,6 +237,7 @@ impl Toast {
             Toast::ShaderLcd3x => slot_i18n::t(lang, "device.toast.shader_lcd3x"),
             Toast::ShaderGrid => slot_i18n::t(lang, "device.toast.shader_grid"),
             Toast::ShaderDot => slot_i18n::t(lang, "device.toast.shader_dot"),
+            Toast::ShaderHalftone => slot_i18n::t(lang, "device.toast.shader_halftone"),
             Toast::ShaderSimpletex => slot_i18n::t(lang, "device.toast.shader_simpletex"),
             Toast::ShaderFourPass => slot_i18n::t(lang, "device.toast.shader_four_pass"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),

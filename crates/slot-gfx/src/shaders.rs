@@ -76,6 +76,26 @@ void main() {
     vec3 c = texture2D(u_game, uv).rgb;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
+    } else if (u_mode > 5.5) {
+        // dot.glsl（Themaister，public domain）的忠实版：gamma 2.4、blend 0.65、
+        // shine 0.05，不再混回原图。数值与 lcd3x.rs 的 halftone_* 常量一致。
+        vec3 gray = vec3(0.30, 0.59, 0.11);
+        vec2 texel = floor(uv * u_src) + 0.5;
+        vec3 sum = vec3(0.0);
+        vec3 mid = vec3(0.0);
+        for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+                vec2 off = vec2(float(i), float(j));
+                vec3 sc = texture2D(u_game, (texel + off) / u_src).rgb;
+                float bloom = mix(1.05, 0.95, dot(sc, gray));
+                float w = exp(-2.4 * length(f - (off + 0.5)) * bloom);
+                sum += sc * w;
+                if (i == 0 && j == 0) {
+                    mid = sc * w;
+                }
+            }
+        }
+        c = mix(1.2 * mid, sum, 0.65);
     } else if (u_mode > 3.5) {
         c = pow(c, vec3(1.05));
         vec2 d = abs(f - 0.5);
@@ -166,3 +186,15 @@ void main() {
     FRAG_COLOR = vec4(c.rgb * u_gain, c.a * u_alpha);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    /// 网点分支的数字来自 dot.glsl；它和 `lcd3x.rs` 的 `HALFTONE_*` 常量
+    /// 一起构成「忠实版」的定义，改一个就得改另一个。
+    #[test]
+    fn the_halftone_branch_keeps_the_dot_glsl_numbers() {
+        assert!(super::GAME_FRAG.contains("u_mode > 5.5"), "网点分支不在了");
+        assert!(super::GAME_FRAG.contains("-2.4 *"), "gamma 2.4 不在了");
+        assert!(super::GAME_FRAG.contains("0.65"), "blend 0.65 不在了");
+    }
+}

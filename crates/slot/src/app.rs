@@ -16718,6 +16718,7 @@ impl App {
             Shader::Lcd3x => Toast::ShaderLcd3x,
             Shader::Grid => Toast::ShaderGrid,
             Shader::Dot => Toast::ShaderDot,
+            Shader::Halftone => Toast::ShaderHalftone,
             Shader::Simpletex => Toast::ShaderSimpletex,
             Shader::FourPass => Toast::ShaderFourPass,
         };
@@ -27190,6 +27191,7 @@ fn shader_value(shader: Shader) -> QuickValue {    match shader {
         Shader::Lcd3x => QuickValue::Lcd3x,
         Shader::Grid => QuickValue::Grid,
         Shader::Dot => QuickValue::Dot,
+        Shader::Halftone => QuickValue::Halftone,
         Shader::Simpletex => QuickValue::Simpletex,
         Shader::FourPass => QuickValue::FourPass,
     }

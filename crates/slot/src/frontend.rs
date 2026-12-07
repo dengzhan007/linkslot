@@ -2906,6 +2906,7 @@ impl Frontend {
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,
             slot_store::Shader::Grid => ScreenEffect::Grid,
             slot_store::Shader::Dot => ScreenEffect::Dot,
+            slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
         });

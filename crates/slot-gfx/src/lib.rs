@@ -31,7 +31,10 @@ pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
 pub use headless::HeadlessSurface;
 #[cfg(feature = "host")]
 pub use host::HostSurface;
-pub use lcd3x::{lcd3x_factors, lcd3x_mask, ScreenEffect};
+pub use lcd3x::{
+    halftone_bloom, halftone_weight, lcd3x_factors, lcd3x_mask, ScreenEffect, HALFTONE_BLEND,
+    HALFTONE_GAMMA, HALFTONE_SHINE,
+};
 pub use panel::{egl_error, panel_mode, panel_size};
 pub use pipeline::WHOLE_TEXTURE;
 pub use power::{

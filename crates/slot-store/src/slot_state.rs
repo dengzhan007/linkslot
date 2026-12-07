@@ -244,12 +244,14 @@ pub enum Shader {
     Lcd3x,
     Grid,
     Dot,
+    /// dot.glsl 的忠实版：点更粗更亮，和调淡过的 `Dot` 一眼能分开。
+    Halftone,
     Simpletex,
     FourPass,
 }
 
 impl Shader {
-    pub const GBA: [Shader; 5] = [Shader::Off, Shader::Lcd3x, Shader::Grid, Shader::Dot, Shader::FourPass];
+    pub const GBA: [Shader; 6] = [Shader::Off, Shader::Lcd3x, Shader::Grid, Shader::Dot, Shader::Halftone, Shader::FourPass];
     pub const GB: [Shader; 4] = [Shader::Off, Shader::Grid, Shader::Simpletex, Shader::FourPass];
 
     pub fn name(self) -> &'static str {
@@ -258,6 +260,7 @@ impl Shader {
             Shader::Lcd3x => "lcd3x",
             Shader::Grid => "grid",
             Shader::Dot => "dot",
+            Shader::Halftone => "halftone",
             Shader::Simpletex => "simpletex",
             Shader::FourPass => "four-pass",
         }
@@ -269,6 +272,7 @@ impl Shader {
             Shader::Lcd3x,
             Shader::Grid,
             Shader::Dot,
+            Shader::Halftone,
             Shader::Simpletex,
             Shader::FourPass,
         ]
