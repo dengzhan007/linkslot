@@ -2534,6 +2534,57 @@ fn png_of(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// 街机 / NeoGeo 的遮罩页只在装了平台包时给出来。
+#[test]
+fn the_arcade_mask_rows_appear_only_with_the_platform_pack() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (720, 480));
+    let shared = &server.shared;
+    let platforms = |shared: &std::sync::Arc<Shared>| -> Vec<String> {
+        body_json(&get(shared, "/api/masks", ""))["platforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["platform"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        platforms(&shared),
+        vec!["FC", "GB", "GBC", "SFC", "GBA", "MD"],
+        "a console-only card must not offer arcade masks"
+    );
+
+    // 装一份平台包记录：街机 + NeoGeo 出现，并且带着画面矩形。
+    let record = dir.path().join("linkSlot/Config/packs");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        record.join("installed.json"),
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+    )
+    .unwrap();
+    for core in ["fbneo"] {
+        let path = dir
+            .path()
+            .join("System/linkSlot/cores")
+            .join(core)
+            .join(format!("{core}_libretro.so"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"\x7fELF fake").unwrap();
+    }
+    let rows = platforms(&shared);
+    assert!(rows.contains(&"ARCADE".to_string()), "{rows:?}");
+    assert!(rows.contains(&"NEOGEO".to_string()), "{rows:?}");
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    let arcade = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "ARCADE")
+        .unwrap();
+    assert!(arcade["game"]["w"].as_f64().unwrap() > 0.0, "{arcade}");
+}
+
 #[test]
 fn a_mask_is_uploaded_per_machine_and_listed_back() {
     let dir = rom_fixture();

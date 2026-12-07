@@ -139,6 +139,8 @@
     "device.quick.label.load_gba": "GBA Load on Insert",
     "device.quick.label.load_gbc": "GBC Load on Insert",
     "device.quick.label.masks": "Masks",
+    "device.quick.label.arcade_mask": "Arcade Mask",
+    "device.quick.label.neogeo_mask": "NeoGeo Mask",
     "device.quick.label.md_mask": "MD Mask",
     "device.quick.label.mods": "Mods",
     "device.quick.label.network": "Network",

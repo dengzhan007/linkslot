@@ -104,6 +104,9 @@ pub struct SlotState {
     /// mask per machine; cards without the lines read as 无.
     pub gba_mask: Option<String>,
     pub md_mask: Option<String>,
+    /// 街机 / NeoGeo 的遮罩：只在装了街机平台包时才有可选项，卡片没这两行读作 无。
+    pub arcade_mask: Option<String>,
+    pub neogeo_mask: Option<String>,
     pub recents: Vec<Recent>,
     pub favorites: Vec<Recent>,
     pub shelf: Option<String>,
@@ -330,6 +333,8 @@ impl Default for SlotState {
             sfc_mask: None,
             gba_mask: None,
             md_mask: None,
+            arcade_mask: None,
+            neogeo_mask: None,
             recents: Vec::new(),
             favorites: Vec::new(),
             shelf: None,
@@ -446,6 +451,12 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         fc_mask_line(s.gba_mask.as_deref()),
         fc_mask_line(s.md_mask.as_deref())
     ));
+    // 街机 / NeoGeo 的遮罩同样追加：没有这两行的旧卡读作 无。
+    text.push_str(&format!(
+        "arcade_mask={}\nneogeo_mask={}\n",
+        fc_mask_line(s.arcade_mask.as_deref()),
+        fc_mask_line(s.neogeo_mask.as_deref())
+    ));
     text.push_str(&format!(
         "shelf={}\n",
         s.shelf.as_deref().unwrap_or("")
@@ -524,6 +535,8 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut sfc_mask: Option<Option<String>> = None;
     let mut gba_mask: Option<Option<String>> = None;
     let mut md_mask: Option<Option<String>> = None;
+    let mut arcade_mask: Option<Option<String>> = None;
+    let mut neogeo_mask: Option<Option<String>> = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -604,6 +617,8 @@ fn parse(text: &str) -> Option<SlotState> {
             "sfc_mask" => sfc_mask = fc_mask_value(value),
             "gba_mask" => gba_mask = fc_mask_value(value),
             "md_mask" => md_mask = fc_mask_value(value),
+            "arcade_mask" => arcade_mask = fc_mask_value(value),
+            "neogeo_mask" => neogeo_mask = fc_mask_value(value),
             "shader_gb" => shader_gb = Shader::parse(value).filter(|s| Shader::GB.contains(s)),
             _ => {}
         }
@@ -676,6 +691,8 @@ fn parse(text: &str) -> Option<SlotState> {
         sfc_mask: sfc_mask.unwrap_or(None),
         gba_mask: gba_mask.unwrap_or(None),
         md_mask: md_mask.unwrap_or(None),
+        arcade_mask: arcade_mask.unwrap_or(None),
+        neogeo_mask: neogeo_mask.unwrap_or(None),
         recents: Vec::new(),
         favorites: Vec::new(),
         shelf,

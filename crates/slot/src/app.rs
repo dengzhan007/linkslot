@@ -151,6 +151,12 @@ pub fn machine_picture_rect(
     platform: Platform,
     aspect: ConsoleAspect,
 ) -> (f32, f32, f32, f32) {
+    // 街机 / NeoGeo 的画面就是柜子屏幕上那块 4:3 的 CRT，不吃 `frame()` 的补边。
+    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+        let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
+        let top = canvas.h() as f32 - (r[1] + r[3]);
+        return (r[0], top, r[2], r[3]);
+    }
     let mode = VideoMode::default_for(canvas);
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
@@ -2634,6 +2640,10 @@ pub struct App {
     gba_mask_index: usize,
     md_masks: Vec<String>,
     md_mask_index: usize,
+    arcade_masks: Vec<String>,
+    arcade_mask_index: usize,
+    neogeo_masks: Vec<String>,
+    neogeo_mask_index: usize,
     /// File names drawn in the mask rows (dynamic faces).
     fc_mask_value: Option<(TexId, u32, u32)>,
     gb_mask_value: Option<(TexId, u32, u32)>,
@@ -2641,6 +2651,8 @@ pub struct App {
     sfc_mask_value: Option<(TexId, u32, u32)>,
     gba_mask_value: Option<(TexId, u32, u32)>,
     md_mask_value: Option<(TexId, u32, u32)>,
+    arcade_mask_value: Option<(TexId, u32, u32)>,
+    neogeo_mask_value: Option<(TexId, u32, u32)>,
     /// The marker the previous run left behind when it died mid-game or while
     /// linked; `Some` means this boot follows an unclean exit.
     previous_run_note: Option<String>,
@@ -3603,12 +3615,18 @@ impl App {
             gba_mask_index: 0,
             md_masks: Vec::new(),
             md_mask_index: 0,
+            arcade_masks: Vec::new(),
+            arcade_mask_index: 0,
+            neogeo_masks: Vec::new(),
+            neogeo_mask_index: 0,
             fc_mask_value: None,
             gb_mask_value: None,
             gbc_mask_value: None,
             sfc_mask_value: None,
             gba_mask_value: None,
             md_mask_value: None,
+            arcade_mask_value: None,
+            neogeo_mask_value: None,
             previous_run_note: None,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
@@ -7009,6 +7027,8 @@ impl App {
             QuickRow::SfcMask => Some(QuickValue::flag(self.sfc_mask_index > 0)),
             QuickRow::GbaMask => Some(QuickValue::flag(self.gba_mask_index > 0)),
             QuickRow::MdMask => Some(QuickValue::flag(self.md_mask_index > 0)),
+            QuickRow::ArcadeMask => Some(QuickValue::flag(self.arcade_mask_index > 0)),
+            QuickRow::NeogeoMask => Some(QuickValue::flag(self.neogeo_mask_index > 0)),
             QuickRow::SplitLink => None,
             QuickRow::ShortcutReset => None,
             QuickRow::Shortcuts | QuickRow::DateTime | QuickRow::Mods | QuickRow::ButtonSettings
@@ -7263,6 +7283,14 @@ impl App {
         self.md_mask_value = value;
     }
 
+    pub fn set_arcade_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.arcade_mask_value = value;
+    }
+
+    pub fn set_neogeo_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.neogeo_mask_value = value;
+    }
+
     pub fn fc_mask_value(&self) -> Option<(TexId, u32, u32)> {
         self.fc_mask_value
     }
@@ -7287,6 +7315,14 @@ impl App {
         self.md_mask_value
     }
 
+    pub fn arcade_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.arcade_mask_value
+    }
+
+    pub fn neogeo_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.neogeo_mask_value
+    }
+
     /// Directory below `Overlay/` for a mask-capable machine.
     pub fn mask_dir(platform: Platform) -> Option<&'static str> {
         match platform {
@@ -7296,9 +7332,10 @@ impl App {
             Platform::Sfc => Some("SFC"),
             Platform::Gba => Some("GBA"),
             Platform::Md => Some("MD"),
-            // TODO(phase 5): 街机 / NeoGeo 的"叠加层"是柜子的 CRT 玻璃框，
-            // 与这里的 Overlay 遮罩不是一回事；先声明为 none。
-            Platform::Arcade | Platform::Neogeo => None,
+            // 街机和 NeoGeo 也有遮罩（CRT 玻璃框一类），目录名与机种目录一致；
+            // 只有装了街机平台包才可能有可选项，没装时扫描结果为空。
+            Platform::Arcade => Some("ARCADE"),
+            Platform::Neogeo => Some("NEOGEO"),
         }
     }
 
@@ -7314,7 +7351,8 @@ impl App {
             Platform::Sfc => Some((&self.sfc_masks, self.sfc_mask_index)),
             Platform::Gba => Some((&self.gba_masks, self.gba_mask_index)),
             Platform::Md => Some((&self.md_masks, self.md_mask_index)),
-            Platform::Arcade | Platform::Neogeo => None,
+            Platform::Arcade => Some((&self.arcade_masks, self.arcade_mask_index)),
+            Platform::Neogeo => Some((&self.neogeo_masks, self.neogeo_mask_index)),
         }
     }
 
@@ -7333,12 +7371,18 @@ impl App {
         self.sfc_masks = scan("SFC");
         self.gba_masks = scan("GBA");
         self.md_masks = scan("MD");
+        self.arcade_masks = scan("ARCADE");
+        self.neogeo_masks = scan("NEOGEO");
         self.fc_mask_index = resolve_mask_index(&self.fc_masks, self.state.fc_mask.as_deref());
         self.gb_mask_index = resolve_mask_index(&self.gb_masks, self.state.gb_mask.as_deref());
         self.gbc_mask_index = resolve_mask_index(&self.gbc_masks, self.state.gbc_mask.as_deref());
         self.sfc_mask_index = resolve_mask_index(&self.sfc_masks, self.state.sfc_mask.as_deref());
         self.gba_mask_index = resolve_mask_index(&self.gba_masks, self.state.gba_mask.as_deref());
         self.md_mask_index = resolve_mask_index(&self.md_masks, self.state.md_mask.as_deref());
+        self.arcade_mask_index =
+            resolve_mask_index(&self.arcade_masks, self.state.arcade_mask.as_deref());
+        self.neogeo_mask_index =
+            resolve_mask_index(&self.neogeo_masks, self.state.neogeo_mask.as_deref());
     }
 
     /// Compatibility wrapper for the FC mask tests.
@@ -7382,7 +7426,14 @@ impl App {
                 self.md_mask_index = next;
                 self.state.md_mask = name;
             }
-            Platform::Arcade | Platform::Neogeo => {}
+            Platform::Arcade => {
+                self.arcade_mask_index = next;
+                self.state.arcade_mask = name;
+            }
+            Platform::Neogeo => {
+                self.neogeo_mask_index = next;
+                self.state.neogeo_mask = name;
+            }
         }
     }
 
@@ -14649,7 +14700,9 @@ impl App {
             | QuickRow::GbcMask
             | QuickRow::SfcMask
             | QuickRow::GbaMask
-            | QuickRow::MdMask => {}
+            | QuickRow::MdMask
+            | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => {}
             QuickRow::SplitLink => self.open_link_admin(),
             QuickRow::ShortcutReset => self.reset_shortcuts(),
             QuickRow::Screen
@@ -16677,6 +16730,8 @@ impl App {
             QuickRow::SfcMask => self.cycle_mask(Platform::Sfc, right),
             QuickRow::GbaMask => self.cycle_mask(Platform::Gba, right),
             QuickRow::MdMask => self.cycle_mask(Platform::Md, right),
+            QuickRow::ArcadeMask => self.cycle_mask(Platform::Arcade, right),
+            QuickRow::NeogeoMask => self.cycle_mask(Platform::Neogeo, right),
             QuickRow::DefaultLoad => s.toggle_resume_default(ResumeKind::Load),
             QuickRow::DefaultSave => s.toggle_resume_default(ResumeKind::Save),
             QuickRow::LoadGba => s.toggle_resume(Platform::Gba, ResumeKind::Load),
@@ -18226,6 +18281,8 @@ impl App {
                     sfc_mask_value: self.sfc_mask_value,
                     gba_mask_value: self.gba_mask_value,
                     md_mask_value: self.md_mask_value,
+                    arcade_mask_value: self.arcade_mask_value,
+                    neogeo_mask_value: self.neogeo_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
                     chord_values: self.quick_chord_values.clone(),

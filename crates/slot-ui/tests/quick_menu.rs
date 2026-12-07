@@ -114,6 +114,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "SFC 遮罩",
             "GBA 遮罩",
             "MD 遮罩",
+            "街机遮罩",
+            "NeoGeo 遮罩",
         ]
     );
     assert_eq!(

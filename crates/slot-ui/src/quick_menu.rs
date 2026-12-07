@@ -99,6 +99,10 @@ pub(crate) enum Badge {
     /// The Advance's widescreen, and the Mega Drive's 4:3 box.
     ScreenGba,
     ScreenMd,
+    /// 街机柜：竖柜 + 屏幕 + 底座。
+    ScreenArcade,
+    /// NeoGeo：竖着的卡带盒。
+    ScreenNeo,
     DpadUp,
     DpadDown,
     DpadLeft,
@@ -251,13 +255,17 @@ pub enum QuickRow {
     GbaMask,
     /// 画面 → 遮罩 → MD: `Overlay/MD/*.png`, same placement rule.
     MdMask,
+    /// 画面 → 遮罩 → 街机: `Overlay/ARCADE/*.png`（装了街机平台包才有内容）。
+    ArcadeMask,
+    /// 画面 → 遮罩 → NeoGeo: `Overlay/NEOGEO/*.png`，同上。
+    NeogeoMask,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 103] = [
+    pub const ALL: [QuickRow; 105] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -361,6 +369,8 @@ impl QuickRow {
         QuickRow::LibraryRescan,
         QuickRow::GbaMask,
         QuickRow::MdMask,
+        QuickRow::ArcadeMask,
+        QuickRow::NeogeoMask,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -395,13 +405,15 @@ impl QuickRow {
     /// The four original rows keep their order; the Advance and Mega Drive were
     /// appended when the Web page started uploading a mask per machine, so no
     /// existing row moves under the cursor.
-    pub const MASKS: [QuickRow; 6] = [
+    pub const MASKS: [QuickRow; 8] = [
         QuickRow::FcMask,
         QuickRow::GbMask,
         QuickRow::GbcMask,
         QuickRow::SfcMask,
         QuickRow::GbaMask,
         QuickRow::MdMask,
+        QuickRow::ArcadeMask,
+        QuickRow::NeogeoMask,
     ];
 
     /// One shipped theme.  `ThemeDefault`/`ThemeWeb` remain as compatibility
@@ -571,7 +583,8 @@ impl QuickRow {
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => &QuickRow::DISPLAY_EFFECTS,
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
-            | QuickRow::GbaMask | QuickRow::MdMask => &QuickRow::MASKS,
+            | QuickRow::GbaMask | QuickRow::MdMask | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => &QuickRow::MASKS,
             QuickRow::ShelfLook | QuickRow::ShelfKeys => &QuickRow::SHELF,
             QuickRow::ThemeDefault | QuickRow::ThemeWarm => &QuickRow::THEMES,
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
@@ -709,7 +722,9 @@ impl QuickRow {
             | QuickRow::GbcMask
             | QuickRow::SfcMask
             | QuickRow::GbaMask
-            | QuickRow::MdMask => MenuIcon::Mask,
+            | QuickRow::MdMask
+            | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => MenuIcon::Mask,
             QuickRow::Brightness | QuickRow::ShortcutBrightnessUp | QuickRow::ShortcutBrightnessDown => {
                 MenuIcon::Sun
             }
@@ -792,6 +807,8 @@ impl QuickRow {
             QuickRow::SfcMask => Badge::ScreenSfc,
             QuickRow::GbaMask => Badge::ScreenGba,
             QuickRow::MdMask => Badge::ScreenMd,
+            QuickRow::ArcadeMask => Badge::ScreenArcade,
+            QuickRow::NeogeoMask => Badge::ScreenNeo,
             QuickRow::ControlUp => Badge::DpadUp,
             QuickRow::ControlDown => Badge::DpadDown,
             QuickRow::ControlLeft => Badge::DpadLeft,
@@ -912,6 +929,8 @@ impl QuickRow {
             QuickRow::SfcMask => "device.quick.label.sfc_mask",
             QuickRow::GbaMask => "device.quick.label.gba_mask",
             QuickRow::MdMask => "device.quick.label.md_mask",
+            QuickRow::ArcadeMask => "device.quick.label.arcade_mask",
+            QuickRow::NeogeoMask => "device.quick.label.neogeo_mask",
             QuickRow::Masks => "device.quick.label.masks",
             QuickRow::Theme => "device.quick.label.theme",
             QuickRow::ThemeDefault => "device.quick.label.theme_default",
@@ -1729,6 +1748,8 @@ pub struct QuickMenu<'a> {
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
     pub gba_mask_value: Option<(TexId, u32, u32)>,
     pub md_mask_value: Option<(TexId, u32, u32)>,
+    pub arcade_mask_value: Option<(TexId, u32, u32)>,
+    pub neogeo_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
@@ -1827,6 +1848,8 @@ impl QuickMenu<'_> {
                 QuickRow::SfcMask => self.sfc_mask_value,
                 QuickRow::GbaMask => self.gba_mask_value,
                 QuickRow::MdMask => self.md_mask_value,
+                QuickRow::ArcadeMask => self.arcade_mask_value,
+                QuickRow::NeogeoMask => self.neogeo_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::ControlUp

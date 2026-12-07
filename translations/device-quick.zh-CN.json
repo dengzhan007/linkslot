@@ -139,6 +139,8 @@
     "device.quick.label.load_gba": "GBA 插入时加载",
     "device.quick.label.load_gbc": "GBC 插入时加载",
     "device.quick.label.masks": "遮罩",
+    "device.quick.label.arcade_mask": "街机遮罩",
+    "device.quick.label.neogeo_mask": "NeoGeo 遮罩",
     "device.quick.label.md_mask": "MD 遮罩",
     "device.quick.label.mods": "mod 管理",
     "device.quick.label.network": "网络",

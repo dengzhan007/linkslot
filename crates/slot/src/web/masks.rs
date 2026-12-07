@@ -25,6 +25,10 @@ pub const DIR_REL: &str = "Overlay";
 /// `Overlay/`.
 pub const PLATFORMS: [&str; 6] = ["FC", "GB", "GBC", "SFC", "GBA", "MD"];
 
+/// 只有装了街机平台包才列出来的机种（与 `platform_packs::HOSTED` 同序）。
+pub const HOSTED: [(&str, slot_model::Platform); 2] =
+    [("ARCADE", slot_model::Platform::Arcade), ("NEOGEO", slot_model::Platform::Neogeo)];
+
 /// A mask name with its extension, safe to append to a machine directory.
 ///
 /// The device lists these names in a menu row, so CJK is welcome; what a name
@@ -124,7 +128,17 @@ pub(crate) fn list(shared: &Shared, _request: &Request) -> Response {
         .map(|class| slot_gfx::Canvas::new(shared.canvas.0, shared.canvas.1, class))
         .unwrap_or(slot_gfx::Canvas::WIDE);
     let aspect = crate::picture_aspect::read(&shared.root);
-    let rows: Vec<Value> = PLATFORMS
+    let platforms: Vec<&str> = PLATFORMS
+        .iter()
+        .copied()
+        .chain(
+            HOSTED
+                .iter()
+                .filter(|(_, machine)| slot_store::platform_packs::active(&shared.root, *machine))
+                .map(|(id, _)| *id),
+        )
+        .collect();
+    let rows: Vec<Value> = platforms
         .iter()
         .map(|platform| {
             let masks = files(&shared.root.join(DIR_REL).join(platform));
@@ -164,6 +178,8 @@ fn platform_of(id: &str) -> Option<slot_model::Platform> {
         "SFC" => Platform::Sfc,
         "GBA" => Platform::Gba,
         "MD" => Platform::Md,
+        "ARCADE" => Platform::Arcade,
+        "NEOGEO" => Platform::Neogeo,
         _ => return None,
     })
 }

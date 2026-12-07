@@ -250,6 +250,10 @@ pub struct Frontend {
     gba_mask_value_shown: Option<String>,
     md_mask_value_tex: Option<TexId>,
     md_mask_value_shown: Option<String>,
+    arcade_mask_value_tex: Option<TexId>,
+    arcade_mask_value_shown: Option<String>,
+    neogeo_mask_value_tex: Option<TexId>,
+    neogeo_mask_value_shown: Option<String>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     clocks: Clocks,
@@ -502,6 +506,10 @@ impl Frontend {
             gba_mask_value_shown: None,
             md_mask_value_tex: None,
             md_mask_value_shown: None,
+            arcade_mask_value_tex: None,
+            arcade_mask_value_shown: None,
+            neogeo_mask_value_tex: None,
+            neogeo_mask_value_shown: None,
             undo_tex: None,
             switcher: Switcher::default(),
             clocks: Clocks::default(),
@@ -2874,6 +2882,26 @@ impl Frontend {
             self.session
                 .app_mut()
                 .set_md_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Arcade);
+        if self.arcade_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.arcade_mask_value_tex = Some(tex);
+            self.arcade_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_arcade_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Neogeo);
+        if self.neogeo_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.neogeo_mask_value_tex = Some(tex);
+            self.neogeo_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_neogeo_mask_value(Some((tex, face.w, face.h)));
         }
     }
 

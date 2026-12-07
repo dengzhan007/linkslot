@@ -479,6 +479,18 @@ fn badge_glyph(ink: &mut Ink, badge: Badge) {
             ink.rrect(19.5, 22.5, 11.0, 8.0, 1.0, W);
             ink.line((21.0, 32.0), (29.0, 32.0), W);
         }
+        // 街机柜：竖柜身、屏幕、底座。
+        Badge::ScreenArcade => {
+            ink.rrect(20.0, 18.5, 10.0, 13.5, 1.5, W);
+            ink.rrect(22.0, 21.0, 6.0, 5.0, 1.0, W);
+            ink.line((18.0, 32.0), (32.0, 32.0), W);
+        }
+        // NeoGeo：立着的卡带盒，中间一条标签线。
+        Badge::ScreenNeo => {
+            ink.rrect(21.5, 18.5, 7.0, 13.0, 1.0, W);
+            ink.line((23.0, 22.0), (27.0, 22.0), W);
+            ink.line((23.0, 30.0), (27.0, 30.0), W);
+        }
         Badge::DpadUp => ink.rect_fill(23.5, 19.5, 5.0, 7.0),
         Badge::DpadDown => ink.rect_fill(23.5, 25.5, 5.0, 7.0),
         Badge::DpadLeft => ink.rect_fill(19.5, 23.5, 7.0, 5.0),
