@@ -18,13 +18,15 @@ func usage() {
 
 选项和升级包顺序任意（例如：card-upgrade linkslot-v1.2.8-h700.zip --card E:\）。
 不传升级包时会提示拖入/粘贴路径；不传 --card 时会自动检测 SD 卡。
-默认模式：覆盖升级（只写入包内文件，用户数据全部保留）。
-加 --reinstall 先删除 System/ 再安装（适合重装系统；默认备份旧 System/，
-并自动备份/恢复扩展包核心）。
+默认模式：**重装系统**（掌机端升级失败时常用）——先删除 System/、linkSlot/version.json、
+README-ZH-CN.md，再安装；用户数据全部保留，默认备份旧 System/，
+并自动备份/恢复扩展包核心。
+想只覆盖不删除，加 --overwrite。
 
 选项：
   --card PATH           SD 卡根目录（如 E:\）
-  --reinstall           重装系统：先删除 System/，用户数据保留
+  --overwrite           只覆盖文件，不删 System/（默认是重装）
+  --reinstall           显式指定重装（默认已是重装，可不写）
   --no-backup           重装时不备份旧 System/ 到 linkSlot/Backups/
   --overwrite-theme     用包内默认 theme.txt 覆盖卡上主题设置（默认保留）
   --allow-same          允许安装相同版本
@@ -46,6 +48,9 @@ type cliArgs struct {
 
 func parseArgs(args []string) (*cliArgs, error) {
 	out := &cliArgs{}
+	out.opts.Reinstall = true // 默认重装：绝大多数场景是掌机端升级失败
+	sawReinstall := false
+	sawOverwrite := false
 	take := func(name string, index *int) (string, error) {
 		if *index+1 >= len(args) {
 			return "", fmt.Errorf("%s 需要一个值", name)
@@ -63,7 +68,11 @@ func parseArgs(args []string) (*cliArgs, error) {
 		case arg == "--pause":
 			out.pause = true
 		case arg == "--reinstall":
+			sawReinstall = true
 			out.opts.Reinstall = true
+		case arg == "--overwrite":
+			sawOverwrite = true
+			out.opts.Reinstall = false
 		case arg == "--no-backup":
 			out.opts.NoBackup = true
 		case arg == "--overwrite-theme":
@@ -93,6 +102,9 @@ func parseArgs(args []string) (*cliArgs, error) {
 			out.opts.Zip = arg
 		}
 		out.hasFlags = true
+	}
+	if sawReinstall && sawOverwrite {
+		return nil, fmt.Errorf("--reinstall 和 --overwrite 只能选一个")
 	}
 	return out, nil
 }

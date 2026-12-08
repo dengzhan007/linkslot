@@ -7,10 +7,10 @@
 
 | 模式 | 行为 |
 |---|---|
-| 默认（覆盖升级） | 只把包内文件写入卡上并覆盖同名文件；不删除任何东西 |
-| `--reinstall` | 先删除 `System/`、`linkSlot/version.json`、`README-ZH-CN.md`，再安装；适合"重装系统" |
+| 默认（重装系统） | 先删除 `System/`、`linkSlot/version.json`、`README-ZH-CN.md`，再完整安装；用户数据保留 |
+| `--overwrite` | 只把包内文件写入卡上并覆盖同名文件；不删除任何东西 |
 
-两种模式都会清理临时文件：`linkSlot/Config/{upgrade,work,linkSlot.lock,last-run.txt}`。
+默认重装模式是因为这个工具主要用在掌机端升级失败后；两种模式都会清理临时文件：`linkSlot/Config/{upgrade,work,linkSlot.lock,last-run.txt}`。
 
 ## 会保留什么
 
@@ -45,14 +45,14 @@
 ### 命令行
 
 ```bat
-:: 覆盖升级（自动找卡）
+:: 默认就是重装系统（先删 System/，保留用户数据；自动找卡）
 card-upgrade linkslot-v1.2.8-h700.zip
 
 :: 指定卡盘符
 card-upgrade linkslot-v1.2.8-h700.zip --card E:\
 
-:: 重装系统（先删 System/，保留用户数据）
-card-upgrade linkslot-v1.2.8-h700.zip --card E:\ --reinstall
+:: 只覆盖、不删 System/
+card-upgrade linkslot-v1.2.8-h700.zip --card E:\ --overwrite
 
 :: 只看计划，不写卡
 card-upgrade linkslot-v1.2.8-h700.zip --card E:\ --dry-run
@@ -66,7 +66,8 @@ card-upgrade --list
 | 选项 | 说明 |
 |---|---|
 | `--card PATH` | 卡根目录（不填自动扫描） |
-| `--reinstall` | 重装系统模式 |
+| `--overwrite` | 覆盖升级模式（不删 `System/`） |
+| `--reinstall` | 显式指定重装（默认已是重装） |
 | `--no-backup` | 重装时不备份旧 `System/` |
 | `--overwrite-theme` | 用包内默认 `theme.txt` 覆盖卡上设置 |
 | `--allow-same` | 允许安装相同版本 |
@@ -98,5 +99,5 @@ GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/card-upgrade-
 ## 注意
 
 - 卡只读、被其他程序占用或空间不足时会报错，并尽量保持卡上原状；
-- `--reinstall` 删 `System/` 前默认备份，但仍然建议先整体备份卡；
+- 重装删 `System/` 前默认备份，但仍然建议先整体备份卡；重复运行会按时间戳生成多份备份，可自行删除旧备份；
 - 工具只做文件级替换，不负责插卡后首次启动的验证；升级后建议开机确认版本号与一次同步。
