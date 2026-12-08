@@ -492,7 +492,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">机种背景</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
@@ -577,6 +577,7 @@
     </div>
 
     <div id="settingsBackdrops" data-settings-panel="backdrops" role="tabpanel" hidden>
+      <div class="platform-tabs" id="platformTabs" role="tablist" aria-label="游戏平台" data-i18n-aria="web.settings.platformTabsAria"></div>
       <div class="grid cols-2">
         <section class="card settings-wide">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
@@ -597,7 +598,6 @@
         <p class="hint" data-i18n="web.settings.masksHint">
           按机种做一张盖在游戏画面上的遮罩：选机种、传图、拖动和缩放调好位置，保存后会出现在掌机「画面 → 遮罩」里，可以随时切换。
         </p>
-        <div class="mask-tabs" id="maskTabs" role="tablist"></div>
         <div class="mask-editor">
           <div class="mask-stage">
             <canvas id="maskCanvas" width="720" height="480" tabindex="0"></canvas>

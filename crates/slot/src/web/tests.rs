@@ -1380,9 +1380,9 @@ fn serves_static_page_and_api_over_tcp() {
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("linkSlot"));
     // The per-machine mask editor ships with the page: a canvas whose backing
-    // size the server fills in, and the container the JS builds the tabs into.
+    // size the server fills in, and the platform sub-tab bar it hangs off.
     assert!(html.contains("id=\"maskCanvas\""));
-    assert!(html.contains("id=\"maskTabs\""));
+    assert!(html.contains("id=\"platformTabs\""));
 
     let raw = send_raw(port, "GET /app.js HTTP/1.1\r\nHost: slot\r\n\r\n");
     let (header, body) = split_response(&raw);

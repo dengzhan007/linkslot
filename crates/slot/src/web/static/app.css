@@ -1019,6 +1019,12 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
 
 /* ============================================================ 机种遮罩编辑器 */
 
+.platform-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.platform-tabs .btn[aria-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
 .mask-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .mask-tabs .btn[aria-selected="true"] {
   border-color: var(--accent-line);

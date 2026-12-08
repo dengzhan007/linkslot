@@ -42,6 +42,9 @@
     networkStatus: null,
     roms: null,
     romFilter: '',
+    // 设置 → 游戏平台设置：当前子 tab（GBA / GB / … / ARCADE）。
+    platformTab: 'GBA',
+    backdropRows: [],
     // 「上传存档」：从游戏库里挑一个游戏，再传即时/电池存档进去。
     savePick: { games: [], platform: '', stem: '', title: '', file: null },
     romQuery: '',
@@ -10511,49 +10514,105 @@
 
   // ---------------------------------------------------------------- 事件
 
+  /// 当前子 tab 的平台（背景图/遮罩/以后别的机种设置都按它取）。
+  function platformNow() {
+    return state.platformTab || 'GBA';
+  }
+
+  /// 平台子 tab 的来源：/api/masks 的机种列表（装了街机包才会出现 ARCADE /
+  /// NEOGEO），加载失败时退回内置六台。
+  function platformTabs() {
+    var list = (masks.rows || []).map(function (row) { return row.platform; });
+    return list.length ? list : ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD'];
+  }
+
+  function renderPlatformTabs() {
+    var host = $('platformTabs');
+    if (!host) return;
+    host.textContent = '';
+    platformTabs().forEach(function (platform) {
+      var button = document.createElement('button');
+      button.className = 'btn small';
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('data-platform-tab', platform);
+      button.setAttribute('aria-selected', platformNow() === platform ? 'true' : 'false');
+      button.textContent = platform;
+      host.appendChild(button);
+    });
+  }
+
+  function selectPlatformTab(platform) {
+    state.platformTab = platform;
+    masks.platform = platform;
+    var work = maskWork(platform);
+    if (!work.name) work.name = maskNextName(platform);
+    renderPlatformTabs();
+    renderBackdropCard();
+    renderMaskEditor();
+  }
+
+  /// 只画当前平台那一行背景图（上传/删除按钮沿用 data-backdrop-* 委托）。
+  function renderBackdropCard() {
+    var container = $('backdropList');
+    if (!container) return;
+    var platform = platformNow();
+    var rows = state.backdropRows || [];
+    var row = null;
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].platform === platform) { row = rows[i]; break; }
+    }
+    container.textContent = '';
+    if (!row) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = t('web.settings.backdropsEmpty', { platform: platform });
+      container.appendChild(empty);
+      return;
+    }
+    var item = document.createElement('div');
+    item.className = 'net-item';
+    var preview = document.createElement('div');
+    preview.className = 'grow';
+    var title = document.createElement('b');
+    title.textContent = row.platform;
+    var stateEl = document.createElement('div');
+    stateEl.className = 'net-sub';
+    stateEl.textContent = row.configured
+      ? t('web.settings.backdropsSet')
+      : t('web.settings.backdropsDefault');
+    preview.appendChild(title);
+    preview.appendChild(stateEl);
+    item.appendChild(preview);
+    if (row.configured) {
+      var image = document.createElement('img');
+      image.alt = row.platform;
+      image.className = 'backdrop-thumb';
+      image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
+      item.appendChild(image);
+    }
+    var upload = document.createElement('button');
+    upload.className = 'btn small';
+    upload.type = 'button';
+    upload.textContent = t('web.settings.backdropsUpload');
+    upload.setAttribute('data-backdrop-upload', row.platform);
+    item.appendChild(upload);
+    if (row.configured) {
+      var remove = document.createElement('button');
+      remove.className = 'btn danger small';
+      remove.type = 'button';
+      remove.textContent = t('web.settings.backdropsDelete');
+      remove.setAttribute('data-backdrop-delete', row.platform);
+      item.appendChild(remove);
+    }
+    container.appendChild(item);
+  }
+
   function renderBackdrops(data) {
     var container = $('backdropList');
     if (!container) return;
-    var rows = (data && data.platforms) || [];
-    container.textContent = '';
-    rows.forEach(function (row) {
-      var item = document.createElement('div');
-      item.className = 'net-item';
-      var preview = document.createElement('div');
-      preview.className = 'grow';
-      var title = document.createElement('b');
-      title.textContent = row.platform;
-      var state = document.createElement('div');
-      state.className = 'net-sub';
-      state.textContent = row.configured
-        ? t('web.settings.backdropsSet')
-        : t('web.settings.backdropsDefault');
-      preview.appendChild(title);
-      preview.appendChild(state);
-      item.appendChild(preview);
-      if (row.configured) {
-        var image = document.createElement('img');
-        image.alt = row.platform;
-        image.className = 'backdrop-thumb';
-        image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
-        item.appendChild(image);
-      }
-      var upload = document.createElement('button');
-      upload.className = 'btn small';
-      upload.type = 'button';
-      upload.textContent = t('web.settings.backdropsUpload');
-      upload.setAttribute('data-backdrop-upload', row.platform);
-      item.appendChild(upload);
-      if (row.configured) {
-        var remove = document.createElement('button');
-        remove.className = 'btn danger small';
-        remove.type = 'button';
-        remove.textContent = t('web.settings.backdropsDelete');
-        remove.setAttribute('data-backdrop-delete', row.platform);
-        item.appendChild(remove);
-      }
-      container.appendChild(item);
-    });
+    state.backdropRows = (data && data.platforms) || [];
+    renderBackdropCard();
   }
 
   function loadBackdrops() {
@@ -10881,20 +10940,10 @@
     drawMaskStage();
   }
 
+  // 机种 tab 就是面板顶部那条平台子 tab，这里只保持两边平台一致。
   function renderMaskTabs() {
-    var host = $('maskTabs');
-    if (!host) return;
-    host.textContent = '';
-    maskPlatforms().forEach(function (platform) {
-      var button = document.createElement('button');
-      button.className = 'btn small';
-      button.type = 'button';
-      button.setAttribute('role', 'tab');
-      button.setAttribute('data-mask-tab', platform);
-      button.setAttribute('aria-selected', masks.platform === platform ? 'true' : 'false');
-      button.textContent = platform;
-      host.appendChild(button);
-    });
+    renderPlatformTabs();
+    renderBackdropCard();
   }
 
   function renderMaskList() {
@@ -10981,7 +11030,7 @@
   }
 
   function loadMasks() {
-    var host = $('maskTabs');
+    var host = $('maskCanvas');
     if (!host) return Promise.resolve();
     return api('/api/masks')
       .then(function (data) {
@@ -10992,8 +11041,15 @@
           masks.canvas.height = data.canvas.height || masks.canvas.height;
         }
         if (maskPlatforms().indexOf(masks.platform) < 0) masks.platform = maskPlatforms()[0];
+        // 子 tab 的来源就是这份机种列表；默认停在 GBA，列表里没有就取第一台。
+        if (platformTabs().indexOf(state.platformTab) < 0) {
+          state.platformTab = maskPlatforms()[0];
+        }
+        masks.platform = state.platformTab;
         var work = maskWork(masks.platform);
         if (!work.name) work.name = maskNextName(masks.platform);
+        renderPlatformTabs();
+        renderBackdropCard();
         renderMaskEditor();
       })
       .catch(function (error) {
@@ -11001,13 +11057,6 @@
           message: (error && error.message) || ''
         });
       });
-  }
-
-  function maskSelectPlatform(platform) {
-    masks.platform = platform;
-    var work = maskWork(platform);
-    if (!work.name) work.name = maskNextName(platform);
-    renderMaskEditor();
   }
 
   function maskLoadImage(src, platform, name, message) {
@@ -11124,11 +11173,11 @@
   }
 
   function bindMaskEditor() {
-    var tabs = $('maskTabs');
+    var tabs = $('platformTabs');
     if (tabs) {
       tabs.addEventListener('click', function (event) {
-        var button = event.target.closest('[data-mask-tab]');
-        if (button) maskSelectPlatform(button.getAttribute('data-mask-tab'));
+        var button = event.target.closest('[data-platform-tab]');
+        if (button) selectPlatformTab(button.getAttribute('data-platform-tab'));
       });
     }
     var pick = $('maskPick');
