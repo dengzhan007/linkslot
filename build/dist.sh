@@ -187,6 +187,13 @@ else
 	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
 fi
 
+# 过渡期：v1.2.7 的 Web 升级校验要求 System/linkSlot/bin/linkslot_sync 打印
+# `mods=1`（旧 CLI）。正式名是 linksave；旧 CLI 只作为兼容拷贝放一个版本。
+LEGACY_SYNC_BIN=${LEGACY_SYNC_BIN:-}
+if [ -n "$LEGACY_SYNC_BIN" ] && [ ! -f "$LEGACY_SYNC_BIN" ]; then
+	die "找不到 LEGACY_SYNC_BIN：$LEGACY_SYNC_BIN"
+fi
+
 say "2b/6 构建 linksave-ext（扩展：成就 / 游戏时长）"
 cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls
 [ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linksave-ext" ] || die "缺少 $BUILD/linkslot/linksave-ext"
@@ -210,7 +217,13 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
-run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
+if [ -n "$LEGACY_SYNC_BIN" ]; then
+	run cp "$LEGACY_SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+else
+	warn "未提供 LEGACY_SYNC_BIN：linkslot_sync 复制 linksave（从 v1.2.7 升级会被旧更新器拒绝）"
+	run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+fi
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"

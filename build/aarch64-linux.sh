@@ -388,7 +388,13 @@ run mkdir -p "$OUT"
 run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
-run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
+LEGACY_SYNC_BIN=${LEGACY_SYNC_BIN:-}
+if [ -n "$LEGACY_SYNC_BIN" ]; then
+	run cp "$LEGACY_SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+else
+	run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+fi
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
@@ -517,6 +523,8 @@ if [ "$DRY" = 0 ]; then
 	say "校验产物"
 	for f in \
 		"$OUT/System/linkSlot/bin/linkslot" \
+		"$OUT/System/linkSlot/bin/linksave" \
+		"$OUT/System/linkSlot/bin/linksave_ext" \
 		"$OUT/System/linkSlot/bin/linkslot_sync" \
 		"$OUT/System/launch_frontend.sh" \
 		"$OUT/System/linkSlot/shell/linkslot.sh" \
@@ -531,12 +539,14 @@ if [ "$DRY" = 0 ]; then
 		[ -f "$f" ] || die "缺少 $f"
 	done
 	verify_arch "$OUT/System/linkSlot/bin/linkslot"
-	verify_arch "$OUT/System/linkSlot/bin/linkslot_sync"
-	version_output=$("$OUT/System/linkSlot/bin/linkslot_sync" version 2>&1 || true)
+	verify_arch "$OUT/System/linkSlot/bin/linksave"
+	verify_arch "$OUT/System/linkSlot/bin/linksave_ext"
+	version_output=$("$OUT/System/linkSlot/bin/linksave" version 2>&1 || true)
 	say "linkSlot CLI 版本：$version_output"
 	case "$version_output" in
 		*mods=1*) ;;
-		*) warn "同步二进制不含 mods（正常）；mod 功能由 linksave-ext 提供" ;;
+		*linksave*) ;;
+	*) warn "同步二进制版本输出异常：$version_output" ;;
 	esac
 	if [ "$NO_CORES" = 0 ]; then
 		verify_arch "$OUT/System/linkSlot/cores/mgba/mgba_libretro.so"

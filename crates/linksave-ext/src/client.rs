@@ -56,8 +56,10 @@ impl Client {
             .map(PathBuf::from)
             .filter(|path| path.is_file())
             .or_else(|| {
-                let candidate = root.join("System/linkSlot/bin/linkslot_sync");
-                candidate.is_file().then_some(candidate)
+                ["linksave", "linkslot_sync"].iter().find_map(|name| {
+                    let candidate = root.join("System/linkSlot/bin").join(name);
+                    candidate.is_file().then_some(candidate)
+                })
             })
             .or_else(|| {
                 std::env::var_os("PATH").and_then(|path| {
@@ -69,7 +71,7 @@ impl Client {
             .ok_or_else(|| {
                 LinkError::new(
                     ErrorKind::Config,
-                    "找不到 linksave 二进制（LINKSAVE_CLI / System/linkSlot/bin/linkslot_sync）",
+                    "找不到 linksave 二进制（LINKSAVE_CLI / System/linkSlot/bin/linksave）",
                 )
             })?;
         Ok(Client {
@@ -92,15 +94,60 @@ impl Client {
         &self.bin
     }
 
-    fn command(&self, args: &[OsString]) -> Command {
-        let mut command = Command::new(&self.bin);
+    fn fill(&self, command: &mut Command, args: &[OsString]) {
         for arg in args {
             command.arg(arg);
         }
         if let Some(config) = &self.config {
             command.arg("--config").arg(config);
         }
-        command
+    }
+
+    /// Spawn the engine. A FAT32 card cannot carry an executable bit, so the
+    /// direct spawn fails there; retry through the aarch64 dynamic loader.
+    fn spawn(&self, args: &[OsString]) -> std::io::Result<std::process::Child> {
+        let mut direct = Command::new(&self.bin);
+        self.fill(&mut direct, args);
+        direct
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match direct.spawn() {
+            Ok(child) => Ok(child),
+            Err(first) => {
+                #[cfg(all(unix, target_arch = "aarch64"))]
+                {
+                    let mut loader = Command::new("/lib/ld-linux-aarch64.so.1");
+                    loader.arg(&self.bin);
+                    self.fill(&mut loader, args);
+                    loader
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    if let Ok(child) = loader.spawn() {
+                        return Ok(child);
+                    }
+                }
+                Err(first)
+            }
+        }
+    }
+
+    /// Run the engine to completion with no stdin (`resolve`, `config show`).
+    fn run(&self, args: &[OsString]) -> Result<std::process::Output> {
+        let mut child = self.spawn(args).map_err(|err| {
+            LinkError::new(
+                ErrorKind::Fs,
+                format!("无法启动 {}：{err}", self.bin.display()),
+            )
+        })?;
+        drop(child.stdin.take());
+        child.wait_with_output().map_err(|err| {
+            LinkError::new(
+                ErrorKind::Fs,
+                format!("等待 {} 失败：{err}", self.bin.display()),
+            )
+        })
     }
 
     /// Resolve one unit through `linksave resolve --json`.
@@ -127,18 +174,7 @@ impl Client {
             args.push("--rom".into());
             args.push(rom.into());
         }
-        let output = self
-            .command(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| {
-                LinkError::new(
-                    ErrorKind::Fs,
-                    format!("无法启动 {}：{err}", self.bin.display()),
-                )
-            })?;
+        let output = self.run(&args)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let result = stdout
             .lines()
@@ -191,18 +227,7 @@ impl Client {
             self.root.clone().into_os_string(),
             "--json".into(),
         ];
-        let output = self
-            .command(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| {
-                LinkError::new(
-                    ErrorKind::Fs,
-                    format!("无法启动 {}：{err}", self.bin.display()),
-                )
-            })?;
+        let output = self.run(&args)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let result = stdout
             .lines()
@@ -229,18 +254,12 @@ impl Client {
             "--root".into(),
             self.root.clone().into_os_string(),
         ];
-        let mut child = self
-            .command(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                LinkError::new(
-                    ErrorKind::Fs,
-                    format!("无法启动 {}：{err}", self.bin.display()),
-                )
-            })?;
+        let mut child = self.spawn(&args).map_err(|err| {
+            LinkError::new(
+                ErrorKind::Fs,
+                format!("无法启动 {}：{err}", self.bin.display()),
+            )
+        })?;
         {
             let stdin = child
                 .stdin

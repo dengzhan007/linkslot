@@ -386,27 +386,45 @@ fn wifi_snapshot(root: &Path) -> WifiSnapshot {
     }
 }
 
-/// Lazy, cached `linkSlot version`.  Never blocks startup; a missing or broken
-/// CLI yields `"unknown"` and is not retried.
+/// Lazy, cached sync-engine version. Tries the canonical `linksave` first,
+/// then the transition alias `linkslot_sync`. Never blocks startup; a missing
+/// or broken CLI yields `"unknown"` and is not retried.
 fn read_link_version(root: &Path) -> String {
-    let executable = root.join(crate::root::SYSTEM_BIN).join("linkslot_sync");
-    let mut direct = std::process::Command::new(&executable);
-    direct.arg("version");
-    if let Ok(output) = util::run_with_timeout(direct, Duration::from_secs(2)) {
-        let version = parse_version_output(&output.stdout);
-        if version != "unknown" {
-            return version;
+    for name in ["linksave", "linkslot_sync"] {
+        let executable = root.join(crate::root::SYSTEM_BIN).join(name);
+        if !executable.is_file() {
+            continue;
         }
-    }
-    // FAT32 cards cannot mark files executable: retry through /bin/sh.
-    #[cfg(unix)]
-    {
-        let mut shell = std::process::Command::new("/bin/sh");
-        shell.arg(&executable).arg("version");
-        if let Ok(output) = util::run_with_timeout(shell, Duration::from_secs(2)) {
+        let mut direct = std::process::Command::new(&executable);
+        direct.arg("version");
+        if let Ok(output) = util::run_with_timeout(direct, Duration::from_secs(2)) {
             let version = parse_version_output(&output.stdout);
             if version != "unknown" {
                 return version;
+            }
+        }
+        // FAT32 cards cannot mark files executable: retry through the loader.
+        #[cfg(all(unix, target_arch = "aarch64"))]
+        {
+            let mut loader = std::process::Command::new("/lib/ld-linux-aarch64.so.1");
+            loader.arg(&executable).arg("version");
+            if let Ok(output) = util::run_with_timeout(loader, Duration::from_secs(2)) {
+                let version = parse_version_output(&output.stdout);
+                if version != "unknown" {
+                    return version;
+                }
+            }
+        }
+        // Test fixtures are shell scripts; /bin/sh runs them.
+        #[cfg(unix)]
+        {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.arg(&executable).arg("version");
+            if let Ok(output) = util::run_with_timeout(shell, Duration::from_secs(2)) {
+                let version = parse_version_output(&output.stdout);
+                if version != "unknown" {
+                    return version;
+                }
             }
         }
     }

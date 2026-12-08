@@ -708,7 +708,18 @@ fn read_mods_flag(root: &Path) -> bool {
             return true;
         }
     }
-    // FAT32 cards cannot mark files executable: retry through /bin/sh.
+    // FAT32 cards cannot mark files executable: retry through the loader.
+    #[cfg(all(unix, target_arch = "aarch64"))]
+    {
+        let mut loader = Command::new("/lib/ld-linux-aarch64.so.1");
+        loader.arg(&executable).arg("version");
+        if let Ok(output) = util::run_with_timeout(loader, Duration::from_secs(2)) {
+            if has_mods_flag(&output.combined()) {
+                return true;
+            }
+        }
+    }
+    // Test fixtures are shell scripts; /bin/sh runs them.
     #[cfg(unix)]
     {
         let mut shell = Command::new("/bin/sh");

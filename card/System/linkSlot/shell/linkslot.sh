@@ -10,7 +10,8 @@
 set -u
 
 ROOT="${SLOT_ROOT:-/mnt/sdcard}"
-BIN="$ROOT/System/linkSlot/bin/linkslot_sync"
+BIN="$ROOT/System/linkSlot/bin/linksave"
+[ -f "$BIN" ] || BIN="$ROOT/System/linkSlot/bin/linkslot_sync"
 EXT="$ROOT/System/linkSlot/bin/linksave_ext"
 LOADER="/lib/ld-linux-aarch64.so.1"
 

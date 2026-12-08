@@ -269,7 +269,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 | `linkSlot/Config/` | 设置与状态（见 4.3） |
 | `linkSlot/Logs/` | 日志、崩溃记录 |
 | `linkSlot/version.json` | 当前版本、构建、逐文件 SHA-256 |
-| `System/linkSlot/bin/` | `linkslot`（前端）、`linkslot_sync`（云同步 CLI）、`fsck.exfat` |
+| `System/linkSlot/bin/` | `linkslot`（前端）、`linksave`（云同步引擎，LinkSave）、`linksave_ext`（扩展）、`linkslot_sync`（过渡期兼容别名）、`fsck.exfat` |
 | `System/linkSlot/cores/` | 模拟器核心 |
 | `System/linkSlot/shell/` | 卡内脚本 |
 | `System/linkSlot/assets/` | 内置美术、开机图、卡带铭牌 |
@@ -932,7 +932,7 @@ timeout_secs = 30
 
 ### 10.6 命令行
 
-卡内 CLI 位于 `System/linkSlot/bin/linkslot_sync`，用法里的命令名显示为
+卡内同步引擎位于 `System/linkSlot/bin/linksave`（过渡期兼容别名 `linkslot_sync`），用法里的命令名显示为
 `linkSlot`；在卡上请通过 `sh System/linkSlot/shell/linkslot.sh <参数>` 调用。
 设备端长按 Y 使用的就是 `sync`。
 
@@ -1622,7 +1622,7 @@ artifacts/linkslot/
 ├─ System/
 │  ├─ launch_frontend.sh
 │  └─ linkSlot/
-│     ├─ bin/ linkslot、linkslot_sync、fsck.exfat
+│     ├─ bin/ linkslot、linksave、linksave_ext、linkslot_sync（兼容）、fsck.exfat
 │     ├─ shell/
 │     ├─ cores/
 │     ├─ assets/
