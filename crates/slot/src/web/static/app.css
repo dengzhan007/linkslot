@@ -1054,6 +1054,13 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
 .mask-field input[type="text"] { width: 100%; }
 .mask-field input[type="range"] { width: 100%; }
 .mask-side .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 「上传存档」的游戏选择列表：定高可滚，别把对话框撑出屏幕。 */
+.save-pick-list {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.save-pick-list .net-item { cursor: pointer; text-align: left; width: 100%; }
 /* 方向键微调：十字排列，1 像素一步。 */
 .mask-nudge {
   display: grid;

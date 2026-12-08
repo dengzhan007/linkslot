@@ -229,6 +229,7 @@
   <!-- ============================ 存档 ============================ -->
   <section class="page" data-page="saves" hidden>
     <div class="toolbar">
+      <button class="btn primary" type="button" id="uploadSave" data-i18n="web.saves.uploadButton">上传存档</button>
       <button class="btn" type="button" id="refreshSaves" data-i18n="web.saves.refresh">刷新存档</button>
       <span class="muted small" id="savesSummary" data-i18n="web.common.reading">正在读取…</span>
       <div class="toolbar-filter">
@@ -1396,6 +1397,50 @@
   </div>
 </div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+<dialog id="savePickDialog" class="modal save-pick-dialog" aria-labelledby="savePickTitle">
+  <div class="dialog-head">
+    <div>
+      <h2 id="savePickTitle" data-i18n="web.saves.uploadButton">上传存档</h2>
+      <p class="hint" data-i18n="web.saves.pick_hint">先选游戏库里的游戏，再选存档类型和文件；上传后写入这个游戏的存档位置。</p>
+    </div>
+    <button class="icon-btn" type="button" id="closeSavePick" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="field">
+    <label for="savePickPlatform" data-i18n="web.saves.pick_platform">机种</label>
+    <select id="savePickPlatform"></select>
+  </div>
+  <div class="field">
+    <label for="savePickSearch" data-i18n="web.saves.pick_game">游戏</label>
+    <div class="search-field rom-search">
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+      <input id="savePickSearch" type="search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+      <button class="search-clear" type="button" data-search-clear="savePickSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+    </div>
+    <div id="savePickList" class="net-list save-pick-list" role="listbox"></div>
+    <p class="hint" id="savePickChosen" data-i18n="web.saves.pick_none">还没有选择游戏</p>
+  </div>
+  <div class="field">
+    <label for="savePickKind" data-i18n="web.saves.pick_kind">存档类型</label>
+    <select id="savePickKind">
+      <option value="state" data-i18n="web.saves.upload_state">即时存档</option>
+      <option value="sav" data-i18n="web.saves.upload_battery">电池存档</option>
+    </select>
+  </div>
+  <div class="field">
+    <label for="savePickName" data-i18n="web.rom.romFile">存档文件</label>
+    <div class="rom-cheat-row">
+      <input id="savePickName" class="mono" type="text" readonly placeholder="尚未选择文件" data-i18n-placeholder="web.common.noFileChosen">
+      <button class="btn primary" type="button" id="savePickFile" data-i18n="web.addGame.chooseFile">选择文件</button>
+    </div>
+  </div>
+  <p class="hint" id="savePickStatus"></p>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="savePickCancel" data-i18n="web.common.cancel">取消</button>
+    <button class="btn primary" type="button" id="savePickSubmit" disabled data-i18n="web.saves.pick_submit">完成</button>
+  </div>
+  <input id="savePickInput" type="file" accept=".state,.sav,.srm" hidden>
+</dialog>
+
 <dialog id="saveUploadDialog" class="modal save-upload-dialog" aria-labelledby="saveUploadTitle">
   <div class="dialog-head">
     <div>

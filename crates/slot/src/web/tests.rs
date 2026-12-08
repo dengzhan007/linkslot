@@ -2534,6 +2534,83 @@ fn png_of(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// 上传电池存档 → `Saves/<平台>/<stem>.sav`。
+#[test]
+fn a_battery_save_lands_where_the_device_reads_it() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/saves/upload",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=sav",
+        b"battery-bytes",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["kind"], "sav");
+    assert_eq!(
+        std::fs::read(dir.path().join("Saves/GBA/宝可梦.sav")).expect("the battery save"),
+        b"battery-bytes"
+    );
+    // 存档页也能看到它。
+    let units = response_json(&get(&shared, "/api/saves", ""));
+    let unit = units["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["game"] == "宝可梦")
+        .expect("the unit");
+    assert_eq!(unit["battery"][0]["name"], "宝可梦.sav", "{unit}");
+}
+
+/// 上传即时存档 → `States/<平台>/<核心>/<stem>/<stamp>.state`。
+#[test]
+fn a_state_save_lands_in_the_cores_ring() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/saves/upload",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=state",
+        b"state-bytes",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let body = response_json(&response);
+    assert_eq!(body["kind"], "state");
+    let stamp = body["stamp"].as_str().expect("a stamp");
+    let path = dir
+        .path()
+        .join("States")
+        .join("GBA")
+        .join(body["path"].as_str().unwrap().split('/').nth(2).unwrap())
+        .join("宝可梦")
+        .join(format!("{stamp}.state"));
+    assert_eq!(std::fs::read(&path).expect("the state file"), b"state-bytes");
+    assert!(crate::web::saves::is_stamp(stamp), "the stamp shape: {stamp}");
+}
+
+/// 游戏不存在 / 未知类型 / 想爬目录，一律拒绝，不写任何文件。
+#[test]
+fn a_save_upload_refuses_unknown_games_and_bad_names() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    for query in [
+        "platform=GBA&stem=nosuchgame&kind=sav",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=zip",
+        "platform=GBA&stem=..%2Fevil&kind=sav",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6",
+    ] {
+        let response = post_bytes(&shared, "/api/saves/upload", query, b"x", true);
+        assert!(
+            response.status >= 400,
+            "{query} was accepted: {}",
+            body_text(&response)
+        );
+    }
+    assert!(!dir.path().join("Saves/GBA/evil.sav").exists());
+}
+
 /// 「添加游戏」的机种列表跟着已装平台包走：没装街机包就不给 Arcade / NeoGeo。
 #[test]
 fn the_add_game_platforms_follow_the_installed_packs() {

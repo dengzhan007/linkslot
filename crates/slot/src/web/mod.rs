@@ -38,6 +38,7 @@ mod paths;
 mod play;
 pub(crate) mod roms;
 mod saves;
+mod save_upload;
 mod settings;
 mod upgrade;
 mod util;

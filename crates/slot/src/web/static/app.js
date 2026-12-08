@@ -42,6 +42,8 @@
     networkStatus: null,
     roms: null,
     romFilter: '',
+    // 「上传存档」：从游戏库里挑一个游戏，再传即时/电池存档进去。
+    savePick: { games: [], platform: '', stem: '', title: '', file: null },
     romQuery: '',
     romView: null,
     exportPlan: null,
@@ -423,6 +425,18 @@
   function putBinary(url, body, contentType) {
     return api(url, {
       method: 'PUT',
+      headers: {
+        'Content-Type': contentType || 'application/octet-stream',
+        'X-Slot-Web': '1'
+      },
+      body: body
+    });
+  }
+
+  /// 同上，只是用 POST（存档上传是"新建一份"，不是覆盖某个确定路径）。
+  function postBinary(url, body, contentType) {
+    return api(url, {
+      method: 'POST',
       headers: {
         'Content-Type': contentType || 'application/octet-stream',
         'X-Slot-Web': '1'
@@ -12135,6 +12149,212 @@
     if (button) button.addEventListener('click', save);
   }
 
+  // -------------------------------------------------- 上传存档（选游戏）
+  //
+  // 存档页顶栏那个按钮：玩家手上有一份别处来的存档，想塞进库里已有的游戏。
+  // 游戏列表来自 `/api/roms`，机种 + 搜索在前端过滤；真正写入交给
+  // `POST /api/saves/upload`——核心名由服务端按"这张卡当前选中的核心"解析，
+  // 前端不需要知道 mGBA / gpSP 这些目录名。
+
+  function savePickState() {
+    return state.savePick;
+  }
+
+  function renderSavePickList() {
+    var pick = savePickState();
+    var host = $('savePickList');
+    if (!host) return;
+    host.textContent = '';
+    var query = ($('savePickSearch') && $('savePickSearch').value || '').trim().toLowerCase();
+    var rows = pick.games.filter(function (game) {
+      if (pick.platform && game.platform !== pick.platform) return false;
+      if (!query) return true;
+      return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.stem || '').toLowerCase().indexOf(query) >= 0
+      );
+    });
+    if (!rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = t('web.saves.pick_empty');
+      host.appendChild(empty);
+      return;
+    }
+    rows.slice(0, 400).forEach(function (game) {
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'net-item' + (game.stem === pick.stem ? ' connected' : '');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', game.stem === pick.stem ? 'true' : 'false');
+      var grow = document.createElement('div');
+      grow.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = game.title || game.stem;
+      var sub = document.createElement('div');
+      sub.className = 'net-sub';
+      sub.textContent = game.platform + ' · ' + game.file;
+      grow.appendChild(title);
+      grow.appendChild(sub);
+      item.appendChild(grow);
+      item.addEventListener('click', function () {
+        pick.stem = game.stem;
+        pick.platform = game.platform;
+        pick.title = game.title || game.stem;
+        var chosen = $('savePickChosen');
+        if (chosen) {
+          chosen.textContent = t('web.saves.pick_chosen', {
+            game: pick.title,
+            platform: pick.platform
+          });
+        }
+        renderSavePickList();
+        syncSavePickSubmit();
+      });
+      host.appendChild(item);
+    });
+  }
+
+  function syncSavePickSubmit() {
+    var pick = savePickState();
+    var submit = $('savePickSubmit');
+    if (submit) submit.disabled = !(pick.stem && pick.file);
+  }
+
+  function renderSavePickPlatforms() {
+    var select = $('savePickPlatform');
+    if (!select) return;
+    var pick = savePickState();
+    select.textContent = '';
+    var all = document.createElement('option');
+    all.value = '';
+    all.textContent = t('web.common.all');
+    select.appendChild(all);
+    var seen = [];
+    pick.games.forEach(function (game) {
+      if (seen.indexOf(game.platform) >= 0) return;
+      seen.push(game.platform);
+      var option = document.createElement('option');
+      option.value = game.platform;
+      option.textContent = game.platform;
+      select.appendChild(option);
+    });
+    select.value = pick.platform;
+  }
+
+  function openSavePick() {
+    if (!isWritable()) {
+      toast(t('web.files.readonly_upload'), 'warn');
+      return;
+    }
+    state.savePick = { games: [], platform: '', stem: '', title: '', file: null };
+    var search = $('savePickSearch');
+    if (search) search.value = '';
+    var name = $('savePickName');
+    if (name) name.value = '';
+    var chosen = $('savePickChosen');
+    if (chosen) chosen.textContent = t('web.saves.pick_none');
+    var status = $('savePickStatus');
+    if (status) status.textContent = '';
+    var dialog = $('savePickDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+    syncSavePickSubmit();
+    api('/api/roms')
+      .then(function (data) {
+        state.savePick.games = (data && data.games) || [];
+        renderSavePickPlatforms();
+        renderSavePickList();
+      })
+      .catch(function (error) {
+        var host = $('savePickList');
+        if (host) {
+          host.textContent = '';
+          var empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = t('web.saves.pick_failed', {
+            message: (error && error.message) || ''
+          });
+          host.appendChild(empty);
+        }
+      });
+  }
+
+  function submitSavePick() {
+    var pick = savePickState();
+    if (!pick.stem || !pick.file) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_upload'), 'warn');
+      return;
+    }
+    var status = $('savePickStatus');
+    var kind = ($('savePickKind') && $('savePickKind').value) || 'state';
+    var query =
+      'platform=' + encodeURIComponent(pick.platform) +
+      '&stem=' + encodeURIComponent(pick.stem) +
+      '&kind=' + encodeURIComponent(kind);
+    if (status) status.textContent = t('web.saves.pick_uploading');
+    postBinary('/api/saves/upload?' + query, pick.file, 'application/octet-stream')
+      .then(function () {
+        var dialog = $('savePickDialog');
+        if (dialog) dialog.close();
+        toast(
+          t('web.saves.pick_done', { game: pick.title, kind: t(kind === 'state' ? 'web.saves.upload_state' : 'web.saves.upload_battery') }),
+          'ok'
+        );
+        loadSaves();
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.saves.pick_error', {
+            message: (error && error.message) || ''
+          });
+        }
+      });
+  }
+
+  function bindSavePick() {
+    var button = $('uploadSave');
+    if (button) button.addEventListener('click', openSavePick);
+    var close = $('closeSavePick');
+    if (close) close.addEventListener('click', function () {
+      $('savePickDialog').close();
+    });
+    var cancel = $('savePickCancel');
+    if (cancel) cancel.addEventListener('click', function () {
+      $('savePickDialog').close();
+    });
+    var platform = $('savePickPlatform');
+    if (platform) platform.addEventListener('change', function () {
+      savePickState().platform = platform.value;
+      renderSavePickList();
+    });
+    var search = $('savePickSearch');
+    if (search) search.addEventListener('input', renderSavePickList);
+    var pickFile = $('savePickFile');
+    if (pickFile) pickFile.addEventListener('click', function () {
+      var input = $('savePickInput');
+      if (input) {
+        input.value = '';
+        input.click();
+      }
+    });
+    var input = $('savePickInput');
+    if (input) input.addEventListener('change', function () {
+      var file = input.files && input.files[0] ? input.files[0] : null;
+      if (!file) return;
+      savePickState().file = file;
+      var name = $('savePickName');
+      if (name) name.value = file.name;
+      syncSavePickSubmit();
+    });
+    var submit = $('savePickSubmit');
+    if (submit) submit.addEventListener('click', submitSavePick);
+    var dialog = $('savePickDialog');
+    if (dialog) dialog.addEventListener('close', function () {
+      state.savePick.file = null;
+    });
+  }
+
   function bindSaveUpload() {
     var dialog = $('saveUploadDialog');
     if (!dialog) return;
@@ -12867,6 +13087,7 @@
     bindFrontEditor();
     bindUpload();
     bindSaveUpload();
+    bindSavePick();
     bindFileBrowser();
     bindDelegatedActions();
     bindWebdavForm();

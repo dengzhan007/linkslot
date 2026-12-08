@@ -63,6 +63,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/achievements/badge", super::achievements::badge),
     route!(Get, "/api/saves", w_list_saves),
     route!(Post, "/api/saves/delete", delete_save),
+    route!(Post, "/api/saves/upload", super::save_upload::upload),
     route!(Get, "/api/file", file_get),
     route!(Put, "/api/file", file_put),
     route!(Get, "/api/files", super::files::list),
