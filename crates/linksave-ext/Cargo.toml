@@ -1,0 +1,20 @@
+[package]
+name = "linksave-ext"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LinkSaveExt: save-adjacent extensions for LinkSave (achievements, playtime)"
+
+[lib]
+name = "linksave_ext"
+path = "src/lib.rs"
+
+[[bin]]
+name = "linksave-ext"
+path = "src/main.rs"
+
+[dependencies]
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -190,6 +190,10 @@ else
 	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "缺少 $SYNC_BIN"
 fi
 
+say "2b/6 构建 linksave-ext（扩展：成就 / 游戏时长）"
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext
+[ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linksave-ext" ] || die "缺少 $BUILD/linkslot/linksave-ext"
+
 say "3/6 取/编模拟器核心"
 if [ "$NO_CORES" = 1 ]; then
 	warn "--no-cores：复用 vendor/ 已有核心，产物不能作为发布包"
@@ -210,6 +214,7 @@ if [ "$DRY" = 0 ]; then
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"

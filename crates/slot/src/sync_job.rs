@@ -941,6 +941,32 @@ pub fn system_command(request: &SyncRequest) -> Command {
     cmd
 }
 
+/// Best-effort `linksave-ext post-sync`: playtime merge + achievements sync.
+///
+/// Runs on the sync worker thread after a successful cloud sync, never on the
+/// render loop, and its exit status is ignored: the save outcome is already
+/// settled and one broken achievements file must not change it.
+fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
+    let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg(script)
+        .arg("post-sync")
+        .arg("--platform")
+        .arg(platform)
+        .arg("--emulator")
+        .arg(emulator)
+        .arg("--game")
+        .arg(game)
+        .arg("--root")
+        .arg(root)
+        .env("SLOT_ROOT", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = command.status();
+}
+
 pub struct SystemRun {
     child: Arc<Mutex<Option<Child>>>,
     pid: Option<u32>,
@@ -1010,6 +1036,16 @@ impl SystemRun {
 
         let child_slot = child.clone();
         let stderr_slot = stderr.clone();
+        // Save-adjacent extensions (playtime / achievements) live in
+        // `linksave-ext`; run them after a successful cloud sync only.
+        let post_sync = (request.mode == SyncRequestMode::Cloud).then(|| {
+            (
+                request.root.clone(),
+                request.platform.clone(),
+                request.emulator.clone(),
+                request.stem.clone(),
+            )
+        });
         let worker = std::thread::Builder::new()
             .name("slot-sync".into())
             .spawn(move || {
@@ -1032,6 +1068,11 @@ impl SystemRun {
                     .collect();
                 let exit = status.and_then(|s| s.code());
                 let outcome = block.finish(exit, &stderr_tail);
+                if matches!(outcome.result, SyncResult::Ok | SyncResult::Noop) {
+                    if let Some((root, platform, emulator, game)) = &post_sync {
+                        run_post_sync(root, platform, emulator, game);
+                    }
+                }
                 let _ = tx.send(SyncUpdate::Finished(outcome));
             })
             .ok();

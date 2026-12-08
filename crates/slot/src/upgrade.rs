@@ -18,9 +18,10 @@ const MAX_ENTRIES: usize = 512;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
 /// 开发/测试期允许重装同版本；v1.0.0 正式发布时改为 false，只接受更高版本。
 pub(crate) const ALLOW_SAME_VERSION_REINSTALL: bool = true;
-const REQUIRED_FILES: [&str; 4] = [
+const REQUIRED_FILES: [&str; 5] = [
     "System/linkSlot/bin/linkslot",
     "System/linkSlot/bin/linkslot_sync",
+    "System/linkSlot/bin/linksave_ext",
     "System/launch_frontend.sh",
     "System/linkSlot/shell/linkslot.sh",
 ];
@@ -763,6 +764,7 @@ mod tests {
         vec![
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
             ("System/linkSlot/bin/linkslot_sync", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
             ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
         ]
@@ -821,6 +823,7 @@ mod tests {
         let files = [
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
             ("System/linkSlot/bin/linkslot_sync", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
             ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
             ("System/version.json", b"{}\n".as_slice()),

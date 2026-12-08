@@ -312,6 +312,12 @@ else
 	fi
 fi
 
+say "构建 linksave-ext（扩展：成就 / 游戏时长）"
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext
+if [ "$DRY" = 0 ] && [ ! -f "$BUILD/linkslot/linksave-ext" ]; then
+	die "构建后缺少 $BUILD/linkslot/linksave-ext"
+fi
+
 core_current() {
 	# core_current <so> <cores/xxx/build.sh> <commit>
 	[ -f "$1" ] || return 1
@@ -388,6 +394,7 @@ run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
 run mkdir -p "$OUT/linkSlot/Config" "$OUT/linkSlot/mods"

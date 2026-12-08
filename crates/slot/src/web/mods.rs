@@ -692,7 +692,7 @@ fn json_order(value: &Value) -> Result<i32, Response> {
     }
 }
 
-/// Cached `mods=1` marker from `linkSlot version`.
+/// Cached `mods=1` marker from `linksave-ext version`.
 fn runtime_supported(shared: &Shared) -> bool {
     *shared
         .mods_supported
@@ -700,7 +700,7 @@ fn runtime_supported(shared: &Shared) -> bool {
 }
 
 fn read_mods_flag(root: &Path) -> bool {
-    let executable = root.join(crate::root::SYSTEM_BIN).join("linkslot_sync");
+    let executable = root.join(crate::root::SYSTEM_BIN).join("linksave_ext");
     let mut direct = Command::new(&executable);
     direct.arg("version");
     if let Ok(output) = util::run_with_timeout(direct, Duration::from_secs(2)) {

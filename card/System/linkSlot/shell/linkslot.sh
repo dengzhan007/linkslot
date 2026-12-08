@@ -15,7 +15,21 @@ EXT="$ROOT/System/linkSlot/bin/linksave_ext"
 LOADER="/lib/ld-linux-aarch64.so.1"
 
 case "${1:-}" in
-mods | achievements | post-sync)
+mods)
+	# 旧 CLI（过渡期回退构建）自己带 mods；LinkSave 没有。先问同步二进制，
+	# 它会报告 mods=1 时才走它，否则交给扩展（扩展尚未迁移时会明确报错）。
+	if [ -f "$BIN" ] && "$LOADER" "$BIN" version 2>/dev/null | grep -q 'mods=1'; then
+		export SLOT_ROOT="$ROOT"
+		exec "$LOADER" "$BIN" "$@"
+	fi
+	if [ -f "$EXT" ]; then
+		export SLOT_ROOT="$ROOT"
+		exec "$LOADER" "$EXT" "$@"
+	fi
+	echo "linkslot: 扩展功能尚未安装（$EXT），请更新整包" >&2
+	exit 3
+	;;
+achievements | post-sync)
 	if [ ! -f "$EXT" ]; then
 		echo "linkslot: 扩展功能尚未安装（$EXT），请更新整包" >&2
 		exit 3
