@@ -9,11 +9,11 @@
 //!
 //! Only drawing lives here; paging, focus and query state are owned by the app.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 use slot_store::Platform;
 
 use crate::collection_style;
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -44,7 +44,9 @@ const QUERY_PX: f32 = 16.0;
 const PAGE_LABEL_PX: f32 = 13.0;
 const LIST_TOP: f32 = 96.0;
 const ROW_X: f32 = 24.0;
-const ROW_W: f32 = 672.0;
+fn row_w() -> f32 {
+    crate::layout::row_w()
+}
 const ROW_H: f32 = 46.0;
 const ROW_PITCH: f32 = 52.0;
 const ROWS: usize = 6;
@@ -54,7 +56,10 @@ const TAG_PX: f32 = 14.0;
 const TAG_MIN_PX: f32 = 12.0;
 const TAG_MAX_W: f32 = 84.0;
 const TAG_H: f32 = 24.0;
-const HINT_Y: f32 = 424.0;
+/// 页脚提示带顶边：Wide 上 424，方屏跟着到底边。
+fn hint_y() -> f32 {
+    out_h() as f32 - 56.0
+}
 const HINT_H: f32 = 24.0;
 
 /// The translucent candidate strip shown under the keyboard input card.
@@ -124,7 +129,7 @@ pub fn candidate_bar(
         &mut face,
         &page_label,
         PAGE_PX,
-        OUT_W.min(BAR_W) as f32 - PAD,
+        out_w().min(BAR_W) as f32 - PAD,
         0.0,
         BAR_H as f32,
         sw::ink_dim(),
@@ -315,8 +320,8 @@ pub fn results_face(
     offset: usize,
     lang: Language,
 ) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
-    kb::fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
+    kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     let title = slot_i18n::t(lang, "device.app.search.results_title");
     kb::draw_left(
         &mut face,
@@ -354,7 +359,7 @@ pub fn results_face(
     // The header is one band: the title on the left, then the query and the
     // page coordinate on the right.  The old code drew the query at the title's
     // own x, so the two labels printed on top of each other.
-    let mut header_right = OUT_W as f32 - 32.0;
+    let mut header_right = out_w() as f32 - 32.0;
     if !rows.is_empty() {
         let pages = rows.len().div_ceil(ROWS);
         let page = first / ROWS + 1;
@@ -400,7 +405,7 @@ pub fn results_face(
             16.0,
             SIDE,
             180.0,
-            OUT_W as f32 - 2.0 * SIDE,
+            out_w() as f32 - 2.0 * SIDE,
             60.0,
             sw::ink_dim(),
         );
@@ -422,8 +427,8 @@ pub fn results_face(
         15.0,
         12.0,
         SIDE,
-        HINT_Y,
-        OUT_W as f32 - 2.0 * SIDE,
+        hint_y(),
+        out_w() as f32 - 2.0 * SIDE,
         HINT_H,
         sw::ink_dim(),
     );
@@ -431,7 +436,7 @@ pub fn results_face(
 }
 
 fn result_row(face: &mut UndoFace, y: f32, platform: Platform, name: &str, selected: bool) {
-    card_at(face, ROW_X, y, ROW_W, ROW_H, selected);
+    card_at(face, ROW_X, y, row_w(), ROW_H, selected);
     let style = collection_style::platform(platform);
     let tag = {
         let (text, px) = kb::fit_line(platform.dir_name(), TAG_MAX_W, TAG_PX, TAG_MIN_PX);
@@ -464,7 +469,7 @@ fn result_row(face: &mut UndoFace, y: f32, platform: Platform, name: &str, selec
         collection_style::ink(style, selected),
     );
     let name_x = tag_x + tag_w + 18.0;
-    let name_w = (ROW_X + ROW_W - 16.0 - name_x).max(40.0);
+    let name_w = (ROW_X + row_w() - 16.0 - name_x).max(40.0);
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     kb::draw_left(
         face,

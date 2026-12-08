@@ -100,6 +100,13 @@ pub struct SlotState {
     pub gb_mask: Option<String>,
     pub gbc_mask: Option<String>,
     pub sfc_mask: Option<String>,
+    /// The Advance and Mega Drive rows added once the Web page could upload a
+    /// mask per machine; cards without the lines read as 无.
+    pub gba_mask: Option<String>,
+    pub md_mask: Option<String>,
+    /// 街机 / NeoGeo 的遮罩：只在装了街机平台包时才有可选项，卡片没这两行读作 无。
+    pub arcade_mask: Option<String>,
+    pub neogeo_mask: Option<String>,
     pub recents: Vec<Recent>,
     pub favorites: Vec<Recent>,
     pub shelf: Option<String>,
@@ -240,12 +247,14 @@ pub enum Shader {
     Lcd3x,
     Grid,
     Dot,
+    /// dot.glsl 的忠实版：点更粗更亮，和调淡过的 `Dot` 一眼能分开。
+    Halftone,
     Simpletex,
     FourPass,
 }
 
 impl Shader {
-    pub const GBA: [Shader; 5] = [Shader::Off, Shader::Lcd3x, Shader::Grid, Shader::Dot, Shader::FourPass];
+    pub const GBA: [Shader; 6] = [Shader::Off, Shader::Lcd3x, Shader::Grid, Shader::Dot, Shader::Halftone, Shader::FourPass];
     pub const GB: [Shader; 4] = [Shader::Off, Shader::Grid, Shader::Simpletex, Shader::FourPass];
 
     pub fn name(self) -> &'static str {
@@ -254,6 +263,7 @@ impl Shader {
             Shader::Lcd3x => "lcd3x",
             Shader::Grid => "grid",
             Shader::Dot => "dot",
+            Shader::Halftone => "halftone",
             Shader::Simpletex => "simpletex",
             Shader::FourPass => "four-pass",
         }
@@ -265,6 +275,7 @@ impl Shader {
             Shader::Lcd3x,
             Shader::Grid,
             Shader::Dot,
+            Shader::Halftone,
             Shader::Simpletex,
             Shader::FourPass,
         ]
@@ -320,6 +331,10 @@ impl Default for SlotState {
             gb_mask: None,
             gbc_mask: None,
             sfc_mask: None,
+            gba_mask: None,
+            md_mask: None,
+            arcade_mask: None,
+            neogeo_mask: None,
             recents: Vec::new(),
             favorites: Vec::new(),
             shelf: None,
@@ -427,6 +442,21 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("auto_load={}\n", resume_csv(&s.resume_load)));
     text.push_str(&format!("auto_save={}\n", resume_csv(&s.resume_save)));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
+    // The Advance and Mega Drive masks joined the four older ones when the Web
+    // page started uploading masks per machine. Appended rather than put in
+    // the main format so a card written by an older build keeps its exact
+    // byte layout; readers without these keys fall back to 无.
+    text.push_str(&format!(
+        "gba_mask={}\nmd_mask={}\n",
+        fc_mask_line(s.gba_mask.as_deref()),
+        fc_mask_line(s.md_mask.as_deref())
+    ));
+    // 街机 / NeoGeo 的遮罩同样追加：没有这两行的旧卡读作 无。
+    text.push_str(&format!(
+        "arcade_mask={}\nneogeo_mask={}\n",
+        fc_mask_line(s.arcade_mask.as_deref()),
+        fc_mask_line(s.neogeo_mask.as_deref())
+    ));
     text.push_str(&format!(
         "shelf={}\n",
         s.shelf.as_deref().unwrap_or("")
@@ -503,6 +533,10 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut gb_mask: Option<Option<String>> = None;
     let mut gbc_mask: Option<Option<String>> = None;
     let mut sfc_mask: Option<Option<String>> = None;
+    let mut gba_mask: Option<Option<String>> = None;
+    let mut md_mask: Option<Option<String>> = None;
+    let mut arcade_mask: Option<Option<String>> = None;
+    let mut neogeo_mask: Option<Option<String>> = None;
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -581,6 +615,10 @@ fn parse(text: &str) -> Option<SlotState> {
             "gb_mask" => gb_mask = fc_mask_value(value),
             "gbc_mask" => gbc_mask = fc_mask_value(value),
             "sfc_mask" => sfc_mask = fc_mask_value(value),
+            "gba_mask" => gba_mask = fc_mask_value(value),
+            "md_mask" => md_mask = fc_mask_value(value),
+            "arcade_mask" => arcade_mask = fc_mask_value(value),
+            "neogeo_mask" => neogeo_mask = fc_mask_value(value),
             "shader_gb" => shader_gb = Shader::parse(value).filter(|s| Shader::GB.contains(s)),
             _ => {}
         }
@@ -651,6 +689,10 @@ fn parse(text: &str) -> Option<SlotState> {
         gb_mask: gb_mask.unwrap_or(None),
         gbc_mask: gbc_mask.unwrap_or(None),
         sfc_mask: sfc_mask.unwrap_or(None),
+        gba_mask: gba_mask.unwrap_or(None),
+        md_mask: md_mask.unwrap_or(None),
+        arcade_mask: arcade_mask.unwrap_or(None),
+        neogeo_mask: neogeo_mask.unwrap_or(None),
         recents: Vec::new(),
         favorites: Vec::new(),
         shelf,

@@ -159,7 +159,7 @@ fn the_shoulders_ring_over_a_shelf_for_each_system() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
@@ -278,7 +278,7 @@ fn a_card_nobody_has_organised_comes_up_an_empty_shelf() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
 
@@ -353,7 +353,7 @@ fn a_card_on_one_shelf_leaves_the_corner_empty() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
 
@@ -398,7 +398,7 @@ fn a_cart_going_in_from_a_repeated_row_takes_both_copies_of_its_neighbour_with_i
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
@@ -461,7 +461,7 @@ fn a_scrolled_row_slides_by_a_pitch_rather_than_swapping_its_carts() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     for (carts, stems, least) in [
@@ -676,7 +676,7 @@ fn both_cartridges_go_into_the_slot_at_their_own_size() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let beats = [

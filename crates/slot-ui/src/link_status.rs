@@ -4,7 +4,7 @@
 //! colours.  Unlike the room page it is not a lobby — there is no ready state
 //! or start button, only the live link and one way out.
 
-use crate::draw::{OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::room_panel::seat_colour;
@@ -51,7 +51,7 @@ const SIDE: f32 = 28.0;
 const CARD_W: f32 = 324.0;
 
 pub fn link_status(view: &LinkStatusView) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     kb::draw_text(&mut face, &view.title, 27.0, SIDE, 18.0, sw::ink());
     kb::draw_text(&mut face, &view.subtitle, 14.0, SIDE, 52.0, sw::ink_dim());
     if !view.badge.is_empty() {
@@ -66,7 +66,7 @@ pub fn link_status(view: &LinkStatusView) -> UndoFace {
             [0x20, 0x2A, 0x26, 0xFF]
         };
         let w = text_width(&view.badge, 13.0) + 28.0;
-        let x = OUT_W as f32 - SIDE - w;
+        let x = out_w() as f32 - SIDE - w;
         sw::fill_round(&mut face, x, 16.0, w, 26.0, 13.0, fill);
         draw_centred(&mut face, &view.badge, 13.0, x + w / 2.0, 23.0, ink);
     }
@@ -177,7 +177,7 @@ fn dot_row(face: &mut UndoFace, x0: f32, y: f32, x1: f32) {
 }
 
 fn info_block(face: &mut UndoFace, view: &LinkStatusView, y: f32, h: f32, columns: usize) {
-    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, h, 12.0, sw::surface());
+    sw::fill_round(face, SIDE, y, out_w() as f32 - SIDE * 2.0, h, 12.0, sw::surface());
     kb::draw_text(face, "连接信息", 13.0, SIDE + 18.0, y + 16.0, sw::ink_dim());
     let col_w = 326.0;
     for (index, (label, value)) in view.info.iter().take(4).enumerate() {
@@ -191,7 +191,7 @@ fn info_block(face: &mut UndoFace, view: &LinkStatusView, y: f32, h: f32, column
 }
 
 fn info_strip(face: &mut UndoFace, view: &LinkStatusView, y: f32) {
-    sw::fill_round(face, SIDE, y, OUT_W as f32 - SIDE * 2.0, 48.0, 12.0, sw::surface());
+    sw::fill_round(face, SIDE, y, out_w() as f32 - SIDE * 2.0, 48.0, 12.0, sw::surface());
     kb::draw_text(face, "连接信息", 11.0, SIDE + 18.0, y + 17.0, sw::ink_dim());
     let mut x = SIDE + 112.0;
     for (label, value) in view.info.iter().take(4) {

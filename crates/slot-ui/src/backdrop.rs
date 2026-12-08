@@ -1,8 +1,9 @@
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
 use std::path::Path;
 
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use slot_gfx::{Draw, TexId};
 
 use crate::art;
 use crate::collection_style;
@@ -173,7 +174,7 @@ impl CollectionKind {
 }
 
 pub fn wallpaper_face(path: &Path) -> Option<Vec<u8>> {
-    art::cover(path, OUT_W, OUT_H)
+    art::cover(path, out_w(), out_h())
 }
 
 pub fn bezel_face(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
@@ -185,33 +186,33 @@ pub fn bezel_face(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
 /// added as cheap translucent draw-list rectangles afterwards.
 pub fn shelf_backdrop_face() -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
     let top = [0x2a, 0x2a, 0x31];
     let bottom = [0x12, 0x12, 0x16];
-    for y in 0..OUT_H {
-        let t = y as f32 / (OUT_H.saturating_sub(1).max(1)) as f32;
+    for y in 0..out_h() {
+        let t = y as f32 / (out_h().saturating_sub(1).max(1)) as f32;
         let colour = [
             lerp(top[0], bottom[0], t),
             lerp(top[1], bottom[1], t),
             lerp(top[2], bottom[2], t),
             0xff,
         ];
-        for x in 0..OUT_W {
-            let at = ((y * OUT_W + x) * 4) as usize;
+        for x in 0..out_w() {
+            let at = ((y * out_w() + x) * 4) as usize;
             face.rgba[at..at + 4].copy_from_slice(&colour);
         }
     }
 
     // A quiet red edge and a bottom vignette keep the Switch accent without
     // painting the whole screen red.
-    for y in 0..OUT_H {
-        let t = (y as f32 / OUT_H as f32).powf(3.0);
+    for y in 0..out_h() {
+        let t = (y as f32 / out_h() as f32).powf(3.0);
         let alpha = (46.0 * t).round() as u8;
-        for x in 0..OUT_W {
-            let at = ((y * OUT_W + x) * 4) as usize;
+        for x in 0..out_w() {
+            let at = ((y * out_w() + x) * 4) as usize;
             face.rgba[at] = face.rgba[at].saturating_sub(alpha / 2);
             face.rgba[at + 1] = face.rgba[at + 1].saturating_sub(alpha / 2);
             face.rgba[at + 2] = face.rgba[at + 2].saturating_sub(alpha / 2);
@@ -291,9 +292,9 @@ fn downsample(face: &UndoFace, factor: u32) -> UndoFace {
 /// once and laid over the tinted ground only when Favorites is selected.
 pub fn favorite_stars_face() -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
     const STAR_COLOUR: [u8; 3] = [0xff, 0xe2, 0x8a];
     let stars = [
@@ -321,9 +322,9 @@ pub fn collection_overlay_face(kind: CollectionKind) -> UndoFace {
         return favorite_stars_face();
     }
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
     let style = match kind {
         CollectionKind::Recents => collection_style::recents(),
@@ -843,24 +844,24 @@ pub fn draw_backdrop(
         Some(tex) => out.push(Draw::Tex {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: out_w() as f32,
+            h: out_h() as f32,
             tex,
             alpha: 1.0,
         }),
         None => out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: out_w() as f32,
+            h: out_h() as f32,
             colour: [0.07, 0.07, 0.09, 1.0],
         }),
     }
     out.push(Draw::Rect {
         x: 0.0,
         y: 0.0,
-        w: OUT_W as f32,
-        h: OUT_H as f32,
+        w: out_w() as f32,
+        h: out_h() as f32,
         colour: [
             0.0,
             0.0,
@@ -883,8 +884,8 @@ pub fn draw_backdrop(
     out.push(Draw::Rect {
         x: 0.0,
         y: 0.0,
-        w: OUT_W as f32,
-        h: OUT_H as f32,
+        w: out_w() as f32,
+        h: out_h() as f32,
         colour: [
             accent[0],
             accent[1],
@@ -896,8 +897,8 @@ pub fn draw_backdrop(
     // without covering the cartridge labels in the centre.
     out.push(Draw::Rect {
         x: 0.0,
-        y: OUT_H as f32 - 92.0,
-        w: OUT_W as f32,
+        y: out_h() as f32 - 92.0,
+        w: out_w() as f32,
         h: 92.0,
         colour: [accent[0], accent[1], accent[2], 0.045],
     });
@@ -906,8 +907,8 @@ pub fn draw_backdrop(
             out.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: out_w() as f32,
+                h: out_h() as f32,
                 tex,
                 alpha: 0.90,
             });

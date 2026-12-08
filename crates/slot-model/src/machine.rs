@@ -219,7 +219,12 @@ pub const ARCADE: Machine = Machine {
     dir: "Arcade",
     name: "Arcade",
     rom_ext: &["zip"],
-    canvas: (384, 224),
+    // 柜子画布要装得下最宽的板子：PGM（三国战记那类）是 448×224，Irem M92
+    // （海底大战争）是 384×240，CPS 是 384×224。画布比板子窄时 wrapper 会按
+    // 画布宽度把帧切掉（右边直接没了），所以这里取 512×256 留足余量。
+    // 板子比画布小的时候 wrapper 会居中补黑，`App::arcade_source_rect` 再按
+    // 核心上报的真实尺寸把补边裁回去。
+    canvas: (512, 256),
     // PCB 贴纸的尺寸；Phase 4 换成街机柜子的画面框。
     picture: (240, 163),
     cores: &["fbneo"],
@@ -327,6 +332,21 @@ impl Platform {
     /// 核心帧画布。
     pub fn frame(self) -> (u32, u32) {
         self.machine().canvas
+    }
+
+    /// X / Y 是不是 A / B 的「连发」别名。
+    ///
+    /// 只有 FC / GBA / GB / GBC 这么做：它们的原机没有这么些键，前端就拿
+    /// X/Y 当连发用。街机 / NeoGeo 的四键、MD 的六键、SFC 的 X/Y 都是真按键，
+    /// 必须原样交给核心——否则第三、四个键（NeoGeo 的 C/D）会完全按不出来。
+    ///
+    /// 写成穷举 `match` 而不是 `matches!`：多一个机种时编译器会逼着表态，
+    /// 而不是悄悄落进"不是连发/是连发"的默认里。
+    pub fn xy_is_turbo(self) -> bool {
+        match self {
+            Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Fc => true,
+            Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo => false,
+        }
     }
 
     pub fn accepts(self, path: &Path) -> bool {

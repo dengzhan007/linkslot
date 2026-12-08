@@ -7,21 +7,27 @@
 //! position cue and is drawn into the same face, keeping the texture cache in
 //! the frontend keyed by one scroll offset.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
 use crate::text;
 
 pub const TEXT_PX: f32 = 18.0;
-pub const TEXT_W: f32 = 624.0;
+/// 正文宽度：Wide 上 624（左右各 48）。
+pub fn text_w() -> f32 {
+    crate::layout::wide_card_w()
+}
 
 const TEXT_X: f32 = 48.0;
 const TEXT_TOP: f32 = 92.0;
-/// The footer sits at `OUT_H - 30`; leave a comfortable gap above it.
-const TEXT_BOTTOM: f32 = 438.0;
+/// The footer sits at `out_h() - 30`; leave a comfortable gap above it.
+/// 正文区下沿：Wide 上 438（离页脚 42），方屏上跟着变高。
+fn text_bottom() -> f32 {
+    out_h() as f32 - 42.0
+}
 const LINE_GAP: f32 = 5.0;
 
 /// The scroll bar lives in the right margin (the text ends at 672).
@@ -32,8 +38,14 @@ const BAR_MIN_H: f32 = 20.0;
 
 const IMAGE_X: f32 = 24.0;
 const IMAGE_Y: f32 = 88.0;
-const IMAGE_W: f32 = 672.0;
-const IMAGE_H: f32 = 342.0;
+/// 插图宽度：Wide 上 672（左右各 24）。
+fn image_w() -> f32 {
+    crate::layout::row_w()
+}
+/// 插图高度：Wide 上 342（480 - 88 - 50），方屏上吃满剩余高度。
+fn image_h() -> f32 {
+    out_h() as f32 - IMAGE_Y - 50.0
+}
 
 fn line_step() -> f32 {
     text::line_height(TEXT_PX) + LINE_GAP
@@ -44,7 +56,7 @@ fn line_step() -> f32 {
 /// the font, and the old fixed count overflowed the panel with the bundled
 /// font, printing the last lines under the footer.
 pub fn visible_lines() -> usize {
-    (((TEXT_BOTTOM - TEXT_TOP) / line_step()).floor() as usize).max(1)
+    (((text_bottom() - TEXT_TOP) / line_step()).floor() as usize).max(1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -57,10 +69,10 @@ pub fn page_face(
     pages: usize,
     lang: Language,
 ) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
-    kb::fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
+    kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
 
-    let (heading, px) = kb::fit_line(title, TEXT_W, 26.0, 15.0);
+    let (heading, px) = kb::fit_line(title, text_w(), 26.0, 15.0);
     kb::draw_text(&mut face, &heading, px, 32.0, 48.0, sw::ink());
 
     let line_h = line_step();
@@ -78,8 +90,8 @@ pub fn page_face(
             ("pages", pages.max(1).to_string().as_str()),
         ],
     );
-    let (footer, px) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
-    kb::draw_text(&mut face, &footer, px, TEXT_X, OUT_H as f32 - 30.0, sw::ink_dim());
+    let (footer, px) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
+    kb::draw_text(&mut face, &footer, px, TEXT_X, out_h() as f32 - 30.0, sw::ink_dim());
     face
 }
 
@@ -123,19 +135,19 @@ pub fn image_face(
     pages: usize,
     lang: Language,
 ) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
-    kb::fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
-    kb::fill(&mut face, IMAGE_X, IMAGE_Y, IMAGE_W, IMAGE_H, [0x0b, 0x0b, 0x10, 0xff]);
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
+    kb::fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, [0x3a, 0x3a, 0x42, 0xff]);
+    kb::fill(&mut face, IMAGE_X, IMAGE_Y, image_w(), image_h(), [0x0b, 0x0b, 0x10, 0xff]);
 
     let (heading, px) = kb::fit_line(title, 600.0, 26.0, 15.0);
     kb::draw_text(&mut face, &heading, px, 32.0, 48.0, sw::ink());
 
     if width > 0 && height > 0 && rgba.len() >= (width as usize * height as usize * 4) {
-        let scale = (IMAGE_W / width as f32).min(IMAGE_H / height as f32);
-        let draw_w = ((width as f32 * scale).round() as u32).clamp(1, IMAGE_W as u32);
-        let draw_h = ((height as f32 * scale).round() as u32).clamp(1, IMAGE_H as u32);
-        let left = IMAGE_X + (IMAGE_W - draw_w as f32) / 2.0;
-        let top = IMAGE_Y + (IMAGE_H - draw_h as f32) / 2.0;
+        let scale = (image_w() / width as f32).min(image_h() / height as f32);
+        let draw_w = ((width as f32 * scale).round() as u32).clamp(1, image_w() as u32);
+        let draw_h = ((height as f32 * scale).round() as u32).clamp(1, image_h() as u32);
+        let left = IMAGE_X + (image_w() - draw_w as f32) / 2.0;
+        let top = IMAGE_Y + (image_h() - draw_h as f32) / 2.0;
         kb::fill(&mut face, left - 2.0, top - 2.0, draw_w as f32 + 4.0, 2.0, [0x3a, 0x3a, 0x42, 0xff]);
         kb::fill(&mut face, left - 2.0, top + draw_h as f32, draw_w as f32 + 4.0, 2.0, [0x3a, 0x3a, 0x42, 0xff]);
         for y in 0..draw_h {
@@ -143,7 +155,7 @@ pub fn image_face(
             for x in 0..draw_w {
                 let sx = ((x as f32 + 0.5) / scale).min(width as f32 - 1.0) as u32;
                 let src = ((sy * width + sx) * 4) as usize;
-                let dst = (((top as u32 + y) * OUT_W + left as u32 + x) * 4) as usize;
+                let dst = (((top as u32 + y) * out_w() + left as u32 + x) * 4) as usize;
                 face.rgba[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
             }
         }
@@ -157,8 +169,8 @@ pub fn image_face(
             ("pages", pages.max(1).to_string().as_str()),
         ],
     );
-    let (footer, px) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
-    kb::draw_text(&mut face, &footer, px, 48.0, OUT_H as f32 - 30.0, sw::ink_dim());
+    let (footer, px) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
+    kb::draw_text(&mut face, &footer, px, 48.0, out_h() as f32 - 30.0, sw::ink_dim());
     face
 }
 
@@ -167,7 +179,7 @@ mod tests {
     use super::*;
 
     fn pixel(face: &UndoFace, x: u32, y: u32) -> [u8; 3] {
-        let at = ((y * OUT_W + x) * 4) as usize;
+        let at = ((y * out_w() + x) * 4) as usize;
         [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2]]
     }
 
@@ -175,7 +187,7 @@ mod tests {
     fn an_image_page_fits_the_picture_inside_the_content_box() {
         let rgba = vec![255u8; 4 * 4];
         let face = image_face("测试图片", &rgba, 2, 2, 0, 2, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         assert!(face.rgba.chunks(4).any(|pixel| pixel[0] > 0x80));
     }
 
@@ -190,7 +202,7 @@ mod tests {
             3,
             Language::ZhCn,
         );
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         assert!(face.rgba.chunks(4).any(|pixel| pixel[0] > 0x80));
     }
 
@@ -236,7 +248,7 @@ mod tests {
                     key,
                     &[("page", "999"), ("pages", "999")],
                 );
-                let (fit, _) = kb::fit_line(&footer, TEXT_W, 14.0, 11.0);
+                let (fit, _) = kb::fit_line(&footer, text_w(), 14.0, 11.0);
                 assert_eq!(fit, footer, "{lang:?} {key} was truncated: {footer}");
             }
         }
@@ -247,12 +259,12 @@ mod tests {
         let visible = visible_lines();
         let last_top = TEXT_TOP + (visible - 1) as f32 * line_step();
         assert!(
-            last_top + text::line_height(TEXT_PX) <= TEXT_BOTTOM,
+            last_top + text::line_height(TEXT_PX) <= text_bottom(),
             "{visible} lines overflow the text viewport"
         );
         let next_top = TEXT_TOP + visible as f32 * line_step();
         assert!(
-            next_top + text::line_height(TEXT_PX) > TEXT_BOTTOM,
+            next_top + text::line_height(TEXT_PX) > text_bottom(),
             "the viewport wastes room on a line that would fit"
         );
     }

@@ -24,7 +24,18 @@ fn next_ports() -> std::ops::RangeInclusive<u16> {
 }
 
 fn start_server(root: &Path) -> WebServer {
-    WebServer::bind(root.to_path_buf(), "127.0.0.1".to_string(), next_ports())
+    WebServer::bind(
+        root.to_path_buf(),
+        "127.0.0.1".to_string(),
+        next_ports(),
+        super::DEFAULT_CANVAS,
+    )
+    .expect("loopback Web server starts")
+}
+
+/// A server that believes the frontend draws on `canvas`, for the mask tests.
+fn start_server_on(root: &Path, canvas: (u32, u32)) -> WebServer {
+    WebServer::bind(root.to_path_buf(), "127.0.0.1".to_string(), next_ports(), canvas)
         .expect("loopback Web server starts")
 }
 
@@ -1368,11 +1379,16 @@ fn serves_static_page_and_api_over_tcp() {
     assert!(!header.to_ascii_lowercase().contains("access-control-allow"));
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("linkSlot"));
+    // The per-machine mask editor ships with the page: a canvas whose backing
+    // size the server fills in, and the platform sub-tab bar it hangs off.
+    assert!(html.contains("id=\"maskCanvas\""));
+    assert!(html.contains("id=\"platformTabs\""));
 
     let raw = send_raw(port, "GET /app.js HTTP/1.1\r\nHost: slot\r\n\r\n");
     let (header, body) = split_response(&raw);
     assert!(header.contains("application/javascript"));
     assert!(!body.is_empty());
+    assert!(String::from_utf8_lossy(&body).contains("loadMasks"));
 
     let raw = send_raw(port, "GET /api/status HTTP/1.1\r\nHost: slot\r\n\r\n");
     let (header, body) = split_response(&raw);
@@ -1933,6 +1949,55 @@ fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
 }
 
 #[test]
+fn the_console_picture_aspect_is_saved_for_the_next_launch() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["picture_aspect"], "4:3", "the CRT fill is the default");
+    // 页面靠这个判断要不要显示那个选项（只有 4:3 的屏才有意义）。
+    assert_eq!(value["canvas"]["width"], 720);
+    assert_eq!(value["canvas"]["height"], 480);
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "8:7"}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Config/picture_aspect.txt").is_file());
+    // 掌机开局时读的就是这个文件。
+    assert_eq!(
+        crate::picture_aspect::read(dir.path()),
+        crate::picture_aspect::ConsoleAspect::Pixel
+    );
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["picture_aspect"],
+        "8:7"
+    );
+
+    let back = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "4:3"}),
+        true,
+    );
+    assert_eq!(back.status, 200, "{}", body_text(&back));
+    assert_eq!(
+        crate::picture_aspect::read(dir.path()),
+        crate::picture_aspect::ConsoleAspect::Crt
+    );
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"picture_aspect": "16:9"}),
+        true,
+    );
+    assert_eq!(bad.status, 400, "{}", body_text(&bad));
+}
+
+#[test]
 fn the_clock_endpoint_queues_a_validated_request() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());
@@ -2357,6 +2422,12 @@ fn png_4x3() -> Vec<u8> {
         .unwrap()
 }
 
+fn png_1x1() -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEUlEQVR4nGNgYGD4TwCPBAUAgkg/weiby3kAAAAASUVORK5CYII=")
+        .unwrap()
+}
+
 fn png_16x9() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAYAAAA7KqwyAAAAGklEQVR4nGNkYPjfwEABYKJE86gBEDAMAhEAfUEBkeh8HyQAAAAASUVORK5CYII=")
@@ -2411,7 +2482,22 @@ fn a_screen_overlay_can_be_uploaded_and_removed() {
 }
 
 #[test]
-fn a_non_4x3_screen_overlay_is_refused() {
+fn a_square_screen_overlay_is_accepted_for_the_1x1_panel() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let saved = put(&shared, "/api/bezel", "", &png_1x1(), true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("linkSlot/Bezel/8x8.png").is_file());
+    let info = body_json(&get(&shared, "/api/bezel", ""));
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["width"], 8);
+    assert_eq!(info["height"], 8);
+    let removed = post(&shared, "/api/bezel/delete", serde_json::json!({}), true);
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+}
+
+#[test]
+fn an_overlay_that_is_neither_4x3_nor_1x1_is_refused() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
     let refused = put(&shared, "/api/bezel", "", &png_16x9(), true);
@@ -2426,6 +2512,306 @@ fn a_non_png_screen_overlay_is_refused() {
     let refused = put(&shared, "/api/bezel", "", b"GIF89a not a png", true);
     assert_eq!(refused.status, 400, "{}", body_text(&refused));
     assert!(!dir.path().join("linkSlot/Bezel").exists());
+}
+
+/// A valid, opaque PNG of exactly `w`×`h`, for the canvas-sized mask tests.
+fn png_of(w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let edge = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            rgba.extend_from_slice(&if edge { [255, 0, 0, 255] } else { [0, 0, 0, 0] });
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgba).unwrap();
+    }
+    out
+}
+
+/// 上传电池存档 → `Saves/<平台>/<stem>.sav`。
+#[test]
+fn a_battery_save_lands_where_the_device_reads_it() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/saves/upload",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=sav",
+        b"battery-bytes",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["kind"], "sav");
+    assert_eq!(
+        std::fs::read(dir.path().join("Saves/GBA/宝可梦.sav")).expect("the battery save"),
+        b"battery-bytes"
+    );
+    // 存档页也能看到它。
+    let units = response_json(&get(&shared, "/api/saves", ""));
+    let unit = units["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["game"] == "宝可梦")
+        .expect("the unit");
+    assert_eq!(unit["battery"][0]["name"], "宝可梦.sav", "{unit}");
+}
+
+/// 上传即时存档 → `States/<平台>/<核心>/<stem>/<stamp>.state`。
+#[test]
+fn a_state_save_lands_in_the_cores_ring() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post_bytes(
+        &shared,
+        "/api/saves/upload",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=state",
+        b"state-bytes",
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let body = response_json(&response);
+    assert_eq!(body["kind"], "state");
+    let stamp = body["stamp"].as_str().expect("a stamp");
+    let path = dir
+        .path()
+        .join("States")
+        .join("GBA")
+        .join(body["path"].as_str().unwrap().split('/').nth(2).unwrap())
+        .join("宝可梦")
+        .join(format!("{stamp}.state"));
+    assert_eq!(std::fs::read(&path).expect("the state file"), b"state-bytes");
+    assert!(crate::web::saves::is_stamp(stamp), "the stamp shape: {stamp}");
+}
+
+/// 游戏不存在 / 未知类型 / 想爬目录，一律拒绝，不写任何文件。
+#[test]
+fn a_save_upload_refuses_unknown_games_and_bad_names() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    for query in [
+        "platform=GBA&stem=nosuchgame&kind=sav",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=zip",
+        "platform=GBA&stem=..%2Fevil&kind=sav",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6",
+    ] {
+        let response = post_bytes(&shared, "/api/saves/upload", query, b"x", true);
+        assert!(
+            response.status >= 400,
+            "{query} was accepted: {}",
+            body_text(&response)
+        );
+    }
+    assert!(!dir.path().join("Saves/GBA/evil.sav").exists());
+}
+
+/// 「添加游戏」的机种列表跟着已装平台包走：没装街机包就不给 Arcade / NeoGeo。
+#[test]
+fn the_add_game_platforms_follow_the_installed_packs() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (720, 480));
+    let shared = &server.shared;
+    let hosted = |shared: &std::sync::Arc<Shared>| -> Vec<String> {
+        body_json(&get(shared, "/api/settings", ""))["hosted_platforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(
+        hosted(shared).is_empty(),
+        "a console-only card must not offer arcade platforms in 添加游戏"
+    );
+
+    let record = dir.path().join("linkSlot/Config/packs");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        record.join("installed.json"),
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+    )
+    .unwrap();
+    let core = dir.path().join("System/linkSlot/cores/fbneo/fbneo_libretro.so");
+    std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+    std::fs::write(core, b"\x7fELF fake").unwrap();
+    // 名字必须和「添加游戏」下拉框的 value 对得上（`Platform::dir_name`）。
+    assert_eq!(hosted(shared), vec!["Arcade", "NeoGeo"]);
+}
+
+/// 街机 / NeoGeo 的遮罩页只在装了平台包时给出来。
+#[test]
+fn the_arcade_mask_rows_appear_only_with_the_platform_pack() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (720, 480));
+    let shared = &server.shared;
+    let platforms = |shared: &std::sync::Arc<Shared>| -> Vec<String> {
+        body_json(&get(shared, "/api/masks", ""))["platforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["platform"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        platforms(&shared),
+        vec!["FC", "GB", "GBC", "SFC", "GBA", "MD"],
+        "a console-only card must not offer arcade masks"
+    );
+
+    // 装一份平台包记录：街机 + NeoGeo 出现，并且带着画面矩形。
+    let record = dir.path().join("linkSlot/Config/packs");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        record.join("installed.json"),
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+    )
+    .unwrap();
+    for core in ["fbneo"] {
+        let path = dir
+            .path()
+            .join("System/linkSlot/cores")
+            .join(core)
+            .join(format!("{core}_libretro.so"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"\x7fELF fake").unwrap();
+    }
+    let rows = platforms(&shared);
+    assert!(rows.contains(&"ARCADE".to_string()), "{rows:?}");
+    assert!(rows.contains(&"NEOGEO".to_string()), "{rows:?}");
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    let arcade = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "ARCADE")
+        .unwrap();
+    assert!(arcade["game"]["w"].as_f64().unwrap() > 0.0, "{arcade}");
+}
+
+#[test]
+fn a_mask_is_uploaded_per_machine_and_listed_back() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    let body = png_of(64, 48);
+    let saved = put(
+        &shared,
+        "/api/masks",
+        "platform=GBA&name=My%20GBA.png",
+        &body,
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("Overlay/GBA/My GBA.png").is_file());
+
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    assert_eq!(list["canvas"]["width"], 64);
+    assert_eq!(list["canvas"]["height"], 48);
+    let rows = list["platforms"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let gba = rows.iter().find(|row| row["platform"] == "GBA").unwrap();
+    assert_eq!(gba["masks"][0]["name"], "My GBA.png");
+    assert_eq!(gba["selected"], serde_json::Value::Null);
+    // 预览用的画面矩形由服务端按实机规则给出（以前 Web 端自己写死比例表，
+    // FC 按 8:7 画、实机按 4:3 出，遮罩对不上）。
+    for row in rows {
+        let game = &row["game"];
+        assert!(game["w"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(game["h"].as_f64().unwrap() > 0.0, "{row}");
+        assert!(
+            game["x"].as_f64().unwrap() + game["w"].as_f64().unwrap() <= 64.0 + 0.5,
+            "{row}: the preview rect leaves the canvas"
+        );
+    }
+    // 这块测试画布是 4:3，FC 默认就是 4:3 铺满。
+    let fc = rows.iter().find(|row| row["platform"] == "FC").unwrap();
+    assert_eq!(fc["game"]["w"], 64.0, "{fc}");
+    assert_eq!(fc["game"]["h"], 48.0, "{fc}");
+    // Uploading twice under the same name replaces it, it does not duplicate.
+    let again = put(&shared, "/api/masks", "platform=GBA&name=My%20GBA.png", &body, true);
+    assert_eq!(again.status, 200, "{}", body_text(&again));
+    let rows = body_json(&get(&shared, "/api/masks", ""))["platforms"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let gba = rows.iter().find(|row| row["platform"] == "GBA").unwrap();
+    assert_eq!(gba["masks"].as_array().unwrap().len(), 1);
+
+    let removed = post(
+        &shared,
+        "/api/masks/delete",
+        serde_json::json!({ "platform": "GBA", "name": "My GBA.png" }),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("Overlay/GBA/My GBA.png").exists());
+}
+
+#[test]
+fn a_mask_must_match_the_canvas_exactly() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    // A 32×24 picture has the right 4:3 aspect but the wrong size: it would be
+    // stretched on the device, so the upload is refused.
+    let refused = put(&shared, "/api/masks", "platform=FC&name=Small.png", &png_of(32, 24), true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(body_text(&refused).contains("64×48"));
+    assert!(!dir.path().join("Overlay/FC/Small.png").exists());
+    let refused = put(&shared, "/api/masks", "platform=FC&name=Small.png", b"not a png", true);
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+}
+
+#[test]
+fn a_mask_name_cannot_escape_its_machine_directory() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    let saved = put(
+        &shared,
+        "/api/masks",
+        "platform=GB&name=..%2F..%2Fescape.png",
+        &png_of(64, 48),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("Overlay/GB/escape.png").is_file());
+    assert!(!dir.path().join("escape.png").exists());
+    assert!(!dir.path().join("Overlay/escape.png").exists());
+
+    for platform in ["arcade", "", "nope"] {
+        let refused = put(
+            &shared,
+            "/api/masks",
+            &format!("platform={platform}&name=A.png"),
+            &png_of(64, 48),
+            true,
+        );
+        assert_eq!(refused.status, 400, "platform {platform:?} was accepted");
+    }
+}
+
+#[test]
+fn a_mask_upload_needs_the_slot_header() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let refused = put(
+        &server.shared,
+        "/api/masks",
+        "platform=FC&name=A.png",
+        &png_of(64, 48),
+        false,
+    );
+    assert_eq!(refused.status, 403, "{}", body_text(&refused));
+    assert!(!dir.path().join("Overlay/FC/A.png").exists());
 }
 
 #[test]

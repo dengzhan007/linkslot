@@ -1,4 +1,5 @@
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw, TexId};
 
 use crate::hud::{FILL, HUD_INK, TRACK};
 use crate::plate::UndoFace;
@@ -30,7 +31,7 @@ fn line_face(label: &str, px: f32, h: u32) -> UndoFace {
             h: 0,
         };
     };
-    let w = OUT_W;
+    let w = out_w();
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let layout = text::fit(font, label, w as f32, 1, px, px);
     text::draw_centred(&mut rgba, w, h, &layout, HUD_INK);
@@ -74,18 +75,18 @@ impl RebuildScreen {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: out_w() as f32,
+            h: out_h() as f32,
             colour: [0.0, 0.0, 0.0, 1.0],
         });
         let height = |line: Option<(TexId, u32, u32)>, gap: f32| {
             line.map_or(0.0, |(_, _, h)| h as f32 + gap)
         };
         let stack = height(self.title, TITLE_GAP) + BAR_H + height(self.count, COUNT_GAP);
-        let x = (OUT_W as f32 - BAR_W) / 2.0;
+        let x = (out_w() as f32 - BAR_W) / 2.0;
         let y = panel_middle_y() - stack / 2.0 + height(self.title, TITLE_GAP);
         let centred = |(tex, w, h): (TexId, u32, u32), top: f32| Draw::Tex {
-            x: (OUT_W as f32 - w as f32) / 2.0,
+            x: (out_w() as f32 - w as f32) / 2.0,
             y: top,
             w: w as f32,
             h: h as f32,

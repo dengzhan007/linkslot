@@ -23,6 +23,12 @@ impl HostInput {
         }
     }
 
+    /// Debug/QA only: feed a synthetic event, used by the host screenshot script
+    /// (SLOT_SCRIPT=...) so screens can be captured without a focused window.
+    pub fn inject(&mut self, event: slot_input::RawEvent) {
+        self.pending.push(event);
+    }
+
     pub fn on_window_event(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::Focused(false) => self.release_keys(),

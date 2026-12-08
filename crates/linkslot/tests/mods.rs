@@ -918,7 +918,7 @@ fn savedeck_example_pulls_a_remote_battery_save() {
 
 #[test]
 fn a_manual_action_can_encrypt_and_decrypt_with_the_device_key() {
-    let mut harness = Harness::new("mods-crypto");
+    let harness = Harness::new("mods-crypto");
     let _unit = harness.unit_named("Test Game");
     write_mod(
         &harness.root,

@@ -225,6 +225,12 @@ struct Shared {
     locked: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
+    /// 核心这次真正交出来的画面尺寸（`video_geom`），不含机种画布两侧的补边。
+    ///
+    /// 街机柜的画布是 512×256，而板子从 320×224 到 448×224 不等：wrapper 把画面
+    /// 居中塞进画布、四周补黑。铺屏时按这个尺寸裁掉补边，画面才既完整又不变形。
+    video_w: AtomicU32,
+    video_h: AtomicU32,
     /// Session frames (game start/end) the worker saw but must not act on.
     /// The app drains this each frame; the transport belongs to the session.
     controls: Mutex<Vec<Vec<u8>>>,
@@ -359,6 +365,8 @@ impl EmuHandle {
             locked: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
+            video_w: AtomicU32::new(0),
+            video_h: AtomicU32::new(0),
             controls: Mutex::new(Vec::new()),
             link_armed: AtomicBool::new(false),
             link_state_progress: AtomicU64::new(0),
@@ -719,6 +727,16 @@ impl EmuHandle {
 
     pub fn latest_frame(&self) -> Option<FrameRef> {
         self.frames.latest()
+    }
+
+    /// 核心真正交出来的画面尺寸；`None` 表示还没有帧。
+    ///
+    /// 机种画布可能比它大（街机的 512×256 画布装 320×224 的板子），多出来的
+    /// 是 wrapper 补的黑边，铺屏时要按这个尺寸裁掉。
+    pub fn video_size(&self) -> Option<(u32, u32)> {
+        let w = self.shared.video_w.load(Ordering::Relaxed);
+        let h = self.shared.video_h.load(Ordering::Relaxed);
+        (w > 0 && h > 0).then_some((w, h))
     }
 
     pub fn set_speed(&self, speed: Speed) {
@@ -2258,6 +2276,11 @@ impl Worker {
     /// machine's frame was that one; a Famicom's 256x224 is not.
     fn publish(&self, core: &dyn RetroCore, video: &[u8]) {
         let (w, h) = core.frame_size();
+        // What the core actually handed over, before the wrapper centred it in
+        // the machine canvas.  The renderer crops the padding back off with it.
+        let (pw, ph, _) = core.video_geom();
+        self.shared.video_w.store(pw, Ordering::Relaxed);
+        self.shared.video_h.store(ph, Ordering::Relaxed);
         let mut buf = self.frames.take_write();
         buf.clear();
         buf.extend_from_slice(video);
@@ -2407,8 +2430,9 @@ fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
 
 /// The one place a physical mask becomes the mask the core (and the cable)
 /// sees.  A `direct_xy` platform (the Mega Drive's six-button X/Z, the Super
-/// Famicom's X/Y) keeps those bits; the Famicom and the Game Boys use them
-/// for turbo A/B instead.
+/// Famicom's X/Y, an arcade board's C/D) keeps those bits; the Famicom and the
+/// Game Boys use them for turbo A/B instead.  [`slot_store::Platform::xy_is_turbo`]
+/// decides which, since getting it wrong leaves a real button dead.
 fn frame_input(input: ButtonMask, turbo: bool, direct_xy: bool, frame: u32) -> ButtonMask {
     if direct_xy {
         input
@@ -2444,6 +2468,34 @@ mod tests {
         let x_and_y = ButtonMask(ButtonMask::X | ButtonMask::Y);
         assert_eq!(frame_input(x_and_y, false, true, 0), x_and_y);
         assert_eq!(frame_input(x_and_y, true, true, 0), x_and_y);
+    }
+
+    /// 街机 / NeoGeo 的四键：X/Y 就是核心的第三、四键（C/D），连发不能把它们吃掉。
+    ///
+    /// 这条以前只认得 MD / SFC，于是 NeoGeo 的 C/D 永远按不出来：连发关着时
+    /// X/Y 被 `without_turbo` 直接剥掉，开着时又被当成 A/B 的连发。
+    #[test]
+    fn an_arcade_pad_never_turns_its_third_and_fourth_button_into_turbo() {
+        let x_and_y = ButtonMask(ButtonMask::X | ButtonMask::Y);
+        for platform in [
+            slot_store::Platform::Arcade,
+            slot_store::Platform::Neogeo,
+            slot_store::Platform::Sfc,
+            slot_store::Platform::Md,
+        ] {
+            assert!(!platform.xy_is_turbo(), "{platform:?} must pass X/Y through");
+            let direct = !platform.xy_is_turbo();
+            assert_eq!(frame_input(x_and_y, true, direct, 0), x_and_y, "{platform:?}");
+            assert_eq!(frame_input(x_and_y, false, direct, 0), x_and_y, "{platform:?}");
+        }
+        for platform in [
+            slot_store::Platform::Fc,
+            slot_store::Platform::Gb,
+            slot_store::Platform::Gbc,
+            slot_store::Platform::Gba,
+        ] {
+            assert!(platform.xy_is_turbo(), "{platform:?} keeps the turbo keys");
+        }
     }
 
     #[test]

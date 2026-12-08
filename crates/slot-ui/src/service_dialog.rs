@@ -6,9 +6,9 @@
 //! app — dimmed page, rounded card on `surface`, one selected capsule row per
 //! choice and a cream keycap bar at the bottom.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use slot_gfx::{OUT_H, OUT_W};
 
 use crate::keyboard as kb;
 use crate::plate::{draw_hint_bar, HintCap, UndoFace};
@@ -35,18 +35,18 @@ fn accent() -> [u8; 4] {
 }
 
 pub fn service_confirm_face(view: &ServiceConfirmView<'_>, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
+    let mut face = kb::blank(out_w(), out_h(), [0, 0, 0, 0]);
     kb::fill(
         &mut face,
         0.0,
         0.0,
-        OUT_W as f32,
-        OUT_H as f32,
+        out_w() as f32,
+        out_h() as f32,
         [0, 0, 0, 168],
     );
 
-    let x = ((OUT_W as f32 - CARD_W) / 2.0).round();
-    let y = ((OUT_H as f32 - CARD_H) / 2.0).round();
+    let x = ((out_w() as f32 - CARD_W) / 2.0).round();
+    let y = ((out_h() as f32 - CARD_H) / 2.0).round();
     sw::fill_round(
         &mut face,
         x,
@@ -164,7 +164,7 @@ mod tests {
     fn the_card_is_rounded_and_the_selection_moves() {
         let first = service_confirm_face(&view(0), Language::ZhCn);
         let second = service_confirm_face(&view(2), Language::ZhCn);
-        assert_eq!((first.w, first.h), (OUT_W, OUT_H));
+        assert_eq!((first.w, first.h), (out_w(), out_h()));
         assert_ne!(first.rgba, second.rgba, "the highlight did not move");
     }
 
@@ -180,8 +180,8 @@ mod tests {
                 face.rgba[i + 3],
             ]
         };
-        let x = (OUT_W as f32 - CARD_W) / 2.0;
-        let y = (OUT_H as f32 - CARD_H) / 2.0;
+        let x = (out_w() as f32 - CARD_W) / 2.0;
+        let y = (out_h() as f32 - CARD_H) / 2.0;
         let mid = y + ROW_TOP + (ROW_H + ROW_GAP) + ROW_H / 2.0;
         // Inside the second row, well away from the label type.
         let pixel = at(x + CARD_W - 40.0, mid);

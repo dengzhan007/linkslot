@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 
 use slot_gfx::{
-    blue_light_gain, canvas_size, lcd3x_factors, lcd3x_mask, Compositor, Draw, HeadlessSurface,
+    blue_light_gain, canvas_size_wide, lcd3x_factors, lcd3x_mask, Compositor, Draw, HeadlessSurface,
     ScreenEffect, OUT_H, OUT_W,
 };
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,7 @@ static GL: Mutex<()> = Mutex::new(());
 fn compositor() -> Option<(MutexGuard<'static, ()>, HeadlessSurface, Compositor)> {
     let guard = GL.lock().unwrap_or_else(PoisonError::into_inner);
     let surface = HeadlessSurface::new().ok()?;
-    let compositor = Compositor::new(&surface).ok()?;
+    let compositor = Compositor::wide(&surface).ok()?;
     Some((guard, surface, compositor))
 }
 
@@ -616,7 +616,7 @@ fn grid_frame(c: &mut Compositor, window: (u32, u32)) -> (Vec<u8>, usize, usize)
     c.begin_frame();
     c.upload_game(&flat_shot([0xc0, 0xc0, 0xc0]), SRC_W, SRC_H);
     c.draw_game();
-    let (w, h) = canvas_size(window);
+    let (w, h) = canvas_size_wide(window);
     (c.read_frame(), w as usize, h as usize)
 }
 
@@ -748,7 +748,7 @@ fn stretched_gb_grid(c: &mut Compositor, window: (u32, u32)) -> (Vec<u8>, usize,
     c.begin_frame();
     c.upload_game(&gb_shaped(|_, _| [0xc0, 0xc0, 0xc0], [0, 0, 0]), SRC_W, SRC_H);
     c.draw_game();
-    let (w, h) = canvas_size(window);
+    let (w, h) = canvas_size_wide(window);
     (c.read_frame(), w as usize, h as usize)
 }
 

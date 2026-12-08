@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use slot_gfx::{Compositor, Draw, ScreenEffect, TexId, OUT_H, OUT_W};
+use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
@@ -246,6 +246,14 @@ pub struct Frontend {
     gbc_mask_value_shown: Option<String>,
     sfc_mask_value_tex: Option<TexId>,
     sfc_mask_value_shown: Option<String>,
+    gba_mask_value_tex: Option<TexId>,
+    gba_mask_value_shown: Option<String>,
+    md_mask_value_tex: Option<TexId>,
+    md_mask_value_shown: Option<String>,
+    arcade_mask_value_tex: Option<TexId>,
+    arcade_mask_value_shown: Option<String>,
+    neogeo_mask_value_tex: Option<TexId>,
+    neogeo_mask_value_shown: Option<String>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     clocks: Clocks,
@@ -494,6 +502,14 @@ impl Frontend {
             gbc_mask_value_shown: None,
             sfc_mask_value_tex: None,
             sfc_mask_value_shown: None,
+            gba_mask_value_tex: None,
+            gba_mask_value_shown: None,
+            md_mask_value_tex: None,
+            md_mask_value_shown: None,
+            arcade_mask_value_tex: None,
+            arcade_mask_value_shown: None,
+            neogeo_mask_value_tex: None,
+            neogeo_mask_value_shown: None,
             undo_tex: None,
             switcher: Switcher::default(),
             clocks: Clocks::default(),
@@ -706,8 +722,8 @@ impl Frontend {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -1011,7 +1027,7 @@ impl Frontend {
             Some(rx) => self.ui_faces = Some(rx),
             None => {
                 // No worker thread: build here so the menu still gets labels.
-                let faces = UiFaces::build(lang);
+                let faces = build_ui_faces(lang, slot_ui::canvas());
                 self.faces_lang.baked_now(lang);
                 self.place_ui_faces(compositor, faces);
             }
@@ -1287,7 +1303,7 @@ impl Frontend {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
-                    let faces = UiFaces::build(lang);
+                    let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
                     self.place_ui_faces(compositor, faces);
                 }
@@ -1305,10 +1321,15 @@ impl Frontend {
         generation: u64,
     ) -> Option<std::sync::mpsc::Receiver<(u64, UiFaces)>> {
         let (tx, rx) = std::sync::mpsc::channel();
+        // `slot_ui` 的画布是线程局部的：新线程默认拿到 720×480。而这一批贴图
+        // 里有按画布宽高算的东西（快捷菜单卡宽、街机柜的信息卡），640×480 的
+        // 面板上会按 720 算出 672 宽，右边 80px 直接冲出屏幕。画出画布之前必须
+        // 把画布带进线程。
+        let canvas = slot_ui::canvas();
         let spawned = std::thread::Builder::new()
             .name("slot-ui-faces".into())
             .spawn(move || {
-                let _ = tx.send((generation, UiFaces::build(lang)));
+                let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
         match spawned {
             Ok(_) => Some(rx),
@@ -1661,7 +1682,7 @@ impl Frontend {
                 self.session.app_mut().set_collection_backdrop(kind, None);
                 continue;
             };
-            let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+            let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
             self.session.app_mut().set_collection_backdrop(kind, Some(id));
         }
     }
@@ -1680,15 +1701,17 @@ impl Frontend {
             return;
         };
         crate::boot_time::mark("wallpaper decoded");
-        let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+        let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
         self.session.app_mut().set_wallpaper(id);
     }
 
     pub fn upload_bezel(&mut self, compositor: &mut Compositor, panel: (u32, u32)) {
-        if !slot_gfx::framed(panel) {
+        // 原生画布不需要旧遮罩：那张图是按 640×427 的屏幕窗口做的，叠上去会
+        // 盖住底部 53px。它只剩"非原生 + 4:3"的兼容路径在用。
+        if !slot_gfx::framed(panel) || slot_ui::canvas().is_native(panel) {
             return;
         }
-        slot_ui::set_shelf_slack((OUT_W * panel.1 / panel.0).saturating_sub(OUT_H) as f32);
+        slot_ui::set_shelf_slack((slot_ui::out_w() * panel.1 / panel.0).saturating_sub(slot_ui::out_h()) as f32);
         let Some(path) = self
             .session
             .app()
@@ -2773,11 +2796,11 @@ impl Frontend {
                     let loaded = root
                         .map(|root| root.join("Overlay").join(dir).join(&name))
                         .filter(|path| path.is_file())
-                        .and_then(|path| bezel_face(&path, OUT_W, OUT_H).map(|rgba| (path, rgba)));
+                        .and_then(|path| bezel_face(&path, slot_ui::out_w(), slot_ui::out_h()).map(|rgba| (path, rgba)));
                     match loaded {
                         Some((path, rgba)) => {
                             self.fc_mask_tex =
-                                Some(compositor.create_texture(OUT_W, OUT_H, &rgba));
+                                Some(compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba));
                             self.fc_mask_tex_name = Some(key);
                             self.fc_mask_missing = false;
                             eprintln!("slot: {dir} mask {}", path.display());
@@ -2840,6 +2863,46 @@ impl Frontend {
                 .app_mut()
                 .set_sfc_mask_value(Some((tex, face.w, face.h)));
         }
+        let label = self.session.app().mask_label_for(CartPlatform::Gba);
+        if self.gba_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.gba_mask_value_tex = Some(tex);
+            self.gba_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_gba_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Md);
+        if self.md_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.md_mask_value_tex = Some(tex);
+            self.md_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_md_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Arcade);
+        if self.arcade_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.arcade_mask_value_tex = Some(tex);
+            self.arcade_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_arcade_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Neogeo);
+        if self.neogeo_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.neogeo_mask_value_tex = Some(tex);
+            self.neogeo_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_neogeo_mask_value(Some((tex, face.w, face.h)));
+        }
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
@@ -2858,6 +2921,8 @@ impl Frontend {
         // A TATE core (FBNeo) names its turn while loading; publish it before the
         // canvas/picture rects below are derived from it.
         self.session.sync_core_rotation();
+        // 核心本轮实际交出的画面尺寸：街机画布比板子的分辨率大，补边要裁掉。
+        self.session.sync_core_picture();
         // The canvas the picture is composited into: the Advance's 240x160, or a
         // Famicom's 256x224. It has to be told before the picture/source rects
         // are, because those are ratios of *this* canvas and the pipeline sizes
@@ -2867,11 +2932,14 @@ impl Frontend {
         compositor.set_blue_light(self.session.app().blue_light());
         compositor.set_picture(self.session.app().picture_rect());
         compositor.set_screen_fit(self.session.app().picture_fit());
+        compositor.set_fit_from_picture(self.session.app().picture_from_picture());
+        compositor.set_fit_aspect(self.session.app().picture_aspect());
         compositor.set_screen_effect(match self.session.app().screen_shader() {
             slot_store::Shader::Off => ScreenEffect::None,
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,
             slot_store::Shader::Grid => ScreenEffect::Grid,
             slot_store::Shader::Dot => ScreenEffect::Dot,
+            slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
         });
@@ -3049,7 +3117,7 @@ impl Frontend {
                     let y = crate::app::TRANSFER_HEADER_Y
                         + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
-                        x: (OUT_W as f32 - w) / 2.0,
+                        x: (slot_ui::out_w() as f32 - w) / 2.0,
                         y: y.round(),
                         w,
                         h,
@@ -3341,8 +3409,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3363,8 +3431,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3504,7 +3572,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some(face) = face else {
             return;
         };
-        let x = (slot_gfx::OUT_W as f32 - face.w as f32) / 2.0;
+        let x = (slot_ui::out_w() as f32 - face.w as f32) / 2.0;
         self.draws.push(Draw::Tex {
             x,
             y: top,
@@ -3539,8 +3607,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3578,8 +3646,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3617,8 +3685,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3687,8 +3755,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3757,8 +3825,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3805,8 +3873,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3831,8 +3899,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3905,7 +3973,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     panel_key.3,
                 );
                 upload(compositor, &mut self.keyboard_panel_tex, panel);
-                self.keyboard_panel_size = (720, 480);
+                self.keyboard_panel_size = (slot_ui::out_w(), slot_ui::out_h());
                 self.keyboard_panel_shown = Some(panel_key);
             }
             if self.keyboard_selection_shown.as_ref() != Some(&selection_key) {
@@ -3946,7 +4014,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 });
             }
             if let Some(tex) = self.keyboard_input_tex {
-                let (ix, iy) = slot_ui::keyboard::INPUT_POS;
+                let (ix, iy) = slot_ui::keyboard::input_pos();
                 self.draws.push(Draw::Tex {
                     x: ix,
                     y: iy,
@@ -4009,8 +4077,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -4195,8 +4263,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -4720,6 +4788,16 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
             (tex, f.w)
         })
         .collect()
+}
+
+/// 为一块画布构建整套 UI 贴图。
+///
+/// 贴图尺寸取决于画布（快捷菜单卡宽按 `row_w()`、街机柜信息卡按画面比例…），
+/// 而 `slot_ui` 的画布是线程局部的——所以这里显式把画布带进来，后台线程和
+/// 主线程走同一条路，谁也不会拿到默认的 720×480。
+fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
+    slot_ui::set_canvas(canvas);
+    UiFaces::build(lang)
 }
 
 struct UiFaces {
@@ -5672,6 +5750,31 @@ mod faces_lang_tests {
         state.abandon();
         assert!(!state.is_building());
         assert!(state.want(Language::EnUs).is_some(), "a retry must be possible");
+    }
+
+    /// 贴图必须按**设备画布**构建，后台线程也一样。
+    ///
+    /// 快捷菜单卡宽来自 `row_w()`（画布宽 − 48）。画布是线程局部状态，新线程
+    /// 默认拿 720×480，所以在 640×480 的 35XXSP 上卡宽被算成 672，右边 80px
+    /// 直接冲出屏幕——系统页的数值列、街机柜的信息卡都会被切掉。
+    #[test]
+    fn ui_faces_follow_the_canvas_even_on_a_worker_thread() {
+        for canvas in [
+            slot_ui::Canvas::WIDE,
+            slot_ui::Canvas::STANDARD,
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 768, slot_gfx::Class::Standard),
+        ] {
+            let handle =
+                std::thread::spawn(move || build_ui_faces(Language::ZhCn, canvas));
+            let faces = handle.join().expect("the face thread panicked");
+            let want = (canvas.w() - 48) as u32;
+            assert_eq!(
+                faces.quick_cards[0].w, want,
+                "{canvas}: the quick-menu card was sized for another canvas"
+            );
+            assert_eq!(faces.quick_cards[1].w, want, "{canvas}: selected card");
+        }
     }
 
     #[test]

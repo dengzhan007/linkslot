@@ -120,13 +120,13 @@ fn launch_plan_always_gives_the_core_a_bios_dir() {
 
 // ---------------------------------------------------------------- ③ launch_plan：canvas
 
-/// canvas 取自机台表：Arcade 384×224、NeoGeo 320×224。
+/// canvas 取自机台表：Arcade 512×256（要装得下 448 宽的 PGM 板子）、NeoGeo 320×224。
 #[test]
 fn launch_plan_uses_the_machine_table_canvas() {
     let root = Path::new("/card");
     assert_eq!(
         launch_plan(root, Platform::Arcade, "sf2", "").canvas,
-        (384, 224)
+        (512, 256)
     );
     assert_eq!(
         launch_plan(root, Platform::Neogeo, "mslug", "").canvas,

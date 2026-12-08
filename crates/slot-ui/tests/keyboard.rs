@@ -1,5 +1,5 @@
 use slot_ui::keyboard::{
-    input_line, panel, row_rect, rows, Cursor, Key, INPUT_H, INPUT_POS, INPUT_W, LAYOUT_COUNT,
+    input_line, input_pos, input_w, panel, row_rect, rows, Cursor, Key, INPUT_H, LAYOUT_COUNT,
 };
 use slot_ui::switch_style as sw;
 
@@ -381,7 +381,7 @@ fn every_key_has_a_cap_inside_the_screen_and_caps_do_not_overlap() {
                 assert!(x + w <= W as f32, "{layout}/{row}/{col} ends off-screen");
                 assert!(y + h <= H as f32, "{layout}/{row}/{col} ends off-screen");
                 assert!(
-                    y >= INPUT_POS.1 + INPUT_H as f32,
+                    y >= input_pos().1 + INPUT_H as f32,
                     "{layout}/{row}/{col} overlaps the input band"
                 );
                 if let Some(right) = previous_right {
@@ -436,10 +436,10 @@ fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
             "layout {layout} panel is translucent"
         );
         assert_eq!(pixel(&f, W - 1, H - 1)[3], 255);
-        let x0 = INPUT_POS.0 as u32;
-        let y0 = INPUT_POS.1 as u32;
+        let x0 = input_pos().0 as u32;
+        let y0 = input_pos().1 as u32;
         for y in y0..y0 + INPUT_H {
-            for x in x0..x0 + INPUT_W {
+            for x in x0..x0 + input_w() {
                 assert_eq!(
                     pixel(&f, x, y),
                     sw::bg(),
@@ -469,9 +469,9 @@ fn a_panel_is_a_full_screen_face_with_a_blank_input_band() {
 
 #[test]
 fn the_input_line_shows_the_field_and_masks_passwords() {
-    assert!(INPUT_POS.0 + INPUT_W as f32 <= W as f32);
+    assert!(input_pos().0 + input_w() as f32 <= W as f32);
     let plain = input_line("hunter2", false, None);
-    assert_eq!((plain.w, plain.h), (INPUT_W, INPUT_H));
+    assert_eq!((plain.w, plain.h), (input_w(), INPUT_H));
     assert!(has_ink(&plain), "the text is not drawn");
     assert_eq!(
         pixel(&plain, 0, 0)[3],
@@ -570,7 +570,7 @@ fn the_keys_are_flat_caps_and_the_selected_one_is_white() {
 #[test]
 fn the_input_line_is_a_rounded_switch_field() {
     let plain = input_line("abc", false, None);
-    assert_eq!((plain.w, plain.h), (INPUT_W, INPUT_H));
+    assert_eq!((plain.w, plain.h), (input_w(), INPUT_H));
     assert_eq!(
         pixel(&plain, 0, 0)[3],
         0,

@@ -1,8 +1,9 @@
+use crate::canvas::Canvas;
 use crate::lcd3x::ScreenEffect;
 use crate::power::screen_brightness;
 use crate::quad::Quad;
 use crate::shaders::{GAME_FRAG, RECT_VERT};
-use crate::surface::{GfxError, OUT_H, OUT_W};
+use crate::surface::GfxError;
 
 pub const WHOLE_TEXTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
@@ -17,6 +18,7 @@ pub struct GamePass {
     src_w: u32,
     src_h: u32,
     scale: u32,
+    canvas: Canvas,
     u_rect: gl::types::GLint,
     u_bright: gl::types::GLint,
     u_uv: gl::types::GLint,
@@ -32,12 +34,17 @@ pub struct GamePass {
     power: f32,
     src: [f32; 4],
     fit: bool,
+    /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上要这个）。
+    fit_from_picture: bool,
+    /// Fit to a display aspect (4:3 for FC/SFC/MD) instead of the source pixel
+    /// aspect.  `None` keeps the historical source-aspect fit.
+    fit_aspect: Option<f32>,
     /// 街机开局/大屏模式：把整幅游戏画到指定输出矩形（x,y,w,h）。
     target: Option<[f32; 4]>,
 }
 
 impl GamePass {
-    pub fn new() -> Result<Self, GfxError> {
+    pub fn new(canvas: Canvas) -> Result<Self, GfxError> {
         let prog = crate::shaders::program(RECT_VERT, GAME_FRAG)?;
         let (src_w, src_h) = (DEFAULT_SRC_W, DEFAULT_SRC_H);
         let game = crate::gl::texture(src_w, src_h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
@@ -60,8 +67,8 @@ impl GamePass {
             );
             gl::Uniform2f(
                 crate::gl::uniform_location(prog, "u_target"),
-                OUT_W as f32,
-                OUT_H as f32,
+                canvas.w() as f32,
+                canvas.h() as f32,
             );
             u_rect = crate::gl::uniform_location(prog, "u_rect");
             u_bright = crate::gl::uniform_location(prog, "u_bright");
@@ -78,7 +85,7 @@ impl GamePass {
             game,
             src_w,
             src_h,
-            scale: crate::system::scale_for(src_w, src_h),
+            scale: crate::system::scale_for(canvas, src_w, src_h),
             u_rect,
             u_bright,
             u_uv,
@@ -86,6 +93,7 @@ impl GamePass {
             u_paper_size,
             u_fbo,
             fbo_scale: [1.0, 1.0],
+            canvas,
             u_pic,
             pic: WHOLE_TEXTURE,
             paper,
@@ -94,6 +102,8 @@ impl GamePass {
             power: 1.0,
             src: WHOLE_TEXTURE,
             fit: false,
+            fit_aspect: None,
+            fit_from_picture: false,
             target: None,
         })
     }
@@ -110,7 +120,7 @@ impl GamePass {
         self.game = game;
         self.src_w = w;
         self.src_h = h;
-        self.scale = crate::system::scale_for(w, h);
+        self.scale = crate::system::scale_for(self.canvas, w, h);
         // four-pass 的中间帧缓冲也是按旧画布建的，必须让它下次按新尺寸重建，
         // 否则新机种会被裁进旧 FBO。
         self.four_pass = std::cell::OnceCell::new();
@@ -160,7 +170,7 @@ impl GamePass {
 
     /// Draw the whole game into this output rectangle. `None` restores the
     /// normal full-screen layout. The arcade launch uses this to grow the CRT
-    /// into the 600×450 game frame without re-uploading frames.
+    /// into the arcade game frame without re-uploading frames.
     pub fn set_target_rect(&mut self, rect: Option<[f32; 4]>) {
         self.target = rect;
     }
@@ -168,6 +178,20 @@ impl GamePass {
     /// Keep the source aspect while filling the screen height (SFC/FC L1).
     pub fn set_fit(&mut self, fit: bool) {
         self.fit = fit;
+    }
+
+    /// Fit to a fixed display aspect (e.g. 4:3) instead of the source aspect.
+    pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
+        self.fit_aspect = aspect;
+    }
+
+    /// 目标矩形按裁剪后的画面算，而不是按核心帧算。
+    ///
+    /// GB/GBC 的核心帧是 240×160，画面只有中间的 160×144。Wide 画幅上
+    /// "裁掉补边再拉伸"是既定行为（不能动）；新画幅要保比铺满，就必须让
+    /// 目标矩形跟着画面尺寸走。
+    pub fn set_fit_from_picture(&mut self, on: bool) {
+        self.fit_from_picture = on;
     }
 
     /// 上载一帧 xrgb8888：h 行、每行 w 个像素、行内紧排（stride = w * 4）。
@@ -222,24 +246,40 @@ impl GamePass {
     }
 
     fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4]) {
+        // GB/GBC 的帧比画面大：新画幅要按画面算目标矩形，才能保比铺满。
+        let (fit_w, fit_h) = if self.fit_from_picture {
+            (
+                (self.src[2] * self.src_w as f32).round().max(1.0) as u32,
+                (self.src[3] * self.src_h as f32).round().max(1.0) as u32,
+            )
+        } else {
+            (self.src_w, self.src_h)
+        };
         let (x, y, w, h) = if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
         } else if self.fit {
-            crate::power::screen_rect_fit(self.src_w, self.src_h, self.power)
+            match self.fit_aspect {
+                Some(aspect) => crate::power::screen_rect_aspect(self.canvas, aspect, self.power),
+                None => crate::power::screen_rect_fit(self.canvas, fit_w, fit_h, self.power),
+            }
         } else {
-            crate::power::screen_rect(self.src_w, self.src_h, self.power)
+            crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };
         if self.effect == ScreenEffect::FourPass && self.power > 0.0 {
             let chain = self.four_pass.get_or_init(|| {
                 eprintln!("slot: four-pass: initializing on first use");
-                crate::four_pass::FourPass::new(self.src_w, self.src_h).map_err(|err| {
-                    let message = err.to_string();
-                    eprintln!("slot: four-pass: unavailable; using unfiltered picture: {message}");
-                    message
-                })
+                crate::four_pass::FourPass::new(self.canvas, self.src_w, self.src_h).map_err(
+                    |err| {
+                        let message = err.to_string();
+                        eprintln!(
+                            "slot: four-pass: unavailable; using unfiltered picture: {message}"
+                        );
+                        message
+                    },
+                )
             });
             if let Ok(chain) = chain {
-                chain.draw(tex, src, [x,y,w,h], screen_brightness(self.power));
+                chain.draw(tex, src, [x, y, w, h], screen_brightness(self.power));
                 return;
             }
         }
@@ -248,7 +288,11 @@ impl GamePass {
             gl::Uniform4f(self.u_rect, x, y, w, h);
             gl::Uniform4f(self.u_uv, src[0], src[1], src[2], src[3]);
             gl::Uniform1f(self.u_bright, screen_brightness(self.power));
-            let mode = if self.effect == ScreenEffect::FourPass { 0.0 } else { self.effect.mode() };
+            let mode = if self.effect == ScreenEffect::FourPass {
+                0.0
+            } else {
+                self.effect.mode()
+            };
             gl::Uniform1f(self.u_mode, mode);
             gl::Uniform1f(self.u_paper_size, self.paper_size);
             gl::Uniform2f(self.u_fbo, self.fbo_scale[0], self.fbo_scale[1]);

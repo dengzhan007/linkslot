@@ -5,7 +5,6 @@ use std::sync::{Mutex, OnceLock};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use slot_gfx::{OUT_H, OUT_W};
 use slot_i18n::Language;
 use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
@@ -48,6 +47,7 @@ use crate::link_start::{
     RoomStarter,
 };
 use crate::linkcfg;
+use crate::picture_aspect::ConsoleAspect;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
 use crate::rom_index::RomIndex;
@@ -66,6 +66,145 @@ use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 const LINK_REARM_LIMIT: u8 = 5;
 
 /// Backoff before the next host arm: 500 ms doubling to 8 s.
+/// Move a draw by `dy` (used to centre a 480-tall composition on a taller canvas).
+fn shifted_draw(draw: Draw, dy: f32) -> Draw {
+    match draw {
+        Draw::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour,
+        } => Draw::Rect {
+            x,
+            y: y + dy,
+            w,
+            h,
+            colour,
+        },
+        Draw::Tex {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+        } => Draw::Tex {
+            x,
+            y: y + dy,
+            w,
+            h,
+            tex,
+            alpha,
+        },
+        Draw::Turned {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+            turn,
+        } => Draw::Turned {
+            x,
+            y: y + dy,
+            w,
+            h,
+            tex,
+            alpha,
+            turn,
+        },
+        other => other,
+    }
+}
+
+/// 街机游戏的画面矩形：街机柜是 4:3 的 CRT，所以画面按 4:3 铺。
+///
+/// 三种画幅都取"能塞进画布的最大 4:3 矩形"：640×480 正好整屏，720×720 是
+/// 720×540 上下留边，720×480 是 640×480 左右留边——每块屏都只在一根轴上留黑。
+/// （720×480 以前用历史值 600×450，四边都有黑边，2026-12-07 按"最大化利用
+/// 屏幕"的用户口径改掉了。）
+pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
+    let w = canvas_w.min(canvas_h * 4.0 / 3.0);
+    let h = w * 3.0 / 4.0;
+    [
+        ((canvas_w - w) / 2.0).round(),
+        ((canvas_h - h) / 2.0).round(),
+        w,
+        h,
+    ]
+}
+
+/// 主机（FC/SFC/MD）在 CRT 上是 4:3：非 Wide 画幅按这个比例铺满。
+///
+/// 玩家可以在 Web 设置里改成「按源像素」（FC/SFC 的 256×224 = 8:7），
+/// 见 [`crate::picture_aspect`]；`aspect` 就是那个选择。
+/// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
+/// 某机种在给定画布上的画面矩形（画布像素、左上角原点），给 Web 遮罩预览用。
+///
+/// 遮罩是**按机种**做的，所以这里用"这块画布的默认视频模式"代表该机种，
+/// 判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
+/// [`App::picture_from_picture`] 完全一致——以前 Web 端自己写死一张比例表，
+/// FC 按 8:7 画虚线，实机默认是 4:3，遮罩就对不上了。
+pub fn machine_picture_rect(
+    canvas: slot_gfx::Canvas,
+    platform: Platform,
+    aspect: ConsoleAspect,
+) -> (f32, f32, f32, f32) {
+    // 街机 / NeoGeo 的画面就是柜子屏幕上那块 4:3 的 CRT，不吃 `frame()` 的补边。
+    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+        let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
+        let top = canvas.h() as f32 - (r[1] + r[3]);
+        return (r[0], top, r[2], r[3]);
+    }
+    let mode = VideoMode::default_for(canvas);
+    let legacy = canvas.is_legacy_wide();
+    let stretch = mode == VideoMode::Stretch;
+    let fit = match platform {
+        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Fc | Platform::Sfc | Platform::Md => stretch,
+        Platform::Gba | Platform::Gb | Platform::Gbc => !legacy && stretch,
+    };
+    let (fw, fh) = platform.frame();
+    let (pw, ph) = platform.picture();
+    let from_picture = !legacy && stretch && matches!(platform, Platform::Gb | Platform::Gbc);
+    let (fit_w, fit_h) = if from_picture { (pw, ph) } else { (fw, fh) };
+    let wanted = if !legacy && stretch && matches!(platform, Platform::Fc | Platform::Sfc | Platform::Md)
+    {
+        aspect.aspect()
+    } else {
+        None
+    };
+    let (x, y, w, h) = if !fit {
+        slot_gfx::screen_rect_integer(canvas, fw, fh, 1.0)
+    } else if let Some(wanted) = wanted {
+        slot_gfx::screen_rect_aspect(canvas, wanted, 1.0)
+    } else {
+        slot_gfx::screen_rect_fit(canvas, fit_w, fit_h, 1.0)
+    };
+    // `screen_rect*` 用的是 GL 坐标（y 从底边数），预览用左上角原点。
+    let top = canvas.h() as f32 - (y + h);
+    (x, top, w, h)
+}
+
+fn picture_aspect_for(
+    legacy_wide: bool,
+    platform: Platform,
+    mode: VideoMode,
+    aspect: ConsoleAspect,
+) -> Option<f32> {
+    // 只有 720×480 的历史基线不套 4:3；同比例但更大的 3:2 面板按新画幅处理。
+    if legacy_wide || mode != VideoMode::Stretch {
+        return None;
+    }
+    match platform {
+        Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
+        // 这几个的画面本来就是方块像素、或者画布就是画面：不套 4:3。
+        // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
+        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
+    }
+}
+
 fn link_rearm_delay(fails: u8) -> Millis {
     500u64 << (fails.saturating_sub(1).min(4))
 }
@@ -1220,8 +1359,8 @@ fn transform_intro_draws(
     target: (f32, f32, f32, f32),
     alpha: f32,
 ) -> Vec<Draw> {
-    let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-    let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+    let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+    let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
     let (tx, ty, tw, th) = target;
     let sx = tw / INTRO_PLATE_W;
     let sy = th / INTRO_PLATE_H;
@@ -1816,7 +1955,7 @@ fn guide_text_page(text: &str) -> Option<GuidePage> {
     let lines = slot_ui::text::wrap_paragraphs(
         text,
         slot_ui::guide::TEXT_PX,
-        slot_ui::guide::TEXT_W,
+        slot_ui::guide::text_w(),
     );
     (!lines.is_empty()).then_some(GuidePage::Text(lines))
 }
@@ -2438,6 +2577,10 @@ pub struct App {
     colour_pending: Option<bool>,
     palette_live: bool,
     palette_pending: Option<GbPalette>,
+    /// 开局时按卡带头记下的「这张卡能不能用 DMG 色板」。
+    /// 快捷菜单打开时 `phase` 已经不是 `Playing`，`seated_cart()` 也查不到，
+    /// 所以这个判断必须提前存下来。
+    palette_capable: bool,
     link_player: Option<u8>,
     /// Two pads on every machine except a Famicom four-pad room.
     link_capacity: LinkCapacity,
@@ -2483,7 +2626,8 @@ pub struct App {
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
-    /// Every Overlay/{FC,GB,GBC,SFC}/*.png on the card, sorted; index 0 is 无.
+    /// Every Overlay/{GBA,GB,GBC,FC,SFC,MD}/*.png on the card, sorted; index 0
+    /// is 无.
     fc_masks: Vec<String>,
     fc_mask_index: usize,
     gb_masks: Vec<String>,
@@ -2492,11 +2636,23 @@ pub struct App {
     gbc_mask_index: usize,
     sfc_masks: Vec<String>,
     sfc_mask_index: usize,
-    /// File names drawn in the four mask rows (dynamic faces).
+    gba_masks: Vec<String>,
+    gba_mask_index: usize,
+    md_masks: Vec<String>,
+    md_mask_index: usize,
+    arcade_masks: Vec<String>,
+    arcade_mask_index: usize,
+    neogeo_masks: Vec<String>,
+    neogeo_mask_index: usize,
+    /// File names drawn in the mask rows (dynamic faces).
     fc_mask_value: Option<(TexId, u32, u32)>,
     gb_mask_value: Option<(TexId, u32, u32)>,
     gbc_mask_value: Option<(TexId, u32, u32)>,
     sfc_mask_value: Option<(TexId, u32, u32)>,
+    gba_mask_value: Option<(TexId, u32, u32)>,
+    md_mask_value: Option<(TexId, u32, u32)>,
+    arcade_mask_value: Option<(TexId, u32, u32)>,
+    neogeo_mask_value: Option<(TexId, u32, u32)>,
     /// The marker the previous run left behind when it died mid-game or while
     /// linked; `Some` means this boot follows an unclean exit.
     previous_run_note: Option<String>,
@@ -2602,6 +2758,13 @@ pub struct App {
     /// FBNeo 用 1/3 表示竖板（3 是镜像的那一半），这是**唯一**按板给出的
     /// 方向信号；DAT 只作为核心还没加载时的回退。
     core_rotation: Option<u32>,
+    /// 核心这一局真正交出的画面尺寸（不含 wrapper 补在机种画布上的黑边）。
+    /// `None` = 还没有帧，按整幅画布铺。街机柜的画布是 512×256（要装得下
+    /// 448×224 的 PGM 板子），比板子大的部分是补边，铺屏时要按这里裁掉。
+    core_picture: Option<(u32, u32)>,
+    /// 主机画面（FC/SFC/MD）铺屏用的比例：CRT 的 4:3 或按源像素。
+    /// 卡上 `linkSlot/Config/picture_aspect.txt`，开局时读一次（Web 设置写它）。
+    console_aspect: ConsoleAspect,
     /// 主界面底栏提示。
     arcade_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 主界面右下角那枚状态标签的另一个版本：服务门里关掉免费游玩时显示「投币游玩」。
@@ -3411,6 +3574,7 @@ impl App {
             colour_pending: None,
             palette_live: false,
             palette_pending: None,
+            palette_capable: false,
             link_player: None,
             link_capacity: LinkCapacity::Two,
             host_link_hint: None,
@@ -3447,10 +3611,22 @@ impl App {
             gbc_mask_index: 0,
             sfc_masks: Vec::new(),
             sfc_mask_index: 0,
+            gba_masks: Vec::new(),
+            gba_mask_index: 0,
+            md_masks: Vec::new(),
+            md_mask_index: 0,
+            arcade_masks: Vec::new(),
+            arcade_mask_index: 0,
+            neogeo_masks: Vec::new(),
+            neogeo_mask_index: 0,
             fc_mask_value: None,
             gb_mask_value: None,
             gbc_mask_value: None,
             sfc_mask_value: None,
+            gba_mask_value: None,
+            md_mask_value: None,
+            arcade_mask_value: None,
+            neogeo_mask_value: None,
             previous_run_note: None,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
@@ -3515,6 +3691,8 @@ impl App {
             arcade_coin_until: 0,
             arcade_coin_down: false,
             core_rotation: None,
+            core_picture: None,
+            console_aspect: ConsoleAspect::default(),
             arcade_legend: (Vec::new(), Vec::new()),
             arcade_legend_paid: Vec::new(),
             arcade_intro_legend: (Vec::new(), Vec::new()),
@@ -5950,7 +6128,7 @@ impl App {
         let fade = (elapsed as f32 / 180.0).min(1.0)
             * ((ARCADE_PLAQUE_MS - elapsed) as f32 / 400.0).min(1.0);
         let alpha = fade.clamp(0.0, 1.0);
-        let plate = slot_ui::cabinet::Rect::new(16.0, OUT_H as f32 - 62.0, 268.0, 46.0);
+        let plate = slot_ui::cabinet::Rect::new(16.0, slot_ui::out_h() as f32 - 62.0, 268.0, 46.0);
         let surface = switch_colour(slot_ui::switch_style::surface());
         out.push(Draw::Rect {
             x: plate.x,
@@ -6847,6 +7025,10 @@ impl App {
             QuickRow::GbMask => Some(QuickValue::flag(self.gb_mask_index > 0)),
             QuickRow::GbcMask => Some(QuickValue::flag(self.gbc_mask_index > 0)),
             QuickRow::SfcMask => Some(QuickValue::flag(self.sfc_mask_index > 0)),
+            QuickRow::GbaMask => Some(QuickValue::flag(self.gba_mask_index > 0)),
+            QuickRow::MdMask => Some(QuickValue::flag(self.md_mask_index > 0)),
+            QuickRow::ArcadeMask => Some(QuickValue::flag(self.arcade_mask_index > 0)),
+            QuickRow::NeogeoMask => Some(QuickValue::flag(self.neogeo_mask_index > 0)),
             QuickRow::SplitLink => None,
             QuickRow::ShortcutReset => None,
             QuickRow::Shortcuts | QuickRow::DateTime | QuickRow::Mods | QuickRow::ButtonSettings
@@ -7093,6 +7275,22 @@ impl App {
         self.sfc_mask_value = value;
     }
 
+    pub fn set_gba_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.gba_mask_value = value;
+    }
+
+    pub fn set_md_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.md_mask_value = value;
+    }
+
+    pub fn set_arcade_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.arcade_mask_value = value;
+    }
+
+    pub fn set_neogeo_mask_value(&mut self, value: Option<(TexId, u32, u32)>) {
+        self.neogeo_mask_value = value;
+    }
+
     pub fn fc_mask_value(&self) -> Option<(TexId, u32, u32)> {
         self.fc_mask_value
     }
@@ -7109,6 +7307,22 @@ impl App {
         self.sfc_mask_value
     }
 
+    pub fn gba_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.gba_mask_value
+    }
+
+    pub fn md_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.md_mask_value
+    }
+
+    pub fn arcade_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.arcade_mask_value
+    }
+
+    pub fn neogeo_mask_value(&self) -> Option<(TexId, u32, u32)> {
+        self.neogeo_mask_value
+    }
+
     /// Directory below `Overlay/` for a mask-capable machine.
     pub fn mask_dir(platform: Platform) -> Option<&'static str> {
         match platform {
@@ -7116,11 +7330,12 @@ impl App {
             Platform::Gb => Some("GB"),
             Platform::Gbc => Some("GBC"),
             Platform::Sfc => Some("SFC"),
-            Platform::Md => None,
-            Platform::Gba => None,
-            // TODO(phase 5): 街机 / NeoGeo 的"叠加层"是柜子的 CRT 玻璃框，
-            // 与这里的 Overlay 遮罩不是一回事；先声明为 none。
-            Platform::Arcade | Platform::Neogeo => None,
+            Platform::Gba => Some("GBA"),
+            Platform::Md => Some("MD"),
+            // 街机和 NeoGeo 也有遮罩（CRT 玻璃框一类），目录名与机种目录一致；
+            // 只有装了街机平台包才可能有可选项，没装时扫描结果为空。
+            Platform::Arcade => Some("ARCADE"),
+            Platform::Neogeo => Some("NEOGEO"),
         }
     }
 
@@ -7134,13 +7349,15 @@ impl App {
             Platform::Gb => Some((&self.gb_masks, self.gb_mask_index)),
             Platform::Gbc => Some((&self.gbc_masks, self.gbc_mask_index)),
             Platform::Sfc => Some((&self.sfc_masks, self.sfc_mask_index)),
-            Platform::Md => None,
-            Platform::Gba => None,
-            Platform::Arcade | Platform::Neogeo => None,
+            Platform::Gba => Some((&self.gba_masks, self.gba_mask_index)),
+            Platform::Md => Some((&self.md_masks, self.md_mask_index)),
+            Platform::Arcade => Some((&self.arcade_masks, self.arcade_mask_index)),
+            Platform::Neogeo => Some((&self.neogeo_masks, self.neogeo_mask_index)),
         }
     }
 
-    /// Re-read Overlay/{FC,GB,GBC,SFC}/*.png and resolve each saved selection.
+    /// Re-read Overlay/{GBA,GB,GBC,FC,SFC,MD}/*.png and resolve each saved
+    /// selection.
     pub fn refresh_masks(&mut self) {
         let root = self.root.clone();
         let scan = |dir: &str| {
@@ -7152,10 +7369,20 @@ impl App {
         self.gb_masks = scan("GB");
         self.gbc_masks = scan("GBC");
         self.sfc_masks = scan("SFC");
+        self.gba_masks = scan("GBA");
+        self.md_masks = scan("MD");
+        self.arcade_masks = scan("ARCADE");
+        self.neogeo_masks = scan("NEOGEO");
         self.fc_mask_index = resolve_mask_index(&self.fc_masks, self.state.fc_mask.as_deref());
         self.gb_mask_index = resolve_mask_index(&self.gb_masks, self.state.gb_mask.as_deref());
         self.gbc_mask_index = resolve_mask_index(&self.gbc_masks, self.state.gbc_mask.as_deref());
         self.sfc_mask_index = resolve_mask_index(&self.sfc_masks, self.state.sfc_mask.as_deref());
+        self.gba_mask_index = resolve_mask_index(&self.gba_masks, self.state.gba_mask.as_deref());
+        self.md_mask_index = resolve_mask_index(&self.md_masks, self.state.md_mask.as_deref());
+        self.arcade_mask_index =
+            resolve_mask_index(&self.arcade_masks, self.state.arcade_mask.as_deref());
+        self.neogeo_mask_index =
+            resolve_mask_index(&self.neogeo_masks, self.state.neogeo_mask.as_deref());
     }
 
     /// Compatibility wrapper for the FC mask tests.
@@ -7191,7 +7418,22 @@ impl App {
                 self.sfc_mask_index = next;
                 self.state.sfc_mask = name;
             }
-            Platform::Md | Platform::Gba | Platform::Arcade | Platform::Neogeo => {}
+            Platform::Gba => {
+                self.gba_mask_index = next;
+                self.state.gba_mask = name;
+            }
+            Platform::Md => {
+                self.md_mask_index = next;
+                self.state.md_mask = name;
+            }
+            Platform::Arcade => {
+                self.arcade_mask_index = next;
+                self.state.arcade_mask = name;
+            }
+            Platform::Neogeo => {
+                self.neogeo_mask_index = next;
+                self.state.neogeo_mask = name;
+            }
         }
     }
 
@@ -7836,11 +8078,55 @@ impl App {
 
     pub fn source_rect(&self) -> [f32; 4] {
         if self.tate() {
-            // The crop table is authored against the landscape canvas; a turned
-            // picture is shown whole instead of being sliced by it.
+            // 转过的画面：wrapper 补的边**跟着一起转**，裁切矩形要在转向后的
+            // 纹理坐标里表达（x/y 与 w/h 互换）。不裁的话，竖板会把自己缩进
+            // 那圈补边里——1941 在 1:1 屏上只占 44% 宽就是这个问题。
+            if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+                let (fw, fh) = self.frame_size(); // 已互换：(256, 512)
+                let [x, y, w, h] = self.arcade_crop(fh, fw); // 补边按转前的画布补
+                return [y, x, h, w];
+            }
             return [0.0, 0.0, 1.0, 1.0];
         }
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            return self.arcade_source_rect();
+        }
         video_mode::source_rect(self.platform, self.video_mode)
+    }
+
+    /// 街机 / NeoGeo：裁掉 wrapper 补在机种画布两侧的黑边，只留核心交出来的画面。
+    ///
+    /// 画布是 512×256，板子从 320×224（Konami）到 448×224（PGM）不等，wrapper
+    /// 会居中补齐。三条路都不对：按 `picture()`（PCB 贴纸 240×163）裁会切掉 HUD；
+    /// 整幅直通会把带补边的画布压进 4:3，画面被压窄。按核心上报的尺寸裁补边，
+    /// 画面既完整又是 CRT 的比例。
+    fn arcade_source_rect(&self) -> [f32; 4] {
+        let (fw, fh) = self.frame_size();
+        self.arcade_crop(fw, fh)
+    }
+
+    /// 以 `(fw, fh)` 为纹理尺寸裁掉 wrapper 补的边。
+    ///
+    /// 单独拆出来是因为竖屏板子的 `frame_size()` 已经是转过之后的尺寸，而
+    /// 补边是在转之前按柜子画布补的。
+    fn arcade_crop(&self, fw: u32, fh: u32) -> [f32; 4] {
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        let Some((w, h)) = self.core_picture else {
+            return whole;
+        };
+        // 比画布大的帧由 wrapper 自己裁过了；0 是还没有帧。
+        if w == 0 || h == 0 || w > fw || h > fh || (w == fw && h == fh) {
+            return whole;
+        }
+        // 与 wrapper 的 `ox = (canvas_w - cols) / 2` 一致。
+        let x = (fw - w) / 2;
+        let y = (fh - h) / 2;
+        [
+            x as f32 / fw as f32,
+            y as f32 / fh as f32,
+            w as f32 / fw as f32,
+            h as f32 / fh as f32,
+        ]
     }
 
     /// L1's "fill the height" mode for the 8:7 machines. It keeps the picture's
@@ -7850,14 +8136,51 @@ impl App {
     /// Arcade / NeoGeo always fill: their canvases are not integer multiples of
     /// the screen (a 384x224 board at 1x left a black frame on all four sides),
     /// and the cabinet bezel is meant to cover the side margins.
+    ///
+    /// 640×480 / 720×720 画幅上 GBA / GB / GBC 也认 `Stretch`（默认就是它）：
+    /// 整数倍在 4:3 上只有 2 倍（480×320），方屏上 GBA 仍是 720×480，
+    /// 屏幕变大而画面不变小才是这几个机型的正常观感（设计 D6）。
+    /// Wide 保持 v1.1.34 的行为不变（零回归）。
     pub fn picture_fit(&self) -> bool {
+        let legacy = slot_ui::canvas().is_legacy_wide();
         match self.platform {
             Platform::Arcade | Platform::Neogeo => true,
-            Platform::Fc | Platform::Sfc | Platform::Md => {
-                self.video_mode == VideoMode::Stretch
+            Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
+            // GBA 与两个 Game Boy：Wide 上维持 v1.1.34 的整数倍；新画幅才铺满。
+            Platform::Gba | Platform::Gb | Platform::Gbc => {
+                !legacy && self.video_mode == VideoMode::Stretch
             }
-            _ => false,
         }
+    }
+
+    /// GB / GBC 在非 Wide 画幅上要按"裁剪后的画面"算目标矩形。
+    ///
+    /// 它们的核心帧是 240×160，画面只有中间的 160×144；Wide 上"裁边再拉伸"
+    /// 是既定行为，新画幅则要保比铺满（设计 D6-1）。
+    /// 主机画面在 CRT 上是 4:3（FC/SFC/MD）：非 Wide 画幅按 4:3 铺满。
+    /// 玩家把 Web 设置改成「按源像素」后返回 `None`，改为按源画面比例。
+    pub fn picture_aspect(&self) -> Option<f32> {
+        picture_aspect_for(
+            slot_ui::canvas().is_legacy_wide(),
+            self.platform,
+            self.video_mode,
+            self.console_aspect,
+        )
+    }
+
+    /// 目标矩形要不要按"裁剪后的画面"算。
+    ///
+    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；新画幅上要按画面
+    ///   的尺寸铺，才能保比铺满（设计 D6-1）；
+    /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
+    ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
+    pub fn picture_from_picture(&self) -> bool {
+        if self.tate() {
+            return matches!(self.platform, Platform::Arcade | Platform::Neogeo);
+        }
+        !slot_ui::canvas().is_legacy_wide()
+            && self.video_mode == VideoMode::Stretch
+            && matches!(self.platform, Platform::Gb | Platform::Gbc)
     }
 
     /// Whether the frontend owns L1/R1 outright.
@@ -9085,6 +9408,25 @@ impl App {
     /// once per frame; `None` means "the core never asked".
     pub fn set_core_rotation(&mut self, rotation: Option<u32>) {
         self.core_rotation = rotation;
+    }
+
+    /// 核心这一局真正交出的画面尺寸；`None` = 按机种画布整幅铺。
+    pub fn core_picture(&self) -> Option<(u32, u32)> {
+        self.core_picture
+    }
+
+    /// 交给几何的是「画面」，不是「画布」：两者在街机柜上不一样大。
+    pub fn set_core_picture(&mut self, picture: Option<(u32, u32)>) {
+        self.core_picture = picture;
+    }
+
+    /// 主机画面的铺屏比例。开局时由 session 从卡上读一次；Web 设置改的就是那张卡。
+    pub fn set_console_aspect(&mut self, aspect: ConsoleAspect) {
+        self.console_aspect = aspect;
+    }
+
+    pub fn console_aspect(&self) -> ConsoleAspect {
+        self.console_aspect
     }
 
     pub fn frame_size(&self) -> (u32, u32) {
@@ -10983,14 +11325,24 @@ impl App {
         self.state.gb_palettes.then_some(self.state.gb_palette)
     }
 
+    /// 快捷菜单「GB 色板」这一行在当前卡上是不是不可用（画成灰色、按了给提示）。
+    fn quick_unavailable_row(&self) -> Option<QuickRow> {
+        // 只在"卡正在跑"的时候置灰；书架上这一行仍然可以用来预先设定。
+        (self.game_visible() && !self.gb_palette_possible()).then_some(QuickRow::GbPalettes)
+    }
+
     /// Whether the running cart can take a forced DMG palette.  GBC-only carts
     /// ignore `mgba_gb_colors`; a link session also owns the core options.
     fn gb_palette_possible(&self) -> bool {
         if self.link_active() || !matches!(self.platform, Platform::Gb | Platform::Gbc) {
             return false;
         }
-        self.seated_cart()
-            .is_some_and(|cart| crate::core::dmg_only(&cart.rom))
+        self.palette_capable
+    }
+
+    /// 开局时由 `Session` 按卡带头写进来（`dmg_only`）。
+    pub fn set_palette_capable(&mut self, on: bool) {
+        self.palette_capable = on;
     }
 
     /// The palette shortcut is advertised in the help page even while the
@@ -10998,6 +11350,10 @@ impl App {
     /// press instead of silently swallowing SELECT+L2/R2.
     fn enable_gb_palette(&mut self, next: bool) -> bool {
         if !self.gb_palette_possible() {
+            // 只有 GB/GBC 上"按了没反应"才值得解释；别的机种本来就不适用。
+            if matches!(self.platform, Platform::Gb | Platform::Gbc) {
+                self.hud.toast(Toast::PaletteUnsupported, self.now());
+            }
             return false;
         }
         self.state.gb_palettes = true;
@@ -13846,7 +14202,10 @@ impl App {
             (now.saturating_sub(start) as f32 / 160.0).clamp(0.0, 1.0)
         });
         let alpha = (slot_ui::ease(open) * (1.0 - slot_ui::ease(close))).clamp(0.0, 1.0);
-        let dy = 10.0 * (1.0 - slot_ui::ease(open)) + 8.0 * slot_ui::ease(close);
+        // 高画布上整张卡（含进度条/箭头/清单）下移居中；Wide/640 上偏移为 0。
+        let dy = 10.0 * (1.0 - slot_ui::ease(open))
+            + 8.0 * slot_ui::ease(close)
+            + slot_ui::tall_offset();
         let (dx, top) = slot_ui::transfer_docket::DOCKET_AT;
         let top = top + dy;
 
@@ -14339,7 +14698,11 @@ impl App {
             | QuickRow::FcMask
             | QuickRow::GbMask
             | QuickRow::GbcMask
-            | QuickRow::SfcMask => {}
+            | QuickRow::SfcMask
+            | QuickRow::GbaMask
+            | QuickRow::MdMask
+            | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => {}
             QuickRow::SplitLink => self.open_link_admin(),
             QuickRow::ShortcutReset => self.reset_shortcuts(),
             QuickRow::Screen
@@ -15733,11 +16096,17 @@ impl App {
             return;
         };
         self.web_popup = Some(WebPopup::Starting);
+        // The per-machine mask editor composes a mask at exactly the canvas
+        // size, so the page has to learn which of the three this panel uses.
+        let canvas = {
+            let canvas = slot_ui::canvas();
+            (canvas.w(), canvas.h())
+        };
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-web-start".into())
             .spawn(move || {
-                let _ = tx.send(WebServer::start(root));
+                let _ = tx.send(WebServer::start_with(root, canvas));
             });
         match spawned {
             Ok(_) => self.web_starting = Some(rx),
@@ -16273,6 +16642,12 @@ impl App {
             self.cycle_language(right);
             return;
         }
+        // GB 色板在 CGB 增强卡 / 联机时不可用：这一行是灰的、没有值，按下去
+        // 只说明原因——以前是静默吞掉，用户只会觉得"按了没用"。
+        if row == QuickRow::GbPalettes && self.quick_unavailable_row() == Some(QuickRow::GbPalettes) {
+            self.hud.toast(Toast::PaletteUnsupported, self.now());
+            return;
+        }
         if let Some(action) = Self::carousel_action(row) {
             self.change_carousel(action, right);
             return;
@@ -16353,6 +16728,10 @@ impl App {
             QuickRow::GbMask => self.cycle_mask(Platform::Gb, right),
             QuickRow::GbcMask => self.cycle_mask(Platform::Gbc, right),
             QuickRow::SfcMask => self.cycle_mask(Platform::Sfc, right),
+            QuickRow::GbaMask => self.cycle_mask(Platform::Gba, right),
+            QuickRow::MdMask => self.cycle_mask(Platform::Md, right),
+            QuickRow::ArcadeMask => self.cycle_mask(Platform::Arcade, right),
+            QuickRow::NeogeoMask => self.cycle_mask(Platform::Neogeo, right),
             QuickRow::DefaultLoad => s.toggle_resume_default(ResumeKind::Load),
             QuickRow::DefaultSave => s.toggle_resume_default(ResumeKind::Save),
             QuickRow::LoadGba => s.toggle_resume(Platform::Gba, ResumeKind::Load),
@@ -16483,6 +16862,7 @@ impl App {
             Shader::Lcd3x => Toast::ShaderLcd3x,
             Shader::Grid => Toast::ShaderGrid,
             Shader::Dot => Toast::ShaderDot,
+            Shader::Halftone => Toast::ShaderHalftone,
             Shader::Simpletex => Toast::ShaderSimpletex,
             Shader::FourPass => Toast::ShaderFourPass,
         };
@@ -17109,8 +17489,8 @@ impl App {
         self.game_ready
     }
 
-    /// 街机游戏的大屏矩形。开局放大和之后的游戏画面共用同一块 600×450，
-    /// 避免从柜内 CRT 放大到 600×450 后又跳回满屏。
+    /// 街机游戏的大屏矩形。开局放大和之后的游戏画面共用同一块矩形，
+    /// 避免从柜内 CRT 放大到位后又跳一下。
     pub fn arcade_game_rect(&self) -> Option<[f32; 4]> {
         if self.arcade_return.is_none()
             || !matches!(
@@ -17121,7 +17501,10 @@ impl App {
         {
             return None;
         }
-        Some([60.0, 20.0, 600.0, 450.0])
+        Some(arcade_game_rect_for(
+            slot_ui::out_w() as f32,
+            slot_ui::out_h() as f32,
+        ))
     }
 
     pub fn game_visible(&self) -> bool {
@@ -17848,8 +18231,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 1.0],
             });
             let which = if self.repairing {
@@ -17861,8 +18244,8 @@ impl App {
             };
             if let Some((tex, w, h)) = self.shutdown_faces.get(which.index()).copied() {
                 out.push(Draw::Tex {
-                    x: ((OUT_W - w) / 2) as f32,
-                    y: ((OUT_H - h) / 2) as f32,
+                    x: ((slot_ui::out_w() - w) / 2) as f32,
+                    y: ((slot_ui::out_h() - h) / 2) as f32,
                     w: w as f32,
                     h: h as f32,
                     tex,
@@ -17896,10 +18279,15 @@ impl App {
                     gb_mask_value: self.gb_mask_value,
                     gbc_mask_value: self.gbc_mask_value,
                     sfc_mask_value: self.sfc_mask_value,
+                    gba_mask_value: self.gba_mask_value,
+                    md_mask_value: self.md_mask_value,
+                    arcade_mask_value: self.arcade_mask_value,
+                    neogeo_mask_value: self.neogeo_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
+                    unavailable: self.quick_unavailable_row(),
                     faces: self.quick_menu_faces.as_ref(),
                 }
                 .draw(out);
@@ -17980,8 +18368,8 @@ impl App {
                         out.push(Draw::Rect {
                             x: 0.0,
                             y: 0.0,
-                            w: OUT_W as f32,
-                            h: OUT_H as f32,
+                            w: slot_ui::out_w() as f32,
+                            h: slot_ui::out_h() as f32,
                             colour: [0.015, 0.025, 0.045, 0.62],
                         });
                         let seat = self.transfer_card_seat().unwrap_or(1.0);
@@ -18182,7 +18570,7 @@ impl App {
             Phase::Playing { .. } => {
                 self.push_game(out);
                 if let Some([x, y, w, h]) = self.arcade_game_rect() {
-                    // The game is rendered into this 600×450 target; a thin
+                    // The game is rendered into this target; a thin
                     // edge keeps the dark surround reading as a bezel.
                     let edge = switch_colour(slot_ui::switch_style::surface_border());
                     for (bx, by, bw, bh) in [
@@ -18220,8 +18608,8 @@ impl App {
                 out.push(Draw::Rect {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     colour: [0.0, 0.0, 0.0, 1.0],
                 });
                 return;
@@ -18247,8 +18635,8 @@ impl App {
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -18267,8 +18655,8 @@ impl App {
             out.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -18305,8 +18693,8 @@ impl App {
                 out.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: OUT_W as f32,
-                    h: OUT_H as f32,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -18767,8 +19155,8 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, rect)| rect)
             .unwrap_or((
-                (OUT_W as f32 - INTRO_PLATE_W) / 2.0,
-                (OUT_H as f32 - INTRO_PLATE_H) / 2.0,
+                (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0,
+                (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0,
                 1.0,
                 1.0,
             ));
@@ -18777,8 +19165,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 0.72 * ease((p / 0.62).min(1.0))],
         });
         if !intro.armed && intro.cancel.is_none() && intro.closing.is_none() {
@@ -18808,8 +19196,8 @@ impl App {
             });
         }
 
-        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+        let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+        let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
 
         if let Some(since) = intro.closing {
             let close = ease(((now.saturating_sub(since) as f32) / INTRO_CLOSE_MS as f32).min(1.0));
@@ -18961,8 +19349,8 @@ impl App {
         let Some(faces) = &intro.faces else {
             return;
         };
-        let plate_x = (OUT_W as f32 - INTRO_PLATE_W) / 2.0;
-        let plate_y = (OUT_H as f32 - INTRO_PLATE_H) / 2.0;
+        let plate_x = (slot_ui::out_w() as f32 - INTRO_PLATE_W) / 2.0;
+        let plate_y = (slot_ui::out_h() as f32 - INTRO_PLATE_H) / 2.0;
         let (plate, pw, ph) = faces.plate;
         out.push(Draw::Tex {
             x: plate_x,
@@ -19188,8 +19576,8 @@ impl App {
         let e = ease(t);
         let (sw, sh) = slot_ui::seated_box(self.platform);
         let (x1, y1) = (
-            (OUT_W as f32 - sw as f32) / 2.0,
-            OUT_H as f32 - slot_ui::MOUTH_H + 6.0,
+            (slot_ui::out_w() as f32 - sw as f32) / 2.0,
+            slot_ui::out_h() as f32 - slot_ui::MOUTH_H + 6.0,
         );
         let x = x1 + (x0 - x1) * e;
         let y = y1 + (y0 - y1) * e;
@@ -19204,8 +19592,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, veil],
             });
         }
@@ -19239,7 +19627,7 @@ impl App {
             let aspect = insert.h as f32 / insert.w as f32;
             let h0 = 196.0 - 18.0;
             let w0 = h0 / aspect;
-            let x0 = (OUT_W as f32 - w0) / 2.0;
+            let x0 = (slot_ui::out_w() as f32 - w0) / 2.0;
             let y0 = 70.0 + 92.0 + (196.0 - h0) / 2.0;
             (x0, y0, w0, h0)
         };
@@ -19247,8 +19635,8 @@ impl App {
         let fit = (seated_w as f32 / w0).min(seated_h as f32 / h0);
         let w1 = w0 * fit;
         let h1 = h0 * fit;
-        let x1 = (OUT_W as f32 - w1) / 2.0;
-        let y1 = OUT_H as f32 - slot_ui::MOUTH_H + 8.0;
+        let x1 = (slot_ui::out_w() as f32 - w1) / 2.0;
+        let y1 = slot_ui::out_h() as f32 - slot_ui::MOUTH_H + 8.0;
         let (x, y) = (x0 + (x1 - x0) * e, y0 + (y1 - y0) * e);
         let (w, h) = (w0 + (w1 - w0) * e, h0 + (h1 - h0) * e);
         if let Some(shadow) = insert.shadow {
@@ -19275,19 +19663,21 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 0.44],
         });
-        let panel_x = (OUT_W as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
-        let panel_y = 92.0;
+        let panel_x = (slot_ui::out_w() as f32 - slot_ui::POWER_PANEL_W as f32) / 2.0;
+        // 高画布上整块下移居中；Wide/640 上偏移为 0（数值与旧版逐像素一致）。
+        let oy = slot_ui::tall_offset();
+        let panel_y = 92.0 + oy;
         if let Some((tex, w, h)) = self.power_panel {
             out.push(Draw::Tex {
                 x: panel_x,
@@ -19301,7 +19691,7 @@ impl App {
         if let Some((tex, w, h)) = self.power_title {
             out.push(Draw::Tex {
                 x: panel_x + 24.0,
-                y: 108.0,
+                y: 108.0 + oy,
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -19312,11 +19702,11 @@ impl App {
             return;
         };
         let (_, card_w, card_h) = cards[0];
-        let card_x = (OUT_W as f32 - card_w as f32) / 2.0;
+        let card_x = (slot_ui::out_w() as f32 - card_w as f32) / 2.0;
         for choice in PowerChoice::ALL {
             let selected = choice.index() == index;
             let (tex, w, h) = cards[selected as usize];
-            let y = 170.0 + 64.0 * choice.index() as f32;
+            let y = 170.0 + oy + 64.0 * choice.index() as f32;
             if selected {
                 out.push(Draw::Tex {
                     x: card_x,
@@ -19373,14 +19763,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.0, 0.0, 0.0, 190.0 / 255.0],
         });
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: slot_ui::out_w() as f32 - 56.0,
             h: 1.0,
             colour: switch_colour(slot_ui::switch_style::surface_border()),
         });
@@ -19396,7 +19786,7 @@ impl App {
         }
         if let Some((tex, w, h)) = self.front_deck_counter {
             out.push(Draw::Tex {
-                x: OUT_W as f32 - 32.0 - w as f32,
+                x: slot_ui::out_w() as f32 - 32.0 - w as f32,
                 y: 54.0,
                 w: w as f32,
                 h: h as f32,
@@ -19414,9 +19804,12 @@ impl App {
         });
         // Keep every cartridge within the same stage box.  Native face sizes
         // differ (GBA is wide, GB is tall), and using them directly made the
-        // tall machines collide with the footer.
-        let stage_w = 276.0;
-        let stage_h = 228.0;
+        // tall machines collide with the footer.  The box comes from the
+        // per-canvas anchor table so a 1:1 screen can grow it.
+        let (stage_w, stage_h) = {
+            let chrome = slot_ui::chrome();
+            (chrome.stage_w, chrome.stage_h)
+        };
         let mut selected_rect: Option<(f32, f32, f32, f32)> = None;
         for index in order {
             let Some((tex, w, h)) = self.front_deck_texs.get(index).copied() else {
@@ -19434,8 +19827,9 @@ impl App {
             let card_w = w as f32 * scale;
             let card_h = h as f32 * scale;
             let step = if count >= 6 { 128.0 } else { 148.0 };
-            let x = OUT_W as f32 / 2.0 + offset * step - card_w / 2.0;
-            let y = 220.0 - card_h / 2.0 + distance * 18.0;
+            let x = slot_ui::out_w() as f32 / 2.0 + offset * step - card_w / 2.0;
+            // 220 = Wide 上 480/2 - 20；方屏上跟随画布中线。
+            let y = slot_ui::out_h() as f32 / 2.0 - 20.0 - card_h / 2.0 + distance * 18.0;
             if selected {
                 selected_rect = Some((x, y, card_w, card_h));
             }
@@ -19454,9 +19848,9 @@ impl App {
         // the information instead.
         if let Some((_, y, _, h)) = selected_rect {
             if let Some((tex, w, nh)) = self.front_deck_names.get(deck.selected).copied() {
-                let name_y = (y + h + 10.0).min(OUT_H as f32 - 112.0);
+                let name_y = (y + h + 10.0).min(slot_ui::out_h() as f32 - 112.0);
                 out.push(Draw::Tex {
-                    x: (OUT_W as f32 - w as f32) / 2.0,
+                    x: (slot_ui::out_w() as f32 - w as f32) / 2.0,
                     y: name_y,
                     w: w as f32,
                     h: nh as f32,
@@ -19465,11 +19859,11 @@ impl App {
                 });
             }
             // A calm page indicator sits between the name and the controls.
-            let dot_y = OUT_H as f32 - 100.0;
+            let dot_y = slot_ui::out_h() as f32 - 100.0;
             let dot_width = |active: bool| if active { 22.0 } else { 6.0 };
             let dots_total = (0..count).map(|index| dot_width(index == deck.selected)).sum::<f32>()
                 + 6.0 * count.saturating_sub(1) as f32;
-            let mut dot_x = (OUT_W as f32 - dots_total) / 2.0;
+            let mut dot_x = (slot_ui::out_w() as f32 - dots_total) / 2.0;
             for index in 0..count {
                 let active = index == deck.selected;
                 let width = dot_width(active);
@@ -19489,7 +19883,7 @@ impl App {
         }
 
         // The controls sit directly on the dimmed shelf; no old black plate.
-        let bar_y = OUT_H as f32 - 50.0;
+        let bar_y = slot_ui::out_h() as f32 - 50.0;
         if !self.front_deck_controls.is_empty() {
             let scale = 1.45;
             let gap = 14.0;
@@ -19499,7 +19893,7 @@ impl App {
                 .map(|(_, w)| w.saturating_sub(4) as f32 * scale)
                 .sum::<f32>()
                 + gap * self.front_deck_controls.len().saturating_sub(1) as f32;
-            let mut x = (OUT_W as f32 - total) / 2.0;
+            let mut x = (slot_ui::out_w() as f32 - total) / 2.0;
             let y = bar_y + (50.0 - 24.0 * scale) / 2.0;
             for (tex, w) in &self.front_deck_controls {
                 let w = w.saturating_sub(4) as f32 * scale;
@@ -19686,14 +20080,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: slot_ui::out_w() as f32 - 56.0,
             h: 1.0,
             colour: switch_colour(slot_ui::switch_style::surface_border()),
         });
@@ -20075,7 +20469,12 @@ impl App {
 
         let faces = &self.core_legend_faces;
         // The spare strip no longer takes the band under the board.
-        let legend_y = CORE_LEGEND_Y;
+        // 高画布上板子本身下移居中，图例跟着板子下沿走；Wide/640 保持 386。
+        let legend_y = if slot_ui::out_h() > 520 {
+            board.y + board.h + 12.0
+        } else {
+            CORE_LEGEND_Y
+        };
         if faces.len() >= 3 {
             let cancel = faces[0];
             let swap = if three {
@@ -20092,7 +20491,7 @@ impl App {
             let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
             let mut hints = vec![(cancel.0, cancel.1, BOARD_X)];
             if !single {
-                hints.push((swap.0, swap.1, (OUT_W as f32 - seen(swap.1)) / 2.0));
+                hints.push((swap.0, swap.1, (slot_ui::out_w() as f32 - seen(swap.1)) / 2.0));
                 hints.push((choose.0, choose.1, right - seen(choose.1)));
             }
             for (tex, w, x) in hints {
@@ -20111,7 +20510,7 @@ impl App {
             if !extras.is_empty() {
                 let total: f32 = extras.iter().map(|(_, w)| seen(*w)).sum::<f32>()
                     + 18.0 * extras.len().saturating_sub(1) as f32;
-                let mut x = ((OUT_W as f32 - total) / 2.0).round();
+                let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
                 for (tex, w) in extras {
                     out.push(Draw::Tex {
                         x,
@@ -20139,16 +20538,16 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.78 * lift],
         });
 
-        let target_w = (OUT_W as f32 - 180.0).min(360.0);
+        let target_w = (slot_ui::out_w() as f32 - 180.0).min(360.0);
         let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
         let w = target_w * (0.72 + 0.28 * lift);
         let h = target_h * (0.72 + 0.28 * lift);
-        let x = (OUT_W as f32 - w) / 2.0;
+        let x = (slot_ui::out_w() as f32 - w) / 2.0;
         let y = 188.0 - h / 2.0 + 42.0;
         // A vertical switch slides the outgoing chip out and the incoming one
         // in, both in the direction the user pressed.
@@ -20217,7 +20616,7 @@ impl App {
             });
             if let Some((tex, width)) = vertical {
                 out.push(Draw::Tex {
-                    x: ((OUT_W as f32 - seen(width)) / 2.0).round(),
+                    x: ((slot_ui::out_w() as f32 - seen(width)) / 2.0).round(),
                     y: CORE_LEGEND_Y,
                     w: width as f32,
                     h: HINT_H as f32,
@@ -20226,7 +20625,7 @@ impl App {
                 });
             }
             out.push(Draw::Tex {
-                x: (OUT_W as f32 - seen(choose.1) - 44.0).round(),
+                x: (slot_ui::out_w() as f32 - seen(choose.1) - 44.0).round(),
                 y: CORE_LEGEND_Y,
                 w: choose.1 as f32,
                 h: HINT_H as f32,
@@ -20240,14 +20639,14 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
+            w: slot_ui::out_w() as f32,
             h: 96.0,
             colour: switch_colour(slot_ui::switch_style::bg_top()),
         });
@@ -20338,7 +20737,7 @@ impl App {
                 .copied()
             {
                 out.push(Draw::Tex {
-                    x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                    x: ((slot_ui::out_w() as f32 - w as f32) / 2.0).round(),
                     y: 2.0,
                     w: w as f32,
                     h: h as f32,
@@ -20361,7 +20760,7 @@ impl App {
         };
         if let Some((tex, w, h)) = line {
             out.push(Draw::Tex {
-                x: ((OUT_W as f32 - w as f32) / 2.0).round(),
+                x: ((slot_ui::out_w() as f32 - w as f32) / 2.0).round(),
                 // Centre the 24px line face on the 22px arrow pair.
                 y: LINK_TEXT_Y,
                 w: w as f32,
@@ -20413,7 +20812,7 @@ impl App {
         let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
         let total: f32 = faces.iter().map(|(_, w)| seen(*w)).sum::<f32>()
             + LINK_LEGEND_GAP * faces.len().saturating_sub(1) as f32;
-        let mut x = ((OUT_W as f32 - total) / 2.0).round();
+        let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
         for (tex, w) in faces {
             out.push(Draw::Tex {
                 x,
@@ -23479,8 +23878,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
         if let Some((tex, w, h)) = self.service_faces.page {
@@ -23651,7 +24050,7 @@ impl App {
 
     /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
     /// 换成载入玻璃，右侧压暗。核心 ready 后先用选中封面把 CRT 推到
-    /// 600×450，再交给 `Playing` 的游戏画面。
+    /// 街机画面矩形，再交给 `Playing` 的游戏画面。
     fn draw_arcade_launch(
         &self,
         out: &mut Vec<Draw>,
@@ -23671,14 +24070,16 @@ impl App {
         } else {
             slot_ui::cabinet::CabinetKind::Arcade
         };
-        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
+        // 方屏上把整块 3:2 构图下移居中，比例不动（	all_offset = 120）。
+        let oy = slot_ui::tall_offset();
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0 + oy, 310.0, 376.0);
         let parts = slot_ui::cabinet::preview_parts(cabinet, kind);
         let screen_rect = parts.screen;
 
         // The rest of the rack recedes while the CRT boots.
         out.push(Draw::Rect {
             x: 348.0,
-            y: 44.0,
+            y: 44.0 + oy,
             w: 364.0,
             h: 396.0,
             colour: [0.0, 0.0, 0.0, 0.45],
@@ -23690,14 +24091,16 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 0.55 * k],
             });
-            let x = parts.screen.x + (60.0 - parts.screen.x) * k;
-            let y = parts.screen.y + (20.0 - parts.screen.y) * k;
-            let w = parts.screen.w + (600.0 - parts.screen.w) * k;
-            let h = parts.screen.h + (450.0 - parts.screen.h) * k;
+            // 开柜动画的落点必须和游戏画面矩形一致（640 上写死 x=60 会在右边欠 20px）。
+            let target = arcade_game_rect_for(slot_ui::out_w() as f32, slot_ui::out_h() as f32);
+            let x = parts.screen.x + (target[0] - parts.screen.x) * k;
+            let y = parts.screen.y + (target[1] - parts.screen.y) * k;
+            let w = parts.screen.w + (target[2] - parts.screen.w) * k;
+            let h = parts.screen.h + (target[3] - parts.screen.h) * k;
             if let Some((tex, _, _)) = self.arcade_faces.crt {
                 out.push(Draw::Tex {
                     x,
@@ -23835,8 +24238,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: bg,
         });
         StatusBar {
@@ -23864,7 +24267,8 @@ impl App {
             style: slot_ui::cabinet::CabinetStyle::paper(),
             kind,
         };
-        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0, 310.0, 376.0);
+        let oy = slot_ui::tall_offset();
+        let cabinet = slot_ui::cabinet::Rect::new(20.0, 56.0 + oy, 310.0, 376.0);
         slot_ui::cabinet::draw_cabinet_preview(
             out,
             cabinet,
@@ -23991,7 +24395,7 @@ impl App {
         if let Some((tex, w, h)) = self.arcade_faces.rack {
             out.push(Draw::Tex {
                 x: 348.0,
-                y: 56.0,
+                y: 56.0 + slot_ui::tall_offset(),
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -24001,8 +24405,8 @@ impl App {
         // 轮播上方的计数：与「街机游戏」同一条中线（y=63），右缘 696。
         if let Some((tex, w, h)) = self.arcade_faces.boards {
             out.push(Draw::Tex {
-                x: OUT_W as f32 - 24.0 - w as f32,
-                y: 51.0,
+                x: slot_ui::out_w() as f32 - 24.0 - w as f32,
+                y: 51.0 + slot_ui::tall_offset(),
                 w: w as f32,
                 h: h as f32,
                 tex,
@@ -24012,7 +24416,7 @@ impl App {
         let stage = screen.stage();
         let cart_out = !matches!(stage, crate::arcade::ArcadeStage::Main);
         let carousel_view = self.arcade_view_for(screen).carousel;
-        let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0, 150.0, 200.0);
+        let selected_rect = slot_ui::cabinet::Rect::new(455.0, 84.0 + slot_ui::tall_offset(), 150.0, 200.0);
         let selected_face = self
             .arcade_faces
             .grid
@@ -24048,9 +24452,9 @@ impl App {
             let cover = face.and_then(|card| card.cover).map(|(tex, _, _)| tex);
             let title = face.and_then(|card| card.title).map(|(tex, _, _)| tex);
             let rect = if card_view.index < screen.index {
-                slot_ui::cabinet::Rect::new(357.0, 114.0, 90.0, 140.0)
+                slot_ui::cabinet::Rect::new(357.0, 114.0 + oy, 90.0, 140.0)
             } else {
-                slot_ui::cabinet::Rect::new(613.0, 114.0, 90.0, 140.0)
+                slot_ui::cabinet::Rect::new(613.0, 114.0 + oy, 90.0, 140.0)
             };
             slot_ui::cabinet::draw_grid_card(
                 out, rect, cover, title, false, accent_f, surface, border, 1.0,
@@ -24104,7 +24508,7 @@ impl App {
             }
         }
         // 落槽 / 升出的卡带：从选中卡的位置飞向卡槽；不画红框。
-        let card = slot_ui::cabinet::Rect::new(348.0, 320.0, 364.0, 108.0);
+        let card = slot_ui::cabinet::Rect::new(348.0, 320.0 + oy, 364.0, 108.0);
         // 落定时整块卡带收进槽口：槽内只留 3px 接触边，槽外不再挂一截卡带。
         let seat_y = card.y + 2.0;
         let seat_x = card.x + (card.w - selected_rect.w) / 2.0;
@@ -24377,8 +24781,8 @@ impl App {
             out.push(Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: OUT_W as f32,
-                h: OUT_H as f32,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 168.0 / 255.0],
             });
             if let Some((tex, w, h)) = self.arcade_faces.filter_modal {
@@ -24423,7 +24827,7 @@ impl App {
             // Two-row window with more results: a slim scrollbar on the
             // modal's right edge tells the player there is another row.
             if modal.total > 8 {
-                let track = slot_ui::cabinet::Rect::new(674.0, 116.0, 3.0, 304.0);
+                let track = slot_ui::cabinet::Rect::new(674.0, 116.0 + oy, 3.0, 304.0);
                 out.push(Draw::Rect {
                     x: track.x,
                     y: track.y,
@@ -24451,10 +24855,10 @@ impl App {
         let bg = [0x1b as f32 / 255.0, 0x1b as f32 / 255.0, 0x1e as f32 / 255.0, 1.0];
         let stage = [0x20 as f32 / 255.0, 0x20 as f32 / 255.0, 0x24 as f32 / 255.0, 1.0];
         let line = [0x2a as f32 / 255.0, 0x2a as f32 / 255.0, 0x30 as f32 / 255.0, 1.0];
-        out.push(Draw::Rect { x: 0.0, y: 0.0, w: OUT_W as f32, h: OUT_H as f32, colour: bg });
-        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 273.0, colour: stage });
-        out.push(Draw::Rect { x: 0.0, y: 92.0, w: OUT_W as f32, h: 1.0, colour: line });
-        out.push(Draw::Rect { x: 0.0, y: 364.0, w: OUT_W as f32, h: 1.0, colour: line });
+        out.push(Draw::Rect { x: 0.0, y: 0.0, w: slot_ui::out_w() as f32, h: slot_ui::out_h() as f32, colour: bg });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: slot_ui::out_w() as f32, h: 273.0, colour: stage });
+        out.push(Draw::Rect { x: 0.0, y: 92.0, w: slot_ui::out_w() as f32, h: 1.0, colour: line });
+        out.push(Draw::Rect { x: 0.0, y: 364.0, w: slot_ui::out_w() as f32, h: 1.0, colour: line });
     }
 
     fn slot_name_alpha(&self) -> f32 {
@@ -24629,8 +25033,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.52],
         });
 
@@ -24757,7 +25161,7 @@ impl App {
         let chip_h = small_h + (target_h - small_h) * zoom;
         let small_cx = small_x + small_w / 2.0;
         let small_cy = small_y + small_h / 2.0;
-        let cx = small_cx + (OUT_W as f32 / 2.0 - small_cx) * zoom;
+        let cx = small_cx + (slot_ui::out_w() as f32 / 2.0 - small_cx) * zoom;
         let cy = small_cy + (200.0 - small_cy) * zoom;
         let chip_x = cx - chip_w / 2.0;
         let chip_y = cy - chip_h / 2.0 - 10.0 * zoom;
@@ -24765,8 +25169,8 @@ impl App {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: [0.01, 0.02, 0.03, 0.48 * zoom],
         });
         if let Some(shadow) = self.core_chip_shadow_face {
@@ -24875,8 +25279,8 @@ impl App {
                 out,
             );
         }
-        let bx = (OUT_W as f32 - SYNC_HOLD_BAR_W) / 2.0;
-        let by = (y + h + 14.0).min(OUT_H as f32 - 58.0 - SYNC_HOLD_BAR_H - 4.0);
+        let bx = (slot_ui::out_w() as f32 - SYNC_HOLD_BAR_W) / 2.0;
+        let by = (y + h + 14.0).min(slot_ui::out_h() as f32 - 58.0 - SYNC_HOLD_BAR_H - 4.0);
         out.push(Draw::Rect {
             x: bx,
             y: by,
@@ -24959,6 +25363,7 @@ impl App {
     /// status line, five stage labels and a single key hint.  The ring is the
     /// only progress indicator; red marks the current segment, the direction
     /// arrow and the completion seal.
+    /// 云同步动画：先铺整屏底色，再把 720x480 的构图整体按方屏偏移居中。
     fn draw_sync_anim(
         &self,
         started: Millis,
@@ -24969,14 +25374,34 @@ impl App {
         noop: bool,
         out: &mut Vec<Draw>,
     ) {
-        let now = self.now();
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
             colour: SYNC_PAGE_BG,
         });
+        let start = out.len();
+        self.draw_sync_anim_body(started, direction, stage, ui, settled, noop, out);
+        let oy = slot_ui::tall_offset();
+        if oy != 0.0 {
+            for draw in &mut out[start..] {
+                *draw = shifted_draw(*draw, oy);
+            }
+        }
+    }
+
+    fn draw_sync_anim_body(
+        &self,
+        started: Millis,
+        direction: Option<Direction>,
+        stage: Option<SyncStage>,
+        ui: Option<&slot_mods::ActionUi>,
+        settled: bool,
+        noop: bool,
+        out: &mut Vec<Draw>,
+    ) {
+        let now = self.now();
         let Some(art) = self.sync_art.as_ref() else {
             return;
         };
@@ -26913,6 +27338,7 @@ fn shader_value(shader: Shader) -> QuickValue {    match shader {
         Shader::Lcd3x => QuickValue::Lcd3x,
         Shader::Grid => QuickValue::Grid,
         Shader::Dot => QuickValue::Dot,
+        Shader::Halftone => QuickValue::Halftone,
         Shader::Simpletex => QuickValue::Simpletex,
         Shader::FourPass => QuickValue::FourPass,
     }
@@ -27270,6 +27696,193 @@ mod sync_stage_tests {
         assert_eq!(sync_stage_step(Some(SyncStage::Download)), Some(3));
         assert_eq!(sync_stage_step(Some(SyncStage::Verify)), Some(4));
         assert_eq!(sync_stage_step(Some(SyncStage::Commit)), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod machine_picture_tests {
+    use super::*;
+    use slot_gfx::{Canvas, Class};
+
+    const SQUARE: Canvas = Canvas::new(720, 720, Class::Square);
+
+    /// Web 遮罩预览用的矩形必须和实机一致：FC 默认 4:3，选「按源像素」才 8:7。
+    #[test]
+    fn the_preview_rect_follows_the_picture_rules() {
+        let crt = ConsoleAspect::Crt;
+        let pixel = ConsoleAspect::Pixel;
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, crt), (0.0, 90.0, 720.0, 540.0));
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Sfc, crt), (0.0, 90.0, 720.0, 540.0));
+        // 8:7：256×224 铺满高度 → 720×630。
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, pixel), (0.0, 45.0, 720.0, 630.0));
+        // GB 按裁剪后的 160×144 铺满宽度，上下各 36。
+        assert_eq!(machine_picture_rect(SQUARE, Platform::Gb, crt), (0.0, 36.0, 720.0, 648.0));
+        // 720×480 是历史基线：FC 仍按整数倍 2 倍居中。
+        assert_eq!(
+            machine_picture_rect(Canvas::WIDE, Platform::Fc, crt),
+            (104.0, 16.0, 512.0, 448.0)
+        );
+    }
+
+    /// 矩形必须落在画布内（Web 端直接拿它画虚线）。
+    #[test]
+    fn the_preview_rect_stays_inside_the_canvas() {
+        for canvas in [
+            Canvas::WIDE,
+            Canvas::STANDARD,
+            Canvas::SQUARE,
+            Canvas::new(1024, 768, Class::Standard),
+            Canvas::new(960, 640, Class::Wide),
+        ] {
+            for platform in [
+                Platform::Gba,
+                Platform::Gb,
+                Platform::Gbc,
+                Platform::Fc,
+                Platform::Sfc,
+                Platform::Md,
+            ] {
+                for aspect in [ConsoleAspect::Crt, ConsoleAspect::Pixel] {
+                    let (x, y, w, h) = machine_picture_rect(canvas, platform, aspect);
+                    assert!(w > 0.0 && h > 0.0, "{canvas} {platform:?}");
+                    assert!(x >= -0.5 && y >= -0.5, "{canvas} {platform:?} starts outside");
+                    assert!(
+                        x + w <= canvas.w() as f32 + 0.5 && y + h <= canvas.h() as f32 + 0.5,
+                        "{canvas} {platform:?} {aspect:?}: {}x{} at {x},{y} leaves the canvas",
+                        w,
+                        h
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod gb_palette_row_tests {
+    use super::*;
+
+    fn app(platform: Platform, capable: bool) -> App {
+        let mut app = App::new(Vec::new());
+        app.set_platform(platform);
+        app.set_palette_capable(capable);
+        app
+    }
+
+    /// 色板这一行只在"卡正在跑、且这张卡吃不下 DMG 色板"时置灰。
+    ///
+    /// 书架/柜台上它仍然是可用的（用来预先设定）；DMG 卡上也不置灰。
+    #[test]
+    fn the_palette_row_greys_out_only_for_a_running_colour_cart() {
+        // 没有游戏在跑：永远不置灰。
+        let shelf = app(Platform::Gb, false);
+        assert!(!shelf.game_visible());
+        assert_eq!(shelf.quick_unavailable_row(), None);
+
+        // 跑着 CGB 增强卡：置灰。
+        let mut cgb = app(Platform::Gb, false);
+        cgb.game_ready = true;
+        cgb.screen = 1.0;
+        assert_eq!(cgb.quick_unavailable_row(), Some(QuickRow::GbPalettes));
+
+        // 跑着纯 DMG 卡：正常。
+        let mut dmg = app(Platform::Gb, true);
+        dmg.game_ready = true;
+        dmg.screen = 1.0;
+        assert_eq!(dmg.quick_unavailable_row(), None);
+
+        // 别的机种上没有 GB 色板可言，也置灰（这一行本来就不适用）。
+        let mut gba = app(Platform::Gba, true);
+        gba.game_ready = true;
+        gba.screen = 1.0;
+        assert_eq!(gba.quick_unavailable_row(), Some(QuickRow::GbPalettes));
+    }
+
+    /// 置灰的行按 A / 左右时只说明原因，不改任何状态。
+    #[test]
+    fn a_greyed_row_explains_itself_instead_of_changing() {
+        let mut app = app(Platform::Gb, false);
+        app.game_ready = true;
+        app.screen = 1.0;
+        app.change_setting(QuickRow::GbPalettes, true);
+        assert_eq!(app.toast(), Some(Toast::PaletteUnsupported));
+        assert!(!app.state.gb_palettes, "the row changed anyway");
+    }
+}
+
+#[cfg(test)]
+mod arcade_rect_tests {
+    use super::*;
+
+    /// 街机画面在 480 高的画布上保持历史矩形；方屏按宽度铺满、上下留黑边。
+    #[test]
+    fn console_machines_fill_the_frame_on_the_new_canvases() {
+        let crt = ConsoleAspect::Crt;
+        assert_eq!(picture_aspect_for(true, Platform::Fc, VideoMode::Stretch, crt), None);
+        assert_eq!(picture_aspect_for(false, Platform::Fc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(false, Platform::Sfc, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        assert_eq!(picture_aspect_for(false, Platform::Md, VideoMode::Stretch, crt), Some(4.0 / 3.0));
+        // 整数缩放和 GBA/GB 不参与 4:3 铺满。
+        assert_eq!(picture_aspect_for(false, Platform::Fc, VideoMode::Actual, crt), None);
+        assert_eq!(picture_aspect_for(false, Platform::Gba, VideoMode::Stretch, crt), None);
+    }
+
+    /// Web 设置选了「按源像素」后，主机画面回到 256×224 自己的比例（8:7）。
+    #[test]
+    fn the_pixel_choice_turns_the_four_three_fill_off() {
+        let pixel = ConsoleAspect::Pixel;
+        for platform in [Platform::Fc, Platform::Sfc, Platform::Md] {
+            assert_eq!(
+                picture_aspect_for(false, platform, VideoMode::Stretch, pixel),
+                None,
+                "{platform:?} must fall back to its source ratio"
+            );
+        }
+        // 方屏上同样不再固定 4:3。
+        assert_eq!(
+            picture_aspect_for(false, Platform::Fc, VideoMode::Stretch, pixel),
+            None
+        );
+        // 其它机种本来就不参与，设置不能把它们改变。
+        assert_eq!(
+            picture_aspect_for(false, Platform::Gba, VideoMode::Stretch, pixel),
+            None
+        );
+    }
+
+    #[test]
+    /// 街机画面按画幅取最大 4:3：三块屏都只在一根轴上留黑。
+    fn the_arcade_picture_rect_is_the_largest_four_by_three() {
+        // 720×480：按高度顶满，左右各 40 —— 只在一根轴上留黑。
+        assert_eq!(arcade_game_rect_for(720.0, 480.0), [40.0, 0.0, 640.0, 480.0]);
+        assert_eq!(arcade_game_rect_for(640.0, 480.0), [0.0, 0.0, 640.0, 480.0]);
+        assert_eq!(arcade_game_rect_for(720.0, 720.0), [0.0, 90.0, 720.0, 540.0]);
+    }
+}
+
+#[cfg(test)]
+mod shifted_draw_tests {
+    use super::*;
+
+    /// The sync sheet is drawn for 720x480 and moved down on a square canvas;
+    /// only the vertical anchor may change, and non-positional draws stay put.
+    #[test]
+    fn a_shifted_draw_moves_only_its_vertical_anchor() {
+        let rect = shifted_draw(
+            Draw::Rect {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+                colour: [0.5; 4],
+            },
+            120.0,
+        );
+        match rect {
+            Draw::Rect { x, y, w, h, .. } => assert_eq!((x, y, w, h), (1.0, 122.0, 3.0, 4.0)),
+            other => panic!("rect changed shape: {other:?}"),
+        }
+        assert!(matches!(shifted_draw(Draw::Game, 120.0), Draw::Game));
     }
 }
 
@@ -29781,9 +30394,9 @@ mod arcade_key_tests {
         app.phase = Phase::Playing {
             cart: "dino".to_string(),
         };
-        assert_eq!(app.arcade_game_rect(), Some([60.0, 20.0, 600.0, 450.0]));
+        assert_eq!(app.arcade_game_rect(), Some([40.0, 0.0, 640.0, 480.0]));
         // TATE boards keep the pipeline's portrait letterboxing; stretching
-        // their rotated frame into a 600×450 landscape would squash them.
+        // their rotated frame into a 4:3 landscape would squash them.
         app.set_core_rotation(Some(1));
         assert_eq!(app.arcade_game_rect(), None);
         app.phase = Phase::Shelf;
@@ -29995,7 +30608,7 @@ mod arcade_key_tests {
         ));
 
         // Landscape board: the canvas stays as the machine defines it.
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
         assert!(!app.tate());
 
         // Move to the vertical board and start it.
@@ -30019,13 +30632,126 @@ mod arcade_key_tests {
 
         // The running picture is portrait and needs no bezel mask.
         assert!(app.tate(), "a vertical board is not in TATE mode");
-        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.frame_size(), (256, 512), "the canvas was not turned");
         assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(
             app.source_rect(),
             [0.0, 0.0, 1.0, 1.0],
             "the landscape crop table sliced the turned picture"
         );
+    }
+
+    /// 竖屏板子的补边要跟着画面一起裁掉。
+    ///
+    /// 1941 是 384×224 的竖板：wrapper 把它塞进 512×256 的柜子画布（左右各补
+    /// 64、上下各补 16），前端再把整幅纹理逆时针转成 256×512。以前转过的画面
+    /// 一律整幅直通，于是补边被当成画面的一部分——1:1 屏上 1941 只占 44% 宽、
+    /// 75% 高，看起来"没铺满"。现在按转向后的坐标裁回 224×384，再按这个尺寸
+    /// 铺满高度。
+    #[test]
+    fn a_turned_arcade_board_crops_its_padding_so_it_fills_the_screen() {
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        app.set_core_picture(Some((384, 224)));
+        launch_board(&mut app, 1);
+        app.set_core_rotation(Some(1));
+        assert!(app.tate(), "the board is not in TATE mode");
+
+        // 转向后的纹理是 256×512，画面在中间的 224×384：x=16/256, y=64/512。
+        let [x, y, w, h] = app.source_rect();
+        assert!((x - 16.0 / 256.0).abs() < 1e-6, "x = {x}");
+        assert!((y - 64.0 / 512.0).abs() < 1e-6, "y = {y}");
+        assert!((w - 224.0 / 256.0).abs() < 1e-6, "w = {w}");
+        assert!((h - 384.0 / 512.0).abs() < 1e-6, "h = {h}");
+        // 目标矩形按裁剪后的 224×384 算，不是补过边的 256×512。
+        assert!(app.picture_from_picture());
+
+        for canvas in [
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 1024, slot_gfx::Class::Square),
+        ] {
+            slot_ui::with_canvas(canvas, || {
+                let (fw, fh) = app.frame_size();
+                let (fit_w, fit_h) = (
+                    (app.source_rect()[2] * fw as f32).round() as u32,
+                    (app.source_rect()[3] * fh as f32).round() as u32,
+                );
+                assert_eq!((fit_w, fit_h), (224, 384), "{canvas}: cropped size");
+                let (_, _, dw, dh) = slot_gfx::screen_rect_fit(canvas, fit_w, fit_h, 1.0);
+                assert_eq!(
+                    dh,
+                    canvas.h() as f32,
+                    "{canvas}: the turned board must fill the height"
+                );
+                assert!(dw / dh - 224.0 / 384.0 < 1e-3, "{canvas}: aspect {dw}x{dh}");
+            });
+        }
+    }
+
+    /// 竖屏板子必须在**所有真实板型**和**三种画幅**上都铺满一根轴。
+    ///
+    /// 这条是上一格那个修复的通用护栏：不针对 1941，只要求"转过的画面按核心
+    /// 上报的真实尺寸裁边、按真实比例铺屏、并且至少顶满一条边"。板型取的是
+    /// **66SLOT 街机包里实际出现的全部尺寸**（320×224 / 384×224 / 448×224 /
+    /// 320×240 / 384×240 / 400×254 / 416×224）。包里唯一装不下柜子画布的
+    /// 864×224（Darius）不在这里——它由 wrapper 夹取，属于另一类问题。
+    #[test]
+    fn every_turned_board_fills_one_axis_on_every_canvas() {
+        // (板子宽, 板子高)：核心交出来的 landscape 帧。
+        let boards = [
+            (320, 224), // Konami / Video System / NeoGeo 竖板
+            (320, 240), // 240 线（Psikyo / Toaplan / CV1K / Seibu）
+            (384, 224), // 1941、CPS 竖板
+            (384, 240), // Irem M92
+            (400, 254), // Midway
+            (416, 224), // Sega System 32
+            (448, 224), // PGM 竖板（怒首领蜂 / 三国战记那一代）
+        ];
+        let canvases = [
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 1024, slot_gfx::Class::Square),
+            slot_ui::Canvas::STANDARD,
+            slot_ui::Canvas::WIDE,
+            slot_gfx::Canvas::new(960, 640, slot_gfx::Class::Wide),
+        ];
+        let mut app = cabinet_app();
+        app.set_platform(Platform::Arcade);
+        launch_board(&mut app, 1);
+        app.set_core_rotation(Some(1));
+        for (w, h) in boards {
+            app.set_core_picture(Some((w, h)));
+            assert!(app.tate(), "{w}x{h}: not in TATE mode");
+            // 裁切矩形 = 转向后纹理里那块真实画面，四周都不许留补边。
+            let [sx, sy, sw, sh] = app.source_rect();
+            let (tw, th) = app.frame_size(); // 转向后的纹理
+            let cw = (sw * tw as f32).round() as u32;
+            let ch = (sh * th as f32).round() as u32;
+            assert_eq!((cw, ch), (h, w), "{w}x{h}: the crop is not the picture");
+            assert!(
+                (sx - (tw - h) as f32 / 2.0 / tw as f32).abs() < 0.01,
+                "{w}x{h}: crop x off on {tw}x{th}"
+            );
+            assert!(
+                (sy - (th - w) as f32 / 2.0 / th as f32).abs() < 0.01,
+                "{w}x{h}: crop y off on {tw}x{th}"
+            );
+            for canvas in canvases {
+                slot_ui::with_canvas(canvas, || {
+                    let (_, _, dw, dh) = slot_gfx::screen_rect_fit(canvas, cw, ch, 1.0);
+                    let fills_one_axis = dw >= canvas.w() as f32 - 0.5
+                        || dh >= canvas.h() as f32 - 0.5;
+                    assert!(
+                        fills_one_axis,
+                        "{w}x{h} on {canvas}: picture {dw}x{dh} leaves bars on both axes"
+                    );
+                    let want = h as f32 / w as f32;
+                    assert!(
+                        (dw / dh - want).abs() < 0.01,
+                        "{w}x{h} on {canvas}: aspect {dw}x{dh} is not {want}"
+                    );
+                });
+            }
+        }
     }
 
     /// Start the board at `index` straight from the cabinet: FREE PLAY, attract,
@@ -30084,7 +30810,7 @@ mod arcade_key_tests {
         // shipped pack can give: its DAT has no orientation field at all.
         app.set_core_rotation(Some(1));
         assert!(app.tate(), "the core's TATE request was ignored");
-        assert_eq!(app.frame_size(), (224, 384), "the canvas was not turned");
+        assert_eq!(app.frame_size(), (256, 512), "the canvas was not turned");
         assert_eq!(app.picture_rect(), [0.0, 0.0, 1.0, 1.0]);
         assert!(
             !app.tate_flip(),
@@ -30107,7 +30833,7 @@ mod arcade_key_tests {
         // A core that explicitly says "no turn" overrules a stale DAT row.
         app.set_core_rotation(Some(0));
         assert!(!app.tate(), "rotation 0 must win over the DAT");
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
     }
 
     #[test]
@@ -30179,7 +30905,7 @@ mod arcade_key_tests {
         }
         app.arcade_input(Action::GbaDown(Btn::Start));
         assert!(!app.tate(), "a landscape board entered TATE mode");
-        assert_eq!(app.frame_size(), (384, 224));
+        assert_eq!(app.frame_size(), (512, 256));
     }
 
     #[test]
@@ -30498,7 +31224,7 @@ mod arcade_key_tests {
         // 36 px 横带：书架那条状态条，而不是街机原来的 44 px 页头。
         assert!(
             out.iter().any(|draw| matches!(draw, Draw::Rect { x, y, w, h, .. }
-                if *x == 0.0 && *y == 0.0 && *w == OUT_W as f32 && (*h - 36.0).abs() < 0.01)),
+                if *x == 0.0 && *y == 0.0 && *w == slot_ui::out_w() as f32 && (*h - 36.0).abs() < 0.01)),
             "the cabinet has no shelf status bar"
         );
         // 时钟回到书架的位置（x=24、y=6），不再是旧页头的 (20, 12) 标题。
@@ -30514,7 +31240,7 @@ mod arcade_key_tests {
         assert!(
             out.iter().any(|draw| matches!(draw, Draw::Tex { x, y, tex, .. }
                 if *tex == TexId::from_raw(74)
-                    && (*x - (OUT_W as f32 - 24.0 - 39.0)).abs() < 0.01
+                    && (*x - (slot_ui::out_w() as f32 - 24.0 - 39.0)).abs() < 0.01
                     && (*y - 51.0).abs() < 0.01)),
             "the board count is not above the carousel"
         );
@@ -30610,7 +31336,7 @@ mod arcade_key_tests {
             app.draw(&mut out);
             out.iter().any(|draw| {
                 matches!(draw, Draw::Tex { tex: id, w, h, .. }
-                    if *id == tex && (*w - OUT_W as f32).abs() < 0.01 && (*h - OUT_H as f32).abs() < 0.01)
+                    if *id == tex && (*w - slot_ui::out_w() as f32).abs() < 0.01 && (*h - slot_ui::out_h() as f32).abs() < 0.01)
             })
         };
 

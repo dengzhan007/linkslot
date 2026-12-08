@@ -5,7 +5,8 @@
 //! successful connection test for the highlighted profile.  That gate lives in
 //! the app; this module only renders `can_switch` and `test_ready`.
 
-use slot_gfx::{Draw, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
@@ -36,10 +37,38 @@ pub struct SyncMenuView<'a> {
 }
 
 const SIDE: f32 = 24.0;
-const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
+fn card_w() -> f32 {
+    out_w() as f32 - 2.0 * SIDE
+}
 const STATUS_TOP: f32 = 92.0;
 const STATUS_H: f32 = 34.0;
 const LIST_TOP: f32 = 134.0;
+
+fn list_top() -> f32 {
+    LIST_TOP
+}
+
+/// 可见配置行数：方屏多一行（4 行 + 操作块仍放得下）。
+fn list_rows() -> usize {
+    if crate::canvas::out_h() > 520 {
+        LIST_ROWS + 1
+    } else {
+        LIST_ROWS
+    }
+}
+
+/// 多出来的那一行把下面的测试/开关块再往下推一格。
+fn extra_rows_shift() -> f32 {
+    (list_rows() - LIST_ROWS) as f32 * (ROW_H + ROW_GAP)
+}
+
+fn test_top() -> f32 {
+    TEST_TOP + extra_rows_shift()
+}
+
+fn switch_top() -> f32 {
+    SWITCH_TOP + extra_rows_shift()
+}
 const LIST_ROWS: usize = 3;
 const ROW_H: f32 = 56.0;
 const ROW_GAP: f32 = 8.0;
@@ -49,12 +78,12 @@ const ACTION_H: f32 = 48.0;
 
 pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
-    fill(&mut face, 0.0, 0.0, OUT_W as f32, OUT_H as f32, sw::bg());
-    fill(&mut face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    fill(&mut face, 0.0, 0.0, out_w() as f32, out_h() as f32, sw::bg());
+    fill(&mut face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     kb::draw_left(
         &mut face,
         slot_i18n::t(lang, "device.quick.sync.title"),
@@ -73,9 +102,9 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             slot_i18n::t(lang, "device.quick.sync.empty"),
             21.0,
             15.0,
-            CARD_W - 36.0,
+            card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 14.0,
+            list_top() + 14.0,
             32.0,
             sw::ink(),
         );
@@ -84,9 +113,9 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             slot_i18n::t(lang, "device.quick.sync.step_web"),
             16.0,
             12.0,
-            CARD_W - 36.0,
+            card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 56.0,
+            list_top() + 56.0,
             26.0,
             sw::ink(),
         );
@@ -95,9 +124,9 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             slot_i18n::t(lang, "device.quick.sync.step_wifi"),
             14.0,
             11.0,
-            CARD_W - 36.0,
+            card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 88.0,
+            list_top() + 88.0,
             22.0,
             sw::ink_dim(),
         );
@@ -106,13 +135,13 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             slot_i18n::t(lang, "device.quick.sync.step_open"),
             14.0,
             11.0,
-            CARD_W - 36.0,
+            card_w() - 36.0,
             SIDE + 18.0,
-            LIST_TOP + 114.0,
+            list_top() + 114.0,
             22.0,
             sw::ink_dim(),
         );
-        action_card(&mut face, lang, TEST_TOP, "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, true);
+        action_card(&mut face, lang, test_top(), "A", slot_i18n::t(lang, "device.quick.sync.start_web"), true, true);
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.sync.start_hint"),
@@ -120,7 +149,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             12.0,
             SIDE,
             446.0,
-            CARD_W,
+            card_w(),
             22.0,
             sw::ink_dim(),
         );
@@ -144,7 +173,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
         status,
         15.0,
         12.0,
-        CARD_W,
+        card_w(),
         SIDE,
         STATUS_TOP,
         STATUS_H,
@@ -158,21 +187,21 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             19.0,
             13.0,
             SIDE,
-            LIST_TOP,
-            CARD_W,
+            list_top(),
+            card_w(),
             120.0,
             sw::ink_dim(),
         );
     } else {
-        let start = if view.rows.len() > LIST_ROWS {
+        let start = if view.rows.len() > list_rows() {
             view.selected
-                .saturating_sub(LIST_ROWS - 1)
-                .min(view.rows.len() - LIST_ROWS)
+                .saturating_sub(list_rows() - 1)
+                .min(view.rows.len() - list_rows())
         } else {
             0
         };
-        for (at, row) in view.rows.iter().enumerate().skip(start).take(LIST_ROWS) {
-            let y = LIST_TOP + (at - start) as f32 * (ROW_H + ROW_GAP);
+        for (at, row) in view.rows.iter().enumerate().skip(start).take(list_rows()) {
+            let y = list_top() + (at - start) as f32 * (ROW_H + ROW_GAP);
             let selected = at == view.selected;
             card(&mut face, y, ROW_H, selected);
             let row_ink = if selected { sw::ink_selected() } else { sw::ink() };
@@ -206,7 +235,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
             // The row's right edge carries "当前" for the active profile and
             // the password state for every profile; each is right-aligned so a
             // longer password label cannot print over the current-profile tag.
-            let right = SIDE + CARD_W - 18.0;
+            let right = SIDE + card_w() - 18.0;
             let current = if row.active {
                 slot_i18n::t(lang, "device.quick.sync.current")
             } else {
@@ -232,7 +261,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     action_card(
         &mut face,
         lang,
-        TEST_TOP,
+        test_top(),
         "A",
         if view.testing {
             slot_i18n::t(lang, "device.quick.sync.testing_short")
@@ -250,7 +279,7 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     action_card(
         &mut face,
         lang,
-        SWITCH_TOP,
+        switch_top(),
         "X",
         switch_text,
         view.can_switch,
@@ -260,8 +289,8 @@ pub fn sync_menu_face(view: &SyncMenuView, lang: Language) -> UndoFace {
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
-        446.0,
-        CARD_W,
+        out_h() as f32 - 34.0,
+        card_w(),
         &[
             (
                 crate::plate::HintCap::VerticalArrows,
@@ -279,7 +308,7 @@ fn card(face: &mut UndoFace, y: f32, h: f32, selected: bool) {
     if !selected {
         return;
     }
-    sw::fill_round(face, SIDE, y, CARD_W, h, 11.0, sw::selected());
+    sw::fill_round(face, SIDE, y, card_w(), h, 11.0, sw::selected());
     sw::fill_round(face, SIDE - 8.0, y + (h - 24.0) / 2.0, 3.0, 24.0, 2.0, accent());
 }
 
@@ -330,7 +359,7 @@ fn action_card(
     } else {
         (sw::surface(), Some(sw::surface_border()), sw::ink(), accent_ink())
     };
-    let action = sw::rounded_face(CARD_W as u32, ACTION_H as u32, 10.0, fill, border);
+    let action = sw::rounded_face(card_w() as u32, ACTION_H as u32, 10.0, fill, border);
     blit(face, &action, SIDE, y);
     kb::draw_left(face, key, 16.0, 12.0, 24.0, SIDE + 20.0, y, ACTION_H, key_ink);
     kb::draw_left(
@@ -338,7 +367,7 @@ fn action_card(
         label,
         19.0,
         14.0,
-        CARD_W - 76.0,
+        card_w() - 76.0,
         SIDE + 52.0,
         y,
         ACTION_H,
@@ -351,7 +380,7 @@ fn action_card(
             13.0,
             11.0,
             44.0,
-            SIDE + CARD_W - 78.0,
+            SIDE + card_w() - 78.0,
             y,
             ACTION_H,
             sw::ink_dim(),
@@ -433,8 +462,8 @@ pub fn draw_sync_menu(tex: Option<slot_gfx::TexId>, out: &mut Vec<Draw>) {
     out.push(Draw::Tex {
         x: 0.0,
         y: 0.0,
-        w: OUT_W as f32,
-        h: OUT_H as f32,
+        w: out_w() as f32,
+        h: out_h() as f32,
         tex,
         alpha: 1.0,
     });

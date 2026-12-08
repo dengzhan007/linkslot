@@ -63,6 +63,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/achievements/badge", super::achievements::badge),
     route!(Get, "/api/saves", w_list_saves),
     route!(Post, "/api/saves/delete", delete_save),
+    route!(Post, "/api/saves/upload", super::save_upload::upload),
     route!(Get, "/api/file", file_get),
     route!(Put, "/api/file", file_put),
     route!(Get, "/api/files", super::files::list),
@@ -137,6 +138,9 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/bezel", super::bezels::info),
     route!(Put, "/api/bezel", super::bezels::save),
     route!(Post, "/api/bezel/delete", super::bezels::delete),
+    route!(Get, "/api/masks", super::masks::list),
+    route!(Put, "/api/masks", super::masks::save),
+    route!(Post, "/api/masks/delete", super::masks::delete),
     route!(Post, "/api/settings", settings_save),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
@@ -559,6 +563,16 @@ fn settings_info(shared: &Shared) -> Response {
             // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
             // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
             "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+            // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
+            // 这个选择，页面靠 `canvas` 判断要不要显示它。
+            "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
+            "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
+            // 只有装了街机平台包的卡，才该在「添加游戏」里看到 Arcade / NeoGeo；
+            // 没装时这两个目录根本不会被扫描，传进去也上不了书架。
+            "hosted_platforms": slot_store::platform_packs::active_platforms(&shared.root)
+                .iter()
+                .map(|platform| platform.dir_name())
+                .collect::<Vec<_>>(),
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
@@ -625,10 +639,26 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                     .ok_or_else(|| localized_error(shared, 400, "web_api.error.invalid_fc_sprite"))?,
             ),
         };
+        let picture_aspect = match value.get("picture_aspect") {
+            None => None,
+            Some(field) => {
+                let Some(raw) = field.as_str() else {
+                    return Err(localized_error(
+                        shared,
+                        400,
+                        "web_api.error.invalid_picture_aspect",
+                    ));
+                };
+                Some(crate::picture_aspect::ConsoleAspect::parse(raw).ok_or_else(|| {
+                    localized_error(shared, 400, "web_api.error.invalid_picture_aspect")
+                })?)
+            }
+        };
         if language.is_none()
             && upload.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
+            && picture_aspect.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -657,6 +687,10 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             slot_store::set_fc_no_sprite_limit(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(aspect) = picture_aspect {
+            crate::picture_aspect::write(&shared.root, aspect)
+                .map_err(|error| Response::error(400, error.to_string()))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -669,6 +703,8 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
                 "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+                "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
+                "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
             }),
         ))
     })();

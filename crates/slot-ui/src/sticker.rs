@@ -1,15 +1,21 @@
 //! The Switch-style About page: linkSlot credits, the current version, the
 //! machine it runs on and where the project lives.
 
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw, TexId};
 use slot_i18n::Language;
 
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
 
-pub const ABOUT_W: u32 = OUT_W;
-pub const ABOUT_H: u32 = OUT_H;
+pub fn about_w() -> u32 {
+    out_w()
+}
+
+pub fn about_h() -> u32 {
+    out_h()
+}
 
 pub const AUTHOR: &str = "@bilibili 泡面loading";
 pub const CONTRIBUTOR: &str = "@Bilibili 仲冬临沧的十一月";
@@ -103,26 +109,65 @@ fn rule(face: &mut UndoFace, x: f32, y: f32, width: f32) {
     fill(face, x, y, width, 1.0, sw::surface_border());
 }
 
+/// 面板内层宽度：Wide 上 670（外框 672 减 2）。
+fn panel_w() -> f32 {
+    crate::layout::row_w() - 2.0
+}
+
+/// 面板内文字的可用宽度：Wide 上 632。
+fn text_w() -> f32 {
+    crate::layout::row_w() - 40.0
+}
+
+/// 关于/感谢页按 480 高绘制；更高画布上整页下移居中。
+fn page_body_h() -> u32 {
+    about_h().min(480)
+}
+
+fn centred_page(body: UndoFace) -> UndoFace {
+    if body.h >= about_h() {
+        return body;
+    }
+    let mut out = UndoFace {
+        rgba: vec![0u8; (about_w() * about_h() * 4) as usize],
+        w: about_w(),
+        h: about_h(),
+    };
+    let (ow, oh) = (out.w as f32, out.h as f32);
+    fill(&mut out, 0.0, 0.0, ow, oh, sw::bg());
+    crate::plate::blit(
+        &mut out.rgba,
+        out.w,
+        &body.rgba,
+        body.w,
+        body.h,
+        0,
+        crate::layout::tall_offset() as u32,
+    );
+    out
+}
+
 fn draw_panel(face: &mut UndoFace) {
-    sw::fill_round(face, 24.0, 88.0, 672.0, 336.0, 12.0, sw::surface_border());
-    sw::fill_round(face, 25.0, 89.0, 670.0, 334.0, 11.0, sw::surface());
+    sw::fill_round(face, 24.0, 88.0, crate::layout::row_w(), 336.0, 12.0, sw::surface_border());
+    sw::fill_round(face, 25.0, 89.0, panel_w(), 334.0, 11.0, sw::surface());
 }
 
 
 pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (ABOUT_W * ABOUT_H * 4) as usize],
-        w: ABOUT_W,
-        h: ABOUT_H,
+        rgba: vec![0u8; (about_w() * page_body_h() * 4) as usize],
+        w: about_w(),
+        h: page_body_h(),
     };
-    fill(&mut face, 0.0, 0.0, ABOUT_W as f32, ABOUT_H as f32, sw::bg());
-    fill(&mut face, 28.0, 40.0, ABOUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    let (fw, fh) = (face.w as f32, face.h as f32);
+    fill(&mut face, 0.0, 0.0, fw, fh, sw::bg());
+    fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.title"),
         32.0,
         48.0,
-        600.0,
+        text_w() - 32.0,
         26.0,
         22.0,
         sw::ink(),
@@ -135,7 +180,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         "linkSlot",
         44.0,
         102.0,
-        500.0,
+        text_w() - 132.0,
         24.0,
         18.0,
         sw::ink(),
@@ -149,7 +194,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         136.0,
-        500.0,
+        text_w() - 132.0,
         12.0,
         9.0,
         sw::ink_dim(),
@@ -159,12 +204,12 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.free_use"),
         44.0,
         162.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 188.0, 632.0);
+    rule(&mut face, 44.0, 188.0, text_w());
 
     // Author and the actual machine name.
     line(
@@ -189,7 +234,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     line(&mut face, f.device, 128.0, 227.0, 548.0, 11.0, 9.0, sw::ink());
-    rule(&mut face, 44.0, 250.0, 632.0);
+    rule(&mut face, 44.0, 250.0, text_w());
 
     // Thanks list entry.
     line(
@@ -212,7 +257,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 292.0, 632.0);
+    rule(&mut face, 44.0, 292.0, text_w());
 
     // Where this build lives.
     line(
@@ -220,7 +265,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.project_title"),
         44.0,
         312.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
@@ -230,12 +275,12 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         PROJECT_URL,
         44.0,
         336.0,
-        632.0,
+        text_w(),
         11.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 352.0, 632.0);
+    rule(&mut face, 44.0, 352.0, text_w());
 
     // Build footer and key hints.
     line(
@@ -251,7 +296,7 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         402.0,
-        500.0,
+        text_w() - 132.0,
         10.0,
         8.0,
         sw::ink_dim(),
@@ -285,23 +330,24 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         ],
     );
 
-    face
+    centred_page(face)
 }
 
 pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (ABOUT_W * ABOUT_H * 4) as usize],
-        w: ABOUT_W,
-        h: ABOUT_H,
+        rgba: vec![0u8; (about_w() * page_body_h() * 4) as usize],
+        w: about_w(),
+        h: page_body_h(),
     };
-    fill(&mut face, 0.0, 0.0, ABOUT_W as f32, ABOUT_H as f32, sw::bg());
-    fill(&mut face, 28.0, 40.0, ABOUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    let (fw, fh) = (face.w as f32, face.h as f32);
+    fill(&mut face, 0.0, 0.0, fw, fh, sw::bg());
+    fill(&mut face, 28.0, 40.0, about_w() as f32 - 56.0, 1.0, sw::surface_border());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_list"),
         32.0,
         48.0,
-        600.0,
+        text_w() - 32.0,
         26.0,
         22.0,
         sw::ink(),
@@ -313,7 +359,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.thanks_note"),
         44.0,
         102.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
@@ -331,7 +377,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         sw::ink_dim(),
     );
     line(&mut face, AUTHOR, 128.0, 122.0, 548.0, 16.0, 12.0, sw::ink());
-    rule(&mut face, 44.0, 146.0, 632.0);
+    rule(&mut face, 44.0, 146.0, text_w());
 
     // Contributors.
     line(
@@ -339,24 +385,24 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.label_thanks"),
         44.0,
         162.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
     );
-    line(&mut face, CONTRIBUTOR, 44.0, 192.0, 632.0, 16.0, 12.0, sw::ink());
-    line(&mut face, CRAZY_SIX, 44.0, 216.0, 632.0, 16.0, 12.0, sw::ink());
+    line(&mut face, CONTRIBUTOR, 44.0, 192.0, text_w(), 16.0, 12.0, sw::ink());
+    line(&mut face, CRAZY_SIX, 44.0, 216.0, text_w(), 16.0, 12.0, sw::ink());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_footer"),
         44.0,
         244.0,
-        632.0,
+        text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 268.0, 632.0);
+    rule(&mut face, 44.0, 268.0, text_w());
 
     // Testers get their own labelled line under the contributors.
     line(
@@ -364,13 +410,13 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.about.label_testers"),
         44.0,
         284.0,
-        632.0,
+        text_w(),
         16.0,
         12.0,
         sw::ink(),
     );
-    line(&mut face, TESTER, 44.0, 314.0, 632.0, 16.0, 12.0, sw::ink());
-    rule(&mut face, 44.0, 338.0, 632.0);
+    line(&mut face, TESTER, 44.0, 314.0, text_w(), 16.0, 12.0, sw::ink());
+    rule(&mut face, 44.0, 338.0, text_w());
 
     line(
         &mut face,
@@ -385,7 +431,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         ),
         44.0,
         402.0,
-        500.0,
+        text_w() - 132.0,
         10.0,
         8.0,
         sw::ink_dim(),
@@ -403,7 +449,7 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
         )],
     );
     // Only B/M returns from this page; the right-hand key hint already says so.
-    face
+    centred_page(face)
 }
 
 pub fn draw_about(face: Option<TexId>, out: &mut Vec<Draw>) {
@@ -413,8 +459,8 @@ pub fn draw_about(face: Option<TexId>, out: &mut Vec<Draw>) {
     out.push(Draw::Tex {
         x: 0.0,
         y: 0.0,
-        w: ABOUT_W as f32,
-        h: ABOUT_H as f32,
+        w: about_w() as f32,
+        h: about_h() as f32,
         tex,
         alpha: 1.0,
     });
@@ -441,7 +487,7 @@ mod tests {
     #[test]
     fn the_about_page_is_full_screen_and_has_the_switch_header() {
         let face = about_face(&fields(), Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         let bg = sw::bg();
         assert_eq!(rgb(&face, 10, 10), [bg[0], bg[1], bg[2]]);
         let line = sw::surface_border();
@@ -522,7 +568,7 @@ mod tests {
             "the thanks list should not separate contributor roles"
         );
         let face = about_thanks_face(&fields(), Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         let line = sw::surface_border();
         assert_eq!(rgb(&face, 100, 40), [line[0], line[1], line[2]]);
     }
@@ -543,6 +589,6 @@ mod tests {
             dirty: true,
             device: "未知设备",
         }, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
     }
 }
