@@ -482,3 +482,26 @@ fn collect_cloud_new(local: &GameUnlocks, cloud: &GameUnlocks, out: &mut BTreeSe
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_global_merge_is_a_union_of_both_sides() {
+        let mut local = Unlocks {
+            schema: SCHEMA,
+            ..Unlocks::default()
+        };
+        local.unlocks.insert("native:a".to_string(), 100);
+        let mut cloud = Unlocks {
+            schema: SCHEMA,
+            ..Unlocks::default()
+        };
+        cloud.unlocks.insert("native:b".to_string(), 50);
+        let merged = merge(&local, &cloud);
+        assert!(merged.local.unlocks.contains_key("native:b"));
+        assert!(merged.cloud.unlocks.contains_key("native:a"));
+        assert!(merged.cloud_changed);
+    }
+}

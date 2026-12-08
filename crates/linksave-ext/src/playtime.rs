@@ -299,3 +299,40 @@ fn try_sync(cloud: &Client, target: &Target, rep: &mut Reporter) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playtime(seconds: u64, devices: &[(&str, u64)]) -> Playtime {
+        Playtime {
+            schema: SCHEMA,
+            seconds,
+            devices: devices
+                .iter()
+                .map(|(device, seconds)| ((*device).to_string(), *seconds))
+                .collect(),
+            ..Playtime::default()
+        }
+    }
+
+    #[test]
+    fn merge_takes_the_max_per_device_and_sums_the_total() {
+        let local = playtime(120, &[("a", 120)]);
+        let cloud = playtime(0, &[("a", 90), ("b", 300)]);
+        let merged = merge(&local, &cloud, "a");
+        assert_eq!(merged.cloud.devices.get("a"), Some(&120));
+        assert_eq!(merged.cloud.devices.get("b"), Some(&300));
+        assert_eq!(merged.cloud.total_seconds, 420);
+        assert_eq!(merged.local.total_seconds, 420);
+        assert!(merged.cloud_changed);
+    }
+
+    #[test]
+    fn an_empty_pair_has_nothing_to_merge() {
+        let empty = Playtime::default();
+        assert!(!has_any_playtime(&empty, &empty));
+        let local = playtime(120, &[("a", 120)]);
+        assert!(has_any_playtime(&local, &empty));
+    }
+}
