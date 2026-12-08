@@ -13,12 +13,11 @@ use super::host_webdav::RemoteClients;
 use super::{
     HookContext, LoadedAction, ManualReportValue, ManualStatus, RemoteProfile, Timing,
     LUA_MEMORY_LIMIT, MANUAL_SCRIPT_TIMEOUT, MAX_LOG_LINES, MAX_REMOTE_REQUESTS, MAX_REMOTE_TOTAL,
-    SCRIPT_TIMEOUT,
-    SYNC_MAX_REMOTE_REQUESTS, SYNC_MAX_REMOTE_TOTAL,
+    SCRIPT_TIMEOUT, SYNC_MAX_REMOTE_REQUESTS, SYNC_MAX_REMOTE_TOTAL,
 };
 use crate::error::ErrorKind;
 use crate::output::Reporter;
-use crate::webdav::Endpoint;
+use crate::transport::Endpoint;
 use slot_mods::{ChoiceKind, ChoiceOption, ChoiceRequest};
 
 /// Internal sentinel used to unwind a manual action that needs a user choice.
@@ -500,7 +499,7 @@ fn install_library(
             if !canonical_parent.starts_with(&canonical_root) {
                 return Err(mlua::Error::RuntimeError("资料路径越界".to_string()));
             }
-            crate::store::atomic_write(&target, &bytes)
+            crate::fsutil::atomic_write(&target, &bytes)
                 .map_err(|error| mlua::Error::RuntimeError(format!("写入游戏资料失败：{error}")))?;
             Ok(true)
         })
@@ -749,6 +748,7 @@ fn install_http(lua: &Lua, io: &Rc<RefCell<HostIo>>) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn http_call(
     lua: &Lua,
     io: &Rc<RefCell<HostIo>>,
@@ -918,8 +918,7 @@ fn install_ui(lua: &Lua, io: &Rc<RefCell<HostIo>>) -> Result<(), String> {
                 ],
                 default: Some("no".to_string()),
             };
-            queue_choice(&confirm_io, request)
-                .map_err(mlua::Error::RuntimeError)?;
+            queue_choice(&confirm_io, request).map_err(mlua::Error::RuntimeError)?;
             Err(mlua::Error::RuntimeError(CHOICE_SENTINEL.to_string()))
         })
         .map_err(|error| format!("无法创建 ui.confirm：{error}"))?;
@@ -954,8 +953,7 @@ fn install_ui(lua: &Lua, io: &Rc<RefCell<HostIo>>) -> Result<(), String> {
                 }],
                 default: Some("ok".to_string()),
             };
-            queue_choice(&message_io, request)
-                .map_err(mlua::Error::RuntimeError)?;
+            queue_choice(&message_io, request).map_err(mlua::Error::RuntimeError)?;
             Err(mlua::Error::RuntimeError(CHOICE_SENTINEL.to_string()))
         })
         .map_err(|error| format!("无法创建 ui.message：{error}"))?;
@@ -1215,9 +1213,7 @@ fn parse_choice_request(table: &Table) -> mlua::Result<ChoiceRequest> {
         options,
         default,
     };
-    request
-        .validate()
-        .map_err(mlua::Error::RuntimeError)?;
+    request.validate().map_err(mlua::Error::RuntimeError)?;
     Ok(request)
 }
 
@@ -1641,7 +1637,7 @@ fn entry_table(lua: &Lua, entry: Entry) -> mlua::Result<Table> {
     Ok(table)
 }
 
-fn dav_entries_table(lua: &Lua, entries: Vec<crate::webdav::DavEntry>) -> mlua::Result<Table> {
+fn dav_entries_table(lua: &Lua, entries: Vec<crate::transport::DavEntry>) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     for (index, entry) in entries.into_iter().enumerate() {
         table.set(index + 1, dav_entry_table(lua, entry)?)?;
@@ -1649,7 +1645,7 @@ fn dav_entries_table(lua: &Lua, entries: Vec<crate::webdav::DavEntry>) -> mlua::
     Ok(table)
 }
 
-fn dav_entry_table(lua: &Lua, entry: crate::webdav::DavEntry) -> mlua::Result<Table> {
+fn dav_entry_table(lua: &Lua, entry: crate::transport::DavEntry) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     table.set("name", entry.name)?;
     table.set("is_dir", entry.is_dir)?;
@@ -1739,8 +1735,14 @@ mod tests {
         let root = Path::new("/card");
         let intro = library_target(root, "GBA", "Test Game", "intro").unwrap();
         let guide = library_target(root, "GBA", "Test Game", "guide").unwrap();
-        assert!(intro.to_string_lossy().replace('\\', "/").ends_with("Info/GBA/Test Game.txt"));
-        assert!(guide.to_string_lossy().replace('\\', "/").ends_with("Guides/GBA/Test Game.txt"));
+        assert!(intro
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("Info/GBA/Test Game.txt"));
+        assert!(guide
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("Guides/GBA/Test Game.txt"));
         assert!(library_target(root, "GBA", "Test Game", "cover").is_err());
         assert!(library_target(root, "GBA", "../escape", "intro").is_err());
     }

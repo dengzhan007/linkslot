@@ -1205,14 +1205,6 @@ name = "linksave-ext"
 version = "0.1.0"
 dependencies = [
  "base64",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "linkslot"
-version = "1.2.7"
-dependencies = [
  "crc32fast",
  "flate2",
  "mlua",
@@ -1223,11 +1215,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "slot-device",
- "slot-model",
  "slot-mods",
- "toml",
- "ureq",
  "webpki-roots",
 ]
 
@@ -2940,11 +2928,8 @@ dependencies = [
  "base64",
  "log",
  "percent-encoding",
- "rustls",
- "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
 ]
 
 [[package]]

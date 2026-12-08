@@ -14,7 +14,22 @@ path = "src/lib.rs"
 name = "linksave-ext"
 path = "src/main.rs"
 
+[features]
+# HTTPS for mod-declared origins (device builds enable it).
+default = []
+tls-rustls = ["dep:rustls", "dep:rustls-pemfile", "dep:webpki-roots"]
+
 [dependencies]
 base64 = { workspace = true }
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+percent-encoding = "2"
+mlua = { workspace = true, features = ["lua54", "vendored", "serialize"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+roxmltree = "0.21"
+sha2 = { workspace = true }
+rustls = { workspace = true, optional = true }
+rustls-pemfile = { workspace = true, optional = true }
+webpki-roots = { version = "1", optional = true }
+slot-mods = { path = "../slot-mods" }

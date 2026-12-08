@@ -288,7 +288,7 @@ say "准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
 #   1) LINKSAVE_SRC=/path/LinkSave  → 从 LinkSave 源码构建（推荐）
 #   2) LINKSAVE_BIN=/path/linksave  → 直接用预编译的 aarch64 二进制
-#   3) 都未设置                      → 回退构建旧 crates/linkslot（过渡期）
+#   3) 都未设置                      → 直接失败
 SYNC_BIN=""
 if [ -n "${LINKSAVE_SRC:-}" ]; then
 	[ -f "$LINKSAVE_SRC/Cargo.toml" ] || die "LINKSAVE_SRC 不是 LinkSave 仓库：$LINKSAVE_SRC"
@@ -304,16 +304,11 @@ elif [ -n "${LINKSAVE_BIN:-}" ]; then
 		die "找不到 LinkSave 二进制：$SYNC_BIN"
 	fi
 else
-	warn "未设置 LINKSAVE_SRC / LINKSAVE_BIN，回退构建旧 CLI（过渡期，产物不是最终形态）"
-	cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
-	SYNC_BIN="$BUILD/linkslot/linkSlot"
-	if [ "$DRY" = 0 ] && [ ! -f "$SYNC_BIN" ]; then
-		die "构建后缺少 $SYNC_BIN"
-	fi
+	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
 fi
 
 say "构建 linksave-ext（扩展：成就 / 游戏时长）"
-cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls
 if [ "$DRY" = 0 ] && [ ! -f "$BUILD/linkslot/linksave-ext" ]; then
 	die "构建后缺少 $BUILD/linkslot/linksave-ext"
 fi
@@ -541,7 +536,7 @@ if [ "$DRY" = 0 ]; then
 	say "linkSlot CLI 版本：$version_output"
 	case "$version_output" in
 		*mods=1*) ;;
-		*) warn "当前 CLI 不含 mods；扩展（linksave-ext）上线前 mod 功能不可用" ;;
+		*) warn "同步二进制不含 mods（正常）；mod 功能由 linksave-ext 提供" ;;
 	esac
 	if [ "$NO_CORES" = 0 ]; then
 		verify_arch "$OUT/System/linkSlot/cores/mgba/mgba_libretro.so"

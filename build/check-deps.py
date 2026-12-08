@@ -26,7 +26,8 @@ RULES = [
     ("slot-store", "slot-ui", True, "持久化层不得依赖表现层"),
     ("slot-store", "slot-gfx", True, "持久化层不得依赖图形层"),
     ("slot-i18n", "*", True, "翻译表必须零依赖"),
-    ("linkslot", "slot-store", True, "CLI 只依赖契约层，不牵入持久化实现"),
+    ("linksave-ext", "slot-store", True, "扩展只依赖契约层，不牵入持久化实现"),
+    ("linksave-ext", "slot", True, "扩展不得反向依赖前端"),
     ("slot-ui", "slot-store", False, "表现层应只依赖 slot-model（v1.1 目标）"),
     ("slot-ui", "slot-power", True, "表现层不应依赖硬件电源层"),
 ]

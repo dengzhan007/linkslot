@@ -66,7 +66,7 @@ impl LocalFiles {
         let segments = self.validate(raw)?;
         self.check_write_shape(&segments)?;
         let target = self.resolve_write(&segments)?;
-        crate::store::atomic_write(&target, bytes)
+        crate::fsutil::atomic_write(&target, bytes)
             .map_err(|error| format!("写入 {} 失败：{}", target.display(), error.message()))
     }
 
@@ -385,16 +385,13 @@ fn modified_secs(metadata: &std::fs::Metadata) -> u64 {
         })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "linkslot-mod-files-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("linkslot-mod-files-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -406,8 +403,12 @@ mod tests {
         let files = LocalFiles::new(&root, "demo");
         let path = "States/GBA/mgba/Game/playtime.json";
         files.write(path, br#"{"schema":1,"seconds":60}"#).unwrap();
-        assert!(std::fs::read(root.join(path)).unwrap().starts_with(b"{\"schema\""));
-        assert!(files.write("States/GBA/mgba/Game/extra.json", b"{}").is_err());
+        assert!(std::fs::read(root.join(path))
+            .unwrap()
+            .starts_with(b"{\"schema\""));
+        assert!(files
+            .write("States/GBA/mgba/Game/extra.json", b"{}")
+            .is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -439,7 +440,9 @@ mod tests {
         .unwrap();
         let files = LocalFiles::new(&root, "demo");
         assert!(
-            files.read("linkSlot/mods/demo/web/link/secret.bin").is_err(),
+            files
+                .read("linkSlot/mods/demo/web/link/secret.bin")
+                .is_err(),
             "another mod was reachable through a symlink"
         );
         let _ = std::fs::remove_dir_all(&root);

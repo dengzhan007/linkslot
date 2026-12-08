@@ -104,8 +104,8 @@ if [ "$TARGET" = host ]; then
 	command -v cargo >/dev/null 2>&1 || die "找不到 cargo"
 	say "构建桌面版 slot"
 	run cargo build --release -p slot
-	say "构建桌面版 linkSlot（默认特性，无 TLS/Lua）"
-	run cargo build -p linkslot
+	say "构建桌面版 linksave-ext（扩展：mods / 成就 / 时长）"
+	run cargo build -p linksave-ext
 	say "完成：target/release/slot.exe（或 slot）"
 	exit 0
 fi
@@ -172,7 +172,7 @@ say "2/6 准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
 #   1) LINKSAVE_SRC=/path/LinkSave  → 从 LinkSave 源码构建（推荐）
 #   2) LINKSAVE_BIN=/path/linksave  → 直接用预编译的 aarch64 二进制
-#   3) 都未设置                      → 回退构建旧 crates/linkslot（过渡期）
+#   3) 都未设置                      → 直接失败
 SYNC_BIN=""
 if [ -n "${LINKSAVE_SRC:-}" ]; then
 	[ -f "$LINKSAVE_SRC/Cargo.toml" ] || die "LINKSAVE_SRC 不是 LinkSave 仓库：$LINKSAVE_SRC"
@@ -184,14 +184,11 @@ elif [ -n "${LINKSAVE_BIN:-}" ]; then
 	SYNC_BIN="$LINKSAVE_BIN"
 	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "找不到 LinkSave 二进制：$SYNC_BIN"
 else
-	warn "未设置 LINKSAVE_SRC / LINKSAVE_BIN，回退构建旧 CLI（过渡期，产物不是最终形态）"
-	cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
-	SYNC_BIN="$BUILD/linkslot/linkSlot"
-	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "缺少 $SYNC_BIN"
+	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
 fi
 
 say "2b/6 构建 linksave-ext（扩展：成就 / 游戏时长）"
-cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls
 [ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linksave-ext" ] || die "缺少 $BUILD/linkslot/linksave-ext"
 
 say "3/6 取/编模拟器核心"

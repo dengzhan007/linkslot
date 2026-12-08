@@ -6,12 +6,20 @@
 //! client for Lua mods, which never touches the save cloud.
 
 pub mod achievements;
+pub mod batch_dav;
 pub mod cli;
 pub mod client;
+pub mod config;
 pub mod error;
 pub mod fsutil;
+pub mod hash;
+pub mod mods;
+pub mod mods_cli;
+pub mod output;
 pub mod playtime;
 pub mod report;
+pub mod transport;
+pub mod unit;
 pub mod util;
 
 pub use error::{LinkError, Result};

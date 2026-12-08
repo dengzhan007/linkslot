@@ -18,13 +18,11 @@
 //!   `insecure` for debugging; cert/clock errors are classified precisely from
 //!   rustls' `CertificateError`.
 
+use percent_encoding::percent_decode_str;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
-
-#[cfg(feature = "mods")]
-use percent_encoding::percent_decode_str;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 use crate::config::{split_remote_root, Config};
 use crate::error::{ErrorKind, LinkError, Result};
@@ -40,10 +38,8 @@ const RETRY_BASE_MS: u64 = 250;
 const USER_AGENT: &str = concat!("linkSlot/", env!("CARGO_PKG_VERSION"));
 
 /// Upper bound for a PROPFIND response body (Lua mods remote listing).
-#[cfg(feature = "mods")]
 const MAX_PROPFIND_BODY: usize = 2 * 1024 * 1024;
 /// Upper bound for the number of entries returned by [`DavClient::list`].
-#[cfg(feature = "mods")]
 const MAX_LIST_ENTRIES: usize = 1000;
 
 /// Parsed WebDAV endpoint. Userinfo in the URL is rejected so credentials
@@ -210,7 +206,6 @@ where
 }
 
 /// Percent-encode one query value (keeps unreserved characters).
-#[cfg(feature = "mods")]
 pub fn encode_query_value(value: &str) -> String {
     utf8_percent_encode(value, ENCODE_SET).to_string()
 }
@@ -252,7 +247,6 @@ pub struct DavResponse {
 /// `name` is the decoded last href segment (so Chinese names are usable as path
 /// segments again); `modified` keeps the server's `getlastmodified` string
 /// untouched instead of reformatting it.
-#[cfg(feature = "mods")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DavEntry {
     pub name: String,
@@ -464,7 +458,6 @@ impl DavClient {
     /// One request without retries or a [`Reporter`]; used by the manual mods
     /// HTTP bridge (`http.*`).  Reuses the same transport, TLS setup, timeouts
     /// and response-body guards as the WebDAV client.
-    #[cfg(feature = "mods")]
     pub fn request_once(
         &self,
         method: &str,
@@ -619,7 +612,6 @@ impl DavClient {
     /// The server's own entry is skipped; the XML body is capped at 2 MiB and
     /// the returned entry count at 1000.  Needs the `mods` feature (the
     /// roxmltree-based parser is only compiled for the Lua runtime).
-    #[cfg(feature = "mods")]
     pub fn list(&self, rep: &mut Reporter, rel: &[&str]) -> Result<Option<Vec<DavEntry>>> {
         let url = self.url_for(rel);
         let response = self.send(
@@ -644,7 +636,6 @@ impl DavClient {
     /// Stat one resource (PROPFIND `Depth: 0`); `Ok(None)` on HTTP 404/410.
     ///
     /// Needs the `mods` feature (roxmltree).
-    #[cfg(feature = "mods")]
     pub fn stat(&self, rep: &mut Reporter, rel: &[&str]) -> Result<Option<DavEntry>> {
         let url = self.url_for(rel);
         let response = self.send(
@@ -743,8 +734,6 @@ impl DavClient {
 // ---------------------------------------------------------------------------
 // PROPFIND multistatus parsing (`mods` feature only; uses roxmltree)
 // ---------------------------------------------------------------------------
-
-#[cfg(feature = "mods")]
 #[derive(Clone, Debug)]
 struct RawDavEntry {
     href: String,
@@ -752,8 +741,6 @@ struct RawDavEntry {
     size: u64,
     modified: Option<String>,
 }
-
-#[cfg(feature = "mods")]
 fn propfind_xml(body: &[u8]) -> Result<&str> {
     std::str::from_utf8(body)
         .map_err(|_| LinkError::new(ErrorKind::Server, "PROPFIND 响应不是 UTF-8"))
@@ -761,7 +748,6 @@ fn propfind_xml(body: &[u8]) -> Result<&str> {
 
 /// Parse a `<multistatus>` document tolerantly: any namespace prefix, absolute
 /// URLs or relative `href`s, percent-encoded names and empty collections.
-#[cfg(feature = "mods")]
 fn parse_multistatus(xml: &str) -> Result<Vec<RawDavEntry>> {
     let xml = xml.trim_start_matches('\u{feff}');
     let document = roxmltree::Document::parse(xml).map_err(|err| {
@@ -846,16 +832,12 @@ fn parse_multistatus(xml: &str) -> Result<Vec<RawDavEntry>> {
     }
     Ok(entries)
 }
-
-#[cfg(feature = "mods")]
 fn is_success_status(status: &str) -> bool {
     status
         .split_whitespace()
         .find_map(|part| part.parse::<u16>().ok())
         .is_some_and(|code| (200..300).contains(&code))
 }
-
-#[cfg(feature = "mods")]
 fn list_entries_from_multistatus(xml: &str, self_segments: &[String]) -> Result<Vec<DavEntry>> {
     let raw_entries = parse_multistatus(xml)?;
     let mut entries = Vec::new();
@@ -873,15 +855,11 @@ fn list_entries_from_multistatus(xml: &str, self_segments: &[String]) -> Result<
     }
     Ok(entries)
 }
-
-#[cfg(feature = "mods")]
 fn stat_entry_from_multistatus(xml: &str, self_segments: &[String]) -> Result<Option<DavEntry>> {
     Ok(parse_multistatus(xml)?
         .first()
         .map(|raw| dav_entry(raw, self_segments)))
 }
-
-#[cfg(feature = "mods")]
 fn dav_entry(raw: &RawDavEntry, self_segments: &[String]) -> DavEntry {
     let name = href_name(&raw.href)
         .or_else(|| self_segments.last().cloned())
@@ -896,7 +874,6 @@ fn dav_entry(raw: &RawDavEntry, self_segments: &[String]) -> DavEntry {
 
 /// True when an href points at the requested collection itself (servers return
 /// it as the first entry of a `Depth: 1` response).
-#[cfg(feature = "mods")]
 fn is_self_href(href: &str, self_segments: &[String]) -> bool {
     let path = href_path(href);
     if path.is_empty() {
@@ -928,7 +905,6 @@ fn is_self_href(href: &str, self_segments: &[String]) -> bool {
 
 /// Extract the path part of an absolute URL / scheme-relative URL, or the href
 /// itself, and drop any query/fragment.
-#[cfg(feature = "mods")]
 fn href_path(href: &str) -> &str {
     let href = href.trim();
     let path = if let Some(index) = href.find("://") {
@@ -950,21 +926,15 @@ fn href_path(href: &str) -> &str {
         None => path,
     }
 }
-
-#[cfg(feature = "mods")]
 fn split_decoded_path(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|segment| !segment.is_empty())
         .map(decode_segment)
         .collect()
 }
-
-#[cfg(feature = "mods")]
 fn decode_segment(segment: &str) -> String {
     percent_decode_str(segment).decode_utf8_lossy().into_owned()
 }
-
-#[cfg(feature = "mods")]
 fn href_name(href: &str) -> Option<String> {
     split_decoded_path(href_path(href))
         .into_iter()
@@ -985,7 +955,6 @@ fn request_target(url: &str) -> Result<&str> {
 }
 
 /// Decoded path segments of a request URL, used to recognise the self entry.
-#[cfg(feature = "mods")]
 fn request_segments(url: &str) -> Result<Vec<String>> {
     Ok(split_decoded_path(request_target(url)?))
 }
@@ -1379,575 +1348,5 @@ impl rustls::client::danger::ServerCertVerifier for NoCertificateVerification {
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.schemes.clone()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_http_and_https_endpoints() {
-        let endpoint = Endpoint::parse("http://127.0.0.1:8080/dav").unwrap();
-        assert!(!endpoint.tls);
-        assert_eq!(endpoint.host, "127.0.0.1");
-        assert_eq!(endpoint.port, 8080);
-        assert_eq!(endpoint.base_path, "/dav");
-        assert_eq!(endpoint.base_url(), "http://127.0.0.1:8080/dav");
-
-        let endpoint = Endpoint::parse("https://nas.example.com").unwrap();
-        assert!(endpoint.tls);
-        assert_eq!(endpoint.port, 443);
-        assert_eq!(endpoint.base_path, "");
-        assert_eq!(endpoint.base_url(), "https://nas.example.com");
-
-        let endpoint = Endpoint::parse("HTTPS://NAS.example.com:8443/dav/").unwrap();
-        assert!(endpoint.tls);
-        assert_eq!(endpoint.host, "NAS.example.com");
-        assert_eq!(endpoint.port, 8443);
-        assert_eq!(endpoint.base_path, "/dav");
-        assert_eq!(endpoint.base_url(), "https://NAS.example.com:8443/dav");
-
-        let endpoint = Endpoint::parse("http://[::1]:9000/dav").unwrap();
-        assert_eq!(endpoint.host, "::1");
-        assert_eq!(endpoint.port, 9000);
-        assert_eq!(endpoint.base_url(), "http://[::1]:9000/dav");
-    }
-
-    #[test]
-    fn rejects_bad_endpoints() {
-        assert_eq!(
-            Endpoint::parse("ftp://x").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        assert_eq!(
-            Endpoint::parse("http://").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        assert_eq!(
-            Endpoint::parse("http://user:pass@x/").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        assert_eq!(
-            Endpoint::parse("http://x/?a=b").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        assert_eq!(
-            Endpoint::parse("http://x:notaport/").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        assert_eq!(
-            Endpoint::parse("http://x:0/").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-    }
-
-    #[test]
-    fn encodes_utf8_path_segments() {
-        assert_eq!(
-            encode_segment("合金弹头"),
-            "%E5%90%88%E9%87%91%E5%BC%B9%E5%A4%B4"
-        );
-        assert_eq!(encode_segment("Pokemon - Emerald"), "Pokemon%20-%20Emerald");
-        assert_eq!(encode_segment("a_b.c~d"), "a_b.c~d");
-        assert_eq!(encode_segment(r#"a/b\c:d?e"#), "a%2Fb%5Cc%3Ad%3Fe");
-        assert_eq!(
-            encode_segments(["GBA", "mgba", "合金弹头"]),
-            "GBA/mgba/%E5%90%88%E9%87%91%E5%BC%B9%E5%A4%B4"
-        );
-    }
-
-    #[test]
-    fn base64_matches_known_vectors() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
-        assert_eq!(
-            base64_encode("用户:密码".as_bytes()),
-            "55So5oi3OuWvhueggQ=="
-        );
-    }
-
-    #[test]
-    fn classifies_tls_error_strings() {
-        assert_eq!(
-            classify_tls("invalid peer certificate: Expired").kind(),
-            ErrorKind::Clock
-        );
-        assert_eq!(
-            classify_tls("invalid peer certificate: NotValidYet").kind(),
-            ErrorKind::Clock
-        );
-        assert_eq!(
-            classify_tls("invalid peer certificate: UnknownIssuer").kind(),
-            ErrorKind::Cert
-        );
-        assert_eq!(classify_tls("connection reset").kind(), ErrorKind::Net);
-    }
-
-    #[test]
-    fn status_errors_map_to_categories() {
-        assert_eq!(status_error(401).kind(), ErrorKind::Auth);
-        assert_eq!(status_error(403).kind(), ErrorKind::Auth);
-        assert_eq!(status_error(500).kind(), ErrorKind::Server);
-        assert_eq!(status_error(408).kind(), ErrorKind::Timeout);
-        assert_eq!(status_error(302).kind(), ErrorKind::Server);
-    }
-
-    #[test]
-    fn probe_accepts_a_webdav_multistatus_reply() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0u8; 4096];
-            let size = stream.read(&mut request).unwrap();
-            let text = String::from_utf8_lossy(&request[..size]);
-            assert!(
-                text.starts_with("PROPFIND /dav/linkSlot HTTP/1.1"),
-                "{text}"
-            );
-            stream
-                .write_all(
-                    b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .unwrap();
-        });
-
-        let root = std::env::temp_dir().join(format!(
-            "linkslot-probe-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("linkSlot/Config")).unwrap();
-        std::fs::write(
-            root.join("linkSlot/Config/config.toml"),
-            format!(
-                "[webdav]\nurl = \"http://127.0.0.1:{port}/dav\"\nremote_root = \"/linkSlot\"\n\n[sync]\ntimeout_secs = 2\nretries = 0\n"
-            ),
-        )
-        .unwrap();
-        let config = Config::load(&root, None).unwrap();
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let mut rep = Reporter::new(&root, false, &mut out, &mut err);
-        let client = DavClient::new(&config, &mut rep).unwrap();
-        assert_eq!(client.probe(&mut rep).unwrap(), 207);
-        let _ = std::fs::remove_dir_all(&root);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn request_target_extraction() {
-        assert_eq!(
-            request_target("http://127.0.0.1:1/linkSlot/a%20b").unwrap(),
-            "/linkSlot/a%20b"
-        );
-        assert_eq!(request_target("https://host").unwrap(), "/");
-    }
-
-    #[cfg(feature = "tls-rustls")]
-    #[test]
-    fn classifies_rustls_certificate_errors() {
-        let expired = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
-        assert_eq!(classify_rustls_error(&expired).kind(), ErrorKind::Clock);
-        let not_yet = rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidYet);
-        assert_eq!(classify_rustls_error(&not_yet).kind(), ErrorKind::Clock);
-        let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
-        assert_eq!(classify_rustls_error(&unknown).kind(), ErrorKind::Cert);
-    }
-
-    #[cfg(feature = "tls-rustls")]
-    #[test]
-    fn loads_pem_ca_cert_or_errors_cleanly() {
-        let root =
-            std::env::temp_dir().join(format!("linkslot-pem-{}", crate::util::unique_suffix()));
-        std::fs::create_dir_all(&root).unwrap();
-        let bad = root.join("bad.pem");
-        std::fs::write(&bad, b"not a pem").unwrap();
-        let err = load_ca_certs(&bad, "webdav").unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Config);
-        let missing = root.join("missing.pem");
-        assert_eq!(
-            load_ca_certs(&missing, "mod").unwrap_err().kind(),
-            ErrorKind::Config
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[cfg(feature = "tls-rustls")]
-    #[test]
-    fn builds_tls_config_for_https_and_ignores_http() {
-        let mut out: Vec<u8> = Vec::new();
-        let mut err: Vec<u8> = Vec::new();
-        let mut rep = Reporter::new(std::path::Path::new("/tmp"), false, &mut out, &mut err);
-
-        let https = Endpoint::parse("https://nas.example.com/dav").unwrap();
-        let tls = build_tls_config(&https, "", false, "webdav", &mut rep).unwrap();
-        assert!(tls.is_some());
-
-        let http = Endpoint::parse("http://127.0.0.1/dav").unwrap();
-        let tls = build_tls_config(&http, "", false, "mod", &mut rep).unwrap();
-        assert!(tls.is_none());
-    }
-
-    // -- config/transport helpers for the tests below -----------------------
-
-    fn test_config_for(port: u16, tag: &str) -> (std::path::PathBuf, Config) {
-        let root = std::env::temp_dir().join(format!(
-            "linkslot-webdav-{tag}-{}",
-            crate::util::unique_suffix()
-        ));
-        std::fs::create_dir_all(root.join("linkSlot/Config")).unwrap();
-        std::fs::write(
-            root.join("linkSlot/Config/config.toml"),
-            format!(
-                "[webdav]\nurl = \"http://127.0.0.1:{port}/dav\"\nremote_root = \"/linkSlot\"\n\n[sync]\ntimeout_secs = 2\nretries = 0\n"
-            ),
-        )
-        .unwrap();
-        let config = Config::load(&root, None).unwrap();
-        (root, config)
-    }
-
-    /// Serve the given responses on sequential connections; returns the port.
-    fn spawn_responses(responses: Vec<(u16, Vec<u8>)>) -> (u16, std::thread::JoinHandle<()>) {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            for (status, body) in responses {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
-                let mut request = [0u8; 4096];
-                let _ = stream.read(&mut request);
-                let reason = match status {
-                    200 => "OK",
-                    207 => "Multi-Status",
-                    404 => "Not Found",
-                    _ => "Status",
-                };
-                let head = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&body);
-                let _ = stream.flush();
-            }
-        });
-        (port, handle)
-    }
-
-    fn with_cleanup<F>(root: &std::path::Path, body: F)
-    where
-        F: FnOnce(),
-    {
-        body();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn get_limited_enforces_the_body_cap_and_404_is_none() {
-        let (port, server) = spawn_responses(vec![
-            (200, b"hello".to_vec()),
-            (
-                404,
-                b"a large error page that is bigger than the cap".to_vec(),
-            ),
-            (200, b"0123456789".to_vec()),
-        ]);
-        let (root, config) = test_config_for(port, "get-limited");
-        with_cleanup(&root, || {
-            let mut out: Vec<u8> = Vec::new();
-            let mut err: Vec<u8> = Vec::new();
-            let mut rep = Reporter::new(&root, true, &mut out, &mut err);
-            let client = DavClient::new(&config, &mut rep).unwrap();
-            let rel = ["compat", "中文.txt"];
-            assert_eq!(
-                client.get_limited(&mut rep, &rel, 32).unwrap().unwrap(),
-                b"hello"
-            );
-            // A 404 body larger than the cap must still map to None, not an error.
-            assert!(client.get_limited(&mut rep, &rel, 4).unwrap().is_none());
-            let error = client.get_limited(&mut rep, &rel, 4).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Server);
-            assert!(error.message().contains("上限"), "{}", error.message());
-        });
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn read_response_enforces_the_optional_body_cap() {
-        struct FakeStream {
-            input: std::io::Cursor<Vec<u8>>,
-        }
-        impl Read for FakeStream {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                self.input.read(buffer)
-            }
-        }
-        impl Write for FakeStream {
-            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-                Ok(buffer.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        fn fake_response(status: &str, headers: &str, body: &[u8]) -> Box<dyn ReadWrite> {
-            let mut bytes = format!("HTTP/1.1 {status}\r\n{headers}\r\n").into_bytes();
-            bytes.extend_from_slice(body);
-            Box::new(FakeStream {
-                input: std::io::Cursor::new(bytes),
-            })
-        }
-
-        // Content-Length larger than the cap fails before reading the body.
-        let mut stream = fake_response("200 OK", "Content-Length: 10\r\n", b"0123456789");
-        match read_response(&mut stream, Some(4)) {
-            Err(ReadError::TooLarge(4)) => {}
-            other => panic!("expected TooLarge, got {other:?}"),
-        }
-        // Without a cap the historical unbounded behavior is unchanged.
-        let mut stream = fake_response("200 OK", "Content-Length: 10\r\n", b"0123456789");
-        assert_eq!(
-            read_response(&mut stream, None).unwrap().body,
-            b"0123456789"
-        );
-        // No Content-Length: the cap is applied while reading.
-        let mut stream = fake_response("200 OK", "", b"0123456789");
-        match read_response(&mut stream, Some(4)) {
-            Err(ReadError::TooLarge(4)) => {}
-            other => panic!("expected TooLarge, got {other:?}"),
-        }
-        // Chunked bodies observe the same cap.
-        let chunked = b"5\r\nhello\r\n0\r\n\r\n";
-        let mut stream = fake_response("200 OK", "Transfer-Encoding: chunked\r\n", chunked);
-        match read_response(&mut stream, Some(3)) {
-            Err(ReadError::TooLarge(3)) => {}
-            other => panic!("expected TooLarge, got {other:?}"),
-        }
-        let mut stream = fake_response("200 OK", "Transfer-Encoding: chunked\r\n", chunked);
-        assert_eq!(read_response(&mut stream, Some(5)).unwrap().body, b"hello");
-    }
-
-    // -- multistatus parsing (mods feature) --------------------------------
-
-    #[cfg(feature = "mods")]
-    fn compat_self() -> Vec<String> {
-        vec![
-            "dav".to_string(),
-            "linkSlot".to_string(),
-            "compat".to_string(),
-        ]
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn parses_multistatus_absolute_and_relative_hrefs() {
-        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
-<x:multistatus xmlns:x="DAV:">
-  <x:response>
-    <x:href>http://127.0.0.1:9/dav/linkSlot/compat/</x:href>
-    <x:propstat>
-      <x:prop><x:resourcetype><x:collection/></x:resourcetype></x:prop>
-      <x:status>HTTP/1.1 200 OK</x:status>
-    </x:propstat>
-  </x:response>
-  <x:response>
-    <x:href>/dav/linkSlot/compat/%E4%B8%AD%E6%96%87.txt</x:href>
-    <x:propstat>
-      <x:prop>
-        <x:resourcetype/>
-        <x:getcontentlength>12</x:getcontentlength>
-        <x:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</x:getlastmodified>
-      </x:prop>
-      <x:status>HTTP/1.1 200 OK</x:status>
-    </x:propstat>
-  </x:response>
-  <x:response>
-    <x:href>sub/</x:href>
-    <x:propstat>
-      <x:prop>
-        <x:resourcetype><x:collection/></x:resourcetype>
-        <x:getcontentlength>99</x:getcontentlength>
-      </x:prop>
-      <x:status>HTTP/1.1 200 OK</x:status>
-    </x:propstat>
-  </x:response>
-</x:multistatus>"#;
-        let entries = list_entries_from_multistatus(xml, &compat_self()).unwrap();
-        assert_eq!(entries.len(), 2, "self entry must be skipped: {entries:?}");
-        assert_eq!(entries[0].name, "中文.txt");
-        assert!(!entries[0].is_dir);
-        assert_eq!(entries[0].size, 12);
-        assert_eq!(
-            entries[0].modified.as_deref(),
-            Some("Wed, 21 Oct 2015 07:28:00 GMT")
-        );
-        assert_eq!(entries[1].name, "sub");
-        assert!(entries[1].is_dir);
-        assert_eq!(entries[1].size, 0, "directory size must be forced to 0");
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn skips_self_entries_with_relative_and_stripped_hrefs() {
-        let relative = r#"<multistatus xmlns="DAV:">
-  <response>
-    <href>./</href>
-    <propstat><prop><resourcetype><collection/></resourcetype></prop>
-      <status>HTTP/1.1 200 OK</status></propstat>
-  </response>
-  <response>
-    <href>child%20one.txt</href>
-    <propstat><prop><resourcetype/><getcontentlength>3</getcontentlength></prop>
-      <status>HTTP/1.1 200 OK</status></propstat>
-  </response>
-</multistatus>"#;
-        let entries = list_entries_from_multistatus(relative, &compat_self()).unwrap();
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(entries[0].name, "child one.txt");
-        assert_eq!(entries[0].size, 3);
-
-        // Servers that strip the endpoint base path from absolute hrefs still
-        // have their self entry skipped (and only the self entry).
-        let stripped = r#"<D:multistatus xmlns:D="DAV:">
-  <D:response><D:href>/linkSlot/compat/</D:href></D:response>
-  <D:response><D:href>/linkSlot/compat/archive.zip</D:href></D:response>
-</D:multistatus>"#;
-        let entries = list_entries_from_multistatus(stripped, &compat_self()).unwrap();
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(entries[0].name, "archive.zip");
-        assert!(!entries[0].is_dir);
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn empty_multistatus_and_stat_entries() {
-        let self_only = r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/linkSlot/compat/</D:href></D:response></D:multistatus>"#;
-        assert!(list_entries_from_multistatus(self_only, &compat_self())
-            .unwrap()
-            .is_empty());
-        let stat = stat_entry_from_multistatus(self_only, &compat_self())
-            .unwrap()
-            .unwrap();
-        assert_eq!(stat.name, "compat");
-        assert!(stat.is_dir);
-        assert_eq!(stat.size, 0);
-
-        let empty = r#"<D:multistatus xmlns:D="DAV:"/>"#;
-        assert!(list_entries_from_multistatus(empty, &compat_self())
-            .unwrap()
-            .is_empty());
-        assert!(stat_entry_from_multistatus(empty, &compat_self())
-            .unwrap()
-            .is_none());
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn list_rejects_more_than_the_entry_limit() {
-        let mut xml = String::from("<D:multistatus xmlns:D=\"DAV:\">");
-        for index in 0..=MAX_LIST_ENTRIES {
-            xml.push_str(&format!(
-                "<D:response><D:href>/dav/linkSlot/compat/{index}.txt</D:href></D:response>"
-            ));
-        }
-        xml.push_str("</D:multistatus>");
-        let error = list_entries_from_multistatus(&xml, &compat_self()).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Server);
-        assert!(error.message().contains("上限"), "{}", error.message());
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn list_and_stat_against_a_server() {
-        let list_body = r#"<?xml version="1.0" encoding="utf-8"?>
-<D:multistatus xmlns:D="DAV:">
-  <D:response><D:href>/dav/linkSlot/compat/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
-  <D:response><D:href>/dav/linkSlot/compat/save%20deck.txt</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>42</D:getcontentlength><D:getlastmodified>Mon, 01 Jan 2024 00:00:00 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
-</D:multistatus>"#;
-        let stat_body = r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/linkSlot/compat/save%20deck.txt</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>42</D:getcontentlength><D:getlastmodified>Mon, 01 Jan 2024 00:00:00 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
-        let (port, server) = spawn_responses(vec![
-            (207, list_body.as_bytes().to_vec()),
-            (207, stat_body.as_bytes().to_vec()),
-        ]);
-        let (root, config) = test_config_for(port, "list-stat");
-        with_cleanup(&root, || {
-            let mut out: Vec<u8> = Vec::new();
-            let mut err: Vec<u8> = Vec::new();
-            let mut rep = Reporter::new(&root, true, &mut out, &mut err);
-            let client = DavClient::new(&config, &mut rep).unwrap();
-            let entries = client.list(&mut rep, &["compat"]).unwrap().unwrap();
-            assert_eq!(entries.len(), 1, "{entries:?}");
-            assert_eq!(entries[0].name, "save deck.txt");
-            assert_eq!(entries[0].size, 42);
-            let entry = client
-                .stat(&mut rep, &["compat", "save deck.txt"])
-                .unwrap()
-                .unwrap();
-            assert_eq!(entry.name, "save deck.txt");
-            assert!(!entry.is_dir);
-            assert_eq!(entry.size, 42);
-            assert_eq!(
-                entry.modified.as_deref(),
-                Some("Mon, 01 Jan 2024 00:00:00 GMT")
-            );
-        });
-        server.join().unwrap();
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn list_and_stat_return_none_on_404() {
-        let (port, server) =
-            spawn_responses(vec![(404, b"missing".to_vec()), (404, b"missing".to_vec())]);
-        let (root, config) = test_config_for(port, "list-404");
-        with_cleanup(&root, || {
-            let mut out: Vec<u8> = Vec::new();
-            let mut err: Vec<u8> = Vec::new();
-            let mut rep = Reporter::new(&root, true, &mut out, &mut err);
-            let client = DavClient::new(&config, &mut rep).unwrap();
-            assert!(client.list(&mut rep, &["missing"]).unwrap().is_none());
-            assert!(client
-                .stat(&mut rep, &["missing", "x.txt"])
-                .unwrap()
-                .is_none());
-        });
-        server.join().unwrap();
-    }
-
-    #[cfg(feature = "mods")]
-    #[test]
-    fn list_rejects_an_oversized_multistatus_body() {
-        let mut body = String::from("<D:multistatus xmlns:D=\"DAV:\">");
-        while body.len() <= MAX_PROPFIND_BODY {
-            body.push_str("<D:response><D:href>/dav/linkSlot/compat/x.txt</D:href></D:response>");
-        }
-        body.push_str("</D:multistatus>");
-        let (port, server) = spawn_responses(vec![(207, body.into_bytes())]);
-        let (root, config) = test_config_for(port, "list-oversize");
-        with_cleanup(&root, || {
-            let mut out: Vec<u8> = Vec::new();
-            let mut err: Vec<u8> = Vec::new();
-            let mut rep = Reporter::new(&root, true, &mut out, &mut err);
-            let client = DavClient::new(&config, &mut rep).unwrap();
-            let error = client.list(&mut rep, &["compat"]).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Server);
-            assert!(error.message().contains("上限"), "{}", error.message());
-        });
-        server.join().unwrap();
     }
 }

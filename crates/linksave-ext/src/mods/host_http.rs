@@ -12,7 +12,7 @@ use crate::mods::{
     MAX_HTTP_URL, MAX_HTTP_WRITE,
 };
 use crate::output::Reporter;
-use crate::webdav::{
+use crate::transport::{
     encode_query_value, encode_segment, DavClient, DavResponse, DavTarget, Endpoint,
 };
 
@@ -203,9 +203,7 @@ mod tests {
 
     fn host() -> HostHttp {
         let endpoint = Endpoint::parse("http://127.0.0.1:9").expect("endpoint");
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let mut rep = Reporter::new(std::path::Path::new("."), false, &mut out, &mut err);
+        let mut rep = Reporter::new(false);
         HostHttp::new(endpoint, 1, &mut rep).expect("host")
     }
 
@@ -252,10 +250,7 @@ mod tests {
 
     #[test]
     fn accepts_an_authorization_header_but_not_reserved_ones() {
-        let auth = [(
-            "Authorization".to_string(),
-            "Bearer sk-test".to_string(),
-        )];
+        let auth = [("Authorization".to_string(), "Bearer sk-test".to_string())];
         let good = validate_headers(&auth).expect("bearer header");
         assert_eq!(good[0].0, "Authorization");
         assert_eq!(good[0].1, "Bearer sk-test");

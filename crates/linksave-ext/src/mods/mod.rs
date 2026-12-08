@@ -6,7 +6,6 @@
 
 use std::path::Path;
 use std::time::Duration;
-#[cfg(feature = "mods")]
 use std::time::Instant;
 
 use crate::config::Config;
@@ -15,14 +14,9 @@ use crate::output::{Direction, Reporter, ResultKind};
 use crate::unit::{Kind, Unit};
 
 pub use slot_mods::Timing;
-
-#[cfg(feature = "mods")]
 mod host_files;
-#[cfg(feature = "mods")]
 mod host_http;
-#[cfg(feature = "mods")]
 mod host_webdav;
-#[cfg(feature = "mods")]
 mod runtime;
 
 /// Per-script wall clock cap for background hooks.
@@ -200,7 +194,7 @@ pub fn read_mod_config(
 /// is about to be skipped would drag the radio up for nothing, and a winner
 /// that talks WebDAV (SaveDeck) has no `base_url` at all — which must mean
 /// "no peer to probe", not "ask the next mod down".
-pub fn manual_endpoints(root: &Path) -> Vec<(String, crate::webdav::Endpoint)> {
+pub fn manual_endpoints(root: &Path) -> Vec<(String, crate::transport::Endpoint)> {
     let Ok(entries) = slot_mods::list(root) else {
         return Vec::new();
     };
@@ -234,7 +228,7 @@ pub fn manual_endpoints(root: &Path) -> Vec<(String, crate::webdav::Endpoint)> {
     else {
         return Vec::new();
     };
-    match crate::webdav::Endpoint::parse(base_url) {
+    match crate::transport::Endpoint::parse(base_url) {
         Ok(endpoint) => vec![(entry.id.clone(), endpoint)],
         Err(_) => Vec::new(),
     }
@@ -242,18 +236,10 @@ pub fn manual_endpoints(root: &Path) -> Vec<(String, crate::webdav::Endpoint)> {
 
 /// A snapshot of enabled mods loaded once at the start of a sync.
 pub struct ModSet {
-    #[cfg(feature = "mods")]
     actions: Vec<LoadedAction>,
-    #[cfg(feature = "mods")]
     remote_profiles: Vec<RemoteProfile>,
-    #[cfg(not(feature = "mods"))]
-    _empty: (),
 }
-
-#[cfg(feature = "mods")]
 pub(crate) mod zip;
-
-#[cfg(feature = "mods")]
 struct LoadedAction {
     mod_id: String,
     mod_name: String,
@@ -266,14 +252,13 @@ struct LoadedAction {
     order: i32,
     source: String,
 }
-
-#[cfg(feature = "mods")]
 #[derive(Clone)]
+#[allow(dead_code)] // direct-WebDAV fields kept for reporting; cloud I/O goes through LinkSave
 pub(crate) struct RemoteProfile {
     pub id: String,
     pub name: String,
     pub remote_root: String,
-    pub endpoint: crate::webdav::Endpoint,
+    pub endpoint: crate::transport::Endpoint,
     pub username: String,
     pub password: String,
     pub ca_cert: String,
@@ -284,29 +269,17 @@ pub(crate) struct RemoteProfile {
 impl ModSet {
     pub fn empty() -> ModSet {
         ModSet {
-            #[cfg(feature = "mods")]
             actions: Vec::new(),
-            #[cfg(feature = "mods")]
             remote_profiles: Vec::new(),
-            #[cfg(not(feature = "mods"))]
-            _empty: (),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        #[cfg(feature = "mods")]
-        {
-            self.actions.is_empty()
-        }
-        #[cfg(not(feature = "mods"))]
-        {
-            true
-        }
+        self.actions.is_empty()
     }
 }
 
 /// Load the enabled actions and the per-profile compatibility roots once.
-#[cfg(feature = "mods")]
 pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet {
     let mut actions = Vec::new();
     match slot_mods::list(root) {
@@ -412,8 +385,6 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
         remote_profiles,
     }
 }
-
-#[cfg(feature = "mods")]
 fn load_remote_profiles(_root: &Path, config: &Config, rep: &mut Reporter) -> Vec<RemoteProfile> {
     let timeout_secs = config.sync_cfg().timeout_secs.clamp(1, 10);
     let mut profiles = Vec::new();
@@ -421,7 +392,7 @@ fn load_remote_profiles(_root: &Path, config: &Config, rep: &mut Reporter) -> Ve
         if storage.kind != "webdav" || storage.url.trim().is_empty() {
             continue;
         }
-        let endpoint = match crate::webdav::Endpoint::parse(&storage.url) {
+        let endpoint = match crate::transport::Endpoint::parse(&storage.url) {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 rep.warn(format!(
@@ -452,7 +423,6 @@ fn load_remote_profiles(_root: &Path, config: &Config, rep: &mut Reporter) -> Ve
 }
 
 /// Run every enabled action for `ctx.timing`; no-op without the `mods` feature.
-#[cfg(feature = "mods")]
 pub fn run_hooks(set: &ModSet, ctx: &HookContext<'_>, rep: &mut Reporter) -> HookReport {
     let mut report = HookReport::default();
     let start = Instant::now();
@@ -493,7 +463,6 @@ pub fn run_hooks(set: &ModSet, ctx: &HookContext<'_>, rep: &mut Reporter) -> Hoo
 ///
 /// The device scheduler selects the action and delay; this function only
 /// verifies the exact target and supplies the no-unit hook context.
-#[cfg(feature = "mods")]
 pub fn run_boot(
     root: &Path,
     config: &Config,
@@ -526,8 +495,10 @@ pub fn run_boot(
         device_id,
         choices: &[],
     };
-    let mut report = HookReport::default();
-    report.ran = 1;
+    let mut report = HookReport {
+        ran: 1,
+        ..HookReport::default()
+    };
     match runtime::run_one(loaded, &ctx, &set.remote_profiles, rep) {
         Ok(runtime::ScriptEnd::Done(_)) => {}
         Ok(runtime::ScriptEnd::Choice(_)) => {
@@ -550,7 +521,7 @@ pub fn run_boot(
 ///
 /// `mod_id`/`action_id` narrow the run to one action (the long-press Y picker);
 /// without them the highest-priority manual action wins as before.
-#[cfg(feature = "mods")]
+#[allow(clippy::too_many_arguments)]
 pub fn run_manual(
     root: &Path,
     config: &Config,
@@ -576,8 +547,6 @@ pub fn run_manual(
     };
     run_manual_hooks(&set, &ctx, mod_id, action_id, rep)
 }
-
-#[cfg(feature = "mods")]
 fn run_manual_hooks(
     set: &ModSet,
     ctx: &HookContext<'_>,
@@ -652,8 +621,6 @@ fn run_manual_hooks(
     }
     summary.finish()
 }
-
-#[cfg(feature = "mods")]
 fn classify_manual_error(error: &str) -> ErrorKind {
     if error.contains("超时") {
         ErrorKind::Timeout
@@ -670,63 +637,11 @@ fn classify_manual_error(error: &str) -> ErrorKind {
     }
 }
 
-#[cfg(not(feature = "mods"))]
-pub fn run_manual(
-    _root: &Path,
-    _config: &Config,
-    _unit: &Unit,
-    _device_id: &str,
-    _choices: &[(String, String)],
-    _mod_id: Option<&str>,
-    _action_id: Option<&str>,
-    _rep: &mut Reporter,
-) -> ManualSummary {
-    ManualSummary {
-        ran: 0,
-        failed: 1,
-        status: ManualStatus::Error,
-        direction: None,
-        error: ErrorKind::Config,
-        detail: "本构建不支持 mods（mods feature）".to_string(),
-        choice: None,
-    }
-    .finish()
-}
-
-#[cfg(not(feature = "mods"))]
-pub fn run_boot(
-    _root: &Path,
-    _config: &Config,
-    _mod_id: &str,
-    _action_id: &str,
-    _device_id: &str,
-    _rep: &mut Reporter,
-) -> Result<HookReport, String> {
-    Err("本构建不支持 mods（mods feature）".to_string())
-}
-
-#[cfg(not(feature = "mods"))]
-pub fn load_mod_set(_root: &Path, _config: &Config, _rep: &mut Reporter) -> ModSet {
-    ModSet::empty()
-}
-
 /// Compile a script without executing it (`linkSlot mods check`).
-#[cfg(feature = "mods")]
 pub fn check_source(source: &str, id: &str) -> Result<(), String> {
     runtime::check_source(source, id)
 }
 
-#[cfg(not(feature = "mods"))]
-pub fn check_source(_source: &str, _id: &str) -> Result<(), String> {
-    Err("本构建不支持 mods（mods feature）".to_string())
-}
-
-#[cfg(not(feature = "mods"))]
-pub fn run_hooks(_set: &ModSet, _ctx: &HookContext<'_>, _rep: &mut Reporter) -> HookReport {
-    HookReport::default()
-}
-
-#[cfg(feature = "mods")]
 #[allow(dead_code)]
 fn _assert_loaded_action_fields(
     loaded: &LoadedAction,

@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::RemoteProfile;
+use crate::batch_dav::BatchDav as DavClient;
+use crate::client::Client;
 use crate::hash::sha256_hex;
 use crate::mods::{MAX_REMOTE_GET, MAX_REMOTE_PUT};
 use crate::output::Reporter;
-use crate::webdav::{DavClient, DavEntry, DavTarget, MoveOutcome};
+use crate::transport::{DavEntry, MoveOutcome};
 
 pub struct RemoteClients {
     root: PathBuf,
@@ -236,19 +238,10 @@ impl RemoteClients {
         if let Some(client) = self.clients.borrow().get(&profile.id) {
             return Ok(client.clone());
         }
-        let target = DavTarget {
-            endpoint: &profile.endpoint,
-            remote_root: &profile.remote_root,
-            username: &profile.username,
-            password: &profile.password,
-            ca_cert: &profile.ca_cert,
-            insecure: profile.insecure,
-            retries: 0,
-            timeout_secs: profile.timeout_secs,
-            label: "mods",
-        };
-        let (result, _logs) = with_reporter(&self.root, |rep| DavClient::from_target(&target, rep));
-        let client = Rc::new(result.map_err(|error| error.message().to_string())?);
+        // Every cloud operation is executed by LinkSave; the profile only says
+        // which configured storage to address.
+        let base = Client::locate(&self.root, None).map_err(|error| error.message().to_string())?;
+        let client = Rc::new(DavClient::new(base, Some(profile.id.clone())));
         self.clients
             .borrow_mut()
             .insert(profile.id.clone(), client.clone());
@@ -261,8 +254,8 @@ impl RemoteClients {
         f: impl FnOnce(&DavClient, &mut Reporter) -> crate::error::Result<T>,
     ) -> Result<T, String> {
         let client = self.client(profile)?;
-        let (result, _logs) = with_reporter(&self.root, |rep| f(&client, rep));
-        result.map_err(|error| error.message().to_string())
+        let mut rep = Reporter::new(false);
+        f(&client, &mut rep).map_err(|error| error.message().to_string())
     }
 
     fn take_request(&self) -> Result<(), String> {
@@ -285,15 +278,6 @@ impl RemoteClients {
         self.bytes.set(total);
         Ok(())
     }
-}
-
-fn with_reporter<T>(root: &Path, f: impl FnOnce(&mut Reporter) -> T) -> (T, String) {
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut reporter = Reporter::new(root, false, &mut out, &mut err);
-    let result = f(&mut reporter);
-    let logs = String::from_utf8_lossy(&err).into_owned();
-    (result, logs)
 }
 
 fn refs(path: &[String]) -> Vec<&str> {

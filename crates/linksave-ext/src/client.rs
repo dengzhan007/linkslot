@@ -29,6 +29,9 @@ pub struct Entry {
     pub body: Option<Vec<u8>>,
     pub error: Option<String>,
     pub detail: Option<String>,
+    /// The raw reply, for operation-specific fields (`deleted`, `outcome`,
+    /// `entries`, `entry`).
+    pub raw: Value,
 }
 
 impl Entry {
@@ -179,6 +182,45 @@ impl Client {
         })
     }
 
+    /// Read the configuration through `linksave config show --json`.
+    pub fn config_show(&self) -> Result<crate::config::Config> {
+        let args: Vec<OsString> = vec![
+            "config".into(),
+            "show".into(),
+            "--root".into(),
+            self.root.clone().into_os_string(),
+            "--json".into(),
+        ];
+        let output = self
+            .command(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|err| {
+                LinkError::new(
+                    ErrorKind::Fs,
+                    format!("无法启动 {}：{err}", self.bin.display()),
+                )
+            })?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let result = stdout
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|value| value["event"] == "result")
+            .ok_or_else(|| {
+                LinkError::new(
+                    ErrorKind::Server,
+                    format!(
+                        "linksave config show 没有返回结果（退出码 {:?}）",
+                        output.status.code()
+                    ),
+                )
+            })?;
+        crate::config::Config::from_show(&result["data"])
+    }
+
     /// Run one NDJSON batch. Replies are returned in request order.
     pub fn call(&self, ops: &[Value]) -> Result<Vec<Entry>> {
         let args: Vec<OsString> = vec![
@@ -240,6 +282,7 @@ impl Client {
                 body,
                 error: value["error"].as_str().map(str::to_string),
                 detail: value["detail"].as_str().map(str::to_string),
+                raw: value,
             });
         }
         if entries.len() != ops.len() {
@@ -255,6 +298,17 @@ impl Client {
             ));
         }
         Ok(entries)
+    }
+
+    /// Run a single operation against one storage (default: the active one).
+    pub fn call_one(&self, mut op: Value, storage: Option<&str>) -> Result<Entry> {
+        if let Some(storage) = storage.filter(|storage| !storage.trim().is_empty()) {
+            if let Value::Object(map) = &mut op {
+                map.insert("storage".to_string(), json!(storage));
+            }
+        }
+        let mut entries = self.call(&[op])?;
+        Ok(entries.remove(0))
     }
 
     /// One `get`; `None` means "the file does not exist".
@@ -298,6 +352,22 @@ pub fn put_op(path: &str, bytes: &[u8]) -> Value {
 
 pub fn mkdir_op(path: &str) -> Value {
     json!({"op": "mkdir", "path": path})
+}
+
+pub fn list_op(path: &str) -> Value {
+    json!({"op": "list", "path": path})
+}
+
+pub fn stat_op(path: &str) -> Value {
+    json!({"op": "stat", "path": path})
+}
+
+pub fn delete_op(path: &str) -> Value {
+    json!({"op": "delete", "path": path})
+}
+
+pub fn move_op(from: &str, to: &str) -> Value {
+    json!({"op": "move", "from": from, "to": to})
 }
 
 #[cfg(test)]

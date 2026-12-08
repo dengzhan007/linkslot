@@ -48,11 +48,11 @@ fn dispatch(args: &[String]) -> Result<i32, String> {
         Some("version") => {
             // `post-sync=1` lets the host probe the capability without parsing
             // the version number.
-            println!("linksave-ext {VERSION} post-sync=1");
+            println!("linksave-ext {VERSION} post-sync=1 mods=1");
             Ok(0)
         }
         Some("post-sync") => post_sync(&args[1..]),
-        Some("mods") => Err("mods 运行时尚未迁移到 linksave-ext（阶段 B 后续）".to_string()),
+        Some("mods") => Ok(crate::mods_cli::run(&args[1..])),
         Some(other) => Err(format!("未知命令 {other:?}\n{USAGE}")),
         None => {
             print!("{USAGE}");
