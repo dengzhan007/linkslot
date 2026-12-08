@@ -154,13 +154,11 @@
         <button class="search-clear" type="button" data-search-clear="romSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
       </div>
       <button class="btn primary" type="button" id="addGame" title="选择机种并上传一个 ROM" data-i18n-title="web.roms.addTitle" data-i18n="web.roms.add">添加游戏</button>
-      <button class="btn ghost" type="button" id="collectionImport" title="选择 1 个或多个游戏包 ZIP 导入" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入游戏包</button>
-      <button class="btn ghost" type="button" id="batchImport" title="只支持从 linkSlot 导出的整合包；选择一个文件夹或多个整合包 ZIP，逐个导入" data-i18n-title="web.roms.batchImportTitle" data-i18n="web.roms.batchImport">整合包批量导入</button>
+      <button class="btn ghost" type="button" id="collectionImport" title="只支持从 linkSlot 导出的整合包；选择一个文件夹，或选一个/多个整合包 ZIP" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入linkslot游戏包</button>
       <button class="btn ghost" type="button" id="batchExport" title="选择一批 ROM，逐个导出游戏包" data-i18n-title="web.roms.batchExportTitle" data-i18n="web.roms.batchExport">批量导出</button>
       <button class="btn danger" type="button" id="bulkDelete" title="按平台筛选或搜索后批量删除 ROM" data-i18n-title="web.roms.bulkDeleteTitle" data-i18n="web.roms.bulkDelete">批量删除</button>
       <input id="collectionImportFile" type="file" multiple accept=".zip,application/zip" hidden>
       <input id="batchImportFolder" type="file" webkitdirectory multiple hidden>
-      <input id="batchImportZips" type="file" multiple accept=".zip,application/zip" hidden>
     </div>
     <p class="hint rom-import-note" data-i18n="web.roms.batchImportNote">只支持从 linkSlot 导出的整合包。</p>
     <div class="collection-status" id="collectionStatus" hidden>

@@ -1505,8 +1505,6 @@
     if (addGame) addGame.disabled = !writable || romBusy;
     var collectionImport = $('collectionImport');
     if (collectionImport) collectionImport.disabled = !writable || romBusy;
-    var batchImport = $('batchImport');
-    if (batchImport) batchImport.disabled = !writable || romBusy;
     var batchExport = $('batchExport');
     if (batchExport) batchExport.disabled = !writable || romBusy;
     var coverSave = $('coverSave');
@@ -5657,7 +5655,8 @@
 
   function pickBatchImportZips() {
     closeModal('batchImportPickDialog');
-    var input = $('batchImportZips');
+    // 复用「导入游戏包」那个多选输入：选 1 个走单包，选多个走批量。
+    var input = $('collectionImportFile');
     if (input) {
       input.value = '';
       input.click();
@@ -6547,9 +6546,9 @@
     if (addSubmit) addSubmit.addEventListener('click', submitAddGame);
     var collectionImport = $('collectionImport');
     if (collectionImport) {
-      collectionImport.addEventListener('click', function () {
-        $('collectionImportFile').click();
-      });
+      // 一个按钮两件事：先问「文件夹还是 ZIP」，选完之后 1 个走单包装导入、
+      // 多个自动进批量流程（见 collectionImportFile 的 change）。
+      collectionImport.addEventListener('click', openBatchImportPick);
     }
     var collectionImportFile = $('collectionImportFile');
     if (collectionImportFile) {
@@ -12750,9 +12749,6 @@
   function bindBatchTools() {
     var batchExport = $('batchExport');
     if (batchExport) batchExport.addEventListener('click', openExportPlanDialog);
-    var batchImport = $('batchImport');
-    if (batchImport) batchImport.addEventListener('click', openBatchImportPick);
-
     var pickFolder = $('batchImportPickFolder');
     if (pickFolder) pickFolder.addEventListener('click', pickBatchImportFolder);
     var pickZips = $('batchImportPickZips');
@@ -12765,12 +12761,6 @@
     if (folderInput) {
       folderInput.addEventListener('change', function () {
         batchImportFilesChanged(folderInput);
-      });
-    }
-    var zipsInput = $('batchImportZips');
-    if (zipsInput) {
-      zipsInput.addEventListener('change', function () {
-        batchImportFilesChanged(zipsInput);
       });
     }
     var batchCancel = $('batchImportCancel');
