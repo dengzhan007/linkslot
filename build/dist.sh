@@ -168,9 +168,27 @@ say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
 
-say "2/6 构建 linkSlot CLI（tls-rustls + mods）"
-cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
-[ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linkSlot" ] || die "缺少 $BUILD/linkslot/linkSlot"
+say "2/6 准备 linkSlot CLI（LinkSave）"
+# 二进制来源（阶段 A）：
+#   1) LINKSAVE_SRC=/path/LinkSave  → 从 LinkSave 源码构建（推荐）
+#   2) LINKSAVE_BIN=/path/linksave  → 直接用预编译的 aarch64 二进制
+#   3) 都未设置                      → 回退构建旧 crates/linkslot（过渡期）
+SYNC_BIN=""
+if [ -n "${LINKSAVE_SRC:-}" ]; then
+	[ -f "$LINKSAVE_SRC/Cargo.toml" ] || die "LINKSAVE_SRC 不是 LinkSave 仓库：$LINKSAVE_SRC"
+	cargo_build --manifest-path "$LINKSAVE_SRC/Cargo.toml" --profile linkslot \
+		--target-dir "$BUILD/linksave" --features tls-rustls
+	SYNC_BIN="$BUILD/linksave/linkslot/linksave"
+	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "缺少 $SYNC_BIN"
+elif [ -n "${LINKSAVE_BIN:-}" ]; then
+	SYNC_BIN="$LINKSAVE_BIN"
+	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "找不到 LinkSave 二进制：$SYNC_BIN"
+else
+	warn "未设置 LINKSAVE_SRC / LINKSAVE_BIN，回退构建旧 CLI（过渡期，产物不是最终形态）"
+	cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
+	SYNC_BIN="$BUILD/linkslot/linkSlot"
+	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "缺少 $SYNC_BIN"
+fi
 
 say "3/6 取/编模拟器核心"
 if [ "$NO_CORES" = 1 ]; then
@@ -191,7 +209,7 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
-run cp "$BUILD/linkslot/linkSlot" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
