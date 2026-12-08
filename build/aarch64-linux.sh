@@ -389,12 +389,6 @@ run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
-LEGACY_SYNC_BIN=${LEGACY_SYNC_BIN:-}
-if [ -n "$LEGACY_SYNC_BIN" ]; then
-	run cp "$LEGACY_SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
-else
-	run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linkslot_sync"
-fi
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
@@ -525,7 +519,6 @@ if [ "$DRY" = 0 ]; then
 		"$OUT/System/linkSlot/bin/linkslot" \
 		"$OUT/System/linkSlot/bin/linksave" \
 		"$OUT/System/linkSlot/bin/linksave_ext" \
-		"$OUT/System/linkSlot/bin/linkslot_sync" \
 		"$OUT/System/launch_frontend.sh" \
 		"$OUT/System/linkSlot/shell/linkslot.sh" \
 		"$OUT/System/linkSlot/shell/linkslot-net.sh" \
@@ -544,7 +537,6 @@ if [ "$DRY" = 0 ]; then
 	version_output=$("$OUT/System/linkSlot/bin/linksave" version 2>&1 || true)
 	say "linkSlot CLI 版本：$version_output"
 	case "$version_output" in
-		*mods=1*) ;;
 		*linksave*) ;;
 	*) warn "同步二进制版本输出异常：$version_output" ;;
 	esac

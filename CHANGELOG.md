@@ -1,12 +1,12 @@
 # Changelog
 
 ## v1.2.9（2026-12-08 构建）
-- **同步引擎正式改名 `linksave`**：`System/linkSlot/bin/linksave` 现在是主入口（LinkSave v0.4.0），`linkslot_sync` 作为过渡期兼容别名保留（内容为 v1.2.7 的旧 CLI），下一版本移除。
-- **修复从 v1.2.7 的 Web 升级**：v1.2.7 的更新器装完后会跑 `linkslot_sync version` 并要求输出含 `mods=1`；直接换成 LinkSave 会导致升级校验失败并回滚。现在包内保留旧 CLI 作为兼容别名，v1.2.7 可正常升级到本版；本版的更新器改为校验 `linksave`。
+- **同步引擎正式改名为 `linksave`**：`System/linkSlot/bin/linksave` 是唯一入口（LinkSave v0.4.0）；`linkslot_sync` 不再随包分发。
+- **从 v1.2.7 / v1.2.8 升级必须手动重装**：旧版本的 Web 更新器要求包内有 `linkslot_sync` 并检查它输出 `mods=1`，本版无法走它们的 Web 升级通道；请解压覆盖卡根（保留 Games/Saves/States/linkSlot/Config 等个人数据），或使用配套的 card-upgrade 工具。重装后 Web 升级恢复正常（本版更新器只校验 `linksave`）。
 - **FAT32 无执行位兼容**：`linksave_ext` 启动 LinkSave、Web 状态页读取版本、mods 能力探测都增加了「直接执行失败 → 经 aarch64 loader 重试」的回退；此前在 noexec 挂载的卡上，post-sync（成就/时长）与需要 LinkSave 的 mods 会启动失败。
 - **旧 `crates/linkslot` 已删除**：同步、配置解析、缓存、云端迁移全部由 LinkSave 提供；旧云端（layout 1，`battery.sav`）继续可读写，新云端用 `<game>.sav`，需要统一命名时运行 `linksave migrate`。
 - **扩展**：成就、游戏时长与 mods 运行时由 `linksave_ext` 提供；云同步成功后自动执行 `post-sync`（成就/时长合并），失败只告警，不影响存档结果。
-- **构建**：`build/dist.sh h700` 用 `LINKSAVE_BIN`/`LINKSAVE_SRC` 提供 linksave，用 `LEGACY_SYNC_BIN` 提供过渡期旧 CLI；未提供时 `linkslot_sync` 复制 linksave（从 v1.2.7 升级会被旧更新器拒绝）。
+- **构建**：`build/dist.sh h700` 需要 `LINKSAVE_BIN` 或 `LINKSAVE_SRC`；不再有 `linkslot_sync`/`LEGACY_SYNC_BIN`；Windows 包说明补了按键映射一节（a98a3ae）。
 
 ## v1.2.7（2026-12-08 构建）
 - **设置页改成「游戏平台设置」**：原来的「机种背景」是一张平铺六台机种的背景图列表，旁边还有一个自带机种 tab 的遮罩编辑器——同一个机种要在两处各选一次。现在顶部只有一条平台子 tab（GBA / GB / GBC / FC / SFC / MD），选中哪个平台，下面的「机种背景图」和「机种遮罩」就都属于它；遮罩编辑器自己的 tab 条去掉了。子 tab 的来源是 `/api/masks` 的机种列表，**没装街机平台包时 ARCADE / NEOGEO 整条 tab 都不出现**，以后任何机种相关的设置都可以挂进对应的子 tab。
