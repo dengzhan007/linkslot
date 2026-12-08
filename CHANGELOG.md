@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.8（2026-12-08 构建）
+- **同步引擎换成独立的 LinkSave 二进制**：`System/linkSlot/bin/linkslot_sync` 现在来自 LinkSave 仓库（v0.4.0）构建产物，WebDAV/TLS/重试/配置文件解析都在它里面；前端只按进程契约调用，不再自带同步实现。旧 `crates/linkslot` 已删除。
+- **云存档命名升级（layout 2）**：新云端的电池存档数据文件从固定 `battery.sav` 改为 `<game>.sav`；已有云端（layout 1）继续按旧名正常读写，需要统一命名时运行 `linkslot_sync migrate`（LinkSave 提供的 dry-run 迁移）。即时存档云端布局不变。
+- **扩展能力拆到 `linksave_ext`**：成就、游戏时长与 mods 运行时改由 `System/linkSlot/bin/linksave_ext` 提供；云同步成功后会执行一次 `post-sync`（成就/时长合并），失败只记警告，不影响存档结果。mods 的手动动作与开机动作仍走同一个前端入口。
+- **构建要求**：`build/dist.sh h700` 现在必须提供 `LINKSAVE_SRC`（LinkSave 源码目录）或 `LINKSAVE_BIN`（aarch64 的 linksave 二进制），不再回退旧 CLI；LinkSave 源码构建默认启用 `tls-rustls`，扩展二进制同样带 TLS。
+- **Windows 包说明**：补了按键映射一节（a98a3ae）。
+
 ## v1.2.7（2026-12-08 构建）
 - **设置页改成「游戏平台设置」**：原来的「机种背景」是一张平铺六台机种的背景图列表，旁边还有一个自带机种 tab 的遮罩编辑器——同一个机种要在两处各选一次。现在顶部只有一条平台子 tab（GBA / GB / GBC / FC / SFC / MD），选中哪个平台，下面的「机种背景图」和「机种遮罩」就都属于它；遮罩编辑器自己的 tab 条去掉了。子 tab 的来源是 `/api/masks` 的机种列表，**没装街机平台包时 ARCADE / NEOGEO 整条 tab 都不出现**，以后任何机种相关的设置都可以挂进对应的子 tab。
 - **「添加游戏」的机种下拉跟着平台包走**：没装街机扩展包时不再列出 ARCADE / NeoGeo（以前会列出来，传了也永远不会被扫描到，白传一份）。对话框每次打开都重新读一次，刚导入平台包不需要刷新页面。
