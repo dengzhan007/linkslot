@@ -12177,7 +12177,10 @@
     if (!rows.length) {
       var empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = t('web.saves.pick_empty');
+      // 库是空的和"筛不出来"要分开说：前者该去添加游戏，后者是搜索词的问题。
+      empty.textContent = pick.games.length
+        ? t('web.saves.pick_empty')
+        : t('web.saves.pick_library_empty');
       host.appendChild(empty);
       return;
     }

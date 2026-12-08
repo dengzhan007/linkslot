@@ -47,6 +47,23 @@ if (-not $python) { Warn '找不到 python，version.json 与 zip 将跳过' }
 $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $version) { throw '无法从 Cargo.toml 读取 workspace 版本' }
 
+# 构建号随基础版本走：同一个版本内递增，版本号一变就从 001 重新开始。
+# dist\pc-build.txt 记两列："<版本> <构建号>"，与四开包共用同一个计数器。
+$counterFile = Join-Path $root 'dist\pc-build.txt'
+$last = 0
+if (Test-Path $counterFile) {
+    $text = (Get-Content -LiteralPath $counterFile -Raw).Trim()
+    if ($text -match '^\d+$') {
+        # 旧格式只有数字，视为属于当前版本。
+        $last = [int]$text
+    } elseif ($text -match '^(\S+)\s+(\d+)$') {
+        if ($Matches[1] -eq $version) { $last = [int]$Matches[2] }
+    }
+}
+$build = $last + 1
+$tag = '{0:D3}' -f $build
+Write-Host "==> Windows 桌面版 $version.$tag"
+
 # ---------- 构建身份 ----------
 # build.rs 会自己问 git，但这台机器 PATH 上先命中 msys2 git，受限环境里它起不来；
 # 与 build/dist.sh 一样允许外部显式传值（`SLOT_GIT_HASH` / `SLOT_GIT_DIRTY` /
@@ -245,9 +262,18 @@ if ($python) {
     if ($LASTEXITCODE -ne 0) { Warn 'version.json 生成失败' }
     if ($Zip) {
         # 注意：PowerShell 变量名不区分大小写，局部名不能叫 $zip（会撞上 -Zip 开关）。
-        $zipPath = Join-Path $root "artifacts\linkslot-v$version-windows.zip"
+        $zipName = "linkslot-$version.$tag-windows.zip"
+        $zipPath = Join-Path $root ("artifacts\" + $zipName)
         & $python 'build/package.py' --dir $outDir --out $zipPath
-        if ($LASTEXITCODE -ne 0) { Warn 'zip 打包失败' } else { Say "已打包 $zipPath" }
+        if ($LASTEXITCODE -ne 0) {
+            Warn 'zip 打包失败'
+        } else {
+            $counterDir = Split-Path -Parent $counterFile
+            if (-not (Test-Path $counterDir)) { New-Item -ItemType Directory -Force -Path $counterDir | Out-Null }
+            Set-Content -LiteralPath $counterFile -Value ("{0} {1}" -f $version, $build) -Encoding ascii
+            Say "已打包 $zipPath"
+            Say ("    下次构建号 {0:D3}" -f ($build + 1))
+        }
     }
 } else {
     Warn '跳过 version.json 与 zip（无 python）'

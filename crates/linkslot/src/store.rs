@@ -1017,7 +1017,31 @@ mod tests {
 
         let second = backup_local_sav(&target, "合金弹头").unwrap();
         assert_ne!(first, second);
-        assert!(second.file_name().unwrap().to_string_lossy().contains("-2"));
+        // 同一秒内第二次会落到 `<stamp>-2.sav`；跨秒时换成新时间戳——两种都算
+        // "不覆盖上一份"，所以只断言形状，别让这条用例依赖时钟的秒边界。
+        let second_name = second.file_name().unwrap().to_string_lossy().to_string();
+        assert!(second_name.starts_with("合金弹头.conflict."), "{second_name}");
+        assert!(second_name.ends_with(".sav"), "{second_name}");
+        assert!(second.exists());
+
+        // 唯一化那条分支单独钉死：先占住"当前时间戳"对应的名字，再生成一次，
+        // 结果必须落在同一个时间戳的 `-N` 序号上（前面已经占掉的可能是 -2）。
+        let mut uniquified: Option<String> = None;
+        for _ in 0..5 {
+            let stamp = crate::util::stamp_now();
+            let occupied = saves.join(format!("合金弹头.conflict.{stamp}.sav"));
+            std::fs::write(&occupied, b"x").unwrap();
+            let path = sav_conflict_path(&target, "合金弹头");
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if name.starts_with(&format!("合金弹头.conflict.{stamp}-")) {
+                uniquified = Some(name);
+                break;
+            }
+            // 生成期间跨了秒：换一个新时间戳再试。
+            let _ = std::fs::remove_file(&occupied);
+        }
+        let name = uniquified.expect("the suffix branch was never taken");
+        assert!(name.ends_with(".sav"), "{name}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
