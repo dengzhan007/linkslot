@@ -2534,6 +2534,40 @@ fn png_of(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// 「添加游戏」的机种列表跟着已装平台包走：没装街机包就不给 Arcade / NeoGeo。
+#[test]
+fn the_add_game_platforms_follow_the_installed_packs() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (720, 480));
+    let shared = &server.shared;
+    let hosted = |shared: &std::sync::Arc<Shared>| -> Vec<String> {
+        body_json(&get(shared, "/api/settings", ""))["hosted_platforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(
+        hosted(shared).is_empty(),
+        "a console-only card must not offer arcade platforms in 添加游戏"
+    );
+
+    let record = dir.path().join("linkSlot/Config/packs");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        record.join("installed.json"),
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+    )
+    .unwrap();
+    let core = dir.path().join("System/linkSlot/cores/fbneo/fbneo_libretro.so");
+    std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+    std::fs::write(core, b"\x7fELF fake").unwrap();
+    // 名字必须和「添加游戏」下拉框的 value 对得上（`Platform::dir_name`）。
+    assert_eq!(hosted(shared), vec!["Arcade", "NeoGeo"]);
+}
+
 /// 街机 / NeoGeo 的遮罩页只在装了平台包时给出来。
 #[test]
 fn the_arcade_mask_rows_appear_only_with_the_platform_pack() {

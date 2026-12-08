@@ -4412,6 +4412,25 @@
     return ADD_GAME_PLATFORMS[value] ? value : 'GBA';
   }
 
+  /// 没装街机平台包就别把 Arcade / NeoGeo 列进「添加游戏」。
+  ///
+  /// 那两个目录只有平台包激活后才会被扫描，没装时传进去也上不了书架，列出来
+  /// 只会让人白传一次。宿主列表来自 `/api/settings` 的 `hosted_platforms`。
+  function applyHostedPlatforms(hosted) {
+    state.hostedPlatforms = Array.isArray(hosted) ? hosted : [];
+    var select = $('addGamePlatform');
+    if (!select) return;
+    var options = select.options;
+    for (var i = 0; i < options.length; i += 1) {
+      var option = options[i];
+      if (option.value !== 'Arcade' && option.value !== 'NeoGeo') continue;
+      var on = state.hostedPlatforms.indexOf(option.value) >= 0;
+      option.hidden = !on;
+      option.disabled = !on;
+      if (!on && select.value === option.value) select.value = 'GBA';
+    }
+  }
+
   function syncAddGamePlatform() {
     var platform = addGamePlatform();
     var spec = ADD_GAME_PLATFORMS[platform];
@@ -4437,8 +4456,17 @@
       return;
     }
     var dialog = $('addGameDialog');
-    syncAddGamePlatform();
-    if (dialog && dialog.showModal) dialog.showModal();
+    // 每次打开都读一次：用户可能刚在设置里导入了街机包，不必刷新页面。
+    var show = function () {
+      syncAddGamePlatform();
+      if (dialog && dialog.showModal) dialog.showModal();
+    };
+    api('/api/settings')
+      .then(function (data) {
+        if (data) applyHostedPlatforms(data.hosted_platforms);
+        show();
+      })
+      .catch(show);
   }
 
   function closeAddGame() {
@@ -11266,6 +11294,7 @@
       .then(function (data) {
         if (!data) return;
         useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
+        applyHostedPlatforms(data.hosted_platforms);
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;

@@ -566,6 +566,12 @@ fn settings_info(shared: &Shared) -> Response {
             // 这个选择，页面靠 `canvas` 判断要不要显示它。
             "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
             "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
+            // 只有装了街机平台包的卡，才该在「添加游戏」里看到 Arcade / NeoGeo；
+            // 没装时这两个目录根本不会被扫描，传进去也上不了书架。
+            "hosted_platforms": slot_store::platform_packs::active_platforms(&shared.root)
+                .iter()
+                .map(|platform| platform.dir_name())
+                .collect::<Vec<_>>(),
             // The device and this page share `linkSlot/Config/language.txt`; the page
             // reads it here so it can show which language is in force.
             "language": slot_store::read_language(&shared.root).code(),
