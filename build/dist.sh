@@ -148,16 +148,31 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 	command -v docker >/dev/null 2>&1 ||
 		die "当前主机不能原生构建 aarch64，且找不到 docker。请安装 Docker（支持 linux/arm64）或在 glibc ≤2.31 的 aarch64 Linux 上运行。"
 	say "在 $DOCKER_IMAGE ($DOCKER_PLATFORM) 容器中构建"
+	# MSYS / Git Bash rewrite container-internal paths such as `-w /src` into
+	# host paths before docker sees them (the error reads "working directory
+	# 'C:/.../msys2/src' is invalid").  Hand docker Windows paths and disable the
+	# rewriting for this one call.
+	conv_root=$ROOT
+	conv_link_bin=${LINKSAVE_BIN:-}
+	conv_link_src=${LINKSAVE_SRC:-}
+	if command -v cygpath >/dev/null 2>&1; then
+		conv_root=$(cygpath -w "$ROOT")
+		[ -n "$conv_link_bin" ] && conv_link_bin=$(cygpath -w "$conv_link_bin")
+		[ -n "$conv_link_src" ] && conv_link_src=$(cygpath -w "$conv_link_src")
+		MSYS2_ARG_CONV_EXCL='*'
+		MSYS_NO_PATHCONV=1
+		export MSYS2_ARG_CONV_EXCL MSYS_NO_PATHCONV
+	fi
 	set -- docker run --rm --platform "$DOCKER_PLATFORM" \
-		-v "$ROOT:/src" -w /src \
+		-v "$conv_root:/src" -w /src \
 		-v linkslot-cargo-registry:/usr/local/cargo/registry \
 		-v linkslot-cargo-git:/usr/local/cargo/git \
 		-v linkslot-rustup:/usr/local/rustup \
 		-e CARGO_HOME=/usr/local/cargo
-	if [ -n "${LINKSAVE_BIN:-}" ]; then
-		set -- "$@" -v "$LINKSAVE_BIN:/linksave-bin:ro" -e LINKSAVE_BIN=/linksave-bin
-	elif [ -n "${LINKSAVE_SRC:-}" ]; then
-		set -- "$@" -v "$LINKSAVE_SRC:/linksave-src" -e LINKSAVE_SRC=/linksave-src
+	if [ -n "$conv_link_bin" ]; then
+		set -- "$@" -v "$conv_link_bin:/linksave-bin:ro" -e LINKSAVE_BIN=/linksave-bin
+	elif [ -n "$conv_link_src" ]; then
+		set -- "$@" -v "$conv_link_src:/linksave-src" -e LINKSAVE_SRC=/linksave-src
 	fi
 	if [ -n "${SLOT_GIT_HASH:-}" ]; then
 		set -- "$@" -e "SLOT_GIT_HASH=$SLOT_GIT_HASH"
