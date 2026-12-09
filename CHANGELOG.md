@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布（随下次构建）
+## v1.2.10（2026-12-09 构建）
 
 - **适配 LinkSave 0.0.3**（protocol 1 / 云端 layout 2）。0.0.3 把默认值改成了中性口径（`generic` 布局、`<卡根>/linksave` 私有目录、云端 `app = "linksave"`），本项目所有云同步调用改为显式带上 `--profile linkslot --data-dir linkSlot`：
   - 云同步、扩展（成就/游戏时长/mods 云端读写）、设置页测试连接、同步前 Wi-Fi 预热、`config init` 全部走同一组参数；

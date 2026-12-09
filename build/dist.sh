@@ -129,30 +129,44 @@ if [ "$NATIVE" = 1 ] && command -v ldd >/dev/null 2>&1; then
 fi
 
 if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
-	container="docker run --rm --platform $DOCKER_PLATFORM \
- -v $ROOT:/src -w /src \
- -v linkslot-cargo-registry:/usr/local/cargo/registry \
- -v linkslot-cargo-git:/usr/local/cargo/git \
- -v linkslot-rustup:/usr/local/rustup \
- -e CARGO_HOME=/usr/local/cargo \
- $DOCKER_IMAGE \
- sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot"
+	# The engine comes from outside the repo on this host, so both the binary
+	# and (optionally) the LinkSave checkout are mounted into the container and
+	# pointed at with container paths.  Without this the inner build would die
+	# at "必须设置 LINKSAVE_SRC 或 LINKSAVE_BIN".
 	if [ "$DRY" = 1 ]; then
-		say "非 aarch64 Linux 主机，将在容器中构建："
-		printf '  %s\n' "$container"
+		say "非 aarch64 Linux 主机，将在容器中构建（引擎只读挂载传入）："
+		printf '  docker run --rm --platform %s -v %s:/src -w /src ... %s \\\n' \
+			"$DOCKER_PLATFORM" "$ROOT" "$DOCKER_IMAGE"
+		printf '    sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot\n'
+		if [ -n "${LINKSAVE_BIN:-}" ]; then
+			printf '  引擎挂载：-v %s:/linksave-bin:ro -e LINKSAVE_BIN=/linksave-bin\n' "$LINKSAVE_BIN"
+		elif [ -n "${LINKSAVE_SRC:-}" ]; then
+			printf '  源码挂载：-v %s:/linksave-src -e LINKSAVE_SRC=/linksave-src\n' "$LINKSAVE_SRC"
+		fi
 		exit 0
 	fi
 	command -v docker >/dev/null 2>&1 ||
 		die "当前主机不能原生构建 aarch64，且找不到 docker。请安装 Docker（支持 linux/arm64）或在 glibc ≤2.31 的 aarch64 Linux 上运行。"
 	say "在 $DOCKER_IMAGE ($DOCKER_PLATFORM) 容器中构建"
-	docker run --rm --platform "$DOCKER_PLATFORM" \
+	set -- docker run --rm --platform "$DOCKER_PLATFORM" \
 		-v "$ROOT:/src" -w /src \
 		-v linkslot-cargo-registry:/usr/local/cargo/registry \
 		-v linkslot-cargo-git:/usr/local/cargo/git \
 		-v linkslot-rustup:/usr/local/rustup \
-		-e CARGO_HOME=/usr/local/cargo \
-		"$DOCKER_IMAGE" \
-		sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot ||
+		-e CARGO_HOME=/usr/local/cargo
+	if [ -n "${LINKSAVE_BIN:-}" ]; then
+		set -- "$@" -v "$LINKSAVE_BIN:/linksave-bin:ro" -e LINKSAVE_BIN=/linksave-bin
+	elif [ -n "${LINKSAVE_SRC:-}" ]; then
+		set -- "$@" -v "$LINKSAVE_SRC:/linksave-src" -e LINKSAVE_SRC=/linksave-src
+	fi
+	if [ -n "${SLOT_GIT_HASH:-}" ]; then
+		set -- "$@" -e "SLOT_GIT_HASH=$SLOT_GIT_HASH"
+	fi
+	if [ -n "${SLOT_BUILD_DATE:-}" ]; then
+		set -- "$@" -e "SLOT_BUILD_DATE=$SLOT_BUILD_DATE"
+	fi
+	set -- "$@" "$DOCKER_IMAGE" sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot
+	"$@" ||
 		die "容器构建失败（exec format error 时先装 binfmt：docker run --privileged --rm tonistiigi/binfmt --install arm64）"
 	exit 0
 fi
