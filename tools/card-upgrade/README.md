@@ -27,7 +27,9 @@
 `--reinstall` 会先暂存、安装后恢复：
 
 - `System/linkSlot/extensions/`（平台包）
-- `System/linkSlot/cores/` 里新包没有的核心（扩展核心包）
+- `System/linkSlot/cores/` 里**新包没有的核心**（扩展核心包；系统核心由新包自带，不会额外备份/恢复）
+
+没装过扩展包也没关系：以上两处为空时直接跳过，不会影响升级。
 
 默认还会把旧 `System/` 备份到 `<卡>/linkSlot/Backups/upgrade-<旧版本>-<时间>/`，
 可用 `--no-backup` 关闭。

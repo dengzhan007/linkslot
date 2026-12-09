@@ -72,7 +72,13 @@ func buildPlan(pkg *Package, card *Card, opts *Options) (*Plan, error) {
 	if opts.Reinstall {
 		plan.Deletes = append([]string{"System", "linkSlot/version.json", "README-ZH-CN.md"}, transientPaths()...)
 		plan.RestoreExt = dirExists(filepath.Join(card.Root, "System", "linkSlot", "extensions"))
-		plan.RestoreCores = listDirs(filepath.Join(card.Root, "System", "linkSlot", "cores"))
+		// 只暂存"新包里没有"的核心（扩展包装的），系统核心由新包提供。
+		for _, name := range listDirs(filepath.Join(card.Root, "System", "linkSlot", "cores")) {
+			prefix := "System/linkSlot/cores/" + name + "/"
+			if !packageHasPrefix(pkg, prefix) {
+				plan.RestoreCores = append(plan.RestoreCores, name)
+			}
+		}
 		if !opts.NoBackup {
 			plan.BackupPath = filepath.Join(
 				card.Root, "linkSlot", "Backups",
@@ -278,6 +284,16 @@ func dirExists(path string) bool {
 }
 
 // listDirs 返回目录下的一级子目录名。
+// packageHasPrefix 判断升级包里是否有某目录下的文件。
+func packageHasPrefix(pkg *Package, prefix string) bool {
+	for name := range pkg.Files {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func listDirs(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
