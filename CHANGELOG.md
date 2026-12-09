@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.12（2026-12-09 构建）
+
+- **同步引擎升级到 LinkSave 0.0.5**：客户端行为与 0.0.4 一致（`protocol: 1`、`http-backend` 特性不变，配置 / 云端格式 / CLI 参数均无变化），属于版本对齐；0.0.4 的旧卡包仍可连接新服务端。
+- **文档**：README 10.1.1 更新为 `linksave-server` 0.3.1——预编译包（x86_64 / aarch64）与飞牛 `.fpk`、服务端自带的 Web 管理页（`http://主机:8788/`，同一 Basic 认证，按游戏删除不可撤销）、SQLite 索引（`-index` / `LINKSAVE_SERVER_INDEX` / `-index off`，默认在程序旁，删了自动重建）；客户端 API 地址仍是 `http://主机:8788/v1`。
+- **CI**：契约作业的 LinkSave 版本跟随到 `v0.0.5`。
+
 ## v1.2.11（2026-12-09 构建）
 
 - **新增「LinkSave 服务器」同步方式**（LinkSave 0.0.4 的 HTTP 后端）：Web 设置页的同步方式表单新增「类型」选择——WebDAV（默认）或 LinkSave 服务器（自建 `linksave-server`，地址填 API 根 `/v1`，HTTP Basic 认证）。两种类型可以同时保存多个，Web 与掌机端都能切换生效项；掌机的同步方式列表会在行首标出「WebDAV / 服务器」。

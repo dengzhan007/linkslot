@@ -865,10 +865,10 @@ timeout_secs = 30
 
 #### 10.1.1 自建 LinkSave 服务器（可选）
 
-`linksave-server` 是 LinkSave 仓库 `server/` 下的独立 Go 程序（LinkSave 发行包里
-也带 `linksave-server-v0.1.0-<平台>` 预编译二进制）。它只做文件级对象存储，云端布局、
-版本、缓存与冲突处理仍由卡上的 LinkSave 完成；它不是 WebDAV 服务端，也不会替代现有
-WebDAV 部署。
+`linksave-server` 是 LinkSave 仓库 `server/` 下的独立 Go 程序（发行包里带
+`linksave-server-v0.3.1-<平台>` 预编译二进制，x86_64 / aarch64 都有，飞牛 NAS 还提供
+`.fpk` 安装包）。它只做文件级对象存储，云端布局、版本、缓存与冲突处理仍由卡上的
+LinkSave 完成；它不是 WebDAV 服务端，也不会替代现有 WebDAV 部署。
 
 ```sh
 # 在 NAS / 小主机 / 电脑上运行；-root 是服务端自己的数据目录
@@ -876,9 +876,15 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 ./linksave-server -listen 0.0.0.0:8788 -root ./linksave-data -username alice
 ```
 
-然后在 Web **云同步 → 添加同步方式 → 类型：LinkSave 服务器**，地址填
-`http://<主机>:8788/v1`，用户名/密码同上。HTTPS 可用 `-tls-cert` / `-tls-key`
-或在前面挂 TLS 终止代理；自签证书在卡上填 CA 或勾选「跳过 TLS 校验」。
+- 客户端地址填 `http://<主机>:8788/v1`（API 根，必须带 `/v1`），账号密码同上；
+- 浏览器打开 `http://<主机>:8788/` 是服务端自带的 **Web 管理页**（同一套 Basic 认证）：
+  查看游戏/单元版本、下载存档、按游戏删除（删除不可撤销）；它只是查看/管理入口，
+  不是客户端要填的 API 地址；
+- 管理页查询走服务端本地的 SQLite 索引：默认生成在程序旁的 `linksave-server.sqlite`，
+  可用 `-index <文件>`（或 `LINKSAVE_SERVER_INDEX`）改位置、`-index off` 关闭；索引只是
+  派生缓存，删掉会按需重建；
+- HTTPS 可用 `-tls-cert` / `-tls-key`，或在前方挂 TLS 终止代理；自签证书在卡上填 CA
+  或勾选「跳过 TLS 校验」。
 
 > 扩展（成就、游戏时长）通过 `remote batch` 读写当前生效的同步方式，两种后端都支持；
 > mods 的云端目录（`ctx.webdav`）目前只认 WebDAV 类型，`kind = "http"` 的条目会被跳过。

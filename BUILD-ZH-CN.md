@@ -53,7 +53,9 @@ bash build/aarch64-linux.sh
 - **HTTP 服务器同步**（`kind = "http"`，自建 `linksave-server`）需要 **LinkSave ≥ 0.0.4**
   （`http-backend` 特性）。出包脚本会检查特性字符串：缺了只提示，不阻断（WebDAV 仍可用）。
   服务器程序来自 LinkSave 仓库 `server/`（`go build -o bin/linksave-server ./cmd/linksave-server`），
-  发行包里也带 `linksave-server-v0.1.0-<平台>` 预编译二进制；部署见 README 10.1.1。
+  发行包里也带 `linksave-server-v0.3.1-<平台>` 预编译二进制与飞牛 `.fpk`；0.3.1 起服务端
+  自带 Web 管理页（`http://主机:8788/`）和 SQLite 索引（`-index`，默认在程序旁），部署见
+  README 10.1.1。客户端 API 地址始终是 `http://主机:8788/v1`。
 - 主机侧自测（不需要设备）：
   ```sh
   cargo build --manifest-path /path/LinkSave/Cargo.toml --features tls-rustls
