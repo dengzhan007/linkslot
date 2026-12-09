@@ -11988,7 +11988,13 @@
         if (state.profiles[index].id === state.selectedStorage) at = index;
       }
       if (at < 0) return;
-      var removed = state.profiles[at].id;
+      var victim = state.profiles[at];
+      // Deleting a sync method is destructive (and the active one may switch
+      // under the user), so ask once before dropping it from the list.
+      if (!window.confirm(t('web.sync.deleteConfirm', { name: victim.name || victim.id }))) {
+        return;
+      }
+      var removed = victim.id;
       state.profiles.splice(at, 1);
       if (state.activeStorage === removed) state.activeStorage = state.profiles[0].id;
       state.selectedStorage = state.activeStorage;

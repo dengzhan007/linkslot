@@ -291,6 +291,7 @@
     "web.sync.clearPassword": "清除已保存的密码",
     "web.sync.debugHint": "调试级别会记录 WiFi 扫描、关联、DHCP 等细节，日志增长较快；排查完建议切回「信息」。",
     "web.sync.delete": "删除此项",
+    "web.sync.deleteConfirm": "确定删除同步方式「{name}」吗？点「保存设置」后生效；如果它是当前生效项，会自动切换到第一个同步方式。",
     "web.sync.edit": "编辑同步方式",
     "web.sync.hint": "同一时间只使用一个同步方式（WebDAV 或 LinkSave 服务器）；点选会立即切换并保存。修改下方表单后，点「保存设置」生效。",
     "web.sync.insecure": "跳过 TLS 证书校验（仅调试用）",

@@ -291,6 +291,7 @@
     "web.sync.clearPassword": "Clear the saved password",
     "web.sync.debugHint": "The debug level records Wi-Fi scans, association and DHCP, so the log grows quickly; switch back to Info when done.",
     "web.sync.delete": "Delete this profile",
+    "web.sync.deleteConfirm": "Delete the sync method “{name}”? It takes effect after Save; if it is the active one, the first remaining method becomes active.",
     "web.sync.edit": "Edit sync method",
     "web.sync.hint": "One sync method at a time (WebDAV or a LinkSave server); selecting one switches and saves immediately. Edit the form below, then press Save.",
     "web.sync.insecure": "Skip the TLS certificate check (debug only)",
