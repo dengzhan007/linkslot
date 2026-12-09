@@ -175,3 +175,28 @@ func buildPlanForTest(t *testing.T, zipPath, cardRoot string, opts *Options) (*P
 	}
 	return buildPlan(pkg, card, opts)
 }
+
+func TestCopyTreeBestEffortSkipsFailures(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "b.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	// 目标位置被目录占住，复制 a.txt 会失败；b.txt 仍应复制成功。
+	if err := os.MkdirAll(filepath.Join(dst, "a.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := copyTreeBestEffort(src, dst)
+	if err != nil {
+		t.Fatalf("best-effort copy should not fail: %v", err)
+	}
+	if stats.failed != 1 || stats.copied != 1 {
+		t.Fatalf("stats = %+v, want failed=1 copied=1", stats)
+	}
+	if got := readCardFile(t, dst, "b.txt"); got != "b" {
+		t.Fatalf("b.txt = %q", got)
+	}
+}

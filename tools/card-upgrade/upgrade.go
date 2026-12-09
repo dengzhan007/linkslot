@@ -154,15 +154,25 @@ func execute(plan *Plan, pkg *Package, opts *Options) error {
 		if plan.RestoreExt {
 			savedExt = filepath.Join(tmp, "extensions")
 			fmt.Println("[1/5] 暂存 System/linkSlot/extensions/ …")
-			if err := copyTree(filepath.Join(load, "linkSlot", "extensions"), savedExt); err != nil {
+			result, err := copyTreeBestEffort(filepath.Join(load, "linkSlot", "extensions"), savedExt)
+			if err != nil {
 				return fmt.Errorf("暂存扩展包失败：%w", err)
+			}
+			if result.failed > 0 {
+				fmt.Printf("      扩展包有 %d 个文件无法读取，已跳过（升级后需重装扩展包）\n", result.failed)
 			}
 		}
 		if len(plan.RestoreCores) > 0 {
 			for _, name := range plan.RestoreCores {
 				dst := filepath.Join(tmp, "cores", name)
-				if err := copyTree(filepath.Join(load, "linkSlot", "cores", name), dst); err != nil {
-					return fmt.Errorf("暂存扩展核心 %s 失败：%w", name, err)
+				result, err := copyTreeBestEffort(filepath.Join(load, "linkSlot", "cores", name), dst)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "警告：扩展核心 %s 无法读取，已跳过：%v\n", name, err)
+					continue
+				}
+				if result.failed > 0 {
+					fmt.Printf("      扩展核心 %s 有 %d 个文件损坏，已跳过（升级后该核心会消失，需重装扩展包）\n", name, result.failed)
+					continue
 				}
 				savedCores[name] = dst
 			}
@@ -170,8 +180,12 @@ func execute(plan *Plan, pkg *Package, opts *Options) error {
 
 		if plan.BackupPath != "" {
 			fmt.Printf("[2/5] 备份旧 System/ → %s\n", plan.BackupPath)
-			if err := copyTree(load, filepath.Join(plan.BackupPath, "System")); err != nil {
+			result, err := copyTreeBestEffort(load, filepath.Join(plan.BackupPath, "System"))
+			if err != nil {
 				return fmt.Errorf("备份失败（检查空间）：%w", err)
+			}
+			if result.failed > 0 {
+				fmt.Printf("      备份不完整：%d 个文件无法读取（卡可能有坏块，建议运行 chkdsk）\n", result.failed)
 			}
 			_ = copyFile(filepath.Join(card, "linkSlot", "version.json"), filepath.Join(plan.BackupPath, "version.json"), 0o644)
 		} else {
@@ -183,7 +197,8 @@ func execute(plan *Plan, pkg *Package, opts *Options) error {
 	for _, rel := range plan.Deletes {
 		path := filepath.Join(card, filepath.FromSlash(rel))
 		if err := os.RemoveAll(path); err != nil {
-			return fmt.Errorf("删除 %s 失败（卡只读或被占用？）：%w", path, err)
+			// 卡有坏块时删不掉个别文件；继续安装，损坏的路径会在写入时暴露。
+			fmt.Fprintf(os.Stderr, "警告：无法完全删除 %s：%v\n", path, err)
 		}
 	}
 
@@ -206,10 +221,11 @@ func execute(plan *Plan, pkg *Package, opts *Options) error {
 			entries, err := os.ReadDir(savedExt)
 			if err == nil && len(entries) > 0 {
 				dst := filepath.Join(card, "System", "linkSlot", "extensions")
-				if err := copyTree(savedExt, dst); err != nil {
-					return fmt.Errorf("恢复扩展包失败：%w", err)
+				if _, err := copyTreeBestEffort(savedExt, dst); err != nil {
+					fmt.Fprintf(os.Stderr, "警告：恢复扩展包失败：%v\n", err)
+				} else {
+					fmt.Printf("      已恢复扩展包：%d 项\n", len(entries))
 				}
-				fmt.Printf("      已恢复扩展包：%d 项\n", len(entries))
 			}
 		}
 		for name, src := range savedCores {
@@ -218,8 +234,9 @@ func execute(plan *Plan, pkg *Package, opts *Options) error {
 				skippedCore++
 				continue
 			}
-			if err := copyTree(src, dst); err != nil {
-				return fmt.Errorf("恢复扩展核心 %s 失败：%w", name, err)
+			if _, err := copyTreeBestEffort(src, dst); err != nil {
+				fmt.Fprintf(os.Stderr, "警告：恢复扩展核心 %s 失败：%v\n", name, err)
+				continue
 			}
 			restoredCore++
 		}
@@ -328,23 +345,44 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return out.Close()
 }
 
-// copyTree 递归复制目录（目标已存在时覆盖同名文件）。
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
+// copyTreeBestEffort 递归复制目录；单个文件读取/写入失败只记警告并跳过，
+// 用于暂存/备份/恢复这类"尽力而为"的步骤（卡有坏块时不应因此中断升级）。
+func copyTreeBestEffort(src, dst string) (copyStats, error) {
+	var stats copyStats
+	err := filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			stats.failed++
+			fmt.Fprintf(os.Stderr, "警告：无法读取 %s：%v\n", path, walkErr)
+			return nil
 		}
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
-			return err
+			stats.failed++
+			fmt.Fprintf(os.Stderr, "警告：无法处理 %s：%v\n", path, err)
+			return nil
 		}
 		target := filepath.Join(dst, rel)
 		if entry.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			return nil
 		}
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		return copyFile(path, target, 0o644)
+		if err := copyFile(path, target, 0o644); err != nil {
+			stats.failed++
+			fmt.Fprintf(os.Stderr, "警告：无法读取 %s：%v\n", path, err)
+			return nil
+		}
+		stats.copied++
+		return nil
 	})
+	return stats, err
+}
+
+type copyStats struct {
+	copied int
+	failed int
 }
