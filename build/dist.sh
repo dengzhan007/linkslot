@@ -224,6 +224,10 @@ if [ "$DRY" = 0 ]; then
 		die "同步引擎不含 --data-dir（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
 	grep -qa -- '--profile' "$SYNC_BIN" ||
 		die "同步引擎不含 --profile（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
+	# 0.0.4 起 `kind = "http"` 走自建 linksave-server；旧引擎会把它当未知
+	# 类型拒绝（配置错误）。缺特性只提示、不阻断：WebDAV 仍可正常同步。
+	grep -qa -- 'http-backend' "$SYNC_BIN" ||
+		warn "同步引擎不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在卡上不可用"
 fi
 
 

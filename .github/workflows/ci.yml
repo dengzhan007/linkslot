@@ -78,11 +78,11 @@ jobs:
     container: rust:1.96-bullseye
     steps:
       - uses: actions/checkout@v4
-      - name: Checkout LinkSave v0.0.3
+      - name: Checkout LinkSave v0.0.4
         uses: actions/checkout@v4
         with:
           repository: luguiyi/LinkSave
-          ref: v0.0.3
+          ref: v0.0.4
           path: LinkSave
       - name: Install tools
         run: |
@@ -97,7 +97,8 @@ jobs:
           LINKSAVE_BIN: ${{ github.workspace }}/LinkSave/target/release/linksave
         run: cargo test -p slot --test linksave_contract -- --nocapture
       # The Web settings API shells out to the engine; this is the only test
-      # that exercises the real HTTP server and the real NDJSON contract.
+      # that exercises the real HTTP server and the real NDJSON contract.  The
+      # two linksave-server tests skip unless LINKSAVE_SERVER_BIN is provided.
       - name: Web endpoint smoke
         env:
           LINKSAVE_BIN: ${{ github.workspace }}/LinkSave/target/release/linksave

@@ -334,6 +334,8 @@ const DEFAULT_AUTO_OFF_MINUTES: u16 = 10;
 /// WebDAV part of the config, as shown by the settings screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebdavConfig {
+    /// Backend kind: `webdav` (default) or `http` (self-hosted linksave-server).
+    pub kind: String,
     pub url: String,
     pub remote_root: String,
     pub username: String,
@@ -347,6 +349,7 @@ pub struct WebdavConfig {
 impl Default for WebdavConfig {
     fn default() -> Self {
         WebdavConfig {
+            kind: "webdav".to_string(),
             url: String::new(),
             remote_root: DEFAULT_REMOTE_ROOT.to_string(),
             username: String::new(),
@@ -613,6 +616,8 @@ pub struct LinkConfig {
 /// replaces it, so `Some(String::new())` clears it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebdavEdit {
+    /// `webdav` or `http`; empty means `webdav`.
+    pub kind: String,
     pub url: String,
     pub remote_root: String,
     pub username: String,
@@ -803,9 +808,7 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
         .position(|entry| entry.id == id)
         .ok_or_else(|| format!("同步方式「{id}」不存在"))?;
     let entry = &file.storage[at];
-    if entry.kind != "webdav" {
-        return Err(format!("同步方式「{id}」类型 {} 暂不支持", entry.kind));
-    }
+    let kind = normalize_kind(&entry.kind)?;
     validate_storage_entry(entry)?;
     let keep_remote = read(root).webdav.keep_remote;
     file.active = id.to_string();
@@ -818,6 +821,7 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
     write_legacy_webdav(
         root,
         WebdavEdit {
+            kind,
             url: active.url.clone(),
             remote_root: active.remote_root.clone(),
             username: active.username.clone(),
@@ -829,16 +833,22 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
     )
 }
 
-/// A temporary `config.toml` for testing a non-active WebDAV profile without
-/// changing the card's real configuration.
+/// A temporary `config.toml` for testing a non-active profile without changing
+/// the card's real configuration.
 pub struct TestConfig {
     dir: PathBuf,
     path: PathBuf,
+    kind: String,
 }
 
 impl TestConfig {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Backend kind the temporary config pins (`webdav` / `http`).
+    pub fn kind(&self) -> &str {
+        &self.kind
     }
 }
 
@@ -856,6 +866,7 @@ struct TestDocument<'a> {
 
 #[derive(Serialize)]
 struct TestWebdav<'a> {
+    kind: &'a str,
     url: &'a str,
     remote_root: &'a str,
     username: &'a str,
@@ -880,12 +891,9 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
         .iter()
         .find(|entry| entry.id == id)
         .ok_or_else(|| format!("同步方式「{id}」不存在"))?;
-    if entry.kind != "webdav" {
-        return Err(format!("同步方式「{id}」类型 {} 暂不支持", entry.kind));
-    }
+    let kind = normalize_kind(&entry.kind)?;
     validate_storage_entry(entry)?;
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let unique = SystemTime::now()        .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     let dir = std::env::temp_dir().join(format!(
@@ -897,6 +905,7 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
     let path = dir.join("config.toml");
     let document = TestDocument {
         webdav: TestWebdav {
+            kind: &kind,
             url: &entry.url,
             remote_root: &entry.remote_root,
             username: &entry.username,
@@ -910,14 +919,19 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
         .map_err(|error| format!("无法生成测试配置：{error}"))?;
     atomic_write(&path, text.as_bytes())
         .map_err(|error| format!("无法写入测试配置 {}：{error}", path.display()))?;
-    Ok(TestConfig { dir, path })
+    Ok(TestConfig { dir, path, kind })
 }
 
 fn default_storage(webdav: &WebdavConfig) -> StorageProfile {
+    let kind = normalize_kind(&webdav.kind).unwrap_or_else(|_| "webdav".to_string());
     StorageProfile {
         id: DEFAULT_STORAGE_ID.to_string(),
-        name: "默认 WebDAV".to_string(),
-        kind: "webdav".to_string(),
+        name: if kind == "http" {
+            "默认服务器".to_string()
+        } else {
+            "默认 WebDAV".to_string()
+        },
+        kind,
         url: webdav.url.clone(),
         remote_root: webdav.remote_root.clone(),
         username: webdav.username.clone(),
@@ -952,13 +966,9 @@ fn apply_storage_file(config: &mut LinkConfig, file: StorageFile) -> Result<(), 
                 STORAGES_REL, file.active
             )
         })?;
-    if active.kind != "webdav" {
-        return Err(format!(
-            "{} 的生效配置 kind=\"{}\" 暂不支持，已回退旧 WebDAV 配置",
-            STORAGES_REL, active.kind
-        ));
-    }
+    let kind = normalize_kind(&active.kind)?;
     let webdav = WebdavConfig {
+        kind,
         url: active.url.clone(),
         remote_root: if active.remote_root.is_empty() {
             DEFAULT_REMOTE_ROOT.to_string()
@@ -993,9 +1003,8 @@ pub fn write_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         .ok_or_else(|| format!("{} 的 active 配置不存在", STORAGES_REL))?;
     let mirror = {
         let entry = &mut file.storage[at];
-        if entry.kind != "webdav" {
-            return Err(format!("生效配置 kind=\"{}\" 暂不支持", entry.kind));
-        }
+        let kind = normalize_kind(&edit.kind)?;
+        entry.kind = kind.clone();
         entry.url = edit.url.trim().to_string();
         entry.remote_root = normalize_remote_root(&edit.remote_root)?;
         entry.username = edit.username.trim().to_string();
@@ -1006,6 +1015,7 @@ pub fn write_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         entry.insecure = edit.insecure;
         validate_storage_entry(entry)?;
         WebdavEdit {
+            kind,
             url: entry.url.clone(),
             remote_root: entry.remote_root.clone(),
             username: entry.username.clone(),
@@ -1063,7 +1073,7 @@ pub fn save_storages(
         let mut entry = StorageEntry {
             id: edit.id.trim().to_string(),
             name: edit.name.trim().to_string(),
-            kind: edit.kind.trim().to_string(),
+            kind: normalize_kind(&edit.kind)?,
             // A save must not drop the cloud namespace: re-read it from the
             // stored entry (an older card may not have one yet).
             app: old
@@ -1080,15 +1090,8 @@ pub fn save_storages(
             ca_cert: edit.ca_cert.trim().to_string(),
             insecure: edit.insecure,
         };
-        if entry.kind.is_empty() {
-            entry.kind = "webdav".to_string();
-        }
-        if entry.id == active && entry.kind != "webdav" {
-            return Err(format!("生效同步方式 kind=\"{}\" 暂不支持", entry.kind));
-        }
-        if entry.kind == "webdav" || entry.id == active {
-            validate_storage_entry(&entry)?;
-        }
+        entry.kind = normalize_kind(&edit.kind)?;
+        validate_storage_entry(&entry)?;
         entries.push(entry);
     }
 
@@ -1105,6 +1108,7 @@ pub fn save_storages(
     write_legacy_webdav(
         root,
         WebdavEdit {
+            kind: active_entry.kind.clone(),
             url: active_entry.url.clone(),
             remote_root: active_entry.remote_root.clone(),
             username: active_entry.username.clone(),
@@ -1125,15 +1129,28 @@ fn valid_storage_id(id: &str) -> bool {
         && id.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
 }
 
+/// Backend kinds LinkSave ≥ 0.0.4 can open: `webdav` (default) or `http`
+/// (self-hosted `linksave-server`).  An empty value means `webdav`.
+pub(crate) fn normalize_kind(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "webdav" => Ok("webdav".to_string()),
+        "http" => Ok("http".to_string()),
+        other => Err(format!(
+            "同步方式类型「{other}」暂不支持（支持 webdav / http）"
+        )),
+    }
+}
+
 fn validate_storage_entry(entry: &StorageEntry) -> Result<(), String> {
+    normalize_kind(&entry.kind)?;
     let url = validate_url(&entry.url)?;
     normalize_remote_root(&entry.remote_root)?;
     validate_ca_cert(entry.ca_cert.trim())?;
     if entry.username.is_empty() && !entry.password.is_empty() {
-        return Err("已设置 WebDAV 密码时，用户名不能为空".to_string());
+        return Err("已设置同步密码时，用户名不能为空".to_string());
     }
     if url.is_empty() {
-        return Err("WebDAV 地址不能为空".to_string());
+        return Err("同步地址不能为空".to_string());
     }
     Ok(())
 }
@@ -1151,6 +1168,7 @@ fn write_storage_file(root: &Path, file: &StorageFile) -> Result<(), String> {
 }
 
 fn write_legacy_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
+    let kind = normalize_kind(&edit.kind)?;
     let url = validate_url(&edit.url)?;
     let remote_root = normalize_remote_root(&edit.remote_root)?;
     let username = edit.username.trim().to_string();
@@ -1163,11 +1181,16 @@ fn write_legacy_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         None => current.password.clone(),
     };
     if username.is_empty() && !password.is_empty() {
-        return Err("已设置 WebDAV 密码时，用户名不能为空".to_string());
+        return Err("已设置同步密码时，用户名不能为空".to_string());
     }
 
     let text = ensure_config(root)?;
     let mut edits = vec![
+        Edit {
+            section: Section::Webdav,
+            key: "kind",
+            value: EditValue::Str(&kind),
+        },
         Edit {
             section: Section::Webdav,
             key: "url",
@@ -1426,6 +1449,8 @@ pub fn write_sync_mode(root: &Path, mode: SyncMode) -> Result<(), String> {
 /// Values parsed from the file, including the secrets `read` hides.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawConfig {
+    /// Backend kind (`webdav` / `http`); `None` means the key is absent.
+    kind: Option<String>,
     url: String,
     remote_root: Option<String>,
     /// Cloud `layout.json` app name; `None` means "the key is absent".
@@ -1486,6 +1511,13 @@ pub(crate) fn parse_document(text: &str) -> LinkConfig {
     let raw = parse_raw(text);
     LinkConfig {
         webdav: WebdavConfig {
+            kind: raw
+                .kind
+                .as_deref()
+                .map(|kind| kind.trim())
+                .filter(|kind| !kind.is_empty())
+                .unwrap_or("webdav")
+                .to_string(),
             url: raw.url,
             remote_root: raw
                 .remote_root
@@ -1529,6 +1561,11 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
         };
         match section {
             Section::Webdav => match key {
+                "kind" => {
+                    if let Some(value) = parse_toml_string(value) {
+                        raw.kind = Some(value);
+                    }
+                }
                 "url" => {
                     if let Some(value) = parse_toml_string(value) {
                         raw.url = value;
@@ -2030,6 +2067,7 @@ pub(crate) const MINIMAL_TEMPLATE: &str = r#"# linkSlot 配置文件（由设备
 # 本文件中的 password 留空即可。
 
 [webdav]
+kind = "webdav"
 url = ""
 remote_root = "/linkSlot"
 # 云端 layout.json 的 app：linkSlot 部署固定为 linkSlot（LinkSave 0.0.3 起缺省是 linksave）
@@ -2159,6 +2197,7 @@ mod tests {
 
     fn sample_edit() -> WebdavEdit {
         WebdavEdit {
+            kind: "webdav".to_string(),
             url: "https://nas.example.com/dav".to_string(),
             remote_root: "/linkSlot".to_string(),
             username: "rg34xx".to_string(),
@@ -3196,5 +3235,95 @@ this line is not toml
         assert_eq!(read_log_level(root.path()), LogLevel::Debug);
         std::fs::write(root.path().join(LOG_LEVEL_REL), "verbose\n").unwrap();
         assert_eq!(read_log_level(root.path()), LogLevel::Info);
+    }
+
+    #[test]
+    fn http_backend_profiles_round_trip_through_the_sidecar() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        write_storages(
+            root.path(),
+            "active = \"srv\"\n\n[[storage]]\nid = \"nas\"\nname = \"NAS\"\nkind = \"webdav\"\nurl = \"https://nas.example/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+
+        let config = read(root.path());
+        assert_eq!(config.active_storage, "srv");
+        assert_eq!(config.webdav.kind, "http");
+        assert_eq!(config.webdav.url, "http://127.0.0.1:8788/v1");
+        assert!(config.webdav.password_set);
+        assert_eq!(config.storages.len(), 2);
+        assert_eq!(config.storages[1].kind, "http");
+        assert!(
+            config.storages_warning.is_none(),
+            "{:?}",
+            config.storages_warning
+        );
+    }
+
+    #[test]
+    fn switching_to_an_http_profile_writes_the_legacy_kind() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        write_storages(
+            root.path(),
+            "active = \"nas\"\n\n[[storage]]\nid = \"nas\"\nname = \"NAS\"\nkind = \"webdav\"\nurl = \"https://nas.example/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+
+        activate_storage(root.path(), "srv").expect("switch to http");
+        let text = read_text(root.path());
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert!(text.contains("url = \"http://127.0.0.1:8788/v1\""), "{text}");
+        let config = read(root.path());
+        assert_eq!(config.active_storage, "srv");
+        assert_eq!(config.webdav.kind, "http");
+    }
+
+    #[test]
+    fn saving_http_profiles_keeps_the_kind_and_rejects_unknown_ones() {
+        let root = temp_root();
+        let edit = |kind: &str| StorageEdit {
+            id: "srv".to_string(),
+            name: "服务器".to_string(),
+            kind: kind.to_string(),
+            url: "http://127.0.0.1:8788/v1".to_string(),
+            remote_root: "/linkSlot".to_string(),
+            username: "me".to_string(),
+            password: Some("p".to_string()),
+            ca_cert: String::new(),
+            insecure: false,
+        };
+        save_storages(root.path(), "srv", &[edit("http")], false).expect("save http profile");
+        let config = read(root.path());
+        assert_eq!(config.storages[0].kind, "http");
+        assert_eq!(config.webdav.kind, "http");
+
+        let error = save_storages(root.path(), "srv", &[edit("s3")], false)
+            .expect_err("unknown kind must be rejected");
+        assert!(error.contains("暂不支持"), "{error}");
+    }
+
+    #[test]
+    fn the_test_config_writes_the_backend_kind() {
+        let root = temp_root();
+        write_storages(
+            root.path(),
+            "active = \"srv\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+        let test = profile_test_config(root.path(), "srv").expect("test config");
+        let text = std::fs::read_to_string(test.path()).expect("read test config");
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert!(text.contains("[webdav]"), "{text}");
+    }
+
+    #[test]
+    fn writing_a_legacy_http_profile_pins_the_kind() {
+        let root = temp_root();
+        let mut edit = sample_edit();
+        edit.kind = "http".to_string();
+        edit.url = "http://127.0.0.1:8788/v1".to_string();
+        write_webdav(root.path(), edit).expect("write legacy http");
+        let text = read_text(root.path());
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert_eq!(read(root.path()).webdav.kind, "http");
     }
 }

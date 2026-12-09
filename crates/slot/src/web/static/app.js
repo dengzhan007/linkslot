@@ -7972,7 +7972,7 @@
       profiles = [{
         id: 'default',
         name: t('web.sync.default_name'),
-        kind: 'webdav',
+        kind: webdav.kind || 'webdav',
         url: webdav.url || '',
         remote_root: webdav.remote_root || '',
         username: webdav.username || '',
@@ -8081,9 +8081,28 @@
       });
   }
 
+  function kindLabel(kind) {
+    return kind === 'http' ? t('web.sync.kind_http') : t('web.sync.kind_webdav');
+  }
+
+  function updateKindHint() {
+    var kind = value('wdKind') || 'webdav';
+    var hint = $('wdKindHint');
+    if (hint) hint.textContent = kind === 'http'
+      ? t('web.sync.kind_hint_http')
+      : t('web.sync.kind_hint_webdav');
+    var url = $('wdUrl');
+    if (url) {
+      url.placeholder = kind === 'http'
+        ? 'http://192.168.1.10:8788/v1'
+        : 'https://nas.example.com/dav';
+    }
+  }
+
   function captureWebdavForm() {
     var profile = selectedProfile();
     if (!profile) return;
+    profile.kind = value('wdKind') || 'webdav';
     profile.name = value('wdName').trim();
     profile.url = value('wdUrl').trim();
     profile.remote_root = value('wdRemoteRoot').trim();
@@ -8098,6 +8117,8 @@
   function fillWebdavForm(profile) {
     profile = profile || selectedProfile();
     if (!profile) return;
+    $('wdKind').value = profile.kind === 'http' ? 'http' : 'webdav';
+    updateKindHint();
     $('wdName').value = profile.name || '';
     $('wdUrl').value = profile.url || '';
     $('wdRemoteRoot').value = profile.remote_root || '';
@@ -8137,7 +8158,8 @@
           '<button class="btn ghost small" type="button" data-edit-storage="' + esc(profile.id) + '">' +
           esc(t('web.sync.edit_button')) + '</button>' +
           '<div class="storage-meta"><strong>' + esc(profile.name || profile.id) + '</strong>' +
-          '<span class="storage-kind">' + esc(profile.kind || 'webdav') + '</span>' +
+          '<span class="storage-kind storage-kind-' + esc(profile.kind === 'http' ? 'http' : 'webdav') + '">' +
+          esc(kindLabel(profile.kind)) + '</span>' +
           '<span class="storage-url">' + esc(profile.url || t('web.sync.no_url')) + '</span></div>' +
         '</div>'
       );
@@ -11902,6 +11924,7 @@
   }
 
   function bindWebdavForm() {
+    $('wdKind').addEventListener('change', updateKindHint);
     $('addStorage').addEventListener('click', function () {
       captureWebdavForm();
       var profile = {
@@ -11977,6 +12000,7 @@
       toast(t('web.sync.testing_toast'), 'ok', 1800);
       apiWrite('/api/sync/test', {
         id: current.id,
+        kind: current.kind || 'webdav',
         url: current.url,
         remote_root: current.remote_root,
         username: current.username,

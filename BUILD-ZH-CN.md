@@ -50,15 +50,21 @@ bash build/aarch64-linux.sh
   `target-brick/aarch64-unknown-linux-gnu/linkslot/linksave`。
 - 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。必须是 **LinkSave ≥ 0.0.3**：
   出包脚本会检查二进制里含 `--profile` / `--data-dir`，缺失直接失败。
+- **HTTP 服务器同步**（`kind = "http"`，自建 `linksave-server`）需要 **LinkSave ≥ 0.0.4**
+  （`http-backend` 特性）。出包脚本会检查特性字符串：缺了只提示，不阻断（WebDAV 仍可用）。
+  服务器程序来自 LinkSave 仓库 `server/`（`go build -o bin/linksave-server ./cmd/linksave-server`），
+  发行包里也带 `linksave-server-v0.1.0-<平台>` 预编译二进制；部署见 README 10.1.1。
 - 主机侧自测（不需要设备）：
   ```sh
   cargo build --manifest-path /path/LinkSave/Cargo.toml --features tls-rustls
-  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir
+  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend
 
   # 真实引擎 + 真实 HTTP 服务端的冒烟（Windows / Linux 都可）
   LINKSAVE_BIN=/path/LinkSave/target/release/linksave \
+  LINKSAVE_SERVER_BIN=/path/linksave-server \
     cargo test -p slot --test web_endpoints -- --test-threads=1
   ```
+  设置 `LINKSAVE_SERVER_BIN` 时会额外跑「LinkSave 服务器」的配置/切换/测速与真实推拉往返。
 - 产物检查：
   ```sh
   file …/linksave                                        # 必须是 aarch64

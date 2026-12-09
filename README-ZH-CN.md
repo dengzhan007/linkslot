@@ -44,8 +44,8 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
   MD（Mega Drive / Genesis），每个机种有独立卡带架、封面、存档与画面设置。
 - **中英双语**：设备端、Web 管理页、浏览器游玩页和 mod 共用
   `linkSlot/Config/language.txt`，切换后立即生效。
-- **云同步**：WebDAV（可保存多个服务器、单选生效）；按 ROM 的 SHA-256 识别游戏，
-  差量上传/下载、冲突保护、自动备份，游戏时长与成就也会合并到云端。
+- **云同步**：WebDAV 或自建 `linksave-server`（可保存多个同步方式、单选生效）；按 ROM
+  的 SHA-256 识别游戏，差量上传/下载、冲突保护、自动备份，游戏时长与成就也会合并到云端。
 - **双人 / FC 4 人联机**：GBA 支持 mGBA 电缆、gpSP / armGBA netpacket；FC 支持
   「一台主机两台手柄」式的单机双人，以及最多 4 人的 Four Score 房间；SFC / MD
   仍为单机双人。
@@ -237,8 +237,8 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
    与时区覆盖本机设置，在 Web **设置 → 通用 → 时间同步**里打开
    「联网时强制同步时间和时区」。
 4. **Web 管理**：M → 网络 → 启动网络服务器；关闭弹窗即停止服务。
-5. **云同步**：Web → 云同步 → 添加 WebDAV；然后在设备 **网络 → 同步方式** 里
-   测试并切换生效项。
+5. **云同步**：Web → 云同步 → 添加同步方式（类型选 WebDAV 或 LinkSave 服务器）；然后在设备
+   **网络 → 同步方式** 里测试并切换生效项。
 6. **放游戏**：把 ROM 放进 `Games/<机种>/`。手动拷入后重启 App（或重新插卡）
    才会扫描到；Web 上传的游戏会立即出现在游戏库。
 7. **可选**：安装扩展包、mod，或上传封面/介绍/攻略。
@@ -537,7 +537,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 |---|---|
 | WiFi 连接 | 开关、扫描、已保存网络、隐藏网络、密码键盘、自动关闭 WiFi |
 | 启动网络服务器 | 启动内置 Web 管理页，显示访问地址 |
-| 同步方式 | 列出 Web 上配置的 WebDAV，A 测试、X 切换生效项 |
+| 同步方式 | 列出 Web 上配置的同步方式（行首标明 WebDAV / 服务器），A 测试、X 切换生效项 |
 | 云同步内容 | 全部 / 仅即时存档 / 仅电池存档，限制长按 Y 同步的单元 |
 | 卡带传输模式 | 打开卡带传输房间菜单（见 9） |
 | 热点频段 | 5GHz 优先 / 2.4GHz 兼容；两端必须同档，切换后新建联机生效 |
@@ -816,20 +816,28 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 
 推荐在 Web 完成：**云同步** 页。
 
-- 可保存多个 WebDAV，同一时间只有一个「当前生效」；
-- 点选某个同步方式会立即切换并保存；
-- 表单字段：名称、服务器地址、远程根目录、用户名、密码、自签 CA 证书、
+- 同步方式支持两种类型（表单第一项「类型」）：
+  - **WebDAV**（默认）：坚果云 / NAS / Nextcloud 等，地址以 `http(s)://` 开头；
+  - **LinkSave 服务器**：自建 `linksave-server`，地址填 API 根（含 `/v1`），
+    例如 `http://192.168.1.10:8788/v1`，使用 HTTP Basic 用户名/密码；
+- 可保存多个同步方式（两种类型可以混用），同一时间只有一个「当前生效」；
+- 点选某个同步方式会立即切换并保存；掌机 **网络 → 同步方式** 里也能切换；
+- 表单字段：名称、类型、服务器地址、远程根目录、用户名、密码、自签 CA 证书、
   跳过 TLS 证书校验（仅调试）、保留云端旧文件（`keep_remote`）、清除密码；
 - **测试连接使用当前输入框**，不需要先保存；会同时验证 DNS/TCP/TLS、用户名密码
-  和远程根目录；
+  和远程根目录（新服务器上会先建一个临时目录再删掉）；
 - 密码留空表示保留已保存的密码；环境变量 `LINKSLOT_WEBDAV_PASSWORD` 优先；
 - 至少保留一个同步方式。
+
+> 「LinkSave 服务器」类型需要卡内 LinkSave ≥ 0.0.4（本版卡包已内置）。旧卡包的
+> 引擎会以「配置错误」拒绝 `kind = "http"`，不影响 WebDAV 同步。
 
 也可以直接编辑 `linkSlot/Config/config.toml`：
 
 ```toml
 [webdav]
-url = "https://nas.example.com/dav"
+kind = "webdav"                        # 或 "http"（自建 linksave-server）
+url = "https://nas.example.com/dav"    # kind = "http" 时填 http://主机:8788/v1
 remote_root = "/linkSlot"
 username = "rg34xx"
 password = ""
@@ -852,8 +860,28 @@ auto_off_minutes = 10
 timeout_secs = 30
 ```
 
-多 WebDAV 保存在 `linkSlot/Config/storages.toml`，`active` 指向生效项；生效项会
-镜像回 `[webdav]`，旧配置仍可继续使用。
+多同步方式保存在 `linkSlot/Config/storages.toml`，`active` 指向生效项；生效项会
+镜像回 `[webdav]`（含 `kind`），旧配置仍可继续使用。
+
+#### 10.1.1 自建 LinkSave 服务器（可选）
+
+`linksave-server` 是 LinkSave 仓库 `server/` 下的独立 Go 程序（LinkSave 发行包里
+也带 `linksave-server-v0.1.0-<平台>` 预编译二进制）。它只做文件级对象存储，云端布局、
+版本、缓存与冲突处理仍由卡上的 LinkSave 完成；它不是 WebDAV 服务端，也不会替代现有
+WebDAV 部署。
+
+```sh
+# 在 NAS / 小主机 / 电脑上运行；-root 是服务端自己的数据目录
+export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免进进程列表
+./linksave-server -listen 0.0.0.0:8788 -root ./linksave-data -username alice
+```
+
+然后在 Web **云同步 → 添加同步方式 → 类型：LinkSave 服务器**，地址填
+`http://<主机>:8788/v1`，用户名/密码同上。HTTPS 可用 `-tls-cert` / `-tls-key`
+或在前面挂 TLS 终止代理；自签证书在卡上填 CA 或勾选「跳过 TLS 校验」。
+
+> 扩展（成就、游戏时长）通过 `remote batch` 读写当前生效的同步方式，两种后端都支持；
+> mods 的云端目录（`ctx.webdav`）目前只认 WebDAV 类型，`kind = "http"` 的条目会被跳过。
 
 ### 10.2 设备端同步
 
@@ -877,8 +905,9 @@ timeout_secs = 30
 
 - **即时存档**：`States/<平台>/<核心>/<游戏>/` 下的 `resume.state`、时间戳
   `.state` 与对应 `.png` 缩略图；
-- **电池存档**：`Saves/<平台>/<游戏>.sav`（兼容 `.srm`），云端固定命名为
-  `battery.sav`。
+- **电池存档**：`Saves/<平台>/<游戏>.sav`（兼容 `.srm`），云端命名由云端
+  `layout.json` 决定：layout 1 旧云用 `battery.sav`，layout 2 起用 `<游戏名>.sav`
+  （Web「维护 → 执行迁移」可升级旧云，不影响可读性）。
 
 云端以 **ROM 全文件 SHA-256** 为身份，不再按游戏名建目录：
 
@@ -896,7 +925,7 @@ timeout_secs = 30
    │  └─ <YYYY-MM-DD_HH-MM-SS>.state / .png
    └─ sav/
       ├─ meta.json
-      └─ battery.sav
+      └─ <游戏名>.sav（layout 1 旧云为 battery.sav）
 ```
 
 - `meta.json` 记录单元类型、平台、ROM SHA-256、版本、设备、文件表与聚合哈希；
@@ -949,9 +978,9 @@ linksave push|pull --platform ... --game ... [--only <unit>] [--force] [--full]
                 --profile linkslot --data-dir linkSlot
 linksave status --platform ... --game ... [--offline] [--json]
 linksave resolve --platform ... --game ... [--json]
-linksave probe  [--json]                   # 0.0.4 起：探测 WebDAV 根目录（同旧 net test）
 linksave config init | show [--json] | set ...
 linksave cache query [--json]
+linksave remote batch < ops.ndjson        # 扩展用：NDJSON 远程读写（按 storage id 选后端）
 linksave migrate [--dry-run]               # 云端 layout 1 → 2（battery.sav → <game>.sav）
 linksave profile show|validate [--json]
 linksave version [--json]
@@ -961,6 +990,10 @@ linksave_ext mods boot --id <mod> --action <action>
 linksave_ext achievements status [--json] | achievements sync
 linksave_ext post-sync --platform ... --emulator ... --game ... --root <卡根>
 ```
+
+同步方式在配置里由 `kind` 选择：`webdav`（默认）或 `http`（自建 `linksave-server`，
+地址填 API 根 `/v1`）。`kind = "http"` 需要 LinkSave ≥ 0.0.4；旧引擎会以配置错误
+拒绝，不会静默换成别的后端。
 
 联网不再由引擎负责：LinkSave 0.0.3 删掉了 `net status|test|up`。卡内脚本
 `sh System/linkSlot/shell/linkslot-net.sh status|up` 负责联网；`linkslot.sh net ...`

@@ -1,15 +1,19 @@
-//! Background WebDAV connection test for the on-device "sync method" screen.
+//! Background WebDAV / linksave-server connection test for the on-device
+//! "sync method" screen.
 //!
 //! The UI must stay responsive while DNS/TLS/network work happens.  This job is
 //! deliberately small: bring Wi-Fi up with the card's own script, build a
 //! temporary config for one saved profile, ask the sync engine to probe the
 //! remote root, and send the result back through a channel.
 //!
-//! LinkSave 0.0.4 adds `probe` (a `PROPFIND Depth: 0` on the remote root, the
-//! same check the removed `net test` did).  Until the card has that engine the
-//! probe falls back to a `remote batch` write probe — a `stat` cannot tell a
-//! missing `remote_root` from a missing file, but a `PUT` under a missing
-//! collection fails, which is exactly the error the settings screen wants.
+//! The shipped 0.0.x engines have no `probe` subcommand (checked 0.0.3/0.0.4),
+//! so the `remote batch` write probe below is the path that actually runs; the
+//! `probe` attempt stays for a future engine that grows one.  A plain `PUT`
+//! does not create parent collections on WebDAV, so a wrong `remote_root` shows
+//! up as a server error.  The linksave-server HTTP backend does create parents
+//! on `mkdir`, so its probe makes a temporary directory first: the same write
+//! then succeeds even on a brand-new server, where the namespace folder does
+//! not exist yet.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -27,6 +31,10 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 const WIFI_TIMEOUT: Duration = Duration::from_secs(30);
 /// Name of the short-lived file the fallback probe writes and deletes.
 const PROBE_FILE: &str = "linkSlot-probe.txt";
+/// Temporary directory the HTTP-backend probe creates under `remote_root`
+/// (`linksave-server` mkdir creates the missing parents, so this also makes a
+/// brand-new namespace usable).
+const PROBE_DIR: &str = "linkSlot-probe";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StorageTestResult {
@@ -68,7 +76,20 @@ fn run(root: &Path, profile_id: &str) -> StorageTestResult {
             return StorageTestResult { ok: false, message };
         }
     };
-    match probe_engine(root, Some(config.path()), TEST_TIMEOUT) {
+    if config.kind() == "http" {
+        // Old engines ignore `[webdav].kind` and would probe the server with
+        // WebDAV; say what is actually missing instead of showing that error.
+        if let Some(caps) = crate::sync_engine::caps(root) {
+            if !caps.has("http-backend") {
+                return StorageTestResult {
+                    ok: false,
+                    message: "卡内 LinkSave 引擎不支持「LinkSave 服务器」同步（需要 0.0.4+，请升级卡包）"
+                        .to_string(),
+                };
+            }
+        }
+    }
+    match probe_engine(root, Some(config.path()), config.kind(), TEST_TIMEOUT) {
         Ok(outcome) if outcome.ok => StorageTestResult {
             ok: true,
             message: outcome
@@ -160,14 +181,17 @@ pub struct ProbeOutcome {
     pub timed_out: bool,
 }
 
-/// Ask the sync engine whether the configured WebDAV target is reachable.
+/// Ask the sync engine whether the configured target is reachable.
 ///
-/// Tries `linksave probe` first (engine ≥ 0.0.4) and falls back to a
-/// `remote batch` write probe on the 0.0.3 engine, which does not know the
-/// subcommand yet.
+/// Tries `linksave probe` first (none of the shipped 0.0.x engines has it) and
+/// falls back to a `remote batch` write probe.  `kind` selects that probe's
+/// shape: WebDAV writes one file under the remote root, `http` creates a
+/// temporary directory first because the server's `PUT` does not create
+/// parents while `mkdir` does.
 pub fn probe_engine(
     root: &Path,
     config: Option<&Path>,
+    kind: &str,
     timeout: Duration,
 ) -> Result<ProbeOutcome, String> {
     let mut args = vec!["probe".to_string()];
@@ -177,7 +201,7 @@ pub fn probe_engine(
     if !unknown_subcommand(&combined, "probe") {
         return Ok(from_line_protocol(output));
     }
-    remote_batch_probe(root, config, timeout)
+    remote_batch_probe(root, config, kind, timeout)
 }
 
 fn push_config(args: &mut Vec<String>, config: Option<&Path>) {
@@ -207,6 +231,7 @@ fn from_line_protocol(output: RunOutput) -> ProbeOutcome {
 fn remote_batch_probe(
     root: &Path,
     config: Option<&Path>,
+    kind: &str,
     timeout: Duration,
 ) -> Result<ProbeOutcome, String> {
     let mut args = vec!["remote".to_string(), "batch".to_string()];
@@ -214,7 +239,7 @@ fn remote_batch_probe(
     let output = run_with_timeout_input(
         crate::sync_job::engine_command(root, &args),
         timeout,
-        batch_probe_payload().as_bytes(),
+        batch_probe_payload(kind).as_bytes(),
     )?;
     let combined = output.combined();
     if output.timed_out {
@@ -255,15 +280,30 @@ fn remote_batch_probe(
     })
 }
 
-/// The two NDJSON operations of the fallback probe: write one short file under
-/// `remote_root` and delete it again.  A `PUT` does not create parent
-/// collections, so a wrong `remote_root` shows up as a server error instead of
-/// being silently created (which is what `mkdir` would do).
-fn batch_probe_payload() -> String {
+/// The NDJSON operations of the fallback probe.
+///
+/// WebDAV writes one short file under `remote_root` and deletes it again: a
+/// `PUT` does not create parent collections, so a wrong `remote_root` shows up
+/// as a server error instead of being silently created.
+///
+/// The `linksave-server` backend cannot PUT into a missing directory (HTTP 409)
+/// but its `mkdir` creates parents, so its probe first makes a temporary
+/// directory, writes the file inside it, then removes both.  Only the `put`
+/// reply decides success; the cleanup operations are best-effort.
+fn batch_probe_payload(kind: &str) -> String {
+    let body = STANDARD.encode(b"linkSlot probe");
+    if kind == "http" {
+        let path = format!("{PROBE_DIR}/{PROBE_FILE}");
+        let mkdir = json!({"op": "mkdir", "path": PROBE_DIR});
+        let put = json!({"op": "put", "path": path, "body": body});
+        let delete_file = json!({"op": "delete", "path": path});
+        let delete_dir = json!({"op": "delete", "path": PROBE_DIR});
+        return format!("{mkdir}\n{put}\n{delete_file}\n{delete_dir}\n");
+    }
     let put = json!({
         "op": "put",
         "path": PROBE_FILE,
-        "body": STANDARD.encode(b"linkSlot probe"),
+        "body": body,
     });
     let delete = json!({"op": "delete", "path": PROBE_FILE});
     format!("{put}\n{delete}\n")
@@ -367,7 +407,7 @@ mod tests {
 
     #[test]
     fn the_batch_probe_puts_then_deletes_one_probe_file() {
-        let payload = batch_probe_payload();
+        let payload = batch_probe_payload("webdav");
         let ops: Vec<Value> = payload
             .lines()
             .map(|line| serde_json::from_str(line).expect("valid json"))
@@ -377,6 +417,25 @@ mod tests {
         assert_eq!(ops[0]["path"], PROBE_FILE);
         assert_eq!(ops[1]["op"], "delete");
         assert_eq!(ops[1]["path"], PROBE_FILE);
+    }
+
+    #[test]
+    fn the_http_probe_creates_a_directory_before_the_put() {
+        let payload = batch_probe_payload("http");
+        let ops: Vec<Value> = payload
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid json"))
+            .collect();
+        assert_eq!(ops.len(), 4);
+        assert_eq!(ops[0]["op"], "mkdir");
+        assert_eq!(ops[0]["path"], PROBE_DIR);
+        assert_eq!(ops[1]["op"], "put");
+        assert_eq!(
+            ops[1]["path"],
+            format!("{PROBE_DIR}/{PROBE_FILE}")
+        );
+        assert_eq!(ops[2]["op"], "delete");
+        assert_eq!(ops[3]["op"], "delete");
     }
 
     #[test]

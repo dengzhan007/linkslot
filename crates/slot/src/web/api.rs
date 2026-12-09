@@ -331,6 +331,8 @@ fn status(shared: &Shared) -> Response {
             "version": caps.version,
             "protocol": caps.protocol,
             "modern": caps.modern(),
+            // LinkSave ≥ 0.0.4 only: the self-hosted HTTP server backend.
+            "http": caps.has("http-backend"),
         })
     });
     Response::json(
@@ -844,6 +846,7 @@ fn sync_info(shared: &Shared) -> Response {
         200,
         json!({
             "webdav": {
+                "kind": &config.webdav.kind,
                 "url": &config.webdav.url,
                 "remote_root": &config.webdav.remote_root,
                 "username": &config.webdav.username,
@@ -867,9 +870,42 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     // the on-disk shape changes.  A card without a loadable config (or with an
     // engine from before `cache query`) falls back to reading the files, so the
     // list never goes blank just because the probe failed.
-    if let Some(units) = engine_caches(root) {
+    let files = cache_files(root, config);
+    if let Some(mut units) = engine_caches(root) {
+        // LinkSave 0.0.4 added a `kind` field to the cache's remote reference
+        // but `cache query` compares the raw struct, so every entry written by
+        // 0.0.3 (no `kind`) reports `remote_match: false` even though the sync
+        // engine itself treats a missing kind as `webdav` (cache.rs
+        // `remote_matches`).  Recompute only those negatives from the files, so
+        // an upgrade does not paint the whole list as "remote changed".
+        for unit in &mut units {
+            if unit["remote_match"] == true {
+                continue;
+            }
+            let same_unit = files.iter().find(|file| {
+                let kind_matches = match (unit["kind"].as_str(), file["kind"].as_str()) {
+                    // Some engines omit `kind` from `cache query`; fall back to
+                    // the unit identity then (a state has a core, a sav has not).
+                    (None, _) | (_, None) => true,
+                    (Some(left), Some(right)) => left == right,
+                };
+                kind_matches
+                    && file["platform"] == unit["platform"]
+                    && file["game"] == unit["game"]
+                    && file["emulator"] == unit["emulator"]
+            });
+            if let Some(file) = same_unit {
+                unit["remote_match"] = file["remote_match"].clone();
+            }
+        }
         return units;
     }
+    files
+}
+
+/// Parse `linkSlot/Config/cache/*.json` without the engine (fallback + the
+/// remote-match authority for caches written before the `kind` field existed).
+fn cache_files(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     let mut caches = Vec::new();
     let dir = root.join("linkSlot/Config/cache");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -877,6 +913,7 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     };
     let current_url = config.webdav.url.trim();
     let current_root = config.webdav.remote_root.trim();
+    let current_kind = normalized_remote_kind(&config.webdav.kind);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
@@ -891,14 +928,22 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
         };
         let unit = &value["unit"];
         let platform = unit["platform"].as_str().unwrap_or("");
-        let emulator = unit["emulator"].as_str().unwrap_or("");
+        // Engine-written caches keep the core at the top level; only the old
+        // frontend-side fixture kept it inside `unit`.
+        let emulator = value["core"]
+            .as_str()
+            .or_else(|| unit["emulator"].as_str())
+            .unwrap_or("");
         let game = unit["game"].as_str().unwrap_or("");
         if platform.is_empty() && emulator.is_empty() && game.is_empty() {
             continue;
         }
+        let cache_kind = normalized_remote_kind(value["remote"]["kind"].as_str().unwrap_or(""));
         let remote_matches = value["remote"]["url"].as_str() == Some(current_url)
-            && value["remote"]["remote_root"].as_str() == Some(current_root);
+            && value["remote"]["remote_root"].as_str() == Some(current_root)
+            && cache_kind == current_kind;
         caches.push(json!({
+            "kind": value["kind"].as_str().unwrap_or(""),
             "platform": platform,
             "emulator": emulator,
             "game": game,
@@ -914,6 +959,16 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
             .cmp(left["synced_at"].as_str().unwrap_or(""))
     });
     caches
+}
+
+/// Cache `remote.kind` semantics: empty means `webdav` (LinkSave 0.0.4).
+fn normalized_remote_kind(kind: &str) -> &str {
+    let kind = kind.trim();
+    if kind.is_empty() {
+        "webdav"
+    } else {
+        kind
+    }
 }
 
 /// `linksave cache query --json`, cached for [`CACHE_QUERY_TTL`].
@@ -1137,7 +1192,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
         if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(Response::error(
                 400,
-                "WebDAV 地址需以 http:// 或 https:// 开头",
+                "同步地址需以 http:// 或 https:// 开头",
             ));
         }
         // Empty / missing password means "keep the stored one"; the separate
@@ -1152,6 +1207,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
             typed_password
         };
         let edit = crate::linkcfg::WebdavEdit {
+            kind: http::json_string(&value, "kind").unwrap_or_else(|| "webdav".to_string()),
             url,
             remote_root: http::json_string(&value, "remote_root").unwrap_or_default(),
             username: http::json_string(&value, "username").unwrap_or_default(),
@@ -1163,7 +1219,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
         crate::linkcfg::write_webdav(&shared.root, edit).map_err(|err| {
             Response::error(
                 500,
-                format!("保存 WebDAV 设置失败：{}", util::summarize(&err, 300)),
+                format!("保存同步设置失败：{}", util::summarize(&err, 300)),
             )
         })?;
         Ok(Response::json(200, json!({ "ok": true })))
@@ -1293,6 +1349,14 @@ fn write_test_config(root: &Path, value: &Value) -> Result<TestConfig, Response>
     };
 
     let mut webdav = toml::Table::new();
+    let kind = crate::linkcfg::normalize_kind(
+        value
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
+    .map_err(|err| Response::error(400, err))?;
+    webdav.insert("kind".to_string(), toml::Value::String(kind));
     webdav.insert("url".to_string(), toml::Value::String(url));
     webdav.insert("remote_root".to_string(), toml::Value::String(remote_root));
     webdav.insert("username".to_string(), toml::Value::String(username));
@@ -1364,6 +1428,26 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
         let _busy = TestBusy(shared);
 
         let value = http::json_body(request).unwrap_or_else(|_| json!({}));
+        let kind = crate::linkcfg::normalize_kind(
+            value
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+        .map_err(|err| Response::error(400, err))?;
+        if kind == "http" {
+            // The linksave-server backend only exists in LinkSave ≥ 0.0.4.  An
+            // older engine would ignore `[webdav].kind` and talk WebDAV to the
+            // server URL, so fail with the real reason instead of a WebDAV error.
+            if let Some(caps) = crate::sync_engine::caps(&shared.root) {
+                if !caps.has("http-backend") {
+                    return Err(Response::error(
+                        400,
+                        "卡内 LinkSave 引擎不支持「LinkSave 服务器」同步（需要 0.0.4+，请升级卡包）",
+                    ));
+                }
+            }
+        }
         let mut test_config = None;
         let url = http::json_string(&value, "url").unwrap_or_default();
         if !url.trim().is_empty() {
@@ -1376,18 +1460,19 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
         let outcome = crate::storage_test::probe_engine(
             &shared.root,
             config.as_deref(),
+            &kind,
             Duration::from_secs(SYNC_TEST_TIMEOUT_SECS),
         )
         .map_err(|err| {
             Response::error(
                 500,
-                format!("无法启动 WebDAV 连接测试：{}", util::summarize(&err, 200)),
+                format!("无法启动同步连接测试：{}", util::summarize(&err, 200)),
             )
         })?;
         if outcome.timed_out {
             return Err(Response::error(
                 500,
-                format!("WebDAV 连接测试超时（{SYNC_TEST_TIMEOUT_SECS} 秒），已终止"),
+                format!("同步连接测试超时（{SYNC_TEST_TIMEOUT_SECS} 秒），已终止"),
             ));
         }
         let code = outcome.code;
@@ -1428,8 +1513,13 @@ fn cli_detail(output: &str) -> Option<String> {
 }
 
 fn test_hint(code: i32, detail: Option<&str>, value: &Value, root: &Path) -> String {
+    let http = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.trim() == "http");
+    let noun = if http { "LinkSave 服务器" } else { "WebDAV" };
     if code == 0 {
-        return "WebDAV 连接正常，可以执行云同步。".to_string();
+        return format!("{noun} 连接正常，可以执行云同步。");
     }
     let detail = detail.unwrap_or_default();
     if detail.contains("远程根目录不存在") || detail.contains("HTTP 404") {
@@ -1440,18 +1530,29 @@ fn test_hint(code: i32, detail: Option<&str>, value: &Value, root: &Path) -> Str
             .filter(|root| !root.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::linkcfg::read(root).webdav.remote_root);
-        return format!(
-            "远程根目录「{}」不存在：请先在 WebDAV/坚果云中创建这个文件夹，或把远程根目录改成已存在的文件夹。",
-            if remote_root.is_empty() {
-                "/linkSlot"
-            } else {
-                &remote_root
-            }
-        );
+        return if http {
+            format!(
+                "服务器上的命名空间「{}」不存在：请确认 linksave-server 的 -root 目录可写，或先同步一次让引擎自动创建。",
+                if remote_root.is_empty() {
+                    "/linkSlot"
+                } else {
+                    &remote_root
+                }
+            )
+        } else {
+            format!(
+                "远程根目录「{}」不存在：请先在 WebDAV/坚果云中创建这个文件夹，或把远程根目录改成已存在的文件夹。",
+                if remote_root.is_empty() {
+                    "/linkSlot"
+                } else {
+                    &remote_root
+                }
+            )
+        };
     }
     if detail.is_empty() {
         return match code {
-            3 => "配置错误：请检查 WebDAV 地址、远程根目录和证书设置。".to_string(),
+            3 => format!("配置错误：请检查 {noun} 地址、远程根目录和证书设置。"),
             _ => "连接失败：请检查地址、远程根目录、用户名/密码、证书和网络。".to_string(),
         };
     }
@@ -1511,7 +1612,7 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
         let code = output.code.unwrap_or(-1);
         let hint = match code {
             2 => Some("检测到冲突：请回到设备上的 Slot 同步界面选择覆盖方向。"),
-            3 => Some("配置错误：请检查 WebDAV 设置后重试。"),
+            3 => Some("配置错误：请检查同步方式设置后重试。"),
             _ => None,
         };
         Ok(Response::json(

@@ -233,14 +233,17 @@ sdcard\System\linkSlot\cores\<核心名>\<核心名>_libretro.dll
 ## 云同步 CLI
 
 `linksave.exe` 是 LinkSave 的独立命令行（`version`、`sync` / `push` / `pull` /
-`status` / `probe` / `config`）。`run.bat` 会把 `LINKSAVE_CLI` 指向它，前端里的云同步
+`status` / `config`、`remote batch`）。`run.bat` 会把 `LINKSAVE_CLI` 指向它，前端里的云同步
 就直接调用这个 exe；`sdcard\System\linkSlot\bin\linksave.exe` 是卡根内的同一份引擎。
 
 - 配置：`sdcard\linkSlot\Config\config.toml`，可用 `linkslot.bat config init` 生成模板；
 - 卡上的同步必须带 `--profile linkslot --data-dir linkSlot`（前端会自动加），手敲命令
   时不要漏，否则引擎会按它自己的中性默认值读错目录；
+- 同步方式两种：WebDAV（`kind = "webdav"`，默认）与自建 `linksave-server`
+  （`kind = "http"`，地址填 `http://主机:8788/v1`，Basic 认证）；Web 设置页可直接选类型；
 - 密码建议放在环境变量 `LINKSAVE_WEBDAV_PASSWORD` 里；
-- 本包内的引擎特性见 `BUILDINFO.toml`：带 `tls-rustls` 时支持 https 的 WebDAV。
+- 本包内的引擎特性见 `BUILDINFO.toml`：带 `tls-rustls` 时支持 https 的 WebDAV；
+  不含 `http-backend` 的引擎只能用 WebDAV。
 
 ## 按键对应
 
@@ -332,6 +335,9 @@ $engineOut = (& (Join-Path $outDir 'linksave.exe') version --json 2>&1 | Out-Str
 Say "linksave.exe version --json -> $engineOut"
 if ($engineOut -notmatch '"protocol":1' -or $engineOut -notmatch '"profile"' -or $engineOut -notmatch '"data-dir"') {
     throw "linksave.exe 不是 LinkSave ≥ 0.0.3（需要 protocol 1 + profile + data-dir）：$engineOut"
+}
+if ($engineOut -notmatch '"http-backend"') {
+    Warn 'linksave.exe 不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在桌面上不可用'
 }
 if ($prevRoot) { $env:SLOT_ROOT = $prevRoot } else { Remove-Item Env:\SLOT_ROOT -ErrorAction SilentlyContinue }
 

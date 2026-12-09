@@ -360,18 +360,26 @@
   <section class="page" data-page="sync" hidden>
     <div class="grid cols-2">
       <section class="card">
-        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加 WebDAV</button></h2>
-        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方 WebDAV 表单后，点「保存设置」生效。</p>
+        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加同步方式</button></h2>
+        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方表单后，点「保存设置」生效。</p>
         <div id="storageList" class="storage-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <p class="hint warn" id="storageWarning" hidden></p>
       </section>
 
       <section class="card">
-        <h2 data-i18n="web.sync.edit">编辑 WebDAV</h2>
+        <h2 data-i18n="web.sync.edit">编辑同步方式</h2>
         <form id="webdavForm" autocomplete="off">
           <div class="field">
             <label for="wdName" data-i18n="web.common.name">名称</label>
             <input id="wdName" type="text" spellcheck="false" placeholder="家里 NAS" data-i18n-placeholder="web.sync.urlExample">
+          </div>
+          <div class="field">
+            <label for="wdKind" data-i18n="web.sync.kind">类型</label>
+            <select id="wdKind">
+              <option value="webdav" data-i18n="web.sync.kind_webdav">WebDAV</option>
+              <option value="http" data-i18n="web.sync.kind_http">LinkSave 服务器</option>
+            </select>
+            <p class="hint" id="wdKindHint"></p>
           </div>
           <div class="field">
             <label for="wdUrl" data-i18n="web.sync.url">服务器地址</label>
@@ -404,8 +412,7 @@
             <button class="btn ok" type="button" id="testWebdav" data-i18n="web.sync.test">测试连接</button>
             <button class="btn ghost" type="button" id="removeStorage" data-i18n="web.sync.delete">删除此项</button>
           </div>
-          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>
-        </form>
+          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>        </form>
       </section>
 
       <section class="card">

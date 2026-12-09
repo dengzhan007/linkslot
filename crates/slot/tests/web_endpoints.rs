@@ -14,6 +14,8 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -241,4 +243,264 @@ fn sync_test_probes_the_form_target_and_fails_on_a_closed_port() {
     assert_eq!(value["ok"], false, "{value}");
     let detail = value["detail"].as_str().unwrap_or_default();
     assert!(!detail.is_empty(), "no failure detail: {value}");
+}
+
+// ---------------------------------------------------------------------------
+// linksave-server (LinkSave ≥ 0.0.4 HTTP backend)
+// ---------------------------------------------------------------------------
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+    listener.local_addr().expect("local addr").port()
+}
+
+/// A real `linksave-server` child process, killed on drop.
+struct Server {
+    child: Child,
+    root: tempfile::TempDir,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Start the Go server from `LINKSAVE_SERVER_BIN`; `None` means "not set".
+fn start_server() -> Option<Server> {
+    let bin = PathBuf::from(std::env::var_os("LINKSAVE_SERVER_BIN")?);
+    if !bin.is_file() {
+        return None;
+    }
+    let root = tempfile::tempdir().expect("server root");
+    let port = free_port();
+    let child = Command::new(&bin)
+        .arg("-listen")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg("-root")
+        .arg(root.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let server = Server { child, root, port };
+    // The health endpoint is not needed for the readiness wait: an accepted TCP
+    // connection means the listener is up.
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Some(server);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+fn walk_files(dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(&path, out);
+        } else {
+            out.push(path.display().to_string());
+        }
+    }
+}
+
+/// `ends_with` that ignores the Windows path separator.
+fn path_ends_with(path: &str, suffix: &str) -> bool {
+    path.replace('\\', "/").ends_with(suffix)
+}
+
+/// A card that syncs through `http://127.0.0.1:<port>/v1`: one ROM, and on the
+/// "upload" card one save state plus one battery save.
+fn sync_card(port: u16, with_saves: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp card");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Games/GBA")).expect("games dir");
+    std::fs::write(root.join("Games/GBA/demo.gba"), b"rom-for-http-sync").expect("rom");
+    std::fs::create_dir_all(root.join("linkSlot/Config")).expect("config dir");
+    std::fs::write(
+        root.join("linkSlot/Config/config.toml"),
+        format!(
+            "[webdav]\nkind = \"http\"\nurl = \"http://127.0.0.1:{port}/v1\"\nremote_root = \"/linkSlot\"\napp = \"linkSlot\"\n"
+        ),
+    )
+    .expect("config");
+    if with_saves {
+        std::fs::create_dir_all(root.join("States/GBA/mgba/demo")).expect("state dir");
+        std::fs::create_dir_all(root.join("Saves/GBA")).expect("sav dir");
+        std::fs::write(root.join("States/GBA/mgba/demo/resume.state"), b"STATE-ONE")
+            .expect("state");
+        std::fs::write(root.join("Saves/GBA/demo.sav"), b"SAV-ONE").expect("sav");
+    }
+    dir
+}
+
+#[test]
+fn the_http_backend_is_saved_switched_and_probed() {
+    let _engine = require_engine!();
+    let Some(server) = start_server() else {
+        eprintln!("skip: 设置 LINKSAVE_SERVER_BIN 指向 linksave-server 才能跑 HTTP 后端测试");
+        return;
+    };
+    let dir = card();
+    let root = dir.path();
+    let web = listen(root);
+    let url = format!("http://127.0.0.1:{}/v1", server.port);
+
+    let (status, body) = request(web.port(), "GET", "/api/sync", false, None);
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["webdav"]["kind"], "webdav", "{value}");
+
+    // Save a WebDAV and an HTTP profile, with the HTTP one active.
+    let payload = serde_json::json!({
+        "active": "srv",
+        "keep_remote": false,
+        "profiles": [
+            {"id": "nas", "name": "NAS", "kind": "webdav",
+             "url": "http://127.0.0.1:9/dav", "remote_root": "/linkSlot", "username": "me"},
+            {"id": "srv", "name": "服务器", "kind": "http",
+             "url": url, "remote_root": "/linkSlot", "username": ""}
+        ]
+    })
+    .to_string();
+    let (status, body) = request(
+        web.port(),
+        "POST",
+        "/api/sync/config",
+        true,
+        Some(&payload),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = request(web.port(), "GET", "/api/sync", false, None);
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["active_storage"], "srv", "{value}");
+    assert_eq!(value["webdav"]["kind"], "http", "{value}");
+    assert_eq!(value["webdav"]["url"], url.as_str(), "{value}");
+    let kinds: Vec<&str> = value["storages"]
+        .as_array()
+        .expect("storages")
+        .iter()
+        .map(|profile| profile["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(kinds, ["webdav", "http"], "{value}");
+    assert!(value["storages_warning"].is_null(), "{value}");
+
+    // The legacy `[webdav]` mirror must carry the kind, otherwise an engine
+    // that ignores the sidecar would silently talk WebDAV to an HTTP server.
+    let config = std::fs::read_to_string(root.join("linkSlot/Config/config.toml"))
+        .expect("read config");
+    assert!(config.contains("kind = \"http\""), "{config}");
+
+    // The connection test uses the form payload, not the saved file, and must
+    // work on a brand-new server (the probe mkdirs the namespace first).
+    let probe = serde_json::json!({
+        "id": "srv", "kind": "http", "url": url,
+        "remote_root": "/linkSlot", "username": "", "password": ""
+    })
+    .to_string();
+    let (status, body) = request(
+        web.port(),
+        "POST",
+        "/api/sync/test",
+        true,
+        Some(&probe),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["code"], 0, "{value}");
+
+    // Switching back to the WebDAV profile restores the WebDAV mirror.
+    let back = serde_json::json!({
+        "active": "nas",
+        "keep_remote": false,
+        "profiles": [
+            {"id": "nas", "name": "NAS", "kind": "webdav",
+             "url": "http://127.0.0.1:9/dav", "remote_root": "/linkSlot", "username": "me"},
+            {"id": "srv", "name": "服务器", "kind": "http",
+             "url": url, "remote_root": "/linkSlot", "username": ""}
+        ]
+    })
+    .to_string();
+    let (status, body) = request(
+        web.port(),
+        "POST",
+        "/api/sync/config",
+        true,
+        Some(&back),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = request(web.port(), "GET", "/api/sync", false, None);
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["active_storage"], "nas", "{value}");
+    assert_eq!(value["webdav"]["kind"], "webdav", "{value}");
+}
+
+#[test]
+fn a_card_syncs_through_a_linksave_server() {
+    let _engine = require_engine!();
+    let Some(server) = start_server() else {
+        eprintln!("skip: 设置 LINKSAVE_SERVER_BIN 指向 linksave-server 才能跑 HTTP 后端测试");
+        return;
+    };
+
+    // Card A uploads its state and battery save.
+    let a = sync_card(server.port, true);
+    let web_a = listen(a.path());
+    let (status, body) = request(
+        web_a.port(),
+        "POST",
+        "/api/sync/run",
+        true,
+        Some(r#"{"platform":"GBA","emulator":"mgba","game":"demo"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["ok"], true, "{value}");
+
+    let mut upload = Vec::new();
+    walk_files(server.root.path(), &mut upload);
+    assert!(
+        upload
+            .iter()
+            .any(|path| path_ends_with(path, "state/mgba/resume.state")),
+        "the server did not receive the state: {upload:?}"
+    );
+    assert!(
+        upload
+            .iter()
+            .any(|path| path_ends_with(path, "sav/demo.sav")),
+        "the server did not receive the battery save: {upload:?}"
+    );
+
+    // Card B has only the ROM and the same config: sync must download both.
+    let b = sync_card(server.port, false);
+    let web_b = listen(b.path());
+    let (status, body) = request(
+        web_b.port(),
+        "POST",
+        "/api/sync/run",
+        true,
+        Some(r#"{"platform":"GBA","emulator":"mgba","game":"demo"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value = json(&body);
+    assert_eq!(value["ok"], true, "{value}");
+
+    let state = std::fs::read(b.path().join("States/GBA/mgba/demo/resume.state"))
+        .expect("the state was not downloaded");
+    let sav = std::fs::read(b.path().join("Saves/GBA/demo.sav"))
+        .expect("the battery save was not downloaded");
+    assert_eq!(state, b"STATE-ONE");
+    assert_eq!(sav, b"SAV-ONE");
 }

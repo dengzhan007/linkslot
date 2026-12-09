@@ -239,10 +239,44 @@ fn probe_is_available_or_absent_by_design() {
     );
     let text = String::from_utf8_lossy(&output.stdout);
     if text.contains("未知命令") {
-        // 0.0.3 engine: the frontend falls back to the `remote batch` probe.
+        // No shipped 0.0.x engine has `probe` (checked 0.0.3/0.0.4): the
+        // frontend always falls back to the `remote batch` write probe.
         return;
     }
     let value = last_json(&output.stdout);
     assert_eq!(value["ok"], false, "{value}");
     assert_eq!(value["error"], "net", "{value}");
+}
+
+#[test]
+fn the_config_reports_the_configured_backend_kind() {
+    let engine = require_engine!();
+    let dir = card();
+    std::fs::write(
+        dir.path().join("linkSlot/Config/config.toml"),
+        "[webdav]\nkind = \"http\"\nurl = \"http://127.0.0.1:9/v1\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n",
+    )
+    .expect("config");
+    let output = run(
+        &engine,
+        dir.path(),
+        &[
+            "config",
+            "show",
+            "--json",
+            "--profile",
+            "linkslot",
+            "--data-dir",
+            "linkSlot",
+        ],
+    );
+    let value = last_json(&output.stdout);
+    assert_eq!(value["ok"], true, "{value}");
+    let kind = value["data"]["webdav"]["kind"].as_str().unwrap_or("");
+    if kind.is_empty() {
+        // 0.0.3 has no `kind` key: the HTTP backend is a 0.0.4 feature.
+        return;
+    }
+    assert_eq!(kind, "http", "{value}");
+    assert_eq!(value["data"]["webdav"]["url"], "http://127.0.0.1:9/v1");
 }

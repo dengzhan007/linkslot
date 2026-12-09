@@ -1,12 +1,21 @@
 # Changelog
 
+## 未发布（随下次构建）
+
+- **新增「LinkSave 服务器」同步方式**（LinkSave 0.0.4 的 HTTP 后端）：Web 设置页的同步方式表单新增「类型」选择——WebDAV（默认）或 LinkSave 服务器（自建 `linksave-server`，地址填 API 根 `/v1`，HTTP Basic 认证）。两种类型可以同时保存多个，Web 与掌机端都能切换生效项；掌机的同步方式列表会在行首标出「WebDAV / 服务器」。
+- **配置**：`[webdav]` 与 `storages.toml` 的条目都写 `kind`（`webdav` / `http`）；切换生效项时把类型一起镜像回 `[webdav]`，避免旁路工具把 http 地址当 WebDAV 用。
+- **测试连接**：HTTP 类型的探针会先建一个临时目录再写/删测试文件（`linksave-server` 的 `PUT` 不会自动建父目录），全新服务器上也能直接测通；Web 与掌机共用同一套探针。
+- **缓存**：LinkSave 0.0.4 给缓存加了 `kind` 字段，旧版缓存会被 `cache query` 误报「远端已变化」；Web 端对引擎给出的 `remote_match=false` 用本地缓存复核（缺省 `kind` 视为 `webdav`），升级后不会整页显示「远端已变化」。
+- **门槛**：`kind = "http"` 需要 LinkSave ≥ 0.0.4（`http-backend` 特性）；出包脚本会检查并在缺少时提示。
+- **文档**：README 10.1 增加类型说明与自建 `linksave-server` 的部署/运行方法；修正命令列表中不存在的 `linksave probe`。
+
 ## v1.2.10（2026-12-09 构建）
 
 - **适配 LinkSave 0.0.3**（protocol 1 / 云端 layout 2）。0.0.3 把默认值改成了中性口径（`generic` 布局、`<卡根>/linksave` 私有目录、云端 `app = "linksave"`），本项目所有云同步调用改为显式带上 `--profile linkslot --data-dir linkSlot`：
   - 云同步、扩展（成就/游戏时长/mods 云端读写）、设置页测试连接、同步前 Wi-Fi 预热、`config init` 全部走同一组参数；
   - 老卡首次开机自动给 `config.toml` 的 `[webdav]` 与 `storages.toml` 的每个条目补写 `app = "linkSlot"`，云端 `layout.json` 命名空间保持不变（不再出现「属于其它应用」或新起一套空目录）；
   - `linksave_ext` 直接执行的引擎调用同样补参数。
-- **`net` 命令族替换**：LinkSave 0.0.3 删除了 `net status|test|up`。同步前 Wi-Fi 预热与设置页测前联网改由 `linkslot-net.sh up` 负责；「测试连接」改为引擎探针（`linksave probe`，0.0.4 起；0.0.3 上自动回退到 `remote batch` 写入探针）；`sh linkslot.sh net ...` 转发给 `linkslot-net.sh`，联机流程不受影响。
+- **`net` 命令族替换**：LinkSave 0.0.3 删除了 `net status|test|up`。同步前 Wi-Fi 预热与设置页测前联网改由 `linkslot-net.sh up` 负责；「测试连接」改为 `remote batch` 写入探针（引擎没有 `probe` 子命令）；`sh linkslot.sh net ...` 转发给 `linkslot-net.sh`，联机流程不受影响。
 - **版本门槛**：卡上仍是 0.0.2 引擎时，同步 / 测试 / 扩展会提示「同步引擎过旧（版本 …）：本版需要 LinkSave ≥ 0.0.3，请重装整包」，而不是抛未知参数。
 - **PC 包**：Windows 桌面版改发 `linksave.exe`（`-LinkSaveBin` / `-LinkSaveSrc` 二选一），`run.bat` 设 `LINKSAVE_CLI`；`slot.exe` 单独放在包根，不再有 `linkSlot.exe` CLI。
 - **`--rom` 直传**：设备长按 Y 同步 / 冲突重试时，把货架上选中的 ROM 绝对路径交给引擎（`--rom`），不再依赖引擎自己按游戏名在 `Games/<平台>/` 里查找——同名多文件（`.gba` + `.zip`）时不会报「找不到唯一 ROM」。
