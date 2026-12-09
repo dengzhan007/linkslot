@@ -1595,7 +1595,8 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
         // The CLI is invoked through /bin/sh by sync_job; arguments are passed
         // as argv (never a shell command string), so Chinese names are safe.
         let sync_request =
-            crate::sync_job::SyncRequest::new(platform, emulator, game, shared.root.clone());
+            crate::sync_job::SyncRequest::new(platform, emulator, game, shared.root.clone())
+                .with_shared_core_build();
         let command = crate::sync_job::system_command(&sync_request);
         let output = util::run_with_timeout(command, Duration::from_secs(SYNC_RUN_TIMEOUT_SECS))
             .map_err(|err| {
@@ -1610,7 +1611,11 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
             ));
         }
         let code = output.code.unwrap_or(-1);
+        let combined = output.combined();
         let hint = match code {
+            2 if combined.contains("state-format") => Some(
+                "云端即时存档来自旧版本或其它核心构建：请到设备上选择导入方向（覆盖前会自动备份）。",
+            ),
             2 => Some("检测到冲突：请回到设备上的 Slot 同步界面选择覆盖方向。"),
             3 => Some("配置错误：请检查同步方式设置后重试。"),
             _ => None,
@@ -1620,7 +1625,7 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
             json!({
                 "ok": code == 0,
                 "code": code,
-                "output": util::truncate_chars(&output.combined(), SYNC_OUTPUT_CHARS),
+                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
                 "hint": hint,
             }),
         ))

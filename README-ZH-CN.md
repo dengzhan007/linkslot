@@ -866,7 +866,7 @@ timeout_secs = 30
 #### 10.1.1 自建 LinkSave 服务器（可选）
 
 `linksave-server` 是 LinkSave 仓库 `server/` 下的独立 Go 程序（发行包里带
-`linksave-server-v0.3.1-<平台>` 预编译二进制，x86_64 / aarch64 都有，飞牛 NAS 还提供
+`linksave-server-v0.3.2-<平台>` 预编译二进制，x86_64 / aarch64 都有，飞牛 NAS 还提供
 `.fpk` 安装包）。它只做文件级对象存储，云端布局、版本、缓存与冲突处理仍由卡上的
 LinkSave 完成；它不是 WebDAV 服务端，也不会替代现有 WebDAV 部署。
 
@@ -878,13 +878,15 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 
 - 客户端地址填 `http://<主机>:8788/v1`（API 根，必须带 `/v1`），账号密码同上；
 - 浏览器打开 `http://<主机>:8788/` 是服务端自带的 **Web 管理页**（同一套 Basic 认证）：
-  查看游戏/单元版本、下载存档、按游戏删除（删除不可撤销）；它只是查看/管理入口，
-  不是客户端要填的 API 地址；
+  查看游戏/单元版本、下载存档、按单元或整游戏删除（删除不可撤销，需页面二次确认）；
+  它只是查看/管理入口，不是客户端要填的 API 地址；
 - 管理页查询走服务端本地的 SQLite 索引：默认生成在程序旁的 `linksave-server.sqlite`，
   可用 `-index <文件>`（或 `LINKSAVE_SERVER_INDEX`）改位置、`-index off` 关闭；索引只是
   派生缓存，删掉会按需重建；
 - HTTPS 可用 `-tls-cert` / `-tls-key`，或在前方挂 TLS 终止代理；自签证书在卡上填 CA
-  或勾选「跳过 TLS 校验」。
+  或勾选「跳过 TLS 校验」；
+- 0.3.2 起服务端**默认监听 `0.0.0.0:8788`**；没配 `-username` 时启动日志会警告认证已
+  关闭。公网/不可信网络请务必配置认证或改回 `-listen 127.0.0.1:8788`。
 
 > 扩展（成就、游戏时长）通过 `remote batch` 读写当前生效的同步方式，两种后端都支持；
 > mods 的云端目录（`ctx.webdav`）目前只认 WebDAV 类型，`kind = "http"` 的条目会被跳过。
@@ -905,6 +907,13 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 
 同步内容受 **网络 → 云同步内容** 限制：全部 / 仅即时存档 / 仅电池存档。
 
+> **从 0.0.5 及更早版本升级后**：旧云端即时存档在无身份的 legacy lane
+> （`state/<核心>/`）。第一次同步会多弹一次冲突页，选择方向导入即可——选「覆盖本地」
+> 会把旧云端下载下来并把本地旧状态备份到 `.conflict.<时间戳>`，下一次同步再写入新的
+> lane；选「覆盖云端」则把本地状态推到新 lane。电池存档不受影响。
+> **同一云端的设备请一起升级到本版**：旧设备仍写 legacy lane，会和新的 lane 并行、
+> 互相看不到。
+
 ### 10.3 同步内容与云端结构
 
 每个游戏有两个同步单元：
@@ -924,7 +933,7 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 └─ <平台>/<ROM SHA-256>/
    ├─ playtime.json
    ├─ achievements.json
-   ├─ state/<核心>/
+   ├─ state/<核心>@<lane>/
    │  ├─ meta.json
    │  ├─ resume.state
    │  ├─ resume.png
@@ -933,6 +942,16 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
       ├─ meta.json
       └─ <游戏名>.sav（layout 1 旧云为 battery.sav）
 ```
+
+即时存档的 `<lane>` 是 LinkSave 0.0.6 引入的云端 lane：
+
+- 卡包里带核心二进制、且卡内引擎支持 `state-format` 时，前端自动用**共享 lane**
+  （`--core-build <核心指纹>`）：同一核心构建（同一卡包）的设备共用一条 lane，核心
+  重建/替换后自动换新 lane，不会互相覆盖；
+- 没有核心文件（桌面版用户自备 DLL）或旧引擎时，走引擎默认的**私有 lane**
+  （`--caller`，缺省为 profile `linkslot`），同一前端设备共享一条 lane；
+- 0.0.5 及更早版本写的 `state/<核心>/` 是 **legacy lane**，只用于一次性导入；
+- 电池存档不属于 lane，`--only sav` 只同步电池存档时不需要即时存档身份。
 
 - `meta.json` 记录单元类型、平台、ROM SHA-256、版本、设备、文件表与聚合哈希；
   `meta.json` 最后提交，失败不会破坏旧版本；
@@ -977,8 +996,9 @@ LinkSave 0.0.3 起默认值是「中性」的（`generic` 布局、`<卡根>/lin
 
 ```text
 linksave sync   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
-                [--only state|sav] [--resolve upload|download]
+                [--only state|sav] [--resolve upload|download|state=...,sav=...]
                 [--expect state=12,sav=7] [--full] [--json] [--verbose]
+                [--core-build <核心构建戳> | --caller <标识>]
                 --profile linkslot --data-dir linkSlot
 linksave push|pull --platform ... --game ... [--only <unit>] [--force] [--full]
                 --profile linkslot --data-dir linkSlot
@@ -997,9 +1017,18 @@ linksave_ext achievements status [--json] | achievements sync
 linksave_ext post-sync --platform ... --emulator ... --game ... --root <卡根>
 ```
 
+- `--core-build <token>`：即时存档**共享 lane**，同 token 的调用方共用一条云端 lane。
+  前端在卡内找到核心二进制且引擎支持 `state-format` 时会自动传（token 是核心 `.so` 的
+  SHA-256 前缀），手敲命令时一般不用自己指定；
+- `--caller <id>`：不传 `--core-build` 时的**私有 lane** 标识，缺省为 profile
+  （linkSlot 即 `linkslot`，同一前端设备共享）；两者互斥；
+- 旧云端 `state/<核心>/` 属于 legacy lane，第一次同步会返回 `state-format` 冲突，需要
+  `--resolve state=download|upload` 显式导入一次。
+
 同步方式在配置里由 `kind` 选择：`webdav`（默认）或 `http`（自建 `linksave-server`，
 地址填 API 根 `/v1`）。`kind = "http"` 需要 LinkSave ≥ 0.0.4；旧引擎会以配置错误
-拒绝，不会静默换成别的后端。
+拒绝，不会静默换成别的后端。即时存档 lane 需要 LinkSave ≥ 0.0.6（`state-format`），
+旧引擎会退回私有 lane。
 
 联网不再由引擎负责：LinkSave 0.0.3 删掉了 `net status|test|up`。卡内脚本
 `sh System/linkSlot/shell/linkslot-net.sh status|up` 负责联网；`linkslot.sh net ...`

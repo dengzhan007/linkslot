@@ -339,6 +339,9 @@ if ($engineOut -notmatch '"protocol":1' -or $engineOut -notmatch '"profile"' -or
 if ($engineOut -notmatch '"http-backend"') {
     Warn 'linksave.exe 不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在桌面上不可用'
 }
+if ($engineOut -notmatch '"state-format"') {
+    Warn 'linksave.exe 不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane'
+}
 if ($prevRoot) { $env:SLOT_ROOT = $prevRoot } else { Remove-Item Env:\SLOT_ROOT -ErrorAction SilentlyContinue }
 
 # ---------- 5/5 version.json 与可选 zip ----------

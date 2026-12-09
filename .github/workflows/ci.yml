@@ -78,11 +78,11 @@ jobs:
     container: rust:1.96-bullseye
     steps:
       - uses: actions/checkout@v4
-      - name: Checkout LinkSave v0.0.5
+      - name: Checkout LinkSave v0.0.6
         uses: actions/checkout@v4
         with:
           repository: luguiyi/LinkSave
-          ref: v0.0.5
+          ref: v0.0.6
           path: LinkSave
       - name: Install tools
         run: |

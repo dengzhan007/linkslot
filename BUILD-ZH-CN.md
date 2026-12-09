@@ -48,25 +48,32 @@ bash build/aarch64-linux.sh
 - 从源码构建（推荐）：`LINKSAVE_SRC=/path/LinkSave build/dist.sh h700`；脚本会以
   `--profile linkslot --features tls-rustls` 构建
   `target-brick/aarch64-unknown-linux-gnu/linkslot/linksave`。
-- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。必须是 **LinkSave ≥ 0.0.3**：
-  出包脚本会检查二进制里含 `--profile` / `--data-dir`，缺失直接失败。
+- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.6**：
+  出包脚本会检查 `--profile` / `--data-dir`，并提示缺失的 `http-backend` / `state-format`。
+- **即时存档 lane**（0.0.6 起）：前端在卡内找到 `<核心>_libretro.so`、且引擎
+  `version --json` 含 `state-format` 时，自动给 `sync` 加 `--core-build <核心指纹>`
+  （核心 `.so` 的 SHA-256 前 12 位）走共享 lane；找不到核心或旧引擎则回退默认私有 lane。
+  首次从 0.0.5 及更早的云端升级时，旧 `state/<核心>/` 会触发一次 `state-format` 冲突，
+  需在掌机上选方向导入（或者用 `--resolve state=download` 手工跑一次）。
 - **HTTP 服务器同步**（`kind = "http"`，自建 `linksave-server`）需要 **LinkSave ≥ 0.0.4**
   （`http-backend` 特性）。出包脚本会检查特性字符串：缺了只提示，不阻断（WebDAV 仍可用）。
   服务器程序来自 LinkSave 仓库 `server/`（`go build -o bin/linksave-server ./cmd/linksave-server`），
-  发行包里也带 `linksave-server-v0.3.1-<平台>` 预编译二进制与飞牛 `.fpk`；0.3.1 起服务端
-  自带 Web 管理页（`http://主机:8788/`）和 SQLite 索引（`-index`，默认在程序旁），部署见
-  README 10.1.1。客户端 API 地址始终是 `http://主机:8788/v1`。
+  发行包里也带 `linksave-server-v0.3.2-<平台>` 预编译二进制与飞牛 `.fpk`；0.3.1 起服务端
+  自带 Web 管理页（`http://主机:8788/`）和 SQLite 索引（`-index`，默认在程序旁）；0.3.2
+  起管理页支持按单元删除存档/缩略图，且默认监听 `0.0.0.0:8788`（未配认证会警告），
+  部署见 README 10.1.1。客户端 API 地址始终是 `http://主机:8788/v1`。
 - 主机侧自测（不需要设备）：
   ```sh
   cargo build --manifest-path /path/LinkSave/Cargo.toml --features tls-rustls
-  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend
+  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend + state-format
 
   # 真实引擎 + 真实 HTTP 服务端的冒烟（Windows / Linux 都可）
   LINKSAVE_BIN=/path/LinkSave/target/release/linksave \
   LINKSAVE_SERVER_BIN=/path/linksave-server \
     cargo test -p slot --test web_endpoints -- --test-threads=1
   ```
-  设置 `LINKSAVE_SERVER_BIN` 时会额外跑「LinkSave 服务器」的配置/切换/测速与真实推拉往返。
+  设置 `LINKSAVE_SERVER_BIN` 时会额外跑「LinkSave 服务器」的配置/切换/测速、真实推拉往返，
+  以及（0.0.6+）共享 lane 的端到端测试。
 - 产物检查：
   ```sh
   file …/linksave                                        # 必须是 aarch64

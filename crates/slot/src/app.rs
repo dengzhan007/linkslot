@@ -22295,7 +22295,9 @@ impl App {
             return;
         }
         let mut request =
-            SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root).with_rom(rom);
+            SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root)
+                .with_rom(rom)
+                .with_shared_core_build();
         if units.len() == 1 {
             request = request.with_only(units[0]);
         }
@@ -22457,8 +22459,9 @@ impl App {
         // A conflict resolution always means the cloud; normal long-presses
         // use whatever the cartridge's network chip currently shows.
         let request = if resolve.is_some() {
-            let request =
-                SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root).with_rom(rom);
+            let request = SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root)
+                .with_rom(rom)
+                .with_shared_core_build();
             self.cloud_only(request, resolve)
         } else {
             match self.selected_sync_pick() {
@@ -22478,7 +22481,8 @@ impl App {
                 _ => {
                     let request =
                         SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root)
-                            .with_rom(rom);
+                            .with_rom(rom)
+                            .with_shared_core_build();
                     self.cloud_only(request, None)
                 }
             }

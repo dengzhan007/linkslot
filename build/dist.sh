@@ -228,6 +228,10 @@ if [ "$DRY" = 0 ]; then
 	# 类型拒绝（配置错误）。缺特性只提示、不阻断：WebDAV 仍可正常同步。
 	grep -qa -- 'http-backend' "$SYNC_BIN" ||
 		warn "同步引擎不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在卡上不可用"
+	# 0.0.6 起即时存档按「核心构建」分云端 lane；缺 state-format 时前端会
+	# 回退到引擎默认的私有 lane（同 profile 设备共享），同步仍可用。
+	grep -qa -- 'state-format' "$SYNC_BIN" ||
+		warn "同步引擎不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane"
 fi
 
 

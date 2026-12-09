@@ -348,6 +348,12 @@ pub struct SyncRequest {
     /// `<root>/Games/<platform>/<game>.*` itself.  Passing it avoids that scan
     /// and the "several files share this stem" error.
     pub rom: Option<PathBuf>,
+    /// `--core-build`: shared save-state lane token (LinkSave ≥ 0.0.6).
+    ///
+    /// A short fingerprint of the installed core binary; the same core build
+    /// shares one cloud lane, a different build keeps its own.  `None` keeps
+    /// the engine's default private lane (`caller` = profile).
+    pub core_build: Option<String>,
     /// Cloud sync or manual mods (`mods run`).
     pub mode: SyncRequestMode,
     /// `--only state|sav`: process just this unit (v0.0.10 conflict pages).
@@ -379,6 +385,7 @@ impl SyncRequest {
             stem: stem.into(),
             root: root.into(),
             rom: None,
+            core_build: None,
             mode: SyncRequestMode::Cloud,
             only: None,
             resolve: ResolveSpec::default(),
@@ -399,6 +406,32 @@ impl SyncRequest {
     /// Pass the exact ROM file to the engine (`--rom`).
     pub fn with_rom(mut self, rom: impl Into<PathBuf>) -> Self {
         self.rom = Some(rom.into());
+        self
+    }
+
+    /// Set the shared save-state lane token (`--core-build`).
+    pub fn with_core_build(mut self, token: Option<String>) -> Self {
+        self.core_build = token;
+        self
+    }
+
+    /// Enable the shared save-state lane when it is safe to do so.
+    ///
+    /// Only LinkSave ≥ 0.0.6 understands `--core-build`; older engines reject
+    /// the unknown flag, so the token is applied only after `version --json`
+    /// advertises the `state-format` feature.  Cards without the emulator's
+    /// core binary (desktop builds with user-supplied DLLs) keep the engine's
+    /// default private lane — there is no build to identify.
+    pub fn with_shared_core_build(mut self) -> Self {
+        if self.mode == SyncRequestMode::Cloud {
+            if let Some(token) = core_build_token(&self.root, &self.emulator) {
+                let supported = crate::sync_engine::caps(&self.root)
+                    .is_some_and(|caps| caps.has("state-format"));
+                if supported {
+                    self.core_build = Some(token);
+                }
+            }
+        }
         self
     }
 
@@ -440,6 +473,7 @@ impl SyncRequest {
             stem: String::new(),
             root: root.into(),
             rom: None,
+            core_build: None,
             mode: SyncRequestMode::Boot,
             only: None,
             resolve: ResolveSpec::default(),
@@ -533,6 +567,10 @@ impl SyncRequest {
             if let Some(rom) = &self.rom {
                 argv.push("--rom".to_string());
                 argv.push(rom.to_string_lossy().into_owned());
+            }
+            if let Some(token) = &self.core_build {
+                argv.push("--core-build".to_string());
+                argv.push(token.clone());
             }
         }
         if self.mode == SyncRequestMode::Mods {
@@ -820,8 +858,35 @@ fn conflict_text(error: Option<&str>) -> &'static str {
         Some("remote-rollback") => "云端版本异常回退",
         Some("remote-newer") => "云端有更新",
         Some("changed-since") => "云端已被其它设备更新，请基于最新版本重新选择方向",
+        // LinkSave ≥ 0.0.6: the cloud state belongs to another core build /
+        // caller, or is the old identity-less `state/<core>/` lane.
+        Some("state-format") => "云端即时存档来自旧版本或其它构建，请选择导入方向",
         _ => "云端与本地不一致",
     }
+}
+
+/// Short, stable `--core-build` token for the installed emulator core.
+///
+/// The core binary is the build identity: the same build (same bytes) gets the
+/// same token on every device, so they share one cloud save-state lane; a
+/// rebuilt/replaced core gets a different lane instead of mixing states.
+/// 12 hex characters keep the cloud path short on FAT32 cards.
+pub fn core_build_token(root: &Path, emulator: &str) -> Option<String> {
+    if emulator.is_empty()
+        || !emulator
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return None;
+    }
+    let dir = root.join("System/linkSlot/cores").join(emulator);
+    for ext in ["so", "dll", "dylib"] {
+        let path = dir.join(format!("{emulator}_libretro.{ext}"));
+        if let Ok(hash) = crate::rom_id::sha256_file(&path) {
+            return Some(hash.chars().take(12).collect());
+        }
+    }
+    None
 }
 
 fn version_line(side: &str, info: &VersionInfo) -> String {
@@ -1550,6 +1615,59 @@ mod tests {
             block.absorb(line);
         }
         block.finish(Some(0), &[])
+    }
+
+    #[test]
+    fn a_state_format_conflict_explains_the_lane_mismatch() {
+        let outcome = parse_block(&[
+            "LINKSLOT_ACTION=sync",
+            "LINKSLOT_RESULT=conflict",
+            "LINKSLOT_ERROR=state-format",
+            "LINKSLOT_DETAIL=即时存档存在冲突，请选择覆盖方向",
+            "LINKSLOT_CONFLICT_UNIT=state",
+            "LINKSLOT_STATE_RESULT=conflict",
+            "LINKSLOT_STATE_ERROR=state-format",
+        ]);
+        assert_eq!(outcome.result, SyncResult::Conflict);
+        assert_eq!(outcome.conflict_units, [UnitKind::State]);
+        assert_eq!(
+            outcome.conflict_line(),
+            "云端即时存档来自旧版本或其它构建，请选择导入方向"
+        );
+    }
+
+    #[test]
+    fn the_shared_core_build_is_the_core_binary_fingerprint() {
+        let root = tempfile::tempdir().expect("root");
+        let core = root.path().join("System/linkSlot/cores/mgba");
+        std::fs::create_dir_all(&core).expect("core dir");
+        assert!(core_build_token(root.path(), "mgba").is_none());
+        std::fs::write(core.join("mgba_libretro.so"), b"core-build-a").expect("core");
+        let token = core_build_token(root.path(), "mgba").expect("token");
+        assert_eq!(token.len(), 12);
+        assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_eq!(
+            core_build_token(root.path(), "mgba").as_deref(),
+            Some(token.as_str())
+        );
+        std::fs::write(core.join("mgba_libretro.so"), b"core-build-b").expect("core");
+        assert_ne!(core_build_token(root.path(), "mgba"), Some(token));
+        // Unsafe emulator ids are never turned into a path.
+        assert!(core_build_token(root.path(), "../mgba").is_none());
+    }
+
+    #[test]
+    fn argv_carries_the_shared_core_build_only_when_set() {
+        let request = SyncRequest::new("GBA", "mgba", "合金弹头", "/mnt/sdcard");
+        assert!(!request.argv().iter().any(|arg| arg == "--core-build"));
+        let argv = request
+            .with_core_build(Some("abc123def456".to_string()))
+            .argv();
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--core-build", "abc123def456"]),
+            "argv was {argv:?}"
+        );
     }
 
     #[test]

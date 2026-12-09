@@ -317,8 +317,9 @@ fn path_ends_with(path: &str, suffix: &str) -> bool {
 }
 
 /// A card that syncs through `http://127.0.0.1:<port>/v1`: one ROM, and on the
-/// "upload" card one save state plus one battery save.
-fn sync_card(port: u16, with_saves: bool) -> tempfile::TempDir {
+/// "upload" card one save state plus one battery save.  `with_core` installs a
+/// dummy emulator core so the frontend uses the shared state lane.
+fn sync_card(port: u16, with_saves: bool, with_core: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp card");
     let root = dir.path();
     std::fs::create_dir_all(root.join("Games/GBA")).expect("games dir");
@@ -331,6 +332,14 @@ fn sync_card(port: u16, with_saves: bool) -> tempfile::TempDir {
         ),
     )
     .expect("config");
+    if with_core {
+        std::fs::create_dir_all(root.join("System/linkSlot/cores/mgba")).expect("cores dir");
+        std::fs::write(
+            root.join("System/linkSlot/cores/mgba/mgba_libretro.so"),
+            b"core-build-a",
+        )
+        .expect("core");
+    }
     if with_saves {
         std::fs::create_dir_all(root.join("States/GBA/mgba/demo")).expect("state dir");
         std::fs::create_dir_all(root.join("Saves/GBA")).expect("sav dir");
@@ -339,6 +348,17 @@ fn sync_card(port: u16, with_saves: bool) -> tempfile::TempDir {
         std::fs::write(root.join("Saves/GBA/demo.sav"), b"SAV-ONE").expect("sav");
     }
     dir
+}
+
+/// True when the engine advertises the v0.0.6 save-state lane contract.
+fn engine_has_state_format(engine: &Path) -> bool {
+    let Ok(output) = std::process::Command::new(engine)
+        .args(["version", "--json"])
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&output.stdout).contains("\"state-format\"")
 }
 
 #[test]
@@ -455,7 +475,7 @@ fn a_card_syncs_through_a_linksave_server() {
     };
 
     // Card A uploads its state and battery save.
-    let a = sync_card(server.port, true);
+    let a = sync_card(server.port, true, false);
     let web_a = listen(a.path());
     let (status, body) = request(
         web_a.port(),
@@ -470,10 +490,14 @@ fn a_card_syncs_through_a_linksave_server() {
 
     let mut upload = Vec::new();
     walk_files(server.root.path(), &mut upload);
+    // LinkSave 0.0.5 writes `state/mgba/…`; 0.0.6 writes a lane
+    // (`state/mgba@private-…` or `state/mgba@<build>-…`), so only the core
+    // directory prefix is stable across engines.
     assert!(
         upload
             .iter()
-            .any(|path| path_ends_with(path, "state/mgba/resume.state")),
+            .any(|path| path_ends_with(path, "/resume.state")
+                && path.replace('\\', "/").contains("/state/mgba")),
         "the server did not receive the state: {upload:?}"
     );
     assert!(
@@ -484,7 +508,7 @@ fn a_card_syncs_through_a_linksave_server() {
     );
 
     // Card B has only the ROM and the same config: sync must download both.
-    let b = sync_card(server.port, false);
+    let b = sync_card(server.port, false, false);
     let web_b = listen(b.path());
     let (status, body) = request(
         web_b.port(),
@@ -503,4 +527,67 @@ fn a_card_syncs_through_a_linksave_server() {
         .expect("the battery save was not downloaded");
     assert_eq!(state, b"STATE-ONE");
     assert_eq!(sav, b"SAV-ONE");
+}
+
+#[test]
+fn a_shared_state_lane_is_keyed_by_the_core_build() {
+    let engine = require_engine!();
+    if !engine_has_state_format(&engine) {
+        eprintln!("skip: 需要 LinkSave ≥ 0.0.6（state-format）才能跑共享 lane 测试");
+        return;
+    }
+    let Some(server) = start_server() else {
+        eprintln!("skip: 设置 LINKSAVE_SERVER_BIN 指向 linksave-server 才能跑共享 lane 测试");
+        return;
+    };
+
+    // Card A has a core binary, so the frontend passes `--core-build`.
+    let a = sync_card(server.port, true, true);
+    let web_a = listen(a.path());
+    let (status, body) = request(
+        web_a.port(),
+        "POST",
+        "/api/sync/run",
+        true,
+        Some(r#"{"platform":"GBA","emulator":"mgba","game":"demo"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["ok"], true, "{body}");
+
+    let mut upload = Vec::new();
+    walk_files(server.root.path(), &mut upload);
+    let state_path = upload
+        .iter()
+        .find(|path| path_ends_with(path, "/resume.state"))
+        .unwrap_or_else(|| panic!("the shared lane received no state: {upload:?}"))
+        .replace('\\', "/");
+    assert!(
+        state_path.contains("/state/mgba@"),
+        "not a shared lane: {state_path}"
+    );
+    let scope = state_path
+        .split("/state/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .expect("lane scope");
+    assert!(
+        !scope.starts_with("mgba@private-"),
+        "the frontend fell back to the private lane: {scope}"
+    );
+
+    // A second card with the same core build joins the same lane and downloads.
+    let b = sync_card(server.port, false, true);
+    let web_b = listen(b.path());
+    let (status, body) = request(
+        web_b.port(),
+        "POST",
+        "/api/sync/run",
+        true,
+        Some(r#"{"platform":"GBA","emulator":"mgba","game":"demo"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["ok"], true, "{body}");
+    let state = std::fs::read(b.path().join("States/GBA/mgba/demo/resume.state"))
+        .expect("the shared-lane state was not downloaded");
+    assert_eq!(state, b"STATE-ONE");
 }
