@@ -3,9 +3,9 @@
 # 因此和 System/linkSlot/bin/linkslot 一样，经动态 loader 启动而不是直接 exec。
 # Slot 通过 /bin/sh 调用本脚本，脚本不需要可执行位。
 #
-# 两个二进制（阶段 A 起）：
-#   linkslot_sync  LinkSave：云存档同步
-#   linksave_ext   LinkSaveExt：mods / achievements / post-sync（阶段 B 起随包发布）
+# 两个二进制：
+#   linksave       LinkSave：云存档同步
+#   linksave_ext   LinkSaveExt：mods / achievements / post-sync
 # 按第一个参数路由；扩展还没安装时给出明确提示，而不是让 CLI 报“未知命令”。
 set -u
 
@@ -37,6 +37,12 @@ achievements | post-sync)
 	fi
 	export SLOT_ROOT="$ROOT"
 	exec "$LOADER" "$EXT" "$@"
+	;;
+net)
+	# LinkSave 0.0.3 删掉了整个 net 命令族（net status|test|up）。联网仍然由
+	# 卡内脚本负责：链接流程与同步前预热都改走 linkslot-net.sh。
+	shift
+	exec /bin/sh "$ROOT/System/linkSlot/shell/linkslot-net.sh" "$@"
 	;;
 *)
 	if [ ! -f "$BIN" ]; then

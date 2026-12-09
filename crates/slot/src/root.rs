@@ -71,6 +71,17 @@ pub fn ensure(root: &Path) {
     if let Err(e) = slot_store::move_config(root) {
         eprintln!("slot: config: {e}");
     }
+    // LinkSave ≥ 0.0.3 defaults the cloud `layout.json` app to its neutral
+    // `linksave`; a linkSlot card must keep naming itself `linkSlot`.
+    if let Some(note) = crate::linkcfg::ensure_engine_defaults(root) {
+        eprintln!("slot: config: {note}");
+    }
+    // Warm the engine capability probe off the render thread so the first sync
+    // can decide instantly whether the card still has a pre-0.0.3 engine.
+    let warm = root.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("slot-engine-probe".into())
+        .spawn(move || crate::sync_engine::warm(&warm));
     match slot_mods::migrate_legacy_mods(root) {
         Ok(0) => {}
         Ok(moved) => eprintln!("slot: mods: migrated {moved} legacy entr{}", if moved == 1 { "y" } else { "ies" }),

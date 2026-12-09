@@ -12039,6 +12039,68 @@
           }
         });
     });
+
+    function syncMaintenance(dryRun) {
+      if (!isWritable()) {
+        toast(t('web.sync.readonly_maint'), 'warn');
+        return;
+      }
+      if (!dryRun && !window.confirm(t('web.sync.migrateConfirm'))) return;
+      var button = $(dryRun ? 'migratePreview' : 'migrateApply');
+      var status = $('migrateStatus');
+      if (button) button.disabled = true;
+      if (status) status.textContent = t('web.sync.migrateRunning');
+      apiWrite('/api/sync/migrate', { dry_run: dryRun })
+        .then(function (result) {
+          var data = (result && result.data) || {};
+          var renamed = (data.renamed || []).length;
+          var skipped = (data.skipped || []).length;
+          var text;
+          if (result && result.ok) {
+            text = t(
+              dryRun ? 'web.sync.migratePreviewDone' : 'web.sync.migrateDone',
+              { renamed: renamed, skipped: skipped }
+            );
+          } else {
+            text = (result && result.detail) || t('web.sync.migrateFailed');
+          }
+          if (status) status.textContent = text;
+          if (result && result.ok) {
+            toast(text, 'ok', 6000);
+            loadSync();
+          } else {
+            toast(text, 'error', 8000);
+          }
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.migrateFailed'));
+          if (status) status.textContent = '';
+        })
+        .then(function () {
+          if (button) button.disabled = !isWritable();
+        });
+    }
+    $('migratePreview').addEventListener('click', function () {
+      syncMaintenance(true);
+    });
+    $('migrateApply').addEventListener('click', function () {
+      syncMaintenance(false);
+    });
+    $('showProfile').addEventListener('click', function () {
+      var output = $('profileOutput');
+      if (output) output.textContent = t('web.common.reading');
+      api('/api/sync/profile')
+        .then(function (result) {
+          if (!output) return;
+          var data = result && result.data;
+          output.textContent = data
+            ? JSON.stringify(data, null, 2)
+            : (result && result.detail) || t('web.sync.profileEmpty');
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.profileFailed'));
+        });
+    });
   }
 
   /// Remove saved credentials. The device refuses to forget the SSID it is

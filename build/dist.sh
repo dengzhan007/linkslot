@@ -187,6 +187,16 @@ else
 	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
 fi
 
+# 0.0.3 起引擎才有 `--profile` / `--data-dir`，本版前端每个云同步调用都带这两个
+# 参数；旧引擎会当成未知参数直接失败（见 doc/linksave-0.0.3-upgrade-checklist.md）。
+# 这里只能在二进制里查字符串（aarch64 产物未必能在构建机上执行）。
+if [ "$DRY" = 0 ]; then
+	grep -qa -- '--data-dir' "$SYNC_BIN" ||
+		die "同步引擎不含 --data-dir（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
+	grep -qa -- '--profile' "$SYNC_BIN" ||
+		die "同步引擎不含 --profile（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
+fi
+
 
 say "2b/6 构建 linksave-ext（扩展：成就 / 游戏时长）"
 cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls

@@ -534,11 +534,24 @@ if [ "$DRY" = 0 ]; then
 	verify_arch "$OUT/System/linkSlot/bin/linkslot"
 	verify_arch "$OUT/System/linkSlot/bin/linksave"
 	verify_arch "$OUT/System/linkSlot/bin/linksave_ext"
-	version_output=$("$OUT/System/linkSlot/bin/linksave" version 2>&1 || true)
-	say "linkSlot CLI 版本：$version_output"
+	# LinkSave 0.0.3 renamed the private data dir and made the local layout
+	# profile-driven; the card passes `--profile linkslot --data-dir linkSlot`
+	# on every sync.  An older engine would reject both flags, so refuse to
+	# ship a package whose engine cannot do it.
+	version_output=$("$OUT/System/linkSlot/bin/linksave" version --json 2>&1 || true)
+	version_output=$(printf '%s' "$version_output" | tr -d ' \r\n')
+	say "LinkSave 引擎：$version_output"
 	case "$version_output" in
-		*linksave*) ;;
-	*) warn "同步二进制版本输出异常：$version_output" ;;
+	*'"protocol":1'*'"profile"'*'"data-dir"'*) ;;
+	*)
+		# 交叉编译机上跑不了 aarch64 产物，退回查二进制里的参数串（同 dist.sh）。
+		if grep -qa -- '--data-dir' "$OUT/System/linkSlot/bin/linksave" &&
+			grep -qa -- '--profile' "$OUT/System/linkSlot/bin/linksave"; then
+			warn "本机无法执行 aarch64 引擎，已按二进制字符串校验：$version_output"
+		else
+			die "同步引擎不是 LinkSave ≥ 0.0.3（需要 protocol 1 + profile + data-dir）：$version_output"
+		fi
+		;;
 	esac
 	if [ "$NO_CORES" = 0 ]; then
 		verify_arch "$OUT/System/linkSlot/cores/mgba/mgba_libretro.so"

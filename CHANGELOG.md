@@ -1,7 +1,24 @@
 # Changelog
 
+## 未发布（随下次构建）
+
+- **适配 LinkSave 0.0.3**（protocol 1 / 云端 layout 2）。0.0.3 把默认值改成了中性口径（`generic` 布局、`<卡根>/linksave` 私有目录、云端 `app = "linksave"`），本项目所有云同步调用改为显式带上 `--profile linkslot --data-dir linkSlot`：
+  - 云同步、扩展（成就/游戏时长/mods 云端读写）、设置页测试连接、同步前 Wi-Fi 预热、`config init` 全部走同一组参数；
+  - 老卡首次开机自动给 `config.toml` 的 `[webdav]` 与 `storages.toml` 的每个条目补写 `app = "linkSlot"`，云端 `layout.json` 命名空间保持不变（不再出现「属于其它应用」或新起一套空目录）；
+  - `linksave_ext` 直接执行的引擎调用同样补参数。
+- **`net` 命令族替换**：LinkSave 0.0.3 删除了 `net status|test|up`。同步前 Wi-Fi 预热与设置页测前联网改由 `linkslot-net.sh up` 负责；「测试连接」改为引擎探针（`linksave probe`，0.0.4 起；0.0.3 上自动回退到 `remote batch` 写入探针）；`sh linkslot.sh net ...` 转发给 `linkslot-net.sh`，联机流程不受影响。
+- **版本门槛**：卡上仍是 0.0.2 引擎时，同步 / 测试 / 扩展会提示「同步引擎过旧（版本 …）：本版需要 LinkSave ≥ 0.0.3，请重装整包」，而不是抛未知参数。
+- **PC 包**：Windows 桌面版改发 `linksave.exe`（`-LinkSaveBin` / `-LinkSaveSrc` 二选一），`run.bat` 设 `LINKSAVE_CLI`；`slot.exe` 单独放在包根，不再有 `linkSlot.exe` CLI。
+- **`--rom` 直传**：设备长按 Y 同步 / 冲突重试时，把货架上选中的 ROM 绝对路径交给引擎（`--rom`），不再依赖引擎自己按游戏名在 `Games/<平台>/` 里查找——同名多文件（`.gba` + `.zip`）时不会报「找不到唯一 ROM」。
+- **构建脚本编码**：`build/dist-windows.ps1` 保持 UTF-8 BOM —— Windows PowerShell 5.1 没有 BOM 会把中文注释读成乱码、脚本直接解析失败（本次编辑时被剥掉，已在 Windows 实测中发现并恢复）。
+- **Web 设置页「维护」卡片**：新增「预览迁移 / 执行迁移」（`linksave migrate`，默认 `--dry-run`，执行前二次确认）与「查看 profile」（`linksave profile show` 只读 JSON）两个排障入口。
+- **云存档库视图改读引擎**：`/api/sync` 的缓存列表优先用 `linksave cache query --json`（10 秒缓存），失败/超时/旧引擎自动回退本地 `linkSlot/Config/cache` 解析，不会因为引擎缺失把页面变空。
+- **配置模板归前端所有**：不再调用引擎的 `config init` 生成模板（LinkSave 0.0.3 起它写 `active` + `[[storage]]`，与设置页编辑的 `[webdav]` 冲突，引擎会优先 `[[storage]]` 导致保存不生效）；新建配置一律写本页模板。若卡上主配置已含 `[[storage]]`，Web 设置页会明确警告该页无法编辑这些同步方式。
+- **日志**：Web 服务日志页同时显示前端 `linkSlot/Logs/linkSlot.log` 与引擎 `linkSlot/Logs/linksave.log`。
+- **文档**：README 第 10.6 节按 LinkSave 命令重写；出包脚本会校验引擎 `protocol 1 + profile + data-dir`。
+
 ## v1.2.9（2026-12-08 构建）
-- **同步引擎正式改名为 `linksave`**：`System/linkSlot/bin/linksave` 是唯一入口（LinkSave v0.4.0）；`linkslot_sync` 不再随包分发。
+- **同步引擎正式改名为 `linksave`**：`System/linkSlot/bin/linksave` 是唯一入口（LinkSave 0.0.2）；`linkslot_sync` 不再随包分发。
 - **从 v1.2.7 / v1.2.8 升级必须手动重装**：旧版本的 Web 更新器要求包内有 `linkslot_sync` 并检查它输出 `mods=1`，本版无法走它们的 Web 升级通道；请解压覆盖卡根（保留 Games/Saves/States/linkSlot/Config 等个人数据），或使用配套的 card-upgrade 工具。重装后 Web 升级恢复正常（本版更新器只校验 `linksave`）。
 - **FAT32 无执行位兼容**：`linksave_ext` 启动 LinkSave、Web 状态页读取版本、mods 能力探测都增加了「直接执行失败 → 经 aarch64 loader 重试」的回退；此前在 noexec 挂载的卡上，post-sync（成就/时长）与需要 LinkSave 的 mods 会启动失败。
 - **旧 `crates/linkslot` 已删除**：同步、配置解析、缓存、云端迁移全部由 LinkSave 提供；旧云端（layout 1，`battery.sav`）继续可读写，新云端用 `<game>.sav`，需要统一命名时运行 `linksave migrate`。

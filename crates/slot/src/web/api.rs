@@ -7,7 +7,7 @@
 //! only ever offered on the home LAN.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -22,6 +22,8 @@ use crate::web::Shared;
 const SYNC_RUN_TIMEOUT_SECS: u64 = 120;
 /// A PROPFIND connection test is bounded much tighter than a full sync.
 const SYNC_TEST_TIMEOUT_SECS: u64 = 20;
+/// `migrate` renames files on the cloud; give it the same budget as a sync.
+const SYNC_MAINT_TIMEOUT_SECS: u64 = 120;
 /// Larger outputs are truncated in the JSON reply (the firmware log keeps all).
 const SYNC_OUTPUT_CHARS: usize = 8000;
 const LOG_TAIL_LINES: usize = 200;
@@ -32,6 +34,9 @@ const NETWORK_CACHE_TTL: Duration = Duration::from_secs(10);
 /// The status header's storage numbers walk `States/` and `Saves/`; reuse them
 /// briefly so a visible management page does not rescan the card every poll.
 const STORAGE_CACHE_TTL: Duration = Duration::from_secs(10);
+/// `linksave cache query --json` is spawned at most this often.
+const CACHE_QUERY_TTL: Duration = Duration::from_secs(10);
+const CACHE_QUERY_TIMEOUT_SECS: u64 = 5;
 
 /// One `/api/**` endpoint: method + exact path + handler.
 pub struct Route {
@@ -124,6 +129,9 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sync/config", sync_config),
     route!(Post, "/api/sync/test", sync_test),
     route!(Post, "/api/sync/run", sync_run),
+    // Maintenance card: cloud layout migration and a read-only profile dump.
+    route!(Get, "/api/sync/profile", sync_profile),
+    route!(Post, "/api/sync/migrate", sync_migrate),
     route!(Get, "/api/network", w_network_status),
     route!(Get, "/api/settings", w_settings_info),
     route!(Get, "/api/link/trust", super::link_trust::list),
@@ -318,11 +326,19 @@ fn status(shared: &Shared) -> Response {
         .link_version
         .get_or_init(|| read_link_version(&shared.root))
         .clone();
+    let engine = crate::sync_engine::caps(&shared.root).map(|caps| {
+        json!({
+            "version": caps.version,
+            "protocol": caps.protocol,
+            "modern": caps.modern(),
+        })
+    });
     Response::json(
         200,
         json!({
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
+            "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),
             "uptime_secs": shared.started.elapsed().as_secs(),
@@ -794,8 +810,19 @@ fn clock_set(shared: &Shared, request: &Request) -> Response {
 fn sync_info(shared: &Shared) -> Response {
     let config = crate::linkcfg::read(&shared.root);
     let caches = read_caches(&shared.root, &config);
-    let log_path = shared.root.join("linkSlot/Logs").join("linkSlot.log");
-    let log_tail = util::tail_lines(&log_path, LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    // Two writers: the frontend's own diagnostics (`linkSlot.log`) and LinkSave
+    // (0.0.3 moved its file from `linkSlot.log` to `linksave.log`).  Show both
+    // so the page does not look empty just because the engine's name changed.
+    let logs = shared.root.join("linkSlot/Logs");
+    let mut log_tail = util::tail_lines(&logs.join("linkSlot.log"), LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    let engine_tail = util::tail_lines(&logs.join("linksave.log"), LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    if !engine_tail.is_empty() {
+        if !log_tail.is_empty() {
+            log_tail.push(String::new());
+            log_tail.push("--- linksave ---".to_string());
+        }
+        log_tail.extend(engine_tail);
+    }
     let storages: Vec<Value> = config
         .storages
         .iter()
@@ -836,6 +863,13 @@ fn sync_info(shared: &Shared) -> Response {
 }
 
 fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
+    // The engine owns the cache format; asking it keeps this page working when
+    // the on-disk shape changes.  A card without a loadable config (or with an
+    // engine from before `cache query`) falls back to reading the files, so the
+    // list never goes blank just because the probe failed.
+    if let Some(units) = engine_caches(root) {
+        return units;
+    }
     let mut caches = Vec::new();
     let dir = root.join("linkSlot/Config/cache");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -880,6 +914,178 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
             .cmp(left["synced_at"].as_str().unwrap_or(""))
     });
     caches
+}
+
+/// `linksave cache query --json`, cached for [`CACHE_QUERY_TTL`].
+///
+/// `None` means "use the files": the probe is an optimisation, never a
+/// requirement (missing config, engine too old, timeout, bad JSON).
+fn engine_caches(root: &Path) -> Option<Vec<Value>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, std::path::PathBuf, Vec<Value>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, cached_root, units)) = guard.as_ref() {
+            if cached_root == root && at.elapsed() < CACHE_QUERY_TTL {
+                return Some(units.clone());
+            }
+        }
+    }
+    let args = vec![
+        "cache".to_string(),
+        "query".to_string(),
+        "--json".to_string(),
+    ];
+    let output = util::run_with_timeout(
+        crate::sync_job::engine_command(root, &args),
+        Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
+    )
+    .ok()?;
+    if output.timed_out {
+        return None;
+    }
+    let value = last_json_line(&output.combined())?;
+    if value["ok"] != true {
+        return None;
+    }
+    let view = cache_view(value["data"]["units"].as_array()?);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), root.to_path_buf(), view.clone()));
+    }
+    Some(view)
+}
+
+/// Map the engine's unit list to the shape the page already renders.
+fn cache_view(units: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        let platform = unit["platform"].as_str().unwrap_or("");
+        let game = unit["game"].as_str().unwrap_or("");
+        if platform.is_empty() && game.is_empty() {
+            continue;
+        }
+        // `state` is scoped by core; a battery save has no core (`core: null`).
+        let emulator = if unit["kind"].as_str() == Some("state") {
+            unit["core"].as_str().unwrap_or("")
+        } else {
+            ""
+        };
+        out.push(json!({
+            "platform": platform,
+            "emulator": emulator,
+            "game": game,
+            "version": unit["version"].as_u64().unwrap_or(0),
+            "synced_at": unit["synced_at"].as_str().unwrap_or(""),
+            "remote_match": unit["remote_match"].as_bool().unwrap_or(false),
+        }));
+    }
+    out
+}
+
+/// The last NDJSON object in a command's output (`--json` replies), skipping
+/// human-readable stderr lines.
+fn last_json_line(text: &str) -> Option<Value> {
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .next()
+}
+
+/// The active profile, read-only: the maintenance card's "profile" dump.
+fn sync_profile(shared: &Shared, _request: &Request) -> Response {
+    let args = vec![
+        "profile".to_string(),
+        "show".to_string(),
+        "--json".to_string(),
+    ];
+    let output = match util::run_with_timeout(
+        crate::sync_job::engine_command(&shared.root, &args),
+        Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return Response::error(
+                500,
+                format!("无法启动同步引擎：{}", util::summarize(&error, 200)),
+            );
+        }
+    };
+    if output.timed_out {
+        return Response::error(500, "读取 profile 超时，已终止".to_string());
+    }
+    let combined = output.combined();
+    let value = last_json_line(&combined).unwrap_or_else(|| json!({}));
+    Response::json(
+        200,
+        json!({
+            "ok": value["ok"] == true,
+            "code": output.code.unwrap_or(-1),
+            "detail": value["detail"],
+            "data": value["data"],
+            "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+        }),
+    )
+}
+
+/// `linksave migrate`'s argv; the dry run is the safe default in the UI.
+fn migrate_args(dry_run: bool) -> Vec<String> {
+    let mut args = vec!["migrate".to_string()];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+/// `linksave migrate [--dry-run]`: rename the cloud's legacy `battery.sav`.
+fn sync_migrate(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).unwrap_or_else(|_| json!({}));
+        let dry_run = value
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if let Some(problem) = crate::sync_engine::incompatible(&shared.root) {
+            return Err(Response::error(400, problem));
+        }
+        let args = migrate_args(dry_run);
+        let output = util::run_with_timeout(
+            crate::sync_job::engine_command(&shared.root, &args),
+            Duration::from_secs(SYNC_MAINT_TIMEOUT_SECS),
+        )
+        .map_err(|error| {
+            Response::error(
+                500,
+                format!("无法启动云端迁移：{}", util::summarize(&error, 200)),
+            )
+        })?;
+        if output.timed_out {
+            return Err(Response::error(
+                500,
+                format!("云端迁移超时（{SYNC_MAINT_TIMEOUT_SECS} 秒），已终止"),
+            ));
+        }
+        let combined = output.combined();
+        let result = last_json_line(&combined).unwrap_or_else(|| json!({}));
+        let detail = result["detail"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| cli_detail(&combined));
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": result["ok"] == true,
+                "code": output.code.unwrap_or(-1),
+                "result": result["result"],
+                "dry_run": dry_run,
+                "detail": detail,
+                "data": result["data"],
+                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
 }
 
 /// Explicit one-shot import of legacy `Metadata/*.json` sidecars.  The normal
@@ -1164,60 +1370,36 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
             test_config = Some(write_test_config(&shared.root, &value)?);
         }
 
-        #[cfg(feature = "device")]
-        let mut command = Command::new("/bin/sh");
-        #[cfg(feature = "device")]
-        command
-            .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
-            .arg("net")
-            .arg("test");
-        #[cfg(not(feature = "device"))]
-        let mut command = if let Some(cli) = crate::sync_job::host_cli() {
-            let mut command = Command::new(cli);
-            command
-                .arg("net")
-                .arg("test")
-                .arg("--root")
-                .arg(&shared.root);
-            command
-        } else {
-            let mut command = Command::new("/bin/sh");
-            command
-                .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
-                .arg("net")
-                .arg("test");
-            command
-        };
-        if let Some(config) = &test_config {
-            command.arg("--config").arg(&config.path);
-        }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = util::run_with_timeout(command, Duration::from_secs(SYNC_TEST_TIMEOUT_SECS))
-            .map_err(|err| {
+        // The engine owns WebDAV/TLS; the connection test is its probe (with a
+        // `remote batch` fallback on engines from before `probe` existed).
+        let config = test_config.as_ref().map(|config| config.path.clone());
+        let outcome = crate::storage_test::probe_engine(
+            &shared.root,
+            config.as_deref(),
+            Duration::from_secs(SYNC_TEST_TIMEOUT_SECS),
+        )
+        .map_err(|err| {
             Response::error(
                 500,
                 format!("无法启动 WebDAV 连接测试：{}", util::summarize(&err, 200)),
             )
         })?;
-        if output.timed_out {
+        if outcome.timed_out {
             return Err(Response::error(
                 500,
                 format!("WebDAV 连接测试超时（{SYNC_TEST_TIMEOUT_SECS} 秒），已终止"),
             ));
         }
-        let code = output.code.unwrap_or(-1);
-        let combined = output.combined();
-        let detail = cli_detail(&combined);
+        let code = outcome.code;
+        let combined = &outcome.output;
+        let detail = outcome.detail.clone().or_else(|| cli_detail(combined));
         let hint = test_hint(code, detail.as_deref(), &value, &shared.root);
         Ok(Response::json(
             200,
             json!({
-                "ok": code == 0,
+                "ok": outcome.ok,
                 "code": code,
-                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+                "output": util::truncate_chars(combined, SYNC_OUTPUT_CHARS),
                 "detail": detail,
                 "hint": hint,
             }),
@@ -1295,6 +1477,12 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
     let _busy = SyncBusy(shared);
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
+        // A card can still carry the pre-split engine (or one whose defaults
+        // changed); say so instead of letting it reject `--profile` with a bare
+        // "未知参数".
+        if let Some(problem) = crate::sync_engine::incompatible(&shared.root) {
+            return Err(Response::error(400, problem));
+        }
         let value = http::json_body(request).map_err(http_error)?;
         let platform = required_field(&value, "platform")?;
         let emulator = required_field(&value, "emulator")?;
@@ -1828,5 +2016,45 @@ mod route_tests {
     fn an_unknown_path_is_not_known() {
         assert!(!known_path("/api/no-such-route"));
         assert!(lookup(Method::Get, "/api/no-such-route").is_none());
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+
+    #[test]
+    fn cache_view_maps_engine_units_to_the_page_shape() {
+        let units = vec![
+            json!({"platform":"GBA","game":"合金弹头","kind":"state","core":"mgba",
+                   "version":7,"synced_at":"2026-12-09T10:00:00Z","remote_match":true}),
+            json!({"platform":"GBA","game":"合金弹头","kind":"sav","core":null,
+                   "version":3,"synced_at":"2026-12-09T09:00:00Z","remote_match":false}),
+            // A unit without identity is dropped instead of rendering a blank row.
+            json!({"platform":"","game":"","kind":"state","core":"mgba"}),
+        ];
+        let view = cache_view(&units);
+        assert_eq!(view.len(), 2);
+        assert_eq!(view[0]["emulator"], "mgba");
+        assert_eq!(view[0]["version"], 7);
+        assert_eq!(view[0]["remote_match"], true);
+        assert_eq!(view[1]["emulator"], "");
+        assert_eq!(view[1]["version"], 3);
+        assert_eq!(view[1]["remote_match"], false);
+    }
+
+    #[test]
+    fn last_json_line_ignores_human_output() {
+        let text = "linksave: 开始迁移\n{\"action\":\"migrate\",\"ok\":true,\"data\":{\"dry_run\":true}}\nlinksave: 完成\n";
+        let value = last_json_line(text).expect("json");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["data"]["dry_run"], true);
+        assert!(last_json_line("这里没有 JSON").is_none());
+    }
+
+    #[test]
+    fn migrate_defaults_to_a_dry_run() {
+        assert_eq!(migrate_args(true), ["migrate", "--dry-run", "--json"]);
+        assert_eq!(migrate_args(false), ["migrate", "--json"]);
     }
 }

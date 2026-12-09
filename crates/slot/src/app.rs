@@ -22284,7 +22284,7 @@ impl App {
             (vec![kind], state.direction(), ConflictPending::Unit(kind))
         };
         let now = self.now();
-        let Some((root, stem, platform, emulator)) = self.sync_target() else {
+        let Some((root, stem, platform, emulator, rom)) = self.sync_target() else {
             state.error = Some(slot_i18n::t(lang, "device.app.sync.no_card").to_string());
             self.shelf_sync = ShelfSync::Conflict { state };
             return;
@@ -22294,7 +22294,8 @@ impl App {
             self.shelf_sync = ShelfSync::Conflict { state };
             return;
         }
-        let mut request = SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root);
+        let mut request =
+            SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root).with_rom(rom);
         if units.len() == 1 {
             request = request.with_only(units[0]);
         }
@@ -22443,7 +22444,7 @@ impl App {
             return;
         }
         let now = self.now();
-        let Some((root, stem, platform, emulator)) = self.sync_target() else {
+        let Some((root, stem, platform, emulator, rom)) = self.sync_target() else {
             self.refuse();
             self.show_sync_failure(slot_i18n::t(lang, "device.app.sync.no_card"));
             return;
@@ -22456,7 +22457,8 @@ impl App {
         // A conflict resolution always means the cloud; normal long-presses
         // use whatever the cartridge's network chip currently shows.
         let request = if resolve.is_some() {
-            let request = SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root);
+            let request =
+                SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root).with_rom(rom);
             self.cloud_only(request, resolve)
         } else {
             match self.selected_sync_pick() {
@@ -22475,7 +22477,8 @@ impl App {
                 .with_ui(ui),
                 _ => {
                     let request =
-                        SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root);
+                        SyncRequest::new(platform.dir_name(), emulator.as_str(), stem, root)
+                            .with_rom(rom);
                     self.cloud_only(request, None)
                 }
             }
@@ -23199,11 +23202,19 @@ impl App {
     }
 
     /// Where the highlighted cart's sync unit lives.
-    fn sync_target(&self) -> Option<(PathBuf, String, Platform, Core)> {
+    fn sync_target(&self) -> Option<(PathBuf, String, Platform, Core, PathBuf)> {
         let cart = self.shelf().carts.get(self.shelf().index)?;
         let root = self.root.clone()?;
         let core = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
-        Some((root, cart.stem.clone(), cart.platform, core))
+        // `Cart::rom` is already absolute (scanner output), so it can be handed
+        // to the engine as `--rom` without another lookup.
+        Some((
+            root,
+            cart.stem.clone(),
+            cart.platform,
+            core,
+            cart.rom.clone(),
+        ))
     }
 
     fn sync_refusal(&self) -> Option<&'static str> {

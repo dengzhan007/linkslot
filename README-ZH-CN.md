@@ -932,33 +932,49 @@ timeout_secs = 30
 
 ### 10.6 命令行
 
-卡内同步引擎位于 `System/linkSlot/bin/linksave`，用法里的命令名显示为
-`linkSlot`；在卡上请通过 `sh System/linkSlot/shell/linkslot.sh <参数>` 调用。
-设备端长按 Y 使用的就是 `sync`。
+卡内同步引擎是 LinkSave（`System/linkSlot/bin/linksave`），扩展是
+`System/linkSlot/bin/linksave_ext`；在卡上请通过
+`sh System/linkSlot/shell/linkslot.sh <参数>` 调用。设备端长按 Y 使用的就是 `sync`。
+
+LinkSave 0.0.3 起默认值是「中性」的（`generic` 布局、`<卡根>/linksave` 私有目录、云端
+`app = "linksave"`），linkSlot 卡必须显式声明自己的口径；前端会自动加上这两个参数，
+手敲命令时不要漏：
 
 ```text
-linkSlot sync   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
+linksave sync   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
                 [--only state|sav] [--resolve upload|download]
-                [--expect state=12,sav=7] [--full] [--net-up] [--timeout 30] [--verbose]
-linkSlot push   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
-                [--force] [--full] [--net-up] [--timeout 30] [--verbose]
-linkSlot pull   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
-                [--force] [--full] [--net-up] [--timeout 30] [--verbose]
-linkSlot status --platform GBA --emulator mgba --game <游戏名> [--rom <ROM 路径>]
-linkSlot net status | net test | net up [--timeout 30]
-linkSlot config init [--force]
-linkSlot mods list [--json] | mods check --id <id> [--action <id>]
-linkSlot mods test --profile <同步方式 id>
-linkSlot mods run --platform ... --game ... [--id <mod> [--action <id>]]
-linkSlot mods boot --id <mod> --action <action>
-linkSlot achievements status [--json] | achievements sync
+                [--expect state=12,sav=7] [--full] [--json] [--verbose]
+                --profile linkslot --data-dir linkSlot
+linksave push|pull --platform ... --game ... [--only <unit>] [--force] [--full]
+                --profile linkslot --data-dir linkSlot
+linksave status --platform ... --game ... [--offline] [--json]
+linksave resolve --platform ... --game ... [--json]
+linksave probe  [--json]                   # 0.0.4 起：探测 WebDAV 根目录（同旧 net test）
+linksave config init | show [--json] | set ...
+linksave cache query [--json]
+linksave migrate [--dry-run]               # 云端 layout 1 → 2（battery.sav → <game>.sav）
+linksave profile show|validate [--json]
+linksave version [--json]
+linksave_ext mods list [--json] | mods test --profile <同步方式 id>
+linksave_ext mods run --platform ... --game ... [--id <mod> [--action <id>]]
+linksave_ext mods boot --id <mod> --action <action>
+linksave_ext achievements status [--json] | achievements sync
+linksave_ext post-sync --platform ... --emulator ... --game ... --root <卡根>
 ```
+
+联网不再由引擎负责：LinkSave 0.0.3 删掉了 `net status|test|up`。卡内脚本
+`sh System/linkSlot/shell/linkslot-net.sh status|up` 负责联网；`linkslot.sh net ...`
+只是它的转发入口，兼容旧脚本与联机流程。同步前的 Wi-Fi 预热、设置页的「测试连接」
+也走这条脚本 + 引擎探针。
 
 常用参数：
 
-- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD`（大小写敏感）；
+- `--profile linkslot`：卡布局（`States/`、`Saves/`、`Games/`，即时存档为时间戳环）；
+- `--data-dir linkSlot`：私有目录（配置、缓存、同步锁、设备号、日志）。漏掉会被当成
+  一张新卡——配置读不到、缓存与设备号重新生成，云同步会直接报配置错误；
+- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo`（大小写敏感）；
 - `--emulator`：核心 id（`mgba`、`gpsp`、`fceumm`、`snes9x`、`genesis_plus_gx`、
-  `nestopia`、`supafaust`、`armgba`），必须与平台配对；
+  `nestopia`、`supafaust`、`armgba`、`fbneo`），必须与平台配对；
 - `--game`：本地 `States/<平台>/<核心>/<游戏名>` 目录名；
 - `--rom`：显式指定 ROM；省略时在 `Games/<平台>/` 下递归查找唯一同名 ROM；
 - `--only`：`state` 或 `sav`，只处理指定单元；
@@ -966,11 +982,16 @@ linkSlot achievements status [--json] | achievements sync
   `state=upload,sav=download`；
 - `--force`：`push` / `pull` 强制覆盖（先备份）；
 - `--full`：忽略「已是最新」，整单元重传/重下；
-- `--net-up`：网络不可用时强制按需联网；
+- `--json`：NDJSON 机器接口（事件 + 一条 `result`），扩展与脚本用；
 - `--verbose`：详细步骤写到 stderr，并写入日志。
 
-**注意**：`push` / `pull` 目前只处理即时存档（state）；要同步电池存档，请用
-`sync`（可配合 `--only sav`），或使用设备长按 Y / Web 的同步。
+**注意**：
+
+- `push` / `pull` 缺省只处理即时存档（state）；要同步电池存档，请用 `sync`（可配合
+  `--only sav`），或使用设备长按 Y / Web 的同步；
+- 配置里的 `[webdav] app = "linkSlot"` 是云端 `layout.json` 的命名空间，**不要改成
+  `linksave`**：旧云端会被判成「属于其它应用」，或者出现一套空的新目录；
+- 引擎低于 LinkSave 0.0.3 时前端会提示「同步引擎过旧，请重装整包」，不会静默失败。
 
 退出码：
 
@@ -991,7 +1012,8 @@ stdout 会输出 `LINKSLOT_ACTION`、`LINKSLOT_RESULT`、`LINKSLOT_DIRECTION`、
 - 同步即时存档与电池存档（以及游戏时长、成就），不后台自动同步；联机进行中不能同步；
 - 同步期间不要关机/重启；合盖、电源菜单、联机都会中止同步；
 - 首次使用前请先在 Web 配置 WebDAV，并在设备「网络 → 同步方式」测试通过；
-- 日志：`linkSlot/Logs/linkSlot.log`；日志级别在 `linkSlot/Config/log_level.txt`，
+- 日志：`linkSlot/Logs/linkSlot.log`（前端诊断）与 `linkSlot/Logs/linksave.log`（同步引擎，
+  LinkSave 0.0.3 起改这个名字）；日志级别在 `linkSlot/Config/log_level.txt`，
   Web **设置 → 维护 → 服务日志**也可切换（错误/警告/信息/调试，切换即保存）；
 - 调试级别会记录 WiFi 扫描、关联、DHCP 等细节，日志增长较快，排查后切回信息。
 

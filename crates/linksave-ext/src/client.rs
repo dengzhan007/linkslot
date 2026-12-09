@@ -14,6 +14,15 @@ use serde_json::{json, Value};
 use crate::error::{ErrorKind, LinkError, Result};
 use crate::Target;
 
+/// Flags every LinkSave call on a linkSlot card needs: the built-in `linkslot`
+/// profile (`States/`, `Saves/`, `Games/` and the ring of save states) and the
+/// card's private data directory (`linkSlot`, where the config, cache, sync
+/// locks and device id live).
+///
+/// LinkSave 0.0.3 defaults to its neutral `generic` profile and `<root>/linksave`,
+/// so omitting these reads the wrong save paths and misses the card's config.
+const ENGINE_GLOBAL_ARGS: [&str; 4] = ["--profile", "linkslot", "--data-dir", "linkSlot"];
+
 /// Where the LinkSave binary lives on this card / host.
 pub struct Client {
     bin: PathBuf,
@@ -74,11 +83,51 @@ impl Client {
                     "找不到 linksave 二进制（LINKSAVE_CLI / System/linkSlot/bin/linksave）",
                 )
             })?;
-        Ok(Client {
+        let client = Client {
             bin,
             root: root.to_path_buf(),
             config: config.map(Path::to_path_buf),
-        })
+        };
+        client.check_engine()?;
+        Ok(client)
+    }
+
+    /// Refuse an engine from before the LinkSave split with an actionable
+    /// message instead of letting it reject `--profile` as an unknown argument.
+    ///
+    /// A binary that cannot answer `version --json` is not a verdict: the real
+    /// call that follows reports its own error.
+    fn check_engine(&self) -> Result<()> {
+        let args: Vec<OsString> = vec!["version".into(), "--json".into()];
+        let Ok(output) = self.run(&args) else {
+            return Ok(());
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some(value) = text
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .next()
+        else {
+            return Ok(());
+        };
+        let features: Vec<&str> = value["features"]
+            .as_array()
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if features.is_empty() {
+            return Ok(());
+        }
+        if features.contains(&"profile") && features.contains(&"data-dir") {
+            return Ok(());
+        }
+        Err(LinkError::new(
+            ErrorKind::Config,
+            format!(
+                "同步引擎版本过旧（{}）；本版需要 LinkSave ≥ 0.0.3，请重装整包",
+                value["version"].as_str().unwrap_or("未知")
+            ),
+        ))
     }
 
     /// Explicit binary, for tests.
@@ -95,6 +144,7 @@ impl Client {
     }
 
     fn fill(&self, command: &mut Command, args: &[OsString]) {
+        command.args(ENGINE_GLOBAL_ARGS);
         for arg in args {
             command.arg(arg);
         }
@@ -414,5 +464,47 @@ mod tests {
                 STANDARD.encode(b"hi")
             )
         );
+    }
+
+    /// The engine's defaults are neutral since LinkSave 0.0.3; every call must
+    /// name the card's profile and private data directory explicitly.
+    #[cfg(unix)]
+    #[test]
+    fn every_engine_call_names_the_card_profile_and_data_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "linksave-ext-argv-{}-{}",
+            std::process::id(),
+            crate::util::unique_suffix()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let args_file = dir.join("args.txt");
+        let bin = dir.join("linksave");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"action\":\"version\",\"protocol\":1,\"version\":\"0.0.3\",\"features\":[\"sync\",\"profile\",\"data-dir\"]}}'\n",
+                args_file.display()
+            ),
+        )
+        .expect("write fake engine");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let client = Client::with_bin(&bin, &dir);
+        let _ = client.config_show();
+        let recorded = std::fs::read_to_string(&args_file).unwrap_or_default();
+        let recorded: Vec<&str> = recorded.lines().collect();
+        assert!(
+            recorded.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
+            "argv was {recorded:?}"
+        );
+        assert!(
+            recorded
+                .windows(2)
+                .any(|pair| pair == ["--data-dir", "linkSlot"]),
+            "argv was {recorded:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

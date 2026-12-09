@@ -414,6 +414,19 @@
         <h3 data-i18n="web.sync.lastOutput">上次同步输出</h3>
         <pre class="log" id="syncOutput">—</pre>
       </section>
+
+      <section class="card">
+        <h2 data-i18n="web.sync.maint">维护</h2>
+        <p class="hint" data-i18n="web.sync.migrateHint">LinkSave 0.0.3 起云端电池存档的文件名从 battery.sav 改成「游戏名.sav」；旧云端仍可读写，需要统一命名时可在这里迁移。迁移只改云端文件名并把 layout.json 升到 2，不会删存档。</p>
+        <div class="row-actions">
+          <button class="btn ghost" type="button" id="migratePreview" data-i18n="web.sync.migratePreview">预览迁移</button>
+          <button class="btn" type="button" id="migrateApply" data-i18n="web.sync.migrateApply">执行迁移</button>
+          <button class="btn ghost" type="button" id="showProfile" data-i18n="web.sync.profileShow">查看 profile</button>
+        </div>
+        <p class="hint" id="migrateStatus" role="status"></p>
+        <pre class="log" id="profileOutput">—</pre>
+        <p class="hint" data-i18n="web.sync.profileHint">profile 决定本地目录与云端布局；内置 linkslot 对应 States/、Saves/、Games/ 与环形即时存档。</p>
+      </section>
     </div>
   </section>
 
