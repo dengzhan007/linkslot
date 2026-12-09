@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布（随下次构建）
+## v1.2.11（2026-12-09 构建）
 
 - **新增「LinkSave 服务器」同步方式**（LinkSave 0.0.4 的 HTTP 后端）：Web 设置页的同步方式表单新增「类型」选择——WebDAV（默认）或 LinkSave 服务器（自建 `linksave-server`，地址填 API 根 `/v1`，HTTP Basic 认证）。两种类型可以同时保存多个，Web 与掌机端都能切换生效项；掌机的同步方式列表会在行首标出「WebDAV / 服务器」。
 - **配置**：`[webdav]` 与 `storages.toml` 的条目都写 `kind`（`webdav` / `http`）；切换生效项时把类型一起镜像回 `[webdav]`，避免旁路工具把 http 地址当 WebDAV 用。
