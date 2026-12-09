@@ -398,14 +398,19 @@
             <input id="wdPassword" type="password" autocomplete="new-password" placeholder="留空 = 保留现有密码" data-i18n-placeholder="web.sync.passwordTitle">
             <p class="hint" id="wdPasswordState"></p>
           </div>
-          <div class="field">
-            <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
-            <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+          <div class="field advanced-toggle">
+            <button class="btn ghost small" type="button" id="toggleAdvanced" aria-expanded="false" aria-controls="advancedFields" data-i18n="web.sync.advanced">高级设置</button>
           </div>
-          <div class="field">
-            <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
-            <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
-            <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+          <div id="advancedFields" hidden>
+            <div class="field">
+              <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
+              <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+            </div>
+            <div class="field">
+              <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
+              <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
+              <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+            </div>
           </div>
           <div class="row-actions">
             <button class="btn primary" type="submit" id="saveWebdav" data-i18n="web.common.save">保存设置</button>

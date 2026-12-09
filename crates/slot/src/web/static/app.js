@@ -37,6 +37,8 @@
     files: null,
     filesBusy: false,
     sync: null,
+    // 云同步表单的低频选项（CA / 跳过校验 / keep_remote / 清除密码）默认折叠。
+    syncAdvancedOpen: false,
     networks: null,
     savedNetworks: [],
     networkStatus: null,
@@ -8114,6 +8116,27 @@
     if (password) profile.password = password;
   }
 
+  function hasAdvancedValues(profile) {
+    return !!(
+      (profile && String(profile.ca_cert || '').trim()) ||
+      (profile && profile.insecure) ||
+      checked('wdKeepRemote')
+    );
+  }
+
+  function setAdvanced(open) {
+    state.syncAdvancedOpen = !!open;
+    var box = $('advancedFields');
+    var button = $('toggleAdvanced');
+    if (box) box.hidden = !state.syncAdvancedOpen;
+    if (button) {
+      button.setAttribute('aria-expanded', state.syncAdvancedOpen ? 'true' : 'false');
+      button.textContent = t(
+        state.syncAdvancedOpen ? 'web.sync.advancedHide' : 'web.sync.advanced'
+      );
+    }
+  }
+
   function fillWebdavForm(profile) {
     profile = profile || selectedProfile();
     if (!profile) return;
@@ -8131,6 +8154,10 @@
     $('wdPasswordState').textContent = profile.password_set
       ? t('web.sync.password_saved')
       : t('web.sync.password_empty');
+    // Keep the advanced section open when this profile already carries
+    // advanced values (a hidden keep_remote / CA / insecure flag would come
+    // back on save without the user seeing it), or when the user opened it.
+    setAdvanced(state.syncAdvancedOpen || hasAdvancedValues(profile));
   }
 
   function storageId() {
@@ -11924,6 +11951,9 @@
   }
 
   function bindWebdavForm() {
+    $('toggleAdvanced').addEventListener('click', function () {
+      setAdvanced(!state.syncAdvancedOpen);
+    });
     $('wdKind').addEventListener('change', updateKindHint);
     $('addStorage').addEventListener('click', function () {
       captureWebdavForm();
