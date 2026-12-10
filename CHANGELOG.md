@@ -3,6 +3,7 @@
 ## 未发布（随下次构建）
 
 - **开机提速（阶段 1）**：GB/GBC 卡带外壳改成首次画到才读 ROM——此前开机给全卡 273 张 GB/GBC 逐张打开读 CGB 字节，实测约 295 ms；菜单/联机/收藏页才用得到的贴图（collection plates、同步/传输图、收藏遮罩）挪到首帧上屏后补齐，约 -250 ms；启动日志恢复 git stamp（改用 `SLOT_GIT_HASH`）；首帧链上新增 `first advance` / `first render` / `deferred faces` 探针。
+- **开机提速（阶段 1 补充）**：字形光栅化加缓存（同一字符/字号只算一次，菜单贴图烘焙与首屏 legend 共用）；菜单贴图后台线程在 Linux 上降 nice，把 CPU 让给启动关键路径；合成器新增 `compositor shaders / fbo / game pass / sprites` 分段 mark，首屏贴图新增 `boot faces: hud / legends / backdrop`，用来拆剩下的 359 ms 和 156 ms。
 
 ## v1.2.14（2026-12-10 构建）
 

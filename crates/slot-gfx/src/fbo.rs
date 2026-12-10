@@ -50,6 +50,7 @@ impl Compositor {
                 return Err(e);
             }
         };
+        crate::boot_mark::mark("compositor shaders");
         let tex = crate::gl::texture(
             canvas.w(),
             canvas.h(),
@@ -98,6 +99,7 @@ impl Compositor {
             // The passes own GL objects with their own `Drop`; if either
             // fails the already-made fbo/tex/programs have no owner yet, so
             // free them by hand before the error leaves this function.
+            crate::boot_mark::mark("compositor fbo");
             let game = match GamePass::new(canvas) {
                 Ok(g) => g,
                 Err(e) => {
@@ -105,6 +107,7 @@ impl Compositor {
                     return Err(e);
                 }
             };
+            crate::boot_mark::mark("compositor game pass");
             let sprites = match Sprites::new(canvas) {
                 Ok(s) => s,
                 Err(e) => {
@@ -113,6 +116,7 @@ impl Compositor {
                     return Err(e);
                 }
             };
+            crate::boot_mark::mark("compositor sprites");
 
             Ok(Compositor {
                 canvas,

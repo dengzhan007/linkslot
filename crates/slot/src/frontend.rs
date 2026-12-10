@@ -1080,6 +1080,7 @@ impl Frontend {
         self.session
             .app_mut()
             .set_wifi_face(wifi_id, wifi_w, wifi_h);
+        crate::boot_time::mark("boot faces: hud");
         let shelf_left = sized_legend_faces(
             compositor,
             &[
@@ -1170,9 +1171,11 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
+        crate::boot_time::mark("boot faces: legends");
         let backdrop = slot_ui::shelf_backdrop_face();
         let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
         self.session.app_mut().set_shelf_backdrop(backdrop);
+        crate::boot_time::mark("boot faces: backdrop");
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);
         crate::boot_time::mark("wallpaper");
@@ -1341,6 +1344,12 @@ impl Frontend {
         let spawned = std::thread::Builder::new()
             .name("slot-ui-faces".into())
             .spawn(move || {
+                // 菜单贴图不参与首帧；把 CPU 让给启动关键路径（字体解析、
+                // 首屏贴图、GL 上传）。只降本线程，失败也无所谓。
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
                 let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
         match spawned {
