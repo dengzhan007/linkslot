@@ -70,7 +70,8 @@ export SLOT_BOOT_MARKER="$MARKER"
     free
     # Threading on the H700 is only useful if the kernel actually exposes more
     # than one core; record it with the boot trace so the log answers that.
-    echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+    # `online` is the system view; `allowed` is what this process may use.
+    echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
 boot_trace "sync before app start"
