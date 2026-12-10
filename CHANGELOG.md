@@ -6,6 +6,7 @@
 - **开机提速（阶段 1 补充）**：字形光栅化加缓存（同一字符/字号只算一次，菜单贴图烘焙与首屏 legend 共用）；菜单贴图后台线程在 Linux 上降 nice，把 CPU 让给启动关键路径；合成器新增 `compositor shaders / fbo / game pass / sprites` 分段 mark，首屏贴图新增 `boot faces: hud / legends / backdrop`，用来拆剩下的 359 ms 和 156 ms。
 - **开机提速（字体子集，O8 第一步）**：UI 标签字体从完整 Noto Sans SC（7.4 MB / 21,600 字形）换成构建期子集（2.1 MB / 6,929 字形：ASCII + GB2312 + 源码与翻译里出现的字符），H700 上解析约从 1.76 s 降到 0.5 s 量级，二进制也小了 5.4 MB；渲染输出不变（golden 面哈希一致）。完整字体仍留在仓库作为子集源，可用 `python tools/subset_font_ui.py` 重新生成；主题包字体照旧覆盖。超出 GB2312 且不在源码里的生僻字（少数繁体/日文汉字、攻略 TXT 里的罕见字）不再有字形，遇到时重跑子集或装主题字体。
 - **开机提速（EGL 装载并行，O5）**：`libEGL`/`libGLESv2`（Mali 用户态库）的 dlopen 在 H700 上要约 0.8 s，现在放后台线程，和主线程的卡目录/配置/主题预热（`root::warm`、`App::prefetch_boot_io`）并行；`App::boot` 里 root/theme 的 SD 读取变成内存命中。装载失败会自动回退到主线程重新加载，不影响启动。
+- **开机提速（音频设备后台打开）**：音频 sink 改成 ring 先就绪、ALSA 设备在后台线程打开（H700 上约 1.4 s）。启动链不再 join 音频线程，ALSA 慢也不会拖后首帧；打开完成前（UI 还没上屏）ring 里的写入按原有 0 容量逻辑丢弃。
 
 ## v1.2.14（2026-12-10 构建）
 

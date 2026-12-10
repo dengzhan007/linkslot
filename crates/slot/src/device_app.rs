@@ -106,9 +106,8 @@ pub fn run() {
             slot_ui::warm_fonts();
             slot::boot_time::mark("fonts ready");
         });
-    let audio = std::thread::Builder::new()
-        .name("slot-audio-open".into())
-        .spawn(slot::audio::opened_sink);
+    // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
+    let sink = slot::audio::deferred_opened_sink();
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     slot::root::warm(&root);
     slot::app::App::prefetch_boot_io(&root);
@@ -167,11 +166,6 @@ pub fn run() {
         }
         trace_first_frame();
     }
-    let sink = match audio.map(|h| h.join()) {
-        Ok(Ok(sink)) => sink,
-        _ => slot::audio::opened_sink(),
-    };
-    slot::boot_time::mark("audio");
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot::boot_time::mark("frontend");
     frontend.upload_boot_faces(&mut compositor);
