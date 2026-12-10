@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use slot_model::{MachineId, MACHINES};
+use slot_model::{CpuPerformanceMode, MachineId, MACHINES};
 
 use crate::atomic::atomic_write;
 use crate::gb_palette::GbPalette;
@@ -122,6 +122,8 @@ pub struct SlotState {
     /// card without the line reads as 0 (cart only), which is what every
     /// previous build did.
     pub transfer_content: u8,
+    /// Per-platform CPU performance defaults; absent keys follow the core.
+    pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
 
 /// The three cartridge-transfer content choices, as stored on the card.
@@ -342,6 +344,7 @@ impl Default for SlotState {
             folder_mode: false,
             folder_path: None,
             transfer_content: 0,
+            perf_platform: BTreeMap::new(),
         }
     }
 }
@@ -441,6 +444,11 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     // 会忽略它们并沿用默认值（与旧格式的 `default` 语义一致）。
     text.push_str(&format!("auto_load={}\n", resume_csv(&s.resume_load)));
     text.push_str(&format!("auto_save={}\n", resume_csv(&s.resume_save)));
+    // 平台性能默认同样稀疏：未设置的平台不写入，跟随核心。
+    text.push_str(&format!(
+        "perf_platform={}\n",
+        crate::performance::perf_csv(&s.perf_platform)
+    ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
@@ -512,6 +520,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut shader_gb = None;
     let mut resume_load: BTreeMap<MachineId, bool> = BTreeMap::new();
     let mut resume_save: BTreeMap<MachineId, bool> = BTreeMap::new();
+    let mut perf_platform: BTreeMap<MachineId, CpuPerformanceMode> = BTreeMap::new();
     let mut resume_load_default: Option<bool> = None;
     let mut resume_save_default: Option<bool> = None;
     let mut turbo = None;
@@ -548,6 +557,10 @@ fn parse(text: &str) -> Option<SlotState> {
         }
         if key == "auto_save" {
             resume_save = parse_resume(value);
+            continue;
+        }
+        if key == "perf_platform" {
+            perf_platform = crate::performance::parse_perf_csv(value);
             continue;
         }
         // 旧格式：`auto_load_gba=1` / `auto_save_gba=0`，逐机种读取以兼容老卡。
@@ -700,6 +713,7 @@ fn parse(text: &str) -> Option<SlotState> {
         folder_mode,
         folder_path,
         transfer_content,
+        perf_platform,
     })
 }
 

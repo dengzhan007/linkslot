@@ -259,13 +259,25 @@ pub enum QuickRow {
     ArcadeMask,
     /// 画面 → 遮罩 → NeoGeo: `Overlay/NEOGEO/*.png`，同上。
     NeogeoMask,
+    /// 系统 → 平台性能模式页面（每机种一行，加一个「自动/随核心」）。
+    CpuPerfAuto,
+    CpuPerfGba,
+    CpuPerfGb,
+    CpuPerfGbc,
+    CpuPerfFc,
+    CpuPerfSfc,
+    CpuPerfMd,
+    CpuPerfArcade,
+    CpuPerfNeogeo,
+    /// 游戏内 M 菜单 → 性能模式（单游戏覆盖）。
+    CpuPerfGame,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 105] = [
+    pub const ALL: [QuickRow; 115] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -371,6 +383,10 @@ impl QuickRow {
         QuickRow::MdMask,
         QuickRow::ArcadeMask,
         QuickRow::NeogeoMask,
+        QuickRow::CpuPerfAuto, QuickRow::CpuPerfGba, QuickRow::CpuPerfGb,
+        QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
+        QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
+        QuickRow::CpuPerfGame,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -435,7 +451,12 @@ impl QuickRow {
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
     /// 语言 comes second so it is one press below the date, the row people
     /// reach for first when the screen is in a language they cannot read.
-    pub const SYSTEM_SETTINGS: [QuickRow; 8] = [
+    pub const CPU_PERF: [QuickRow; 9] = [
+        QuickRow::CpuPerfAuto, QuickRow::CpuPerfGba, QuickRow::CpuPerfGb,
+        QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
+        QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
+    ];
+    pub const SYSTEM_SETTINGS: [QuickRow; 9] = [
         QuickRow::DateTime,
         QuickRow::Language,
         QuickRow::LidTimeout,
@@ -443,6 +464,7 @@ impl QuickRow {
         QuickRow::LibraryRescan,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
+        QuickRow::CpuPerfAuto,
         QuickRow::About,
     ];
 
@@ -510,12 +532,13 @@ impl QuickRow {
         QuickRow::ControlReset,
     ];
 
-    pub const GAME: [QuickRow; 5] = [
+    pub const GAME: [QuickRow; 6] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
         QuickRow::Rumble,
         QuickRow::SaveSettings,
+        QuickRow::CpuPerfGame,
     ];
 
     pub const SAVES: [QuickRow; 8] = [
@@ -623,7 +646,17 @@ impl QuickRow {
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
+            | QuickRow::CpuPerfAuto
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
+            QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => &QuickRow::CPU_PERF,
+            QuickRow::CpuPerfGame => &QuickRow::GAME,
             QuickRow::ShelfPrev
             | QuickRow::ShelfNext
             | QuickRow::ShelfFav
@@ -706,6 +739,16 @@ impl QuickRow {
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
+            QuickRow::CpuPerfAuto
+            | QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo
+            | QuickRow::CpuPerfGame => MenuIcon::Update,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
@@ -848,6 +891,16 @@ impl QuickRow {
             QuickRow::DateTime => "device.quick.label.date_time",
             QuickRow::Mods => "device.quick.label.mods",
             QuickRow::About => "device.quick.label.about",
+            QuickRow::CpuPerfAuto => "device.quick.label.cpu_perf_auto",
+            QuickRow::CpuPerfGba => "device.quick.label.cpu_perf_gba",
+            QuickRow::CpuPerfGb => "device.quick.label.cpu_perf_gb",
+            QuickRow::CpuPerfGbc => "device.quick.label.cpu_perf_gbc",
+            QuickRow::CpuPerfFc => "device.quick.label.cpu_perf_fc",
+            QuickRow::CpuPerfSfc => "device.quick.label.cpu_perf_sfc",
+            QuickRow::CpuPerfMd => "device.quick.label.cpu_perf_md",
+            QuickRow::CpuPerfArcade => "device.quick.label.cpu_perf_arcade",
+            QuickRow::CpuPerfNeogeo => "device.quick.label.cpu_perf_neogeo",
+            QuickRow::CpuPerfGame => "device.quick.label.cpu_perf_game",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
@@ -1080,7 +1133,17 @@ impl QuickRow {
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
+            | QuickRow::CpuPerfAuto
             | QuickRow::About => Some(QuickRow::SystemSettings),
+            QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => Some(QuickRow::CpuPerfAuto),
+            QuickRow::CpuPerfGame => Some(QuickRow::Game),
             _ => None,
         }
     }

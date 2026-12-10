@@ -121,6 +121,7 @@ pub fn run() {
     eprintln!("slot: {}", platform.report());
     platform.trace_boot();
     slot::boot_time::mark("platform");
+    // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
     // and drop the first-frame marker, so the launcher stops waiting early.
@@ -165,10 +166,30 @@ pub fn run() {
     let mut pacer = Pacer::new();
     let mut ui_frame = false;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
+    // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
+    let mut game_mode: Option<slot_store::CpuPerformanceMode> = None;
+    let mut ff_active = false;
+    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Eco);
     loop {
         pacer.wait();
         let began = Instant::now();
         frontend.advance(&mut input);
+        // 游戏态 / 单游戏覆盖 / 平台默认 / 核心切换都会改变生效档位，
+        // 每帧重新解析（cpufreq 层去重，未变则不写 sysfs）。
+        let now_game = frontend.app().performance_mode();
+        if now_game != game_mode {
+            game_mode = now_game;
+        }
+        let now_ff = frontend.fast_forwarding();
+        let wanted = if now_ff {
+            slot_store::CpuPerformanceMode::Max
+        } else {
+            game_mode.unwrap_or(slot_store::CpuPerformanceMode::Eco)
+        };
+        if now_ff != ff_active {
+            ff_active = now_ff;
+        }
+        frontend.set_cpu_performance(wanted);
         if frontend.restarting() {
             frontend.restart();
         }

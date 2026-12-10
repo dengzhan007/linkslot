@@ -6941,6 +6941,39 @@ impl App {
             QuickRow::ControlPlatformDefault => None,
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
+            QuickRow::CpuPerfGame => {
+                let mode = self.game_performance_override().or_else(|| Some(self.platform_performance_mode()));
+                Some(match mode.unwrap_or(slot_store::CpuPerformanceMode::Eco) {
+                    slot_store::CpuPerformanceMode::Eco => QuickValue::Level1,
+                    slot_store::CpuPerformanceMode::Balanced => QuickValue::Level2,
+                    slot_store::CpuPerformanceMode::Performance => QuickValue::Level3,
+                    slot_store::CpuPerformanceMode::Max => QuickValue::Level4,
+                })
+            }
+            QuickRow::CpuPerfAuto
+            | QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => {
+                let platform = match Self::perf_row_platform(row) {
+                    Some(Some(p)) => p,
+                    Some(None) => self.platform,
+                    None => return None,
+                };
+                let mode = self.state.perf_platform.iter()
+                    .find(|(id, _)| **id == platform.machine().id).map(|(_, m)| *m);
+                Some(match mode {
+                    None => QuickValue::Follow,
+                    Some(slot_store::CpuPerformanceMode::Eco) => QuickValue::Level1,
+                    Some(slot_store::CpuPerformanceMode::Balanced) => QuickValue::Level2,
+                    Some(slot_store::CpuPerformanceMode::Performance) => QuickValue::Level3,
+                    Some(slot_store::CpuPerformanceMode::Max) => QuickValue::Level4,
+                })
+            }
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::ColourCorrection => Some(QuickValue::flag(self.state.colour_correction)),
@@ -9829,6 +9862,12 @@ impl App {
         self.sfx.take()
     }
 
+    pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
+        if let Some(power) = &mut self.power {
+            power.set_cpu_performance(mode);
+        }
+    }
+
     pub fn set_power(&mut self, mut power: Power) {
         power.set_backlight(self.state.brightness);
         self.headphones = power.headphones();
@@ -11387,6 +11426,42 @@ impl App {
 
     pub fn core(&self) -> Core {
         self.core
+    }
+
+    /// 当前卡的生效 CPU 性能档位：单游戏覆盖 > 平台默认 > 核心内置默认。
+    /// 无游戏（主菜单）时为 None，由调用方切到 Eco。
+    pub fn performance_mode(&self) -> Option<slot_store::CpuPerformanceMode> {
+        let Phase::Playing { cart } = &self.phase else {
+            return None;
+        };
+        let root = self.root.as_ref()?;
+        Some(slot_store::effective_performance(
+            root,
+            &self.state,
+            self.platform,
+            self.core.id(),
+            cart,
+        ))
+    }
+
+    /// 当前卡在「跟随平台」语义下的档位（忽略单游戏覆盖），供 M 菜单显示。
+    pub fn platform_performance_mode(&self) -> slot_store::CpuPerformanceMode {
+        slot_store::resolve_performance(
+            self.platform,
+            self.core.id(),
+            &self.state.perf_platform,
+            None,
+        )
+    }
+
+    /// 单游戏是否显式覆盖了性能档位。
+    pub fn game_performance_override(&self) -> Option<slot_store::CpuPerformanceMode> {
+        let Phase::Playing { cart } = &self.phase else {
+            return None;
+        };
+        self.root.as_ref().and_then(|root| {
+            slot_store::game_override(root, self.platform, cart)
+        })
     }
 
     /// The machine the slot is holding. Read by the link path, which has to
@@ -14615,6 +14690,31 @@ impl App {
         (summary, done, total)
     }
 
+    /// 平台性能模式行对应的机种：`CpuPerfAuto` 表示清除该机种的自定义默认。
+    fn perf_row_platform(row: QuickRow) -> Option<Option<Platform>> {
+        match row {
+            QuickRow::CpuPerfAuto => Some(None),
+            QuickRow::CpuPerfGba => Some(Some(Platform::Gba)),
+            QuickRow::CpuPerfGb => Some(Some(Platform::Gb)),
+            QuickRow::CpuPerfGbc => Some(Some(Platform::Gbc)),
+            QuickRow::CpuPerfFc => Some(Some(Platform::Fc)),
+            QuickRow::CpuPerfSfc => Some(Some(Platform::Sfc)),
+            QuickRow::CpuPerfMd => Some(Some(Platform::Md)),
+            QuickRow::CpuPerfArcade => Some(Some(Platform::Arcade)),
+            QuickRow::CpuPerfNeogeo => Some(Some(Platform::Neogeo)),
+            _ => None,
+        }
+    }
+
+    /// 档位轮播：None(自动/跟随) -> Eco -> Balanced -> Performance -> Max -> None。
+    fn cycle_perf(mode: Option<slot_store::CpuPerformanceMode>, right: bool) -> Option<slot_store::CpuPerformanceMode> {
+        use slot_store::CpuPerformanceMode as M;
+        let steps: [Option<M>; 5] = [None, Some(M::Eco), Some(M::Balanced), Some(M::Performance), Some(M::Max)];
+        let i = steps.iter().position(|m| *m == mode).unwrap_or(0);
+        let j = if right { (i + 1) % steps.len() } else { (i + steps.len() - 1) % steps.len() };
+        steps[j]
+    }
+
     /// The platform a 按键映射 row edits: `None` is the fallback map.
     fn control_platform_of(row: QuickRow) -> Option<Option<Platform>> {
         match row {
@@ -14664,6 +14764,16 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
+            QuickRow::CpuPerfGame => {}
+            QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
+            QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => {}
             QuickRow::ControlReset => self.reset_controls(),
             // 竖屏方向：A 也翻一下，和左右键一样。
             QuickRow::TateFlip => {
@@ -16696,6 +16806,44 @@ impl App {
             QuickRow::ControlReset => {}
             QuickRow::ImportPacks => {}
             QuickRow::LibraryRescan => {}
+            QuickRow::CpuPerfGame => {
+                if !self.in_game() { return; }
+                let current = self.game_performance_override();
+                let next = Self::cycle_perf(current, right);
+                let root = match self.root.clone() { Some(r) => r, None => return };
+                let platform = self.platform;
+                let stem = match &self.phase {
+                    Phase::Playing { cart } => cart.clone(),
+                    _ => return,
+                };
+                if let Err(e) = slot_store::set_game_override(&root, platform, &stem, next) {
+                    eprintln!("slot: cpu perf override: {e}");
+                    return;
+                }
+                let applied = next.unwrap_or_else(|| self.platform_performance_mode());
+                self.set_cpu_performance(applied);
+                return;
+            }
+            QuickRow::CpuPerfAuto
+            | QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => {
+                let Some(Some(platform)) = Self::perf_row_platform(row) else { return };
+                let current = self.state.perf_platform.iter()
+                    .find(|(id, _)| **id == platform.machine().id).map(|(_, m)| *m);
+                let next = Self::cycle_perf(current, right);
+                match next {
+                    Some(mode) => { self.state.perf_platform.insert(platform.machine().id, mode); }
+                    None => { self.state.perf_platform.remove(&platform.machine().id); }
+                }
+                self.persist();
+                return;
+            }
             QuickRow::FastForward => {
                 let to = ff_next(s.ff_speed, right);
                 if to == s.ff_speed {

@@ -1353,6 +1353,10 @@ impl Session {
         self.fast && self.playing() && self.app.may_fast_forward()
     }
 
+    pub fn fast_forwarding(&self) -> bool {
+        self.actually_fast_forwarding()
+    }
+
     fn inserting(&self) -> bool {
         matches!(self.app.phase(), Phase::Inserting { .. })
     }

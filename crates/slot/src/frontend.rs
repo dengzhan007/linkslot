@@ -4325,6 +4325,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app()
     }
 
+    /// 快进是否真正生效（按住 R2 且游戏在运行），用于 CPU 性能档位临时切 Max。
+    pub fn fast_forwarding(&self) -> bool {
+        self.session.fast_forwarding()
+    }
+
     pub fn core_settling(&self) -> bool {
         self.session.core_settling()
     }
@@ -4361,6 +4366,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn poweroff(&mut self) {
         self.session.app_mut().poweroff();
+    }
+
+    /// 热生效 CPU 性能档位。
+    pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
+        self.session.app_mut().set_cpu_performance(mode);
     }
 }
 

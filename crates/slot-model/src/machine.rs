@@ -387,3 +387,108 @@ pub fn all_rom_ext() -> impl Iterator<Item = &'static str> {
     }
     seen.into_iter()
 }
+
+/// H700 CPU 性能档位。序列化键：`eco` / `balanced` / `performance` / `max`。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuPerformanceMode {
+    #[default]
+    Eco,
+    Balanced,
+    Performance,
+    Max,
+}
+
+impl CpuPerformanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "eco" => Some(Self::Eco),
+            "balanced" => Some(Self::Balanced),
+            "performance" => Some(Self::Performance),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+/// 未显式锁定性能模式时，按平台 + 当前核心推导默认档位。
+/// GBA 特意按核心区分：mGBA 用 Performance，gpSP/armGBA 等轻量核心用 Balanced。
+pub fn default_performance_for(platform: Platform, core_id: &str) -> CpuPerformanceMode {
+    match platform {
+        Platform::Gb | Platform::Gbc | Platform::Fc => CpuPerformanceMode::Eco,
+        Platform::Gba => {
+            if core_id.eq_ignore_ascii_case("mgba") {
+                CpuPerformanceMode::Performance
+            } else {
+                CpuPerformanceMode::Balanced
+            }
+        }
+        Platform::Md | Platform::Sfc | Platform::Neogeo => CpuPerformanceMode::Balanced,
+        Platform::Arcade => CpuPerformanceMode::Performance,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gba_default_follows_active_core() {
+        assert_eq!(
+            default_performance_for(Platform::Gba, "mgba"),
+            CpuPerformanceMode::Performance
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "gpsp"),
+            CpuPerformanceMode::Balanced
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "armgba"),
+            CpuPerformanceMode::Balanced
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "unknown_light"),
+            CpuPerformanceMode::Balanced
+        );
+    }
+
+    #[test]
+    fn platform_defaults() {
+        for p in [Platform::Gb, Platform::Gbc, Platform::Fc] {
+            assert_eq!(default_performance_for(p, "any"), CpuPerformanceMode::Eco);
+        }
+        for p in [Platform::Md, Platform::Sfc, Platform::Neogeo] {
+            assert_eq!(
+                default_performance_for(p, "any"),
+                CpuPerformanceMode::Balanced
+            );
+        }
+        assert_eq!(
+            default_performance_for(Platform::Arcade, "fbneo"),
+            CpuPerformanceMode::Performance
+        );
+    }
+
+    #[test]
+    fn mode_keys_roundtrip() {
+        for mode in [
+            CpuPerformanceMode::Eco,
+            CpuPerformanceMode::Balanced,
+            CpuPerformanceMode::Performance,
+            CpuPerformanceMode::Max,
+        ] {
+            assert_eq!(CpuPerformanceMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(CpuPerformanceMode::parse("ECO"), Some(CpuPerformanceMode::Eco));
+        assert_eq!(CpuPerformanceMode::parse("bogus"), None);
+    }
+}
