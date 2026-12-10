@@ -152,16 +152,25 @@ fn sfc_fc_and_md_fill_the_height_only_in_stretch() {
         );
     }
 
-    // The older machines keep their own L1 meaning: GBA has no frontend
-    // shoulders at all, and GB/GBC still crop-and-stretch their padded canvas.
-    for platform in [Platform::Gba, Platform::Gb, Platform::Gbc] {
+    // GBA has no frontend shoulders at all; GB/GBC used to crop-and-stretch
+    // their padded canvas, but the full-screen mode now keeps the Game Boy
+    // aspect there too (533x480 on 720x480), so they join the fill group.
+    app.set_platform(Platform::Gba);
+    app.set_video_mode(VideoMode::Actual);
+    assert!(!app.picture_fit(), "GBA unexpectedly fills");
+    app.set_video_mode(VideoMode::Stretch);
+    assert!(
+        !app.picture_fit(),
+        "GBA must keep its old stretch behaviour"
+    );
+    for platform in [Platform::Gb, Platform::Gbc] {
         app.set_platform(platform);
         app.set_video_mode(VideoMode::Actual);
         assert!(!app.picture_fit(), "{platform:?} unexpectedly fills");
         app.set_video_mode(VideoMode::Stretch);
         assert!(
-            !app.picture_fit(),
-            "{platform:?} must keep its old stretch behaviour"
+            app.picture_fit(),
+            "{platform:?} full-screen should keep the Game Boy aspect"
         );
     }
 }

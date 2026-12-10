@@ -1,7 +1,8 @@
 //! 游戏画面在新画幅上的默认策略（设计 §6.4 / D6 / D6-1）。
 //!
 //! 这里钉住的是"决策"，像素表本身由 `slot-gfx` 的 `system` 单测保证：
-//! - **720×480 是唯一的历史基线**（方案 B）：GBA/GB/GBC 不因 Stretch 而改路；
+//! - **720×480 是唯一的历史基线**（方案 B）：GBA 不因 Stretch 而改路；
+//!   GB/GBC 的全屏（Stretch）保持 10:9 铺满高度（左右黑边，5341c49）；
 //! - 其余面板——640×480、720×720，以及**同比例但更大的 3:2（960×640 等）**——
 //!   默认铺满保比；
 //! - GB/GBC 在新画幅上按"裁剪后的画面"算目标矩形。
@@ -24,14 +25,27 @@ fn the_wide_canvas_keeps_the_legacy_picture_rules() {
     slot_ui::with_canvas(Canvas::WIDE, || {
         let d = common::tmp_root_with_carts(&[]);
         let mut app = App::boot(d.path());
-        for platform in [Platform::Gba, Platform::Gb, Platform::Gbc] {
+        // GBA keeps the v1.1.34 integer behaviour on the Wide baseline.
+        app.set_platform(Platform::Gba);
+        app.set_video_mode(VideoMode::Stretch);
+        assert!(
+            !app.picture_fit(),
+            "GBA must keep its old stretch behaviour on 720×480"
+        );
+        assert!(!app.picture_from_picture(), "GBA on Wide");
+        // GB/GBC's full-screen keeps the 10:9 picture and fills the height,
+        // so they do take the fill path on the Wide baseline too.
+        for platform in [Platform::Gb, Platform::Gbc] {
             app.set_platform(platform);
             app.set_video_mode(VideoMode::Stretch);
             assert!(
-                !app.picture_fit(),
-                "{platform:?} must keep its old stretch behaviour on 720×480"
+                app.picture_fit(),
+                "{platform:?} full-screen should fill on 720×480"
             );
-            assert!(!app.picture_from_picture(), "{platform:?} on Wide");
+            assert!(
+                app.picture_from_picture(),
+                "{platform:?} should fill from the cropped picture"
+            );
         }
     });
 }
