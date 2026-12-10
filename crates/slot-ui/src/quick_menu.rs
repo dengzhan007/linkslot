@@ -557,7 +557,7 @@ impl QuickRow {
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 17] = [
+    const PAGE_KEYS: [&'static str; 18] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -575,6 +575,7 @@ impl QuickRow {
     "device.quick.title.save_settings",
     "device.quick.title.theme",
     "device.quick.title.control_platforms",
+    "device.quick.title.cpu_perf",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -724,6 +725,7 @@ impl QuickRow {
             QuickRow::DateTime => 13,
             QuickRow::DefaultLoad => 14,
             QuickRow::ControlPlatformDefault => 16,
+            QuickRow::CpuPerfGba => 17,
             _ => 0,
         }
     }
@@ -747,8 +749,8 @@ impl QuickRow {
             | QuickRow::CpuPerfSfc
             | QuickRow::CpuPerfMd
             | QuickRow::CpuPerfArcade
-            | QuickRow::CpuPerfNeogeo
-            | QuickRow::CpuPerfGame => MenuIcon::Update,
+            | QuickRow::CpuPerfNeogeo => MenuIcon::Turbo,
+            QuickRow::CpuPerfGame => MenuIcon::Update,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
@@ -2016,7 +2018,7 @@ mod tests {
 
     #[test]
     fn every_page_has_distinct_menu_icons() {
-        let pages: [&[QuickRow]; 16] = [
+        let pages: [&[QuickRow]; 17] = [
             &QuickRow::MAIN,
             &QuickRow::DISPLAY,
             &QuickRow::DISPLAY_PANEL,
@@ -2031,6 +2033,7 @@ mod tests {
             &QuickRow::SHORTCUTS,
             &QuickRow::NETWORK,
             &QuickRow::SYSTEM_SETTINGS,
+            &QuickRow::CPU_PERF,
             &QuickRow::SAVES,
             QuickRow::THEMES,
         ];

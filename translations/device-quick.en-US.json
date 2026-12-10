@@ -133,6 +133,7 @@
     "device.quick.label.gbc_mask": "GBC Mask",
     "device.quick.label.language": "Language",
     "device.quick.title.control_platforms": "Button Mapping - Platform",
+    "device.quick.title.cpu_perf": "CPU Performance",
     "device.quick.label.control_platform_default": "Default (all platforms)",
     "device.quick.label.control_platform_gba": "GBA",
     "device.quick.label.control_platform_gb": "GB",

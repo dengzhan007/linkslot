@@ -133,6 +133,7 @@
     "device.quick.label.gbc_mask": "GBC 遮罩",
     "device.quick.label.language": "语言",
     "device.quick.title.control_platforms": "按键映射 · 机种",
+    "device.quick.title.cpu_perf": "CPU 性能模式",
     "device.quick.label.control_platform_default": "默认（全部机种）",
     "device.quick.label.control_platform_gba": "GBA",
     "device.quick.label.control_platform_gb": "GB",
