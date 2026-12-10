@@ -787,9 +787,13 @@ fn read_storage_file(root: &Path) -> Result<Option<StorageFile>, String> {
 pub fn storage_password(root: &Path, id: &str) -> Option<String> {
     if let Ok(Some(file)) = read_storage_file(root) {
         if let Some(entry) = file.storage.iter().find(|entry| entry.id == id) {
-            return Some(entry.password.clone());
+            if !entry.password.is_empty() {
+                return Some(entry.password.clone());
+            }
         }
     }
+    // 默认同步方式就是旧 `[webdav]` 的化身：条目里没存密码时，"测试连接"
+    // 要和引擎实际读的 `[webdav]` 对齐，而不是拿一个空密码去撞 401。
     if id.is_empty() || id == DEFAULT_STORAGE_ID {
         return Some(existing_raw(root).password);
     }
@@ -1064,6 +1068,10 @@ pub fn save_storages(
     }
 
     let existing = read_storage_file(root)?.unwrap_or_default();
+    // 旧卡只有 `[webdav]` 时 sidecar 还不存在：第一次保存命名同步方式时密码框
+    // 留空是"保留已存密码"，不能读成空串——下面还会把它镜像回 `[webdav]`，
+    // 一旦清掉，用户只是改了个名字/URL 保存一次，云同步就开始 401。
+    let legacy_password = existing_raw(root).password;
     let mut entries = Vec::new();
     for edit in edits {
         let old = existing
@@ -1085,7 +1093,16 @@ pub fn save_storages(
             username: edit.username.trim().to_string(),
             password: match &edit.password {
                 Some(password) => password.clone(),
-                None => old.map(|entry| entry.password.clone()).unwrap_or_default(),
+                None => old
+                    .map(|entry| entry.password.clone())
+                    .unwrap_or_else(|| {
+                        // 默认条目就是旧 `[webdav]` 的化身；其它新条目没有可继承的密码。
+                        if edit.id.trim() == DEFAULT_STORAGE_ID {
+                            legacy_password.clone()
+                        } else {
+                            String::new()
+                        }
+                    }),
             },
             ca_cert: edit.ca_cert.trim().to_string(),
             insecure: edit.insecure,
@@ -2389,6 +2406,96 @@ password = "p2"
         let mut bad = edit.clone();
         bad.url = "ftp://bad".to_string();
         assert!(save_storages(root.path(), "home", &[bad], false).is_err());
+    }
+
+    /// 旧卡只有 `[webdav]` 时，Web 上"不改密码、直接保存"一次不能把密码清掉。
+    #[test]
+    fn the_first_named_profile_keeps_the_legacy_password() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"https://dav.jianguoyun.com/dav/\"\n\
+             remote_root = \"/我的坚果云/linkSlot\"\nusername = \"me@example.com\"\n\
+             password = \"app-pass\"\n",
+        );
+        assert!(!root.path().join(STORAGES_REL).exists());
+        let edit = StorageEdit {
+            id: DEFAULT_STORAGE_ID.to_string(),
+            name: "默认 WebDAV".to_string(),
+            kind: "webdav".to_string(),
+            url: "https://dav.jianguoyun.com/dav/".to_string(),
+            remote_root: "/我的坚果云/linkSlot".to_string(),
+            username: "me@example.com".to_string(),
+            // 密码框留空 = 保留卡上已存的密码。
+            password: None,
+            ca_cert: String::new(),
+            insecure: false,
+        };
+        save_storages(root.path(), DEFAULT_STORAGE_ID, &[edit.clone()], false)
+            .expect("save the default profile");
+        let sidecar = std::fs::read_to_string(root.path().join(STORAGES_REL)).unwrap();
+        assert!(sidecar.contains("password = \"app-pass\""), "{sidecar}");
+        let legacy = read_text(root.path());
+        assert!(legacy.contains("password = \"app-pass\""), "{legacy}");
+        assert!(read(root.path()).webdav.password_set);
+
+        // 明确的"清除密码"仍然要清空。
+        let mut clear = edit;
+        clear.password = Some(String::new());
+        save_storages(root.path(), DEFAULT_STORAGE_ID, &[clear], false).expect("clear");
+        assert!(!read(root.path()).webdav.password_set);
+    }
+
+    #[test]
+    fn the_default_profile_password_falls_back_to_the_legacy_section() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"https://dav.example/dav\"\nusername = \"u\"\npassword = \"legacy\"\n",
+        );
+        // 没有 sidecar：默认条目的密码就在 [webdav]。
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("legacy")
+        );
+        // sidecar 里默认条目没写密码：引擎读的仍是对 `[webdav]` 的镜像，
+        // 「测试连接」也不能拿空密码去试。
+        write_storages(
+            root.path(),
+            r#"active = "default"
+
+[[storage]]
+id = "default"
+name = "默认 WebDAV"
+kind = "webdav"
+url = "https://dav.example/dav"
+remote_root = "/linkSlot"
+username = "u"
+"#,
+        );
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("legacy")
+        );
+        // 条目自己存了密码就以条目为准。
+        write_storages(
+            root.path(),
+            r#"active = "default"
+
+[[storage]]
+id = "default"
+name = "默认 WebDAV"
+kind = "webdav"
+url = "https://dav.example/dav"
+remote_root = "/linkSlot"
+username = "u"
+password = "entry-pass"
+"#,
+        );
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("entry-pass")
+        );
     }
 
     #[test]
