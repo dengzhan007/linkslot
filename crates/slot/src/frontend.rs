@@ -6137,6 +6137,59 @@ mod tests {
             "two custom fronts shared a core-face cache key"
         );
     }
+    #[test]
+    fn the_deferred_face_set_is_fully_rasterised() {
+        // The deferred worker only builds raw faces; the main thread uploads
+        // them.  Make sure every face actually has pixels, so a broken builder
+        // shows up here instead of as a blank menu on the device.
+        let canvas = slot_ui::Canvas::WIDE;
+        slot_ui::set_canvas(canvas);
+        let faces = build_deferred_faces(None, Language::default(), canvas);
+        assert_eq!(faces.transfer_left.len(), 2);
+        assert_eq!(faces.transfer_right.len(), 1);
+        assert!(faces
+            .transfer_left
+            .iter()
+            .chain(faces.transfer_right.iter())
+            .all(|face| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        let sync = &faces.sync;
+        for face in [
+            &sync.card,
+            &sync.cloud,
+            &sync.target,
+            &sync.check,
+            &sync.arrow_up,
+            &sync.arrow_down,
+            &sync.seal,
+            &sync.head,
+            &sync.scan,
+        ] {
+            assert!(face.w > 0 && face.h > 0 && !face.rgba.is_empty());
+        }
+        assert!(sync
+            .ring
+            .iter()
+            .all(|face| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        for face in [
+            &faces.transfer_art.check,
+            &faces.transfer_art.badge,
+            &faces.transfer_art.arrow_right,
+            &faces.transfer_art.arrow_left,
+        ] {
+            assert!(face.w > 0 && face.h > 0 && !face.rgba.is_empty());
+        }
+        assert_eq!(faces.overlays.len(), slot_ui::CollectionKind::ALL.len());
+        assert!(faces
+            .overlays
+            .iter()
+            .all(|(_, face)| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        assert_eq!(faces.plates.len(), slot_ui::CollectionKind::ALL.len());
+        assert!(faces
+            .plates
+            .iter()
+            .all(|(_, w, h, rgba)| *w > 0 && *h > 0 && !rgba.is_empty()));
+    }
+
     use crate::app::{ConflictPage, ConflictUnitUi, ConflictUi, SyncChoice};
 
     fn unit(locked: bool) -> ConflictUnitUi {

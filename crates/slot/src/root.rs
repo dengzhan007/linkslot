@@ -217,3 +217,42 @@ pub fn has_real_bios(root: &Path) -> bool {
 pub fn saves_dir(root: &Path) -> PathBuf {
     root.join("Saves")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-root-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn warm_creates_the_whole_skeleton_on_an_empty_card() {
+        let dir = scratch("empty");
+        warm(&dir);
+        for sub in DIRS {
+            assert!(dir.join(sub).is_dir(), "warm did not create {sub}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_keeps_an_existing_skeleton_and_files() {
+        let dir = scratch("existing");
+        warm(&dir);
+        let marker = dir.join("Games").join("keep.txt");
+        std::fs::write(&marker, b"keep").expect("marker");
+        warm(&dir);
+        for sub in DIRS {
+            assert!(dir.join(sub).is_dir(), "warm removed {sub}");
+        }
+        assert!(marker.is_file(), "warm removed a file inside the skeleton");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
