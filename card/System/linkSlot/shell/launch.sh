@@ -68,6 +68,9 @@ export SLOT_BOOT_MARKER="$MARKER"
     uname -a
     ls -l "$SYS/bin/linkslot" /lib/ld-linux-aarch64.so.1
     free
+    # Threading on the H700 is only useful if the kernel actually exposes more
+    # than one core; record it with the boot trace so the log answers that.
+    echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
 boot_trace "sync before app start"
