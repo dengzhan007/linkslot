@@ -203,9 +203,9 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
-    /// The six rack nameplates are built off the boot path; the main thread
-    /// only uploads them once the worker is done.
-    plates: Option<std::sync::mpsc::Receiver<Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>>>,
+    /// The menu/link/collection art is rasterised off the boot path; the main
+    /// thread only uploads it once the worker is done.
+    deferred: Option<std::sync::mpsc::Receiver<DeferredFaces>>,
     /// Which language the on-screen menu textures are in.
     faces_lang: FacesLang,
     rebuild_faces: RebuildFaces,
@@ -468,7 +468,7 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
-            plates: None,
+            deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
             link_art: LinkArtBuilder::spawn(lang),
@@ -1252,80 +1252,24 @@ impl Frontend {
     pub fn upload_deferred_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("deferred faces start");
         let lang = self.session.app().language();
-        // The transfer room swaps the shelf hints for its own keys.
-        let transfer_left = sized_legend_faces(
-            compositor,
-            &[
-                ("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
-                ("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
-            ],
-        );
-        let transfer_right = sized_legend_faces(
-            compositor,
-            &[("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))],
-        );
-        self.session
-            .app_mut()
-            .set_transfer_legend_faces(transfer_left, transfer_right);
-        let sync = crate::app::SyncArt {
-            card: sync_face(compositor, slot_ui::sync_card_face()),
-            ring: [
-                sync_face(compositor, slot_ui::sync_ring_face(0)),
-                sync_face(compositor, slot_ui::sync_ring_face(1)),
-                sync_face(compositor, slot_ui::sync_ring_face(2)),
-                sync_face(compositor, slot_ui::sync_ring_face(3)),
-                sync_face(compositor, slot_ui::sync_ring_face(4)),
-                sync_face(compositor, slot_ui::sync_ring_face(5)),
-            ],
-            cloud: sync_face(compositor, slot_ui::cloud_face(42.0)),
-            target: sync_face(compositor, slot_ui::sync_target_face()),
-            check: sync_face(compositor, slot_ui::sync_check_face()),
-            arrow_up: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Up, 12.0)),
-            arrow_down: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Down, 12.0)),
-            seal: sync_face(compositor, slot_ui::sync_seal_face()),
-            head: sync_face(compositor, slot_ui::sync_head_face()),
-            scan: sync_face(compositor, slot_ui::sync_scan_face()),
-        };
-        self.session.app_mut().set_sync_art(sync);
-        let transfer_art = crate::app::TransferArt {
-            check: sync_face(compositor, slot_ui::transfer_docket::check_face()),
-            badge: sync_face(compositor, slot_ui::transfer_docket::badge_face()),
-            arrow_right: sync_face(compositor, slot_ui::transfer_docket::arrow_face(false)),
-            arrow_left: sync_face(compositor, slot_ui::transfer_docket::arrow_face(true)),
-        };
-        self.session.app_mut().set_transfer_art(transfer_art);
-        for kind in slot_ui::CollectionKind::ALL {
-            let overlay = slot_ui::collection_overlay_face(kind);
-            let overlay = compositor.create_texture(overlay.w, overlay.h, &overlay.rgba);
-            self.session.app_mut().set_collection_overlay(kind, overlay);
-        }
-        // The rack's nameplate, upstream's `System/linkSlot/assets/carts/slot_back_<machine>.png`
-        // when the card supplies it, and a built-in plate otherwise. The plate
-        // sits behind the cart inside the slot; the full-screen wall stays the
-        // card's wallpaper.
-        //
-        // Building six of them (decode art / rasterise the engraved text) cost
-        // ~400 ms on the H700 and used to run on the main thread right after the
-        // first shelf frame. Do it on a low-priority worker and upload the faces
-        // when they land; the rack only needs them once the menu opens.
-        match self.spawn_plate_faces(lang) {
+        // Everything below (transfer legends, sync art, collection overlays and
+        // the rack nameplates) used to be rasterised on the main thread right
+        // after the shelf appeared: ~400 ms of dropped frames.  Build it on a
+        // low-priority worker and upload the raw faces when they land; a page
+        // opened before then draws without its texture for at most a moment.
+        match self.spawn_deferred_faces(lang) {
             Some(rx) => {
-                self.plates = Some(rx);
-                crate::boot_time::mark("plates spawned");
+                self.deferred = Some(rx);
+                crate::boot_time::mark("deferred faces spawned");
             }
             None => {
                 let root = self.session.app().root().map(Path::to_path_buf);
-                for (kind, w, h, rgba) in build_plate_faces(root, lang, slot_ui::canvas()) {
-                    let tex = compositor.create_texture(w, h, &rgba);
-                    self.session
-                        .app_mut()
-                        .set_collection_slot_back(kind, Some((tex, w, h)));
-                }
-                crate::boot_time::mark("plates");
+                let faces = build_deferred_faces(root, lang, slot_ui::canvas());
+                self.place_deferred_faces(compositor, faces);
+                crate::boot_time::mark("deferred faces");
             }
         }
         self.upload_collection_backdrops(compositor);
-        crate::boot_time::mark("deferred faces");
     }
 
     fn poll_ui_faces(&mut self, compositor: &mut Compositor) {
@@ -1402,48 +1346,92 @@ impl Frontend {
         }
     }
 
-    /// Build the six rack nameplates on a low-priority worker.
-    fn spawn_plate_faces(
+    /// Rasterise the menu/link/collection art on a low-priority worker.
+    fn spawn_deferred_faces(
         &mut self,
         lang: Language,
-    ) -> Option<std::sync::mpsc::Receiver<Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>>>
-    {
+    ) -> Option<std::sync::mpsc::Receiver<DeferredFaces>> {
         let root = self.session.app().root().map(Path::to_path_buf);
         let canvas = slot_ui::canvas();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
-            .name("slot-plates".into())
+            .name("slot-deferred".into())
             .spawn(move || {
                 #[cfg(target_os = "linux")]
                 unsafe {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
                 }
-                let _ = tx.send(build_plate_faces(root, lang, canvas));
+                let _ = tx.send(build_deferred_faces(root, lang, canvas));
             });
         match spawned {
             Ok(_) => Some(rx),
             Err(error) => {
-                eprintln!("slot: plates thread: {error}");
+                eprintln!("slot: deferred faces thread: {error}");
                 None
             }
         }
     }
 
-    /// Upload the nameplates once the worker is done; called every frame.
-    fn poll_plates(&mut self, compositor: &mut Compositor) {
-        let Some(rx) = &self.plates else {
+    /// Upload the deferred art once the worker is done; called every frame.
+    fn poll_deferred(&mut self, compositor: &mut Compositor) {
+        let Some(rx) = &self.deferred else {
             return;
         };
         let faces = match rx.try_recv() {
             Ok(faces) => faces,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.plates = None;
+                self.deferred = None;
                 return;
             }
         };
-        self.plates = None;
-        for (kind, w, h, rgba) in faces {
+        self.deferred = None;
+        self.place_deferred_faces(compositor, faces);
+        crate::boot_time::mark("deferred faces");
+    }
+
+    /// Upload the raw faces built by [`build_deferred_faces`] and hand them to
+    /// the app.  Only GL work happens here; the CPU-heavy rasterisation already
+    /// happened on the worker.
+    fn place_deferred_faces(&mut self, compositor: &mut Compositor, faces: DeferredFaces) {
+        let transfer_left = faces
+            .transfer_left
+            .iter()
+            .map(|f| (compositor.create_texture(f.w, f.h, &f.rgba), f.w))
+            .collect();
+        let transfer_right = faces
+            .transfer_right
+            .iter()
+            .map(|f| (compositor.create_texture(f.w, f.h, &f.rgba), f.w))
+            .collect();
+        self.session
+            .app_mut()
+            .set_transfer_legend_faces(transfer_left, transfer_right);
+        let sync = crate::app::SyncArt {
+            card: sync_face(compositor, faces.sync.card),
+            ring: faces.sync.ring.map(|face| sync_face(compositor, face)),
+            cloud: sync_face(compositor, faces.sync.cloud),
+            target: sync_face(compositor, faces.sync.target),
+            check: sync_face(compositor, faces.sync.check),
+            arrow_up: sync_face(compositor, faces.sync.arrow_up),
+            arrow_down: sync_face(compositor, faces.sync.arrow_down),
+            seal: sync_face(compositor, faces.sync.seal),
+            head: sync_face(compositor, faces.sync.head),
+            scan: sync_face(compositor, faces.sync.scan),
+        };
+        self.session.app_mut().set_sync_art(sync);
+        let transfer_art = crate::app::TransferArt {
+            check: sync_face(compositor, faces.transfer_art.check),
+            badge: sync_face(compositor, faces.transfer_art.badge),
+            arrow_right: sync_face(compositor, faces.transfer_art.arrow_right),
+            arrow_left: sync_face(compositor, faces.transfer_art.arrow_left),
+        };
+        self.session.app_mut().set_transfer_art(transfer_art);
+        for (kind, face) in faces.overlays {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.session.app_mut().set_collection_overlay(kind, tex);
+        }
+        for (kind, w, h, rgba) in faces.plates {
             let tex = compositor.create_texture(w, h, &rgba);
             self.session
                 .app_mut()
@@ -4262,7 +4250,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let lang = self.session.app().language();
         self.poll_label_check();
         self.poll_ui_faces(compositor);
-        self.poll_plates(compositor);
+        self.poll_deferred(compositor);
         let Some(rebuild) = &mut self.rebuild else {
             return false;
         };
@@ -4916,6 +4904,91 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
 /// 贴图尺寸取决于画布（快捷菜单卡宽按 `row_w()`、街机柜信息卡按画面比例…），
 /// 而 `slot_ui` 的画布是线程局部的——所以这里显式把画布带进来，后台线程和
 /// 主线程走同一条路，谁也不会拿到默认的 720×480。
+/// Raw faces for everything that used to be uploaded right after the first
+/// frame: transfer legends, the sync/transfer art, collection overlays and the
+/// rack nameplates.  [`build_deferred_faces`] fills this on a worker and
+/// [`Frontend::place_deferred_faces`] only uploads textures from it.
+struct DeferredFaces {
+    transfer_left: Vec<slot_ui::UndoFace>,
+    transfer_right: Vec<slot_ui::UndoFace>,
+    sync: DeferredSyncArt,
+    transfer_art: DeferredTransferArt,
+    overlays: Vec<(slot_ui::CollectionKind, slot_ui::UndoFace)>,
+    plates: Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>,
+}
+
+struct DeferredSyncArt {
+    card: slot_ui::CartFace,
+    ring: [slot_ui::CartFace; 6],
+    cloud: slot_ui::CartFace,
+    target: slot_ui::CartFace,
+    check: slot_ui::CartFace,
+    arrow_up: slot_ui::CartFace,
+    arrow_down: slot_ui::CartFace,
+    seal: slot_ui::CartFace,
+    head: slot_ui::CartFace,
+    scan: slot_ui::CartFace,
+}
+
+struct DeferredTransferArt {
+    check: slot_ui::CartFace,
+    badge: slot_ui::CartFace,
+    arrow_right: slot_ui::CartFace,
+    arrow_left: slot_ui::CartFace,
+}
+
+fn build_deferred_faces(
+    root: Option<PathBuf>,
+    lang: Language,
+    canvas: slot_ui::Canvas,
+) -> DeferredFaces {
+    slot_ui::set_canvas(canvas);
+    // The transfer room swaps the shelf hints for its own keys.
+    let transfer_left = vec![
+        hint_face("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
+        hint_face("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
+    ];
+    let transfer_right = vec![hint_face("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))];
+    let sync = DeferredSyncArt {
+        card: slot_ui::sync_card_face(),
+        ring: [
+            slot_ui::sync_ring_face(0),
+            slot_ui::sync_ring_face(1),
+            slot_ui::sync_ring_face(2),
+            slot_ui::sync_ring_face(3),
+            slot_ui::sync_ring_face(4),
+            slot_ui::sync_ring_face(5),
+        ],
+        cloud: slot_ui::cloud_face(42.0),
+        target: slot_ui::sync_target_face(),
+        check: slot_ui::sync_check_face(),
+        arrow_up: slot_ui::arrow_face(slot_ui::Arrow::Up, 12.0),
+        arrow_down: slot_ui::arrow_face(slot_ui::Arrow::Down, 12.0),
+        seal: slot_ui::sync_seal_face(),
+        head: slot_ui::sync_head_face(),
+        scan: slot_ui::sync_scan_face(),
+    };
+    let transfer_art = DeferredTransferArt {
+        check: slot_ui::transfer_docket::check_face(),
+        badge: slot_ui::transfer_docket::badge_face(),
+        arrow_right: slot_ui::transfer_docket::arrow_face(false),
+        arrow_left: slot_ui::transfer_docket::arrow_face(true),
+    };
+    let overlays = slot_ui::CollectionKind::ALL
+        .into_iter()
+        .map(|kind| (kind, slot_ui::collection_overlay_face(kind)))
+        .collect();
+    let plates = build_plate_faces(root, lang, canvas);
+    DeferredFaces {
+        transfer_left,
+        transfer_right,
+        sync,
+        transfer_art,
+        overlays,
+        plates,
+    }
+}
+
 /// Build the six rack nameplates: card art wins, then the lowest-`order`
 /// enabled plate-pack mod, then the built-in engraved plate.  Runs on the
 /// plate worker (or inline when the thread cannot start); `slot_ui`'s canvas

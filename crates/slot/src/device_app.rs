@@ -246,7 +246,6 @@ pub fn run() {
         if !deferred_faces {
             deferred_faces = true;
             frontend.upload_deferred_faces(&mut compositor);
-            slot::boot_time::mark("deferred faces done");
         }
         if full_face.is_none() {
             full_face = Some(slot::font_load::FullFace::spawn(&root));
