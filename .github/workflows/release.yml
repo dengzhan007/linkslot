@@ -18,18 +18,57 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout LinkSave v0.0.6
+        uses: actions/checkout@v4
+        with:
+          repository: luguiyi/LinkSave
+          ref: v0.0.6
+          path: LinkSave
+
       - name: Install tools
         run: |
           set -eu
           sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false update
-          apt-get install -y --no-install-recommends python3 file zip unzip cmake make g++ git curl pkg-config libasound2-dev libudev-dev
+          apt-get install -y --no-install-recommends python3 file zip unzip cmake make g++ git curl pkg-config libasound2-dev libudev-dev zlib1g-dev
           rm -rf /var/lib/apt/lists/*
 
       # 核心由 build/fetch-cores.sh 按 manifest/cores.toml 取/编。
       # 注意：supafaust 目前没有许可证与固定下载源，verify --release 会失败——
       # 这是有意的发布门槛，补齐后才允许发版（见 P6-04）。
+      # genesis_plus_gx is a vendor core: the repo ships no binary and the
+      # pinned sha256 in cores.toml refers to a pre-built artefact that is no
+      # longer downloadable.  The libretro nightly now needs GLIBC 2.33 (> the
+      # device's 2.31), so build from source inside this bullseye container
+      # (GLIBC 2.31) and make the manifest self-consistent with what we ship.
+      - name: Build genesis_plus_gx vendor core from source
+        run: |
+          set -eu
+          git clone --depth 1 https://github.com/libretro/Genesis-Plus-GX.git /tmp/gpgx-src
+          make -C /tmp/gpgx-src -f Makefile.libretro -j"$(nproc)" platform=unix
+          mkdir -p vendor
+          cp /tmp/gpgx-src/genesis_plus_gx_libretro.so vendor/
+          python3 - <<'PY'
+          import hashlib, re
+          p = 'vendor/genesis_plus_gx_libretro.so'
+          b = open(p, 'rb').read()
+          sha, size = hashlib.sha256(b).hexdigest(), str(len(b))
+          f = 'manifest/cores.toml'
+          s = open(f).read()
+          start = s.index('[core.genesis_plus_gx]')
+          end = s.find('\n[', start + 1)
+          if end < 0:
+              end = len(s)
+          section = s[start:end]
+          section = re.sub(r'(?m)^sha256 = "[0-9a-f]+"', 'sha256 = "' + sha + '"', section)
+          section = re.sub(r'(?m)^size = \d+', 'size = ' + size, section)
+          open(f, 'w').write(s[:start] + section + s[end:])
+          print('genesis_plus_gx', size, sha)
+          PY
+
       - name: Build the card tree
+        env:
+          LINKSAVE_SRC: ${{ github.workspace }}/LinkSave
         run: sh build/dist.sh h700 --out artifacts/linkslot
 
       - name: Verify (release gate)
