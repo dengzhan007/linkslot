@@ -13,7 +13,10 @@ const DEFAULT_SRC_H: u32 = 160;
 
 pub struct GamePass {
     four_pass: std::cell::OnceCell<Result<crate::four_pass::FourPass, String>>,
-    prog: gl::types::GLuint,
+    /// Compiled on the first frame that actually draws a game; the boot
+    /// compositor only shows the shelf, so this (large) shader has no business
+    /// being compiled there.
+    prog: Option<gl::types::GLuint>,
     game: gl::types::GLuint,
     src_w: u32,
     src_h: u32,
@@ -45,7 +48,6 @@ pub struct GamePass {
 
 impl GamePass {
     pub fn new(canvas: Canvas) -> Result<Self, GfxError> {
-        let prog = crate::shaders::program(RECT_VERT, GAME_FRAG)?;
         let (src_w, src_h) = (DEFAULT_SRC_W, DEFAULT_SRC_H);
         let game = crate::gl::texture(src_w, src_h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
         let paper = crate::gl::texture(
@@ -56,45 +58,22 @@ impl GamePass {
             crate::gl::gray_format(),
             Some(&[255]),
         );
-        let (u_rect, u_bright, u_uv, u_mode, u_paper_size, u_pic, u_fbo);
-        unsafe {
-            gl::UseProgram(prog);
-            gl::Uniform1i(crate::gl::uniform_location(prog, "u_game"), 0);
-            gl::Uniform2f(
-                crate::gl::uniform_location(prog, "u_src"),
-                src_w as f32,
-                src_h as f32,
-            );
-            gl::Uniform2f(
-                crate::gl::uniform_location(prog, "u_target"),
-                canvas.w() as f32,
-                canvas.h() as f32,
-            );
-            u_rect = crate::gl::uniform_location(prog, "u_rect");
-            u_bright = crate::gl::uniform_location(prog, "u_bright");
-            u_uv = crate::gl::uniform_location(prog, "u_uv");
-            gl::Uniform1i(crate::gl::uniform_location(prog, "u_paper"), 1);
-            u_mode = crate::gl::uniform_location(prog, "u_mode");
-            u_paper_size = crate::gl::uniform_location(prog, "u_paper_size");
-            u_fbo = crate::gl::uniform_location(prog, "u_fbo");
-            u_pic = crate::gl::uniform_location(prog, "u_pic");
-        }
         Ok(GamePass {
             four_pass: std::cell::OnceCell::new(),
-            prog,
+            prog: None,
             game,
             src_w,
             src_h,
             scale: crate::system::scale_for(canvas, src_w, src_h),
-            u_rect,
-            u_bright,
-            u_uv,
-            u_mode,
-            u_paper_size,
-            u_fbo,
+            u_rect: 0,
+            u_bright: 0,
+            u_uv: 0,
+            u_mode: 0,
+            u_paper_size: 0,
+            u_fbo: 0,
             fbo_scale: [1.0, 1.0],
             canvas,
-            u_pic,
+            u_pic: 0,
             pic: WHOLE_TEXTURE,
             paper,
             paper_size: 1.0,
@@ -106,6 +85,45 @@ impl GamePass {
             fit_from_picture: false,
             target: None,
         })
+    }
+
+    /// Compile the game program the first time a frame is drawn.  Failing is
+    /// not fatal: the frame is skipped and the rest of the UI keeps running.
+    fn ensure_program(&mut self) -> Option<gl::types::GLuint> {
+        if let Some(prog) = self.prog {
+            return Some(prog);
+        }
+        let prog = match crate::shaders::program(RECT_VERT, GAME_FRAG) {
+            Ok(prog) => prog,
+            Err(err) => {
+                eprintln!("slot: game pass: {err}");
+                return None;
+            }
+        };
+        unsafe {
+            gl::UseProgram(prog);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_game"), 0);
+            gl::Uniform2f(
+                crate::gl::uniform_location(prog, "u_src"),
+                self.src_w as f32,
+                self.src_h as f32,
+            );
+            gl::Uniform2f(
+                crate::gl::uniform_location(prog, "u_target"),
+                self.canvas.w() as f32,
+                self.canvas.h() as f32,
+            );
+            self.u_rect = crate::gl::uniform_location(prog, "u_rect");
+            self.u_bright = crate::gl::uniform_location(prog, "u_bright");
+            self.u_uv = crate::gl::uniform_location(prog, "u_uv");
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_paper"), 1);
+            self.u_mode = crate::gl::uniform_location(prog, "u_mode");
+            self.u_paper_size = crate::gl::uniform_location(prog, "u_paper_size");
+            self.u_fbo = crate::gl::uniform_location(prog, "u_fbo");
+            self.u_pic = crate::gl::uniform_location(prog, "u_pic");
+        }
+        self.prog = Some(prog);
+        Some(prog)
     }
 
     /// 换机种：按新画布重建游戏纹理。重复传同一尺寸是空操作，
@@ -124,13 +142,15 @@ impl GamePass {
         // four-pass 的中间帧缓冲也是按旧画布建的，必须让它下次按新尺寸重建，
         // 否则新机种会被裁进旧 FBO。
         self.four_pass = std::cell::OnceCell::new();
-        unsafe {
-            gl::UseProgram(self.prog);
-            gl::Uniform2f(
-                crate::gl::uniform_location(self.prog, "u_src"),
-                w as f32,
-                h as f32,
-            );
+        if let Some(prog) = self.prog {
+            unsafe {
+                gl::UseProgram(prog);
+                gl::Uniform2f(
+                    crate::gl::uniform_location(prog, "u_src"),
+                    w as f32,
+                    h as f32,
+                );
+            }
         }
     }
 
@@ -221,7 +241,7 @@ impl GamePass {
         }
     }
 
-    pub fn draw(&self, quad: &Quad) {
+    pub fn draw(&mut self, quad: &Quad) {
         let src = match self.effect {
             // Grid 的整像素对齐只在整数缩放时成立；分数铺满时保留整幅，
             // 否则会被整数 scale 裁掉左右边缘。
@@ -241,11 +261,11 @@ impl GamePass {
         [x, y, w, h]
     }
 
-    pub fn draw_still(&self, tex: gl::types::GLuint, quad: &Quad) {
+    pub fn draw_still(&mut self, tex: gl::types::GLuint, quad: &Quad) {
         self.draw_source(tex, quad, WHOLE_TEXTURE);
     }
 
-    fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4]) {
+    fn draw_source(&mut self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4]) {
         // GB/GBC 的帧比画面大：新画幅要按画面算目标矩形，才能保比铺满。
         let (fit_w, fit_h) = if self.fit_from_picture {
             (
@@ -283,8 +303,11 @@ impl GamePass {
                 return;
             }
         }
+        let Some(prog) = self.ensure_program() else {
+            return;
+        };
         unsafe {
-            gl::UseProgram(self.prog);
+            gl::UseProgram(prog);
             gl::Uniform4f(self.u_rect, x, y, w, h);
             gl::Uniform4f(self.u_uv, src[0], src[1], src[2], src[3]);
             gl::Uniform1f(self.u_bright, screen_brightness(self.power));
@@ -328,7 +351,9 @@ impl Drop for GamePass {
         unsafe {
             gl::DeleteTextures(1, &self.game);
             gl::DeleteTextures(1, &self.paper);
-            gl::DeleteProgram(self.prog);
+            if let Some(prog) = self.prog {
+                gl::DeleteProgram(prog);
+            }
         }
     }
 }
