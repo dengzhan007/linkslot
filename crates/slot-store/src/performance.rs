@@ -120,7 +120,7 @@ mod tests {
     fn map(entries: &[(&str, CpuPerformanceMode)]) -> BTreeMap<MachineId, CpuPerformanceMode> {
         entries
             .iter()
-            .map(|(k, v)| (MachineId(k), *v))
+            .map(|(k, v)| (MachineId(Box::leak(k.to_string().into_boxed_str())), *v))
             .collect()
     }
 
