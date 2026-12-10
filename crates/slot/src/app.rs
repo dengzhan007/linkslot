@@ -3746,7 +3746,10 @@ impl App {
         let key = root.clone();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
-            .spawn(move || scan_cached(&root).unwrap_or_default());
+            .spawn(move || {
+                crate::boot_time::mark("scan thread start");
+                scan_cached(&root).unwrap_or_default()
+            });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
         }
@@ -3811,14 +3814,18 @@ impl App {
         if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
             let _ = std::fs::read(font);
         }
+        crate::boot_time::mark("boot io: theme");
         let _ = slot_store::read_slot_state(root);
         let _ = slot_store::read_language(root);
+        crate::boot_time::mark("boot io: state");
         let _ = slot_store::read_controls(root);
         let _ = slot_store::read_shortcuts(root);
         let _ = slot_store::read_carousel(root);
+        crate::boot_time::mark("boot io: menus");
         let _ = linkcfg::read(root);
         let _ = linkcfg::read_clock_settings(root);
         let _ = linkcfg::read_link_band(root);
+        crate::boot_time::mark("boot io: link");
     }
 
     pub fn boot(root: &Path) -> Self {
