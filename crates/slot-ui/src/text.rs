@@ -4,7 +4,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
-const LABEL_TTF: &[u8] = include_bytes!("../assets/SlotSimplifiedChinese.ttf");
+/// The face the UI draws with.  This used to be the full 7.4 MB Noto face;
+/// parsing it costs ~1.7 s on the H700.  The subset (`tools/subset_font_ui.py`)
+/// keeps ASCII, GB2312 and every character the sources/translations can draw,
+/// and parses in roughly a third of the time.  A theme-pack face still
+/// overrides it at runtime.
+const LABEL_TTF: &[u8] = include_bytes!("../assets/SlotSimplifiedChinese-ui.ttf");
 
 pub struct Layout {
     pub lines: Vec<String>,
