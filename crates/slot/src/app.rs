@@ -187,6 +187,23 @@ pub fn machine_picture_rect(
     (x, top, w, h)
 }
 
+/// [`App::picture_fit`] 的纯函数版本，便于按画幅组合测试。
+fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
+    match platform {
+        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Fc | Platform::Sfc | Platform::Md => mode == VideoMode::Stretch,
+        // GBA 在 Wide 上维持 v1.1.34 的整数倍；GB/GBC 的「全屏」是保持 10:9
+        // 铺满高度——34XX（720×480）上不再把 160×144 拉成 3:2 全屏。
+        Platform::Gba => !legacy && mode == VideoMode::Stretch,
+        Platform::Gb | Platform::Gbc => mode == VideoMode::Stretch,
+    }
+}
+
+/// [`App::picture_from_picture`] 的纯函数版本。
+fn picture_from_picture_for(platform: Platform, mode: VideoMode) -> bool {
+    mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc)
+}
+
 fn picture_aspect_for(
     legacy_wide: bool,
     platform: Platform,
@@ -8194,15 +8211,11 @@ impl App {
     /// 屏幕变大而画面不变小才是这几个机型的正常观感（设计 D6）。
     /// Wide 保持 v1.1.34 的行为不变（零回归）。
     pub fn picture_fit(&self) -> bool {
-        let legacy = slot_ui::canvas().is_legacy_wide();
-        match self.platform {
-            Platform::Arcade | Platform::Neogeo => true,
-            Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
-            // GBA 与两个 Game Boy：Wide 上维持 v1.1.34 的整数倍；新画幅才铺满。
-            Platform::Gba | Platform::Gb | Platform::Gbc => {
-                !legacy && self.video_mode == VideoMode::Stretch
-            }
-        }
+        picture_fit_for(
+            slot_ui::canvas().is_legacy_wide(),
+            self.platform,
+            self.video_mode,
+        )
     }
 
     /// GB / GBC 在非 Wide 画幅上要按"裁剪后的画面"算目标矩形。
@@ -8222,17 +8235,15 @@ impl App {
 
     /// 目标矩形要不要按"裁剪后的画面"算。
     ///
-    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；新画幅上要按画面
-    ///   的尺寸铺，才能保比铺满（设计 D6-1）；
+    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；全屏（Stretch）
+    ///   按画面尺寸铺满高度，左右留黑边（Wide 上同样如此，不再拉成 3:2）；
     /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
     ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
         if self.tate() {
             return matches!(self.platform, Platform::Arcade | Platform::Neogeo);
         }
-        !slot_ui::canvas().is_legacy_wide()
-            && self.video_mode == VideoMode::Stretch
-            && matches!(self.platform, Platform::Gb | Platform::Gbc)
+        picture_from_picture_for(self.platform, self.video_mode)
     }
 
     /// Whether the frontend owns L1/R1 outright.
@@ -27842,6 +27853,28 @@ mod machine_picture_tests {
                 }
             }
         }
+    }
+
+    /// 34XX 的 720×480 上，GB 的「全屏」保持 10:9 铺满高度（左右黑边），
+    /// 不再把 160×144 的画面拉成 3:2。
+    #[test]
+    fn a_gb_full_screen_keeps_its_aspect_on_the_wide_baseline() {
+        assert!(picture_fit_for(true, Platform::Gb, VideoMode::Stretch));
+        assert!(picture_fit_for(true, Platform::Gbc, VideoMode::Stretch));
+        assert!(picture_from_picture_for(Platform::Gb, VideoMode::Stretch));
+        // 默认整数倍、以及 GBA 在 Wide 上的行为保持不变。
+        assert!(!picture_fit_for(true, Platform::Gb, VideoMode::Actual));
+        assert!(!picture_fit_for(true, Platform::Gba, VideoMode::Stretch));
+        assert!(!picture_from_picture_for(Platform::Gb, VideoMode::Actual));
+        // 新画幅本来就走铺满保比。
+        assert!(picture_fit_for(false, Platform::Gb, VideoMode::Stretch));
+
+        // 目标矩形：上下到底（y=0、h=480），左右各留约 93 px 黑边。
+        let (x, y, w, h) = slot_gfx::screen_rect_fit(Canvas::WIDE, 160, 144, 1.0);
+        assert!((y - 0.0).abs() < 1e-4, "top bar survived: {y}");
+        assert!((h - 480.0).abs() < 1e-4, "height is {h}");
+        assert!((w - 480.0 * 160.0 / 144.0).abs() < 0.01, "width is {w}");
+        assert!((x - (720.0 - w) / 2.0).abs() < 0.01, "left bar is {x}");
     }
 }
 
