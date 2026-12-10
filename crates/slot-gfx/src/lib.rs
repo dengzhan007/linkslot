@@ -26,7 +26,7 @@ pub use boot_mark::set_boot_hook;
 pub use canvas::{Canvas, Class};
 pub use draw::{Draw, TexId};
 #[cfg(unix)]
-pub use fbdev::FbdevSurface;
+pub use fbdev::{EglLibs, FbdevSurface};
 pub use fbo::{canvas_size, canvas_size_wide, Compositor, BACKDROP};
 pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
 #[cfg(target_os = "macos")]

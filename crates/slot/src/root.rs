@@ -65,6 +65,22 @@ pub const DIRS: [&str; 52] = [
 ];
 
 pub fn ensure(root: &Path) {
+    warm(root);
+    // Warm the engine capability probe off the render thread so the first sync
+    // can decide instantly whether the card still has a pre-0.0.3 engine.
+    let warm = root.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("slot-engine-probe".into())
+        .spawn(move || crate::sync_engine::warm(&warm));
+}
+
+/// The filesystem half of [`ensure`]: create the card directories, move legacy
+/// config and migrate legacy mods.
+///
+/// Split out so the boot path can warm these entries while the GPU libraries
+/// are still being loaded; [`ensure`] repeats it later (every step is
+/// idempotent) and adds the engine probe.
+pub fn warm(root: &Path) {
     for sub in DIRS {
         let _ = std::fs::create_dir_all(root.join(sub));
     }
@@ -76,12 +92,6 @@ pub fn ensure(root: &Path) {
     if let Some(note) = crate::linkcfg::ensure_engine_defaults(root) {
         eprintln!("slot: config: {note}");
     }
-    // Warm the engine capability probe off the render thread so the first sync
-    // can decide instantly whether the card still has a pre-0.0.3 engine.
-    let warm = root.to_path_buf();
-    let _ = std::thread::Builder::new()
-        .name("slot-engine-probe".into())
-        .spawn(move || crate::sync_engine::warm(&warm));
     match slot_mods::migrate_legacy_mods(root) {
         Ok(0) => {}
         Ok(moved) => eprintln!("slot: mods: migrated {moved} legacy entr{}", if moved == 1 { "y" } else { "ies" }),

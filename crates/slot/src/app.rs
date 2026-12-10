@@ -3756,6 +3756,30 @@ impl App {
         }
     }
 
+    /// Warm the card reads the visible boot path needs later.
+    ///
+    /// Runs while the GPU libraries are still being loaded; every call is a
+    /// plain read whose result is dropped, so the later `App::boot` sees the
+    /// files in the OS cache instead of on the SD card.
+    pub fn prefetch_boot_io(root: &Path) {
+        let pack = crate::theme_pack::active(root);
+        let _ = match pack.as_ref() {
+            Some(pack) => pack.theme(root),
+            None => Theme::read(root),
+        };
+        if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
+            let _ = std::fs::read(font);
+        }
+        let _ = slot_store::read_slot_state(root);
+        let _ = slot_store::read_language(root);
+        let _ = slot_store::read_controls(root);
+        let _ = slot_store::read_shortcuts(root);
+        let _ = slot_store::read_carousel(root);
+        let _ = linkcfg::read(root);
+        let _ = linkcfg::read_clock_settings(root);
+        let _ = linkcfg::read_link_band(root);
+    }
+
     pub fn boot(root: &Path) -> Self {
         crate::root::ensure(root);
         let purged = crate::root::purge_legacy_carts(root);

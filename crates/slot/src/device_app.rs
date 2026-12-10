@@ -63,9 +63,43 @@ impl Pacer {
     }
 }
 
+/// Open the framebuffer surface, reusing the GPU libraries the worker loaded.
+/// A failed worker falls back to loading on the main thread so a dlopen hiccup
+/// never costs the boot.
+fn open_surface(
+    egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
+) -> Option<FbdevSurface> {
+    if let Some(handle) = egl_libs {
+        match handle.join() {
+            Ok(Ok(libs)) => match FbdevSurface::new_with_libs(libs) {
+                Ok(surface) => return Some(surface),
+                Err(e) => {
+                    eprintln!("slot: {e}");
+                    return None;
+                }
+            },
+            Ok(Err(e)) => eprintln!("slot: egl libs: {e}"),
+            Err(_) => eprintln!("slot: egl libs: worker panicked"),
+        }
+    }
+    match FbdevSurface::new() {
+        Ok(surface) => Some(surface),
+        Err(e) => {
+            eprintln!("slot: {e}");
+            None
+        }
+    }
+}
+
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
+    // GPU 用户态库的装载（dlopen，H700 上约 0.8 s）放后台；主线程先用这段
+    // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
+    let egl_libs = std::thread::Builder::new()
+        .name("slot-egl-libs".into())
+        .spawn(slot_gfx::EglLibs::load)
+        .ok();
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
         .spawn(|| {
@@ -76,13 +110,11 @@ pub fn run() {
         .name("slot-audio-open".into())
         .spawn(slot::audio::opened_sink);
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    slot::root::warm(&root);
+    slot::app::App::prefetch_boot_io(&root);
     slot::app::App::prefetch_scan_async(root.clone());
-    let mut surface = match FbdevSurface::new() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("slot: {e}");
-            return;
-        }
+    let Some(mut surface) = open_surface(egl_libs) else {
+        return;
     };
     slot::boot_time::mark("surface");
     let panel = surface.window_size();
