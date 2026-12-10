@@ -2,6 +2,7 @@
 
 ## 未发布（随下次构建）
 
+- **Web 街机 / NeoGeo 遮罩上传**：设置页从 v1.2.6 起就为装了街机平台包的卡列出 ARCADE / NEOGEO 子 tab 和上传入口，但 `/api/masks` 的写接口只认六台内置主机——选图、保存会报「不支持的机种」，入口在、功能不通。现在这两台和六台主机一样能传、能列、能删，写进设备端扫描的 `Overlay/ARCADE`、`Overlay/NEOGEO`；列表里的「已选中」也改读 `slot.state` 的 `arcade_mask` / `neogeo_mask`。没装平台包时返回「未安装街机平台包」，和机种列表同一道门。
 - **开机提速（阶段 1）**：GB/GBC 卡带外壳改成首次画到才读 ROM——此前开机给全卡 273 张 GB/GBC 逐张打开读 CGB 字节，实测约 295 ms；菜单/联机/收藏页才用得到的贴图（collection plates、同步/传输图、收藏遮罩）挪到首帧上屏后补齐，约 -250 ms；启动日志恢复 git stamp（改用 `SLOT_GIT_HASH`）；首帧链上新增 `first advance` / `first render` / `deferred faces` 探针。
 - **开机提速（阶段 1 补充）**：字形光栅化加缓存（同一字符/字号只算一次，菜单贴图烘焙与首屏 legend 共用）；菜单贴图后台线程在 Linux 上降 nice，把 CPU 让给启动关键路径；合成器新增 `compositor shaders / fbo / game pass / sprites` 分段 mark，首屏贴图新增 `boot faces: hud / legends / backdrop`，用来拆剩下的 359 ms 和 156 ms。
 - **开机提速（字体子集，O8 第一步）**：UI 标签字体从完整 Noto Sans SC（7.4 MB / 21,600 字形）换成构建期子集（2.1 MB / 6,929 字形：ASCII + GB2312 + 源码与翻译里出现的字符），H700 上解析约从 1.76 s 降到 0.5 s 量级，二进制也小了 5.4 MB；渲染输出不变（golden 面哈希一致）。完整字体仍留在仓库作为子集源，可用 `python tools/subset_font_ui.py` 重新生成；主题包字体照旧覆盖。超出 GB2312 且不在源码里的生僻字（少数繁体/日文汉字、攻略 TXT 里的罕见字）不再有字形，遇到时重跑子集或装主题字体。
