@@ -3744,14 +3744,22 @@ impl App {
             return;
         }
         let key = root.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
+                let _ = started_tx.send(());
                 scan_cached(&root).unwrap_or_default()
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
+            // The scan thread must win the race for the SD card and CPU: the
+            // main thread's warm + boot reads would otherwise queue its first
+            // page faults behind them (dev-004 measured the scan starting
+            // ~550 ms late, which put the ~130 ms wait back on `App::boot`).
+            // Wait for its first line, but never longer than the EGL load.
+            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(250));
         }
     }
 
