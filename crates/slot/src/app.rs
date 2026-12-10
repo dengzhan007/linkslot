@@ -11570,10 +11570,17 @@ impl App {
     /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
-        match self.utility {
+        let base = match self.utility {
             Some((0, _)) => 7,
             Some((ACHIEVEMENTS_PAGE, _)) => 5,
             _ => 6,
+        };
+        // 方屏（720×720）比 Wide 高 240 px：一页多放 4 行，列表在 UI 侧按画布
+        // 拉伸行高，页脚上方就不会空出一大块。
+        if slot_ui::out_h() > 520 {
+            base + 4
+        } else {
+            base
         }
     }
 

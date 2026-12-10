@@ -1005,18 +1005,24 @@ pub fn panel_with_limit(
     }
     let rows_per_page = rows_per_page.max(1);
     let compact = rows_per_page > LIST_ROWS;
-    let (row_h, row_gap) = if compact {
+    // 高画布上把显示的每一行拉伸到铺满标题与页脚之间的可用高度（Wide / 640
+    // 上仍是原来的 40 / 34 行高，逐像素不变）。
+    let tall = out_h() > 520;
+    let list_top = ROW_TOP;
+    let shown = rows.len().min(rows_per_page).max(1);
+    let (row_h, row_gap) = if tall {
+        let gap = 6.0;
+        // 页码行（24）和它的间距也要留在列表下面。
+        let avail = hint_y() - 8.0 - list_top - 36.0;
+        let n = shown as f32;
+        let h = ((avail - gap * (n - 1.0)) / n).floor().clamp(34.0, 84.0);
+        (h, gap)
+    } else if compact {
         (34.0, 4.0)
     } else {
         (ROW_H, ROW_GAP)
     };
-    // 高画布上把列表块在标题与页脚之间居中（Wide/640 上偏移为 0，逐像素不变）。
-    let shown = rows.len().min(rows_per_page).max(1);
     let block_h = shown as f32 * (row_h + row_gap) - row_gap;
-    // 列表贴着标题往下排（三种画布一致）；多出来的高度留给底部，而不是把列表
-    // 垂直居中——那样标题和第一行之间会空出一大块。
-    let tall = out_h() > 520;
-    let list_top = ROW_TOP;
     let start = selected / rows_per_page * rows_per_page;
     for (i, text) in rows.iter().enumerate().skip(start).take(rows_per_page) {
         let row = i - start;
@@ -1671,6 +1677,35 @@ mod tests {
         let empty: [String; 0] = [];
         let blank = panel("存档相册", &empty, 0, Language::ZhCn);
         assert_eq!(blank.rgba.len(), (720 * 480 * 4) as usize);
+    }
+
+    /// 方屏上 7 行菜单把选中卡铺到页脚上方；Wide 的行高保持原值。
+    #[test]
+    fn the_square_panel_stretches_its_rows_to_the_footer() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        let rows: Vec<String> = (0..7).map(|i| format!("菜单 {i}")).collect();
+        with_canvas(Canvas::SQUARE, || {
+            let face = panel_with_limit("游戏菜单", &rows, 6, 7, Language::ZhCn);
+            assert_eq!(face.h, 720);
+            assert!(
+                white_pixels_below(&face, 500) > 0,
+                "the last row was not stretched down the page"
+            );
+            assert_eq!(
+                white_pixels_below(&face, 620),
+                0,
+                "the selected card runs into the page label"
+            );
+        });
+        with_canvas(Canvas::WIDE, || {
+            let face = panel_with_limit("游戏菜单", &rows, 6, 7, Language::ZhCn);
+            assert_eq!(
+                white_pixels_below(&face, 380),
+                0,
+                "the Wide row pitch moved"
+            );
+        });
     }
 
     #[test]
