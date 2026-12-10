@@ -5,6 +5,7 @@ Usage:
     python3 tools/boot-report.py linkSlot/Logs/slot.log
     python3 tools/boot-report.py rg34xx_20261210235847_log.zip      # slot.log + startup trace
     python3 tools/boot-report.py slot.log --baseline old-slot.log    # deltas for shared phases
+    python3 tools/boot-report.py rg34xx_log.zip --all                # both boots in the zip
 
 The script is read-only and only understands the lines the boot code writes:
 `slot: boot: <phase> at <ms> ms (uptime <s>s)` plus a few scan/cache/font
@@ -40,13 +41,13 @@ def zip_entry(path: Path, names: tuple[str, ...]) -> str | None:
     return None
 
 
-def log_text(path: Path) -> str:
+def log_text(path: Path, name: str = "slot.log") -> str:
     if path.suffix.lower() == ".zip":
-        text = zip_entry(
-            path, ("linkSlot/Logs/slot.log", "slot.log")
-        )
+        text = zip_entry(path, (f"linkSlot/Logs/{name}", name))
         if text is None:
-            raise SystemExit(f"{path}: no linkSlot/Logs/slot.log inside")
+            if name == "slot.log":
+                raise SystemExit(f"{path}: no linkSlot/Logs/slot.log inside")
+            return ""
         return text
     return path.read_text(encoding="utf-8", errors="replace")
 
@@ -113,12 +114,16 @@ GAPS = [
 ]
 
 
-def print_timeline(path: Path, baseline: Path | None) -> None:
-    text = log_text(path)
+def print_timeline(path: Path, baseline: Path | None, name: str = "slot.log") -> None:
+    text = log_text(path, name)
+    if not text:
+        return
     marks, notes = parse(text)
     if not marks:
-        raise SystemExit(f"{path}: no boot marks found")
-    print(f"# {path.name}")
+        if name == "slot.log":
+            raise SystemExit(f"{path}: no boot marks found")
+        return
+    print(f"# {path.name} ({name})")
     for note in notes:
         print(f"# {note}")
     print(f"{'phase':38s} {'app ms':>10s} {'kernel s':>10s}")
@@ -169,10 +174,15 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Print a linkSlot boot timeline.")
     parser.add_argument("log", type=Path)
     parser.add_argument("--baseline", type=Path, default=None)
+    parser.add_argument(
+        "--all", action="store_true", help="also print slot.log.1 from a log zip"
+    )
     args = parser.parse_args(argv[1:])
     if not args.log.exists():
         raise SystemExit(f"error: {args.log} does not exist")
     print_timeline(args.log, args.baseline)
+    if args.all and args.log.suffix.lower() == ".zip":
+        print_timeline(args.log, None, "slot.log.1")
     print_startup(args.log)
     return 0
 
