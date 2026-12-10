@@ -45,6 +45,7 @@ static LOGGED: AtomicBool = AtomicBool::new(false);
 /// Point the cache at a writable card directory.  Host builds never call this,
 /// so they keep compiling every program as before.
 pub fn set_program_cache(dir: PathBuf) {
+    eprintln!("slot: gl cache: dir {}", dir.display());
     let _ = CACHE_DIR.set(Some(dir));
 }
 
@@ -117,7 +118,14 @@ pub(crate) fn load(vert: &str, frag: &str) -> Option<gl::types::GLuint> {
     if !extension_available() {
         return None;
     }
-    let bytes = std::fs::read(path_for(dir, key(&binary.driver, vert, frag))).ok()?;
+    let key = key(&binary.driver, vert, frag);
+    let bytes = match std::fs::read(path_for(dir, key)) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            eprintln!("slot: gl cache: miss {key:016x}");
+            return None;
+        }
+    };
     let (format, data) = bytes.split_first_chunk::<4>()?;
     let format = u32::from_le_bytes(*format);
     unsafe {
@@ -132,8 +140,10 @@ pub(crate) fn load(vert: &str, frag: &str) -> Option<gl::types::GLuint> {
         gl::GetProgramiv(program, gl::LINK_STATUS, &mut ok);
         if ok == 0 {
             gl::DeleteProgram(program);
+            eprintln!("slot: gl cache: reject {key:016x}");
             return None;
         }
+        eprintln!("slot: gl cache: hit {key:016x}");
         Some(program)
     }
 }
@@ -175,7 +185,10 @@ pub(crate) fn save(program: gl::types::GLuint, vert: &str, frag: &str) {
         let _ = std::fs::create_dir_all(dir);
         let tmp = dir.join(format!("{key:016x}.tmp"));
         if std::fs::write(&tmp, &out).is_ok() {
-            let _ = std::fs::rename(&tmp, path_for(dir, key));
+            match std::fs::rename(&tmp, path_for(dir, key)) {
+                Ok(()) => eprintln!("slot: gl cache: save {key:016x}"),
+                Err(error) => eprintln!("slot: gl cache: save {key:016x}: {error}"),
+            }
         }
     }
 }

@@ -203,6 +203,9 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
+    /// The six rack nameplates are built off the boot path; the main thread
+    /// only uploads them once the worker is done.
+    plates: Option<std::sync::mpsc::Receiver<Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>>>,
     /// Which language the on-screen menu textures are in.
     faces_lang: FacesLang,
     rebuild_faces: RebuildFaces,
@@ -465,6 +468,7 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
+            plates: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
             link_art: LinkArtBuilder::spawn(lang),
@@ -1299,48 +1303,27 @@ impl Frontend {
         // when the card supplies it, and a built-in plate otherwise. The plate
         // sits behind the cart inside the slot; the full-screen wall stays the
         // card's wallpaper.
-        let root = self.session.app().root().map(Path::to_path_buf);
-        let carts_dir = root.as_ref().map(|root| root.join("System/linkSlot/assets/carts"));
-        // A "plate pack" mod can ship `slot_back_<machine>.png` in its own
-        // directory. Card art wins, then the lowest-`order` enabled mod that
-        // has the file, then the built-in engraved plate.
-        let plate_mods: Vec<PathBuf> = root
-            .as_deref()
-            .map(|root| {
-                let mut mods = slot_mods::list(root).unwrap_or_default();
-                mods.retain(|entry| entry.enabled && entry.error.is_none());
-                mods.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-                mods.into_iter()
-                    .map(|entry| root.join("linkSlot/mods").join(entry.id))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for kind in slot_ui::CollectionKind::ALL {
-            let file = kind.slot_back_file();
-            let card_art = carts_dir
-                .as_deref()
-                .and_then(|dir| slot_ui::decode(&dir.join(file)))
-                .or_else(|| {
-                    plate_mods
-                        .iter()
-                        .find_map(|dir| slot_ui::decode(&dir.join(file)))
-                });
-            let (rgba, w, h) = match card_art {
-                Some((rgba, w, h)) => {
-                    let face = slot_ui::slot_plate_from_art(&rgba, w, h);
-                    (face.rgba, face.w, face.h)
+        //
+        // Building six of them (decode art / rasterise the engraved text) cost
+        // ~400 ms on the H700 and used to run on the main thread right after the
+        // first shelf frame. Do it on a low-priority worker and upload the faces
+        // when they land; the rack only needs them once the menu opens.
+        match self.spawn_plate_faces(lang) {
+            Some(rx) => {
+                self.plates = Some(rx);
+                crate::boot_time::mark("plates spawned");
+            }
+            None => {
+                let root = self.session.app().root().map(Path::to_path_buf);
+                for (kind, w, h, rgba) in build_plate_faces(root, lang, slot_ui::canvas()) {
+                    let tex = compositor.create_texture(w, h, &rgba);
+                    self.session
+                        .app_mut()
+                        .set_collection_slot_back(kind, Some((tex, w, h)));
                 }
-                None => {
-                    let face = slot_ui::collection_plate_face(kind, lang);
-                    (face.rgba, face.w, face.h)
-                }
-            };
-            let tex = compositor.create_texture(w, h, &rgba);
-            self.session
-                .app_mut()
-                .set_collection_slot_back(kind, Some((tex, w, h)));
+                crate::boot_time::mark("plates");
+            }
         }
-        crate::boot_time::mark("plates");
         self.upload_collection_backdrops(compositor);
         crate::boot_time::mark("deferred faces");
     }
@@ -1417,6 +1400,56 @@ impl Frontend {
                 None
             }
         }
+    }
+
+    /// Build the six rack nameplates on a low-priority worker.
+    fn spawn_plate_faces(
+        &mut self,
+        lang: Language,
+    ) -> Option<std::sync::mpsc::Receiver<Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>>>
+    {
+        let root = self.session.app().root().map(Path::to_path_buf);
+        let canvas = slot_ui::canvas();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-plates".into())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                let _ = tx.send(build_plate_faces(root, lang, canvas));
+            });
+        match spawned {
+            Ok(_) => Some(rx),
+            Err(error) => {
+                eprintln!("slot: plates thread: {error}");
+                None
+            }
+        }
+    }
+
+    /// Upload the nameplates once the worker is done; called every frame.
+    fn poll_plates(&mut self, compositor: &mut Compositor) {
+        let Some(rx) = &self.plates else {
+            return;
+        };
+        let faces = match rx.try_recv() {
+            Ok(faces) => faces,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.plates = None;
+                return;
+            }
+        };
+        self.plates = None;
+        for (kind, w, h, rgba) in faces {
+            let tex = compositor.create_texture(w, h, &rgba);
+            self.session
+                .app_mut()
+                .set_collection_slot_back(kind, Some((tex, w, h)));
+        }
+        crate::boot_time::mark("plates");
     }
 
     fn place_ui_faces(&mut self, compositor: &mut Compositor, faces: UiFaces) {
@@ -4229,6 +4262,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let lang = self.session.app().language();
         self.poll_label_check();
         self.poll_ui_faces(compositor);
+        self.poll_plates(compositor);
         let Some(rebuild) = &mut self.rebuild else {
             return false;
         };
@@ -4882,6 +4916,56 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
 /// 贴图尺寸取决于画布（快捷菜单卡宽按 `row_w()`、街机柜信息卡按画面比例…），
 /// 而 `slot_ui` 的画布是线程局部的——所以这里显式把画布带进来，后台线程和
 /// 主线程走同一条路，谁也不会拿到默认的 720×480。
+/// Build the six rack nameplates: card art wins, then the lowest-`order`
+/// enabled plate-pack mod, then the built-in engraved plate.  Runs on the
+/// plate worker (or inline when the thread cannot start); `slot_ui`'s canvas
+/// is thread-local, so pass it in.
+fn build_plate_faces(
+    root: Option<PathBuf>,
+    lang: Language,
+    canvas: slot_ui::Canvas,
+) -> Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)> {
+    slot_ui::set_canvas(canvas);
+    let carts_dir = root
+        .as_deref()
+        .map(|root| root.join("System/linkSlot/assets/carts"));
+    let plate_mods: Vec<PathBuf> = root
+        .as_deref()
+        .map(|root| {
+            let mut mods = slot_mods::list(root).unwrap_or_default();
+            mods.retain(|entry| entry.enabled && entry.error.is_none());
+            mods.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+            mods.into_iter()
+                .map(|entry| root.join("linkSlot/mods").join(entry.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut faces = Vec::with_capacity(slot_ui::CollectionKind::ALL.len());
+    for kind in slot_ui::CollectionKind::ALL {
+        let file = kind.slot_back_file();
+        let card_art = carts_dir
+            .as_deref()
+            .and_then(|dir| slot_ui::decode(&dir.join(file)))
+            .or_else(|| {
+                plate_mods
+                    .iter()
+                    .find_map(|dir| slot_ui::decode(&dir.join(file)))
+            });
+        let (rgba, w, h) = match card_art {
+            Some((rgba, w, h)) => {
+                let face = slot_ui::slot_plate_from_art(&rgba, w, h);
+                (face.rgba, face.w, face.h)
+            }
+            None => {
+                let face = slot_ui::collection_plate_face(kind, lang);
+                (face.rgba, face.w, face.h)
+            }
+        };
+        faces.push((kind, w, h, rgba));
+    }
+    faces
+}
+
 fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
     slot_ui::set_canvas(canvas);
     let faces = UiFaces::build(lang);

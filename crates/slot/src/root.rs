@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHELL};
@@ -81,8 +83,25 @@ pub fn ensure(root: &Path) {
 /// are still being loaded; [`ensure`] repeats it later (every step is
 /// idempotent) and adds the engine probe.
 pub fn warm(root: &Path) {
+    // 卡上通常已经有整套目录骨架。对已存在的路径调用 `create_dir_all` 会在冷
+    // 缓存上逐级 stat（52 个目录在 H700 上实测约 0.7 s），所以每个父目录只列
+    // 一次目录项，只补真正缺的子目录。
+    let mut listings: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
     for sub in DIRS {
-        let _ = std::fs::create_dir_all(root.join(sub));
+        let path = root.join(sub);
+        let Some(name) = path.file_name().map(OsString::from) else {
+            continue;
+        };
+        let parent = path.parent().unwrap_or(root).to_path_buf();
+        let children = listings.entry(parent.clone()).or_insert_with(|| {
+            std::fs::read_dir(&parent)
+                .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+                .unwrap_or_default()
+        });
+        if !children.contains(&name) {
+            let _ = std::fs::create_dir_all(&path);
+            children.insert(name);
+        }
     }
     if let Err(e) = slot_store::move_config(root) {
         eprintln!("slot: config: {e}");

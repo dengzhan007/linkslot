@@ -109,11 +109,17 @@ pub fn run() {
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    slot::boot_time::mark("warm start");
     slot::root::warm(&root);
+    slot::boot_time::mark("warm done");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
-    slot::app::App::prefetch_boot_io(&root);
+    // 扫描是最长的一条卡 I/O：先把它发出去，再预热 App::boot 要读的配置。
+    // 两件事都落在 EGL 装载的窗口里，扫描也不会再卡在 App::boot 的 join 上。
     slot::app::App::prefetch_scan_async(root.clone());
+    slot::boot_time::mark("scan prefetch");
+    slot::app::App::prefetch_boot_io(&root);
+    slot::boot_time::mark("boot io done");
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
