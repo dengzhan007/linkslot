@@ -52,6 +52,11 @@ pub fn label_font() -> Option<&'static Font> {
     if let Some(font) = PACK_FONT.get() {
         return Some(font);
     }
+    // The card's full face, when it finished loading in the background, has
+    // every glyph the subset left out; it renders the same design.
+    if let Some(font) = FULL_FONT.get() {
+        return Some(font);
+    }
     static FONT: OnceLock<Option<Font>> = OnceLock::new();
     FONT.get_or_init(|| {
         eprintln!("slot: font: loading Chinese subset ({} bytes)", LABEL_TTF.len());
@@ -64,6 +69,49 @@ pub fn label_font() -> Option<&'static Font> {
         result.ok()
     })
         .as_ref()
+}
+
+/// The full face from the card, once it has loaded in the background.
+static FULL_FONT: OnceLock<Font> = OnceLock::new();
+
+/// Install the full face read from the card.
+///
+/// The boot path only parses the embedded subset; this runs on a worker after
+/// the first frame and, once installed, every face built from then on uses the
+/// full glyph set.  Faces built earlier are rebuilt by the caller (cart labels
+/// are regenerated, cached text textures dropped).  A bad file leaves the
+/// subset in place.
+pub fn install_full_font(bytes: Vec<u8>) -> bool {
+    if FULL_FONT.get().is_some() {
+        return false;
+    }
+    let settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
+    let font = match Font::from_bytes(bytes, settings) {
+        Ok(font) => font,
+        Err(error) => {
+            eprintln!("slot: font: full face rejected: {error}");
+            return false;
+        }
+    };
+    if FULL_FONT.set(font).is_err() {
+        return false;
+    }
+    // Faces already rasterising with the subset may have inserted glyphs under
+    // the old key; retire them now that new faces can see the full face.
+    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    if let Some(cache) = GLYPHS.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    eprintln!("slot: font: full face installed");
+    true
+}
+
+/// Whether the card's full face has taken over from the boot subset.
+pub fn full_face_loaded() -> bool {
+    FULL_FONT.get().is_some()
 }
 
 /// A rasterised glyph: metrics plus the coverage bitmap.

@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
@@ -195,6 +197,10 @@ pub fn run() {
     let mut deferred_faces = false;
     let mut first_advance = true;
     let mut first_render = true;
+    // The full face ships on the card; parse it once the first frame is up so
+    // the boot path only ever pays for the embedded subset.
+    let full_font_done = Arc::new(AtomicBool::new(false));
+    let mut full_font_started = false;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     loop {
         pacer.wait();
@@ -238,6 +244,34 @@ pub fn run() {
             deferred_faces = true;
             frontend.upload_deferred_faces(&mut compositor);
             slot::boot_time::mark("deferred faces done");
+        }
+        if !full_font_started {
+            full_font_started = true;
+            let root = root.clone();
+            let done = full_font_done.clone();
+            let _ = std::thread::Builder::new()
+                .name("slot-full-font".into())
+                .spawn(move || {
+                    #[cfg(target_os = "linux")]
+                    unsafe {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    }
+                    let path =
+                        root.join("System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf");
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            if slot_ui::install_full_font(bytes) {
+                                done.store(true, Ordering::Release);
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("slot: font: full face: {}: {error}", path.display())
+                        }
+                    }
+                });
+        }
+        if full_font_done.swap(false, Ordering::AcqRel) {
+            frontend.on_font_changed(&mut compositor);
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);

@@ -392,6 +392,10 @@ run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
+# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的子集。
+run mkdir -p "$OUT/System/linkSlot/assets/fonts"
+run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
+	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
 run mkdir -p "$OUT/linkSlot/Config" "$OUT/linkSlot/mods"
 if [ -d "$ROOT/card/linkSlot" ]; then
 	run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"

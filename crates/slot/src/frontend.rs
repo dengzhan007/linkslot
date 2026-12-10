@@ -1013,6 +1013,64 @@ impl Frontend {
         }
     }
 
+    /// The card's full face finished loading after boot: drop the cached text
+    /// textures so they are rasterised again with it, and retire the cart
+    /// faces (a game name may use glyphs the boot subset did not have).
+    pub fn on_font_changed(&mut self, compositor: &mut Compositor) {
+        fn drop_tex(compositor: &mut Compositor, tex: &mut Option<TexId>) {
+            if let Some(tex) = tex.take() {
+                compositor.delete_texture(tex);
+            }
+        }
+        drop_tex(compositor, &mut self.utility_tex);
+        self.utility_shown = None;
+        drop_tex(compositor, &mut self.notice_tex);
+        self.notice_shown = None;
+        drop_tex(compositor, &mut self.guide_tex);
+        self.guide_shown = None;
+        drop_tex(compositor, &mut self.hold_tex);
+        drop_tex(compositor, &mut self.nav_title);
+        self.nav_title_shown.clear();
+        drop_tex(compositor, &mut self.shelf_title_tex);
+        self.shelf_title_shown = None;
+        for tex in &mut self.quick_mods_texs {
+            drop_tex(compositor, tex);
+        }
+        for pair in &mut self.quick_chord_texs {
+            for tex in pair {
+                drop_tex(compositor, tex);
+            }
+        }
+        for tex in &mut self.quick_version_texs {
+            drop_tex(compositor, tex);
+        }
+        drop_tex(compositor, &mut self.folder_tex);
+        self.folder_shown = None;
+        drop_tex(compositor, &mut self.folder_prev_tex);
+        self.folder_prev_shown = None;
+        drop_tex(compositor, &mut self.transfer_header_tex);
+        self.transfer_header_shown = None;
+        drop_tex(compositor, &mut self.folder_hold_tex);
+        self.folder_hold_lang = None;
+        for tex in self.polaroid_texes.drain(..) {
+            compositor.delete_texture(tex);
+        }
+        drop_tex(compositor, &mut self.title_tex);
+        drop_tex(compositor, &mut self.core_board_tex);
+        drop_tex(compositor, &mut self.core_lid_tex);
+        drop_tex(compositor, &mut self.core_picker_title_tex);
+        self.core_picker_title_lang = None;
+        for (tex, _, _) in self.front_deck_texs.drain(..) {
+            compositor.delete_texture(tex);
+        }
+        if let Some((tex, _, _)) = self.front_deck_title.take() {
+            compositor.delete_texture(tex);
+        }
+        self.front_deck_shown = None;
+        self.session.app_mut().invalidate_cart_faces();
+        crate::boot_time::mark("font switched");
+    }
+
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
         Self::upload_paper(compositor);

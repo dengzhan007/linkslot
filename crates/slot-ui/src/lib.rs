@@ -58,7 +58,7 @@ pub mod sync_menu;
 pub mod sync_overlay;
 mod sync_stage;
 pub mod text;
-pub use text::install_font;
+pub use text::{full_face_loaded, install_font, install_full_font};
 mod theme;
 mod toast;
 pub mod transfer_docket;

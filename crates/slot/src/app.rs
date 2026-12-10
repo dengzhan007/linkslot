@@ -7816,7 +7816,7 @@ impl App {
         std::mem::take(&mut self.invalidated_faces)
     }
 
-    fn invalidate_cart_faces(&mut self) {
+    pub(crate) fn invalidate_cart_faces(&mut self) {
         self.face_generation = self.face_generation.wrapping_add(1);
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
