@@ -114,12 +114,10 @@ pub fn run() {
     slot::boot_time::mark("warm done");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
-    // 扫描是最长的一条卡 I/O：先把它发出去，再预热 App::boot 要读的配置。
-    // 两件事都落在 EGL 装载的窗口里，扫描也不会再卡在 App::boot 的 join 上。
-    slot::app::App::prefetch_scan_async(root.clone());
-    slot::boot_time::mark("scan prefetch");
-    slot::app::App::prefetch_boot_io(&root);
-    slot::boot_time::mark("boot io done");
+    // 启动读取和扫描放同一个后台线程（读先、扫描后），避免两者抢 SD 卡；
+    // 两者都落在 EGL 装载的窗口里，扫描也不会再卡在 App::boot 的 join 上。
+    slot::app::App::prefetch_boot_async(root.clone());
+    slot::boot_time::mark("boot prefetch");
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };

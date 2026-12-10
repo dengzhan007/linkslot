@@ -3735,6 +3735,32 @@ impl App {
         }
     }
 
+    /// Warm the files `App::boot` reads and scan the card on one worker.
+    ///
+    /// The scan and the boot-I/O reads used to run on two threads.  Both hit the
+    /// SD card, so the ~225 ms of reads stretched the scan's cache-load phase and
+    /// the shelf waited ~130 ms for the scan.  On one thread the reads finish
+    /// before the scan starts, and the scan only competes with the EGL/font work
+    /// (different devices / CPU), so it lands before `App::boot` asks for it.
+    pub fn prefetch_boot_async(root: PathBuf) {
+        let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
+        let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let key = root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-scan".into())
+            .spawn(move || {
+                Self::prefetch_boot_io(&root);
+                crate::boot_time::mark("boot io done");
+                scan_cached(&root).unwrap_or_default()
+            });
+        if let Ok(handle) = spawned {
+            *slot = Some((key, handle));
+        }
+    }
+
     /// Take (and join) the prefetched scan, if it was for this root.
     fn take_prefetched_scan(root: &Path) -> Option<Vec<Cart>> {
         let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
@@ -20670,6 +20696,9 @@ impl App {
             h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
+        // Everything above the full-screen background is the 480-tall link
+        // composition; the tail of this function shifts it as one block.
+        let content_start = out.len();
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -20850,6 +20879,14 @@ impl App {
                 alpha: 1.0,
             });
             x += (seen(w) + LINK_LEGEND_GAP).round();
+        }
+        // 方屏上整块联机构图（状态条 / 标题 / 插画 / 图例）垂直居中；
+        // Wide 和 640×480 上偏移为 0，逐像素不变。
+        let oy = slot_ui::tall_offset();
+        if oy != 0.0 {
+            for draw in &mut out[content_start..] {
+                *draw = shifted_draw(*draw, oy);
+            }
         }
     }
 
@@ -32564,5 +32601,24 @@ mod library_rescan_tests {
             slot_store::rescan_requested(dir.path()),
             "confirming the dialog did not write the marker"
         );
+    }
+}
+
+#[cfg(test)]
+mod boot_prefetch_tests {
+    use super::*;
+
+    #[test]
+    fn prefetch_boot_async_warms_reads_then_scans() {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-boot-prefetch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Games")).expect("games dir");
+        App::prefetch_boot_async(dir.clone());
+        let carts = App::take_prefetched_scan(&dir).expect("prefetch join");
+        assert!(carts.is_empty(), "an empty Games tree has no carts");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

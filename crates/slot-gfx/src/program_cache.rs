@@ -158,10 +158,12 @@ pub(crate) fn save(program: gl::types::GLuint, vert: &str, frag: &str) {
     if !extension_available() {
         return;
     }
+    let key = key(&binary.driver, vert, frag);
     unsafe {
         let mut len = 0;
         gl::GetProgramiv(program, PROGRAM_BINARY_LENGTH_OES, &mut len);
         if len <= 0 {
+            eprintln!("slot: gl cache: no binary {key:016x}");
             return;
         }
         let mut data = vec![0u8; len as usize];
@@ -175,13 +177,13 @@ pub(crate) fn save(program: gl::types::GLuint, vert: &str, frag: &str) {
             data.as_mut_ptr() as *mut c_void,
         );
         if written <= 0 || written > len {
+            eprintln!("slot: gl cache: short binary {key:016x} ({written} of {len})");
             return;
         }
         data.truncate(written as usize);
         let mut out = Vec::with_capacity(4 + data.len());
         out.extend_from_slice(&format.to_le_bytes());
         out.extend_from_slice(&data);
-        let key = key(&binary.driver, vert, frag);
         let _ = std::fs::create_dir_all(dir);
         let tmp = dir.join(format!("{key:016x}.tmp"));
         if std::fs::write(&tmp, &out).is_ok() {
