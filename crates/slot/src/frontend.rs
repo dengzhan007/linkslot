@@ -1006,6 +1006,7 @@ impl Frontend {
 
     pub fn upload_faces(&mut self, compositor: &mut Compositor) {
         self.upload_boot_faces(compositor);
+        self.upload_deferred_faces(compositor);
         if let Some((generation, faces)) = self.ui_faces.take().and_then(|rx| rx.recv().ok()) {
             self.faces_lang.finish(generation);
             self.place_ui_faces(compositor, faces);
@@ -1169,6 +1170,23 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
+        let backdrop = slot_ui::shelf_backdrop_face();
+        let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
+        self.session.app_mut().set_shelf_backdrop(backdrop);
+        crate::boot_time::mark("wallpaper start");
+        self.upload_wallpaper(compositor);
+        crate::boot_time::mark("wallpaper");
+        crate::boot_time::mark("shelf faces");
+    }
+
+    /// 只有菜单 / 联机 / 收藏页才会用到的贴图。
+    ///
+    /// 这些纹理的 CPU 光栅化 + 主线程上传合计约 250 ms，以前卡在书架首帧
+    /// 前面。现在留到首帧上屏后一次性补齐；若某页在补齐前被打开，绘制侧
+    /// 会走「没有贴图」的降级路径，最多一帧。
+    pub fn upload_deferred_faces(&mut self, compositor: &mut Compositor) {
+        crate::boot_time::mark("deferred faces start");
+        let lang = self.session.app().language();
         // The transfer room swaps the shelf hints for its own keys.
         let transfer_left = sized_legend_faces(
             compositor,
@@ -1211,10 +1229,6 @@ impl Frontend {
             arrow_left: sync_face(compositor, slot_ui::transfer_docket::arrow_face(true)),
         };
         self.session.app_mut().set_transfer_art(transfer_art);
-        crate::boot_time::mark("shelf faces");
-        let backdrop = slot_ui::shelf_backdrop_face();
-        let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
-        self.session.app_mut().set_shelf_backdrop(backdrop);
         for kind in slot_ui::CollectionKind::ALL {
             let overlay = slot_ui::collection_overlay_face(kind);
             let overlay = compositor.create_texture(overlay.w, overlay.h, &overlay.rgba);
@@ -1266,10 +1280,8 @@ impl Frontend {
                 .set_collection_slot_back(kind, Some((tex, w, h)));
         }
         crate::boot_time::mark("plates");
-        crate::boot_time::mark("wallpaper start");
-        self.upload_wallpaper(compositor);
-        crate::boot_time::mark("wallpaper");
         self.upload_collection_backdrops(compositor);
+        crate::boot_time::mark("deferred faces");
     }
 
     fn poll_ui_faces(&mut self, compositor: &mut Compositor) {

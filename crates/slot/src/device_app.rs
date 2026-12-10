@@ -164,11 +164,18 @@ pub fn run() {
     slot::boot_time::mark("drive emulator done");
     let mut pacer = Pacer::new();
     let mut ui_frame = false;
+    let mut deferred_faces = false;
+    let mut first_advance = true;
+    let mut first_render = true;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     loop {
         pacer.wait();
         let began = Instant::now();
         frontend.advance(&mut input);
+        if first_advance {
+            first_advance = false;
+            slot::boot_time::mark("first advance");
+        }
         if frontend.restarting() {
             frontend.restart();
         }
@@ -182,6 +189,10 @@ pub fn run() {
         }
         frontend.step_emulator(pacer.period, STEP_TIMEOUT);
         frontend.render(&mut compositor, window);
+        if first_render {
+            first_render = false;
+            slot::boot_time::mark("first render");
+        }
         let swap = Instant::now();
         let work = swap - began;
         if let Err(e) = surface.swap() {
@@ -192,6 +203,13 @@ pub fn run() {
         if !ui_frame {
             ui_frame = true;
             slot::boot_time::mark("first ui frame");
+        }
+        // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
+        // 和上传以前卡在书架首帧前面（~250 ms）。
+        if !deferred_faces {
+            deferred_faces = true;
+            frontend.upload_deferred_faces(&mut compositor);
+            slot::boot_time::mark("deferred faces done");
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);

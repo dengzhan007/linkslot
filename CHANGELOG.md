@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布（随下次构建）
+
+- **开机提速（阶段 1）**：GB/GBC 卡带外壳改成首次画到才读 ROM——此前开机给全卡 273 张 GB/GBC 逐张打开读 CGB 字节，实测约 295 ms；菜单/联机/收藏页才用得到的贴图（collection plates、同步/传输图、收藏遮罩）挪到首帧上屏后补齐，约 -250 ms；启动日志恢复 git stamp（改用 `SLOT_GIT_HASH`）；首帧链上新增 `first advance` / `first render` / `deferred faces` 探针。
+
 ## v1.2.14（2026-12-10 构建）
 
 - **启动探针**：把开机过程拆成可读的 mark——EGL 五段（dlopen / eglInitialize / chooseConfig / window surface / make current）、`App::new` 三段（分架 / 建架 / 字段）、`ui faces baked`（菜单贴图烘焙完成，区分于主线程 place 完的 `ui faces`）、`first ui frame`（书架首帧真正上屏），以及扫描缓存命中时的 load / metadata / report 三段耗时。只多几行日志，不改加载与渲染顺序；用于定位开机时间该往哪块优化。

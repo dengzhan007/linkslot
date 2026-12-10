@@ -41,6 +41,6 @@ pub fn mark_version() {
     eprintln!(
         "slot: version: linkslot {} ({})",
         env!("CARGO_PKG_VERSION"),
-        option_env!("GIT_COMMIT").unwrap_or("no git stamp")
+        option_env!("SLOT_GIT_HASH").unwrap_or("no git stamp")
     );
 }
