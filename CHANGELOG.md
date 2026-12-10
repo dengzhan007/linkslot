@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.14（2026-12-10 构建）
+
+- **启动探针**：把开机过程拆成可读的 mark——EGL 五段（dlopen / eglInitialize / chooseConfig / window surface / make current）、`App::new` 三段（分架 / 建架 / 字段）、`ui faces baked`（菜单贴图烘焙完成，区分于主线程 place 完的 `ui faces`）、`first ui frame`（书架首帧真正上屏），以及扫描缓存命中时的 load / metadata / report 三段耗时。只多几行日志，不改加载与渲染顺序；用于定位开机时间该往哪块优化。
+
 ## v1.2.13（2026-12-10 构建）
 
 - **Web 云同步表单**：自签 CA、跳过 TLS 校验、`keep_remote`、清除密码这些低频项收进「高级设置」，默认折叠；该同步方式已经设置过相关值时自动展开，避免隐藏的选项在保存时悄悄生效。
