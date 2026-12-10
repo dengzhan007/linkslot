@@ -3261,10 +3261,13 @@ impl Frontend {
                     // The notification stack owns the top of the screen; let
                     // the game title return when the rows clear.
                     if !top_up && !sync_sheet_up {
+                        // 带子跟着画布收窄（640×480 是 584），再整体居中；
+                        // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
+                        let w = slot_ui::shelf_title_w() as f32;
                         self.draws.push(Draw::Tex {
-                            x: 28.0,
+                            x: ((slot_ui::out_w() as f32 - w) / 2.0).round(),
                             y,
-                            w: slot_ui::SHELF_TITLE_W as f32,
+                            w,
                             h,
                             tex,
                             alpha: 1.0,

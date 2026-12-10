@@ -141,7 +141,7 @@ pub use shelf_header::{
     design_plate_face, game_title as shelf_game_title_face,
     game_title_compact as shelf_game_title_compact, header as shelf_header_face, legacy_header,
     RailItem, DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, LEGACY_HEADER_H, LEGACY_HEADER_W,
-    SHELF_TITLE_COMPACT_H, SHELF_TITLE_H, SHELF_TITLE_W,
+    SHELF_TITLE_COMPACT_H, SHELF_TITLE_H, shelf_title_w,
 };
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,
