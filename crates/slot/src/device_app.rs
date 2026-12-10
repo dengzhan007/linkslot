@@ -1,6 +1,4 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
@@ -199,8 +197,7 @@ pub fn run() {
     let mut first_render = true;
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
-    let full_font_done = Arc::new(AtomicBool::new(false));
-    let mut full_font_started = false;
+    let mut full_face: Option<slot::font_load::FullFace> = None;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     loop {
         pacer.wait();
@@ -245,32 +242,10 @@ pub fn run() {
             frontend.upload_deferred_faces(&mut compositor);
             slot::boot_time::mark("deferred faces done");
         }
-        if !full_font_started {
-            full_font_started = true;
-            let root = root.clone();
-            let done = full_font_done.clone();
-            let _ = std::thread::Builder::new()
-                .name("slot-full-font".into())
-                .spawn(move || {
-                    #[cfg(target_os = "linux")]
-                    unsafe {
-                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                    }
-                    let path =
-                        root.join("System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf");
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            if slot_ui::install_full_font(bytes) {
-                                done.store(true, Ordering::Release);
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("slot: font: full face: {}: {error}", path.display())
-                        }
-                    }
-                });
+        if full_face.is_none() {
+            full_face = Some(slot::font_load::FullFace::spawn(&root));
         }
-        if full_font_done.swap(false, Ordering::AcqRel) {
+        if full_face.as_ref().is_some_and(|face| face.take_done()) {
             frontend.on_font_changed(&mut compositor);
         }
         let swap_took = swap.elapsed();

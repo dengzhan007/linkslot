@@ -1,4 +1,4 @@
-﻿# Windows 桌面版出包（P2-07 的桌面分支）。
+# Windows 桌面版出包（P2-07 的桌面分支）。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
@@ -147,6 +147,9 @@ Copy-Item (Join-Path $binDir 'linksave.exe') (Join-Path $outDir 'linksave.exe')
 # 卡根里也放一份：前端的云同步以 `--root sdcard` 运行，引擎按卡内路径查找。
 New-Item -ItemType Directory -Force -Path (Join-Path $outDir 'sdcard\System\linkSlot\bin') | Out-Null
 Copy-Item (Join-Path $binDir 'linksave.exe') (Join-Path $outDir 'sdcard\System\linkSlot\bin\linksave.exe') -Force
+# 完整字体：前端首帧后从卡里解析，开机只解析内嵌子集。
+New-Item -ItemType Directory -Force -Path (Join-Path $outDir 'sdcard\System\linkSlot\assets\fonts') | Out-Null
+Copy-Item 'crates\slot-ui\assets\SlotSimplifiedChinese.ttf' (Join-Path $outDir 'sdcard\System\linkSlot\assets\fonts\SlotSimplifiedChinese.ttf') -Force
 Copy-Item 'LICENSE' (Join-Path $outDir 'licenses\slot-GPL-3.0.txt')
 Copy-Item 'NOTICE' (Join-Path $outDir 'licenses\NOTICE.txt')
 Copy-Item 'third_party\rcheevos\LICENSE' (Join-Path $outDir 'licenses\rcheevos-MIT.txt') -ErrorAction SilentlyContinue

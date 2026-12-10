@@ -56,6 +56,8 @@ struct Slot {
     /// 启动时定下的画布（D2：运行期不换）。
     canvas: Canvas,
     frontend: Frontend,
+    /// The card's full face, parsed on a worker after the first frame.
+    full_face: Option<slot::font_load::FullFace>,
     input: HostInput,
     last_frame: Instant,
     room_started_was: bool,
@@ -89,6 +91,7 @@ impl Slot {
             gfx: None,
             canvas: Canvas::WIDE,
             frontend: Frontend::boot(Box::new(SimPlatform::new())),
+            full_face: None,
             input: HostInput::new(),
             last_frame: Instant::now(),
             room_started_was: false,
@@ -113,6 +116,16 @@ impl Slot {
         let Some((surface, compositor)) = self.gfx.as_mut() else {
             return;
         };
+        // Desktop parity: parse the card's full face after the first frame, the
+        // same way the device frontend does.
+        if self.full_face.is_none() {
+            if let Some(root) = self.frontend.app().root() {
+                self.full_face = Some(slot::font_load::FullFace::spawn(root));
+            }
+        }
+        if self.full_face.as_ref().is_some_and(|face| face.take_done()) {
+            self.frontend.on_font_changed(compositor);
+        }
         if self.last_frame.elapsed() < FRAME {
             surface.request_redraw();
             return;
