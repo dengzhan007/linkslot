@@ -6,7 +6,7 @@ use slot_model::CpuPerformanceMode;
 /// H700 policy0 的 cpufreq sysfs 目录。
 pub const CPUFREQ_POLICY: &str = "devices/system/cpu/cpufreq/policy0";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrequencyPlan {
     pub min_khz: u32,
     pub max_khz: u32,
