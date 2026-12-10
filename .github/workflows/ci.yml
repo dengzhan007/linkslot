@@ -22,7 +22,7 @@ jobs:
           set -eu
           sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false update
-          apt-get install -y --no-install-recommends python3 file zip unzip cmake make g++ git curl
+          apt-get install -y --no-install-recommends python3 file zip unzip cmake make g++ git curl pkg-config libasound2-dev libudev-dev
           rm -rf /var/lib/apt/lists/*
 
       # 基线（含未改动的 slot-ui 测试）本身未通过 rustfmt；先报告，不阻断编译验证。
@@ -98,7 +98,7 @@ jobs:
           set -eu
           sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false update
-          apt-get install -y --no-install-recommends gcc g++ make cmake git
+          apt-get install -y --no-install-recommends gcc g++ make cmake git pkg-config libasound2-dev libudev-dev
           rm -rf /var/lib/apt/lists/*
       - name: Build the engine
         run: cargo build --release --manifest-path LinkSave/Cargo.toml --features tls-rustls
