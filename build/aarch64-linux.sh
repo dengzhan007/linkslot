@@ -284,10 +284,33 @@ if [ "$DRY" = 0 ] && [ ! -f "$BUILD/release/slot" ]; then
 	die "构建后缺少 $BUILD/release/slot"
 fi
 
-say "构建 linkSlot CLI（linkslot profile + tls-rustls,mods）"
-cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
-if [ "$DRY" = 0 ] && [ ! -f "$BUILD/linkslot/linkSlot" ]; then
-	die "构建后缺少 $BUILD/linkslot/linkSlot"
+say "准备 linkSlot CLI（LinkSave）"
+# 二进制来源（阶段 A）：
+#   1) LINKSAVE_SRC=/path/LinkSave  → 从 LinkSave 源码构建（推荐）
+#   2) LINKSAVE_BIN=/path/linksave  → 直接用预编译的 aarch64 二进制
+#   3) 都未设置                      → 直接失败
+SYNC_BIN=""
+if [ -n "${LINKSAVE_SRC:-}" ]; then
+	[ -f "$LINKSAVE_SRC/Cargo.toml" ] || die "LINKSAVE_SRC 不是 LinkSave 仓库：$LINKSAVE_SRC"
+	cargo_build --manifest-path "$LINKSAVE_SRC/Cargo.toml" --profile linkslot \
+		--target-dir "$BUILD/linksave" --features tls-rustls
+	SYNC_BIN="$BUILD/linksave/linkslot/linksave"
+	if [ "$DRY" = 0 ] && [ ! -f "$SYNC_BIN" ]; then
+		die "构建后缺少 $SYNC_BIN"
+	fi
+elif [ -n "${LINKSAVE_BIN:-}" ]; then
+	SYNC_BIN="$LINKSAVE_BIN"
+	if [ "$DRY" = 0 ] && [ ! -f "$SYNC_BIN" ]; then
+		die "找不到 LinkSave 二进制：$SYNC_BIN"
+	fi
+else
+	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
+fi
+
+say "构建 linksave-ext（扩展：成就 / 游戏时长）"
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls
+if [ "$DRY" = 0 ] && [ ! -f "$BUILD/linkslot/linksave-ext" ]; then
+	die "构建后缺少 $BUILD/linkslot/linksave-ext"
 fi
 
 core_current() {
@@ -365,7 +388,8 @@ run mkdir -p "$OUT"
 run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
-run cp "$BUILD/linkslot/linkSlot" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
+run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
 run mkdir -p "$OUT/linkSlot/Config" "$OUT/linkSlot/mods"
@@ -493,7 +517,8 @@ if [ "$DRY" = 0 ]; then
 	say "校验产物"
 	for f in \
 		"$OUT/System/linkSlot/bin/linkslot" \
-		"$OUT/System/linkSlot/bin/linkslot_sync" \
+		"$OUT/System/linkSlot/bin/linksave" \
+		"$OUT/System/linkSlot/bin/linksave_ext" \
 		"$OUT/System/launch_frontend.sh" \
 		"$OUT/System/linkSlot/shell/linkslot.sh" \
 		"$OUT/System/linkSlot/shell/linkslot-net.sh" \
@@ -507,11 +532,26 @@ if [ "$DRY" = 0 ]; then
 		[ -f "$f" ] || die "缺少 $f"
 	done
 	verify_arch "$OUT/System/linkSlot/bin/linkslot"
-	verify_arch "$OUT/System/linkSlot/bin/linkslot_sync"
-	version_output=$("$OUT/System/linkSlot/bin/linkslot_sync" version 2>&1 || true)
+	verify_arch "$OUT/System/linkSlot/bin/linksave"
+	verify_arch "$OUT/System/linkSlot/bin/linksave_ext"
+	# LinkSave 0.0.3 renamed the private data dir and made the local layout
+	# profile-driven; the card passes `--profile linkslot --data-dir linkSlot`
+	# on every sync.  An older engine would reject both flags, so refuse to
+	# ship a package whose engine cannot do it.
+	version_output=$("$OUT/System/linkSlot/bin/linksave" version --json 2>&1 || true)
+	version_output=$(printf '%s' "$version_output" | tr -d ' \r\n')
+	say "LinkSave 引擎：$version_output"
 	case "$version_output" in
-		*mods=1*) ;;
-		*) die "System/linkSlot 未启用 mods：$version_output" ;;
+	*'"protocol":1'*'"profile"'*'"data-dir"'*) ;;
+	*)
+		# 交叉编译机上跑不了 aarch64 产物，退回查二进制里的参数串（同 dist.sh）。
+		if grep -qa -- '--data-dir' "$OUT/System/linkSlot/bin/linksave" &&
+			grep -qa -- '--profile' "$OUT/System/linkSlot/bin/linksave"; then
+			warn "本机无法执行 aarch64 引擎，已按二进制字符串校验：$version_output"
+		else
+			die "同步引擎不是 LinkSave ≥ 0.0.3（需要 protocol 1 + profile + data-dir）：$version_output"
+		fi
+		;;
 	esac
 	if [ "$NO_CORES" = 0 ]; then
 		verify_arch "$OUT/System/linkSlot/cores/mgba/mgba_libretro.so"

@@ -225,6 +225,8 @@
     "device.quick.sync.switch": "切换并保存",
     "device.quick.sync.test": "测试连接",
     "device.quick.sync.test_other": "选择其他同步方式后可测试",
+    "device.quick.sync.kind_http": "服务器",
+    "device.quick.sync.kind_webdav": "WebDAV",
     "device.quick.sync.testing": "正在测试连接…",
     "device.quick.sync.testing_short": "正在测试…",
     "device.quick.sync.title": "同步方式",

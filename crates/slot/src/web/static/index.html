@@ -360,18 +360,26 @@
   <section class="page" data-page="sync" hidden>
     <div class="grid cols-2">
       <section class="card">
-        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加 WebDAV</button></h2>
-        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方 WebDAV 表单后，点「保存设置」生效。</p>
+        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加同步方式</button></h2>
+        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方表单后，点「保存设置」生效。</p>
         <div id="storageList" class="storage-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <p class="hint warn" id="storageWarning" hidden></p>
       </section>
 
       <section class="card">
-        <h2 data-i18n="web.sync.edit">编辑 WebDAV</h2>
+        <h2 data-i18n="web.sync.edit">编辑同步方式</h2>
         <form id="webdavForm" autocomplete="off">
           <div class="field">
             <label for="wdName" data-i18n="web.common.name">名称</label>
             <input id="wdName" type="text" spellcheck="false" placeholder="家里 NAS" data-i18n-placeholder="web.sync.urlExample">
+          </div>
+          <div class="field">
+            <label for="wdKind" data-i18n="web.sync.kind">类型</label>
+            <select id="wdKind">
+              <option value="webdav" data-i18n="web.sync.kind_webdav">WebDAV</option>
+              <option value="http" data-i18n="web.sync.kind_http">LinkSave 服务器</option>
+            </select>
+            <p class="hint" id="wdKindHint"></p>
           </div>
           <div class="field">
             <label for="wdUrl" data-i18n="web.sync.url">服务器地址</label>
@@ -390,22 +398,26 @@
             <input id="wdPassword" type="password" autocomplete="new-password" placeholder="留空 = 保留现有密码" data-i18n-placeholder="web.sync.passwordTitle">
             <p class="hint" id="wdPasswordState"></p>
           </div>
-          <div class="field">
-            <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
-            <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+          <div class="field advanced-toggle">
+            <button class="btn ghost small" type="button" id="toggleAdvanced" aria-expanded="false" aria-controls="advancedFields" data-i18n="web.sync.advanced">高级设置</button>
           </div>
-          <div class="field">
-            <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
-            <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
-            <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+          <div id="advancedFields" hidden>
+            <div class="field">
+              <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
+              <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+            </div>
+            <div class="field">
+              <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
+              <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
+              <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+            </div>
           </div>
           <div class="row-actions">
             <button class="btn primary" type="submit" id="saveWebdav" data-i18n="web.common.save">保存设置</button>
             <button class="btn ok" type="button" id="testWebdav" data-i18n="web.sync.test">测试连接</button>
             <button class="btn ghost" type="button" id="removeStorage" data-i18n="web.sync.delete">删除此项</button>
           </div>
-          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>
-        </form>
+          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>        </form>
       </section>
 
       <section class="card">
@@ -413,6 +425,19 @@
         <div id="cacheList" class="cache-wrap"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <h3 data-i18n="web.sync.lastOutput">上次同步输出</h3>
         <pre class="log" id="syncOutput">—</pre>
+      </section>
+
+      <section class="card">
+        <h2 data-i18n="web.sync.maint">维护</h2>
+        <p class="hint" data-i18n="web.sync.migrateHint">LinkSave 0.0.3 起云端电池存档的文件名从 battery.sav 改成「游戏名.sav」；旧云端仍可读写，需要统一命名时可在这里迁移。迁移只改云端文件名并把 layout.json 升到 2，不会删存档。</p>
+        <div class="row-actions">
+          <button class="btn ghost" type="button" id="migratePreview" data-i18n="web.sync.migratePreview">预览迁移</button>
+          <button class="btn" type="button" id="migrateApply" data-i18n="web.sync.migrateApply">执行迁移</button>
+          <button class="btn ghost" type="button" id="showProfile" data-i18n="web.sync.profileShow">查看 profile</button>
+        </div>
+        <p class="hint" id="migrateStatus" role="status"></p>
+        <pre class="log" id="profileOutput">—</pre>
+        <p class="hint" data-i18n="web.sync.profileHint">profile 决定本地目录与云端布局；内置 linkslot 对应 States/、Saves/、Games/ 与环形即时存档。</p>
       </section>
     </div>
   </section>

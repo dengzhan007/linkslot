@@ -1174,6 +1174,27 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
   overflow-wrap: anywhere;
 }
 
+.storage-kind {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
+.storage-kind-http {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Cloud sync: CA / TLS / keep_remote / clear-password stay behind this
+   toggle; the normal form stays short. */
+.advanced-toggle {
+  margin: -2px 0 8px;
+}
+
+#advancedFields[hidden] {
+  display: none;
+}
+
 .storage-item .btn {
   float: right;
   margin-left: 6px;

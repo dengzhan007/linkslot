@@ -50,6 +50,7 @@ jobs:
           sh card/test-launch.sh
           sh card/test-repair.sh
           sh card/test-slot-wifi.sh
+          sh card/test-linkslot-wrapper.sh
 
   manifest:
     name: manifest + scripts
@@ -68,3 +69,37 @@ jobs:
           set -eu
           for f in build/*.sh card/*.sh cores/*/build.sh; do sh -n "$f"; done
           echo "shell syntax ok"
+
+  # Locks in the LinkSave ≥ 0.0.3 contract: `--profile linkslot
+  # --data-dir linkSlot` must reach the right config, layout and cloud app.
+  engine-contract:
+    name: linksave contract
+    runs-on: ubuntu-24.04-arm
+    container: rust:1.96-bullseye
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout LinkSave v0.0.6
+        uses: actions/checkout@v4
+        with:
+          repository: luguiyi/LinkSave
+          ref: v0.0.6
+          path: LinkSave
+      - name: Install tools
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends gcc g++ make cmake git
+          rm -rf /var/lib/apt/lists/*
+      - name: Build the engine
+        run: cargo build --release --manifest-path LinkSave/Cargo.toml --features tls-rustls
+      - name: Contract tests
+        env:
+          LINKSAVE_BIN: ${{ github.workspace }}/LinkSave/target/release/linksave
+        run: cargo test -p slot --test linksave_contract -- --nocapture
+      # The Web settings API shells out to the engine; this is the only test
+      # that exercises the real HTTP server and the real NDJSON contract.  The
+      # two linksave-server tests skip unless LINKSAVE_SERVER_BIN is provided.
+      - name: Web endpoint smoke
+        env:
+          LINKSAVE_BIN: ${{ github.workspace }}/LinkSave/target/release/linksave
+        run: cargo test -p slot --test web_endpoints -- --test-threads=1

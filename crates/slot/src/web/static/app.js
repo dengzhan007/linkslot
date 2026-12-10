@@ -37,6 +37,8 @@
     files: null,
     filesBusy: false,
     sync: null,
+    // 云同步表单的低频选项（CA / 跳过校验 / keep_remote / 清除密码）默认折叠。
+    syncAdvancedOpen: false,
     networks: null,
     savedNetworks: [],
     networkStatus: null,
@@ -7972,7 +7974,7 @@
       profiles = [{
         id: 'default',
         name: t('web.sync.default_name'),
-        kind: 'webdav',
+        kind: webdav.kind || 'webdav',
         url: webdav.url || '',
         remote_root: webdav.remote_root || '',
         username: webdav.username || '',
@@ -8081,9 +8083,28 @@
       });
   }
 
+  function kindLabel(kind) {
+    return kind === 'http' ? t('web.sync.kind_http') : t('web.sync.kind_webdav');
+  }
+
+  function updateKindHint() {
+    var kind = value('wdKind') || 'webdav';
+    var hint = $('wdKindHint');
+    if (hint) hint.textContent = kind === 'http'
+      ? t('web.sync.kind_hint_http')
+      : t('web.sync.kind_hint_webdav');
+    var url = $('wdUrl');
+    if (url) {
+      url.placeholder = kind === 'http'
+        ? 'http://192.168.1.10:8788/v1'
+        : 'https://nas.example.com/dav';
+    }
+  }
+
   function captureWebdavForm() {
     var profile = selectedProfile();
     if (!profile) return;
+    profile.kind = value('wdKind') || 'webdav';
     profile.name = value('wdName').trim();
     profile.url = value('wdUrl').trim();
     profile.remote_root = value('wdRemoteRoot').trim();
@@ -8095,9 +8116,32 @@
     if (password) profile.password = password;
   }
 
+  function hasAdvancedValues(profile) {
+    return !!(
+      (profile && String(profile.ca_cert || '').trim()) ||
+      (profile && profile.insecure) ||
+      checked('wdKeepRemote')
+    );
+  }
+
+  function setAdvanced(open) {
+    state.syncAdvancedOpen = !!open;
+    var box = $('advancedFields');
+    var button = $('toggleAdvanced');
+    if (box) box.hidden = !state.syncAdvancedOpen;
+    if (button) {
+      button.setAttribute('aria-expanded', state.syncAdvancedOpen ? 'true' : 'false');
+      button.textContent = t(
+        state.syncAdvancedOpen ? 'web.sync.advancedHide' : 'web.sync.advanced'
+      );
+    }
+  }
+
   function fillWebdavForm(profile) {
     profile = profile || selectedProfile();
     if (!profile) return;
+    $('wdKind').value = profile.kind === 'http' ? 'http' : 'webdav';
+    updateKindHint();
     $('wdName').value = profile.name || '';
     $('wdUrl').value = profile.url || '';
     $('wdRemoteRoot').value = profile.remote_root || '';
@@ -8110,6 +8154,10 @@
     $('wdPasswordState').textContent = profile.password_set
       ? t('web.sync.password_saved')
       : t('web.sync.password_empty');
+    // Keep the advanced section open when this profile already carries
+    // advanced values (a hidden keep_remote / CA / insecure flag would come
+    // back on save without the user seeing it), or when the user opened it.
+    setAdvanced(state.syncAdvancedOpen || hasAdvancedValues(profile));
   }
 
   function storageId() {
@@ -8137,7 +8185,8 @@
           '<button class="btn ghost small" type="button" data-edit-storage="' + esc(profile.id) + '">' +
           esc(t('web.sync.edit_button')) + '</button>' +
           '<div class="storage-meta"><strong>' + esc(profile.name || profile.id) + '</strong>' +
-          '<span class="storage-kind">' + esc(profile.kind || 'webdav') + '</span>' +
+          '<span class="storage-kind storage-kind-' + esc(profile.kind === 'http' ? 'http' : 'webdav') + '">' +
+          esc(kindLabel(profile.kind)) + '</span>' +
           '<span class="storage-url">' + esc(profile.url || t('web.sync.no_url')) + '</span></div>' +
         '</div>'
       );
@@ -11902,6 +11951,10 @@
   }
 
   function bindWebdavForm() {
+    $('toggleAdvanced').addEventListener('click', function () {
+      setAdvanced(!state.syncAdvancedOpen);
+    });
+    $('wdKind').addEventListener('change', updateKindHint);
     $('addStorage').addEventListener('click', function () {
       captureWebdavForm();
       var profile = {
@@ -11935,7 +11988,13 @@
         if (state.profiles[index].id === state.selectedStorage) at = index;
       }
       if (at < 0) return;
-      var removed = state.profiles[at].id;
+      var victim = state.profiles[at];
+      // Deleting a sync method is destructive (and the active one may switch
+      // under the user), so ask once before dropping it from the list.
+      if (!window.confirm(t('web.sync.deleteConfirm', { name: victim.name || victim.id }))) {
+        return;
+      }
+      var removed = victim.id;
       state.profiles.splice(at, 1);
       if (state.activeStorage === removed) state.activeStorage = state.profiles[0].id;
       state.selectedStorage = state.activeStorage;
@@ -11977,6 +12036,7 @@
       toast(t('web.sync.testing_toast'), 'ok', 1800);
       apiWrite('/api/sync/test', {
         id: current.id,
+        kind: current.kind || 'webdav',
         url: current.url,
         remote_root: current.remote_root,
         username: current.username,
@@ -12037,6 +12097,68 @@
             button.disabled = !isWritable();
             button.textContent = t('web.common.save');
           }
+        });
+    });
+
+    function syncMaintenance(dryRun) {
+      if (!isWritable()) {
+        toast(t('web.sync.readonly_maint'), 'warn');
+        return;
+      }
+      if (!dryRun && !window.confirm(t('web.sync.migrateConfirm'))) return;
+      var button = $(dryRun ? 'migratePreview' : 'migrateApply');
+      var status = $('migrateStatus');
+      if (button) button.disabled = true;
+      if (status) status.textContent = t('web.sync.migrateRunning');
+      apiWrite('/api/sync/migrate', { dry_run: dryRun })
+        .then(function (result) {
+          var data = (result && result.data) || {};
+          var renamed = (data.renamed || []).length;
+          var skipped = (data.skipped || []).length;
+          var text;
+          if (result && result.ok) {
+            text = t(
+              dryRun ? 'web.sync.migratePreviewDone' : 'web.sync.migrateDone',
+              { renamed: renamed, skipped: skipped }
+            );
+          } else {
+            text = (result && result.detail) || t('web.sync.migrateFailed');
+          }
+          if (status) status.textContent = text;
+          if (result && result.ok) {
+            toast(text, 'ok', 6000);
+            loadSync();
+          } else {
+            toast(text, 'error', 8000);
+          }
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.migrateFailed'));
+          if (status) status.textContent = '';
+        })
+        .then(function () {
+          if (button) button.disabled = !isWritable();
+        });
+    }
+    $('migratePreview').addEventListener('click', function () {
+      syncMaintenance(true);
+    });
+    $('migrateApply').addEventListener('click', function () {
+      syncMaintenance(false);
+    });
+    $('showProfile').addEventListener('click', function () {
+      var output = $('profileOutput');
+      if (output) output.textContent = t('web.common.reading');
+      api('/api/sync/profile')
+        .then(function (result) {
+          if (!output) return;
+          var data = result && result.data;
+          output.textContent = data
+            ? JSON.stringify(data, null, 2)
+            : (result && result.detail) || t('web.sync.profileEmpty');
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.profileFailed'));
         });
     });
   }

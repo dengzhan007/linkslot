@@ -109,7 +109,8 @@ artifacts/linkslot/
 │  └─ linkSlot/
 │     ├─ bin/
 │     │  ├─ linkslot        # 前端主程序（aarch64）
-│     │  ├─ linkslot_sync   # 云同步 CLI（TLS + Lua）
+│     │  ├─ linksave        # 云同步引擎（LinkSave）
+│     │  ├─ linksave_ext    # 扩展（mods / 成就 / 时长）
 │     │  └─ fsck.exfat
 │     ├─ shell/             # 全部 .sh（launch.sh、linkslot.sh、slot-wifi.sh…）
 │     ├─ cores/<核心>/      # 每个核心一个目录（mgba、gpsp、snes9x…）

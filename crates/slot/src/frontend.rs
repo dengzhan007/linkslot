@@ -3780,11 +3780,19 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             let mut rows = Vec::with_capacity(ui.profiles.len());
             let mut details = Vec::with_capacity(ui.profiles.len());
             for profile in &ui.profiles {
-                let detail = if profile.remote_root.is_empty() {
+                // The device picker shows the backend type before the endpoint:
+                // a card can hold both WebDAV and linksave-server profiles.
+                let kind = if profile.kind.trim() == "http" {
+                    slot_i18n::t(lang, "device.quick.sync.kind_http")
+                } else {
+                    slot_i18n::t(lang, "device.quick.sync.kind_webdav")
+                };
+                let endpoint = if profile.remote_root.is_empty() {
                     profile.url.clone()
                 } else {
                     format!("{} · {}", profile.url, profile.remote_root)
                 };
+                let detail = format!("{kind} · {endpoint}");
                 key.push_str(&format!(
                     "|{}:{}:{}",
                     profile.id, profile.password_set, detail
@@ -4797,7 +4805,9 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
 /// 主线程走同一条路，谁也不会拿到默认的 720×480。
 fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
     slot_ui::set_canvas(canvas);
-    UiFaces::build(lang)
+    let faces = UiFaces::build(lang);
+    crate::boot_time::mark("ui faces baked");
+    faces
 }
 
 struct UiFaces {

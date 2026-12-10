@@ -225,6 +225,8 @@
     "device.quick.sync.switch": "Switch and save",
     "device.quick.sync.test": "Test connection",
     "device.quick.sync.test_other": "Pick another mode to test it",
+    "device.quick.sync.kind_http": "Server",
+    "device.quick.sync.kind_webdav": "WebDAV",
     "device.quick.sync.testing": "Testing the connection…",
     "device.quick.sync.testing_short": "Testing…",
     "device.quick.sync.title": "Sync mode",

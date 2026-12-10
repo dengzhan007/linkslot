@@ -45,9 +45,34 @@ impl RunOutput {
 ///
 /// The pipe readers run on their own threads, so a chatty child can never
 /// deadlock against a full pipe buffer while we poll `try_wait`.
-pub fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOutput, String> {
+pub fn run_with_timeout(command: Command, timeout: Duration) -> Result<RunOutput, String> {
+    run_child(command, timeout, None)
+}
+
+/// Like [`run_with_timeout`], but feeds `input` to the child's stdin first.
+///
+/// `linksave remote batch` reads one NDJSON operation per line and answers only
+/// after EOF, so a caller that probes the WebDAV server this way must write and
+/// then close the pipe.
+pub fn run_with_timeout_input(
+    command: Command,
+    timeout: Duration,
+    input: &[u8],
+) -> Result<RunOutput, String> {
+    run_child(command, timeout, Some(input))
+}
+
+fn run_child(
+    mut command: Command,
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> Result<RunOutput, String> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // A killed `/bin/sh` can leave its children (`linkSlot`, `sleep`, ...)
@@ -58,6 +83,15 @@ pub fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOu
     let mut child = command
         .spawn()
         .map_err(|err| format!("无法启动命令：{err}"))?;
+
+    if let Some(input) = input {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input);
+            // Dropping `stdin` closes the pipe: the engine sees EOF, answers
+            // the whole batch and exits.
+        }
+    }
 
     let out_reader = child.stdout.take().map(|pipe| {
         std::thread::Builder::new()

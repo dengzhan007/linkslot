@@ -447,6 +447,16 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"upgradeFile\""));
         assert!(INDEX_HTML.contains("id=\"upgradeUpload\""));
         assert!(INDEX_HTML.contains("id=\"upgradeStatus\""));
+        // Cloud sync: the low-frequency options (CA / insecure / keep_remote /
+        // clear password) stay collapsed behind the advanced-settings toggle,
+        // so the normal form only shows name / type / URL / root / credentials.
+        assert!(INDEX_HTML.contains("id=\"toggleAdvanced\""));
+        assert!(INDEX_HTML.contains("id=\"advancedFields\""));
+        assert!(APP_JS.contains("function setAdvanced"));
+        assert!(APP_JS.contains("web.sync.advancedHide"));
+        // Deleting a sync method asks for confirmation; the active method may
+        // switch under the user, and the list is only saved on "保存设置".
+        assert!(APP_JS.contains("web.sync.deleteConfirm"));
         // The upload reports progress: a bar the script fills while the bytes
         // go out, then the verify shimmer once they are in.
         assert!(INDEX_HTML.contains("id=\"upgradeProgress\""));

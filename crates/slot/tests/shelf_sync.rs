@@ -365,6 +365,9 @@ fn holding_y_for_one_and_a_half_seconds_runs_link_slot_sync() {
     assert_eq!(request.platform, "GBA");
     assert_eq!(request.emulator, "mgba");
     assert_eq!(request.root, d.path());
+    // The shelf hands the engine the exact file it scanned, so the engine does
+    // not have to guess between files that share a stem.
+    assert!(request.rom.is_some(), "the shelf knows the ROM path");
     assert_eq!(request.resolve, ResolveSpec::default());
     let argv = request.argv();
     assert_eq!(argv.first().map(String::as_str), Some("sync"));

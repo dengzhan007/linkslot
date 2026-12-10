@@ -2278,6 +2278,31 @@ fn sync_test_is_guarded_like_the_other_write_endpoints() {
 }
 
 #[test]
+fn sync_migrate_is_guarded_like_the_other_write_endpoints() {
+    let dir = save_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = post(&shared, "/api/sync/migrate", serde_json::json!({}), false);
+    assert_eq!(response.status, 403);
+    shared.writable.store(false, Ordering::Relaxed);
+    let response = post(&shared, "/api/sync/migrate", serde_json::json!({}), true);
+    assert_eq!(response.status, 409);
+}
+
+#[test]
+fn sync_profile_reports_the_engine_answer_or_fails_to_start_it() {
+    let dir = save_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = get(&shared, "/api/sync/profile", "");
+    let value = body_json(&response);
+    // Without the aarch64 card scripts the host cannot always spawn the engine;
+    // either way the endpoint must answer instead of panicking.
+    assert!(
+        response.status == 500 || value.get("ok").is_some(),
+        "unexpected profile reply: {value}"
+    );
+}
+
+#[test]
 fn sync_config_and_run_are_guarded() {
     let dir = save_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
@@ -3234,14 +3259,14 @@ fn status_reads_and_caches_the_link_slot_cli_version() {
     let root = dir.path();
     write_file(
         root,
-        "System/linkSlot/bin/linkslot_sync",
-        b"#!/bin/sh\nprintf 'linkSlot 0.0.2\\n'\n",
+        "System/linkSlot/bin/linksave",
+        b"#!/bin/sh\nprintf 'linksave 0.4.0\\n'\n",
     );
     let shared = test_support::test_shared(root.to_path_buf());
     let value = body_json(&get(&shared, "/api/status", ""));
-    assert_eq!(value["linkslot"], "0.0.2");
+    assert_eq!(value["linkslot"], "0.4.0");
     // Cached: a second request still reports the version even after removal.
-    std::fs::remove_file(root.join("System/linkSlot/bin/linkslot_sync")).unwrap();
+    std::fs::remove_file(root.join("System/linkSlot/bin/linksave")).unwrap();
     let value = body_json(&get(&shared, "/api/status", ""));
     assert_eq!(value["linkslot"], "0.0.2");
 }
@@ -4712,15 +4737,15 @@ fn mods_runtime_flag_is_read_from_the_version_and_cached() {
     let root = dir.path();
     write_file(
         root,
-        "System/linkSlot/bin/linkslot_sync",
-        b"#!/bin/sh\nprintf 'linkSlot 0.0.2 mods=1\\n'\n",
+        "System/linkSlot/bin/linksave_ext",
+        b"#!/bin/sh\nprintf 'linksave-ext 0.1.0 mods=1\\n'\n",
     );
     let shared = test_support::test_shared(root.to_path_buf());
     let value = body_json(&get(&shared, "/api/mods", ""));
     assert_eq!(value["runtime_supported"], true);
     assert!(value["runtime_hint"].is_null());
     // Cached: deleting the CLI leaves the flag stable for this session.
-    std::fs::remove_file(root.join("System/linkSlot/bin/linkslot_sync")).unwrap();
+    std::fs::remove_file(root.join("System/linkSlot/bin/linksave_ext")).unwrap();
     let value = body_json(&get(&shared, "/api/mods", ""));
     assert_eq!(value["runtime_supported"], true);
 }

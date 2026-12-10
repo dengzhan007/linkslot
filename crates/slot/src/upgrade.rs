@@ -18,9 +18,10 @@ const MAX_ENTRIES: usize = 512;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
 /// 开发/测试期允许重装同版本；v1.0.0 正式发布时改为 false，只接受更高版本。
 pub(crate) const ALLOW_SAME_VERSION_REINSTALL: bool = true;
-const REQUIRED_FILES: [&str; 4] = [
+const REQUIRED_FILES: [&str; 5] = [
     "System/linkSlot/bin/linkslot",
-    "System/linkSlot/bin/linkslot_sync",
+    "System/linkSlot/bin/linksave",
+    "System/linkSlot/bin/linksave_ext",
     "System/launch_frontend.sh",
     "System/linkSlot/shell/linkslot.sh",
 ];
@@ -654,10 +655,10 @@ while IFS= read -r file; do
     cp "$file" "$tmp" || fail "无法写入 $rel"
     mv -f "$tmp" "$dest" || fail "无法提交 $rel"
 done < "$UP/files.list"
-VER=$(/lib/ld-linux-aarch64.so.1 "$SYS/linkSlot/bin/linkslot_sync" version 2>&1 || true)
+VER=$(/lib/ld-linux-aarch64.so.1 "$SYS/linkSlot/bin/linksave" version 2>&1 || true)
 case "$VER" in
-    *mods=1*) ;;
-    *) log "new linkSlot failed: $VER"; fail "新 linkSlot 无法运行" ;;
+    *linksave*) ;;
+    *) log "new linksave failed: $VER"; fail "新同步引擎无法运行" ;;
 esac
 # The version manifest is root data, not System/**, so it needs its own
 # commit.  Without this copy the binary updates while version.json keeps
@@ -681,8 +682,8 @@ mod tests {
     #[test]
     fn the_helper_runs_the_binary_from_the_new_layout() {
         let script = helper_script();
-        assert!(script.contains("$SYS/linkSlot/bin/linkslot_sync"));
-        assert!(!script.contains("$SYS/bin/linkslot_sync"));
+        assert!(script.contains("$SYS/linkSlot/bin/linksave"));
+        assert!(!script.contains("$SYS/bin/linksave"));
     }
     use super::*;
 
@@ -762,7 +763,8 @@ mod tests {
     fn required_files() -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
-            ("System/linkSlot/bin/linkslot_sync", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
             ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
         ]
@@ -820,7 +822,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let files = [
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
-            ("System/linkSlot/bin/linkslot_sync", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave", b"link".as_slice()),
+            ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
             ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
             ("System/version.json", b"{}\n".as_slice()),

@@ -7,7 +7,7 @@
 //! only ever offered on the home LAN.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -22,6 +22,8 @@ use crate::web::Shared;
 const SYNC_RUN_TIMEOUT_SECS: u64 = 120;
 /// A PROPFIND connection test is bounded much tighter than a full sync.
 const SYNC_TEST_TIMEOUT_SECS: u64 = 20;
+/// `migrate` renames files on the cloud; give it the same budget as a sync.
+const SYNC_MAINT_TIMEOUT_SECS: u64 = 120;
 /// Larger outputs are truncated in the JSON reply (the firmware log keeps all).
 const SYNC_OUTPUT_CHARS: usize = 8000;
 const LOG_TAIL_LINES: usize = 200;
@@ -32,6 +34,9 @@ const NETWORK_CACHE_TTL: Duration = Duration::from_secs(10);
 /// The status header's storage numbers walk `States/` and `Saves/`; reuse them
 /// briefly so a visible management page does not rescan the card every poll.
 const STORAGE_CACHE_TTL: Duration = Duration::from_secs(10);
+/// `linksave cache query --json` is spawned at most this often.
+const CACHE_QUERY_TTL: Duration = Duration::from_secs(10);
+const CACHE_QUERY_TIMEOUT_SECS: u64 = 5;
 
 /// One `/api/**` endpoint: method + exact path + handler.
 pub struct Route {
@@ -124,6 +129,9 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sync/config", sync_config),
     route!(Post, "/api/sync/test", sync_test),
     route!(Post, "/api/sync/run", sync_run),
+    // Maintenance card: cloud layout migration and a read-only profile dump.
+    route!(Get, "/api/sync/profile", sync_profile),
+    route!(Post, "/api/sync/migrate", sync_migrate),
     route!(Get, "/api/network", w_network_status),
     route!(Get, "/api/settings", w_settings_info),
     route!(Get, "/api/link/trust", super::link_trust::list),
@@ -318,11 +326,21 @@ fn status(shared: &Shared) -> Response {
         .link_version
         .get_or_init(|| read_link_version(&shared.root))
         .clone();
+    let engine = crate::sync_engine::caps(&shared.root).map(|caps| {
+        json!({
+            "version": caps.version,
+            "protocol": caps.protocol,
+            "modern": caps.modern(),
+            // LinkSave ≥ 0.0.4 only: the self-hosted HTTP server backend.
+            "http": caps.has("http-backend"),
+        })
+    });
     Response::json(
         200,
         json!({
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
+            "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),
             "uptime_secs": shared.started.elapsed().as_secs(),
@@ -386,27 +404,45 @@ fn wifi_snapshot(root: &Path) -> WifiSnapshot {
     }
 }
 
-/// Lazy, cached `linkSlot version`.  Never blocks startup; a missing or broken
-/// CLI yields `"unknown"` and is not retried.
+/// Lazy, cached sync-engine version. Tries the canonical `linksave` first,
+/// then the transition alias `linkslot_sync`. Never blocks startup; a missing
+/// or broken CLI yields `"unknown"` and is not retried.
 fn read_link_version(root: &Path) -> String {
-    let executable = root.join(crate::root::SYSTEM_BIN).join("linkslot_sync");
-    let mut direct = std::process::Command::new(&executable);
-    direct.arg("version");
-    if let Ok(output) = util::run_with_timeout(direct, Duration::from_secs(2)) {
-        let version = parse_version_output(&output.stdout);
-        if version != "unknown" {
-            return version;
+    for name in ["linksave", "linkslot_sync"] {
+        let executable = root.join(crate::root::SYSTEM_BIN).join(name);
+        if !executable.is_file() {
+            continue;
         }
-    }
-    // FAT32 cards cannot mark files executable: retry through /bin/sh.
-    #[cfg(unix)]
-    {
-        let mut shell = std::process::Command::new("/bin/sh");
-        shell.arg(&executable).arg("version");
-        if let Ok(output) = util::run_with_timeout(shell, Duration::from_secs(2)) {
+        let mut direct = std::process::Command::new(&executable);
+        direct.arg("version");
+        if let Ok(output) = util::run_with_timeout(direct, Duration::from_secs(2)) {
             let version = parse_version_output(&output.stdout);
             if version != "unknown" {
                 return version;
+            }
+        }
+        // FAT32 cards cannot mark files executable: retry through the loader.
+        #[cfg(all(unix, target_arch = "aarch64"))]
+        {
+            let mut loader = std::process::Command::new("/lib/ld-linux-aarch64.so.1");
+            loader.arg(&executable).arg("version");
+            if let Ok(output) = util::run_with_timeout(loader, Duration::from_secs(2)) {
+                let version = parse_version_output(&output.stdout);
+                if version != "unknown" {
+                    return version;
+                }
+            }
+        }
+        // Test fixtures are shell scripts; /bin/sh runs them.
+        #[cfg(unix)]
+        {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.arg(&executable).arg("version");
+            if let Ok(output) = util::run_with_timeout(shell, Duration::from_secs(2)) {
+                let version = parse_version_output(&output.stdout);
+                if version != "unknown" {
+                    return version;
+                }
             }
         }
     }
@@ -776,8 +812,19 @@ fn clock_set(shared: &Shared, request: &Request) -> Response {
 fn sync_info(shared: &Shared) -> Response {
     let config = crate::linkcfg::read(&shared.root);
     let caches = read_caches(&shared.root, &config);
-    let log_path = shared.root.join("linkSlot/Logs").join("linkSlot.log");
-    let log_tail = util::tail_lines(&log_path, LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    // Two writers: the frontend's own diagnostics (`linkSlot.log`) and LinkSave
+    // (0.0.3 moved its file from `linkSlot.log` to `linksave.log`).  Show both
+    // so the page does not look empty just because the engine's name changed.
+    let logs = shared.root.join("linkSlot/Logs");
+    let mut log_tail = util::tail_lines(&logs.join("linkSlot.log"), LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    let engine_tail = util::tail_lines(&logs.join("linksave.log"), LOG_TAIL_LINES, LOG_TAIL_BYTES);
+    if !engine_tail.is_empty() {
+        if !log_tail.is_empty() {
+            log_tail.push(String::new());
+            log_tail.push("--- linksave ---".to_string());
+        }
+        log_tail.extend(engine_tail);
+    }
     let storages: Vec<Value> = config
         .storages
         .iter()
@@ -799,6 +846,7 @@ fn sync_info(shared: &Shared) -> Response {
         200,
         json!({
             "webdav": {
+                "kind": &config.webdav.kind,
                 "url": &config.webdav.url,
                 "remote_root": &config.webdav.remote_root,
                 "username": &config.webdav.username,
@@ -818,6 +866,46 @@ fn sync_info(shared: &Shared) -> Response {
 }
 
 fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
+    // The engine owns the cache format; asking it keeps this page working when
+    // the on-disk shape changes.  A card without a loadable config (or with an
+    // engine from before `cache query`) falls back to reading the files, so the
+    // list never goes blank just because the probe failed.
+    let files = cache_files(root, config);
+    if let Some(mut units) = engine_caches(root) {
+        // LinkSave 0.0.4 added a `kind` field to the cache's remote reference
+        // but `cache query` compares the raw struct, so every entry written by
+        // 0.0.3 (no `kind`) reports `remote_match: false` even though the sync
+        // engine itself treats a missing kind as `webdav` (cache.rs
+        // `remote_matches`).  Recompute only those negatives from the files, so
+        // an upgrade does not paint the whole list as "remote changed".
+        for unit in &mut units {
+            if unit["remote_match"] == true {
+                continue;
+            }
+            let same_unit = files.iter().find(|file| {
+                let kind_matches = match (unit["kind"].as_str(), file["kind"].as_str()) {
+                    // Some engines omit `kind` from `cache query`; fall back to
+                    // the unit identity then (a state has a core, a sav has not).
+                    (None, _) | (_, None) => true,
+                    (Some(left), Some(right)) => left == right,
+                };
+                kind_matches
+                    && file["platform"] == unit["platform"]
+                    && file["game"] == unit["game"]
+                    && file["emulator"] == unit["emulator"]
+            });
+            if let Some(file) = same_unit {
+                unit["remote_match"] = file["remote_match"].clone();
+            }
+        }
+        return units;
+    }
+    files
+}
+
+/// Parse `linkSlot/Config/cache/*.json` without the engine (fallback + the
+/// remote-match authority for caches written before the `kind` field existed).
+fn cache_files(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     let mut caches = Vec::new();
     let dir = root.join("linkSlot/Config/cache");
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -825,6 +913,7 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     };
     let current_url = config.webdav.url.trim();
     let current_root = config.webdav.remote_root.trim();
+    let current_kind = normalized_remote_kind(&config.webdav.kind);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
@@ -839,14 +928,22 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
         };
         let unit = &value["unit"];
         let platform = unit["platform"].as_str().unwrap_or("");
-        let emulator = unit["emulator"].as_str().unwrap_or("");
+        // Engine-written caches keep the core at the top level; only the old
+        // frontend-side fixture kept it inside `unit`.
+        let emulator = value["core"]
+            .as_str()
+            .or_else(|| unit["emulator"].as_str())
+            .unwrap_or("");
         let game = unit["game"].as_str().unwrap_or("");
         if platform.is_empty() && emulator.is_empty() && game.is_empty() {
             continue;
         }
+        let cache_kind = normalized_remote_kind(value["remote"]["kind"].as_str().unwrap_or(""));
         let remote_matches = value["remote"]["url"].as_str() == Some(current_url)
-            && value["remote"]["remote_root"].as_str() == Some(current_root);
+            && value["remote"]["remote_root"].as_str() == Some(current_root)
+            && cache_kind == current_kind;
         caches.push(json!({
+            "kind": value["kind"].as_str().unwrap_or(""),
             "platform": platform,
             "emulator": emulator,
             "game": game,
@@ -862,6 +959,188 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
             .cmp(left["synced_at"].as_str().unwrap_or(""))
     });
     caches
+}
+
+/// Cache `remote.kind` semantics: empty means `webdav` (LinkSave 0.0.4).
+fn normalized_remote_kind(kind: &str) -> &str {
+    let kind = kind.trim();
+    if kind.is_empty() {
+        "webdav"
+    } else {
+        kind
+    }
+}
+
+/// `linksave cache query --json`, cached for [`CACHE_QUERY_TTL`].
+///
+/// `None` means "use the files": the probe is an optimisation, never a
+/// requirement (missing config, engine too old, timeout, bad JSON).
+fn engine_caches(root: &Path) -> Option<Vec<Value>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, std::path::PathBuf, Vec<Value>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, cached_root, units)) = guard.as_ref() {
+            if cached_root == root && at.elapsed() < CACHE_QUERY_TTL {
+                return Some(units.clone());
+            }
+        }
+    }
+    let args = vec![
+        "cache".to_string(),
+        "query".to_string(),
+        "--json".to_string(),
+    ];
+    let output = util::run_with_timeout(
+        crate::sync_job::engine_command(root, &args),
+        Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
+    )
+    .ok()?;
+    if output.timed_out {
+        return None;
+    }
+    let value = last_json_line(&output.combined())?;
+    if value["ok"] != true {
+        return None;
+    }
+    let view = cache_view(value["data"]["units"].as_array()?);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), root.to_path_buf(), view.clone()));
+    }
+    Some(view)
+}
+
+/// Map the engine's unit list to the shape the page already renders.
+fn cache_view(units: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        let platform = unit["platform"].as_str().unwrap_or("");
+        let game = unit["game"].as_str().unwrap_or("");
+        if platform.is_empty() && game.is_empty() {
+            continue;
+        }
+        // `state` is scoped by core; a battery save has no core (`core: null`).
+        let emulator = if unit["kind"].as_str() == Some("state") {
+            unit["core"].as_str().unwrap_or("")
+        } else {
+            ""
+        };
+        out.push(json!({
+            "platform": platform,
+            "emulator": emulator,
+            "game": game,
+            "version": unit["version"].as_u64().unwrap_or(0),
+            "synced_at": unit["synced_at"].as_str().unwrap_or(""),
+            "remote_match": unit["remote_match"].as_bool().unwrap_or(false),
+        }));
+    }
+    out
+}
+
+/// The last NDJSON object in a command's output (`--json` replies), skipping
+/// human-readable stderr lines.
+fn last_json_line(text: &str) -> Option<Value> {
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .next()
+}
+
+/// The active profile, read-only: the maintenance card's "profile" dump.
+fn sync_profile(shared: &Shared, _request: &Request) -> Response {
+    let args = vec![
+        "profile".to_string(),
+        "show".to_string(),
+        "--json".to_string(),
+    ];
+    let output = match util::run_with_timeout(
+        crate::sync_job::engine_command(&shared.root, &args),
+        Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return Response::error(
+                500,
+                format!("无法启动同步引擎：{}", util::summarize(&error, 200)),
+            );
+        }
+    };
+    if output.timed_out {
+        return Response::error(500, "读取 profile 超时，已终止".to_string());
+    }
+    let combined = output.combined();
+    let value = last_json_line(&combined).unwrap_or_else(|| json!({}));
+    Response::json(
+        200,
+        json!({
+            "ok": value["ok"] == true,
+            "code": output.code.unwrap_or(-1),
+            "detail": value["detail"],
+            "data": value["data"],
+            "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+        }),
+    )
+}
+
+/// `linksave migrate`'s argv; the dry run is the safe default in the UI.
+fn migrate_args(dry_run: bool) -> Vec<String> {
+    let mut args = vec!["migrate".to_string()];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    args.push("--json".to_string());
+    args
+}
+
+/// `linksave migrate [--dry-run]`: rename the cloud's legacy `battery.sav`.
+fn sync_migrate(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let value = http::json_body(request).unwrap_or_else(|_| json!({}));
+        let dry_run = value
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if let Some(problem) = crate::sync_engine::incompatible(&shared.root) {
+            return Err(Response::error(400, problem));
+        }
+        let args = migrate_args(dry_run);
+        let output = util::run_with_timeout(
+            crate::sync_job::engine_command(&shared.root, &args),
+            Duration::from_secs(SYNC_MAINT_TIMEOUT_SECS),
+        )
+        .map_err(|error| {
+            Response::error(
+                500,
+                format!("无法启动云端迁移：{}", util::summarize(&error, 200)),
+            )
+        })?;
+        if output.timed_out {
+            return Err(Response::error(
+                500,
+                format!("云端迁移超时（{SYNC_MAINT_TIMEOUT_SECS} 秒），已终止"),
+            ));
+        }
+        let combined = output.combined();
+        let result = last_json_line(&combined).unwrap_or_else(|| json!({}));
+        let detail = result["detail"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| cli_detail(&combined));
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": result["ok"] == true,
+                "code": output.code.unwrap_or(-1),
+                "result": result["result"],
+                "dry_run": dry_run,
+                "detail": detail,
+                "data": result["data"],
+                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
 }
 
 /// Explicit one-shot import of legacy `Metadata/*.json` sidecars.  The normal
@@ -913,7 +1192,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
         if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(Response::error(
                 400,
-                "WebDAV 地址需以 http:// 或 https:// 开头",
+                "同步地址需以 http:// 或 https:// 开头",
             ));
         }
         // Empty / missing password means "keep the stored one"; the separate
@@ -928,6 +1207,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
             typed_password
         };
         let edit = crate::linkcfg::WebdavEdit {
+            kind: http::json_string(&value, "kind").unwrap_or_else(|| "webdav".to_string()),
             url,
             remote_root: http::json_string(&value, "remote_root").unwrap_or_default(),
             username: http::json_string(&value, "username").unwrap_or_default(),
@@ -939,7 +1219,7 @@ fn sync_config(shared: &Shared, request: &Request) -> Response {
         crate::linkcfg::write_webdav(&shared.root, edit).map_err(|err| {
             Response::error(
                 500,
-                format!("保存 WebDAV 设置失败：{}", util::summarize(&err, 300)),
+                format!("保存同步设置失败：{}", util::summarize(&err, 300)),
             )
         })?;
         Ok(Response::json(200, json!({ "ok": true })))
@@ -1069,6 +1349,14 @@ fn write_test_config(root: &Path, value: &Value) -> Result<TestConfig, Response>
     };
 
     let mut webdav = toml::Table::new();
+    let kind = crate::linkcfg::normalize_kind(
+        value
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )
+    .map_err(|err| Response::error(400, err))?;
+    webdav.insert("kind".to_string(), toml::Value::String(kind));
     webdav.insert("url".to_string(), toml::Value::String(url));
     webdav.insert("remote_root".to_string(), toml::Value::String(remote_root));
     webdav.insert("username".to_string(), toml::Value::String(username));
@@ -1140,66 +1428,63 @@ fn sync_test(shared: &Shared, request: &Request) -> Response {
         let _busy = TestBusy(shared);
 
         let value = http::json_body(request).unwrap_or_else(|_| json!({}));
+        let kind = crate::linkcfg::normalize_kind(
+            value
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+        .map_err(|err| Response::error(400, err))?;
+        if kind == "http" {
+            // The linksave-server backend only exists in LinkSave ≥ 0.0.4.  An
+            // older engine would ignore `[webdav].kind` and talk WebDAV to the
+            // server URL, so fail with the real reason instead of a WebDAV error.
+            if let Some(caps) = crate::sync_engine::caps(&shared.root) {
+                if !caps.has("http-backend") {
+                    return Err(Response::error(
+                        400,
+                        "卡内 LinkSave 引擎不支持「LinkSave 服务器」同步（需要 0.0.4+，请升级卡包）",
+                    ));
+                }
+            }
+        }
         let mut test_config = None;
         let url = http::json_string(&value, "url").unwrap_or_default();
         if !url.trim().is_empty() {
             test_config = Some(write_test_config(&shared.root, &value)?);
         }
 
-        #[cfg(feature = "device")]
-        let mut command = Command::new("/bin/sh");
-        #[cfg(feature = "device")]
-        command
-            .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
-            .arg("net")
-            .arg("test");
-        #[cfg(not(feature = "device"))]
-        let mut command = if let Some(cli) = crate::sync_job::host_cli() {
-            let mut command = Command::new(cli);
-            command
-                .arg("net")
-                .arg("test")
-                .arg("--root")
-                .arg(&shared.root);
-            command
-        } else {
-            let mut command = Command::new("/bin/sh");
-            command
-                .arg(shared.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"))
-                .arg("net")
-                .arg("test");
-            command
-        };
-        if let Some(config) = &test_config {
-            command.arg("--config").arg(&config.path);
-        }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = util::run_with_timeout(command, Duration::from_secs(SYNC_TEST_TIMEOUT_SECS))
-            .map_err(|err| {
+        // The engine owns WebDAV/TLS; the connection test is its probe (with a
+        // `remote batch` fallback on engines from before `probe` existed).
+        let config = test_config.as_ref().map(|config| config.path.clone());
+        let outcome = crate::storage_test::probe_engine(
+            &shared.root,
+            config.as_deref(),
+            &kind,
+            Duration::from_secs(SYNC_TEST_TIMEOUT_SECS),
+        )
+        .map_err(|err| {
             Response::error(
                 500,
-                format!("无法启动 WebDAV 连接测试：{}", util::summarize(&err, 200)),
+                format!("无法启动同步连接测试：{}", util::summarize(&err, 200)),
             )
         })?;
-        if output.timed_out {
+        if outcome.timed_out {
             return Err(Response::error(
                 500,
-                format!("WebDAV 连接测试超时（{SYNC_TEST_TIMEOUT_SECS} 秒），已终止"),
+                format!("同步连接测试超时（{SYNC_TEST_TIMEOUT_SECS} 秒），已终止"),
             ));
         }
-        let code = output.code.unwrap_or(-1);
-        let combined = output.combined();
-        let detail = cli_detail(&combined);
+        let code = outcome.code;
+        let combined = &outcome.output;
+        let detail = outcome.detail.clone().or_else(|| cli_detail(combined));
         let hint = test_hint(code, detail.as_deref(), &value, &shared.root);
         Ok(Response::json(
             200,
             json!({
-                "ok": code == 0,
+                "ok": outcome.ok,
                 "code": code,
-                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
+                "output": util::truncate_chars(combined, SYNC_OUTPUT_CHARS),
                 "detail": detail,
                 "hint": hint,
             }),
@@ -1228,8 +1513,13 @@ fn cli_detail(output: &str) -> Option<String> {
 }
 
 fn test_hint(code: i32, detail: Option<&str>, value: &Value, root: &Path) -> String {
+    let http = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.trim() == "http");
+    let noun = if http { "LinkSave 服务器" } else { "WebDAV" };
     if code == 0 {
-        return "WebDAV 连接正常，可以执行云同步。".to_string();
+        return format!("{noun} 连接正常，可以执行云同步。");
     }
     let detail = detail.unwrap_or_default();
     if detail.contains("远程根目录不存在") || detail.contains("HTTP 404") {
@@ -1240,18 +1530,29 @@ fn test_hint(code: i32, detail: Option<&str>, value: &Value, root: &Path) -> Str
             .filter(|root| !root.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::linkcfg::read(root).webdav.remote_root);
-        return format!(
-            "远程根目录「{}」不存在：请先在 WebDAV/坚果云中创建这个文件夹，或把远程根目录改成已存在的文件夹。",
-            if remote_root.is_empty() {
-                "/linkSlot"
-            } else {
-                &remote_root
-            }
-        );
+        return if http {
+            format!(
+                "服务器上的命名空间「{}」不存在：请确认 linksave-server 的 -root 目录可写，或先同步一次让引擎自动创建。",
+                if remote_root.is_empty() {
+                    "/linkSlot"
+                } else {
+                    &remote_root
+                }
+            )
+        } else {
+            format!(
+                "远程根目录「{}」不存在：请先在 WebDAV/坚果云中创建这个文件夹，或把远程根目录改成已存在的文件夹。",
+                if remote_root.is_empty() {
+                    "/linkSlot"
+                } else {
+                    &remote_root
+                }
+            )
+        };
     }
     if detail.is_empty() {
         return match code {
-            3 => "配置错误：请检查 WebDAV 地址、远程根目录和证书设置。".to_string(),
+            3 => format!("配置错误：请检查 {noun} 地址、远程根目录和证书设置。"),
             _ => "连接失败：请检查地址、远程根目录、用户名/密码、证书和网络。".to_string(),
         };
     }
@@ -1277,6 +1578,12 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
     let _busy = SyncBusy(shared);
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
+        // A card can still carry the pre-split engine (or one whose defaults
+        // changed); say so instead of letting it reject `--profile` with a bare
+        // "未知参数".
+        if let Some(problem) = crate::sync_engine::incompatible(&shared.root) {
+            return Err(Response::error(400, problem));
+        }
         let value = http::json_body(request).map_err(http_error)?;
         let platform = required_field(&value, "platform")?;
         let emulator = required_field(&value, "emulator")?;
@@ -1288,7 +1595,8 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
         // The CLI is invoked through /bin/sh by sync_job; arguments are passed
         // as argv (never a shell command string), so Chinese names are safe.
         let sync_request =
-            crate::sync_job::SyncRequest::new(platform, emulator, game, shared.root.clone());
+            crate::sync_job::SyncRequest::new(platform, emulator, game, shared.root.clone())
+                .with_shared_core_build();
         let command = crate::sync_job::system_command(&sync_request);
         let output = util::run_with_timeout(command, Duration::from_secs(SYNC_RUN_TIMEOUT_SECS))
             .map_err(|err| {
@@ -1303,9 +1611,13 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
             ));
         }
         let code = output.code.unwrap_or(-1);
+        let combined = output.combined();
         let hint = match code {
+            2 if combined.contains("state-format") => Some(
+                "云端即时存档来自旧版本或其它核心构建：请到设备上选择导入方向（覆盖前会自动备份）。",
+            ),
             2 => Some("检测到冲突：请回到设备上的 Slot 同步界面选择覆盖方向。"),
-            3 => Some("配置错误：请检查 WebDAV 设置后重试。"),
+            3 => Some("配置错误：请检查同步方式设置后重试。"),
             _ => None,
         };
         Ok(Response::json(
@@ -1313,7 +1625,7 @@ fn sync_run(shared: &Shared, request: &Request) -> Response {
             json!({
                 "ok": code == 0,
                 "code": code,
-                "output": util::truncate_chars(&output.combined(), SYNC_OUTPUT_CHARS),
+                "output": util::truncate_chars(&combined, SYNC_OUTPUT_CHARS),
                 "hint": hint,
             }),
         ))
@@ -1810,5 +2122,45 @@ mod route_tests {
     fn an_unknown_path_is_not_known() {
         assert!(!known_path("/api/no-such-route"));
         assert!(lookup(Method::Get, "/api/no-such-route").is_none());
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+
+    #[test]
+    fn cache_view_maps_engine_units_to_the_page_shape() {
+        let units = vec![
+            json!({"platform":"GBA","game":"合金弹头","kind":"state","core":"mgba",
+                   "version":7,"synced_at":"2026-12-09T10:00:00Z","remote_match":true}),
+            json!({"platform":"GBA","game":"合金弹头","kind":"sav","core":null,
+                   "version":3,"synced_at":"2026-12-09T09:00:00Z","remote_match":false}),
+            // A unit without identity is dropped instead of rendering a blank row.
+            json!({"platform":"","game":"","kind":"state","core":"mgba"}),
+        ];
+        let view = cache_view(&units);
+        assert_eq!(view.len(), 2);
+        assert_eq!(view[0]["emulator"], "mgba");
+        assert_eq!(view[0]["version"], 7);
+        assert_eq!(view[0]["remote_match"], true);
+        assert_eq!(view[1]["emulator"], "");
+        assert_eq!(view[1]["version"], 3);
+        assert_eq!(view[1]["remote_match"], false);
+    }
+
+    #[test]
+    fn last_json_line_ignores_human_output() {
+        let text = "linksave: 开始迁移\n{\"action\":\"migrate\",\"ok\":true,\"data\":{\"dry_run\":true}}\nlinksave: 完成\n";
+        let value = last_json_line(text).expect("json");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["data"]["dry_run"], true);
+        assert!(last_json_line("这里没有 JSON").is_none());
+    }
+
+    #[test]
+    fn migrate_defaults_to_a_dry_run() {
+        assert_eq!(migrate_args(true), ["migrate", "--dry-run", "--json"]);
+        assert_eq!(migrate_args(false), ["migrate", "--json"]);
     }
 }

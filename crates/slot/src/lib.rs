@@ -72,6 +72,7 @@ pub mod screen;
 pub mod session;
 pub mod state_writer;
 pub mod storage_test;
+pub mod sync_engine;
 pub mod sync_job;
 pub mod thumb;
 pub mod upgrade;

@@ -1,5 +1,55 @@
 # Changelog
 
+## v1.2.13（2026-12-10 构建）
+
+- **Web 云同步表单**：自签 CA、跳过 TLS 校验、`keep_remote`、清除密码这些低频项收进「高级设置」，默认折叠；该同步方式已经设置过相关值时自动展开，避免隐藏的选项在保存时悄悄生效。
+- **Web 云同步删除**：点「删除此项」先弹二次确认（带同步方式名称，并提示保存后生效、当前生效项会自动切换），避免误删。
+- **LinkSave 0.0.6：即时存档云端 lane**：卡内找到核心二进制且引擎支持 `state-format` 时，前端自动给 `sync` 加 `--core-build <核心 .so 的 SHA-256 前 12 位>` 走共享 lane（同一核心构建的设备共用一条 lane，核心重建后自动换新 lane）；没有核心文件或旧引擎时回退默认私有 lane（`caller` = profile `linkslot`）。
+- **旧云端一次性导入**：0.0.5 及更早的 `state/<核心>/` 是 legacy lane，升级后第一次同步会返回 `state-format` 冲突；设备冲突页新增专门文案「云端即时存档来自旧版本或其它构建，请选择导入方向」，沿用现有多页冲突 UI（默认覆盖本地=导入云端并备份本地）。同一云端的设备请一起升级到本版；旧设备仍写 legacy lane，会和新的 lane 并行、互相看不到。
+- **同步引擎升级到 LinkSave 0.0.6**：`version --json` 新增 `state-format`；`schema` / `protocol: 1` / 云端 `layout: 2` / `meta.json` schema 2 不变；Web 端同步冲突提示也会区分 lane 冲突。
+- **服务端 0.3.2 文档**：Web 管理页新增按单元删除存档、缩略图预览；服务端默认监听 `0.0.0.0:8788`，未配置认证会警告。
+- **测试/CI**：`web_endpoints` 适配新 lane 路径并新增共享 lane 端到端用例（两张卡同核心构建互相拉取）；契约作业的 LinkSave 版本跟随到 `v0.0.6`。
+
+## v1.2.12（2026-12-09 构建）
+
+- **同步引擎升级到 LinkSave 0.0.5**：客户端行为与 0.0.4 一致（`protocol: 1`、`http-backend` 特性不变，配置 / 云端格式 / CLI 参数均无变化），属于版本对齐；0.0.4 的旧卡包仍可连接新服务端。
+- **文档**：README 10.1.1 更新为 `linksave-server` 0.3.1——预编译包（x86_64 / aarch64）与飞牛 `.fpk`、服务端自带的 Web 管理页（`http://主机:8788/`，同一 Basic 认证，按游戏删除不可撤销）、SQLite 索引（`-index` / `LINKSAVE_SERVER_INDEX` / `-index off`，默认在程序旁，删了自动重建）；客户端 API 地址仍是 `http://主机:8788/v1`。
+- **CI**：契约作业的 LinkSave 版本跟随到 `v0.0.5`。
+
+## v1.2.11（2026-12-09 构建）
+
+- **新增「LinkSave 服务器」同步方式**（LinkSave 0.0.4 的 HTTP 后端）：Web 设置页的同步方式表单新增「类型」选择——WebDAV（默认）或 LinkSave 服务器（自建 `linksave-server`，地址填 API 根 `/v1`，HTTP Basic 认证）。两种类型可以同时保存多个，Web 与掌机端都能切换生效项；掌机的同步方式列表会在行首标出「WebDAV / 服务器」。
+- **配置**：`[webdav]` 与 `storages.toml` 的条目都写 `kind`（`webdav` / `http`）；切换生效项时把类型一起镜像回 `[webdav]`，避免旁路工具把 http 地址当 WebDAV 用。
+- **测试连接**：HTTP 类型的探针会先建一个临时目录再写/删测试文件（`linksave-server` 的 `PUT` 不会自动建父目录），全新服务器上也能直接测通；Web 与掌机共用同一套探针。
+- **缓存**：LinkSave 0.0.4 给缓存加了 `kind` 字段，旧版缓存会被 `cache query` 误报「远端已变化」；Web 端对引擎给出的 `remote_match=false` 用本地缓存复核（缺省 `kind` 视为 `webdav`），升级后不会整页显示「远端已变化」。
+- **门槛**：`kind = "http"` 需要 LinkSave ≥ 0.0.4（`http-backend` 特性）；出包脚本会检查并在缺少时提示。
+- **文档**：README 10.1 增加类型说明与自建 `linksave-server` 的部署/运行方法；修正命令列表中不存在的 `linksave probe`。
+
+## v1.2.10（2026-12-09 构建）
+
+- **适配 LinkSave 0.0.3**（protocol 1 / 云端 layout 2）。0.0.3 把默认值改成了中性口径（`generic` 布局、`<卡根>/linksave` 私有目录、云端 `app = "linksave"`），本项目所有云同步调用改为显式带上 `--profile linkslot --data-dir linkSlot`：
+  - 云同步、扩展（成就/游戏时长/mods 云端读写）、设置页测试连接、同步前 Wi-Fi 预热、`config init` 全部走同一组参数；
+  - 老卡首次开机自动给 `config.toml` 的 `[webdav]` 与 `storages.toml` 的每个条目补写 `app = "linkSlot"`，云端 `layout.json` 命名空间保持不变（不再出现「属于其它应用」或新起一套空目录）；
+  - `linksave_ext` 直接执行的引擎调用同样补参数。
+- **`net` 命令族替换**：LinkSave 0.0.3 删除了 `net status|test|up`。同步前 Wi-Fi 预热与设置页测前联网改由 `linkslot-net.sh up` 负责；「测试连接」改为 `remote batch` 写入探针（引擎没有 `probe` 子命令）；`sh linkslot.sh net ...` 转发给 `linkslot-net.sh`，联机流程不受影响。
+- **版本门槛**：卡上仍是 0.0.2 引擎时，同步 / 测试 / 扩展会提示「同步引擎过旧（版本 …）：本版需要 LinkSave ≥ 0.0.3，请重装整包」，而不是抛未知参数。
+- **PC 包**：Windows 桌面版改发 `linksave.exe`（`-LinkSaveBin` / `-LinkSaveSrc` 二选一），`run.bat` 设 `LINKSAVE_CLI`；`slot.exe` 单独放在包根，不再有 `linkSlot.exe` CLI。
+- **`--rom` 直传**：设备长按 Y 同步 / 冲突重试时，把货架上选中的 ROM 绝对路径交给引擎（`--rom`），不再依赖引擎自己按游戏名在 `Games/<平台>/` 里查找——同名多文件（`.gba` + `.zip`）时不会报「找不到唯一 ROM」。
+- **构建脚本编码**：`build/dist-windows.ps1` 保持 UTF-8 BOM —— Windows PowerShell 5.1 没有 BOM 会把中文注释读成乱码、脚本直接解析失败（本次编辑时被剥掉，已在 Windows 实测中发现并恢复）。
+- **Web 设置页「维护」卡片**：新增「预览迁移 / 执行迁移」（`linksave migrate`，默认 `--dry-run`，执行前二次确认）与「查看 profile」（`linksave profile show` 只读 JSON）两个排障入口。
+- **云存档库视图改读引擎**：`/api/sync` 的缓存列表优先用 `linksave cache query --json`（10 秒缓存），失败/超时/旧引擎自动回退本地 `linkSlot/Config/cache` 解析，不会因为引擎缺失把页面变空。
+- **配置模板归前端所有**：不再调用引擎的 `config init` 生成模板（LinkSave 0.0.3 起它写 `active` + `[[storage]]`，与设置页编辑的 `[webdav]` 冲突，引擎会优先 `[[storage]]` 导致保存不生效）；新建配置一律写本页模板。若卡上主配置已含 `[[storage]]`，Web 设置页会明确警告该页无法编辑这些同步方式。
+- **日志**：Web 服务日志页同时显示前端 `linkSlot/Logs/linkSlot.log` 与引擎 `linkSlot/Logs/linksave.log`。
+- **文档**：README 第 10.6 节按 LinkSave 命令重写；出包脚本会校验引擎 `protocol 1 + profile + data-dir`。
+
+## v1.2.9（2026-12-08 构建）
+- **同步引擎正式改名为 `linksave`**：`System/linkSlot/bin/linksave` 是唯一入口（LinkSave 0.0.2）；`linkslot_sync` 不再随包分发。
+- **从 v1.2.7 / v1.2.8 升级必须手动重装**：旧版本的 Web 更新器要求包内有 `linkslot_sync` 并检查它输出 `mods=1`，本版无法走它们的 Web 升级通道；请解压覆盖卡根（保留 Games/Saves/States/linkSlot/Config 等个人数据），或使用配套的 card-upgrade 工具。重装后 Web 升级恢复正常（本版更新器只校验 `linksave`）。
+- **FAT32 无执行位兼容**：`linksave_ext` 启动 LinkSave、Web 状态页读取版本、mods 能力探测都增加了「直接执行失败 → 经 aarch64 loader 重试」的回退；此前在 noexec 挂载的卡上，post-sync（成就/时长）与需要 LinkSave 的 mods 会启动失败。
+- **旧 `crates/linkslot` 已删除**：同步、配置解析、缓存、云端迁移全部由 LinkSave 提供；旧云端（layout 1，`battery.sav`）继续可读写，新云端用 `<game>.sav`，需要统一命名时运行 `linksave migrate`。
+- **扩展**：成就、游戏时长与 mods 运行时由 `linksave_ext` 提供；云同步成功后自动执行 `post-sync`（成就/时长合并），失败只告警，不影响存档结果。
+- **构建**：`build/dist.sh h700` 需要 `LINKSAVE_BIN` 或 `LINKSAVE_SRC`；不再有 `linkslot_sync`/`LEGACY_SYNC_BIN`；Windows 包说明补了按键映射一节（a98a3ae）。
+
 ## v1.2.7（2026-12-08 构建）
 - **设置页改成「游戏平台设置」**：原来的「机种背景」是一张平铺六台机种的背景图列表，旁边还有一个自带机种 tab 的遮罩编辑器——同一个机种要在两处各选一次。现在顶部只有一条平台子 tab（GBA / GB / GBC / FC / SFC / MD），选中哪个平台，下面的「机种背景图」和「机种遮罩」就都属于它；遮罩编辑器自己的 tab 条去掉了。子 tab 的来源是 `/api/masks` 的机种列表，**没装街机平台包时 ARCADE / NEOGEO 整条 tab 都不出现**，以后任何机种相关的设置都可以挂进对应的子 tab。
 - **「添加游戏」的机种下拉跟着平台包走**：没装街机扩展包时不再列出 ARCADE / NeoGeo（以前会列出来，传了也永远不会被扫描到，白传一份）。对话框每次打开都重新读一次，刚导入平台包不需要刷新页面。
