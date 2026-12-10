@@ -451,10 +451,10 @@ impl QuickRow {
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
     /// 语言 comes second so it is one press below the date, the row people
     /// reach for first when the screen is in a language they cannot read.
-    pub const CPU_PERF: [QuickRow; 9] = [
-        QuickRow::CpuPerfAuto, QuickRow::CpuPerfGba, QuickRow::CpuPerfGb,
-        QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
-        QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
+    pub const CPU_PERF: [QuickRow; 8] = [
+        QuickRow::CpuPerfGba, QuickRow::CpuPerfGb, QuickRow::CpuPerfGbc,
+        QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc, QuickRow::CpuPerfMd,
+        QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
     ];
     pub const SYSTEM_SETTINGS: [QuickRow; 9] = [
         QuickRow::DateTime,
@@ -741,15 +741,15 @@ impl QuickRow {
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
-            QuickRow::CpuPerfAuto
-            | QuickRow::CpuPerfGba
-            | QuickRow::CpuPerfGb
-            | QuickRow::CpuPerfGbc
-            | QuickRow::CpuPerfFc
-            | QuickRow::CpuPerfSfc
-            | QuickRow::CpuPerfMd
-            | QuickRow::CpuPerfArcade
-            | QuickRow::CpuPerfNeogeo => MenuIcon::Turbo,
+            QuickRow::CpuPerfAuto => MenuIcon::Gear,
+            QuickRow::CpuPerfGba => MenuIcon::Cart,
+            QuickRow::CpuPerfGb => MenuIcon::Cover,
+            QuickRow::CpuPerfGbc => MenuIcon::Palette,
+            QuickRow::CpuPerfFc => MenuIcon::Gamepad,
+            QuickRow::CpuPerfSfc => MenuIcon::Monitor,
+            QuickRow::CpuPerfMd => MenuIcon::Layout,
+            QuickRow::CpuPerfArcade => MenuIcon::Star,
+            QuickRow::CpuPerfNeogeo => MenuIcon::Home,
             QuickRow::CpuPerfGame => MenuIcon::Update,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,

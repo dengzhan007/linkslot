@@ -221,6 +221,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
+        &QuickRow::CPU_PERF[..],
     ] {
         for &row in page {
             assert_eq!(row.page(), page, "{row:?}");
@@ -251,6 +252,7 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
+        &QuickRow::CPU_PERF[..],
     ] {
         for &row in page {
             assert!(!seen.contains(&row), "{row:?} appears on two pages");
@@ -724,6 +726,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::SAVES[..],
         &QuickRow::THEMES[..],
         &QuickRow::CONTROL_PLATFORMS[..],
+        &QuickRow::CPU_PERF[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {
