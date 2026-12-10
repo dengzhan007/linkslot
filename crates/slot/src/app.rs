@@ -3344,11 +3344,13 @@ pub struct ServiceFaces {
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
+        crate::boot_time::mark("app: folder catalog");
         // `App::new` 时还没有 `root`（`session.rs` 之后才赋），所以这里拿不到
         // 平台包记录：先按"没有柜子"建架，`sync_hosted_platforms()` 在 root
         // 到位后补上两台柜子。
         let library = carts.clone();
         let shelves = shelves_of(carts, &SlotState::default(), &[]);
+        crate::boot_time::mark("app: shelves");
         let mut carousel = CarouselKeys::default();
         carousel.set(CarouselAction::Favorite, Binding::plain(Device::R2));
         // L2 jumps to the Favorites rack, as it always did; the row in
@@ -3360,7 +3362,7 @@ impl App {
             .unwrap_or(0);
         let state_writer = crate::state_writer::StateWriter::spawn();
         let card_failing = state_writer.card_failing();
-        App {
+        let app = App {
             radio: radio_jobs(),
             state_writer,
             sync_launcher: Box::new(SystemLauncher::new()),
@@ -3711,7 +3713,9 @@ impl App {
             battery: None,
             last_led: None,
             powering_off: false,
-        }
+        };
+        crate::boot_time::mark("app: fields");
+        app
     }
 
     /// Start the cartridge scan while the EGL context is still coming up.

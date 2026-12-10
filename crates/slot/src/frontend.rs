@@ -4805,7 +4805,9 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
 /// 主线程走同一条路，谁也不会拿到默认的 720×480。
 fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
     slot_ui::set_canvas(canvas);
-    UiFaces::build(lang)
+    let faces = UiFaces::build(lang);
+    crate::boot_time::mark("ui faces baked");
+    faces
 }
 
 struct UiFaces {

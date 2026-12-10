@@ -64,6 +64,7 @@ impl Pacer {
 }
 
 pub fn run() {
+    slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
@@ -162,6 +163,7 @@ pub fn run() {
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
     let mut pacer = Pacer::new();
+    let mut ui_frame = false;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     loop {
         pacer.wait();
@@ -186,6 +188,10 @@ pub fn run() {
             eprintln!("slot: {e}");
             frontend.shutdown();
             return;
+        }
+        if !ui_frame {
+            ui_frame = true;
+            slot::boot_time::mark("first ui frame");
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);

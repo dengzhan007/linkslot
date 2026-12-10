@@ -174,15 +174,27 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
     } else {
         let started = Instant::now();
         if let Some(mut cached) = load_cache(root, true) {
+            let loaded = started.elapsed();
             refresh_metadata(root, &mut cached);
+            let ready = started.elapsed();
             eprintln!(
                 "slot: scan: cache hit ({} games, {:.1} ms)",
                 cached.len(),
-                started.elapsed().as_secs_f64() * 1e3
+                ready.as_secs_f64() * 1e3
             );
+            eprintln!(
+                "slot: scan: cache split: load {:.1} ms, metadata {:.1} ms",
+                loaded.as_secs_f64() * 1e3,
+                (ready - loaded).as_secs_f64() * 1e3
+            );
+            let report_started = Instant::now();
             if let Err(error) = write_library_report(root, &cached) {
                 eprintln!("slot: library report: {error}");
             }
+            eprintln!(
+                "slot: scan: report {:.1} ms",
+                report_started.elapsed().as_secs_f64() * 1e3
+            );
             return Ok(cached);
         }
         eprintln!("slot: scan: cache miss; full scan");

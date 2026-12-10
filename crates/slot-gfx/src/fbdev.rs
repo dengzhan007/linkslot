@@ -140,6 +140,7 @@ impl FbdevSurface {
     fn open(hint: (u32, u32)) -> Result<Self, GfxError> {
         let egl = Egl::load()?;
         let gles = open("libGLESv2.so.2").or_else(|_| open("libGLESv2.so"))?;
+        crate::boot_mark::mark("egl libs");
         unsafe {
             let display = (egl.get_display)(std::ptr::null_mut());
             if display.is_null() {
@@ -148,6 +149,7 @@ impl FbdevSurface {
             if (egl.initialize)(display, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
                 return Err(egl.fail("eglInitialize"));
             }
+            crate::boot_mark::mark("egl initialize");
             if (egl.bind_api)(EGL_OPENGL_ES_API) == 0 {
                 return Err(egl.fail("eglBindAPI"));
             }
@@ -176,6 +178,7 @@ impl FbdevSurface {
                     "eglChooseConfig: no es2 window config with 8/8/8 colour".into(),
                 ));
             }
+            crate::boot_mark::mark("egl choose config");
             let mut window = Box::new(FbdevWindow {
                 width: hint.0 as u16,
                 height: hint.1 as u16,
@@ -194,6 +197,7 @@ impl FbdevSurface {
             if surface.is_null() {
                 return Err(egl.fail("eglCreateWindowSurface"));
             }
+            crate::boot_mark::mark("egl window surface");
             let context_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
             let context = (egl.create_context)(
                 display,
@@ -208,6 +212,7 @@ impl FbdevSurface {
                 return Err(egl.fail("eglMakeCurrent"));
             }
             (egl.swap_interval)(display, 1);
+            crate::boot_mark::mark("egl make current");
             let size = query_size(&egl, display, surface).unwrap_or(hint);
             Ok(FbdevSurface {
                 egl,

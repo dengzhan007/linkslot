@@ -1,4 +1,5 @@
 mod bezel;
+mod boot_mark;
 mod canvas;
 mod draw;
 #[cfg(unix)]
@@ -21,6 +22,7 @@ mod surface;
 mod system;
 
 pub use bezel::{framed, lifted_rect, screen_rect};
+pub use boot_mark::set_boot_hook;
 pub use canvas::{Canvas, Class};
 pub use draw::{Draw, TexId};
 #[cfg(unix)]
