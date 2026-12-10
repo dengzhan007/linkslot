@@ -121,6 +121,119 @@ pub fn selected_path(root: &Path, cart: &Cart, meta: Option<&CartMeta>) -> Optio
     path.is_file().then_some(path)
 }
 
+/// Where the last resolved front selection is remembered.
+///
+/// Re-applying `library.db` on every boot used to read and parse every cart's
+/// `index.json` (~270 ms on a card with many custom faces).  The index stores
+/// the selection id, the manifest stamp and the resolved path; a hit only needs
+/// one manifest stat and one face stat.  A front edit changes the stamp, a new
+/// selection changes the id, so both fall back to the normal resolution.
+const FRONT_INDEX_FILE: &str = "linkSlot/Metadata/fronts.cache.json";
+const FRONT_INDEX_SCHEMA: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct FrontEntry {
+    id: String,
+    stamp: String,
+    path: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FrontIndex {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    entries: std::collections::BTreeMap<String, FrontEntry>,
+}
+
+impl FrontIndex {
+    pub fn load(root: &Path) -> Self {
+        let Ok(raw) = std::fs::read(root.join(FRONT_INDEX_FILE)) else {
+            return Self::default();
+        };
+        let Ok(index) = serde_json::from_slice::<Self>(&raw) else {
+            return Self::default();
+        };
+        if index.schema != FRONT_INDEX_SCHEMA {
+            return Self::default();
+        }
+        index
+    }
+
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let mut index = self.clone();
+        index.schema = FRONT_INDEX_SCHEMA;
+        let bytes = serde_json::to_vec(&index)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let path = root.join(FRONT_INDEX_FILE);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::atomic_write(&path, &bytes)
+    }
+
+    /// Resolve the selected front for `cart`; returns the path and whether the
+    /// index changed (callers save it after the loop).
+    pub fn selected_path(
+        &mut self,
+        root: &Path,
+        cart: &Cart,
+        meta: &CartMeta,
+    ) -> (Option<PathBuf>, bool) {
+        let Some(id) = selected_id(meta) else {
+            return (None, false);
+        };
+        let key = format!("{}/{}", cart.platform.dir_name(), cart.stem);
+        let manifest = manifest_path(root, cart.platform, &cart.stem);
+        let stamp = manifest_stamp(&manifest);
+        if let Some(entry) = self.entries.get(&key) {
+            if entry.id == id && stamp.as_deref() == Some(entry.stamp.as_str()) {
+                let path = root.join(&entry.path);
+                if path.is_file() {
+                    return (Some(path), false);
+                }
+            }
+        }
+        let path = selected_path(root, cart, Some(meta));
+        match (stamp, path.as_deref()) {
+            (Some(stamp), Some(path)) => {
+                self.entries.insert(
+                    key,
+                    FrontEntry {
+                        id: id.to_string(),
+                        stamp,
+                        path: relative_to_root(root, path),
+                    },
+                );
+                (Some(path.to_path_buf()), true)
+            }
+            _ => {
+                self.entries.remove(&key);
+                (path, true)
+            }
+        }
+    }
+}
+
+fn manifest_stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!(
+        "{}.{:09}:{}",
+        since.as_secs(),
+        since.subsec_nanos(),
+        meta.len()
+    ))
+}
+
+fn relative_to_root(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 pub fn compatible(face_model: &str, cart_model: crate::CartModel) -> bool {
     face_model == "any" || face_model == cart_model.to_value()
 }
@@ -384,5 +497,107 @@ mod tests {
             "layers": [{"type": "shape", "kind": "star"}]
         });
         assert!(validate_project(&bad, 360, 299).is_err());
+    }
+}
+
+#[cfg(test)]
+mod front_index_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-front-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn cart(root: &Path) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: "Game".into(),
+            rom: root.join("Games/GBA/Game.gba"),
+            label: None,
+            title: "Game".into(),
+            code: String::new(),
+            shell: None,
+            model: crate::CartModel::default(),
+            front: None,
+        }
+    }
+
+    fn meta(id: &str) -> CartMeta {
+        serde_json::from_value(serde_json::json!({ "front_face": id }))
+            .expect("cart meta")
+    }
+
+    fn write_manifest(root: &Path, id: &str) -> PathBuf {
+        let dir = face_dir(root, Platform::Gba, "Game");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("face.png"), b"png").unwrap();
+        let manifest = manifest_path(root, Platform::Gba, "Game");
+        let body = serde_json::json!({
+            "schema": 1,
+            "platform": "GBA",
+            "rom": "Games/GBA/Game.gba",
+            "faces": [{ "id": id, "name": "face", "file": "face.png", "model": "any" }]
+        });
+        std::fs::write(&manifest, serde_json::to_vec(&body).unwrap()).unwrap();
+        manifest
+    }
+
+    #[test]
+    fn an_unchanged_manifest_is_reused_and_edits_invalidate_it() {
+        let root = scratch("reuse");
+        let cart = cart(&root);
+        let meta = meta("f1");
+        let manifest = write_manifest(&root, "f1");
+        let mut index = FrontIndex::load(&root);
+        let (first, changed) = index.selected_path(&root, &cart, &meta);
+        assert!(first.is_some() && changed);
+        let (again, changed) = index.selected_path(&root, &cart, &meta);
+        assert!(again.is_some() && !changed, "a clean manifest should be reused");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        let (reread, changed) = index.selected_path(&root, &cart, &meta);
+        assert!(reread.is_some() && changed, "an edited manifest must be reloaded");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_selection_id_invalidates_the_cached_path() {
+        let root = scratch("select");
+        let cart = cart(&root);
+        write_manifest(&root, "f1");
+        let mut index = FrontIndex::load(&root);
+        let (_, changed) = index.selected_path(&root, &cart, &meta("f1"));
+        assert!(changed);
+        let (other, changed) = index.selected_path(&root, &cart, &meta("f2"));
+        assert!(other.is_none(), "f2 is not in the manifest");
+        assert!(changed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_index_round_trips_through_the_card() {
+        let root = scratch("roundtrip");
+        let cart = cart(&root);
+        write_manifest(&root, "f1");
+        let mut index = FrontIndex::load(&root);
+        let (path, _) = index.selected_path(&root, &cart, &meta("f1"));
+        assert!(path.is_some());
+        index.save(&root).unwrap();
+        let loaded = FrontIndex::load(&root);
+        assert_eq!(loaded.entries.len(), 1);
+        let (again, changed) = FrontIndex::load(&root).selected_path(&root, &cart, &meta("f1"));
+        assert!(again.is_some() && !changed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

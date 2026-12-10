@@ -3748,6 +3748,10 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
             .spawn(move || {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
                 scan_cached(&root).unwrap_or_default()

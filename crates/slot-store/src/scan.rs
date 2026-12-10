@@ -279,6 +279,8 @@ fn load_cache_any(root: &Path) -> Option<Vec<Cart>> {
 /// up here without forcing a full directory walk.
 fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
     let cached = crate::cart_meta::read_all(root);
+    let mut index = crate::fronts::FrontIndex::load(root);
+    let mut changed = false;
     for cart in carts {
         let key = crate::cart_meta::relative(root, &cart.rom);
         let Some(meta) = cached.get(&key) else {
@@ -293,7 +295,14 @@ fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
         if cart.platform == Platform::Fc {
             cart.model = crate::CartModel::from_meta(&meta.extra);
         }
-        cart.front = crate::fronts::selected_path(root, cart, Some(meta));
+        let (front, updated) = index.selected_path(root, cart, meta);
+        cart.front = front;
+        changed |= updated;
+    }
+    if changed {
+        if let Err(error) = index.save(root) {
+            eprintln!("slot: front cache: {error}");
+        }
     }
 }
 
