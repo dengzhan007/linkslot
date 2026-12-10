@@ -585,13 +585,14 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
     }
 
     // The page note sits under the cards: directly under the heading it ran
-    // through the 30 px title.
+    // through the 30 px title.  Anchored to the footer so the square canvas
+    // does not leave it floating in the middle of the page.
     kb::draw_text(
         &mut face,
         slot_i18n::t(lang, "device.app.link_band.hint"),
         15.0,
         48.0,
-        PAGE_Y,
+        hint_y() - 32.0,
         [dim[0], dim[1], dim[2]],
     );
 
@@ -1128,7 +1129,13 @@ pub fn panel_badged(
     const ICON_TOP: f32 = 96.0;
     const ICON_H: f32 = 52.0;
     const ICON_GAP: f32 = 6.0;
+    /// Wide 上的一屏行数；方屏按可用高度多放几行（见 `icon_rows`）。
     const ICON_ROWS: usize = 5;
+    let icon_rows = {
+        let avail = hint_y() - 8.0 - ICON_TOP;
+        ((avail / (ICON_H + ICON_GAP)).floor() as usize).max(ICON_ROWS)
+    };
+    let page_y = ICON_TOP + icon_rows as f32 * (ICON_H + ICON_GAP) + 6.0;
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     // The game name and the unlock count ride the heading band to the right of
@@ -1190,8 +1197,8 @@ pub fn panel_badged(
         );
     } else {
         let selected = selected.min(rows.len().saturating_sub(1));
-        let start = selected / ICON_ROWS * ICON_ROWS;
-        for (i, row) in rows.iter().enumerate().skip(start).take(ICON_ROWS) {
+        let start = selected / icon_rows * icon_rows;
+        for (i, row) in rows.iter().enumerate().skip(start).take(icon_rows) {
             let at = i - start;
             let y = ICON_TOP + at as f32 * (ICON_H + ICON_GAP);
             let lit = i == selected;
@@ -1290,7 +1297,7 @@ pub fn panel_badged(
             }
         }
     }
-    let pages = rows.len().max(1).div_ceil(ICON_ROWS);
+    let pages = rows.len().max(1).div_ceil(icon_rows);
     let page_label = if pages <= 1 {
         slot_i18n::t_args(
             lang,
@@ -1302,12 +1309,12 @@ pub fn panel_badged(
             lang,
             "device.quick.nav.panel_page",
             &[
-                ("page", &(selected / ICON_ROWS + 1).to_string()),
+                ("page", &(selected / icon_rows + 1).to_string()),
                 ("pages", &pages.to_string()),
             ],
         )
     };
-    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, card_w(), 24.0, sw::ink_dim());
+    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, page_y, card_w(), 24.0, sw::ink_dim());
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,

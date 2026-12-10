@@ -46,12 +46,17 @@ fn list_top() -> f32 {
 }
 
 fn error_top() -> f32 {
-    ERROR_TOP
+    list_top() + visible_rows() as f32 * (ROW_H + ROW_GAP) + 1.0
 }
 const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;
+/// Wide 上一屏的 mod 行数（方屏更多，见 [`visible_rows`]）。
 const MAX_ROWS: usize = 5;
-const ERROR_TOP: f32 = 402.0;
+/// 一屏能放下的 mod 行数：Wide 上沿用 5 行，方屏按可用高度（720×720 是 9 行）。
+pub fn visible_rows() -> usize {
+    let avail = hint_top() - 8.0 - list_top();
+    ((avail / (ROW_H + ROW_GAP)).floor() as usize).max(MAX_ROWS)
+}
 /// 页脚提示带顶边：Wide 上 434。
 fn hint_top() -> f32 {
     out_h() as f32 - 46.0
@@ -98,14 +103,15 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
     }
 
     let selected = view.selected.min(view.rows.len() - 1);
-    let max_offset = view.rows.len().saturating_sub(MAX_ROWS);
+    let visible = visible_rows();
+    let max_offset = view.rows.len().saturating_sub(visible);
     let start = view.offset.min(max_offset);
     for (index, row) in view
         .rows
         .iter()
         .enumerate()
         .skip(start)
-        .take(MAX_ROWS)
+        .take(visible)
     {
         let y = list_top() + (index - start) as f32 * (ROW_H + ROW_GAP);
         mod_row(&mut face, y, row, index == selected, lang);
@@ -328,5 +334,26 @@ mod tests {
         let face = mods_menu(&empty, Language::ZhCn);
         assert_eq!((face.w, face.h), (out_w(), out_h()));
         assert!(face.rgba.chunks(4).any(|p| p[0] > 32));
+    }
+
+    /// 方屏上列表多放几行、错误行跟着列表走；Wide 的数值一个像素不动。
+    #[test]
+    fn the_list_grows_on_a_square_canvas() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(visible_rows(), 5);
+            assert!((error_top() - 402.0).abs() < 0.1, "{}", error_top());
+        });
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(visible_rows(), 9);
+            assert!(
+                error_top() + 24.0 <= hint_top(),
+                "the error line runs into the footer: {} > {}",
+                error_top() + 24.0,
+                hint_top()
+            );
+        });
+        with_canvas(Canvas::STANDARD, || assert_eq!(visible_rows(), 5));
     }
 }

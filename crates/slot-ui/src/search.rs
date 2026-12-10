@@ -49,7 +49,15 @@ fn row_w() -> f32 {
 }
 const ROW_H: f32 = 46.0;
 const ROW_PITCH: f32 = 52.0;
+/// Wide 上一屏的结果行数（方屏更多，见 [`visible_rows`]）。
 const ROWS: usize = 6;
+/// 一屏能放下的搜索结果行数：Wide 上沿用 6 行，方屏按可用高度
+/// （720×720 上是 10 行），页脚提示始终贴底。
+pub fn visible_rows() -> usize {
+    let bottom = hint_y() - 8.0;
+    let avail = bottom - LIST_TOP;
+    ((avail / ROW_PITCH).floor() as usize).max(ROWS)
+}
 const ROW_NAME_PX: f32 = 21.0;
 const ROW_MIN_PX: f32 = 15.0;
 const TAG_PX: f32 = 14.0;
@@ -360,9 +368,10 @@ pub fn results_face(
     // page coordinate on the right.  The old code drew the query at the title's
     // own x, so the two labels printed on top of each other.
     let mut header_right = out_w() as f32 - 32.0;
+    let per_page = visible_rows();
     if !rows.is_empty() {
-        let pages = rows.len().div_ceil(ROWS);
-        let page = first / ROWS + 1;
+        let pages = rows.len().div_ceil(per_page);
+        let page = first / per_page + 1;
         let page_label = slot_i18n::t_args(
             lang,
             "device.app.search.page",
@@ -410,7 +419,7 @@ pub fn results_face(
             sw::ink_dim(),
         );
     } else {
-        for i in 0..ROWS {
+        for i in 0..per_page {
             let index = first + i;
             if index >= rows.len() {
                 break;
@@ -519,4 +528,22 @@ fn right_text(
         h,
         colour,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{with_canvas, Canvas};
+
+    /// 方屏上结果列表多放几行，Wide/640 的数值一个像素不动。
+    #[test]
+    fn the_result_list_grows_on_a_square_canvas() {
+        with_canvas(Canvas::WIDE, || assert_eq!(visible_rows(), 6));
+        with_canvas(Canvas::STANDARD, || assert_eq!(visible_rows(), 6));
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(visible_rows(), 10);
+            let bottom = LIST_TOP + visible_rows() as f32 * ROW_PITCH - (ROW_PITCH - ROW_H);
+            assert!(bottom <= hint_y(), "{bottom} > {}", hint_y());
+        });
+    }
 }

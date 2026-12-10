@@ -2214,8 +2214,6 @@ pub struct SearchResults {
     pub offset: usize,
 }
 
-pub const SEARCH_ROWS: usize = 7;
-
 /// The PCB overlay that lets the player choose the default shell or one of up
 /// to five custom front faces.  Index 0 is always the untouched default shell,
 /// so the deck is usable even when the card has no custom fronts yet.
@@ -14811,8 +14809,6 @@ impl App {
         }
     }
 
-    const WIFI_ROWS: usize = 5;
-
     fn open_wifi(&mut self) {
         let lang = self.language;
         if self.link_active() {
@@ -15188,12 +15184,13 @@ impl App {
             if ui.selected < 2 || ui.selected > ui.rows.len() + 1 {
                 return;
             }
+            let visible = slot_ui::network::list_rows();
             let index = ui.selected - 2;
             if index < ui.offset {
                 ui.offset = index;
             }
-            if index >= ui.offset + Self::WIFI_ROWS {
-                ui.offset = index + 1 - Self::WIFI_ROWS;
+            if index >= ui.offset + visible {
+                ui.offset = index + 1 - visible;
             }
         }
     }
@@ -15344,16 +15341,16 @@ impl App {
     }
 
     fn mods_scroll(&mut self) {
-        const VISIBLE: usize = 5;
+        let visible = slot_ui::mods_menu::visible_rows();
         let Some(ui) = self.mods_ui.as_mut() else {
             return;
         };
         if ui.selected < ui.offset {
             ui.offset = ui.selected;
-        } else if ui.selected >= ui.offset + VISIBLE {
-            ui.offset = ui.selected + 1 - VISIBLE;
+        } else if ui.selected >= ui.offset + visible {
+            ui.offset = ui.selected + 1 - visible;
         }
-        ui.offset = ui.offset.min(ui.rows.len().saturating_sub(VISIBLE));
+        ui.offset = ui.offset.min(ui.rows.len().saturating_sub(visible));
     }
 
     fn mods_press(&mut self) {
@@ -15947,7 +15944,7 @@ impl App {
                 if results.hits.is_empty() {
                     return;
                 }
-                let page = SEARCH_ROWS;
+                let page = slot_ui::search::visible_rows();
                 results.selected = match action {
                     Action::GbaDown(Btn::Left) => results.selected.saturating_sub(page),
                     _ => (results.selected + page).min(results.hits.len() - 1),
@@ -16536,9 +16533,11 @@ impl App {
                         if ui.selected < 2 && !ui.rows.is_empty() {
                             ui.selected = 2;
                         }
-                        ui.offset = ui
-                            .offset
-                            .min(ui.rows.len().saturating_sub(Self::WIFI_ROWS));
+                        ui.offset = ui.offset.min(
+                            ui.rows
+                                .len()
+                                .saturating_sub(slot_ui::network::list_rows()),
+                        );
                         ui.status = slot_i18n::t(lang, "device.app.wifi.pick").into();
                         ui.error = None;
                         ui.job = None;
@@ -27212,11 +27211,12 @@ fn commit_search_candidate(kb: &mut KeyboardState, lang: Language) {
 }
 
 fn keep_search_result_visible(results: &mut SearchResults) {
+    let rows = slot_ui::search::visible_rows();
     if results.selected < results.offset {
         results.offset = results.selected;
     }
-    if results.selected >= results.offset + SEARCH_ROWS {
-        results.offset = results.selected + 1 - SEARCH_ROWS;
+    if results.selected >= results.offset + rows {
+        results.offset = results.selected + 1 - rows;
     }
 }
 
