@@ -331,15 +331,27 @@ for p in "$ROOT"/cores/mgba/*.patch; do [ -e "$p" ] && run cp "$p" "$OUT/System/
 [ -f "$ROOT/vendor/mgba_libretro.so.meta" ] && run cp "$ROOT/vendor/mgba_libretro.so.meta" "$OUT/System/linkSlot/licenses/mgba-$(grep '^commit=' "$ROOT/vendor/mgba_libretro.so.meta" | cut -d= -f2).meta"
 
 say "5/6 生成 version.json"
+VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
+[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
+DEV_NO=
+DEV_TAG=
+DEV_FILE="$ROOT/dist/dev-build.txt"
+if [ "${SLOT_GIT_BRANCH:-}" = "DEV" ]; then
+	# DEV 分支不加语义版本：同一基础版本内 001、002…，版本一变回到 001。
+	DEV_NO=$(sh "$ROOT/build/dev_build_no.sh" "$DEV_FILE" "$VERSION")
+	DEV_TAG=$(printf 'dev-%03d' "$DEV_NO")
+fi
 if [ "$DRY" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
-	run python3 "$ROOT/build/version_json.py" \
+	set -- python3 "$ROOT/build/version_json.py" \
 		--dir "$OUT" \
 		--version "$VERSION" \
 		--commit "${SLOT_GIT_HASH:-unknown}" \
 		--upstream "slot-1.6.0" \
 		--build-date "$SLOT_BUILD_DATE"
+	if [ -n "$DEV_TAG" ]; then
+		set -- "$@" --dev "$DEV_TAG"
+	fi
+	run "$@"
 fi
 
 say "6/6 校验与打包"
@@ -349,13 +361,7 @@ else
 	run sh "$ROOT/build/verify.sh" "$OUT"
 fi
 if [ "$NO_PACKAGE" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	DEV_NO=
-	DEV_FILE="$ROOT/dist/dev-build.txt"
-	if [ "${SLOT_GIT_BRANCH:-}" = "DEV" ]; then
-		# DEV 分支不加语义版本：同一基础版本内 001、002…，版本一变回到 001。
-		DEV_NO=$(sh "$ROOT/build/dev_build_no.sh" "$DEV_FILE" "$VERSION")
-		DEV_TAG=$(printf 'dev-%03d' "$DEV_NO")
+	if [ -n "$DEV_TAG" ]; then
 		PACKAGE="$ROOT/artifacts/linkslot-v$VERSION-$DEV_TAG-h700.zip"
 		say "DEV 构建：基础版本 $VERSION · $DEV_TAG"
 	else

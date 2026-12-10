@@ -99,6 +99,7 @@ python3 build/package.py --dir artifacts/linkslot --out artifacts/linkslot-v1.0.
 - **DEV 分支**：不升语义版本，出 `artifacts/linkslot-v<Cargo.toml 版本>-dev-<NNN>-h700.zip`，例如 `linkslot-v1.2.14-dev-001-h700.zip`。NNN 存在 `dist/dev-build.txt`（格式 `<版本> <构建号>`），同一基础版本内递增 001、002…，基础版本一变就重置为 001。
 - **test 分支**：发布版本由 test 分支构建（patch +1），出 `linkslot-v<版本>-h700.zip`。
 - 其它分支/游离 HEAD：仍出 `linkslot-v<版本>-h700.zip`。
+- DEV 包的 `linkSlot/version.json` 会多一个 `"dev": "dev-001"` 字段（正式包没有），便于在卡上核对是哪个 DEV 构建。
 
 ## 产物
 

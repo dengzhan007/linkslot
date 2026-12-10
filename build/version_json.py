@@ -3,9 +3,9 @@
 
     python3 build/version_json.py --dir artifacts/linkslot \
         --version 1.0.0 --commit abc1234 --upstream slot-1.6.0 \
-        --build-date 2026-11-12
+        --build-date 2026-11-12 [--dev dev-001]
 
-字段：schema / product / version / commit / upstream / build / files。
+字段：schema / product / version / commit / upstream / build [/ dev] / files。`dev` 只出现在 DEV 分支构建里（如 dev-001），正式包没有这个字段。
 `files` 是"卡内相对路径 → sha256:…"，按路径排序；同一目录两次生成结果逐字节一致。
 """
 
@@ -29,7 +29,7 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(root: Path, version: str, commit: str, upstream: str, build_date: str) -> dict:
+def build(root: Path, version: str, commit: str, upstream: str, build_date: str, dev: str | None) -> dict:
     files = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -38,15 +38,20 @@ def build(root: Path, version: str, commit: str, upstream: str, build_date: str)
         if rel == "linkSlot/version.json":
             continue
         files[rel] = f"sha256:{sha256_of(path)}"
-    return {
+    payload = {
         "schema": SCHEMA,
         "product": PRODUCT,
         "version": version,
         "commit": commit,
         "upstream": upstream,
         "build": build_date,
-        "files": files,
     }
+    # DEV packages keep the semantic version and carry the branch build number
+    # separately (dev-001, dev-002, ...); release packages omit the field.
+    if dev:
+        payload["dev"] = dev
+    payload["files"] = files
+    return payload
 
 
 def main(argv: list[str]) -> int:
@@ -56,13 +61,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--commit", default="unknown")
     parser.add_argument("--upstream", default="slot-1.6.0")
     parser.add_argument("--build-date", required=True)
+    parser.add_argument("--dev", default="")
     args = parser.parse_args(argv[1:])
 
     root = Path(args.dir)
     if not root.is_dir():
         raise SystemExit(f"error: not a directory: {root}")
 
-    payload = build(root, args.version, args.commit, args.upstream, args.build_date)
+    payload = build(root, args.version, args.commit, args.upstream, args.build_date, args.dev or None)
     out = root / "linkSlot" / "version.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
