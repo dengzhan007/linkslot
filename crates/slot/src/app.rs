@@ -24830,7 +24830,7 @@ impl App {
             if let Some((tex, w, h)) = self.arcade_faces.filter_modal {
                 out.push(Draw::Tex {
                     x: slot_ui::arcade_filter_modal::CARD_X,
-                    y: slot_ui::arcade_filter_modal::CARD_Y,
+                    y: slot_ui::arcade_filter_modal::card_y(),
                     w: w as f32,
                     h: h as f32,
                     tex,
@@ -24840,8 +24840,8 @@ impl App {
             for slot in 0..modal.titles.len().min(8) {
                 let col = slot % 4;
                 let row = slot / 4;
-                let x = slot_ui::arcade_filter_modal::GRID_X[col];
-                let y = slot_ui::arcade_filter_modal::GRID_Y[row];
+                let x = slot_ui::arcade_filter_modal::grid_x(col);
+                let y = slot_ui::arcade_filter_modal::grid_y(row);
                 let face = self
                     .arcade_faces
                     .modal_grid
@@ -24854,8 +24854,8 @@ impl App {
                     slot_ui::cabinet::Rect::new(
                         x,
                         y,
-                        slot_ui::arcade_filter_modal::CARD_W_PX,
-                        slot_ui::arcade_filter_modal::CARD_H_PX,
+                        slot_ui::arcade_filter_modal::grid_card_w(),
+                        slot_ui::arcade_filter_modal::grid_card_h(),
                     ),
                     cover,
                     title,
@@ -24869,7 +24869,7 @@ impl App {
             // Two-row window with more results: a slim scrollbar on the
             // modal's right edge tells the player there is another row.
             if modal.total > 8 {
-                let track = slot_ui::cabinet::Rect::new(674.0, 116.0 + oy, 3.0, 304.0);
+                let track = slot_ui::cabinet::Rect::new(slot_ui::arcade_filter_modal::CARD_X + slot_ui::arcade_filter_modal::card_w() as f32 - 26.0, slot_ui::arcade_filter_modal::grid_y(0), 3.0, 304.0);
                 out.push(Draw::Rect {
                     x: track.x,
                     y: track.y,

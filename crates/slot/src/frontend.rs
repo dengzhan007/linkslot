@@ -1982,7 +1982,7 @@ impl Frontend {
         // 由 app 叠在上面。
         if let Some(modal) = &view.modal {
             for (slot, title) in modal.titles.iter().enumerate() {
-                if slot >= slot_ui::arcade_filter_modal::GRID_X.len() * 2 {
+                if slot >= slot_ui::arcade_filter_modal::GRID_COLS * slot_ui::arcade_filter_modal::GRID_ROWS {
                     break;
                 }
                 let mut card = crate::app::ArcadeGridCard {

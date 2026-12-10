@@ -15,11 +15,49 @@ pub const CARD_H: u32 = 456;
 pub const CARD_X: f32 = 20.0;
 pub const CARD_Y: f32 = 12.0;
 
-/// Cover card slots, in screen coordinates, relative to the screen (not the card).
-pub const GRID_X: [f32; 4] = [56.0, 212.0, 368.0, 524.0];
-pub const GRID_Y: [f32; 2] = [116.0, 274.0];
-pub const CARD_W_PX: f32 = 140.0;
-pub const CARD_H_PX: f32 = 146.0;
+/// 方屏上整张弹窗垂直居中（`tall_offset` 对 640/720×480 是 0，方屏是 120）。
+pub fn card_y() -> f32 {
+    CARD_Y + crate::layout::tall_offset()
+}
+
+/// 封面网格：4 列 × 2 行，8 张卡。
+pub const GRID_COLS: usize = 4;
+pub const GRID_ROWS: usize = 2;
+const GRID_GAP: f32 = 16.0;
+/// Wide 上的封面卡宽 / 高。
+const GRID_CARD_W: f32 = 140.0;
+const GRID_CARD_H: f32 = 146.0;
+/// 720 宽画布上的卡片宽度：`min(680, 720 - 48)`。
+const CARD_W_WIDE: u32 = 672;
+/// 网格左起 / 两行的顶边（屏幕坐标，未加方屏偏移）。
+const GRID_LEFT: f32 = 56.0;
+const GRID_TOP: [f32; 2] = [116.0, 274.0];
+
+/// 封面卡宽：Wide / 方屏（720 宽）保持 140；640 上按卡片宽度收到 118，
+/// 四列仍留在卡内。
+pub fn grid_card_w() -> f32 {
+    if card_w() >= CARD_W_WIDE {
+        return GRID_CARD_W;
+    }
+    // 左边距 56、右边距 16（Wide 的原布局），中间均分四列。
+    let usable = card_w() as f32 - GRID_LEFT - GRID_GAP;
+    let gaps = (GRID_COLS - 1) as f32 * GRID_GAP;
+    ((usable - gaps) / GRID_COLS as f32).floor().max(1.0)
+}
+
+/// 封面卡高：保持 Wide 上的 140:146 比例。
+pub fn grid_card_h() -> f32 {
+    (grid_card_w() * GRID_CARD_H / GRID_CARD_W).floor()
+}
+
+pub fn grid_x(col: usize) -> f32 {
+    GRID_LEFT + col as f32 * (grid_card_w() + GRID_GAP)
+}
+
+/// 封面卡的顶边（屏幕坐标，含方屏偏移）。
+pub fn grid_y(row: usize) -> f32 {
+    GRID_TOP[row.min(GRID_ROWS - 1)] + crate::layout::tall_offset()
+}
 
 pub struct FilterModalFaceView<'a> {
     pub title: &'a str,
@@ -54,7 +92,7 @@ fn chips(filters: &[String]) -> Vec<Chip> {
 fn filter_strip(face: &mut UndoFace, view: &FilterModalFaceView) {
     let x = 24.0;
     let y = 64.0;
-    let w = 632.0;
+    let w = card_w() as f32 - 48.0;
     let h = 30.0;
     let gutter = 14.0;
     let inner_x = x + gutter;
@@ -203,7 +241,7 @@ pub fn filter_modal_face(view: &FilterModalFaceView) -> UndoFace {
         &mut face,
         24.0,
         416.0,
-        632.0,
+        card_w() as f32 - 48.0,
         1.0,
         0.0,
         sw::surface_border(),
@@ -276,6 +314,39 @@ mod tests {
         let last = filter_modal_face(&view(2));
         assert_eq!((first.w, first.h), (card_w(), CARD_H));
         assert_eq!((last.w, last.h), (card_w(), CARD_H));
+    }
+
+    /// 640 上封面网格按卡片宽度收窄；方屏整张卡垂直居中。
+    #[test]
+    fn the_grid_and_modal_fit_every_canvas() {
+        use crate::canvas::{out_h, with_canvas, Canvas};
+
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(grid_card_w(), 140.0);
+            assert_eq!(grid_card_h(), 146.0);
+            assert_eq!(grid_x(0), 56.0);
+            assert_eq!(grid_x(3), 524.0);
+            assert_eq!(card_y(), 12.0);
+            assert_eq!(grid_y(0), 116.0);
+        });
+        with_canvas(Canvas::STANDARD, || {
+            // 640：卡片 592，四列 118 宽仍留在卡内。
+            assert_eq!(card_w(), 592);
+            assert_eq!(grid_card_w(), 118.0);
+            assert!(
+                grid_x(3) + grid_card_w() <= card_w() as f32 - 16.0 + 0.5,
+                "the fourth column runs off the card"
+            );
+            assert_eq!(card_y(), 12.0);
+        });
+        with_canvas(Canvas::SQUARE, || {
+            // 方屏：整张卡垂直居中，网格跟着下移。
+            assert_eq!(card_y(), 132.0);
+            assert!(card_y() + CARD_H as f32 <= out_h() as f32);
+            assert_eq!(grid_y(0), 236.0);
+            assert_eq!(grid_y(1) + grid_card_h(), 540.0);
+            assert!(grid_y(1) + grid_card_h() < card_y() + CARD_H as f32);
+        });
     }
 
     #[test]
