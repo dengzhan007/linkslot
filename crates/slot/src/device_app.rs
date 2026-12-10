@@ -110,6 +110,8 @@ pub fn run() {
     let sink = slot::audio::deferred_opened_sink();
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     slot::root::warm(&root);
+    // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
+    slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     slot::app::App::prefetch_boot_io(&root);
     slot::app::App::prefetch_scan_async(root.clone());
     let Some(mut surface) = open_surface(egl_libs) else {

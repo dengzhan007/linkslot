@@ -16,6 +16,7 @@ mod lcd3x;
 mod panel;
 mod pipeline;
 mod power;
+mod program_cache;
 mod quad;
 mod shaders;
 mod surface;
@@ -39,6 +40,7 @@ pub use lcd3x::{
 };
 pub use panel::{egl_error, panel_mode, panel_size};
 pub use pipeline::WHOLE_TEXTURE;
+pub use program_cache::set_program_cache;
 pub use power::{
     screen_brightness, screen_rect as screen_rect_integer, screen_rect_aspect, screen_rect_fit,
     screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width,
