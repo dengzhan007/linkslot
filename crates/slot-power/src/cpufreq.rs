@@ -10,7 +10,7 @@ pub const CPUFREQ_POLICY: &str = "devices/system/cpu/cpufreq/policy0";
 pub struct FrequencyPlan {
     pub min_khz: u32,
     pub max_khz: u32,
-    pub governor: &'static str,
+    pub governor: String,
 }
 
 /// 档位的目标区间与 governor 优先顺序。
@@ -64,7 +64,9 @@ pub fn plan(
         min_khz = mid;
         max_khz = mid;
     }
-    let governor = choose_governor(preferred, available_governors).unwrap_or("ondemand");
+    let governor = choose_governor(preferred, available_governors)
+        .unwrap_or("ondemand")
+        .to_string();
     FrequencyPlan {
         min_khz,
         max_khz,
@@ -105,25 +107,25 @@ impl CpuFreq {
         if self.applied == Some(mode) {
             return;
         }
-        let plan = plan(mode, &self.freqs, &self.governors);
+        let fp = plan(mode, &self.freqs, &self.governors);
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.dir.join(name), value.to_string());
         };
         // governor 先落；随后按升/降频顺序写上下限，避免 min > max 时内核返回 EINVAL。
-        let _ = fs::write(self.dir.join("scaling_governor"), plan.governor);
+        let _ = fs::write(self.dir.join("scaling_governor"), &fp.governor);
         let rising = self
             .applied
             .map(|old| {
                 let old_plan = plan(old, &self.freqs, &self.governors);
-                plan.max_khz > old_plan.max_khz
+                fp.max_khz > old_plan.max_khz
             })
             .unwrap_or(true);
         if rising {
-            write("scaling_max_freq", plan.max_khz);
-            write("scaling_min_freq", plan.min_khz);
+            write("scaling_max_freq", fp.max_khz);
+            write("scaling_min_freq", fp.min_khz);
         } else {
-            write("scaling_min_freq", plan.min_khz);
-            write("scaling_max_freq", plan.max_khz);
+            write("scaling_min_freq", fp.min_khz);
+            write("scaling_max_freq", fp.max_khz);
         }
         self.applied = Some(mode);
     }
@@ -155,7 +157,7 @@ mod tests {
             FrequencyPlan {
                 min_khz: 400_000,
                 max_khz: 816_000,
-                governor: "ondemand"
+                governor: "ondemand".to_string()
             }
         );
         assert_eq!(
@@ -163,7 +165,7 @@ mod tests {
             FrequencyPlan {
                 min_khz: 1_512_000,
                 max_khz: 1_512_000,
-                governor: "performance"
+                governor: "performance".to_string()
             }
         );
     }
