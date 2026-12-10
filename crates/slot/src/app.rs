@@ -3758,6 +3758,7 @@ impl App {
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
+            crate::boot_time::mark("scan spawned");
             // The scan thread must win the race for the SD card and CPU: the
             // main thread's warm + boot reads would otherwise queue its first
             // page faults behind them (dev-004 measured the scan starting

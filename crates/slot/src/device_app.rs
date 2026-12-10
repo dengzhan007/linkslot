@@ -108,7 +108,9 @@ pub fn run() {
         });
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
+    slot::boot_time::mark("audio sink");
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，先发出去：它不依赖 warm 建的目录（Games 本来就在），
     // 越早开始越可能在 App::boot 要用它之前跑完。读取预热留在主线程与它并行。
     slot::app::App::prefetch_scan_async(root.clone());
