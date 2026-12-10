@@ -3,12 +3,13 @@
 
 Usage:
     python3 tools/boot-report.py linkSlot/Logs/slot.log
-    python3 tools/boot-report.py rg34xx_20261210232558_log.zip      # reads slot.log + slot.log.1
+    python3 tools/boot-report.py rg34xx_20261210235847_log.zip      # slot.log + startup trace
     python3 tools/boot-report.py slot.log --baseline old-slot.log    # deltas for shared phases
 
 The script is read-only and only understands the lines the boot code writes:
 `slot: boot: <phase> at <ms> ms (uptime <s>s)` plus a few scan/cache/font
-one-liners.  Times are app-internal (first column) and kernel uptime.
+one-liners, and the launcher's `slot-startup-r2.log` (`uptime=<s> launcher: ...`).
+Times are app-internal (first column) and kernel uptime.
 """
 
 from __future__ import annotations
@@ -27,19 +28,37 @@ SCAN_SPLIT = re.compile(r"slot: scan: cache split: (.+)")
 SCAN_REPORT = re.compile(r"slot: scan: report (.+)")
 AUDIO = re.compile(r"slot: audio: opened in (.+)")
 FONT_FULL = re.compile(r"slot: font: full face installed")
+LAUNCHER = re.compile(r"uptime=([0-9.]+) launcher: (.+)")
+ENV_LINE = re.compile(r"^(root=|Linux |lrwxrwxrwx |-rwx|cpus=)")
+
+
+def zip_entry(path: Path, names: tuple[str, ...]) -> str | None:
+    with zipfile.ZipFile(path) as archive:
+        for name in names:
+            if name in archive.namelist():
+                return archive.read(name).decode("utf-8", "replace")
+    return None
 
 
 def log_text(path: Path) -> str:
     if path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            name = next(
-                (n for n in ("linkSlot/Logs/slot.log", "slot.log") if n in archive.namelist()),
-                None,
-            )
-            if name is None:
-                raise SystemExit(f"{path}: no linkSlot/Logs/slot.log inside")
-            return archive.read(name).decode("utf-8", "replace")
+        text = zip_entry(
+            path, ("linkSlot/Logs/slot.log", "slot.log")
+        )
+        if text is None:
+            raise SystemExit(f"{path}: no linkSlot/Logs/slot.log inside")
+        return text
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def startup_text(path: Path) -> str | None:
+    if path.suffix.lower() == ".zip":
+        return zip_entry(
+            path, ("linkSlot/Logs/slot-startup-r2.log", "slot-startup-r2.log")
+        )
+    if "startup" in path.name:
+        return path.read_text(encoding="utf-8", errors="replace")
+    return None
 
 
 def parse(text: str):
@@ -94,7 +113,7 @@ GAPS = [
 ]
 
 
-def report(path: Path, baseline: Path | None) -> None:
+def print_timeline(path: Path, baseline: Path | None) -> None:
     text = log_text(path)
     marks, notes = parse(text)
     if not marks:
@@ -129,6 +148,23 @@ def report(path: Path, baseline: Path | None) -> None:
             print("\n# no shared boot phases to compare")
 
 
+def print_startup(path: Path) -> None:
+    text = startup_text(path)
+    if text is None:
+        return
+    lines = text.splitlines()
+    print("\n# launcher trace")
+    for line in lines:
+        m = LAUNCHER.search(line)
+        if m:
+            print(f"{float(m.group(1)):8.2f}s  {m.group(2)}")
+    env = [line for line in lines if ENV_LINE.match(line)]
+    if env:
+        print("\n# environment")
+        for line in env:
+            print(line)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Print a linkSlot boot timeline.")
     parser.add_argument("log", type=Path)
@@ -136,7 +172,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv[1:])
     if not args.log.exists():
         raise SystemExit(f"error: {args.log} does not exist")
-    report(args.log, args.baseline)
+    print_timeline(args.log, args.baseline)
+    print_startup(args.log)
     return 0
 
 
