@@ -7,6 +7,14 @@ SESSION_MAX=65536
 export SLOT_ROOT="$SD"
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
+# The frontend binary is 24 MB on the SD card.  Without a warm page cache the
+# scan thread's first line lands ~550 ms after its spawn (dev-009 measured
+# 712-715 ms against a 167 ms spawn) because its first code pages fault from
+# the SD behind the font/EGL workers.  Read the file ahead in the background
+# while the shell finishes its own setup; the frontend's faults then become
+# page-cache hits.
+cat "$SYS/bin/linkslot" >/dev/null 2>&1 &
+
 mkdir -p "$LOGS" 2>/dev/null
 for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
 	[ -f "$SD/$f" ] && mv -f "$SD/$f" "$LOGS/$f"
