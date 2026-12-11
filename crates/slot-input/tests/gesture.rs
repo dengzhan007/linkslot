@@ -572,3 +572,52 @@ fn select_and_volume_keys_adjust_brightness_without_ramping_volume() {
         );
     }
 }
+
+#[test]
+fn a_held_select_and_up_key_repeats_brightness() {
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(Btn::Up), 50), vec![BrightnessUp]);
+    assert!(
+        g.tick(VOLUME_REPEAT_DELAY_MS - 1).is_empty(),
+        "it ramped before the delay"
+    );
+    assert_eq!(g.tick(VOLUME_REPEAT_DELAY_MS), vec![BrightnessUp]);
+    assert_eq!(
+        g.tick(VOLUME_REPEAT_DELAY_MS + VOLUME_REPEAT_MS),
+        vec![BrightnessUp]
+    );
+    assert!(g.feed(Up(Btn::Up), VOLUME_REPEAT_DELAY_MS + VOLUME_REPEAT_MS + 10).is_empty());
+    assert!(
+        g.tick(VOLUME_REPEAT_DELAY_MS * 4).is_empty(),
+        "a released direction kept ramping the brightness"
+    );
+}
+
+#[test]
+fn a_held_select_and_volume_key_repeats_brightness_not_volume() {
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(VolUp), 50), vec![BrightnessUp]);
+    assert_eq!(g.tick(VOLUME_REPEAT_DELAY_MS), vec![BrightnessUp]);
+    assert!(g.feed(Up(VolUp), VOLUME_REPEAT_DELAY_MS + 5).is_empty());
+    assert!(g.tick(VOLUME_REPEAT_DELAY_MS * 4).is_empty());
+
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    assert_eq!(g.feed(Down(VolDown), 50), vec![BrightnessDown]);
+    assert_eq!(g.tick(VOLUME_REPEAT_DELAY_MS), vec![BrightnessDown]);
+}
+
+#[test]
+fn releasing_select_stops_the_brightness_ramp() {
+    let mut g = Gestures::new();
+    g.feed(Down(Select), 0);
+    g.feed(Down(Btn::Down), 50);
+    assert_eq!(g.tick(VOLUME_REPEAT_DELAY_MS), vec![BrightnessDown]);
+    assert!(g.feed(Up(Select), VOLUME_REPEAT_DELAY_MS + 10).is_empty());
+    assert!(
+        g.tick(VOLUME_REPEAT_DELAY_MS * 4).is_empty(),
+        "the ramp survived the SELECT release with the key still held"
+    );
+}

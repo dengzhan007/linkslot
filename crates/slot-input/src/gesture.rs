@@ -76,6 +76,11 @@ pub struct Gestures {
     vol_down_at: Option<Millis>,
     vol_up_ramp: Option<Millis>,
     vol_down_ramp: Option<Millis>,
+    /// SELECT+Up/VolUp 与 SELECT+Down/VolDown 的长按亮度 ramp 起点与上次触发时刻。
+    bright_up_at: Option<Millis>,
+    bright_down_at: Option<Millis>,
+    bright_up_ramp: Option<Millis>,
+    bright_down_ramp: Option<Millis>,
     mute_fired: bool,
     ff_on: bool,
     ff_latched: bool,
@@ -158,6 +163,23 @@ impl Gestures {
                 out.push(Action::VolumeDown);
             }
         }
+        // SELECT 组合键的亮度长按：仅当 SELECT 仍在按住时才继续 ramp，
+        // 松开 SELECT 后立刻停下（chord_held 位可能残留到方向键松开为止）。
+        if matches!(self.select, Select::Held { .. }) {
+            if ramp_due(self.bright_up_at, self.bright_up_ramp, now) {
+                self.bright_up_ramp = Some(now);
+                out.push(Action::BrightnessUp);
+            }
+            if ramp_due(self.bright_down_at, self.bright_down_ramp, now) {
+                self.bright_down_ramp = Some(now);
+                out.push(Action::BrightnessDown);
+            }
+        } else {
+            self.bright_up_at = None;
+            self.bright_down_at = None;
+            self.bright_up_ramp = None;
+            self.bright_down_ramp = None;
+        }
         out
     }
 
@@ -165,6 +187,18 @@ impl Gestures {
         if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
             self.mark_chorded();
             self.chord_held |= bit;
+            // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
+            match action {
+                Action::BrightnessUp => {
+                    self.bright_up_at = Some(now);
+                    self.bright_up_ramp = None;
+                }
+                Action::BrightnessDown => {
+                    self.bright_down_at = Some(now);
+                    self.bright_down_ramp = None;
+                }
+                _ => {}
+            }
             return vec![action];
         }
         match b {
@@ -188,9 +222,20 @@ impl Gestures {
     }
 
     fn up(&mut self, b: Btn, now: Millis) -> Vec<Action> {
-        if let Some((bit, _)) = chord(b) {
+        if let Some((bit, action)) = chord(b) {
             if self.chord_held & bit != 0 {
                 self.chord_held &= !bit;
+                match action {
+                    Action::BrightnessUp => {
+                        self.bright_up_at = None;
+                        self.bright_up_ramp = None;
+                    }
+                    Action::BrightnessDown => {
+                        self.bright_down_at = None;
+                        self.bright_down_ramp = None;
+                    }
+                    _ => {}
+                }
                 return Vec::new();
             }
         }
