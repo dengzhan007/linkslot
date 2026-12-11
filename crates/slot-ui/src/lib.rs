@@ -162,7 +162,7 @@ pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_M
 pub use sticker::{
     about_face, about_h, about_lines, about_thanks_face, about_w, draw_about, thanks_lines,
     AboutFields, AboutPage, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
-    TESTER, THANKS,
+    QQ_LINZHONG, TESTER, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{arrow_face, cloud_face, line_face, line_face_coloured, Arrow};

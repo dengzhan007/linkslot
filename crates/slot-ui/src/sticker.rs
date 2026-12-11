@@ -20,9 +20,10 @@ pub fn about_h() -> u32 {
 pub const AUTHOR: &str = "@bilibili 泡面loading";
 pub const CONTRIBUTOR: &str = "@Bilibili 仲冬临沧的十一月";
 pub const CRAZY_SIX: &str = "@bilibili CrazySix";
+pub const QQ_LINZHONG: &str = "@QQ 林中一滴水";
 /// 测试人员：帮我反复装机、跑流程的那批人。
 pub const TESTER: &str = "@QQ 无聊的乌贼";
-pub const THANKS: &[&str] = &[CONTRIBUTOR, CRAZY_SIX, TESTER];
+pub const THANKS: &[&str] = &[CONTRIBUTOR, CRAZY_SIX, QQ_LINZHONG, TESTER];
 pub const PROJECT_URL: &str = "https://github.com/luguiyi/linkslot";
 pub const PROJECT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FREE_USE: &str = "免费使用：本软件完全免费，禁止倒卖；如为付费购买请立即退款。";
@@ -72,6 +73,7 @@ pub fn thanks_lines(lang: Language) -> Vec<String> {
         slot_i18n::t_args(lang, "device.quick.about.author", &[("author", AUTHOR)]),
         slot_i18n::t_args(lang, "device.quick.about.thanks_line", &[("name", CONTRIBUTOR)]),
         slot_i18n::t_args(lang, "device.quick.about.thanks_line", &[("name", CRAZY_SIX)]),
+        slot_i18n::t_args(lang, "device.quick.about.thanks_line", &[("name", QQ_LINZHONG)]),
         slot_i18n::t_args(lang, "device.quick.about.tester_line", &[("name", TESTER)]),
         slot_i18n::t(lang, "device.quick.about.thanks_footer").to_string(),
     ]
@@ -392,31 +394,32 @@ pub fn about_thanks_face(f: &AboutFields, lang: Language) -> UndoFace {
     );
     line(&mut face, CONTRIBUTOR, 44.0, 192.0, text_w(), 16.0, 12.0, sw::ink());
     line(&mut face, CRAZY_SIX, 44.0, 216.0, text_w(), 16.0, 12.0, sw::ink());
+    line(&mut face, QQ_LINZHONG, 44.0, 240.0, text_w(), 16.0, 12.0, sw::ink());
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.thanks_footer"),
         44.0,
-        244.0,
+        272.0,
         text_w(),
         10.0,
         8.0,
         sw::ink_dim(),
     );
-    rule(&mut face, 44.0, 268.0, text_w());
+    rule(&mut face, 44.0, 296.0, text_w());
 
     // Testers get their own labelled line under the contributors.
     line(
         &mut face,
         slot_i18n::t(lang, "device.quick.about.label_testers"),
         44.0,
-        284.0,
+        312.0,
         text_w(),
         16.0,
         12.0,
         sw::ink(),
     );
-    line(&mut face, TESTER, 44.0, 314.0, text_w(), 16.0, 12.0, sw::ink());
-    rule(&mut face, 44.0, 338.0, text_w());
+    line(&mut face, TESTER, 44.0, 342.0, text_w(), 16.0, 12.0, sw::ink());
+    rule(&mut face, 44.0, 366.0, text_w());
 
     line(
         &mut face,
@@ -556,7 +559,7 @@ mod tests {
     #[test]
     fn the_thanks_page_lists_the_author_and_contributors() {
         let all = thanks_lines(Language::ZhCn).join("\n");
-        for expected in [AUTHOR, CONTRIBUTOR, CRAZY_SIX] {
+        for expected in [AUTHOR, CONTRIBUTOR, CRAZY_SIX, QQ_LINZHONG] {
             assert!(all.contains(expected), "missing {expected:?} in {all}");
         }
         assert!(
