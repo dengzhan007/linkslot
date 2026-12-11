@@ -7,22 +7,17 @@ SESSION_MAX=65536
 export SLOT_ROOT="$SD"
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
-# Warm the frontend binary into the page cache.  The dynamic loader needs the
-# ELF head and the `.got`/`.data` tail immediately (its relocation targets),
-# while the embedded Chinese subset sits at ~15 MB and the scan/UI code fills
-# the middle.  Block briefly on the loader's ~9 MB, then warm the rest in the
-# background while the frontend boots.  Offsets follow the current layout; a
-# shift only costs some warmth, never correctness.
+# Warm the frontend binary into the page cache.  The dynamic loader and the
+# constructors it runs need the whole `.text` (0-10 MB) and the `.got`/`.data`
+# relocation tail (~20-25 MB) before the exec; the embedded Chinese subset
+# sits at ~15 MB and warms up in the background while the frontend boots.
+# Offsets follow the current layout; a shift only costs some warmth.
 warm_frontend() {
 	bin="$SYS/bin/linkslot"
 	[ -f "$bin" ] || return
-	dd if="$bin" bs=1M count=4 of=/dev/null 2>/dev/null
+	dd if="$bin" bs=1M count=10 of=/dev/null 2>/dev/null
 	dd if="$bin" bs=1M skip=20 count=5 of=/dev/null 2>/dev/null
-	(
-		dd if="$bin" bs=1M skip=4 count=11 of=/dev/null 2>/dev/null
-		dd if="$bin" bs=1M skip=15 count=3 of=/dev/null 2>/dev/null
-		dd if="$bin" bs=1M skip=18 count=2 of=/dev/null 2>/dev/null
-	) &
+	dd if="$bin" bs=1M skip=10 count=10 of=/dev/null 2>/dev/null &
 }
 
 mkdir -p "$LOGS" 2>/dev/null
