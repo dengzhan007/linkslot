@@ -7,18 +7,7 @@ SESSION_MAX=65536
 export SLOT_ROOT="$SD"
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
-# Warm the frontend binary into the page cache.  The dynamic loader and the
-# constructors it runs need the whole `.text` (0-10 MB) and the `.got`/`.data`
-# relocation tail (~20-25 MB) before the exec; the embedded Chinese subset
-# sits at ~15 MB and warms up in the background while the frontend boots.
-# Offsets follow the current layout; a shift only costs some warmth.
-warm_frontend() {
-	bin="$SYS/bin/linkslot"
-	[ -f "$bin" ] || return
-	dd if="$bin" bs=1M count=10 of=/dev/null 2>/dev/null
-	dd if="$bin" bs=1M skip=20 count=5 of=/dev/null 2>/dev/null
-	dd if="$bin" bs=1M skip=10 count=10 of=/dev/null 2>/dev/null &
-}
+
 
 mkdir -p "$LOGS" 2>/dev/null
 for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
@@ -87,13 +76,9 @@ export SLOT_BOOT_MARKER="$MARKER"
     echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
-boot_trace "warm start"
-warm_frontend
-boot_trace "warm done"
 boot_trace "sync before app start"
-# Flush in the background.  A blocking sync now waits for the binary warm-up's
-# SD read to finish (dev-010: 830 ms), delaying the exec by ~1 s — more than
-# the app's own boot saved.  The write volume is just the rotated logs.
+# Flush in the background so the exec is not delayed; the write volume is just
+# the rotated logs and the page cache handles them after the frontend starts.
 sync &
 boot_trace "sync started"
 /lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &

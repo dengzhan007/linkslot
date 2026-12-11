@@ -3744,6 +3744,7 @@ impl App {
             return;
         }
         let key = root.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
             .spawn(move || {
@@ -3752,11 +3753,18 @@ impl App {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
                 }
                 crate::boot_time::mark("scan thread start");
+                let _ = started_tx.send(());
                 scan_cached(&root).unwrap_or_default()
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
             crate::boot_time::mark("scan spawned");
+            // The scan's first code pages fault from the SD card.  The marks
+            // are buffered now, so this wait only carries that fault time —
+            // and it keeps the card quiet for the scan instead of queueing it
+            // behind the warm/boot reads (dev-009: the scan started ~545 ms
+            // late and the shelf waited ~130-210 ms).
+            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(250));
         }
     }
 
