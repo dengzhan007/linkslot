@@ -267,6 +267,10 @@ run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
 run cp "$ROOT/card/Wallpapers/README.txt" "$OUT/Wallpapers/README.txt"
 run cp "$ROOT/card/linkSlot/mods/README.txt" "$OUT/linkSlot/mods/README.txt"
 run cp "$ROOT/README-ZH-CN.md" "$OUT/README-ZH-CN.md"
+# 水版更新日志随卡分发，方便用户直接看这一版改了什么。
+for f in "$ROOT"/CHANGELOG-WATER-*.md; do
+	[ -e "$f" ] && run cp "$f" "$OUT/$(basename "$f")"
+done
 run mkdir -p "$OUT/System/linkSlot/licenses"
 run cp -R "$ROOT/licenses/." "$OUT/System/linkSlot/licenses/"
 run cp "$ROOT/LICENSE" "$OUT/System/linkSlot/licenses/slot-GPL-3.0.txt"
