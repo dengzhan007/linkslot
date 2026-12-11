@@ -142,10 +142,11 @@ pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
 /// 某机种在给定画布上的画面矩形（画布像素、左上角原点），给 Web 遮罩预览用。
 ///
-/// 遮罩是**按机种**做的，所以这里用"这块画布的默认视频模式"代表该机种，
-/// 判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
-/// [`App::picture_from_picture`] 完全一致——以前 Web 端自己写死一张比例表，
-/// FC 按 8:7 画虚线，实机默认是 4:3，遮罩就对不上了。
+/// 遮罩是**按机种**做的装饰层，玩家会按 L1 切到全屏（铺满保比）再玩；预览也
+/// 按全屏模式的矩形画，判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
+/// [`App::picture_from_picture`] 完全一致。720×480 是唯一会因此和「默认整数倍」
+/// 不同的画布（其余画幅本来就默认 Stretch）——以前这里用默认模式，Web 上画出
+/// 的是四周留边的整数倍框，和实机全屏画面（上下/左右顶边）对不上。
 pub fn machine_picture_rect(
     canvas: slot_gfx::Canvas,
     platform: Platform,
@@ -157,7 +158,7 @@ pub fn machine_picture_rect(
         let top = canvas.h() as f32 - (r[1] + r[3]);
         return (r[0], top, r[2], r[3]);
     }
-    let mode = VideoMode::default_for(canvas);
+    let mode = VideoMode::Stretch;
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
     let fit = match platform {
@@ -28093,11 +28094,12 @@ mod machine_picture_tests {
         assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, pixel), (0.0, 45.0, 720.0, 630.0));
         // GB 按裁剪后的 160×144 铺满宽度，上下各 36。
         assert_eq!(machine_picture_rect(SQUARE, Platform::Gb, crt), (0.0, 36.0, 720.0, 648.0));
-        // 720×480 是历史基线：FC 仍按整数倍 2 倍居中。
-        assert_eq!(
-            machine_picture_rect(Canvas::WIDE, Platform::Fc, crt),
-            (104.0, 16.0, 512.0, 448.0)
-        );
+        // 720×480 是历史基线：遮罩预览按全屏（L1）算，FC 的 256×224 保持
+        // 源比例铺满高度（上下顶边、左右各留约 86）。
+        let (x, y, w, h) = machine_picture_rect(Canvas::WIDE, Platform::Fc, crt);
+        assert!((y - 0.0).abs() < 1e-4 && (h - 480.0).abs() < 1e-4, "{x},{y} {w}x{h}");
+        assert!((w - 480.0 * 256.0 / 224.0).abs() < 0.01, "width is {w}");
+        assert!((x - (720.0 - w) / 2.0).abs() < 0.01, "left margin is {x}");
     }
 
     /// 矩形必须落在画布内（Web 端直接拿它画虚线）。
