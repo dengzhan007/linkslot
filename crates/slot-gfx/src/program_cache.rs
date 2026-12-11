@@ -30,7 +30,7 @@ type ProgramBinaryOes = unsafe extern "C" fn(
     gl::types::GLsizei,
 );
 
-const PROGRAM_BINARY_LENGTH_OES: gl::types::GLenum = 0x87E1;
+const PROGRAM_BINARY_LENGTH_OES: gl::types::GLenum = 0x8741;
 
 struct Binary {
     get: Option<GetProgramBinaryOes>,

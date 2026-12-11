@@ -157,7 +157,7 @@ impl DevicePlatform {
         }
     }
 
-    fn breadcrumb(&self, line: &str) {
+    fn breadcrumb_inner(&self, line: &str, sync: bool) {
         use std::io::Write;
         let dir = self.root.join("linkSlot/Logs");
         let _ = fs::create_dir_all(&dir);
@@ -167,12 +167,20 @@ impl DevicePlatform {
             .open(dir.join("ags-shutdown-trace.log"))
         {
             let _ = writeln!(f, "{} {line}", self.now());
-            let _ = f.sync_all();
+            if sync {
+                let _ = f.sync_all();
+            }
         }
     }
 
+    fn breadcrumb(&self, line: &str) {
+        self.breadcrumb_inner(line, true);
+    }
+
     pub fn trace_boot(&self) {
-        self.breadcrumb("boot: platform up, trace working");
+        // Avoid fsync on the SD card during boot (can stall 400+ ms while the
+        // library scan is running); shutdown/restart paths still sync_all().
+        self.breadcrumb_inner("boot: platform up, trace working", false);
     }
 
     pub fn report(&self) -> String {
