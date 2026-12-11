@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::{Battery, Charge, LedState, Platform, RepairResult};
+use crate::cpufreq::CpuFreq;
+use crate::{Battery, Charge, CpuPerformanceMode, LedState, Platform, RepairResult};
 
 /// 亮度档位上限：0 = 关背光，1..=19 有效（共 20 档，和 `slot_store::BRIGHTNESS_MAX` 一致）。
 const TOP_STEP: u32 = 19;
@@ -104,6 +105,7 @@ pub struct DevicePlatform {
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
     led: Option<Led>,
+    cpufreq: CpuFreq,
 }
 
 impl DevicePlatform {
@@ -151,6 +153,7 @@ impl DevicePlatform {
             rtc,
             motor,
             led,
+            cpufreq: CpuFreq::probe(sysfs),
         }
     }
 
@@ -502,6 +505,10 @@ impl Platform for DevicePlatform {
             .output()
             .map(|o| card_kernel_lines(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default()
+    }
+
+    fn set_cpu_performance(&mut self, mode: CpuPerformanceMode) {
+        self.cpufreq.set(mode);
     }
 
     fn set_backlight(&mut self, step: u8) {

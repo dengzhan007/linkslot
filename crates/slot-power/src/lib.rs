@@ -5,6 +5,7 @@ macro_rules! eprintln {
     }};
 }
 
+pub mod cpufreq;
 mod device;
 mod motor;
 mod power;
@@ -22,7 +23,7 @@ pub use sim::SimPlatform;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use slot_model::{Battery, Charge};
+pub use slot_model::{Battery, Charge, CpuPerformanceMode};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum RepairResult {
@@ -51,6 +52,9 @@ pub trait Platform: Send {
     fn now(&self) -> i64;
     fn set_clock(&mut self, secs: i64);
     fn set_rumble(&mut self, strength: u16);
+
+    /// H700 CPU 性能档位；非设备平台默认空实现。
+    fn set_cpu_performance(&mut self, _mode: CpuPerformanceMode) {}
 
     fn relink_adb(&mut self) -> bool {
         false

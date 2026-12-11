@@ -2553,6 +2553,7 @@ name = "slot-retro"
 version = "1.2.14"
 dependencies = [
  "libloading",
+ "zip",
 ]
 
 [[package]]

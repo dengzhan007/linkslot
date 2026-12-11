@@ -976,6 +976,17 @@ pub fn panel_with_limit(
     rows_per_page: usize,
     lang: Language,
 ) -> UndoFace {
+    panel_with_limit_and_adjust(title, rows, selected, rows_per_page, false, lang)
+}
+
+pub fn panel_with_limit_and_adjust(
+    title: &str,
+    rows: &[String],
+    selected: usize,
+    rows_per_page: usize,
+    adjust_row: bool,
+    lang: Language,
+) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     if rows.is_empty() {
@@ -1045,17 +1056,44 @@ pub fn panel_with_limit(
         } else {
             sw::ink()
         };
-        kb::draw_left(
-            &mut face,
-            text,
-            22.0,
-            15.0,
-            card_w() - 72.0,
-            SIDE + 36.0,
-            y,
-            row_h,
-            ink,
-        );
+        if let Some((left, right)) = text.split_once('\t') {
+            let right_w = 180.0_f32.min(card_w() * 0.4);
+            let left_w = (card_w() - 72.0 - right_w - 16.0).max(80.0);
+            kb::draw_left(
+                &mut face,
+                left,
+                22.0,
+                15.0,
+                left_w,
+                SIDE + 36.0,
+                y,
+                row_h,
+                ink,
+            );
+            kb::draw_right(
+                &mut face,
+                right,
+                22.0,
+                15.0,
+                right_w,
+                SIDE + card_w() - 36.0,
+                y,
+                row_h,
+                ink,
+            );
+        } else {
+            kb::draw_left(
+                &mut face,
+                text,
+                22.0,
+                15.0,
+                card_w() - 72.0,
+                SIDE + 36.0,
+                y,
+                row_h,
+                ink,
+            );
+        }
     }
     let pages = rows.len().max(1).div_ceil(rows_per_page);
     let page_label = if pages <= 1 {
@@ -1096,10 +1134,17 @@ pub fn panel_with_limit(
                 crate::plate::HintCap::VerticalArrows,
                 slot_i18n::t(lang, "device.app.common.select"),
             ),
-            (
-                crate::plate::HintCap::Key("A"),
-                slot_i18n::t(lang, "device.app.common.confirm"),
-            ),
+            if adjust_row {
+                (
+                    crate::plate::HintCap::Arrows,
+                    slot_i18n::t(lang, "device.quick.legend.adjust"),
+                )
+            } else {
+                (
+                    crate::plate::HintCap::Key("A"),
+                    slot_i18n::t(lang, "device.app.common.confirm"),
+                )
+            },
             (
                 crate::plate::HintCap::Key("B"),
                 slot_i18n::t(lang, "device.app.common.back"),

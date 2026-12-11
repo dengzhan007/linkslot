@@ -56,16 +56,17 @@ fn the_menu_lists_seven_rows_on_one_page() {
             "查看攻略",
             "联机",
             "快捷键一览",
+            "性能模式\t默认",
             "重新开始游戏",
             "退出游戏",
         ],
         "the game menu changed shape"
     );
-    assert_eq!(rows.len(), 7, "the game menu must stay on one screen");
+    assert_eq!(rows.len(), 8, "the game menu must stay on one screen");
     assert_eq!(
         a.utility_rows_per_page(),
-        7,
-        "the panel paged the seven rows"
+        8,
+        "the panel paged the eight rows"
     );
 }
 
@@ -356,10 +357,10 @@ fn the_selection_wraps_from_the_last_row_back_to_the_first() {
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
 
-    for _ in 0..6 {
+    for _ in 0..7 {
         a.apply(Action::GbaDown(Btn::Down));
     }
-    assert_eq!(a.utility_text().map(|(_, _, at)| at), Some(6));
+    assert_eq!(a.utility_text().map(|(_, _, at)| at), Some(7));
 
     a.apply(Action::GbaDown(Btn::Down));
     assert_eq!(
@@ -374,7 +375,7 @@ fn exit_game_returns_to_the_shelf_and_keeps_the_cart_loadable() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 6);
+    down(&mut a, 7);
 
     a.apply(Action::GbaDown(Btn::A));
 
@@ -396,7 +397,7 @@ fn a_tap_on_restart_reopens_the_cart_from_the_top_in_place() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 5);
+    down(&mut a, 6);
 
     a.apply(Action::GbaDown(Btn::A));
     a.apply(Action::GbaUp(Btn::A));
@@ -419,7 +420,7 @@ fn restart_comes_back_clean_instead_of_resuming() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 5);
+    down(&mut a, 6);
 
     a.apply(Action::GbaDown(Btn::A));
 
@@ -446,7 +447,7 @@ fn a_single_cart_card_can_still_restart() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 5);
+    down(&mut a, 6);
 
     a.apply(Action::GbaDown(Btn::A));
     assert!(
@@ -645,3 +646,38 @@ fn the_shelf_menu_has_no_exit_prompt() {
     );
 }
 
+
+#[test]
+fn in_game_perf_row_wraps_five_modes_and_marks_adjust_hint() {
+    let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut a = playing(d.path(), "Emerald");
+    open_menu(&mut a);
+    assert!(!a.utility_adjust_row(), "row 0 should use A confirm");
+    down(&mut a, 5);
+    assert!(a.utility_adjust_row(), "性能模式 row should use Left/Right adjust");
+
+    let row_text = |app: &App| app.utility_text().unwrap().1[5].clone();
+    assert_eq!(row_text(&a), "性能模式\t默认");
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(row_text(&a), "性能模式\t省电");
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(row_text(&a), "性能模式\t均衡");
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(row_text(&a), "性能模式\t性能");
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(row_text(&a), "性能模式\t满血");
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(row_text(&a), "性能模式\t默认", "满血 Right must wrap to 默认");
+    a.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(row_text(&a), "性能模式\t满血", "默认 Left must wrap to 满血");
+}
+
+#[test]
+fn brightness_down_never_goes_below_one() {
+    let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut a = playing(d.path(), "Emerald");
+    for _ in 0..30 {
+        a.apply(Action::BrightnessDown);
+    }
+    assert_eq!(a.brightness(), 1, "brightness must stop at 1, not black screen 0");
+}

@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# CI checks LinkSave out into ./LinkSave; keep it out of this workspace so its
+# own manifest builds independently.
+exclude = ["LinkSave"]
 
 [workspace.package]
 version = "1.2.14"

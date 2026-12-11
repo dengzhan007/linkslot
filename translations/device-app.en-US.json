@@ -227,12 +227,12 @@
     "device.app.menu.guide": "Guide",
     "device.app.menu.keys_title": "Game Shortcuts",
     "device.app.menu.link": "Link",
-  "device.app.menu.link_off": "Link (this game cannot)",
+    "device.app.menu.link_off": "Link (this game cannot)",
     "device.app.menu.press_chord": "Hold SELECT and press another key for a chord",
     "device.app.menu.press_end": "Press M to finish",
     "device.app.toast.controls_picked": "Key picked, press M to finish",
     "device.app.confirm.control_yes": "Confirm",
-"device.app.confirm.shortcut_set": "Set {name} to {key}?",
+    "device.app.confirm.shortcut_set": "Set {name} to {key}?",
     "device.app.confirm.control_set": "Set {name} to {key}?",
     "device.app.menu.control_finish": "Press M to finish",
     "device.app.menu.control_none": "No key yet",
@@ -678,7 +678,7 @@
     "device.app.arcade.service.read_only": "READ ONLY",
     "device.app.arcade.service.only_core": "THIS BUILD SHIPS FBNEO ONLY",
     "device.app.arcade.service.no_dip": "This core reports no DIP switches yet - start the game once first",
-    "device.app.arcade.service.dip_note": "A toggles; B saves and it applies next launch",
+    "device.app.arcade.service.dip_note": "The core reports bit count only; A flips, B saves for the next boot.",
     "device.app.arcade.service.busy": "CANNOT OPEN WHILE RUNNING",
     "device.app.arcade.service.unsaved": "UNSAVED CHANGES",
     "device.app.arcade.service.save_close": "SAVE AND CLOSE",
@@ -722,7 +722,6 @@
     "device.app.arcade.service.core_read_note": "Cores ship with the system pack; this page is read-only, B returns.",
     "device.app.arcade.service.dip_section": "DIP BANK",
     "device.app.arcade.service.dip_bits": "{n} BITS",
-    "device.app.arcade.service.dip_note": "The core reports bit count only; A flips, B saves for the next boot.",
     "device.app.arcade.service.dip_empty_title": "NO DIP SWITCHES",
     "device.app.arcade.service.dip_empty_body": "START A GAME ONCE SO THE CORE REPORTS THE LAYOUT",
     "device.app.arcade.service.set_line": "SET: {set} · {core}",
@@ -744,6 +743,7 @@
     "device.app.transfer.mode_title": "Choose mode",
     "device.app.core_picker.title": "Core Picker",
     "device.app.sync.direction_upload": "Upload",
-    "device.app.sync.direction_download": "Download"
+    "device.app.sync.direction_download": "Download",
+    "device.app.menu.cpu_perf": "Performance Mode"
   }
 }

@@ -59,6 +59,10 @@ impl Power {
         self.platform.set_rumble(strength);
     }
 
+    pub fn set_cpu_performance(&mut self, mode: crate::CpuPerformanceMode) {
+        self.platform.set_cpu_performance(mode);
+    }
+
     pub fn relink_adb(&mut self) -> bool {
         self.platform.relink_adb()
     }
