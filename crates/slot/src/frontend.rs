@@ -3391,11 +3391,12 @@ impl Frontend {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -4253,11 +4254,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -4839,7 +4841,7 @@ struct UiFaces {
     /// 机种 names for the 按键映射 page's chip: 默认 first, then the platforms.
     quick_platform_chips: Vec<UndoFace>,
     quick_numbers: Vec<UndoFace>,
-    quick_legend: [UndoFace; 3],
+    quick_legend: [UndoFace; 4],
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,

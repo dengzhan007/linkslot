@@ -975,6 +975,17 @@ pub fn panel_with_limit(
     rows_per_page: usize,
     lang: Language,
 ) -> UndoFace {
+    panel_with_limit_and_adjust(title, rows, selected, rows_per_page, false, lang)
+}
+
+pub fn panel_with_limit_and_adjust(
+    title: &str,
+    rows: &[String],
+    selected: usize,
+    rows_per_page: usize,
+    adjust_row: bool,
+    lang: Language,
+) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     if rows.is_empty() {
@@ -1089,10 +1100,17 @@ pub fn panel_with_limit(
                 crate::plate::HintCap::VerticalArrows,
                 slot_i18n::t(lang, "device.app.common.select"),
             ),
-            (
-                crate::plate::HintCap::Key("A"),
-                slot_i18n::t(lang, "device.app.common.confirm"),
-            ),
+            if adjust_row {
+                (
+                    crate::plate::HintCap::Arrows,
+                    slot_i18n::t(lang, "device.quick.legend.adjust"),
+                )
+            } else {
+                (
+                    crate::plate::HintCap::Key("A"),
+                    slot_i18n::t(lang, "device.app.common.confirm"),
+                )
+            },
             (
                 crate::plate::HintCap::Key("B"),
                 slot_i18n::t(lang, "device.app.common.back"),

@@ -453,17 +453,19 @@ enum GameMenuRow {
     Guide,
     Shortcuts,
     Link,
+    CpuPerf,
     Restart,
     Exit,
 }
 
 impl GameMenuRow {
-    const ALL: [GameMenuRow; 7] = [
+    const ALL: [GameMenuRow; 8] = [
         GameMenuRow::Album,
         GameMenuRow::Cheats,
         GameMenuRow::Guide,
         GameMenuRow::Link,
         GameMenuRow::Shortcuts,
+        GameMenuRow::CpuPerf,
         GameMenuRow::Restart,
         GameMenuRow::Exit,
     ];
@@ -475,6 +477,7 @@ impl GameMenuRow {
             GameMenuRow::Guide => slot_i18n::t(lang, "device.app.menu.guide"),
             GameMenuRow::Shortcuts => slot_i18n::t(lang, "device.app.menu.shortcuts"),
             GameMenuRow::Link => slot_i18n::t(lang, "device.app.menu.link"),
+            GameMenuRow::CpuPerf => slot_i18n::t(lang, "device.app.menu.cpu_perf"),
             GameMenuRow::Restart => slot_i18n::t(lang, "device.app.menu.restart"),
             GameMenuRow::Exit => slot_i18n::t(lang, "device.app.menu.exit"),
         }
@@ -2822,6 +2825,7 @@ pub struct App {
     /// The chosen network cartridge, kept for the closing eject.
     sync_card: Option<(TexId, u32, u32)>,
     game_intro: Option<GameIntro>,
+    cached_perf_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::CpuPerformanceMode>)>>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
     sync_art: Option<SyncArt>,
@@ -3378,6 +3382,7 @@ impl App {
             sync_swap_card: None,
             sync_card: None,
             game_intro: None,
+            cached_perf_override: std::cell::RefCell::new(None),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
             sync_art: None,
@@ -6941,17 +6946,9 @@ impl App {
             QuickRow::ControlPlatformDefault => None,
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
-            QuickRow::CpuPerfGame => {
-                let mode = self.game_performance_override().or_else(|| Some(self.platform_performance_mode()));
-                Some(match mode.unwrap_or(slot_store::CpuPerformanceMode::Eco) {
-                    slot_store::CpuPerformanceMode::Eco => QuickValue::Level1,
-                    slot_store::CpuPerformanceMode::Balanced => QuickValue::Level2,
-                    slot_store::CpuPerformanceMode::Performance => QuickValue::Level3,
-                    slot_store::CpuPerformanceMode::Max => QuickValue::Level4,
-                })
-            }
-            QuickRow::CpuPerfAuto
-            | QuickRow::CpuPerfGba
+            QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
+            QuickRow::CpuPerfAuto => None,
+            QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
             | QuickRow::CpuPerfFc
@@ -6959,20 +6956,23 @@ impl App {
             | QuickRow::CpuPerfMd
             | QuickRow::CpuPerfArcade
             | QuickRow::CpuPerfNeogeo => {
-                let platform = match Self::perf_row_platform(row) {
-                    Some(Some(p)) => p,
-                    Some(None) => self.platform,
-                    None => return None,
+                let Some(Some(platform)) = Self::perf_row_platform(row) else {
+                    return None;
                 };
-                let mode = self.state.perf_platform.iter()
-                    .find(|(id, _)| **id == platform.machine().id).map(|(_, m)| *m);
-                Some(match mode {
-                    None => QuickValue::Follow,
-                    Some(slot_store::CpuPerformanceMode::Eco) => QuickValue::Level1,
-                    Some(slot_store::CpuPerformanceMode::Balanced) => QuickValue::Level2,
-                    Some(slot_store::CpuPerformanceMode::Performance) => QuickValue::Level3,
-                    Some(slot_store::CpuPerformanceMode::Max) => QuickValue::Level4,
-                })
+                let mode = self
+                    .state
+                    .perf_platform
+                    .get(&platform.machine().id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        let core_id = if self.platform == platform {
+                            self.core.id()
+                        } else {
+                            platform.machine().default_core
+                        };
+                        slot_model::default_performance_for(platform, core_id)
+                    });
+                Some(Self::perf_quick_value(mode))
             }
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
@@ -11428,19 +11428,40 @@ impl App {
         self.core
     }
 
+    fn perf_quick_value(mode: slot_store::CpuPerformanceMode) -> QuickValue {
+        match mode {
+            slot_store::CpuPerformanceMode::Eco => QuickValue::PerfEco,
+            slot_store::CpuPerformanceMode::Balanced => QuickValue::PerfBalanced,
+            slot_store::CpuPerformanceMode::Performance => QuickValue::PerfPerformance,
+            slot_store::CpuPerformanceMode::Max => QuickValue::PerfMax,
+        }
+    }
+
+    fn perf_label(mode: Option<slot_store::CpuPerformanceMode>, lang: Language) -> &'static str {
+        match mode {
+            None => slot_i18n::t(lang, "device.quick.value.follow"),
+            Some(m) => Self::perf_quick_value(m).text(lang),
+        }
+    }
+
+    fn active_cart_stem(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Playing { cart } | Phase::Inserting { cart, .. } => Some(cart.as_str()),
+            Phase::QuickMenu { .. } => self.state.cart.as_deref(),
+            _ => None,
+        }
+    }
+
     /// 当前卡的生效 CPU 性能档位：单游戏覆盖 > 平台默认 > 核心内置默认。
     /// 无游戏（主菜单）时为 None，由调用方切到 Eco。
     pub fn performance_mode(&self) -> Option<slot_store::CpuPerformanceMode> {
-        let Phase::Playing { cart } = &self.phase else {
-            return None;
-        };
-        let root = self.root.as_ref()?;
-        Some(slot_store::effective_performance(
-            root,
-            &self.state,
+        let _cart = self.active_cart_stem()?;
+        let override_mode = self.game_performance_override();
+        Some(slot_store::resolve_performance(
             self.platform,
             self.core.id(),
-            cart,
+            &self.state.perf_platform,
+            override_mode,
         ))
     }
 
@@ -11454,14 +11475,20 @@ impl App {
         )
     }
 
-    /// 单游戏是否显式覆盖了性能档位。
+    /// 单游戏是否显式覆盖了性能档位（带内存缓存，避免 60fps 反复读卡）。
     pub fn game_performance_override(&self) -> Option<slot_store::CpuPerformanceMode> {
-        let Phase::Playing { cart } = &self.phase else {
-            return None;
-        };
-        self.root.as_ref().and_then(|root| {
-            slot_store::game_override(root, self.platform, cart)
-        })
+        let cart = self.active_cart_stem()?;
+        if let Some((p, s, cached)) = self.cached_perf_override.borrow().as_ref() {
+            if *p == self.platform && s == cart {
+                return *cached;
+            }
+        }
+        let val = self
+            .root
+            .as_ref()
+            .and_then(|root| slot_store::game_override(root, self.platform, cart));
+        *self.cached_perf_override.borrow_mut() = Some((self.platform, cart.to_string(), val));
+        val
     }
 
     /// The machine the slot is holding. Read by the link path, which has to
@@ -11598,10 +11625,18 @@ impl App {
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
         match self.utility {
-            Some((0, _)) => 7,
+            Some((0, _)) => 8,
             Some((ACHIEVEMENTS_PAGE, _)) => 5,
             _ => 6,
         }
+    }
+
+    /// True when the highlighted utility row is adjusted with Left/Right instead of A.
+    pub fn utility_adjust_row(&self) -> bool {
+        matches!(
+            self.utility,
+            Some((0, idx)) if self.game_menu_rows().get(idx) == Some(&GameMenuRow::CpuPerf)
+        )
     }
 
     /// How a game shortcut is currently bound, including a user's remapping.
@@ -12097,6 +12132,24 @@ impl App {
             self.utility = None;
             return;
         }
+        if kind == 0
+            && matches!(action, Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right))
+            && self.game_menu_rows().get(index) == Some(&GameMenuRow::CpuPerf)
+        {
+            let right = matches!(action, Action::GbaDown(Btn::Right));
+            let current = self.game_performance_override();
+            let next_mode = Self::cycle_perf(current, right);
+            if let (Some(root), Some(stem)) = (self.root.clone(), self.active_cart_stem().map(str::to_string)) {
+                if let Err(e) = slot_store::set_game_override(&root, self.platform, &stem, next_mode) {
+                    eprintln!("slot: cpu perf override: {e}");
+                    return;
+                }
+                *self.cached_perf_override.borrow_mut() = Some((self.platform, stem, next_mode));
+                let applied = next_mode.unwrap_or_else(|| self.platform_performance_mode());
+                self.set_cpu_performance(applied);
+            }
+            return;
+        }
         let page = self.utility_rows_per_page();
         let next = match action {
             Action::GbaDown(Btn::Up) => (index + count - 1) % count,
@@ -12127,6 +12180,7 @@ impl App {
                 Some(GameMenuRow::Guide) => self.open_guide(),
                 Some(GameMenuRow::Shortcuts) => self.utility = Some((GAME_HELP, 0)),
                 Some(GameMenuRow::Link) => self.open_link_from_menu(),
+                Some(GameMenuRow::CpuPerf) => {}
                 Some(GameMenuRow::Restart) => {
                     self.utility = None;
                     self.restart_game();
@@ -12460,6 +12514,9 @@ impl App {
                                 // whitelist has no link surface, and pressing A
                                 // there only ever got a toast.
                                 slot_i18n::t(lang, "device.app.menu.link_off").to_string()
+                            } else if *row == GameMenuRow::CpuPerf {
+                                let val = Self::perf_label(self.game_performance_override(), lang);
+                                format!("{}  {}", row.label(lang), val)
                             } else {
                                 row.label(lang).to_string()
                             }
@@ -12792,7 +12849,14 @@ impl App {
                     return self.flush_resume();
                 }
                 Action::PowerTap => return self.power_press(),
-                Action::PowerHold => return self.open_power_menu(),
+                Action::PowerHold => {
+                    if self.state.power_hold_off && matches!(self.phase, Phase::Playing { .. }) {
+                        self.flush_resume();
+                        self.begin_power_off();
+                        return;
+                    }
+                    return self.open_power_menu();
+                }
                 Action::PowerOff => return,
                 _ => {}
             }
@@ -12931,7 +12995,14 @@ impl App {
                 return self.flush_resume();
             }
             Action::PowerTap => return self.power_press(),
-            Action::PowerHold => return self.open_power_menu(),
+            Action::PowerHold => {
+                if self.state.power_hold_off && matches!(self.phase, Phase::Playing { .. }) {
+                    self.flush_resume();
+                    self.begin_power_off();
+                    return;
+                }
+                return self.open_power_menu();
+            }
             Action::PowerOff => return,
             _ => {}
         }
@@ -14706,10 +14777,19 @@ impl App {
         }
     }
 
-    /// 档位轮播：None(自动/跟随) -> Eco -> Balanced -> Performance -> Max -> None。
+    /// 游戏内 5 档循环轮播：默认 -> 省电 -> 均衡 -> 性能 -> 满血 -> 默认。
     fn cycle_perf(mode: Option<slot_store::CpuPerformanceMode>, right: bool) -> Option<slot_store::CpuPerformanceMode> {
         use slot_store::CpuPerformanceMode as M;
         let steps: [Option<M>; 5] = [None, Some(M::Eco), Some(M::Balanced), Some(M::Performance), Some(M::Max)];
+        let i = steps.iter().position(|m| *m == mode).unwrap_or(0);
+        let j = if right { (i + 1) % steps.len() } else { (i + steps.len() - 1) % steps.len() };
+        steps[j]
+    }
+
+    /// 平台默认 4 档循环轮播：省电 -> 均衡 -> 性能 -> 满血 -> 省电。
+    fn cycle_perf_mode(mode: slot_store::CpuPerformanceMode, right: bool) -> slot_store::CpuPerformanceMode {
+        use slot_store::CpuPerformanceMode as M;
+        let steps = [M::Eco, M::Balanced, M::Performance, M::Max];
         let i = steps.iter().position(|m| *m == mode).unwrap_or(0);
         let j = if right { (i + 1) % steps.len() } else { (i + steps.len() - 1) % steps.len() };
         steps[j]
@@ -14764,7 +14844,7 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
-            QuickRow::CpuPerfGame => {}
+            QuickRow::PowerHoldOff => {}
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -16806,26 +16886,9 @@ impl App {
             QuickRow::ControlReset => {}
             QuickRow::ImportPacks => {}
             QuickRow::LibraryRescan => {}
-            QuickRow::CpuPerfGame => {
-                if !self.in_game() { return; }
-                let current = self.game_performance_override();
-                let next = Self::cycle_perf(current, right);
-                let root = match self.root.clone() { Some(r) => r, None => return };
-                let platform = self.platform;
-                let stem = match &self.phase {
-                    Phase::Playing { cart } => cart.clone(),
-                    _ => return,
-                };
-                if let Err(e) = slot_store::set_game_override(&root, platform, &stem, next) {
-                    eprintln!("slot: cpu perf override: {e}");
-                    return;
-                }
-                let applied = next.unwrap_or_else(|| self.platform_performance_mode());
-                self.set_cpu_performance(applied);
-                return;
-            }
-            QuickRow::CpuPerfAuto
-            | QuickRow::CpuPerfGba
+            QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
+            QuickRow::CpuPerfAuto => return,
+            QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
             | QuickRow::CpuPerfFc
@@ -16834,14 +16897,28 @@ impl App {
             | QuickRow::CpuPerfArcade
             | QuickRow::CpuPerfNeogeo => {
                 let Some(Some(platform)) = Self::perf_row_platform(row) else { return };
-                let current = self.state.perf_platform.iter()
-                    .find(|(id, _)| **id == platform.machine().id).map(|(_, m)| *m);
-                let next = Self::cycle_perf(current, right);
-                match next {
-                    Some(mode) => { self.state.perf_platform.insert(platform.machine().id, mode); }
-                    None => { self.state.perf_platform.remove(&platform.machine().id); }
-                }
+                let current = self
+                    .state
+                    .perf_platform
+                    .get(&platform.machine().id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        let core_id = if self.platform == platform {
+                            self.core.id()
+                        } else {
+                            platform.machine().default_core
+                        };
+                        slot_model::default_performance_for(platform, core_id)
+                    });
+                let next = Self::cycle_perf_mode(current, right);
+                self.state.perf_platform.insert(platform.machine().id, next);
                 self.persist();
+                if self.active_cart_stem().is_some()
+                    && self.platform == platform
+                    && self.game_performance_override().is_none()
+                {
+                    self.set_cpu_performance(next);
+                }
                 return;
             }
             QuickRow::FastForward => {
@@ -17062,7 +17139,10 @@ impl App {
         let s = &self.state;
         let (kind, value) = match action {
             Action::BrightnessUp => (HudKind::Brightness, up(s.brightness, 1, BRIGHTNESS_MAX)),
-            Action::BrightnessDown => (HudKind::Brightness, s.brightness.saturating_sub(1)),
+            Action::BrightnessDown => (
+                HudKind::Brightness,
+                s.brightness.saturating_sub(1).max(slot_store::BRIGHTNESS_MIN),
+            ),
             Action::BlueLightUp => (HudKind::BlueLight, up(s.blue_light, 1, BLUE_LIGHT_MAX)),
             Action::BlueLightDown => (HudKind::BlueLight, s.blue_light.saturating_sub(1)),
             Action::VolumeUp => (HudKind::Volume, up(self.level(), VOLUME_STEP, VOLUME_MAX)),
@@ -17413,6 +17493,10 @@ impl App {
                 let started = *t >= INSERT_S && *core_ready;
                 if started {
                     fresh_launch = !*resumed;
+                    if *resumed {
+                        // 快速恢复开机直接进入游戏画面，跳过屏幕展开动画。
+                        self.screen = 1.0;
+                    }
                     // 新插进一局（不是开机续玩）：金手指的成就锁归零。
                     // 局内切换/重开核心不算新局，锁要一直留到这次插卡结束。
                     if fresh_launch {
@@ -18700,8 +18784,8 @@ impl App {
                     );
                     self.shelf()
                         .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
+                    self.chrome(cart, self.seat(), out);
                 }
-                self.chrome(cart, self.seat(), out);
             }
             Phase::Ejecting { cart, .. } => {
                 let accent = self.shelves[self.shelf_at].0.accent();

@@ -11,6 +11,7 @@ use crate::Platform;
 ///
 /// 老卡存的是 0..=9 的刻度，读盘时按 [`OLD_BRIGHTNESS_MAX`] 换算（见
 /// [`rescale_brightness`]），不需要玩家手动重调。
+pub const BRIGHTNESS_MIN: u8 = 1;
 pub const BRIGHTNESS_MAX: u8 = 19;
 /// 改 20 档之前的状态文件用的刻度上限。
 pub const OLD_BRIGHTNESS_MAX: u8 = 9;
@@ -122,6 +123,8 @@ pub struct SlotState {
     /// card without the line reads as 0 (cart only), which is what every
     /// previous build did.
     pub transfer_content: u8,
+    /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。旧卡无此行读作关。
+    pub power_hold_off: bool,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -344,6 +347,7 @@ impl Default for SlotState {
             folder_mode: false,
             folder_path: None,
             transfer_content: 0,
+            power_hold_off: false,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -450,6 +454,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         crate::performance::perf_csv(&s.perf_platform)
     ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
+    text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -534,6 +539,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut folder_mode = false;
     let mut folder_path = None;
     let mut transfer_content = 0u8;
+    let mut power_hold_off: Option<bool> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -608,6 +614,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "show_rom_title" => show_rom_title = flag(value).unwrap_or(true),
             "fallback_cover" => fallback_cover = flag(value).unwrap_or(false),
             "tate_flip" => tate_flip = flag(value).unwrap_or(false),
+            "power_hold_off" => power_hold_off = flag(value),
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
@@ -676,7 +683,7 @@ fn parse(text: &str) -> Option<SlotState> {
         button_layout,
         cart: (!cart.is_empty()).then_some(cart),
         cart_platform,
-        brightness: brightness?,
+        brightness: brightness?.clamp(BRIGHTNESS_MIN, BRIGHTNESS_MAX),
         blue_light: blue_light?,
         volume: volume?,
         volume_hp: volume_hp.or(volume)?,
@@ -713,6 +720,7 @@ fn parse(text: &str) -> Option<SlotState> {
         folder_mode,
         folder_path,
         transfer_content,
+        power_hold_off: power_hold_off.unwrap_or(false),
         perf_platform,
     })
 }

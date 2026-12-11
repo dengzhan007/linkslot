@@ -269,8 +269,8 @@ pub enum QuickRow {
     CpuPerfMd,
     CpuPerfArcade,
     CpuPerfNeogeo,
-    /// 游戏内 M 菜单 → 性能模式（单游戏覆盖）。
-    CpuPerfGame,
+    /// 系统 → 游戏内长按电源关机：游戏内长按电源键直接帧边界保存并关机（默认关）。
+    PowerHoldOff,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
@@ -386,7 +386,7 @@ impl QuickRow {
         QuickRow::CpuPerfAuto, QuickRow::CpuPerfGba, QuickRow::CpuPerfGb,
         QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
         QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
-        QuickRow::CpuPerfGame,
+        QuickRow::PowerHoldOff,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -456,11 +456,12 @@ impl QuickRow {
         QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc, QuickRow::CpuPerfMd,
         QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
     ];
-    pub const SYSTEM_SETTINGS: [QuickRow; 9] = [
+    pub const SYSTEM_SETTINGS: [QuickRow; 10] = [
         QuickRow::DateTime,
-        QuickRow::CpuPerfAuto,
         QuickRow::Language,
         QuickRow::LidTimeout,
+        QuickRow::CpuPerfAuto,
+        QuickRow::PowerHoldOff,
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
         QuickRow::Mods,
@@ -532,8 +533,7 @@ impl QuickRow {
         QuickRow::ControlReset,
     ];
 
-    pub const GAME: [QuickRow; 6] = [
-        QuickRow::CpuPerfGame,
+    pub const GAME: [QuickRow; 5] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
@@ -648,6 +648,7 @@ impl QuickRow {
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::CpuPerfAuto
+            | QuickRow::PowerHoldOff
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -657,7 +658,6 @@ impl QuickRow {
             | QuickRow::CpuPerfMd
             | QuickRow::CpuPerfArcade
             | QuickRow::CpuPerfNeogeo => &QuickRow::CPU_PERF,
-            QuickRow::CpuPerfGame => &QuickRow::GAME,
             QuickRow::ShelfPrev
             | QuickRow::ShelfNext
             | QuickRow::ShelfFav
@@ -717,7 +717,7 @@ impl QuickRow {
             QuickRow::ThemeDefault | QuickRow::ThemeWarm => 15,
             QuickRow::RomTitle => 6,
             QuickRow::ShelfPrev => 7,
-            QuickRow::CpuPerfGame | QuickRow::FastForward => 8,
+            QuickRow::FastForward => 8,
             QuickRow::Shortcuts => 9,
             QuickRow::ShortcutSaveState => 10,
             QuickRow::ControlUp => 11,
@@ -750,7 +750,7 @@ impl QuickRow {
             QuickRow::CpuPerfMd => MenuIcon::Layout,
             QuickRow::CpuPerfArcade => MenuIcon::Star,
             QuickRow::CpuPerfNeogeo => MenuIcon::Home,
-            QuickRow::CpuPerfGame => MenuIcon::Update,
+            QuickRow::PowerHoldOff => MenuIcon::Save,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
@@ -902,7 +902,7 @@ impl QuickRow {
             QuickRow::CpuPerfMd => "device.quick.label.cpu_perf_md",
             QuickRow::CpuPerfArcade => "device.quick.label.cpu_perf_arcade",
             QuickRow::CpuPerfNeogeo => "device.quick.label.cpu_perf_neogeo",
-            QuickRow::CpuPerfGame => "device.quick.label.cpu_perf_game",
+            QuickRow::PowerHoldOff => "device.quick.label.power_hold_off",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
@@ -1136,6 +1136,7 @@ impl QuickRow {
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
             | QuickRow::CpuPerfAuto
+            | QuickRow::PowerHoldOff
             | QuickRow::About => Some(QuickRow::SystemSettings),
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -1145,7 +1146,6 @@ impl QuickRow {
             | QuickRow::CpuPerfMd
             | QuickRow::CpuPerfArcade
             | QuickRow::CpuPerfNeogeo => Some(QuickRow::CpuPerfAuto),
-            QuickRow::CpuPerfGame => Some(QuickRow::Game),
             _ => None,
         }
     }
@@ -1166,6 +1166,7 @@ impl QuickRow {
             QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
+            QuickRow::CpuPerfAuto => Some(QuickRow::CPU_PERF[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
             _ => None,
         }
@@ -1205,6 +1206,53 @@ impl QuickRow {
             QuickRow::DefaultSave => Some(ResumeKind::Save),
             _ => None,
         }
+    }
+
+    /// True when this row is adjusted strictly with Left/Right and pressing A
+    /// does not open a subpage or trigger an action.
+    pub fn is_adjust_only(self) -> bool {
+        self.resume().is_some() || matches!(self, QuickRow::DefaultLoad | QuickRow::DefaultSave)
+            || matches!(
+                self,
+                QuickRow::FastForward
+                    | QuickRow::FastForwardSound
+                    | QuickRow::Rewind
+                    | QuickRow::Rumble
+                    | QuickRow::Brightness
+                    | QuickRow::BlueLight
+                    | QuickRow::ColourCorrection
+                    | QuickRow::GbaShader
+                    | QuickRow::GbShader
+                    | QuickRow::GbPalettes
+                    | QuickRow::FcMask
+                    | QuickRow::GbMask
+                    | QuickRow::GbcMask
+                    | QuickRow::SfcMask
+                    | QuickRow::GbaMask
+                    | QuickRow::MdMask
+                    | QuickRow::ArcadeMask
+                    | QuickRow::NeogeoMask
+                    | QuickRow::RomTitle
+                    | QuickRow::Recents
+                    | QuickRow::FallbackCover
+                    | QuickRow::Turbo
+                    | QuickRow::Language
+                    | QuickRow::LidTimeout
+                    | QuickRow::PowerHoldOff
+                    | QuickRow::SyncContent
+                    | QuickRow::CpuPerfGba
+                    | QuickRow::CpuPerfGb
+                    | QuickRow::CpuPerfGbc
+                    | QuickRow::CpuPerfFc
+                    | QuickRow::CpuPerfSfc
+                    | QuickRow::CpuPerfMd
+                    | QuickRow::CpuPerfArcade
+                    | QuickRow::CpuPerfNeogeo
+                    | QuickRow::ShelfPrev
+                    | QuickRow::ShelfNext
+                    | QuickRow::ShelfFav
+                    | QuickRow::ShelfJump
+            )
     }
 }
 
@@ -1268,6 +1316,10 @@ pub enum QuickValue {
     TateFlipped,
     /// A shortcut that was turned off: no chording will fire it.
     Unbound,
+    PerfEco,
+    PerfBalanced,
+    PerfPerformance,
+    PerfMax,
     /// The palette that is already selected in the theme list.
     ThemeCurrent,
     /// A palette that can be selected in the theme list.
@@ -1279,7 +1331,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 50] = [
+    pub const ALL: [QuickValue; 54] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1326,6 +1378,10 @@ impl QuickValue {
         QuickValue::TateCw,
         QuickValue::TateFlipped,
         QuickValue::Unbound,
+        QuickValue::PerfEco,
+        QuickValue::PerfBalanced,
+        QuickValue::PerfPerformance,
+        QuickValue::PerfMax,
         QuickValue::ThemeCurrent,
         QuickValue::ThemePick,
         QuickValue::LanguageZh,
@@ -1443,6 +1499,10 @@ impl QuickValue {
             QuickValue::TateCw => slot_i18n::t(lang, "device.quick.value.tate_cw"),
             QuickValue::TateFlipped => slot_i18n::t(lang, "device.quick.value.tate_flipped"),
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
+            QuickValue::PerfEco => slot_i18n::t(lang, "device.quick.value.perf_eco"),
+            QuickValue::PerfBalanced => slot_i18n::t(lang, "device.quick.value.perf_balanced"),
+            QuickValue::PerfPerformance => slot_i18n::t(lang, "device.quick.value.perf_performance"),
+            QuickValue::PerfMax => slot_i18n::t(lang, "device.quick.value.perf_max"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
             QuickValue::ThemePick => slot_i18n::t(lang, "device.quick.value.theme_pick"),
         }
@@ -1754,10 +1814,11 @@ pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
 
 /// The bottom key hints.  They are rasterised at the menu's own type size; the
 /// compositor used to shrink a 16px row to 72%, which left the footer unreadable.
-pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
+pub fn quick_legend_faces(lang: Language) -> [UndoFace; 4] {
     [
         hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
-        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open_adjust"), LEGEND_PX),
+        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open"), LEGEND_PX),
+        crate::plate::arrows_hint_face(slot_i18n::t(lang, "device.quick.legend.adjust")),
         // Same cream cap + cream label as the other two hints: the old warm
         // fill (`#2A2420` cap, `#B3A596` label) all but vanished on the
         // charcoal footer.
@@ -1796,7 +1857,7 @@ pub struct QuickMenuFaces {
     pub page_metas: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
     /// 01–07 row index faces.
     pub numbers: Vec<(TexId, u32, u32)>,
-    pub legend: [(TexId, u32); 3],
+    pub legend: [(TexId, u32); 4],
 }
 
 pub struct QuickMenu<'a> {
@@ -1969,12 +2030,13 @@ impl QuickMenu<'_> {
         // the right.  The faces still contain the keycap, now at full size.
         let legend_y = legend_y();
         let mut x = 28.0;
-        for i in 0..2 {
+        let action_idx = if self.row.is_adjust_only() { 2 } else { 1 };
+        for i in [0, action_idx] {
             let (tex, w) = faces.legend[i];
             push(out, tex, x, legend_y, w, LEGEND_H);
             x += w as f32 - 2.0 + 14.0;
         }
-        let (close_tex, close_w) = faces.legend[2];
+        let (close_tex, close_w) = faces.legend[3];
         push(
             out,
             close_tex,

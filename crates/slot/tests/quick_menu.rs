@@ -1248,7 +1248,7 @@ fn fake_faces(a: &mut App) {
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
-        legend: [(id(400), 70), (id(401), 110), (id(402), 80)],
+        legend: [(id(400), 70), (id(401), 110), (id(402), 110), (id(403), 80)],
     });
     a.set_quick_clock_faces((id(500), 150, 40), (id(501), 150, 40));
 }

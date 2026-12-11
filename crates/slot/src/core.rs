@@ -237,6 +237,26 @@ pub fn palette_for(
 pub fn dmg_only(rom: &Path) -> bool {
     use std::io::Read;
     let mut header = [0u8; 0x150];
+    if rom
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        if let Ok(file) = std::fs::File::open(rom) {
+            if let Ok(mut archive) = zip::ZipArchive::new(file) {
+                for i in 0..archive.len() {
+                    if let Ok(mut entry) = archive.by_index(i) {
+                        let lower = entry.name().to_ascii_lowercase();
+                        if entry.is_file() && (lower.ends_with(".gb") || lower.ends_with(".gbc")) {
+                            return entry
+                                .read_exact(&mut header)
+                                .is_ok_and(|_| header[0x143] & 0x80 == 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
     std::fs::File::open(rom)
         .and_then(|mut f| f.read_exact(&mut header))
         .is_ok_and(|_| header[0x143] & 0x80 == 0)

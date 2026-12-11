@@ -113,14 +113,21 @@ impl CpuFreq {
         };
         // governor 先落；随后按升/降频顺序写上下限，避免 min > max 时内核返回 EINVAL。
         let _ = fs::write(self.dir.join("scaling_governor"), &fp.governor);
-        let rising = self
-            .applied
-            .map(|old| {
-                let old_plan = plan(old, &self.freqs, &self.governors);
-                fp.max_khz > old_plan.max_khz
-            })
-            .unwrap_or(true);
-        if rising {
+        // 读取当前内核 scaling_max_freq，判断写入顺序：
+        // 若新下限 > 当前上限，必须先抬上限再抬下限；否则先降下限再改上限，
+        // 避免首次调用（如开机默认 min=1008MHz 降到 Eco max=792MHz）触发 EINVAL。
+        let current_max = fs::read_to_string(self.dir.join("scaling_max_freq"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .or_else(|| {
+                self.applied
+                    .map(|old| plan(old, &self.freqs, &self.governors).max_khz)
+            });
+        let raise_max_first = match current_max {
+            Some(cur_max) => fp.min_khz > cur_max,
+            None => false,
+        };
+        if raise_max_first {
             write("scaling_max_freq", fp.max_khz);
             write("scaling_min_freq", fp.min_khz);
         } else {

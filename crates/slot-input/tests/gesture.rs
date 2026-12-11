@@ -556,11 +556,11 @@ fn x_under_select_reaches_the_game() {
 }
 
 #[test]
-fn select_and_either_volume_key_mutes_for_a_volume_wheel_with_no_chord() {
-    for vol in [VolUp, VolDown] {
+fn select_and_volume_keys_adjust_brightness_without_ramping_volume() {
+    for (vol, expected) in [(VolUp, BrightnessUp), (VolDown, BrightnessDown)] {
         let mut g = Gestures::new();
         assert!(g.feed(Down(Select), 0).is_empty());
-        assert_eq!(g.feed(Down(vol), 100), vec![MuteToggle], "{vol:?}");
+        assert_eq!(g.feed(Down(vol), 100), vec![expected], "{vol:?}");
         assert!(
             g.tick(100 + VOLUME_REPEAT_DELAY_MS * 3).is_empty(),
             "{vol:?} ramped the volume under SELECT"
