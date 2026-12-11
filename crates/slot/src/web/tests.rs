@@ -2636,6 +2636,22 @@ fn a_save_upload_refuses_unknown_games_and_bad_names() {
     assert!(!dir.path().join("Saves/GBA/evil.sav").exists());
 }
 
+/// 写一份最小的街机平台包记录（两台机种 + 一个真在卡上的核心），
+/// `platform_packs::active` 才会点亮 ARCADE / NEOGEO。
+fn install_arcade_pack(root: &std::path::Path) {
+    let record = root.join("linkSlot/Config/packs");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        record.join("installed.json"),
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+    )
+    .unwrap();
+    let core = root.join("System/linkSlot/cores/fbneo/fbneo_libretro.so");
+    std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+    std::fs::write(core, b"\x7fELF fake").unwrap();
+}
+
 /// 「添加游戏」的机种列表跟着已装平台包走：没装街机包就不给 Arcade / NeoGeo。
 #[test]
 fn the_add_game_platforms_follow_the_installed_packs() {
@@ -2655,17 +2671,7 @@ fn the_add_game_platforms_follow_the_installed_packs() {
         "a console-only card must not offer arcade platforms in 添加游戏"
     );
 
-    let record = dir.path().join("linkSlot/Config/packs");
-    std::fs::create_dir_all(&record).unwrap();
-    std::fs::write(
-        record.join("installed.json"),
-        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
-             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
-    )
-    .unwrap();
-    let core = dir.path().join("System/linkSlot/cores/fbneo/fbneo_libretro.so");
-    std::fs::create_dir_all(core.parent().unwrap()).unwrap();
-    std::fs::write(core, b"\x7fELF fake").unwrap();
+    install_arcade_pack(dir.path());
     // 名字必须和「添加游戏」下拉框的 value 对得上（`Platform::dir_name`）。
     assert_eq!(hosted(shared), vec!["Arcade", "NeoGeo"]);
 }
@@ -2691,23 +2697,7 @@ fn the_arcade_mask_rows_appear_only_with_the_platform_pack() {
     );
 
     // 装一份平台包记录：街机 + NeoGeo 出现，并且带着画面矩形。
-    let record = dir.path().join("linkSlot/Config/packs");
-    std::fs::create_dir_all(&record).unwrap();
-    std::fs::write(
-        record.join("installed.json"),
-        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
-             "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
-    )
-    .unwrap();
-    for core in ["fbneo"] {
-        let path = dir
-            .path()
-            .join("System/linkSlot/cores")
-            .join(core)
-            .join(format!("{core}_libretro.so"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"\x7fELF fake").unwrap();
-    }
+    install_arcade_pack(dir.path());
     let rows = platforms(&shared);
     assert!(rows.contains(&"ARCADE".to_string()), "{rows:?}");
     assert!(rows.contains(&"NEOGEO".to_string()), "{rows:?}");
@@ -2719,6 +2709,90 @@ fn the_arcade_mask_rows_appear_only_with_the_platform_pack() {
         .find(|row| row["platform"] == "ARCADE")
         .unwrap();
     assert!(arcade["game"]["w"].as_f64().unwrap() > 0.0, "{arcade}");
+}
+
+/// 装了街机包时，ARCADE / NEOGEO 的遮罩和六台主机一样能传、能列、能删；
+/// 文件写进设备端扫描的 `Overlay/ARCADE`、`Overlay/NEOGEO`。
+#[test]
+fn arcade_and_neogeo_masks_take_uploads() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    let body = png_of(64, 48);
+
+    // 没装包：机种列表里没有这两台，写接口和列表走同一道门。
+    let refused = put(
+        shared,
+        "/api/masks",
+        "platform=ARCADE&name=Arcade01.png",
+        &body,
+        true,
+    );
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    let message = body_json(&refused)["error"].as_str().unwrap().to_string();
+    assert!(message.contains("平台包"), "unexpected error: {message}");
+    assert!(!dir.path().join("Overlay/ARCADE").exists());
+
+    install_arcade_pack(dir.path());
+
+    for platform in ["ARCADE", "NEOGEO"] {
+        let query = format!("platform={platform}&name={platform}01.png");
+        let saved = put(shared, "/api/masks", &query, &body, true);
+        assert_eq!(saved.status, 200, "{}", body_text(&saved));
+        assert!(
+            dir.path()
+                .join(format!("Overlay/{platform}/{platform}01.png"))
+                .is_file(),
+            "{platform} mask did not land in Overlay/{platform}"
+        );
+    }
+
+    let list = body_json(&get(shared, "/api/masks", ""));
+    let rows = list["platforms"].as_array().unwrap();
+    for platform in ["ARCADE", "NEOGEO"] {
+        let row = rows
+            .iter()
+            .find(|row| row["platform"] == platform)
+            .unwrap_or_else(|| panic!("{platform} missing from the mask list: {list}"));
+        assert_eq!(row["masks"][0]["name"], format!("{platform}01.png"));
+        // 设备端还没选过，`selected` 是 无。
+        assert_eq!(row["selected"], serde_json::Value::Null);
+        assert!(row["game"]["w"].as_f64().unwrap() > 0.0, "{row}");
+    }
+
+    // 删除同样落在平台包目录里，不影响另一台。
+    let removed = post(
+        shared,
+        "/api/masks/delete",
+        serde_json::json!({ "platform": "NEOGEO", "name": "NEOGEO01.png" }),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("Overlay/NEOGEO/NEOGEO01.png").exists());
+    assert!(dir.path().join("Overlay/ARCADE/ARCADE01.png").is_file());
+}
+
+/// 设备端已经选过的街机遮罩要在列表里显示为「已选中」——`slot.state` 的
+/// `arcade_mask` / `neogeo_mask` 和六台主机同一套解析。
+#[test]
+fn the_selected_arcade_mask_is_reported_back() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (64, 48));
+    let shared = &server.shared;
+    install_arcade_pack(dir.path());
+    write_file(dir.path(), "Overlay/ARCADE/CRT.png", &png_of(64, 48));
+    let mut state = slot_store::SlotState::default();
+    state.arcade_mask = Some("CRT.png".to_string());
+    slot_store::write_slot_state(dir.path(), &state).unwrap();
+
+    let list = body_json(&get(shared, "/api/masks", ""));
+    let arcade = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "ARCADE")
+        .unwrap();
+    assert_eq!(arcade["selected"], "CRT.png", "{arcade}");
 }
 
 #[test]

@@ -58,7 +58,7 @@ pub mod sync_menu;
 pub mod sync_overlay;
 mod sync_stage;
 pub mod text;
-pub use text::install_font;
+pub use text::{full_face_loaded, install_font, install_full_font};
 mod theme;
 mod toast;
 pub mod transfer_docket;
@@ -128,7 +128,7 @@ pub use quick_menu::{
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
     quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
-    quick_card_w, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
+    quick_card_h, quick_card_w, quick_pitch, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;
@@ -141,7 +141,7 @@ pub use shelf_header::{
     design_plate_face, game_title as shelf_game_title_face,
     game_title_compact as shelf_game_title_compact, header as shelf_header_face, legacy_header,
     RailItem, DESIGN_PLATE_H, DESIGN_PLATE_W, HEADER_H, HEADER_W, LEGACY_HEADER_H, LEGACY_HEADER_W,
-    SHELF_TITLE_COMPACT_H, SHELF_TITLE_H, SHELF_TITLE_W,
+    SHELF_TITLE_COMPACT_H, SHELF_TITLE_H, shelf_title_w,
 };
 pub use shell::{
     gb_table_shells, gba_shell_for, lookup_order_is_exact_then_family_then_default, shell_for,
@@ -162,7 +162,7 @@ pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_M
 pub use sticker::{
     about_face, about_h, about_lines, about_thanks_face, about_w, draw_about, thanks_lines,
     AboutFields, AboutPage, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
-    TESTER, THANKS,
+    QQ_LINZHONG, TESTER, THANKS,
 };
 pub use sync_menu::{draw_sync_menu, sync_menu_face, SyncMenuRow, SyncMenuView};
 pub use sync_overlay::{arrow_face, cloud_face, line_face, line_face_coloured, Arrow};

@@ -585,13 +585,14 @@ pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Langu
     }
 
     // The page note sits under the cards: directly under the heading it ran
-    // through the 30 px title.
+    // through the 30 px title.  Anchored to the footer so the square canvas
+    // does not leave it floating in the middle of the page.
     kb::draw_text(
         &mut face,
         slot_i18n::t(lang, "device.app.link_band.hint"),
         15.0,
         48.0,
-        PAGE_Y,
+        hint_y() - 32.0,
         [dim[0], dim[1], dim[2]],
     );
 
@@ -1015,18 +1016,24 @@ pub fn panel_with_limit_and_adjust(
     }
     let rows_per_page = rows_per_page.max(1);
     let compact = rows_per_page > LIST_ROWS;
-    let (row_h, row_gap) = if compact {
+    // 高画布上把显示的每一行拉伸到铺满标题与页脚之间的可用高度（Wide / 640
+    // 上仍是原来的 40 / 34 行高，逐像素不变）。
+    let tall = out_h() > 520;
+    let list_top = ROW_TOP;
+    let shown = rows.len().min(rows_per_page).max(1);
+    let (row_h, row_gap) = if tall {
+        let gap = 6.0;
+        // 页码行（24）和它的间距也要留在列表下面。
+        let avail = hint_y() - 8.0 - list_top - 36.0;
+        let n = shown as f32;
+        let h = ((avail - gap * (n - 1.0)) / n).floor().clamp(34.0, 84.0);
+        (h, gap)
+    } else if compact {
         (34.0, 4.0)
     } else {
         (ROW_H, ROW_GAP)
     };
-    // 高画布上把列表块在标题与页脚之间居中（Wide/640 上偏移为 0，逐像素不变）。
-    let shown = rows.len().min(rows_per_page).max(1);
     let block_h = shown as f32 * (row_h + row_gap) - row_gap;
-    // 列表贴着标题往下排（三种画布一致）；多出来的高度留给底部，而不是把列表
-    // 垂直居中——那样标题和第一行之间会空出一大块。
-    let tall = out_h() > 520;
-    let list_top = ROW_TOP;
     let start = selected / rows_per_page * rows_per_page;
     for (i, text) in rows.iter().enumerate().skip(start).take(rows_per_page) {
         let row = i - start;
@@ -1173,7 +1180,13 @@ pub fn panel_badged(
     const ICON_TOP: f32 = 96.0;
     const ICON_H: f32 = 52.0;
     const ICON_GAP: f32 = 6.0;
+    /// Wide 上的一屏行数；方屏按可用高度多放几行（见 `icon_rows`）。
     const ICON_ROWS: usize = 5;
+    let icon_rows = {
+        let avail = hint_y() - 8.0 - ICON_TOP;
+        ((avail / (ICON_H + ICON_GAP)).floor() as usize).max(ICON_ROWS)
+    };
+    let page_y = ICON_TOP + icon_rows as f32 * (ICON_H + ICON_GAP) + 6.0;
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, title);
     // The game name and the unlock count ride the heading band to the right of
@@ -1235,8 +1248,8 @@ pub fn panel_badged(
         );
     } else {
         let selected = selected.min(rows.len().saturating_sub(1));
-        let start = selected / ICON_ROWS * ICON_ROWS;
-        for (i, row) in rows.iter().enumerate().skip(start).take(ICON_ROWS) {
+        let start = selected / icon_rows * icon_rows;
+        for (i, row) in rows.iter().enumerate().skip(start).take(icon_rows) {
             let at = i - start;
             let y = ICON_TOP + at as f32 * (ICON_H + ICON_GAP);
             let lit = i == selected;
@@ -1335,7 +1348,7 @@ pub fn panel_badged(
             }
         }
     }
-    let pages = rows.len().max(1).div_ceil(ICON_ROWS);
+    let pages = rows.len().max(1).div_ceil(icon_rows);
     let page_label = if pages <= 1 {
         slot_i18n::t_args(
             lang,
@@ -1347,12 +1360,12 @@ pub fn panel_badged(
             lang,
             "device.quick.nav.panel_page",
             &[
-                ("page", &(selected / ICON_ROWS + 1).to_string()),
+                ("page", &(selected / icon_rows + 1).to_string()),
                 ("pages", &pages.to_string()),
             ],
         )
     };
-    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, PAGE_Y, card_w(), 24.0, sw::ink_dim());
+    kb::draw_box(&mut face, &page_label, 16.0, 11.0, SIDE, page_y, card_w(), 24.0, sw::ink_dim());
     crate::plate::draw_hint_bar(
         &mut face,
         SIDE,
@@ -1709,6 +1722,35 @@ mod tests {
         let empty: [String; 0] = [];
         let blank = panel("存档相册", &empty, 0, Language::ZhCn);
         assert_eq!(blank.rgba.len(), (720 * 480 * 4) as usize);
+    }
+
+    /// 方屏上 7 行菜单把选中卡铺到页脚上方；Wide 的行高保持原值。
+    #[test]
+    fn the_square_panel_stretches_its_rows_to_the_footer() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        let rows: Vec<String> = (0..7).map(|i| format!("菜单 {i}")).collect();
+        with_canvas(Canvas::SQUARE, || {
+            let face = panel_with_limit("游戏菜单", &rows, 6, 7, Language::ZhCn);
+            assert_eq!(face.h, 720);
+            assert!(
+                white_pixels_below(&face, 500) > 0,
+                "the last row was not stretched down the page"
+            );
+            assert_eq!(
+                white_pixels_below(&face, 620),
+                0,
+                "the selected card runs into the page label"
+            );
+        });
+        with_canvas(Canvas::WIDE, || {
+            let face = panel_with_limit("游戏菜单", &rows, 6, 7, Language::ZhCn);
+            assert_eq!(
+                white_pixels_below(&face, 380),
+                0,
+                "the Wide row pitch moved"
+            );
+        });
     }
 
     #[test]

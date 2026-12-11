@@ -13,8 +13,7 @@ pub fn set_boot_hook(hook: fn(&str)) {
     let _ = HOOK.set(hook);
 }
 
-#[cfg(unix)]
-pub(crate) fn mark(step: &str) {
+pub fn mark(step: &str) {
     if let Some(hook) = HOOK.get() {
         hook(step);
     }

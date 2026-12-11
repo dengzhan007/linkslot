@@ -123,8 +123,34 @@ impl Egl {
     }
 }
 
+/// The GPU user-space libraries, loaded ahead of the surface.
+///
+/// `dlopen`ing the Mali blobs costs ~0.8 s on the H700.  They can be loaded on
+/// a worker while the card is still being read, then handed to the main thread;
+/// only the EGL display/surface/context are created there.
+pub struct EglLibs {
+    egl: Egl,
+    gles: Library,
+}
+
+impl EglLibs {
+    pub fn load() -> Result<Self, GfxError> {
+        let egl = Egl::load()?;
+        let gles = open("libGLESv2.so.2").or_else(|_| open("libGLESv2.so"))?;
+        crate::boot_mark::mark("egl libs");
+        Ok(EglLibs { egl, gles })
+    }
+}
+
 impl FbdevSurface {
     pub fn new() -> Result<Self, GfxError> {
+        FbdevSurface::new_with_libs(EglLibs::load()?)
+    }
+
+    /// Build the surface from libraries that were already loaded (possibly on
+    /// another thread).  The display/context are created here, on the thread
+    /// that will make them current.
+    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
         let attr = |name: &str| std::fs::read_to_string(format!("{FB0}/{name}")).ok();
         let hint = attr("mode")
             .as_deref()
@@ -134,13 +160,11 @@ impl FbdevSurface {
             .or_else(|| attr("virtual_size").as_deref().and_then(panel_size))
             .unwrap_or(FALLBACK_PANEL);
         eprintln!("slot: fb0 hint {}x{}", hint.0, hint.1);
-        FbdevSurface::open(hint)
+        FbdevSurface::open(hint, libs)
     }
 
-    fn open(hint: (u32, u32)) -> Result<Self, GfxError> {
-        let egl = Egl::load()?;
-        let gles = open("libGLESv2.so.2").or_else(|_| open("libGLESv2.so"))?;
-        crate::boot_mark::mark("egl libs");
+    fn open(hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+        let EglLibs { egl, gles } = libs;
         unsafe {
             let display = (egl.get_display)(std::ptr::null_mut());
             if display.is_null() {

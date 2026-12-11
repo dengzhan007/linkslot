@@ -9,7 +9,8 @@ pub const VIDEO_MODE_FILE: &str = "linkSlot/Config/video_mode.txt";
 pub enum VideoMode {
     #[default]
     Actual,
-    /// GB/GBC: crop the padded canvas to the picture and stretch it to fill.
+    /// GB/GBC: crop the padded canvas to the picture and fill the height,
+    /// keeping the picture's own aspect (side bars stay).
     /// FC/SFC/MD: fill the height with the source aspect, keeping side bars
     /// (L1).
     Stretch,
@@ -83,8 +84,8 @@ mod tests {
 
     #[test]
     fn the_handhelds_still_crop_their_padded_frame() {
-        // GB / GBC 的 240×160 帧里只有中间 160×144 是画面，Wide 上"裁边再拉伸"
-        // 是既定行为，别被上一条豁免带走。
+        // GB / GBC 的 240×160 帧里只有中间 160×144 是画面；全屏（Stretch）
+        // 时裁到画面，再按画面比例铺满高度。
         let src = source_rect(Platform::Gb, VideoMode::Stretch);
         assert_eq!(src, [40.0 / 240.0, 8.0 / 160.0, 160.0 / 240.0, 144.0 / 160.0]);
         assert_eq!(source_rect(Platform::Gb, VideoMode::Actual), WHOLE_TEXTURE);

@@ -30,8 +30,11 @@ fn text_bottom() -> f32 {
 }
 const LINE_GAP: f32 = 5.0;
 
-/// The scroll bar lives in the right margin (the text ends at 672).
-const BAR_X: f32 = 684.0;
+/// The scroll bar lives in the right margin (the text ends at `out_w - 48`).
+/// Wide 上 684，640×480 上是 604。
+fn bar_x() -> f32 {
+    out_w() as f32 - 36.0
+}
 const BAR_W: f32 = 4.0;
 /// A short guide still gets a thumb tall enough to read as a position cue.
 const BAR_MIN_H: f32 = 20.0;
@@ -113,10 +116,11 @@ fn scroll_bar(face: &mut UndoFace, scroll: usize, max_scroll: usize, line_h: f32
 
     let track = sw::surface();
     let thumb = sw::ink_dim();
-    kb::fill(face, BAR_X, TEXT_TOP, BAR_W, track_h, track);
+    let bar_x = bar_x();
+    kb::fill(face, bar_x, TEXT_TOP, BAR_W, track_h, track);
     kb::fill(
         face,
-        BAR_X - 1.0,
+        bar_x - 1.0,
         thumb_y,
         BAR_W + 2.0,
         thumb_h,
@@ -220,20 +224,20 @@ mod tests {
         let track_y = (TEXT_TOP + 8.0) as u32;
         let foot_y = (TEXT_TOP + visible as f32 * line_step() - 14.0) as u32;
 
-        assert_eq!(pixel(&plain, BAR_X as u32, track_y), [sw::bg()[0], sw::bg()[1], sw::bg()[2]]);
+        assert_eq!(pixel(&plain, bar_x() as u32, track_y), [sw::bg()[0], sw::bg()[1], sw::bg()[2]]);
         assert_eq!(
-            pixel(&top, BAR_X as u32, track_y),
+            pixel(&top, bar_x() as u32, track_y),
             [thumb[0], thumb[1], thumb[2]],
             "a fresh page does not show the thumb at the top"
         );
-        assert_eq!(pixel(&top, BAR_X as u32, foot_y), [bar[0], bar[1], bar[2]]);
+        assert_eq!(pixel(&top, bar_x() as u32, foot_y), [bar[0], bar[1], bar[2]]);
         assert_eq!(
-            pixel(&bottom, BAR_X as u32, foot_y),
+            pixel(&bottom, bar_x() as u32, foot_y),
             [thumb[0], thumb[1], thumb[2]],
             "the thumb did not follow the scroll to the bottom"
         );
         assert_eq!(
-            pixel(&bottom, BAR_X as u32, track_y),
+            pixel(&bottom, bar_x() as u32, track_y),
             [bar[0], bar[1], bar[2]],
             "the thumb did not leave the top"
         );

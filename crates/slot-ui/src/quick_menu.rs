@@ -1611,6 +1611,7 @@ pub const QUICK_EDGE: f32 = 24.0;
 pub fn quick_card_w() -> u32 {
     crate::layout::row_w() as u32
 }
+/// Wide / 640 上的卡高；方屏上单行更高，见 [`quick_card_h`]。
 pub const QUICK_CARD_H: u32 = 52;
 const CARD_Y: f32 = 90.0;
 const ICON_BOX: f32 = 34.0;
@@ -1623,6 +1624,33 @@ const LEGEND_Y: f32 = 444.0;
 /// 页脚图例贴底：Wide 上 444。
 fn legend_y() -> f32 {
     out_h() as f32 - 36.0
+}
+
+/// 菜单卡的高度：480 高画布是 52；720×720 的方屏上单行更高。
+///
+/// 方屏比 Wide 多 240 px 高，卡宽也已经铺到 672；行还是 52 高会显得又扁又空，
+/// 所以按 72 来画（圆角跟着卡高走）。
+pub fn quick_card_h() -> u32 {
+    if out_h() >= 720 {
+        72
+    } else {
+        QUICK_CARD_H
+    }
+}
+
+/// 行距：480 高画布保持历史值 58，方屏把 6 行铺到图例上方。
+///
+/// 以前行距和卡高都是写死的 58 / 52（Wide 的排法），方屏上六行只占上半屏，
+/// 图例上方空出一大块。方屏现在按"首行贴标题、末行贴图例"算行距。
+pub fn quick_pitch() -> f32 {
+    if out_h() <= 480 {
+        return QUICK_PITCH;
+    }
+    let rows = MAX_ROWS as f32 - 1.0;
+    if rows <= 0.0 {
+        return QUICK_PITCH;
+    }
+    ((legend_y() - CARD_Y - quick_card_h() as f32) / rows).max(QUICK_PITCH)
 }
 const LEGEND_PX: f32 = 18.0;
 /// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
@@ -1637,19 +1665,20 @@ pub(crate) const VALUE_H: u32 = 22;
 /// Console Flat menu: only the selected row has a face.  Unselected rows are
 /// the flat page background; the face stays transparent.
 pub fn quick_card_face(selected: bool) -> UndoFace {
+    let h = quick_card_h();
     if selected {
         switch_style::rounded_face(
             quick_card_w(),
-            QUICK_CARD_H,
-            11.0,
+            h,
+            (h as f32 * 0.21).round(),
             switch_style::selected(),
             None,
         )
     } else {
         UndoFace {
-            rgba: vec![0u8; (quick_card_w() * QUICK_CARD_H * 4) as usize],
+            rgba: vec![0u8; (quick_card_w() * h * 4) as usize],
             w: quick_card_w(),
-            h: QUICK_CARD_H,
+            h,
         }
     }
 }
@@ -1940,8 +1969,9 @@ impl QuickMenu<'_> {
         let card_right = card_x + faces.cards[0].1 as f32;
         let page = self.row.page();
         let (offset, take) = page_window(page, self.row.position());
+        let pitch = quick_pitch();
         for (at, &row) in page.iter().enumerate().skip(offset).take(take) {
-            let y = CARD_Y + QUICK_PITCH * (at - offset) as f32;
+            let y = CARD_Y + pitch * (at - offset) as f32;
             let lit = row == self.row;
             let state = lit as usize;
             // 当前卡上不可用的行：字号照样画，但调暗、不画值也不画箭头——按下去
@@ -1952,7 +1982,7 @@ impl QuickMenu<'_> {
                 push(out, card_tex, card_x, y, card_w, card_h);
                 out.push(Draw::Rect {
                     x: card_x - 8.0,
-                    y: y + 14.0,
+                    y: y + (card_h as f32 - 26.0) / 2.0,
                     w: 3.0,
                     h: 26.0,
                     colour: colour([switch_style::accent()[0], switch_style::accent()[1], switch_style::accent()[2], 255]),
@@ -2068,7 +2098,7 @@ fn colour(c: [u8; 4]) -> [f32; 4] {
 }
 
 pub fn row_top(row: QuickRow) -> f32 {
-    CARD_Y + QUICK_PITCH * row.position() as f32
+    CARD_Y + quick_pitch() * row.position() as f32
 }
 
 const MAX_ROWS: usize = 6;
@@ -2137,6 +2167,35 @@ mod tests {
                 row.index() < QuickRow::ALL.len(),
                 "{row:?} is outside the value table"
             );
+        }
+    }
+
+    /// 方屏上六行要铺到图例上方；两个 480 高画布的排法一个像素都不动。
+    #[test]
+    fn the_square_canvas_stretches_the_rows_to_the_legend() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(quick_card_h(), 72);
+            let pitch = quick_pitch();
+            let last_bottom =
+                CARD_Y + pitch * (MAX_ROWS - 1) as f32 + quick_card_h() as f32;
+            assert!(
+                last_bottom <= legend_y() + 1.0,
+                "the last row overlaps the legend: {last_bottom} > {}",
+                legend_y()
+            );
+            assert!(
+                last_bottom >= out_h() as f32 - 40.0,
+                "the last row stops short of the legend: {last_bottom}"
+            );
+        });
+        for canvas in [Canvas::WIDE, Canvas::STANDARD] {
+            with_canvas(canvas, || {
+                assert_eq!(quick_card_h(), QUICK_CARD_H);
+                assert_eq!(quick_pitch(), QUICK_PITCH);
+                assert_eq!(row_top(QuickRow::Wifi), QUICK_TOP);
+            });
         }
     }
 

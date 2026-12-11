@@ -67,9 +67,39 @@ impl Pacer {
     }
 }
 
+/// Open the framebuffer surface, reusing the GPU libraries the worker loaded.
+/// A failed worker falls back to loading on the main thread so a dlopen hiccup
+/// never costs the boot.
+fn open_surface(
+    egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
+) -> Option<FbdevSurface> {
+    if let Some(handle) = egl_libs {
+        match handle.join() {
+            Ok(Ok(libs)) => match FbdevSurface::new_with_libs(libs) {
+                Ok(surface) => return Some(surface),
+                Err(e) => {
+                    eprintln!("slot: {e}");
+                    return None;
+                }
+            },
+            Ok(Err(e)) => eprintln!("slot: egl libs: {e}"),
+            Err(_) => eprintln!("slot: egl libs: worker panicked"),
+        }
+    }
+    match FbdevSurface::new() {
+        Ok(surface) => Some(surface),
+        Err(e) => {
+            eprintln!("slot: {e}");
+            None
+        }
+    }
+}
+
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
+    // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
+    // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     let fast_resume = fast_resume_wanted(&root);
     let mut deferred: Option<PathBuf> = None;
@@ -78,18 +108,31 @@ pub fn run() {
     } else {
         spawn_fonts();
     }
-    // Always prefetch the library cache asynchronously so App::new does not
-    // block synchronously on scan_cached even during Fast-Resume.
+    // GPU 用户态库的装载（dlopen，H700 上约 0.8 s）放后台；主线程先用这段
+    // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
+    let egl_libs = std::thread::Builder::new()
+        .name("slot-egl-libs".into())
+        .spawn(slot_gfx::EglLibs::load)
+        .ok();
+    // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
+    let sink = slot::audio::deferred_opened_sink();
+    slot::boot_time::mark("audio sink");
+    slot::boot_time::mark("root resolved");
+    // 扫描是最长的一条卡 I/O，先发出去：它不依赖 warm 建的目录（Games 本来就在），
+    // 越早开始越可能在 App::boot 要用它之前跑完。读取预热留在主线程与它并行。
     slot::app::App::prefetch_scan_async(root.clone());
-    let audio = std::thread::Builder::new()
-        .name("slot-audio-open".into())
-        .spawn(slot::audio::opened_sink);
-    let mut surface = match FbdevSurface::new() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("slot: {e}");
-            return;
-        }
+    slot::boot_time::mark("scan prefetch");
+    // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
+    slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
+    if !fast_resume {
+        slot::boot_time::mark("warm start");
+        slot::root::warm(&root);
+        slot::boot_time::mark("warm done");
+        slot::app::App::prefetch_boot_io(&root);
+        slot::boot_time::mark("boot io done");
+    }
+    let Some(mut surface) = open_surface(egl_libs) else {
+        return;
     };
     slot::boot_time::mark("surface");
     let panel = surface.window_size();
@@ -143,11 +186,6 @@ pub fn run() {
         }
         trace_first_frame();
     }
-    let sink = match audio.map(|h| h.join()) {
-        Ok(Ok(sink)) => sink,
-        _ => slot::audio::opened_sink(),
-    };
-    slot::boot_time::mark("audio");
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot::boot_time::mark("frontend");
     if !fast_resume {
@@ -177,8 +215,14 @@ pub fn run() {
     slot::boot_time::mark("drive emulator done");
     let mut pacer = Pacer::new();
     let mut ui_frame = false;
+    let mut deferred_faces = false;
+    let mut first_advance = true;
+    let mut first_render = true;
     let mut frame_no = 0u32;
     let mut game_marked = false;
+    // The full face ships on the card; parse it once the first frame is up so
+    // the boot path only ever pays for the embedded subset.
+    let mut full_face: Option<slot::font_load::FullFace> = None;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
     let mut game_mode: Option<slot_store::CpuPerformanceMode> = None;
@@ -188,6 +232,10 @@ pub fn run() {
         pacer.wait();
         let began = Instant::now();
         frontend.advance(&mut input);
+        if first_advance {
+            first_advance = false;
+            slot::boot_time::mark("first advance");
+        }
         // 游戏态 / 单游戏覆盖 / 平台默认 / 核心切换都会改变生效档位，
         // 每帧重新解析（cpufreq 层去重，未变则不写 sysfs）。
         let now_game = frontend.app().performance_mode();
@@ -221,6 +269,10 @@ pub fn run() {
             slot::boot_time::mark("first game frame");
         }
         frontend.render(&mut compositor, window);
+        if first_render {
+            first_render = false;
+            slot::boot_time::mark("first render");
+        }
         frame_no += 1;
         if frame_no >= DEFER_FRAMES {
             if let Some(card) = deferred.take() {
@@ -250,6 +302,22 @@ pub fn run() {
         if !ui_frame {
             ui_frame = true;
             slot::boot_time::mark("first ui frame");
+        }
+        // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
+        // 和上传以前卡在书架首帧前面（~250 ms）。
+        if !deferred_faces {
+            deferred_faces = true;
+            // Fast-Resume 已经把所有菜单贴图推迟到游戏首帧之后，这里不再
+            // 提前把 deferred 的一批补上。
+            if !fast_resume {
+                frontend.upload_deferred_faces(&mut compositor);
+            }
+        }
+        if full_face.is_none() {
+            full_face = Some(slot::font_load::FullFace::spawn(&root));
+        }
+        if full_face.as_ref().is_some_and(|face| face.take_done()) {
+            frontend.on_font_changed(&mut compositor);
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);

@@ -1556,6 +1556,22 @@ fn test_hint(code: i32, detail: Option<&str>, value: &Value, root: &Path) -> Str
             _ => "连接失败：请检查地址、远程根目录、用户名/密码、证书和网络。".to_string(),
         };
     }
+    // 认证失败最常见的原因是卡上根本没存密码（旧卡升级后第一次保存时清空、
+    // 或用户只填了用户名）。这时让用户去核对"密码错没错"没用——直接说清楚
+    // 密码框是空的，比引擎的通用文案更容易照着做。
+    if detail.contains("认证失败") || detail.contains("HTTP 401") {
+        let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+        let typed = value
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let stored = crate::linkcfg::storage_password(root, id).unwrap_or_default();
+        if typed.is_empty() && stored.is_empty() {
+            return format!(
+                "卡上还没有保存 {noun} 密码：请在「密码」框重新输入应用密码，点「保存设置」后再测试。"
+            );
+        }
+    }
     if code == 3 || detail.contains("配置错误") {
         format!("配置错误：{detail}")
     } else {
@@ -2053,6 +2069,42 @@ mod tests {
         let hint = test_hint(1, Some(&detail), &value, Path::new("."));
         assert!(hint.contains("远程根目录「/linkSlot」不存在"), "{hint}");
         assert!(hint.contains("创建这个文件夹"), "{hint}");
+    }
+
+    #[test]
+    fn an_auth_failure_on_a_passwordless_card_asks_for_the_password() {
+        let root = tempfile::tempdir().unwrap();
+        let config_dir = root.path().join("linkSlot/Config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("config.toml"),
+            "[webdav]\nurl = \"https://dav.jianguoyun.com/dav/\"\nusername = \"me@example.com\"\n",
+        )
+        .unwrap();
+        let value = json!({
+            "id": "default",
+            "kind": "webdav",
+            "url": "https://dav.jianguoyun.com/dav/",
+            "remote_root": "/linkSlot",
+            "username": "me@example.com",
+            "password": ""
+        });
+        let detail = "认证失败（HTTP 401），请检查 webdav.username/password";
+        let hint = test_hint(1, Some(detail), &value, root.path());
+        assert!(hint.contains("还没有保存"), "{hint}");
+        assert!(hint.contains("重新输入应用密码"), "{hint}");
+
+        // 用户刚输入了密码还 401：说明是密码/账号不匹配，保留引擎的具体原因。
+        let typed = json!({
+            "id": "default",
+            "kind": "webdav",
+            "url": "https://dav.jianguoyun.com/dav/",
+            "username": "me@example.com",
+            "password": "wrong"
+        });
+        let hint = test_hint(1, Some(detail), &typed, root.path());
+        assert!(!hint.contains("还没有保存"), "{hint}");
+        assert!(hint.contains("认证失败"), "{hint}");
     }
 
     #[test]

@@ -81,9 +81,23 @@ const STATUS_H: f32 = 24.0;
 const LIST_TOP: f32 = 248.0;
 const ROW_H: f32 = 44.0;
 const ROW_GAP: f32 = 6.0;
+/// Wide 上一屏的扫描结果行数（方屏更多，见 [`list_rows`]）。
 const LIST_ROWS: usize = 3;
-const MANUAL_TOP: f32 = LIST_TOP + LIST_ROWS as f32 * (ROW_H + ROW_GAP);
-const HINT_TOP: f32 = 452.0;
+fn manual_top() -> f32 {
+    LIST_TOP + list_rows() as f32 * (ROW_H + ROW_GAP)
+}
+/// 页脚提示带顶边：Wide 上 452，方屏贴底。
+fn hint_top() -> f32 {
+    out_h() as f32 - 28.0
+}
+
+/// 一屏能放下的 WiFi 扫描结果行数：Wide 上沿用历史的 3 行，方屏把多出来的
+/// 高度分给列表（720×720 是 7 行），页脚提示始终贴底。
+pub fn list_rows() -> usize {
+    let bottom = hint_top() - 8.0;
+    let avail = bottom - LIST_TOP - (ROW_H + ROW_GAP);
+    ((avail / (ROW_H + ROW_GAP)).floor() as usize).max(LIST_ROWS)
+}
 const READING_TOP: f32 = 120.0;
 const READING_H: f32 = 64.0;
 
@@ -169,18 +183,19 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
     if view.rows.is_empty() {
         centred_message(&mut face, slot_i18n::t(lang, "device.quick.wifi.none"));
     }
-    let start = if view.rows.len() > LIST_ROWS {
-        view.offset.min(view.rows.len() - LIST_ROWS)
+    let take = list_rows();
+    let start = if view.rows.len() > take {
+        view.offset.min(view.rows.len() - take)
     } else {
         0
     };
-    for (i, entry) in view.rows.iter().enumerate().skip(start).take(LIST_ROWS) {
+    for (i, entry) in view.rows.iter().enumerate().skip(start).take(take) {
         let row = i - start;
         let y = LIST_TOP + row as f32 * (ROW_H + ROW_GAP);
         let selected = !view.manual_row && view.selected == i + 2;
         wifi_row(&mut face, y, entry, selected, view, lang);
     }
-    card_at(&mut face, SIDE, MANUAL_TOP, card_w(), ROW_H, view.manual_row);
+    card_at(&mut face, SIDE, manual_top(), card_w(), ROW_H, view.manual_row);
     let manual_ink = if view.manual_row {
         sw::ink_selected()
     } else {
@@ -193,7 +208,7 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
         15.0,
         card_w() - 56.0,
         SIDE + 46.0,
-        MANUAL_TOP,
+        manual_top(),
         ROW_H,
         manual_ink,
     );
@@ -214,7 +229,7 @@ fn hint(face: &mut UndoFace, lang: Language) {
     draw_hint_bar(
         face,
         SIDE,
-        HINT_TOP,
+        hint_top(),
         card_w(),
         &[
             (HintCap::Key("A"), slot_i18n::t(lang, "device.quick.wifi.key_select")),
@@ -685,5 +700,30 @@ fn blit_over(dst: &mut UndoFace, src: &UndoFace) {
             d[c] = ((s[c] as u32 * a + d[c] as u32 * inv + 127) / 255) as u8;
         }
         d[3] = 255;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{out_h, with_canvas, Canvas};
+
+    /// 方屏上列表多放几行、手动行贴着提示；Wide/640 的数值一个像素不动。
+    #[test]
+    fn the_wifi_list_grows_on_a_square_canvas() {
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(list_rows(), 3);
+            assert!((manual_top() - 398.0).abs() < 0.1, "{}", manual_top());
+            assert!((hint_top() - 452.0).abs() < 0.1, "{}", hint_top());
+        });
+        with_canvas(Canvas::STANDARD, || assert_eq!(list_rows(), 3));
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(list_rows(), 7);
+            assert!(
+                manual_top() + ROW_H < hint_top(),
+                "the manual row runs into the footer"
+            );
+            assert!(hint_top() + 28.0 <= out_h() as f32 + 0.5);
+        });
     }
 }

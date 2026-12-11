@@ -7,6 +7,7 @@ use slot::app::Phase;
 use slot::session::Session;
 use slot_input::{Btn, Millis, RawEvent, MENU_HOLD_MS, POWER_HOLD_MS};
 use slot_store::{write_slot_state, SlotState};
+use slot_ui::PowerChoice;
 
 const FRAME_MS: Millis = 16;
 const DT: f32 = 1.0 / 60.0;
@@ -139,7 +140,11 @@ fn the_power_menu_takes_the_motor_down() {
     while now < pressed + POWER_HOLD_MS + FRAME_MS {
         step(&mut s, &mut now);
     }
-    assert_eq!(s.app().power_menu(), Some(0), "the menu never opened");
+    assert_eq!(
+        s.app().power_menu(),
+        Some(PowerChoice::PowerOff.index()),
+        "the menu never opened"
+    );
     assert_eq!(
         motor.last(),
         0,

@@ -2,6 +2,7 @@ use crate::canvas::{out_h, out_w};
 use slot_gfx::{Draw, TexId};
 use slot_store::Cart;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use crate::cart::{cart_box, gb_shell_of, label_colour, label_text, CART_H, CART_W};
 use crate::hud::Millis;
@@ -108,7 +109,10 @@ pub struct Shelf {
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
-    shells: Vec<Option<GbShell>>,
+    /// `gb_shell_of` 要打开 ROM 读 CGB 标志；启动时给全部 GB/GBC 卡算一遍，
+    /// 在 SD 上约 1 ms/张（实测卡上 273 张 ≈ 295 ms）。改成首次画到才读并
+    /// 缓存：书架一屏只碰附近几张。
+    shells: Vec<OnceLock<Option<GbShell>>>,
     ride: f32,
     vel: f32,
     held: Option<(i32, Millis, usize)>,
@@ -117,7 +121,7 @@ pub struct Shelf {
 impl Shelf {
     pub fn new(carts: Vec<Cart>) -> Self {
         Shelf {
-            shells: carts.iter().map(gb_shell_of).collect(),
+            shells: carts.iter().map(|_| OnceLock::new()).collect(),
             faces: vec![None; carts.len()],
             carts,
             index: 0,
@@ -129,6 +133,13 @@ impl Shelf {
             vel: 0.0,
             held: None,
         }
+    }
+
+    /// GB/GBC 外壳（Notched/Rounded），首次访问时才读 ROM 并缓存；
+    /// 非 GB 机种返回 `None`。侧边卡带只用得到附近几张。
+    pub fn shell(&self, i: usize) -> Option<GbShell> {
+        let slot = self.shells.get(i)?;
+        *slot.get_or_init(|| gb_shell_of(&self.carts[i]))
     }
 
     pub fn select(&mut self, i: usize) {
@@ -482,7 +493,7 @@ impl Shelf {
             let x = x + shake;
             let y = foot_y(ch as f32) - h + lift;
             if alpha < 1.0 {
-                let backing = match self.shells.get(i).copied().flatten() {
+                let backing = match self.shell(i) {
                     None => self.shadow,
                     Some(GbShell::Notched) => self.gb_shadow,
                     Some(GbShell::Rounded) => self.gbc_shadow,

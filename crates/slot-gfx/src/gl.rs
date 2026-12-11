@@ -12,6 +12,7 @@ pub fn load(surface: &dyn Surface) {
             .to_string_lossy()
             .starts_with("OpenGL ES");
     ES.store(es, Ordering::Relaxed);
+    crate::program_cache::resolve(surface);
 }
 
 pub fn es() -> bool {
@@ -62,6 +63,15 @@ fn shader(kind: gl::types::GLenum, src: &str) -> Result<gl::types::GLuint, GfxEr
 }
 
 pub fn program(vert: &str, frag: &str) -> Result<gl::types::GLuint, GfxError> {
+    if let Some(program) = crate::program_cache::load(vert, frag) {
+        return Ok(program);
+    }
+    let program = program_compile(vert, frag)?;
+    crate::program_cache::save(program, vert, frag);
+    Ok(program)
+}
+
+fn program_compile(vert: &str, frag: &str) -> Result<gl::types::GLuint, GfxError> {
     let vs = shader(gl::VERTEX_SHADER, vert)?;
     let fs = match shader(gl::FRAGMENT_SHADER, frag) {
         Ok(fs) => fs,

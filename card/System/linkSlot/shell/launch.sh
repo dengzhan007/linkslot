@@ -7,6 +7,8 @@ SESSION_MAX=65536
 export SLOT_ROOT="$SD"
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
+
+
 mkdir -p "$LOGS" 2>/dev/null
 for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
 	[ -f "$SD/$f" ] && mv -f "$SD/$f" "$LOGS/$f"
@@ -68,11 +70,17 @@ export SLOT_BOOT_MARKER="$MARKER"
     uname -a
     ls -l "$SYS/bin/linkslot" /lib/ld-linux-aarch64.so.1
     free
+    # Threading on the H700 is only useful if the kernel actually exposes more
+    # than one core; record it with the boot trace so the log answers that.
+    # `online` is the system view; `allowed` is what this process may use.
+    echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
 boot_trace "sync before app start"
-sync
-boot_trace "sync done"
+# Flush in the background so the exec is not delayed; the write volume is just
+# the rotated logs and the page cache handles them after the frontend starts.
+sync &
+boot_trace "sync started"
 /lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"

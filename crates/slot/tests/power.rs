@@ -174,7 +174,6 @@ fn a_power_off_draws_a_shutdown_screen_over_everything() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::PowerHold);
-    a.apply(Action::GbaDown(Btn::Down));
     a.apply(Action::GbaDown(Btn::A));
 
     let mut out = Vec::new();
@@ -199,7 +198,11 @@ fn a_hold_opens_the_menu_and_commits_nothing() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::PowerHold);
-    assert_eq!(a.power_menu(), Some(0), "the menu opens on Restart");
+    assert_eq!(
+        a.power_menu(),
+        Some(PowerChoice::PowerOff.index()),
+        "the menu opens on Power Off"
+    );
     assert!(!a.powering_off() && !a.restarting());
     assert!(
         StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
@@ -216,6 +219,13 @@ fn the_menu_moves_and_wraps_at_both_ends() {
     let mut a = app_playing_in(d.path(), "Emerald");
     let last = PowerChoice::ALL.len() - 1;
     a.apply(Action::PowerHold);
+    // The default is Power Off; Restart is one step up.
+    a.apply(Action::GbaDown(Btn::Up));
+    assert_eq!(
+        a.power_menu(),
+        Some(PowerChoice::Restart.index()),
+        "up from the default reaches Restart"
+    );
     a.apply(Action::GbaDown(Btn::Up));
     assert_eq!(a.power_menu(), Some(last), "up from the top did not wrap");
     a.apply(Action::GbaDown(Btn::Down));
@@ -245,7 +255,9 @@ fn the_power_menu_offers_card_repair() {
         .iter()
         .position(|c| *c == PowerChoice::Repair)
         .expect("repair option");
-    for _ in 0..repair {
+    let start = a.power_menu().expect("menu open");
+    let steps = (repair + PowerChoice::ALL.len() - start) % PowerChoice::ALL.len();
+    for _ in 0..steps {
         a.apply(Action::GbaDown(Btn::Down));
     }
     assert_eq!(a.power_menu(), Some(repair));
@@ -270,11 +282,16 @@ fn b_leaves_the_menu_without_doing_anything() {
 
 #[test]
 fn each_row_commits_to_its_own_outcome() {
-    for (down, want) in [(0, "restart"), (1, "off")] {
+    for (choice, want) in [
+        (PowerChoice::Restart, "restart"),
+        (PowerChoice::PowerOff, "off"),
+    ] {
         let d = tmp_root_with_carts(&["Emerald"]);
         let mut a = app_playing_in(d.path(), "Emerald");
         a.apply(Action::PowerHold);
-        for _ in 0..down {
+        let start = a.power_menu().expect("menu open");
+        let steps = (choice.index() + PowerChoice::ALL.len() - start) % PowerChoice::ALL.len();
+        for _ in 0..steps {
             a.apply(Action::GbaDown(Btn::Down));
         }
         a.apply(Action::GbaDown(Btn::A));
@@ -295,7 +312,6 @@ fn the_shutdown_screen_is_up_before_the_machine_may_stop() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");
     a.apply(Action::PowerHold);
-    a.apply(Action::GbaDown(Btn::Down));
     a.apply(Action::GbaDown(Btn::A));
 
     assert!(a.powering_off(), "the choice decides immediately");
@@ -346,7 +362,11 @@ fn the_power_menu_holds_the_core_still() {
     );
 
     hold_power(&mut s, &mut now);
-    assert_eq!(s.app().power_menu(), Some(0), "the menu never opened");
+    assert_eq!(
+        s.app().power_menu(),
+        Some(PowerChoice::PowerOff.index()),
+        "the menu never opened"
+    );
     await_paused(&mut s);
 }
 
@@ -358,9 +378,8 @@ fn a_committed_shutdown_holds_the_core_still() {
     play(&mut s, &mut now);
 
     hold_power(&mut s, &mut now);
-    s.app_mut().apply(Action::GbaDown(Btn::Down));
     s.app_mut().apply(Action::GbaDown(Btn::A));
-    assert!(s.app().powering_off(), "Power Off is the second row");
+    assert!(s.app().powering_off(), "Power Off is the default row");
     s.update(DT);
     await_paused(&mut s);
 }
@@ -408,7 +427,7 @@ fn power_pressed_while_dozing_lights_the_panel_before_the_menu_is_raised() {
     }
     assert_eq!(
         s.app().power_menu(),
-        Some(0),
+        Some(PowerChoice::PowerOff.index()),
         "the hold no longer raises the menu"
     );
     assert_eq!(

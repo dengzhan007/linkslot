@@ -9,6 +9,10 @@
 //! page composes it at that size and the upload is refused unless the PNG
 //! matches.  Everything about placement (scale, offset) is baked into the PNG
 //! by the browser; the device keeps drawing one image, unchanged.
+//!
+//! 街机 / NeoGeo 和六台内置主机一样能写，但目录只在装了平台包时才有意义
+//! （`platform_packs::active`）——没装包的卡设备端根本扫不到这两台，Web 端
+//! 也就不该收它的上传，和 `/api/masks` 列出的机种保持同一道门。
 
 use std::path::PathBuf;
 
@@ -25,7 +29,8 @@ pub const DIR_REL: &str = "Overlay";
 /// `Overlay/`.
 pub const PLATFORMS: [&str; 6] = ["FC", "GB", "GBC", "SFC", "GBA", "MD"];
 
-/// 只有装了街机平台包才列出来的机种（与 `platform_packs::HOSTED` 同序）。
+/// 只有装了街机平台包才列出来、也才能写的机种（与 `platform_packs::HOSTED`
+/// 同序）。目录名与设备端 `App::mask_dir` 一致。
 pub const HOSTED: [(&str, slot_model::Platform); 2] =
     [("ARCADE", slot_model::Platform::Arcade), ("NEOGEO", slot_model::Platform::Neogeo)];
 
@@ -63,11 +68,42 @@ fn clean_name(raw: &str) -> Option<String> {
 }
 
 /// The canonical id for `platform`, with its directory below `Overlay/`.
+///
+/// 街机 / NeoGeo 返回 `None` 时还可能是"平台包没装"，[`machine_of`] 会把这
+/// 两种情况分开报。
 fn machine(shared: &Shared, platform: &str) -> Option<(&'static str, PathBuf)> {
+    let wanted = platform.trim();
     let id = PLATFORMS
         .iter()
-        .find(|id| id.eq_ignore_ascii_case(platform.trim()))?;
+        .copied()
+        .find(|id| id.eq_ignore_ascii_case(wanted))
+        .or_else(|| {
+            HOSTED
+                .iter()
+                .find(|(id, machine)| {
+                    id.eq_ignore_ascii_case(wanted)
+                        && slot_store::platform_packs::active(&shared.root, *machine)
+                })
+                .map(|(id, _)| *id)
+        })?;
     Some((id, shared.root.join(DIR_REL).join(id)))
+}
+
+/// 写接口用的机种解析：认得的机种给出目录，否则给一条能直接显示的错误。
+fn machine_of(shared: &Shared, platform: &str) -> Result<(&'static str, PathBuf), Response> {
+    if let Some(found) = machine(shared, platform) {
+        return Ok(found);
+    }
+    let wanted = platform.trim();
+    let hosted = HOSTED.iter().any(|(id, _)| id.eq_ignore_ascii_case(wanted));
+    Err(Response::error(
+        400,
+        if hosted {
+            "未安装街机平台包"
+        } else {
+            "不支持的机种"
+        },
+    ))
 }
 
 /// The masks in one machine's directory, sorted the way the device sorts them.
@@ -100,6 +136,8 @@ fn stored<'a>(state: &'a slot_store::SlotState, platform: &str) -> Option<&'a st
         "FC" => &state.fc_mask,
         "SFC" => &state.sfc_mask,
         "MD" => &state.md_mask,
+        "ARCADE" => &state.arcade_mask,
+        "NEOGEO" => &state.neogeo_mask,
         _ => return None,
     };
     chosen.as_deref()
@@ -190,7 +228,7 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
         let platform = http::query_param(request, "platform")
             .map_err(|error| Response::error(error.status, error.message))?
             .ok_or_else(|| Response::error(400, "缺少机种参数"))?;
-        let (id, dir) = machine(shared, &platform).ok_or_else(|| Response::error(400, "不支持的机种"))?;
+        let (id, dir) = machine_of(shared, &platform)?;
         let raw = http::query_param(request, "name")
             .map_err(|error| Response::error(error.status, error.message))?
             .ok_or_else(|| Response::error(400, "缺少遮罩名"))?;
@@ -247,7 +285,7 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
             .map_err(|error| Response::error(error.status, error.message))?;
         let platform = http::json_string(&value, "platform")
             .ok_or_else(|| Response::error(400, "缺少机种参数"))?;
-        let (id, dir) = machine(shared, &platform).ok_or_else(|| Response::error(400, "不支持的机种"))?;
+        let (id, dir) = machine_of(shared, &platform)?;
         let raw = http::json_string(&value, "name")
             .ok_or_else(|| Response::error(400, "缺少遮罩名"))?;
         let name = clean_name(&raw).ok_or_else(|| Response::error(400, "遮罩名不可用"))?;
@@ -298,7 +336,41 @@ mod tests {
             ("GBA", dir.path().join("Overlay").join("GBA"))
         );
         assert!(machine(&shared, "md").is_some());
+        // 街机 / NeoGeo 只有装了平台包才能写，没装时和 `/api/masks` 一样不出现。
         assert!(machine(&shared, "arcade").is_none());
+        assert!(machine_of(&shared, "arcade").is_err());
+    }
+
+    #[test]
+    fn hosted_machines_accept_the_pack_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Shared::new(dir.path().to_path_buf(), "127.0.0.1", 8080, (640, 480));
+        install_arcade_pack(dir.path());
+        assert_eq!(
+            machine(&shared, "arcade").unwrap(),
+            ("ARCADE", dir.path().join("Overlay").join("ARCADE"))
+        );
+        assert_eq!(
+            machine_of(&shared, "NeoGeo").unwrap(),
+            ("NEOGEO", dir.path().join("Overlay").join("NEOGEO"))
+        );
+        // 不认识的机种仍然拒绝，不会因为街机分支放宽而误收。
+        assert!(machine_of(&shared, "SNES").is_err());
+    }
+
+    /// 一份最小的街机平台包记录：`kind=platform` 点名两台机种，核心真在卡上。
+    fn install_arcade_pack(root: &std::path::Path) {
+        let record = root.join("linkSlot/Config/packs");
+        std::fs::create_dir_all(&record).unwrap();
+        std::fs::write(
+            record.join("installed.json"),
+            br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+                 "installed_at":1700000000,"platforms":["arcade","neogeo"],"cores":["fbneo"],"files":[]}]"#,
+        )
+        .unwrap();
+        let core = root.join("System/linkSlot/cores/fbneo/fbneo_libretro.so");
+        std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+        std::fs::write(core, b"\x7fELF fake").unwrap();
     }
 
     #[test]

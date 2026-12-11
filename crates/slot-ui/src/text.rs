@@ -1,8 +1,15 @@
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
-const LABEL_TTF: &[u8] = include_bytes!("../assets/SlotSimplifiedChinese.ttf");
+/// The face the UI draws with.  This used to be the full 7.4 MB Noto face;
+/// parsing it costs ~1.7 s on the H700.  The subset (`tools/subset_font_ui.py`)
+/// keeps ASCII, GB2312 and every character the sources/translations can draw,
+/// and parses in roughly a third of the time.  A theme-pack face still
+/// overrides it at runtime.
+const LABEL_TTF: &[u8] = include_bytes!("../assets/SlotSimplifiedChinese-ui.ttf");
 
 pub struct Layout {
     pub lines: Vec<String>,
@@ -23,6 +30,13 @@ pub fn install_font(bytes: Vec<u8>) -> bool {
     };
     match Font::from_bytes(bytes, settings) {
         Ok(font) => {
+            // A new face retires every cached coverage bitmap; bump the
+            // generation before the face is installed so nobody can insert a
+            // stale glyph under the new key.
+            FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+            if let Some(cache) = GLYPHS.get() {
+                cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
             let _ = PACK_FONT.set(font);
             eprintln!("slot: font: theme pack face installed");
             true
@@ -38,6 +52,11 @@ pub fn label_font() -> Option<&'static Font> {
     if let Some(font) = PACK_FONT.get() {
         return Some(font);
     }
+    // The card's full face, when it finished loading in the background, has
+    // every glyph the subset left out; it renders the same design.
+    if let Some(font) = FULL_FONT.get() {
+        return Some(font);
+    }
     static FONT: OnceLock<Option<Font>> = OnceLock::new();
     FONT.get_or_init(|| {
         eprintln!("slot: font: loading Chinese subset ({} bytes)", LABEL_TTF.len());
@@ -50,6 +69,90 @@ pub fn label_font() -> Option<&'static Font> {
         result.ok()
     })
         .as_ref()
+}
+
+/// The full face from the card, once it has loaded in the background.
+static FULL_FONT: OnceLock<Font> = OnceLock::new();
+
+/// Install the full face read from the card.
+///
+/// The boot path only parses the embedded subset; this runs on a worker after
+/// the first frame and, once installed, every face built from then on uses the
+/// full glyph set.  Faces built earlier are rebuilt by the caller (cart labels
+/// are regenerated, cached text textures dropped).  A bad file leaves the
+/// subset in place.
+pub fn install_full_font(bytes: Vec<u8>) -> bool {
+    if FULL_FONT.get().is_some() {
+        return false;
+    }
+    let settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
+    let font = match Font::from_bytes(bytes, settings) {
+        Ok(font) => font,
+        Err(error) => {
+            eprintln!("slot: font: full face rejected: {error}");
+            return false;
+        }
+    };
+    if FULL_FONT.set(font).is_err() {
+        return false;
+    }
+    // Faces already rasterising with the subset may have inserted glyphs under
+    // the old key; retire them now that new faces can see the full face.
+    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    if let Some(cache) = GLYPHS.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    eprintln!("slot: font: full face installed");
+    true
+}
+
+/// Whether the card's full face has taken over from the boot subset.
+pub fn full_face_loaded() -> bool {
+    FULL_FONT.get().is_some()
+}
+
+/// A rasterised glyph: metrics plus the coverage bitmap.
+pub type Glyph = (fontdue::Metrics, Vec<u8>);
+
+/// Face building draws the same character at the same size over and over
+/// (74 menu rows, every legend, every rebuild).  Without a cache each pass
+/// re-runs the rasteriser for the whole character set; with it the work is
+/// done once per (font, char, size).
+static GLYPHS: OnceLock<Mutex<HashMap<(u64, u32, u32), Arc<Glyph>>>> = OnceLock::new();
+
+/// Bumped whenever a card-supplied face replaces the embedded one, so glyphs
+/// from the old face cannot be reused.
+static FONT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Cap the cache so a card full of unique titles cannot grow it without
+/// bound; clearing is cheaper than tracking LRU and the next pass refills it.
+const GLYPH_CACHE_MAX: usize = 8192;
+
+/// Rasterise `ch` at `px`, reusing a cached bitmap when one exists.
+fn rasterized(font: &Font, ch: char, px: f32) -> Arc<Glyph> {
+    let key = (
+        FONT_GENERATION.load(Ordering::Relaxed),
+        ch as u32,
+        px.to_bits(),
+    );
+    let cache = GLYPHS.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = map.get(&key) {
+            return hit.clone();
+        }
+    }
+    // Rasterise outside the lock: the menu worker and the boot path can draw
+    // at the same time, and this is the expensive half.
+    let made = Arc::new(font.rasterize(ch, px));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= GLYPH_CACHE_MAX {
+        map.clear();
+    }
+    map.entry(key).or_insert(made).clone()
 }
 
 pub fn fit(
@@ -132,14 +235,15 @@ pub fn draw_left(
     for line in &layout.lines {
         let mut pen = left;
         for ch in line.chars() {
-            let (m, cov) = font.rasterize(ch, layout.px);
+            let glyph = rasterized(font, ch, layout.px);
+            let (m, cov) = (glyph.0, glyph.1.as_slice());
             stamp(
                 &mut out,
                 dst_w,
                 dst_h,
                 (pen + m.xmin as f32).round() as i32,
                 (baseline - (m.height as f32 + m.ymin as f32)).round() as i32,
-                &cov,
+                cov,
                 m.width as u32,
                 m.height as u32,
             );
@@ -167,14 +271,15 @@ pub fn coverage(dst_w: u32, dst_h: u32, layout: &Layout) -> Vec<u8> {
     for line in &layout.lines {
         let mut pen = (dst_w as f32 - line_width(font, line, layout.px, layout.tracking)) / 2.0;
         for ch in line.chars() {
-            let (m, cov) = font.rasterize(ch, layout.px);
+            let glyph = rasterized(font, ch, layout.px);
+            let (m, cov) = (glyph.0, glyph.1.as_slice());
             stamp(
                 &mut out,
                 dst_w,
                 dst_h,
                 (pen + m.xmin as f32).round() as i32,
                 (baseline - (m.height as f32 + m.ymin as f32)).round() as i32,
-                &cov,
+                cov,
                 m.width as u32,
                 m.height as u32,
             );
@@ -325,4 +430,20 @@ fn blend(px: &mut [u8], a: u32, colour: [u8; 3]) {
         px[c] = ((colour[c] as u32 * a + px[c] as u32 * under + out / 2) / out) as u8;
     }
     px[3] = out as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_glyph_is_rasterised_once() {
+        let font = label_font().expect("label font");
+        let first = rasterized(font, '开', 16.0);
+        let again = rasterized(font, '开', 16.0);
+        assert!(Arc::ptr_eq(&first, &again), "a repeated glyph must hit the cache");
+        assert_eq!(first.1.len(), first.0.width * first.0.height);
+        let bigger = rasterized(font, '开', 18.0);
+        assert!(!Arc::ptr_eq(&first, &bigger), "a new size is a new bitmap");
+    }
 }

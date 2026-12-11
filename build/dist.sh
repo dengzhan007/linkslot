@@ -15,6 +15,11 @@
 #   --legacy           转发到旧脚本 build/aarch64-linux.sh
 #
 # 环境变量：DOCKER_IMAGE / DOCKER_PLATFORM / JOBS / REGISTRY
+#
+# 包名：DEV 分支出包不加版本号，用 dev 小版本号：
+#   linkslot-v<Cargo.toml 版本>-dev-<三位>-h700.zip（例如 linkslot-v1.2.14-dev-001-h700.zip）
+#   NNN 记在 dist/dev-build.txt（"<版本> <构建号>"），同一基础版本内递增，版本变化时重置为 001；
+#   其它分支仍出 linkslot-v<版本>-h700.zip。新语义版本只由 test 分支构建。
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -38,6 +43,8 @@ export SLOT_BUILD_DATE
 if command -v git >/dev/null 2>&1; then
 	SLOT_GIT_HASH=${SLOT_GIT_HASH:-$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)}
 	[ -n "${SLOT_GIT_HASH:-}" ] && export SLOT_GIT_HASH
+	SLOT_GIT_BRANCH=${SLOT_GIT_BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)}
+	[ -n "${SLOT_GIT_BRANCH:-}" ] && export SLOT_GIT_BRANCH
 fi
 
 say() { printf '==> %s\n' "$*"; }
@@ -177,6 +184,9 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 	if [ -n "${SLOT_GIT_HASH:-}" ]; then
 		set -- "$@" -e "SLOT_GIT_HASH=$SLOT_GIT_HASH"
 	fi
+	if [ -n "${SLOT_GIT_BRANCH:-}" ]; then
+		set -- "$@" -e "SLOT_GIT_BRANCH=$SLOT_GIT_BRANCH"
+	fi
 	if [ -n "${SLOT_BUILD_DATE:-}" ]; then
 		set -- "$@" -e "SLOT_BUILD_DATE=$SLOT_BUILD_DATE"
 	fi
@@ -261,6 +271,10 @@ run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
+# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
+run mkdir -p "$OUT/System/linkSlot/assets/fonts"
+run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
+	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
@@ -321,15 +335,27 @@ for p in "$ROOT"/cores/mgba/*.patch; do [ -e "$p" ] && run cp "$p" "$OUT/System/
 [ -f "$ROOT/vendor/mgba_libretro.so.meta" ] && run cp "$ROOT/vendor/mgba_libretro.so.meta" "$OUT/System/linkSlot/licenses/mgba-$(grep '^commit=' "$ROOT/vendor/mgba_libretro.so.meta" | cut -d= -f2).meta"
 
 say "5/6 生成 version.json"
+VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
+[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
+DEV_NO=
+DEV_TAG=
+DEV_FILE="$ROOT/dist/dev-build.txt"
+if [ "${SLOT_GIT_BRANCH:-}" = "DEV" ]; then
+	# DEV 分支不加语义版本：同一基础版本内 001、002…，版本一变回到 001。
+	DEV_NO=$(sh "$ROOT/build/dev_build_no.sh" "$DEV_FILE" "$VERSION")
+	DEV_TAG=$(printf 'dev-%03d' "$DEV_NO")
+fi
 if [ "$DRY" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
-	run python3 "$ROOT/build/version_json.py" \
+	set -- python3 "$ROOT/build/version_json.py" \
 		--dir "$OUT" \
 		--version "$VERSION" \
 		--commit "${SLOT_GIT_HASH:-unknown}" \
 		--upstream "slot-1.6.0" \
 		--build-date "$SLOT_BUILD_DATE"
+	if [ -n "$DEV_TAG" ]; then
+		set -- "$@" --dev "$DEV_TAG"
+	fi
+	run "$@"
 fi
 
 say "6/6 校验与打包"
@@ -339,8 +365,17 @@ else
 	run sh "$ROOT/build/verify.sh" "$OUT"
 fi
 if [ "$NO_PACKAGE" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	run python3 "$ROOT/build/package.py" --dir "$OUT" --out "$ROOT/artifacts/linkslot-v$VERSION-h700.zip"
+	if [ -n "$DEV_TAG" ]; then
+		PACKAGE="$ROOT/artifacts/linkslot-v$VERSION-$DEV_TAG-h700.zip"
+		say "DEV 构建：基础版本 $VERSION · $DEV_TAG"
+	else
+		PACKAGE="$ROOT/artifacts/linkslot-v$VERSION-h700.zip"
+	fi
+	run python3 "$ROOT/build/package.py" --dir "$OUT" --out "$PACKAGE"
+	if [ -n "$DEV_NO" ] && [ "$DRY" = 0 ]; then
+		mkdir -p "$ROOT/dist"
+		printf '%s %s\n' "$VERSION" "$DEV_NO" >"$DEV_FILE"
+	fi
 fi
 
 say "完成：$OUT"

@@ -187,6 +187,23 @@ pub fn machine_picture_rect(
     (x, top, w, h)
 }
 
+/// [`App::picture_fit`] 的纯函数版本，便于按画幅组合测试。
+fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
+    match platform {
+        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Fc | Platform::Sfc | Platform::Md => mode == VideoMode::Stretch,
+        // GBA 在 Wide 上维持 v1.1.34 的整数倍；GB/GBC 的「全屏」是保持 10:9
+        // 铺满高度——34XX（720×480）上不再把 160×144 拉成 3:2 全屏。
+        Platform::Gba => !legacy && mode == VideoMode::Stretch,
+        Platform::Gb | Platform::Gbc => mode == VideoMode::Stretch,
+    }
+}
+
+/// [`App::picture_from_picture`] 的纯函数版本。
+fn picture_from_picture_for(platform: Platform, mode: VideoMode) -> bool {
+    mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc)
+}
+
 fn picture_aspect_for(
     legacy_wide: bool,
     platform: Platform,
@@ -2217,8 +2234,6 @@ pub struct SearchResults {
     pub offset: usize,
 }
 
-pub const SEARCH_ROWS: usize = 7;
-
 /// The PCB overlay that lets the player choose the default shell or one of up
 /// to five custom front faces.  Index 0 is always the untouched default shell,
 /// so the deck is usable even when the card has no custom fronts yet.
@@ -3734,9 +3749,51 @@ impl App {
             return;
         }
         let key = root.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
-            .spawn(move || scan_cached(&root).unwrap_or_default());
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                crate::boot_time::mark("scan thread start");
+                let _ = started_tx.send(());
+                scan_cached(&root).unwrap_or_default()
+            });
+        if let Ok(handle) = spawned {
+            *slot = Some((key, handle));
+            crate::boot_time::mark("scan spawned");
+            // The scan's first code pages fault from the SD card.  The marks
+            // are buffered now, so this wait only carries that fault time —
+            // and it keeps the card quiet for the scan instead of queueing it
+            // behind the warm/boot reads (dev-009: the scan started ~545 ms
+            // late and the shelf waited ~130-210 ms).
+            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Warm the files `App::boot` reads and scan the card on one worker.
+    ///
+    /// The scan and the boot-I/O reads used to run on two threads.  Both hit the
+    /// SD card, so the ~225 ms of reads stretched the scan's cache-load phase and
+    /// the shelf waited ~130 ms for the scan.  On one thread the reads finish
+    /// before the scan starts, and the scan only competes with the EGL/font work
+    /// (different devices / CPU), so it lands before `App::boot` asks for it.
+    pub fn prefetch_boot_async(root: PathBuf) {
+        let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
+        let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let key = root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-scan".into())
+            .spawn(move || {
+                Self::prefetch_boot_io(&root);
+                crate::boot_time::mark("boot io done");
+                scan_cached(&root).unwrap_or_default()
+            });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
         }
@@ -3759,6 +3816,34 @@ impl App {
             }
             None => None,
         }
+    }
+
+    /// Warm the card reads the visible boot path needs later.
+    ///
+    /// Runs while the GPU libraries are still being loaded; every call is a
+    /// plain read whose result is dropped, so the later `App::boot` sees the
+    /// files in the OS cache instead of on the SD card.
+    pub fn prefetch_boot_io(root: &Path) {
+        let pack = crate::theme_pack::active(root);
+        let _ = match pack.as_ref() {
+            Some(pack) => pack.theme(root),
+            None => Theme::read(root),
+        };
+        if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
+            let _ = std::fs::read(font);
+        }
+        crate::boot_time::mark("boot io: theme");
+        let _ = slot_store::read_slot_state(root);
+        let _ = slot_store::read_language(root);
+        crate::boot_time::mark("boot io: state");
+        let _ = slot_store::read_controls(root);
+        let _ = slot_store::read_shortcuts(root);
+        let _ = slot_store::read_carousel(root);
+        crate::boot_time::mark("boot io: menus");
+        let _ = linkcfg::read(root);
+        let _ = linkcfg::read_clock_settings(root);
+        let _ = linkcfg::read_link_band(root);
+        crate::boot_time::mark("boot io: link");
     }
 
     pub fn boot(root: &Path) -> Self {
@@ -7825,7 +7910,7 @@ impl App {
         std::mem::take(&mut self.invalidated_faces)
     }
 
-    fn invalidate_cart_faces(&mut self) {
+    pub(crate) fn invalidate_cart_faces(&mut self) {
         self.face_generation = self.face_generation.wrapping_add(1);
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
@@ -8179,15 +8264,11 @@ impl App {
     /// 屏幕变大而画面不变小才是这几个机型的正常观感（设计 D6）。
     /// Wide 保持 v1.1.34 的行为不变（零回归）。
     pub fn picture_fit(&self) -> bool {
-        let legacy = slot_ui::canvas().is_legacy_wide();
-        match self.platform {
-            Platform::Arcade | Platform::Neogeo => true,
-            Platform::Fc | Platform::Sfc | Platform::Md => self.video_mode == VideoMode::Stretch,
-            // GBA 与两个 Game Boy：Wide 上维持 v1.1.34 的整数倍；新画幅才铺满。
-            Platform::Gba | Platform::Gb | Platform::Gbc => {
-                !legacy && self.video_mode == VideoMode::Stretch
-            }
-        }
+        picture_fit_for(
+            slot_ui::canvas().is_legacy_wide(),
+            self.platform,
+            self.video_mode,
+        )
     }
 
     /// GB / GBC 在非 Wide 画幅上要按"裁剪后的画面"算目标矩形。
@@ -8207,17 +8288,15 @@ impl App {
 
     /// 目标矩形要不要按"裁剪后的画面"算。
     ///
-    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；新画幅上要按画面
-    ///   的尺寸铺，才能保比铺满（设计 D6-1）；
+    /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；全屏（Stretch）
+    ///   按画面尺寸铺满高度，左右留黑边（Wide 上同样如此，不再拉成 3:2）；
     /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
     ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
         if self.tate() {
             return matches!(self.platform, Platform::Arcade | Platform::Neogeo);
         }
-        !slot_ui::canvas().is_legacy_wide()
-            && self.video_mode == VideoMode::Stretch
-            && matches!(self.platform, Platform::Gb | Platform::Gbc)
+        picture_from_picture_for(self.platform, self.video_mode)
     }
 
     /// Whether the frontend owns L1/R1 outright.
@@ -11624,10 +11703,17 @@ impl App {
     /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
     pub fn utility_rows_per_page(&self) -> usize {
-        match self.utility {
+        let base = match self.utility {
             Some((0, _)) => 8,
             Some((ACHIEVEMENTS_PAGE, _)) => 5,
             _ => 6,
+        };
+        // 方屏（720×720）比 Wide 高 240 px：一页多放 4 行，列表在 UI 侧按画布
+        // 拉伸行高，页脚上方就不会空出一大块。
+        if slot_ui::out_h() > 520 {
+            base + 4
+        } else {
+            base
         }
     }
 
@@ -15001,8 +15087,6 @@ impl App {
         }
     }
 
-    const WIFI_ROWS: usize = 5;
-
     fn open_wifi(&mut self) {
         let lang = self.language;
         if self.link_active() {
@@ -15378,12 +15462,13 @@ impl App {
             if ui.selected < 2 || ui.selected > ui.rows.len() + 1 {
                 return;
             }
+            let visible = slot_ui::network::list_rows();
             let index = ui.selected - 2;
             if index < ui.offset {
                 ui.offset = index;
             }
-            if index >= ui.offset + Self::WIFI_ROWS {
-                ui.offset = index + 1 - Self::WIFI_ROWS;
+            if index >= ui.offset + visible {
+                ui.offset = index + 1 - visible;
             }
         }
     }
@@ -15534,16 +15619,16 @@ impl App {
     }
 
     fn mods_scroll(&mut self) {
-        const VISIBLE: usize = 5;
+        let visible = slot_ui::mods_menu::visible_rows();
         let Some(ui) = self.mods_ui.as_mut() else {
             return;
         };
         if ui.selected < ui.offset {
             ui.offset = ui.selected;
-        } else if ui.selected >= ui.offset + VISIBLE {
-            ui.offset = ui.selected + 1 - VISIBLE;
+        } else if ui.selected >= ui.offset + visible {
+            ui.offset = ui.selected + 1 - visible;
         }
-        ui.offset = ui.offset.min(ui.rows.len().saturating_sub(VISIBLE));
+        ui.offset = ui.offset.min(ui.rows.len().saturating_sub(visible));
     }
 
     fn mods_press(&mut self) {
@@ -16137,7 +16222,7 @@ impl App {
                 if results.hits.is_empty() {
                     return;
                 }
-                let page = SEARCH_ROWS;
+                let page = slot_ui::search::visible_rows();
                 results.selected = match action {
                     Action::GbaDown(Btn::Left) => results.selected.saturating_sub(page),
                     _ => (results.selected + page).min(results.hits.len() - 1),
@@ -16726,9 +16811,11 @@ impl App {
                         if ui.selected < 2 && !ui.rows.is_empty() {
                             ui.selected = 2;
                         }
-                        ui.offset = ui
-                            .offset
-                            .min(ui.rows.len().saturating_sub(Self::WIFI_ROWS));
+                        ui.offset = ui.offset.min(
+                            ui.rows
+                                .len()
+                                .saturating_sub(slot_ui::network::list_rows()),
+                        );
                         ui.status = slot_i18n::t(lang, "device.app.wifi.pick").into();
                         ui.error = None;
                         ui.job = None;
@@ -20903,6 +20990,9 @@ impl App {
             h: slot_ui::out_h() as f32,
             colour: switch_colour(slot_ui::switch_style::bg()),
         });
+        // Everything above the full-screen background is the 480-tall link
+        // composition; the tail of this function shifts it as one block.
+        let content_start = out.len();
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -21083,6 +21173,14 @@ impl App {
                 alpha: 1.0,
             });
             x += (seen(w) + LINK_LEGEND_GAP).round();
+        }
+        // 方屏上整块联机构图（状态条 / 标题 / 插画 / 图例）垂直居中；
+        // Wide 和 640×480 上偏移为 0，逐像素不变。
+        let oy = slot_ui::tall_offset();
+        if oy != 0.0 {
+            for draw in &mut out[content_start..] {
+                *draw = shifted_draw(*draw, oy);
+            }
         }
     }
 
@@ -21406,7 +21504,9 @@ impl App {
         }
         self.cancel_shelf_sync();
         self.flush_resume();
-        self.power_menu = Some(0);
+        // 长按电源键最常见的目的是关机，所以菜单默认落在「关机」上；
+        // 「重启」在它上面一格，按上键即可选到。
+        self.power_menu = Some(PowerChoice::PowerOff.index());
     }
 
     fn power_menu_input(&mut self, action: Action) {
@@ -25063,7 +25163,7 @@ impl App {
             if let Some((tex, w, h)) = self.arcade_faces.filter_modal {
                 out.push(Draw::Tex {
                     x: slot_ui::arcade_filter_modal::CARD_X,
-                    y: slot_ui::arcade_filter_modal::CARD_Y,
+                    y: slot_ui::arcade_filter_modal::card_y(),
                     w: w as f32,
                     h: h as f32,
                     tex,
@@ -25073,8 +25173,8 @@ impl App {
             for slot in 0..modal.titles.len().min(8) {
                 let col = slot % 4;
                 let row = slot / 4;
-                let x = slot_ui::arcade_filter_modal::GRID_X[col];
-                let y = slot_ui::arcade_filter_modal::GRID_Y[row];
+                let x = slot_ui::arcade_filter_modal::grid_x(col);
+                let y = slot_ui::arcade_filter_modal::grid_y(row);
                 let face = self
                     .arcade_faces
                     .modal_grid
@@ -25087,8 +25187,8 @@ impl App {
                     slot_ui::cabinet::Rect::new(
                         x,
                         y,
-                        slot_ui::arcade_filter_modal::CARD_W_PX,
-                        slot_ui::arcade_filter_modal::CARD_H_PX,
+                        slot_ui::arcade_filter_modal::grid_card_w(),
+                        slot_ui::arcade_filter_modal::grid_card_h(),
                     ),
                     cover,
                     title,
@@ -25102,7 +25202,7 @@ impl App {
             // Two-row window with more results: a slim scrollbar on the
             // modal's right edge tells the player there is another row.
             if modal.total > 8 {
-                let track = slot_ui::cabinet::Rect::new(674.0, 116.0 + oy, 3.0, 304.0);
+                let track = slot_ui::cabinet::Rect::new(slot_ui::arcade_filter_modal::CARD_X + slot_ui::arcade_filter_modal::card_w() as f32 - 26.0, slot_ui::arcade_filter_modal::grid_y(0), 3.0, 304.0);
                 out.push(Draw::Rect {
                     x: track.x,
                     y: track.y,
@@ -27444,11 +27544,12 @@ fn commit_search_candidate(kb: &mut KeyboardState, lang: Language) {
 }
 
 fn keep_search_result_visible(results: &mut SearchResults) {
+    let rows = slot_ui::search::visible_rows();
     if results.selected < results.offset {
         results.offset = results.selected;
     }
-    if results.selected >= results.offset + SEARCH_ROWS {
-        results.offset = results.selected + 1 - SEARCH_ROWS;
+    if results.selected >= results.offset + rows {
+        results.offset = results.selected + 1 - rows;
     }
 }
 
@@ -28030,6 +28131,28 @@ mod machine_picture_tests {
                 }
             }
         }
+    }
+
+    /// 34XX 的 720×480 上，GB 的「全屏」保持 10:9 铺满高度（左右黑边），
+    /// 不再把 160×144 的画面拉成 3:2。
+    #[test]
+    fn a_gb_full_screen_keeps_its_aspect_on_the_wide_baseline() {
+        assert!(picture_fit_for(true, Platform::Gb, VideoMode::Stretch));
+        assert!(picture_fit_for(true, Platform::Gbc, VideoMode::Stretch));
+        assert!(picture_from_picture_for(Platform::Gb, VideoMode::Stretch));
+        // 默认整数倍、以及 GBA 在 Wide 上的行为保持不变。
+        assert!(!picture_fit_for(true, Platform::Gb, VideoMode::Actual));
+        assert!(!picture_fit_for(true, Platform::Gba, VideoMode::Stretch));
+        assert!(!picture_from_picture_for(Platform::Gb, VideoMode::Actual));
+        // 新画幅本来就走铺满保比。
+        assert!(picture_fit_for(false, Platform::Gb, VideoMode::Stretch));
+
+        // 目标矩形：上下到底（y=0、h=480），左右各留约 93 px 黑边。
+        let (x, y, w, h) = slot_gfx::screen_rect_fit(Canvas::WIDE, 160, 144, 1.0);
+        assert!((y - 0.0).abs() < 1e-4, "top bar survived: {y}");
+        assert!((h - 480.0).abs() < 1e-4, "height is {h}");
+        assert!((w - 480.0 * 160.0 / 144.0).abs() < 0.01, "width is {w}");
+        assert!((x - (720.0 - w) / 2.0).abs() < 0.01, "left bar is {x}");
     }
 }
 
@@ -32796,5 +32919,24 @@ mod library_rescan_tests {
             slot_store::rescan_requested(dir.path()),
             "confirming the dialog did not write the marker"
         );
+    }
+}
+
+#[cfg(test)]
+mod boot_prefetch_tests {
+    use super::*;
+
+    #[test]
+    fn prefetch_boot_async_warms_reads_then_scans() {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-boot-prefetch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Games")).expect("games dir");
+        App::prefetch_boot_async(dir.clone());
+        let carts = App::take_prefetched_scan(&dir).expect("prefetch join");
+        assert!(carts.is_empty(), "an empty Games tree has no carts");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
