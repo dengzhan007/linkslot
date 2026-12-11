@@ -7,13 +7,22 @@ SESSION_MAX=65536
 export SLOT_ROOT="$SD"
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
-# The frontend binary is 24 MB on the SD card.  Without a warm page cache the
-# scan thread's first line lands ~550 ms after its spawn (dev-009 measured
-# 712-715 ms against a 167 ms spawn) because its first code pages fault from
-# the SD behind the font/EGL workers.  Read the file ahead in the background
-# while the shell finishes its own setup; the frontend's faults then become
-# page-cache hits.
-cat "$SYS/bin/linkslot" >/dev/null 2>&1 &
+# Warm the frontend binary into the page cache before the exec.  A plain
+# sequential `cat` (dev-011) made the dynamic loader wait ~0.5 s for the tail
+# of the 24 MB file, where the `.got`/`.data` relocation targets live.  Read
+# the pages in the order the boot needs them: loader tail, ELF head, the
+# embedded Chinese subset (offset ~15 MB), then the rest of the code/rodata.
+# Offset drift across builds only costs a little warming, never correctness.
+warm_frontend() {
+	bin="$SYS/bin/linkslot"
+	[ -f "$bin" ] || return
+	dd if="$bin" bs=1M skip=20 count=5 of=/dev/null 2>/dev/null
+	dd if="$bin" bs=1M count=4 of=/dev/null 2>/dev/null
+	dd if="$bin" bs=1M skip=15 count=3 of=/dev/null 2>/dev/null
+	dd if="$bin" bs=1M skip=4 count=11 of=/dev/null 2>/dev/null
+	dd if="$bin" bs=1M skip=18 count=2 of=/dev/null 2>/dev/null
+}
+warm_frontend &
 
 mkdir -p "$LOGS" 2>/dev/null
 for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
