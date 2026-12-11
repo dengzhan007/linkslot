@@ -21248,7 +21248,9 @@ impl App {
         }
         self.cancel_shelf_sync();
         self.flush_resume();
-        self.power_menu = Some(0);
+        // 长按电源键最常见的目的是关机，所以菜单默认落在「关机」上；
+        // 「重启」在它上面一格，按上键即可选到。
+        self.power_menu = Some(PowerChoice::PowerOff.index());
     }
 
     fn power_menu_input(&mut self, action: Action) {
