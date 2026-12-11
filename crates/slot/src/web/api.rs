@@ -599,6 +599,8 @@ fn settings_info(shared: &Shared) -> Response {
             // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
             // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
             "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+            // 开机进书架时后台自动连 WiFi（Fast-Resume 直接进游戏不连）。
+            "auto_connect_on_boot": crate::linkcfg::read(&shared.root).wifi.auto_connect_on_boot,
             // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
             // 这个选择，页面靠 `canvas` 判断要不要显示它。
             "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
@@ -690,11 +692,18 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 })?)
             }
         };
+        let auto_connect_on_boot = match value.get("auto_connect_on_boot") {
+            None => None,
+            Some(field) => Some(field.as_bool().ok_or_else(|| {
+                localized_error(shared, 400, "web_api.error.invalid_auto_connect")
+            })?),
+        };
         if language.is_none()
             && upload.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
             && picture_aspect.is_none()
+            && auto_connect_on_boot.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -727,6 +736,10 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::picture_aspect::write(&shared.root, aspect)
                 .map_err(|error| Response::error(400, error.to_string()))?;
         }
+        if let Some(on) = auto_connect_on_boot {
+            crate::linkcfg::write_wifi_auto_connect(&shared.root, on)
+                .map_err(|error| Response::error(400, error))?;
+        }
         Ok(Response::json(
             200,
             json!({
@@ -739,6 +752,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
                 "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
+                "auto_connect_on_boot": crate::linkcfg::read(&shared.root).wifi.auto_connect_on_boot,
                 "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
                 "canvas": { "width": shared.canvas.0, "height": shared.canvas.1 },
             }),

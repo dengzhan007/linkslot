@@ -436,6 +436,9 @@ pub struct WifiConfig {
     pub manage: bool,
     /// Idle minutes before the device turns Wi-Fi off; `0` means never.
     pub auto_off_minutes: u16,
+    /// Connect the saved network in the background when the handheld boots to
+    /// the shelf; skipped when the boot goes straight into a game.
+    pub auto_connect_on_boot: bool,
 }
 
 impl Default for WifiConfig {
@@ -445,6 +448,7 @@ impl Default for WifiConfig {
             psk_set: false,
             manage: true,
             auto_off_minutes: DEFAULT_AUTO_OFF_MINUTES,
+            auto_connect_on_boot: false,
         }
     }
 }
@@ -1444,6 +1448,20 @@ pub fn write_wifi_auto_off(root: &Path, minutes: u16) -> Result<(), String> {
     write_config(root, &updated)
 }
 
+/// Save `wifi.auto_connect_on_boot`: connect the saved network in the
+/// background when the handheld boots to the shelf (Fast-Resume straight into
+/// a game skips it). Preserves every other key.
+pub fn write_wifi_auto_connect(root: &Path, on: bool) -> Result<(), String> {
+    let text = ensure_config(root)?;
+    let edits = [Edit {
+        section: Section::Wifi,
+        key: "auto_connect_on_boot",
+        value: EditValue::Bool(on),
+    }];
+    let updated = apply_edits(&text, &edits);
+    write_config(root, &updated)
+}
+
 /// Validate + save `[sync] mode`, preserving every other key and section.
 ///
 /// A missing `[sync]` section is appended with just this key; other sections
@@ -1482,6 +1500,7 @@ pub(crate) struct RawConfig {
     psk: String,
     manage: Option<bool>,
     auto_off_minutes: Option<u16>,
+    auto_connect_on_boot: Option<bool>,
     wifi_timeout_secs: Option<u32>,
 }
 
@@ -1553,6 +1572,7 @@ pub(crate) fn parse_document(text: &str) -> LinkConfig {
             psk_set: !raw.psk.is_empty(),
             manage: raw.manage.unwrap_or(true),
             auto_off_minutes: raw.auto_off_minutes.unwrap_or(DEFAULT_AUTO_OFF_MINUTES),
+            auto_connect_on_boot: raw.auto_connect_on_boot.unwrap_or(false),
         },
         sync: SyncConfig {
             mode: raw.mode.unwrap_or_default(),
@@ -1660,6 +1680,11 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
                         if WIFI_AUTO_OFF_CHOICES.contains(&minutes) {
                             raw.auto_off_minutes = Some(minutes);
                         }
+                    }
+                }
+                "auto_connect_on_boot" => {
+                    if let Some(on) = parse_toml_bool(value) {
+                        raw.auto_connect_on_boot = Some(on);
                     }
                 }
                 "timeout_secs" => {
@@ -3105,6 +3130,37 @@ this line is not toml
         write_wifi_auto_off(fresh.path(), 120).expect("write into new config");
         assert_eq!(read(fresh.path()).wifi.auto_off_minutes, 120);
         assert!(read_text(fresh.path()).contains("[webdav]"));
+    }
+
+    #[test]
+    fn auto_connect_on_boot_defaults_off_and_round_trips() {
+        let root = temp_root();
+        write_config(root.path(), "[wifi]\nssid = \"home\"\n");
+        assert!(!read(root.path()).wifi.auto_connect_on_boot, "默认关闭");
+
+        for (value, expected) in [("true", true), ("false", false), ("1", false)] {
+            write_config(
+                root.path(),
+                &format!("[wifi]\nauto_connect_on_boot = {value}\n"),
+            );
+            assert_eq!(
+                read(root.path()).wifi.auto_connect_on_boot,
+                expected,
+                "{value}"
+            );
+        }
+
+        write_config(root.path(), FULL_CONFIG);
+        write_wifi_auto_connect(root.path(), true).expect("write on");
+        assert!(read(root.path()).wifi.auto_connect_on_boot);
+        let text = read_text(root.path());
+        assert!(text.contains("auto_connect_on_boot = true"), "{text}");
+        assert!(text.contains("ssid = \"old-wifi\""), "{text}");
+        assert!(text.contains("auto_off_minutes = 30"), "{text}");
+
+        write_wifi_auto_connect(root.path(), false).expect("write off");
+        assert!(!read(root.path()).wifi.auto_connect_on_boot);
+        assert!(read_text(root.path()).contains("auto_connect_on_boot = false"));
     }
 
     #[test]

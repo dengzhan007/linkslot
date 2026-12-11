@@ -694,6 +694,22 @@
       </section>
       </div>
     <section class="card">
+      <h2 data-i18n="web.network.autoConnectTitle">开机自动连接</h2>
+      <form id="webAutoWifiForm">
+        <label class="check">
+          <input id="webAutoWifi" type="checkbox">
+          <span data-i18n="web.network.autoConnectLabel">开机进入主界面时自动连接已保存的 WiFi</span>
+        </label>
+        <p class="hint" data-i18n="web.network.autoConnectHint">
+          默认关闭。开启后，掌机开机进入主界面（书架）时会在后台连接卡上保存的 WiFi；如果开机直接恢复上次游戏（Fast-Resume），则不会连接。保存后下次开机生效。
+        </p>
+        <div class="actions">
+          <button class="btn primary" type="submit" id="saveWebAutoWifi" data-i18n="web.common.save">保存设置</button>
+        </div>
+        <p id="webAutoWifiStatus" class="hint" role="status"></p>
+      </form>
+    </section>
+    <section class="card">
       <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
       <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
     </section>

@@ -11419,6 +11419,7 @@
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
+        if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -11538,6 +11539,31 @@
         if (status) {
           status.textContent = t('web.settings.save_failed', { message: error.message });
         }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// 开机进书架时后台自动连 WiFi：写 config.toml 的 `[wifi] auto_connect_on_boot`，
+  /// 掌机启动时读取；Fast-Resume 直接进游戏的那次不连。
+  function saveWebAutoWifi() {
+    var status = $('webAutoWifiStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webAutoWifi') && $('webAutoWifi').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { auto_connect_on_boot: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.auto_connect_on_boot);
+        if ($('webAutoWifi')) $('webAutoWifi').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.network.autoConnectSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = t('web.settings.save_failed', { message: error.message });
         showError(error, t('web.settings.save_error'));
       });
   }
@@ -11766,6 +11792,13 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    var autoWifiForm = $('webAutoWifiForm');
+    if (autoWifiForm) {
+      autoWifiForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebAutoWifi();
       });
     }
     var savePermissions = $('saveModPermissions');

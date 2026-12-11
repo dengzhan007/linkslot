@@ -216,6 +216,7 @@ pub fn run() {
     let mut pacer = Pacer::new();
     let mut ui_frame = false;
     let mut deferred_faces = false;
+    let mut boot_wifi_done = false;
     let mut first_advance = true;
     let mut first_render = true;
     let mut frame_no = 0u32;
@@ -294,6 +295,14 @@ pub fn run() {
                 // 漏掉这一步时长按 Y 的同步过程只有一个空底色。
                 frontend.upload_deferred_faces(&mut compositor);
                 slot::boot_time::mark("faces (fast-resume lazy)");
+            }
+        }
+        // 普通启动（进书架）时按 Web 设置里的「开机自动连接」把 WiFi 拉起来；
+        // Fast-Resume 直接进游戏的那次不连。
+        if frame_no >= DEFER_FRAMES && !boot_wifi_done {
+            boot_wifi_done = true;
+            if !fast_resume && slot::linkcfg::read(&root).wifi.auto_connect_on_boot {
+                let _ = slot::sync_job::WifiWarmup::start(&root);
             }
         }
         let swap = Instant::now();
