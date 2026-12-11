@@ -5,6 +5,20 @@
 
 ---
 
+## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画与 Web 设置页管理）
+
+* **新增 GBA BIOS 开机动画 + 音效（与静态开机 Logo 共存，零版权资源入库）**
+  * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`），在 Web 设置页「通用」中新增 **开机画面** 卡片：
+    * **GBA BIOS 状态与上传**：自动检测 `BIOS/gba_bios.bin`（16 KB），未放置时明确提示并支持直接在页面内上传。
+    * **开机画面模式**：支持在「静态 Logo（默认）」与「GBA BIOS 开机动画」间自由切换；启用 GBA BIOS 模式时自动调用本机 `mGBA` 核心离线烘焙 155 帧 RLE RGB565 动画（`linkSlot/Metadata/gba_boot.anim`）与 16-bit 立体声 PCM 音频（`linkSlot/Metadata/gba_boot.wav`）。
+    * **Nintendo 字样开关**：支持「带 Nintendo 字样（插卡效果，默认）」与「不带 Nintendo 字样（空槽效果）」。
+    * **开机音效音量**：支持「跟随上次关机前系统音量（默认，读取 `slot.state` 中的 `volume`/`muted`）」或「手动固定音量（0–100% 滑块，默认 50%）」。
+  * **纯黑 U-Boot 过渡与无缝交接（`bootlogo.rs` / `device_app.rs` / `audio/alsa.rs`）**
+    * 开启 GBA BIOS 模式时自动将 `boot-resource` 分区 `bootlogo.bmp` 切为纯黑画面（贴近 GBA 真机上电黑屏后亮起白底动画的表现），切回静态 Logo 时自动恢复原有开机图。
+    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 跳过静态 Splash 并等待动画/音效结束后无缝上屏主界面首帧与打开 ALSA 音频，Fast-Resume 续玩时自动跳过。
+
+---
+
 ## 2026-12-11（基于 v1.2.15：H700 冷启动深度优化）
 
 **实测数据（RG34XX / 642 款游戏 / 干净冷启动）**：开机到主界面首帧（`first ui frame`）由 **`5.93 s` → `4.28 s`**（`-1.65 s`），Splash 首帧由 **`4.81 s` → `3.80 s`**（`-1.01 s`），应用内 `first ui frame` 由 **`2,214 ms` → `1,138 ms`**（提速约 2×）。

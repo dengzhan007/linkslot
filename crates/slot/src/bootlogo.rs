@@ -240,7 +240,21 @@ fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+fn solid_black_bmp() -> Vec<u8> {
+    encode(&Bmp {
+        width: 1,
+        height: 1,
+        rgb: vec![[0, 0, 0]],
+    })
+}
+
 pub fn chosen(card: &Path) -> Option<Logo> {
+    let intro = crate::boot_intro::read_config(card);
+    if intro.mode == crate::boot_intro::BootIntroMode::GbaBios
+        && crate::boot_intro::cache_ready(card)
+    {
+        return Some(Logo::Wordmark(solid_black_bmp()));
+    }
     if let Ok(logo) = fs::read(card.join(USER_LOGO)) {
         return Some(Logo::Exact(logo));
     }

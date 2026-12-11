@@ -598,6 +598,53 @@
           <p id="webPictureStatus" class="hint" role="status"></p>
         </form>
       </section>
+        <section class="card">
+        <h2>开机画面</h2>
+        <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
+        <div class="actions">
+          <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
+          <input id="webBootBiosInput" type="file" accept=".bin,.rom,application/octet-stream" hidden>
+        </div>
+        <p class="hint">
+          使用 GBA BIOS 开机动画前，需要先放置正版 16 KB 的 <span class="mono">BIOS/gba_bios.bin</span>（可直接点上方按钮上传，或手动拷入存储卡 <span class="mono">BIOS/</span> 目录）。
+        </p>
+        <form id="webBootIntroForm">
+          <div class="field">
+            <label for="webBootIntroMode">开机画面模式</label>
+            <select id="webBootIntroMode">
+              <option value="static">静态 Logo（默认）</option>
+              <option value="gba_bios">GBA BIOS 开机动画</option>
+            </select>
+            <p class="hint">
+              选择 GBA BIOS 动画后，开机前段切换为纯黑画面（更贴近 GBA 真机），随后播放原版 BIOS 动画与音效，并与主界面无缝衔接；Fast-Resume 续玩时自动跳过。
+            </p>
+          </div>
+          <div id="webBootBiosOptions" hidden>
+            <div class="field">
+              <label for="webBootIntroNintendo">BIOS 动画样式</label>
+              <select id="webBootIntroNintendo">
+                <option value="1">带 Nintendo 字样（插卡效果，默认）</option>
+                <option value="0">不带 Nintendo 字样（空槽效果）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="webBootIntroVolMode">开机音效音量</label>
+              <select id="webBootIntroVolMode">
+                <option value="system">跟随上次关机前系统音量（默认）</option>
+                <option value="fixed">手动固定音量</option>
+              </select>
+            </div>
+            <div class="field" id="webBootIntroVolWrap" hidden>
+              <label for="webBootIntroVol">固定音量：<b class="mono" id="webBootIntroVolLabel">50%</b></label>
+              <input id="webBootIntroVol" type="range" min="0" max="100" step="1" value="50">
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebBootIntro">保存设置</button>
+          </div>
+          <p id="webBootIntroStatus" class="hint" role="status"></p>
+        </form>
+      </section>
       </div>
     </div>
 

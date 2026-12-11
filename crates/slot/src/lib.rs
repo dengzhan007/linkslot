@@ -10,6 +10,7 @@ pub mod audio;
 pub mod bezel;
 pub mod boot_mods;
 pub mod boot_time;
+pub mod boot_intro;
 pub mod bootlogo;
 pub mod build_info;
 pub mod cable;

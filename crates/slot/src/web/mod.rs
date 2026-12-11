@@ -30,6 +30,7 @@ mod logs;
 mod masks;
 mod backdrops;
 mod bezels;
+mod boot_intro;
 mod mod_docs;
 mod mods;
 mod modui;

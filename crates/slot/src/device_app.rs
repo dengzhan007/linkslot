@@ -177,7 +177,10 @@ pub fn run() {
     // and drop the first-frame marker, so the launcher stops waiting early.
     let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
     let mut drawn = false;
-    if boot_marker.is_some() && draw_boot_splash(&mut compositor, &root, window) {
+    if boot_marker.is_some()
+        && !slot::boot_intro::is_anim_running()
+        && draw_boot_splash(&mut compositor, &root, window)
+    {
         let _ = surface.swap();
         drawn = true;
         slot::boot_time::mark("first frame");
@@ -280,6 +283,9 @@ pub fn run() {
                 frontend.upload_boot_faces(&mut compositor);
                 slot::boot_time::mark("faces (fast-resume lazy)");
             }
+        }
+        if !ui_frame {
+            slot::boot_intro::wait_anim_done(Duration::from_secs(5));
         }
         let swap = Instant::now();
         let work = swap - began;

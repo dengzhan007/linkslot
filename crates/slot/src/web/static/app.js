@@ -11400,7 +11400,113 @@
       });
   }
 
+  function syncBootIntroUi() {
+    var mode = $('webBootIntroMode') ? $('webBootIntroMode').value : 'static';
+    var opts = $('webBootBiosOptions');
+    if (opts) opts.hidden = mode !== 'gba_bios';
+    var volMode = $('webBootIntroVolMode') ? $('webBootIntroVolMode').value : 'system';
+    var volWrap = $('webBootIntroVolWrap');
+    if (volWrap) volWrap.hidden = volMode !== 'fixed';
+    var volInput = $('webBootIntroVol');
+    var volLabel = $('webBootIntroVolLabel');
+    if (volInput && volLabel) volLabel.textContent = String(volInput.value) + '%';
+  }
+
+  function applyBootIntroData(data) {
+    if (!data) return;
+    if ($('webBootIntroMode')) {
+      $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
+    }
+    if ($('webBootIntroNintendo')) {
+      $('webBootIntroNintendo').value = data.nintendo === false ? '0' : '1';
+    }
+    if ($('webBootIntroVolMode')) {
+      $('webBootIntroVolMode').value = data.volume_mode === 'fixed' ? 'fixed' : 'system';
+    }
+    if ($('webBootIntroVol')) {
+      var v = Number(data.volume);
+      $('webBootIntroVol').value = String(Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 50);
+    }
+    if ($('webBootBiosState')) {
+      $('webBootBiosState').textContent = data.bios_present
+        ? '已就绪（' + (data.bios_path || 'BIOS/gba_bios.bin') + '）'
+        : '未放置（需要 16 KB gba_bios.bin）';
+    }
+    syncBootIntroUi();
+  }
+
+  function loadBootIntro() {
+    return api('/api/boot-intro')
+      .then(function (data) {
+        applyBootIntroData(data);
+      })
+      .catch(function (error) {
+        if ($('webBootIntroStatus')) {
+          $('webBootIntroStatus').textContent = '读取开机画面设置失败：' + error.message;
+        }
+      });
+  }
+
+  function saveBootIntro() {
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var mode = $('webBootIntroMode') && $('webBootIntroMode').value === 'gba_bios' ? 'gba_bios' : 'static';
+    var nintendo = !($('webBootIntroNintendo') && $('webBootIntroNintendo').value === '0');
+    var volumeMode = $('webBootIntroVolMode') && $('webBootIntroVolMode').value === 'fixed' ? 'fixed' : 'system';
+    var volume = $('webBootIntroVol') ? parseInt($('webBootIntroVol').value, 10) : 50;
+    if (!Number.isFinite(volume)) volume = 50;
+    volume = Math.max(0, Math.min(100, volume));
+    if (status) {
+      status.textContent = mode === 'gba_bios' ? '正在生成 GBA BIOS 动画缓存并保存…' : '正在保存…';
+    }
+    return apiWrite('/api/boot-intro', {
+      mode: mode,
+      nintendo: nintendo,
+      volume_mode: volumeMode,
+      volume: volume
+    })
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.mode === 'gba_bios'
+          ? (data.baked ? '已生成 GBA BIOS 动画缓存并保存，重启掌机后生效。' : '开机画面设置已保存，重启掌机后生效。')
+          : '已切回静态 Logo，重启掌机后生效。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '保存失败：' + error.message;
+        showError(error, '保存开机画面设置失败');
+      });
+  }
+
+  function uploadBootBios(file) {
+    if (!file) return;
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    if (status) status.textContent = '正在上传 gba_bios.bin…';
+    putBinary('/api/boot-intro/bios', file, 'application/octet-stream')
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.baked
+          ? 'BIOS 上传成功，已重新生成 GBA BIOS 动画缓存。'
+          : 'BIOS 上传成功（BIOS/gba_bios.bin），现在可以选择 GBA BIOS 开机动画并保存。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '上传 BIOS 失败：' + error.message;
+        showError(error, '上传 GBA BIOS 失败');
+      });
+  }
+
   function loadWebSettings() {
+    loadBootIntro();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -11753,6 +11859,32 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    var bootIntroForm = $('webBootIntroForm');
+    if (bootIntroForm) {
+      bootIntroForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveBootIntro();
+      });
+    }
+    if ($('webBootIntroMode')) $('webBootIntroMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVolMode')) $('webBootIntroVolMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVol')) $('webBootIntroVol').addEventListener('input', syncBootIntroUi);
+    var bootBiosBtn = $('webBootBiosUpload');
+    var bootBiosInput = $('webBootBiosInput');
+    if (bootBiosBtn && bootBiosInput) {
+      bootBiosBtn.addEventListener('click', function () {
+        if (!isWritable()) {
+          toast(t('web.settings.readonly'), 'warn');
+          return;
+        }
+        bootBiosInput.value = '';
+        bootBiosInput.click();
+      });
+      bootBiosInput.addEventListener('change', function () {
+        var file = bootBiosInput.files && bootBiosInput.files[0];
+        if (file) uploadBootBios(file);
       });
     }
     var savePermissions = $('saveModPermissions');
