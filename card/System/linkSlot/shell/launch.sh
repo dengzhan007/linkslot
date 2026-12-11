@@ -83,8 +83,11 @@ export SLOT_BOOT_MARKER="$MARKER"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
 boot_trace "sync before app start"
-sync
-boot_trace "sync done"
+# Flush in the background.  A blocking sync now waits for the binary warm-up's
+# SD read to finish (dev-010: 830 ms), delaying the exec by ~1 s — more than
+# the app's own boot saved.  The write volume is just the rotated logs.
+sync &
+boot_trace "sync started"
 /lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"
