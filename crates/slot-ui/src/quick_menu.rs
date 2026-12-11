@@ -1814,7 +1814,7 @@ pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
 
 /// The bottom key hints.  They are rasterised at the menu's own type size; the
 /// compositor used to shrink a 16px row to 72%, which left the footer unreadable.
-pub fn quick_legend_faces(lang: Language) -> [UndoFace; 4] {
+pub fn quick_legend_faces(lang: Language) -> [UndoFace; 6] {
     [
         hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
         hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open"), LEGEND_PX),
@@ -1827,6 +1827,8 @@ pub fn quick_legend_faces(lang: Language) -> [UndoFace; 4] {
             slot_i18n::t(lang, "device.quick.legend.close"),
             LEGEND_PX,
         ),
+        hint_face_sized("X", slot_i18n::t(lang, "device.quick.legend.reset_default"), LEGEND_PX),
+        hint_face_sized("Y", slot_i18n::t(lang, "device.quick.legend.reset_all"), LEGEND_PX),
     ]
 }
 
@@ -1857,7 +1859,7 @@ pub struct QuickMenuFaces {
     pub page_metas: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
     /// 01–07 row index faces.
     pub numbers: Vec<(TexId, u32, u32)>,
-    pub legend: [(TexId, u32); 4],
+    pub legend: [(TexId, u32); 6],
 }
 
 pub struct QuickMenu<'a> {
@@ -2030,11 +2032,19 @@ impl QuickMenu<'_> {
         // the right.  The faces still contain the keycap, now at full size.
         let legend_y = legend_y();
         let mut x = 28.0;
-        let action_idx = if self.row.is_adjust_only() { 2 } else { 1 };
-        for i in [0, action_idx] {
-            let (tex, w) = faces.legend[i];
-            push(out, tex, x, legend_y, w, LEGEND_H);
-            x += w as f32 - 2.0 + 14.0;
+        if QuickRow::CPU_PERF.contains(&self.row) {
+            for i in [0, 2, 4, 5] {
+                let (tex, w) = faces.legend[i];
+                push(out, tex, x, legend_y, w, LEGEND_H);
+                x += w as f32 - 2.0 + 10.0;
+            }
+        } else {
+            let action_idx = if self.row.is_adjust_only() { 2 } else { 1 };
+            for i in [0, action_idx] {
+                let (tex, w) = faces.legend[i];
+                push(out, tex, x, legend_y, w, LEGEND_H);
+                x += w as f32 - 2.0 + 14.0;
+            }
         }
         let (close_tex, close_w) = faces.legend[3];
         push(

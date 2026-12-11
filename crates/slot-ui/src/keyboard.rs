@@ -641,6 +641,29 @@ pub(crate) fn draw_box(
 
 /// Draw one fitted line left-aligned in a rectangle (vertically centred).
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_right(
+    face: &mut UndoFace,
+    text: &str,
+    max_px: f32,
+    min_px: f32,
+    max_w: f32,
+    right_x: f32,
+    y: f32,
+    h: f32,
+    colour: [u8; 3],
+) {
+    if text.is_empty() {
+        return;
+    }
+    let mut px = max_px;
+    while px > min_px && ink_width(text, px) > max_w {
+        px -= 1.0;
+    }
+    let w = ink_width(text, px).min(max_w);
+    let x = (right_x - w).max(0.0);
+    draw_left(face, text, px, min_px, max_w, x, y, h, colour);
+}
+
 pub(crate) fn draw_left(
     face: &mut UndoFace,
     text: &str,

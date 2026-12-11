@@ -1248,7 +1248,7 @@ fn fake_faces(a: &mut App) {
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
-        legend: [(id(400), 70), (id(401), 110), (id(402), 110), (id(403), 80)],
+        legend: [(id(400), 70), (id(401), 110), (id(402), 110), (id(403), 80), (id(404), 95), (id(405), 95)],
     });
     a.set_quick_clock_faces((id(500), 150, 40), (id(501), 150, 40));
 }
@@ -2100,4 +2100,44 @@ fn the_fc_mask_row_cycles_the_files_on_the_card() {
         read_slot_state(d.path()).fc_mask.as_deref(),
         Some("FC02.png")
     );
+}
+#[test]
+fn cpu_perf_x_resets_current_platform_and_y_resets_all() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
+    let mut a = App::boot(d.path());
+    a.apply(Action::QuickMenu);
+    // Navigate to SystemSettings -> CpuPerfAuto -> CpuPerfGba
+    // Jump directly via phase or step through menu:
+    for _ in 0..5 {
+        a.apply(Action::GbaDown(Btn::Down));
+    }
+    a.apply(Action::GbaDown(Btn::A)); // open SystemSettings
+    for _ in 0..3 {
+        a.apply(Action::GbaDown(Btn::Down));
+    }
+    a.apply(Action::GbaDown(Btn::A)); // open CpuPerfGba
+    assert!(matches!(a.phase(), Phase::QuickMenu { row: QuickRow::CpuPerfGba }));
+    let gba_default = a.quick_value(QuickRow::CpuPerfGba).unwrap();
+    // Change GBA
+    a.apply(Action::GbaDown(Btn::Right));
+    let gba_changed = a.quick_value(QuickRow::CpuPerfGba).unwrap();
+    assert_ne!(gba_changed, gba_default);
+    // Move to GB and change GB
+    a.apply(Action::GbaDown(Btn::Down));
+    assert!(matches!(a.phase(), Phase::QuickMenu { row: QuickRow::CpuPerfGb }));
+    let gb_default = a.quick_value(QuickRow::CpuPerfGb).unwrap();
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_ne!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
+
+    // Press X on GB: only GB resets, GBA stays changed
+    a.apply(Action::GbaDown(Btn::X));
+    assert_eq!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
+    assert_eq!(a.quick_value(QuickRow::CpuPerfGba).unwrap(), gba_changed);
+
+    // Change GB again, then press Y: both GB and GBA reset to defaults
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_ne!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
+    a.apply(Action::GbaDown(Btn::Y));
+    assert_eq!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
+    assert_eq!(a.quick_value(QuickRow::CpuPerfGba).unwrap(), gba_default);
 }

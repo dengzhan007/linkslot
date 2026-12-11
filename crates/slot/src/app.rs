@@ -12516,7 +12516,7 @@ impl App {
                                 slot_i18n::t(lang, "device.app.menu.link_off").to_string()
                             } else if *row == GameMenuRow::CpuPerf {
                                 let val = Self::perf_label(self.game_performance_override(), lang);
-                                format!("{}  {}", row.label(lang), val)
+                                format!("{}\t{}", row.label(lang), val)
                             } else {
                                 row.label(lang).to_string()
                             }
@@ -13396,6 +13396,30 @@ impl App {
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
+            Action::GbaDown(Btn::X) if QuickRow::CPU_PERF.contains(&row) => {
+                if let Some(Some(platform)) = Self::perf_row_platform(row) {
+                    if self.state.perf_platform.remove(&platform.machine().id).is_some() {
+                        self.persist();
+                    }
+                    if self.active_cart_stem().is_some()
+                        && self.platform == platform
+                        && self.game_performance_override().is_none()
+                    {
+                        self.set_cpu_performance(self.platform_performance_mode());
+                    }
+                }
+                return;
+            }
+            Action::GbaDown(Btn::Y) if QuickRow::CPU_PERF.contains(&row) => {
+                if !self.state.perf_platform.is_empty() {
+                    self.state.perf_platform.clear();
+                    self.persist();
+                }
+                if self.active_cart_stem().is_some() && self.game_performance_override().is_none() {
+                    self.set_cpu_performance(self.platform_performance_mode());
+                }
+                return;
+            }
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
                 let mut resumed_cabinet = false;
                 self.phase = match row.parent() {

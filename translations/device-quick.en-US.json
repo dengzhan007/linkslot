@@ -388,6 +388,8 @@
     "device.quick.value.perf_eco": "Eco",
     "device.quick.value.perf_balanced": "Balanced",
     "device.quick.value.perf_performance": "Performance",
-    "device.quick.value.perf_max": "Max"
+    "device.quick.value.perf_max": "Max",
+    "device.quick.legend.reset_default": "Reset",
+    "device.quick.legend.reset_all": "Reset All"
   }
 }

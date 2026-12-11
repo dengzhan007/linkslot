@@ -1049,17 +1049,44 @@ pub fn panel_with_limit_and_adjust(
         } else {
             sw::ink()
         };
-        kb::draw_left(
-            &mut face,
-            text,
-            22.0,
-            15.0,
-            card_w() - 72.0,
-            SIDE + 36.0,
-            y,
-            row_h,
-            ink,
-        );
+        if let Some((left, right)) = text.split_once('\t') {
+            let right_w = 180.0_f32.min(card_w() * 0.4);
+            let left_w = (card_w() - 72.0 - right_w - 16.0).max(80.0);
+            kb::draw_left(
+                &mut face,
+                left,
+                22.0,
+                15.0,
+                left_w,
+                SIDE + 36.0,
+                y,
+                row_h,
+                ink,
+            );
+            kb::draw_right(
+                &mut face,
+                right,
+                22.0,
+                15.0,
+                right_w,
+                SIDE + card_w() - 36.0,
+                y,
+                row_h,
+                ink,
+            );
+        } else {
+            kb::draw_left(
+                &mut face,
+                text,
+                22.0,
+                15.0,
+                card_w() - 72.0,
+                SIDE + 36.0,
+                y,
+                row_h,
+                ink,
+            );
+        }
     }
     let pages = rows.len().max(1).div_ceil(rows_per_page);
     let page_label = if pages <= 1 {

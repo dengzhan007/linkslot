@@ -388,6 +388,8 @@
     "device.quick.value.perf_eco": "省电",
     "device.quick.value.perf_balanced": "均衡",
     "device.quick.value.perf_performance": "性能",
-    "device.quick.value.perf_max": "满血"
+    "device.quick.value.perf_max": "满血",
+    "device.quick.legend.reset_default": "恢复默认",
+    "device.quick.legend.reset_all": "全部默认"
   }
 }

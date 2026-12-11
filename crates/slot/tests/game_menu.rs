@@ -56,7 +56,7 @@ fn the_menu_lists_seven_rows_on_one_page() {
             "查看攻略",
             "联机",
             "快捷键一览",
-            "性能模式  默认",
+            "性能模式\t默认",
             "重新开始游戏",
             "退出游戏",
         ],
@@ -657,19 +657,19 @@ fn in_game_perf_row_wraps_five_modes_and_marks_adjust_hint() {
     assert!(a.utility_adjust_row(), "性能模式 row should use Left/Right adjust");
 
     let row_text = |app: &App| app.utility_text().unwrap().1[5].clone();
-    assert_eq!(row_text(&a), "性能模式  默认");
+    assert_eq!(row_text(&a), "性能模式\t默认");
     a.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(row_text(&a), "性能模式  省电");
+    assert_eq!(row_text(&a), "性能模式\t省电");
     a.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(row_text(&a), "性能模式  均衡");
+    assert_eq!(row_text(&a), "性能模式\t均衡");
     a.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(row_text(&a), "性能模式  性能");
+    assert_eq!(row_text(&a), "性能模式\t性能");
     a.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(row_text(&a), "性能模式  满血");
+    assert_eq!(row_text(&a), "性能模式\t满血");
     a.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(row_text(&a), "性能模式  默认", "满血 Right must wrap to 默认");
+    assert_eq!(row_text(&a), "性能模式\t默认", "满血 Right must wrap to 默认");
     a.apply(Action::GbaDown(Btn::Left));
-    assert_eq!(row_text(&a), "性能模式  满血", "默认 Left must wrap to 满血");
+    assert_eq!(row_text(&a), "性能模式\t满血", "默认 Left must wrap to 满血");
 }
 
 #[test]

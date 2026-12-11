@@ -4841,7 +4841,7 @@ struct UiFaces {
     /// 机种 names for the 按键映射 page's chip: 默认 first, then the platforms.
     quick_platform_chips: Vec<UndoFace>,
     quick_numbers: Vec<UndoFace>,
-    quick_legend: [UndoFace; 4],
+    quick_legend: [UndoFace; 6],
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,
