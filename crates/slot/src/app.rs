@@ -3757,10 +3757,6 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
             .spawn(move || {
-                #[cfg(target_os = "linux")]
-                unsafe {
-                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                }
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
                 scan_cached(&root).unwrap_or_default()
@@ -3768,12 +3764,9 @@ impl App {
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
             crate::boot_time::mark("scan spawned");
-            // The scan's first code pages fault from the SD card.  The marks
-            // are buffered now, so this wait only carries that fault time —
-            // and it keeps the card quiet for the scan instead of queueing it
-            // behind the warm/boot reads (dev-009: the scan started ~545 ms
-            // late and the shelf waited ~130-210 ms).
-            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(250));
+            // Ensure the worker finishes thread/TLS init before `EglLibs::load`
+            // holds glibc's `_dl_load_lock` for ~400 ms.
+            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(20));
         }
     }
 
@@ -17465,7 +17458,9 @@ impl App {
                 self.enter_arcade(platform);
             }
         }
-        self.achievement_tick();
+        if self.clock > 0.0 {
+            self.achievement_tick();
+        }
         self.notice_tick();
         self.clock += dt as f64 * 1000.0;
         self.tick_folder_hold(self.now());

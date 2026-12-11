@@ -1,11 +1,38 @@
-# 更新日志（相对 v1.2.14 dev 基线）
+# H700 更新日志（累积式）
 
-**分支 / 版本**：`dev-1.2.14-water-0.0.3-h700`（基于上游 `v1.2.14`）\
-**适用平台**：Allwinner H700 掌机系列
+**适用平台**：Allwinner H700 掌机系列（RG34XX / RG35XX 系列等）  
+**维护说明**：本日志按时间倒序累积记录面向 H700 平台的各项功能与性能优化，每次更新追加至顶部，保留完整历史。
 
 ---
 
-## 一、CPU 性能模式与调频管理
+## 2026-12-11（基于 v1.2.15：H700 冷启动深度优化）
+
+**实测数据（RG34XX / 642 款游戏 / 干净冷启动）**：开机到主界面首帧（`first ui frame`）由 **`5.93 s` → `4.28 s`**（`-1.65 s`），Splash 首帧由 **`4.81 s` → `3.80 s`**（`-1.01 s`），应用内 `first ui frame` 由 **`2,214 ms` → `1,138 ms`**（提速约 2×）。
+
+* **修复 GL 着色器二进制缓存枚举错误（`crates/slot-gfx/src/program_cache.rs`）**
+  * 修正 `GL_PROGRAM_BINARY_LENGTH_OES` 常量由错误的 `0x87E1`（`GL_FULL_RANGE_EXT`）改为标准值 **`0x8741`**，解决 Mali 驱动持续报 `no binary`、缓存从未生效的问题。
+  * 二次开机起着色器二进制缓存 3/3 命中，`surface → compositor` 耗时由 `146.7 ms` 降至 **`13.9 ms`**（节省约 `133 ms`）。
+* **调整游戏库扫描线程启动顺序，避开 glibc `_dl_load_lock` 阻塞（`device_app.rs` / `app.rs`）**
+  * 将 `App::prefetch_scan_async` 提前至 `slot-egl-libs`（`dlopen` 加载 Mali 用户态库）之前启动，并取消扫描线程的 `nice 10` 降权；通过短超时确认扫描线程跨过 TLS 初始化后再开始 `dlopen`。
+  * 扫描线程启动时间由 `411.0 ms` 提前至 **`3.7 ms`**，`App::boot` 等待扫描时间由 `398.6 ms` 降至 **`113–130 ms`**（节省约 `268 ms`）。
+* **消除首帧前 SD 卡 `syncfs` 阻塞与后台 I/O 抢占（`wallpaper.rs` / `achievements.rs` / `app.rs` / `device_app.rs`）**
+  * 壁纸选图落盘改用无 `syncfs` 的原子写（`write_deck_nosync`），`wallpaper start → picked` 由 `1,451–2,144 ms` 降至 **`2.0–3.1 ms`**。
+  * 成就统计 `refresh_totals()` 改为仅当统计结果相对磁盘缓存有变化时才写盘；`App::update()` 首帧跳过 `achievement_tick()`（延后 1 帧初始化），消除首帧 `1,716 ms` 同步阻塞。
+  * 将 `slot-bootlogo` 与 `slot-logsync` 线程推迟至 `first ui frame` 上屏后再启动。
+* **消除 `platform` 阶段偶发 491 ms 卡顿与 `scan` 缓存逐文件 `stat` 开销（`slot-power/device.rs` / `slot-store/scan.rs`）**
+  * `DevicePlatform::trace_boot()` 写入启动诊断日志时不再同步调用 `f.sync_all()`（关机/重启路径仍保留 `sync_all()`），避免并发扫卡时 `fsync` 偶发阻塞 `compositor → platform` 长达 491 ms。
+  * `library_signature()` 遍历 `Games/` 时改为仅校验目录项名称与类型（`with_stats = false`，同步升级 `CACHE_VERSION = 2`），去掉对数百个 ROM 的逐文件冷 `lstat()`，让缓存校验在后台彻底隐藏在 `EGL + Splash` 耗时之内。
+* **保持开机全速至首帧上屏 & 启动器顺序预读二进制（`device_app.rs` / `launch.sh`）**
+  * 移除主循环前的 `set_cpu_performance(Eco)`，改为 `first ui frame` 上屏后再切入省电档，避免主界面构建阶段提前降频。
+  * `card/System/linkSlot/shell/launch.sh` 去掉开机前的异步 `sync &`，改为顺序 `dd` 预读 `linkslot` 二进制进页缓存，缩短冷启 ELF 装载耗时。
+
+---
+
+## v1.2.14-water-0.0.3-h700（相对 v1.2.14 dev 基线）
+
+**分支 / 版本**：`dev-1.2.14-water-0.0.3-h700`（基于上游 `v1.2.14`）
+
+### 一、CPU 性能模式与调频管理
 
 * **四档性能模式与动态调频（`slot-power` / `cpufreq`）**
   * 新增 4 个 CPU 性能档位，自动对齐设备可用频点并按升降频安全顺序写入 sysfs（先读取当前 `scaling_max_freq` 决定写入顺序，避免首次降频触发 `EINVAL`）：
@@ -29,7 +56,7 @@
 
 ---
 
-## 二、快速恢复（Fast-Resume）与游戏内长按电源关机
+### 二、快速恢复（Fast-Resume）与游戏内长按电源关机
 
 * **游戏内长按电源关机**
   * 在「系统设置」中新增 **`游戏内长按电源关机`**（默认关闭，位于「性能模式」与「导入整合包」之间）。
@@ -41,7 +68,7 @@
 
 ---
 
-## 三、亮度调节与快捷键增强
+### 三、亮度调节与快捷键增强
 
 * **最低亮度下限保护**
   * 亮度调节下限限制为 **`1`**，防止误操作调至 `0` 导致黑屏；读取旧版配置文件中的 `brightness=0` 时自动钳位至 `1`。
@@ -51,7 +78,7 @@
 
 ---
 
-## 四、ROM 格式支持扩展
+### 四、ROM 格式支持扩展
 
 * **启用主机平台 `.zip` ROM 读取**
   * 为 `GBA / GB / GBC / FC / SFC / MD` 启用 `.zip` 压缩包扫描与自动内存解压加载（街机与 NeoGeo 保持原生 `.zip` 路径交由 FBNeo 加载）。
@@ -59,7 +86,7 @@
 
 ---
 
-## 五、界面与交互细节优化
+### 五、界面与交互细节优化
 
 * **系统设置菜单重排与命名优化**
   * 将「合盖自动关机」更名为 **`休眠后关机时间`**（英文 `Sleep Auto-Off`），适配无翻盖结构的 H700 机型。
@@ -74,7 +101,7 @@
 
 ---
 
-## 六、CI 与发布构建适配
+### 六、CI 与发布构建适配
 
 * 适配 Debian Bullseye 归档源与构建依赖（`pkg-config`、`libasound2-dev`、`libudev-dev`、`zlib1g-dev`）。
 * CI 增加设备端特性硬检查门禁（`cargo check -p slot --no-default-features --features device`）。

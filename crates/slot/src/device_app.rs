@@ -103,12 +103,17 @@ pub fn run() {
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     let fast_resume = fast_resume_wanted(&root);
     let mut deferred: Option<PathBuf> = None;
+    slot::boot_time::mark("root resolved");
+    // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
+    // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
+    slot::app::App::prefetch_scan_async(root.clone());
+    slot::boot_time::mark("scan prefetch");
     if fast_resume {
         deferred = Some(root.clone());
     } else {
         spawn_fonts();
     }
-    // GPU 用户态库的装载（dlopen，H700 上约 0.8 s）放后台；主线程先用这段
+    // GPU 用户态库的装载（dlopen，H700 上约 0.4 s）放后台；主线程先用这段
     // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
     let egl_libs = std::thread::Builder::new()
         .name("slot-egl-libs".into())
@@ -117,11 +122,6 @@ pub fn run() {
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
     slot::boot_time::mark("audio sink");
-    slot::boot_time::mark("root resolved");
-    // 扫描是最长的一条卡 I/O，先发出去：它不依赖 warm 建的目录（Games 本来就在），
-    // 越早开始越可能在 App::boot 要用它之前跑完。读取预热留在主线程与它并行。
-    slot::app::App::prefetch_scan_async(root.clone());
-    slot::boot_time::mark("scan prefetch");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     if !fast_resume {
@@ -197,19 +197,6 @@ pub fn run() {
     slot::boot_time::mark("bezel");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
-    if !fast_resume {
-        let card = root.clone();
-        let _ = std::thread::Builder::new()
-            .name("slot-bootlogo".into())
-            .spawn(move || {
-                slot::boot_time::mark("bootlogo start");
-                slot::bootlogo::refresh(&card);
-                slot::boot_time::mark("bootlogo done");
-            });
-        let _ = std::thread::Builder::new()
-            .name("slot-logsync".into())
-            .spawn(sync_log_writes);
-    }
     slot::boot_time::mark("drive emulator");
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
@@ -226,9 +213,9 @@ pub fn run() {
     let mut full_face: Option<slot::font_load::FullFace> = None;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
+    // 首帧（含 first advance / first render）保持开机全速，上屏后再切 Eco。
     let mut game_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut ff_active = false;
-    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Eco);
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -252,7 +239,9 @@ pub fn run() {
         if now_ff != ff_active {
             ff_active = now_ff;
         }
-        frontend.set_cpu_performance(wanted);
+        if ui_frame {
+            frontend.set_cpu_performance(wanted);
+        }
         if frontend.restarting() {
             frontend.restart();
         }
@@ -325,6 +314,17 @@ pub fn run() {
             // 否则会拖住正在恢复的那一帧。
             if !fast_resume {
                 frontend.upload_deferred_faces(&mut compositor);
+                let card = root.clone();
+                let _ = std::thread::Builder::new()
+                    .name("slot-bootlogo".into())
+                    .spawn(move || {
+                        slot::boot_time::mark("bootlogo start");
+                        slot::bootlogo::refresh(&card);
+                        slot::boot_time::mark("bootlogo done");
+                    });
+                let _ = std::thread::Builder::new()
+                    .name("slot-logsync".into())
+                    .spawn(sync_log_writes);
             }
         }
         if full_face.is_none() {
