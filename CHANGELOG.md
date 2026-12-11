@@ -2,6 +2,7 @@
 
 ## v1.2.15（2026-12-11 构建）
 
+- **开机提速（H700 实机收尾优化）**：修复 `program_cache.rs` 中 `GL_PROGRAM_BINARY_LENGTH_OES` 枚举笔误（`0x87E1 → 0x8741`），让 Mali 着色器二进制缓存真正生效（3/3 命中，`surface → compositor` `146.7 → 13.9 ms`）；将游戏库扫描线程提前至 `EglLibs::load`（`dlopen`）之前并取消 `nice 10`，避开 glibc `_dl_load_lock` ~400 ms 锁等待（`scan` 等待 `398.6 → ~113 ms`）；壁纸选图改用无 `syncfs` 原子写（`wallpaper picked` `1.4–2.1 s → 2–3 ms`）；成就统计未变更时不写盘、首帧跳过 `achievement_init`，并将 `Eco` 降频、`slot-bootlogo`、`slot-logsync` 延后至 `first ui frame` 上屏之后；`launch.sh` 改为顺序 `dd` 预读二进制；`trace_boot()` 去掉启动期 `f.sync_all()` 消除 `platform` 阶段偶发 491 ms 抖动；`library_signature()` 去掉 `Games/` 逐文件冷 `lstat()`（`CACHE_VERSION = 2`）大幅缩短缓存命中校验耗时。RG34XX（642 款游戏）实测应用内 `first ui frame` 由 `2,214 ms` 降至 **`1,138 ms`**，整机干净冷启动由 `5.93 s` 降至 **`4.28 s`**（详见 `CHANGELOG-WATER-H700.md` 累积日志）。
 - **关于页贡献者名单新增 @QQ 林中一滴水**：感谢页的贡献者名单在 @Bilibili 仲冬临沧的十一月、@bilibili CrazySix 之后加入 @QQ 林中一滴水，贡献者一栏的标题也从「感谢」改为「代码贡献」（英文 Code contributions），下方测试人员与页脚顺延，布局不变形。
 - **修复：开机后打开卡带 PCB 偶发全黑**：全字体在首帧后后台装好时会重建带文字的贴图。PCB 的板/壳贴图带有游戏名刻字，字体切换时它们的旧纹理被删除，但前端的面缓存键（`core_asked` / `core_built`）没有重置，`sync_core_picker` 以为已经上传过而跳过重建，PCB 就一直用一个已删除的纹理（黑）。现在保留旧纹理、只清缓存键，字体重建完成后原地更新这两张贴图，不会再黑。
 - **长按电源键菜单默认选中「关机」**：长按电源键打开菜单时，光标原来停在第一行「重启」；现在默认停在「关机」，「重启」在它上面一格（按上键即到）。「关机 / 重启 / 修复」的排列和行为不变，测试同步更新。
