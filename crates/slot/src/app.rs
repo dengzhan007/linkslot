@@ -22822,6 +22822,10 @@ impl App {
             self.show_sync_failure(reason);
             return;
         }
+        // 长按 Y 的同步先让卡自己把 Wi-Fi 拉起来（`linkslot-net.sh up`）；
+        // 同步 CLI 等预热结束才启动，两个脚本不会抢 wpa_supplicant。没有
+        // Wi-Fi 脚本的卡（以及 PC 宿主）拿不到 warmup，按原行为直接同步。
+        self.sync_warmup = WifiWarmup::start(&root);
         // A conflict resolution always means the cloud; normal long-presses
         // use whatever the cartridge's network chip currently shows.
         let request = if resolve.is_some() {
