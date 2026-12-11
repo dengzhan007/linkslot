@@ -142,10 +142,11 @@ pub fn arcade_game_rect_for(canvas_w: f32, canvas_h: f32) -> [f32; 4] {
 /// Wide 保持历史行为（按源像素比例），GBA/GB 不参与。
 /// 某机种在给定画布上的画面矩形（画布像素、左上角原点），给 Web 遮罩预览用。
 ///
-/// 遮罩是**按机种**做的，所以这里用"这块画布的默认视频模式"代表该机种，
-/// 判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
-/// [`App::picture_from_picture`] 完全一致——以前 Web 端自己写死一张比例表，
-/// FC 按 8:7 画虚线，实机默认是 4:3，遮罩就对不上了。
+/// 遮罩是**按机种**做的装饰层，玩家会按 L1 切到全屏（铺满保比）再玩；预览也
+/// 按全屏模式的矩形画，判定与 [`App::picture_fit`] / [`App::picture_aspect`] /
+/// [`App::picture_from_picture`] 完全一致。720×480 是唯一会因此和「默认整数倍」
+/// 不同的画布（其余画幅本来就默认 Stretch）——以前这里用默认模式，Web 上画出
+/// 的是四周留边的整数倍框，和实机全屏画面（上下/左右顶边）对不上。
 pub fn machine_picture_rect(
     canvas: slot_gfx::Canvas,
     platform: Platform,
@@ -157,17 +158,20 @@ pub fn machine_picture_rect(
         let top = canvas.h() as f32 - (r[1] + r[3]);
         return (r[0], top, r[2], r[3]);
     }
-    let mode = VideoMode::default_for(canvas);
+    let mode = VideoMode::Stretch;
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
     let fit = match platform {
         Platform::Arcade | Platform::Neogeo => true,
         Platform::Fc | Platform::Sfc | Platform::Md => stretch,
-        Platform::Gba | Platform::Gb | Platform::Gbc => !legacy && stretch,
+        // GBA 在 Wide 上维持整数倍；GB/GBC 的「全屏」在任何画幅都按画面
+        // 铺满高度（Wide 上同样 533×480，不再把补边当画面拉成全屏）。
+        Platform::Gba => !legacy && stretch,
+        Platform::Gb | Platform::Gbc => stretch,
     };
     let (fw, fh) = platform.frame();
     let (pw, ph) = platform.picture();
-    let from_picture = !legacy && stretch && matches!(platform, Platform::Gb | Platform::Gbc);
+    let from_picture = stretch && matches!(platform, Platform::Gb | Platform::Gbc);
     let (fit_w, fit_h) = if from_picture { (pw, ph) } else { (fw, fh) };
     let wanted = if !legacy && stretch && matches!(platform, Platform::Fc | Platform::Sfc | Platform::Md)
     {
@@ -5880,8 +5884,13 @@ impl App {
         };
         if state.confirm.is_some() {
             match action {
-                Action::GbaDown(Btn::Left) | Action::ShelfLeft => state.move_confirm(-1),
-                Action::GbaDown(Btn::Right) | Action::ShelfRight => state.move_confirm(1),
+                // 对话框的图例写的是「↑↓ 选择」，上下键必须能挪；左右键是
+                // 老路径，保留（横竖都认）。
+                Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Left) | Action::ShelfLeft => {
+                    state.move_confirm(-1)
+                }
+                Action::GbaDown(Btn::Down) | Action::GbaDown(Btn::Right)
+                | Action::ShelfRight => state.move_confirm(1),
                 Action::GbaUp(Btn::A) | Action::Insert => {
                     let choice = state.resolve_confirm();
                     match choice {
@@ -22811,6 +22820,10 @@ impl App {
             self.show_sync_failure(reason);
             return;
         }
+        // 长按 Y 的同步先让卡自己把 Wi-Fi 拉起来（`linkslot-net.sh up`）；
+        // 同步 CLI 等预热结束才启动，两个脚本不会抢 wpa_supplicant。没有
+        // Wi-Fi 脚本的卡（以及 PC 宿主）拿不到 warmup，按原行为直接同步。
+        self.sync_warmup = WifiWarmup::start(&root);
         // A conflict resolution always means the cloud; normal long-presses
         // use whatever the cartridge's network chip currently shows.
         let request = if resolve.is_some() {
@@ -28088,11 +28101,29 @@ mod machine_picture_tests {
         assert_eq!(machine_picture_rect(SQUARE, Platform::Fc, pixel), (0.0, 45.0, 720.0, 630.0));
         // GB 按裁剪后的 160×144 铺满宽度，上下各 36。
         assert_eq!(machine_picture_rect(SQUARE, Platform::Gb, crt), (0.0, 36.0, 720.0, 648.0));
-        // 720×480 是历史基线：FC 仍按整数倍 2 倍居中。
-        assert_eq!(
-            machine_picture_rect(Canvas::WIDE, Platform::Fc, crt),
-            (104.0, 16.0, 512.0, 448.0)
-        );
+        // 720×480 是历史基线：遮罩预览按全屏（L1）算，FC 的 256×224 保持
+        // 源比例铺满高度（上下顶边、左右各留约 86）。
+        let (x, y, w, h) = machine_picture_rect(Canvas::WIDE, Platform::Fc, crt);
+        assert!((y - 0.0).abs() < 1e-4 && (h - 480.0).abs() < 1e-4, "{x},{y} {w}x{h}");
+        assert!((w - 480.0 * 256.0 / 224.0).abs() < 0.01, "width is {w}");
+        assert!((x - (720.0 - w) / 2.0).abs() < 0.01, "left margin is {x}");
+        // GB / GBC 在 720×480 上也按画面 160×144 铺满高度：533×480，上下
+        // 顶边、左右各留约 93（不是整帧 240×160 拉出来的全屏）。
+        for platform in [Platform::Gb, Platform::Gbc] {
+            let (x, y, w, h) = machine_picture_rect(Canvas::WIDE, platform, crt);
+            assert!(
+                (y - 0.0).abs() < 1e-4 && (h - 480.0).abs() < 1e-4,
+                "{platform:?}: {x},{y} {w}x{h}"
+            );
+            assert!(
+                (w - 480.0 * 160.0 / 144.0).abs() < 0.01,
+                "{platform:?} width is {w}"
+            );
+            assert!(
+                (x - (720.0 - w) / 2.0).abs() < 0.01,
+                "{platform:?} left margin is {x}"
+            );
+        }
     }
 
     /// 矩形必须落在画布内（Web 端直接拿它画虚线）。
@@ -32121,6 +32152,38 @@ mod service_door_tests {
             !matches!(app.phase, Phase::Service { .. }),
             "基板页唯一的行就是关闭服务门，按 A 应当关门"
         );
+    }
+
+    /// 有未保存改动时，确认框的上下键要能挪选中项（图例写的就是「↑↓ 选择」）。
+    #[test]
+    fn the_confirm_dialog_moves_with_up_and_down() {
+        let mut app = door_app();
+        if let Phase::Service { state } = &mut app.phase {
+            state.page = ServicePage::Overview;
+            state.focus = OVERVIEW_AUTO_SAVE_ROW;
+            state.activate();
+            assert!(!state.request_close(), "改动未保存时应当弹确认框");
+            assert_eq!(state.confirm_index(), 0);
+        }
+        app.service_input(Action::GbaDown(Btn::Down));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 1, "↓ 应当到「放弃」");
+        } else {
+            panic!("the door closed on a confirm key press");
+        }
+        app.service_input(Action::GbaDown(Btn::Down));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 2, "↓ 应当到「取消」");
+        }
+        app.service_input(Action::GbaDown(Btn::Up));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 1, "↑ 应当回到「放弃」");
+        }
+        // 左右键是历史路径，仍然可用。
+        app.service_input(Action::GbaDown(Btn::Left));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 0);
+        }
     }
 
     /// 开门/关门都要把"长按 B"的计时清掉：否则回来会立刻进简介框，看着像死机。

@@ -717,6 +717,9 @@
       loadBackdrops();
       loadMasks();
       loadBezel();
+      // FC 的模拟器设置挂在这个页面上（平台子 tab 选 FC 时才显示），
+      // 进来时顺带刷新，掌机上刚改过的值不会显示成旧的。
+      loadWebSettings();
     } else if (wanted === 'network') {
       loadNetworkStatus();
       loadLinkTrust();
@@ -10589,6 +10592,13 @@
       button.textContent = platform;
       host.appendChild(button);
     });
+    renderFcSettingsCard();
+  }
+
+  /// FC 专属的模拟器设置（无精灵限制）：只有平台子 tab 选中 FC 时出现。
+  function renderFcSettingsCard() {
+    var card = $('fcSettingsCard');
+    if (card) card.hidden = platformNow() !== 'FC';
   }
 
   function selectPlatformTab(platform) {
@@ -11409,6 +11419,7 @@
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
+        if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -11420,6 +11431,9 @@
           var canvas = data.canvas || {};
           var fourThree = !!(canvas.width && canvas.height && canvas.width * 3 === canvas.height * 4);
           pictureForm.hidden = !fourThree;
+          // 卡片里现在只剩画面比例，比例不可用时整张卡片一起收起来。
+          var emulatorCard = $('emulatorCard');
+          if (emulatorCard) emulatorCard.hidden = !fourThree;
           if (fourThree && $('webPictureAspect')) {
             $('webPictureAspect').value = data.picture_aspect === '8:7' ? '8:7' : '4:3';
           }
@@ -11525,6 +11539,31 @@
         if (status) {
           status.textContent = t('web.settings.save_failed', { message: error.message });
         }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// 开机进书架时后台自动连 WiFi：写 config.toml 的 `[wifi] auto_connect_on_boot`，
+  /// 掌机启动时读取；Fast-Resume 直接进游戏的那次不连。
+  function saveWebAutoWifi() {
+    var status = $('webAutoWifiStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webAutoWifi') && $('webAutoWifi').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { auto_connect_on_boot: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.auto_connect_on_boot);
+        if ($('webAutoWifi')) $('webAutoWifi').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.network.autoConnectSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = t('web.settings.save_failed', { message: error.message });
         showError(error, t('web.settings.save_error'));
       });
   }
@@ -11753,6 +11792,13 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    var autoWifiForm = $('webAutoWifiForm');
+    if (autoWifiForm) {
+      autoWifiForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebAutoWifi();
       });
     }
     var savePermissions = $('saveModPermissions');
