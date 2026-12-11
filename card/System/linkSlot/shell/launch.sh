@@ -76,11 +76,12 @@ export SLOT_BOOT_MARKER="$MARKER"
     echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
-boot_trace "sync before app start"
-# Flush in the background so the exec is not delayed; the write volume is just
-# the rotated logs and the page cache handles them after the frontend starts.
-sync &
-boot_trace "sync started"
+boot_trace "pre-read binary start"
+# Sequentially warm the 24 MB binary into the page cache before ld-linux runs
+# so cold boot avoids random 4 KB page faults on exFAT/TF cards; skip sync &
+# here so dirty-page writeback does not contend with the read.
+dd if="$SYS/bin/linkslot" of=/dev/null bs=1M 2>/dev/null
+boot_trace "pre-read binary done"
 /lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"

@@ -39,7 +39,10 @@ pub fn pick(root: &Path, seed: u64) -> Option<PathBuf> {
     }
     let next = queued.remove(0);
     shown.push(next.clone());
-    if let Err(e) = slot_store::atomic_write(&path, write_deck(&shown, &queued).as_bytes()) {
+    // Avoid libc::syncfs() on the critical boot path: wallpaper.deck is a
+    // non-critical shuffle history and flushing the whole SD card here stalls
+    // the main UI thread for 1-2 s when dirty boot logs are pending.
+    if let Err(e) = write_deck_nosync(&path, write_deck(&shown, &queued).as_bytes()) {
         eprintln!("slot: wallpaper.deck: {e}");
     }
     Some(dir.join(next))
@@ -81,4 +84,17 @@ impl Rng {
         z ^= z >> 31;
         (z % n as u64) as usize
     }
+}
+
+fn write_deck_nosync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }

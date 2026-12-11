@@ -144,7 +144,7 @@ pub fn scan_quiet(root: &Path) -> Result<Vec<Cart>, StoreError> {
     collect(root)
 }
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const CACHE_FILE: &str = "linkSlot/Metadata/library.cache";
 const RESCAN_FILE: &str = "linkSlot/Metadata/library.rescan";
 
@@ -337,7 +337,7 @@ fn library_signature(root: &Path) -> u64 {
     for platform in crate::platform_packs::available_platforms(root) {
         platform.dir_name().hash(&mut hasher);
     }
-    hash_tree(&root.join("Games"), &mut hasher, true);
+    hash_tree(&root.join("Games"), &mut hasher, false);
     hash_tree(&root.join("Labels"), &mut hasher, false);
     for file in [
         crate::CART_SHELL_FILE,
