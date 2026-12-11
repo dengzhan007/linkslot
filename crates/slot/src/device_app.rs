@@ -289,6 +289,10 @@ pub fn run() {
                     .name("slot-logsync".into())
                     .spawn(sync_log_writes);
                 frontend.upload_boot_faces(&mut compositor);
+                // Fast-Resume 同样要把「菜单/联机/收藏页」那批贴图补上：同步
+                // 动画（sync_art）、传输图例、收藏覆盖和卡带铭牌都在里面。
+                // 漏掉这一步时长按 Y 的同步过程只有一个空底色。
+                frontend.upload_deferred_faces(&mut compositor);
                 slot::boot_time::mark("faces (fast-resume lazy)");
             }
         }
@@ -307,8 +311,9 @@ pub fn run() {
         // 和上传以前卡在书架首帧前面（~250 ms）。
         if !deferred_faces {
             deferred_faces = true;
-            // Fast-Resume 已经把所有菜单贴图推迟到游戏首帧之后，这里不再
-            // 提前把 deferred 的一批补上。
+            // Fast-Resume 把 deferred 的一批推迟到游戏首帧之后（见上面的
+            // `frame_no >= DEFER_FRAMES` 分支），这里不能在开机首帧后提前做，
+            // 否则会拖住正在恢复的那一帧。
             if !fast_resume {
                 frontend.upload_deferred_faces(&mut compositor);
             }
