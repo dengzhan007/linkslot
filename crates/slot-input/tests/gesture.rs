@@ -564,8 +564,15 @@ fn select_and_volume_keys_adjust_brightness_without_ramping_volume() {
         // 按住不放时重复的是亮度，不是音量（音量键在 SELECT 组合下已改调亮度）。
         let due = 100 + VOLUME_REPEAT_DELAY_MS;
         assert_eq!(g.tick(due - 1), vec![], "{vol:?} ramped before the delay");
-        assert_eq!(g.tick(due), vec![expected], "{vol:?} ramped the volume under SELECT");
-        assert!(g.feed(Up(vol), due + VOLUME_REPEAT_MS).is_empty(), "{vol:?}");
+        assert_eq!(
+            g.tick(due),
+            vec![expected],
+            "{vol:?} ramped the volume under SELECT"
+        );
+        assert!(
+            g.feed(Up(vol), due + VOLUME_REPEAT_MS).is_empty(),
+            "{vol:?}"
+        );
         assert!(
             g.tick(due + VOLUME_REPEAT_MS * 4).is_empty(),
             "{vol:?} kept ramping after release"
@@ -583,10 +590,7 @@ fn a_held_select_and_up_key_repeats_brightness() {
     g.feed(Down(Select), 0);
     assert_eq!(g.feed(Down(Btn::Up), 50), vec![BrightnessUp]);
     let due = 50 + VOLUME_REPEAT_DELAY_MS;
-    assert!(
-        g.tick(due - 1).is_empty(),
-        "it ramped before the delay"
-    );
+    assert!(g.tick(due - 1).is_empty(), "it ramped before the delay");
     assert_eq!(g.tick(due), vec![BrightnessUp]);
     assert_eq!(g.tick(due + VOLUME_REPEAT_MS), vec![BrightnessUp]);
     assert!(g.feed(Up(Btn::Up), due + VOLUME_REPEAT_MS + 10).is_empty());
@@ -602,7 +606,9 @@ fn a_held_select_and_volume_key_repeats_brightness_not_volume() {
     g.feed(Down(Select), 0);
     assert_eq!(g.feed(Down(VolUp), 50), vec![BrightnessUp]);
     assert_eq!(g.tick(50 + VOLUME_REPEAT_DELAY_MS), vec![BrightnessUp]);
-    assert!(g.feed(Up(VolUp), 50 + VOLUME_REPEAT_DELAY_MS + 5).is_empty());
+    assert!(g
+        .feed(Up(VolUp), 50 + VOLUME_REPEAT_DELAY_MS + 5)
+        .is_empty());
     assert!(g.tick(50 + VOLUME_REPEAT_DELAY_MS * 4).is_empty());
 
     let mut g = Gestures::new();
@@ -617,7 +623,9 @@ fn releasing_select_stops_the_brightness_ramp() {
     g.feed(Down(Select), 0);
     g.feed(Down(Btn::Down), 50);
     assert_eq!(g.tick(50 + VOLUME_REPEAT_DELAY_MS), vec![BrightnessDown]);
-    assert!(g.feed(Up(Select), 50 + VOLUME_REPEAT_DELAY_MS + 10).is_empty());
+    assert!(g
+        .feed(Up(Select), 50 + VOLUME_REPEAT_DELAY_MS + 10)
+        .is_empty());
     assert!(
         g.tick(50 + VOLUME_REPEAT_DELAY_MS * 4).is_empty(),
         "the ramp survived the SELECT release with the key still held"
