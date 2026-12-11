@@ -3391,11 +3391,12 @@ impl Frontend {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -4253,11 +4254,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -4325,6 +4327,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app()
     }
 
+    /// 快进是否真正生效（按住 R2 且游戏在运行），用于 CPU 性能档位临时切 Max。
+    pub fn fast_forwarding(&self) -> bool {
+        self.session.fast_forwarding()
+    }
+
     pub fn core_settling(&self) -> bool {
         self.session.core_settling()
     }
@@ -4361,6 +4368,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn poweroff(&mut self) {
         self.session.app_mut().poweroff();
+    }
+
+    /// 热生效 CPU 性能档位。
+    pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
+        self.session.app_mut().set_cpu_performance(mode);
     }
 }
 
@@ -4829,7 +4841,7 @@ struct UiFaces {
     /// 机种 names for the 按键映射 page's chip: 默认 first, then the platforms.
     quick_platform_chips: Vec<UndoFace>,
     quick_numbers: Vec<UndoFace>,
-    quick_legend: [UndoFace; 3],
+    quick_legend: [UndoFace; 6],
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,

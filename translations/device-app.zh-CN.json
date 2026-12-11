@@ -227,12 +227,12 @@
     "device.app.menu.guide": "查看攻略",
     "device.app.menu.keys_title": "游戏快捷键",
     "device.app.menu.link": "联机",
-  "device.app.menu.link_off": "联机（此卡不支持）",
+    "device.app.menu.link_off": "联机（此卡不支持）",
     "device.app.menu.press_chord": "按住 SELECT 再按 = 组合键",
     "device.app.menu.press_end": "按 M 结束",
     "device.app.toast.controls_picked": "已选好，按 M 结束",
     "device.app.confirm.control_yes": "确认设置",
-"device.app.confirm.shortcut_set": "把「{name}」设为「{key}」？",
+    "device.app.confirm.shortcut_set": "把「{name}」设为「{key}」？",
     "device.app.confirm.control_set": "把「{name}」设为「{key}」？",
     "device.app.menu.control_finish": "按 M 结束",
     "device.app.menu.control_none": "还没有按键",
@@ -678,7 +678,7 @@
     "device.app.arcade.service.read_only": "此页只读",
     "device.app.arcade.service.only_core": "当前版本仅内置 FBNeo，不可切换",
     "device.app.arcade.service.no_dip": "该核心未提供 DIP 开关（先启动一次游戏）",
-    "device.app.arcade.service.dip_note": "A 拨动开关，B 保存后下次启动生效",
+    "device.app.arcade.service.dip_note": "核心只报告位数，不提供每位含义；A 拨动，B 保存后下次启动生效。",
     "device.app.arcade.service.busy": "设备运行中不能开门",
     "device.app.arcade.service.unsaved": "有未保存的改动",
     "device.app.arcade.service.save_close": "保存并关闭",
@@ -722,7 +722,6 @@
     "device.app.arcade.service.core_read_note": "核心随系统包更新；此页只读，B 返回。",
     "device.app.arcade.service.dip_section": "DIP 开关组",
     "device.app.arcade.service.dip_bits": "{n} 位",
-    "device.app.arcade.service.dip_note": "核心只报告位数，不提供每位含义；A 拨动，B 保存后下次启动生效。",
     "device.app.arcade.service.dip_empty_title": "该核心未提供 DIP 开关",
     "device.app.arcade.service.dip_empty_body": "先启动一次游戏，核心才会报告布局",
     "device.app.arcade.service.set_line": "SET: {set} · {core}",
@@ -744,6 +743,7 @@
     "device.app.transfer.mode_title": "选择模式",
     "device.app.core_picker.title": "核心选择",
     "device.app.sync.direction_upload": "上传",
-    "device.app.sync.direction_download": "下载"
+    "device.app.sync.direction_download": "下载",
+    "device.app.menu.cpu_perf": "性能模式"
   }
 }

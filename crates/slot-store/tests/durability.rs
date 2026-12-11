@@ -143,7 +143,7 @@ fn a_first_boot_is_neither_dark_nor_silent() {
 fn an_old_card_brightness_rescales_to_the_new_twenty_step_scale() {
     let d = tmp_root();
     let known = "blue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    for (old, new) in [(0, 0), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
+    for (old, new) in [(0, 1), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
         std::fs::write(
             d.path().join("linkSlot/Config/slot.state"),
             format!("cart=Emerald\nbrightness={old}\n{known}"),

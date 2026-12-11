@@ -1353,6 +1353,10 @@ impl Session {
         self.fast && self.playing() && self.app.may_fast_forward()
     }
 
+    pub fn fast_forwarding(&self) -> bool {
+        self.actually_fast_forwarding()
+    }
+
     fn inserting(&self) -> bool {
         matches!(self.app.phase(), Phase::Inserting { .. })
     }
@@ -1634,6 +1638,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();
         launch("resume state read");
+        crate::boot_time::mark("load resume.state");
         let player = self.app.link_player();
         // mGBA's cable needs the player before load; armGBA's netpacket link
         // needs Link Mode Separate and the port before load. gpSP needs
@@ -1686,9 +1691,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         self.app.set_named_core(opened.named);
         launch("core opened");
+        crate::boot_time::mark("load core");
         let sav = persist::read_sav(&self.root, platform, stem);
         launch("save read");
         let ring = self.sink.ring();
+        crate::boot_time::mark("load rom");
         let emu = match player.filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba) {
             Some(p) => EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules),
             None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),

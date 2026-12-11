@@ -19,6 +19,7 @@ pub mod ini;
 pub mod language;
 pub mod pinyin;
 pub mod platform_packs;
+pub mod performance;
 mod ring;
 mod scan;
 mod slot_state;
@@ -50,7 +51,11 @@ pub use language::{
 };
 pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
-pub use slot_model::{Machine, MachineId, Platform};
+pub use performance::{
+    effective_performance, game_key, game_override, parse_perf_csv, perf_csv, resolve_performance,
+    set_game_override, PERFORMANCE_FILE,
+};
+pub use slot_model::{CpuPerformanceMode, Machine, MachineId, Platform};
 pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
 pub use scan::{
     initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_quiet,
@@ -58,7 +63,7 @@ pub use scan::{
 };
 pub use slot_state::{
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
-    BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,
+    BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,
     UTC_OFFSET_MIN, VOLUME_MAX,
 };
 pub use stamp::{

@@ -886,7 +886,7 @@ impl RetroCore for LibretroCore {
         // device through `retro_set_controller_port_device` is deliberately
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
-        let mut bytes = std::fs::read(rom)?;
+        let mut bytes = read_rom_bytes(rom)?;
         if self.six_button {
             advertise_md_six_button(&mut bytes);
         }
@@ -2390,4 +2390,49 @@ mod md_header_tests {
         advertise_md_six_button(&mut rom);
         assert_eq!(rom, before);
     }
+}
+
+fn is_arcade_path(rom: &Path) -> bool {
+    rom.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s.eq_ignore_ascii_case("arcade") || s.eq_ignore_ascii_case("neogeo")
+    })
+}
+
+fn is_console_rom_ext(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "gba" | "gb" | "gbc" | "nes" | "sfc" | "smc" | "fig" | "md" | "gen" | "smd" | "bin"
+    )
+}
+
+/// Read ROM bytes from disk. For non-arcade `.zip` archives, extract the first
+/// matching console ROM entry so standard libretro cores receive raw ROM bytes.
+fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
+    let is_zip = rom
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if is_zip && !is_arcade_path(rom) {
+        let file = std::fs::File::open(rom)?;
+        if let Ok(mut archive) = zip::ZipArchive::new(file) {
+            for i in 0..archive.len() {
+                if let Ok(mut entry) = archive.by_index(i) {
+                    if !entry.is_file() {
+                        continue;
+                    }
+                    let name = entry.name().to_string();
+                    if is_console_rom_ext(&name) {
+                        let mut buf = Vec::with_capacity(entry.size() as usize);
+                        std::io::Read::read_to_end(&mut entry, &mut buf)?;
+                        return Ok(buf);
+                    }
+                }
+            }
+        }
+    }
+    Ok(std::fs::read(rom)?)
 }
