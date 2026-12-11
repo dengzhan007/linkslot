@@ -1141,6 +1141,7 @@
     "web.settings.clockReadonly": "设备正在游戏或同步中，暂时不能校时。",
     "web.settings.clockReadFailed": "读取设备时间失败",
     "web.settings.emulatorTitle": "模拟器",
+    "web.settings.fcSettingsTitle": "FC 模拟器设置",
     "web.settings.fcSpriteLimitLabel": "去掉每扫描线 8 个精灵的限制（FC / fceumm）",
     "web.settings.fcSpriteLimitHint": "默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。",
     "web.settings.fcOn": "已开启",

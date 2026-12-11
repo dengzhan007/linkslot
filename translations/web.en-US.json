@@ -1141,6 +1141,7 @@
     "web.settings.clockReadonly": "The device is in a game or a sync, so the time cannot be set right now.",
     "web.settings.clockReadFailed": "Could not read the device time",
     "web.settings.emulatorTitle": "Emulation",
+    "web.settings.fcSettingsTitle": "FC emulation settings",
     "web.settings.fcSpriteLimitLabel": "Remove the 8-sprites-per-scanline limit (FC / fceumm)",
     "web.settings.fcSpriteLimitHint": "Off by default. With it on, a scanline can show more sprites, which eases flicker; games that layer or hide things with flicker can look wrong, and scenes with more than 64 sprites still lose some. Takes effect when you next launch a game.",
     "web.settings.fcOn": "on",

@@ -563,23 +563,8 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
-        <section class="card">
+        <section class="card" id="emulatorCard" hidden>
         <h2 data-i18n="web.settings.emulatorTitle">模拟器</h2>
-        <form id="webFcSettingsForm">
-          <div class="field">
-            <label class="check">
-              <input id="webFcNoSpriteLimit" type="checkbox">
-              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
-              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webFcSettingsStatus" class="hint" role="status"></p>
-        </form>
         <!-- 只有 4:3 的屏才有这个选择：方屏上没有 4:3 可言，Wide 又不走这套比例。 -->
         <form id="webPictureForm" hidden>
           <div class="field">
@@ -658,6 +643,24 @@
             <div id="maskList" class="net-list"></div>
           </div>
         </div>
+      </section>
+        <section class="card settings-wide" id="fcSettingsCard" hidden>
+        <h2 data-i18n="web.settings.fcSettingsTitle">FC 模拟器设置</h2>
+        <form id="webFcSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFcNoSpriteLimit" type="checkbox">
+              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
+              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webFcSettingsStatus" class="hint" role="status"></p>
+        </form>
       </section>
       </div>
     </div>

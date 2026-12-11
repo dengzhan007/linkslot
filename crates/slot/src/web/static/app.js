@@ -717,6 +717,9 @@
       loadBackdrops();
       loadMasks();
       loadBezel();
+      // FC 的模拟器设置挂在这个页面上（平台子 tab 选 FC 时才显示），
+      // 进来时顺带刷新，掌机上刚改过的值不会显示成旧的。
+      loadWebSettings();
     } else if (wanted === 'network') {
       loadNetworkStatus();
       loadLinkTrust();
@@ -10589,6 +10592,13 @@
       button.textContent = platform;
       host.appendChild(button);
     });
+    renderFcSettingsCard();
+  }
+
+  /// FC 专属的模拟器设置（无精灵限制）：只有平台子 tab 选中 FC 时出现。
+  function renderFcSettingsCard() {
+    var card = $('fcSettingsCard');
+    if (card) card.hidden = platformNow() !== 'FC';
   }
 
   function selectPlatformTab(platform) {
@@ -11420,6 +11430,9 @@
           var canvas = data.canvas || {};
           var fourThree = !!(canvas.width && canvas.height && canvas.width * 3 === canvas.height * 4);
           pictureForm.hidden = !fourThree;
+          // 卡片里现在只剩画面比例，比例不可用时整张卡片一起收起来。
+          var emulatorCard = $('emulatorCard');
+          if (emulatorCard) emulatorCard.hidden = !fourThree;
           if (fourThree && $('webPictureAspect')) {
             $('webPictureAspect').value = data.picture_aspect === '8:7' ? '8:7' : '4:3';
           }
