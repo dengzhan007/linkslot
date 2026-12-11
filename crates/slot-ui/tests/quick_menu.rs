@@ -128,7 +128,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
-        ["快进", "快进声音", "倒带", "震动", "存档设置", "性能模式"]
+        ["性能模式", "快进", "快进声音", "倒带", "震动", "存档设置"]
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -138,13 +138,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
         QuickRow::SYSTEM_SETTINGS.map(|row| row.label(Language::ZhCn)),
         [
             "日期与时间",
+            "自动（随核心）",
             "语言",
             "合盖自动关机",
             "导入整合包",
             "重新扫描游戏库",
             "mod 管理",
             "安装更新",
-            "自动（随核心）",
             "关于",
         ],
         "安装更新 must sit right above 关于"

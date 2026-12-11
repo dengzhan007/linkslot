@@ -458,13 +458,13 @@ impl QuickRow {
     ];
     pub const SYSTEM_SETTINGS: [QuickRow; 9] = [
         QuickRow::DateTime,
+        QuickRow::CpuPerfAuto,
         QuickRow::Language,
         QuickRow::LidTimeout,
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
-        QuickRow::CpuPerfAuto,
         QuickRow::About,
     ];
 
@@ -533,12 +533,12 @@ impl QuickRow {
     ];
 
     pub const GAME: [QuickRow; 6] = [
+        QuickRow::CpuPerfGame,
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
         QuickRow::Rumble,
         QuickRow::SaveSettings,
-        QuickRow::CpuPerfGame,
     ];
 
     pub const SAVES: [QuickRow; 8] = [
@@ -717,7 +717,7 @@ impl QuickRow {
             QuickRow::ThemeDefault | QuickRow::ThemeWarm => 15,
             QuickRow::RomTitle => 6,
             QuickRow::ShelfPrev => 7,
-            QuickRow::FastForward => 8,
+            QuickRow::CpuPerfGame | QuickRow::FastForward => 8,
             QuickRow::Shortcuts => 9,
             QuickRow::ShortcutSaveState => 10,
             QuickRow::ControlUp => 11,
