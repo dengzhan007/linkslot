@@ -1060,8 +1060,14 @@ impl Frontend {
             compositor.delete_texture(tex);
         }
         drop_tex(compositor, &mut self.title_tex);
-        drop_tex(compositor, &mut self.core_board_tex);
-        drop_tex(compositor, &mut self.core_lid_tex);
+        // The board face carries the ROM-name marking, so the full font makes
+        // it stale — but dropping the texture here left the app's cached
+        // `core_board_face` id pointing at a deleted texture (the PCB went
+        // black), and the sync's `core_built` key then skipped the rebuild.
+        // Keep the current textures alive and forget the keys so
+        // `sync_core_picker` uploads the new faces in place.
+        self.core_asked = None;
+        self.core_built = None;
         drop_tex(compositor, &mut self.core_picker_title_tex);
         self.core_picker_title_lang = None;
         for (tex, _, _) in self.front_deck_texs.drain(..) {
