@@ -5888,8 +5888,13 @@ impl App {
         };
         if state.confirm.is_some() {
             match action {
-                Action::GbaDown(Btn::Left) | Action::ShelfLeft => state.move_confirm(-1),
-                Action::GbaDown(Btn::Right) | Action::ShelfRight => state.move_confirm(1),
+                // 对话框的图例写的是「↑↓ 选择」，上下键必须能挪；左右键是
+                // 老路径，保留（横竖都认）。
+                Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Left) | Action::ShelfLeft => {
+                    state.move_confirm(-1)
+                }
+                Action::GbaDown(Btn::Down) | Action::GbaDown(Btn::Right)
+                | Action::ShelfRight => state.move_confirm(1),
                 Action::GbaUp(Btn::A) | Action::Insert => {
                     let choice = state.resolve_confirm();
                     match choice {
@@ -32128,6 +32133,38 @@ mod service_door_tests {
             !matches!(app.phase, Phase::Service { .. }),
             "基板页唯一的行就是关闭服务门，按 A 应当关门"
         );
+    }
+
+    /// 有未保存改动时，确认框的上下键要能挪选中项（图例写的就是「↑↓ 选择」）。
+    #[test]
+    fn the_confirm_dialog_moves_with_up_and_down() {
+        let mut app = door_app();
+        if let Phase::Service { state } = &mut app.phase {
+            state.page = ServicePage::Overview;
+            state.focus = OVERVIEW_AUTO_SAVE_ROW;
+            state.activate();
+            assert!(!state.request_close(), "改动未保存时应当弹确认框");
+            assert_eq!(state.confirm_index(), 0);
+        }
+        app.service_input(Action::GbaDown(Btn::Down));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 1, "↓ 应当到「放弃」");
+        } else {
+            panic!("the door closed on a confirm key press");
+        }
+        app.service_input(Action::GbaDown(Btn::Down));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 2, "↓ 应当到「取消」");
+        }
+        app.service_input(Action::GbaDown(Btn::Up));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 1, "↑ 应当回到「放弃」");
+        }
+        // 左右键是历史路径，仍然可用。
+        app.service_input(Action::GbaDown(Btn::Left));
+        if let Phase::Service { state } = &app.phase {
+            assert_eq!(state.confirm_index(), 0);
+        }
     }
 
     /// 开门/关门都要把"长按 B"的计时清掉：否则回来会立刻进简介框，看着像死机。
