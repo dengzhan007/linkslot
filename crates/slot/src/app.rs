@@ -164,11 +164,14 @@ pub fn machine_picture_rect(
     let fit = match platform {
         Platform::Arcade | Platform::Neogeo => true,
         Platform::Fc | Platform::Sfc | Platform::Md => stretch,
-        Platform::Gba | Platform::Gb | Platform::Gbc => !legacy && stretch,
+        // GBA 在 Wide 上维持整数倍；GB/GBC 的「全屏」在任何画幅都按画面
+        // 铺满高度（Wide 上同样 533×480，不再把补边当画面拉成全屏）。
+        Platform::Gba => !legacy && stretch,
+        Platform::Gb | Platform::Gbc => stretch,
     };
     let (fw, fh) = platform.frame();
     let (pw, ph) = platform.picture();
-    let from_picture = !legacy && stretch && matches!(platform, Platform::Gb | Platform::Gbc);
+    let from_picture = stretch && matches!(platform, Platform::Gb | Platform::Gbc);
     let (fit_w, fit_h) = if from_picture { (pw, ph) } else { (fw, fh) };
     let wanted = if !legacy && stretch && matches!(platform, Platform::Fc | Platform::Sfc | Platform::Md)
     {
@@ -28109,6 +28112,23 @@ mod machine_picture_tests {
         assert!((y - 0.0).abs() < 1e-4 && (h - 480.0).abs() < 1e-4, "{x},{y} {w}x{h}");
         assert!((w - 480.0 * 256.0 / 224.0).abs() < 0.01, "width is {w}");
         assert!((x - (720.0 - w) / 2.0).abs() < 0.01, "left margin is {x}");
+        // GB / GBC 在 720×480 上也按画面 160×144 铺满高度：533×480，上下
+        // 顶边、左右各留约 93（不是整帧 240×160 拉出来的全屏）。
+        for platform in [Platform::Gb, Platform::Gbc] {
+            let (x, y, w, h) = machine_picture_rect(Canvas::WIDE, platform, crt);
+            assert!(
+                (y - 0.0).abs() < 1e-4 && (h - 480.0).abs() < 1e-4,
+                "{platform:?}: {x},{y} {w}x{h}"
+            );
+            assert!(
+                (w - 480.0 * 160.0 / 144.0).abs() < 0.01,
+                "{platform:?} width is {w}"
+            );
+            assert!(
+                (x - (720.0 - w) / 2.0).abs() < 0.01,
+                "{platform:?} left margin is {x}"
+            );
+        }
     }
 
     /// 矩形必须落在画布内（Web 端直接拿它画虚线）。
