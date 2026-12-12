@@ -277,12 +277,22 @@
       </div>
       <div class="file-breadcrumb" id="fileBreadcrumb"></div>
       <p class="muted small" id="fileSummary" data-i18n="web.common.reading">正在读取…</p>
+      <div class="file-batch-bar" id="fileBatchBar" hidden>
+        <span class="file-batch-count" id="fileBatchCount">已选 0 项</span>
+        <div class="file-batch-actions">
+          <button class="btn ghost small" type="button" id="fileBatchDownload" data-i18n="web.files.batchDownload">下载</button>
+          <button class="btn ghost small" type="button" id="fileBatchCopy" data-i18n="web.files.batchCopy">复制路径</button>
+          <button class="btn ghost small" type="button" id="fileBatchMove" data-file-write data-i18n="web.files.batchMove">移动到…</button>
+          <button class="btn danger small" type="button" id="fileBatchDelete" data-file-write data-i18n="web.files.batchDelete">删除</button>
+          <button class="btn ghost small" type="button" id="fileBatchClear" data-i18n="web.files.clearSelection">取消选择</button>
+        </div>
+      </div>
       <input id="fileUploadInput" type="file" multiple hidden>
       <div class="file-list-wrap">
         <table class="file-table file-table-main">
-          <thead><tr><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
+          <thead><tr><th class="file-check-col"><input id="fileSelectAll" type="checkbox" aria-label="全选" data-i18n-aria="web.files.selectAll"></th><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
           <tbody id="fileList">
-            <tr><td colspan="4" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
+            <tr><td colspan="5" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
           </tbody>
         </table>
       </div>

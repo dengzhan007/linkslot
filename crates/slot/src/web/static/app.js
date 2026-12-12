@@ -30,6 +30,8 @@
     filesSort: 'name',
     fileMove: null,
     fileAction: null,
+    fileSelected: {},
+    fileLastSelected: null,
     status: null,
     overviewRomsCount: null,
     overviewPlatforms: null,
@@ -6919,9 +6921,24 @@
   }
 
   function loadFiles(path) {
-    var target = path === undefined ? (state.files ? state.files.path : '') : path;
+    var prevPath = state.files ? (state.files.path || '') : '';
+    var target = path === undefined ? prevPath : path;
     return api('/api/files?path=' + encodePath(target || ''))
       .then(function (data) {
+        var nextPath = (data && data.path) || '';
+        if (nextPath !== prevPath) {
+          state.fileSelected = {};
+          state.fileLastSelected = null;
+        } else {
+          var existing = {};
+          var entries = (data && data.entries) || [];
+          for (var i = 0; i < entries.length; i += 1) existing[entries[i].path] = true;
+          var kept = {};
+          Object.keys(state.fileSelected || {}).forEach(function (k) {
+            if (existing[k]) kept[k] = true;
+          });
+          state.fileSelected = kept;
+        }
         state.files = data;
         renderFiles();
       })
@@ -6929,7 +6946,7 @@
         var list = $('fileList');
         if (list) {
           list.innerHTML =
-            '<tr><td colspan="4" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
+            '<tr><td colspan="5" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
         }
         if ($('fileSummary')) $('fileSummary').textContent = t('web.overview.read_failed');
         showError(error, t('web.error.files_read'));
@@ -7009,7 +7026,8 @@
         ? t('web.files.none_match')
         : t('web.files.empty');
       root.innerHTML =
-        '<tr><td colspan="4" class="empty">' + esc(emptyText) + '</td></tr>';
+        '<tr><td colspan="5" class="empty">' + esc(emptyText) + '</td></tr>';
+      syncFileBatchBar(entries);
       applyWritable();
       return;
     }
@@ -7042,10 +7060,21 @@
         esc(entry.path) +
         '" title="' + esc(t('web.files.more')) + '" aria-label="' + esc(t('web.files.more')) +
         '">⋯</button>';
+      var checked = !!(state.fileSelected && state.fileSelected[entry.path]);
+      var rowClass = (entry.is_dir ? 'is-dir' : '') + (checked ? ' is-selected' : '');
       html +=
         '<tr class="' +
-        (entry.is_dir ? 'is-dir' : '') +
+        rowClass.trim() +
+        '" data-file-row="' +
+        esc(entry.path) +
         '">' +
+        '<td class="file-check-col"><input class="file-check" type="checkbox" data-file-select="' +
+        esc(entry.path) +
+        '"' +
+        (checked ? ' checked' : '') +
+        ' aria-label="' +
+        esc(t('web.files.selectItem', { name: entry.name })) +
+        '"></td>' +
         '<td><button class="file-open" type="button" data-file-open="' +
         esc(entry.path) +
         '"><span class="file-icon">' +
@@ -7065,7 +7094,94 @@
         '</tr>';
     }
     root.innerHTML = html;
+    syncFileBatchBar(entries);
     applyWritable();
+  }
+
+  function visibleFileEntries() {
+    var all = (state.files && state.files.entries) || [];
+    return sortedFileEntries(all.filter(fileEntryMatches));
+  }
+
+  function selectedFileEntries() {
+    var all = (state.files && state.files.entries) || [];
+    var selected = state.fileSelected || {};
+    var result = [];
+    for (var i = 0; i < all.length; i += 1) {
+      if (selected[all[i].path]) result.push(all[i]);
+    }
+    return result;
+  }
+
+  function syncFileBatchBar(visible) {
+    var entries = visible || visibleFileEntries();
+    var selected = selectedFileEntries();
+    var bar = $('fileBatchBar');
+    if (bar) bar.hidden = selected.length === 0;
+    var countEl = $('fileBatchCount');
+    if (countEl) countEl.textContent = t('web.files.selectedCount', { count: selected.length });
+    var dlBtn = $('fileBatchDownload');
+    if (dlBtn) {
+      var hasFile = selected.some(function (e) { return !e.is_dir; });
+      dlBtn.disabled = !hasFile || state.filesBusy;
+    }
+    var selectAll = $('fileSelectAll');
+    if (selectAll) {
+      var visibleSelected = 0;
+      for (var i = 0; i < entries.length; i += 1) {
+        if (state.fileSelected && state.fileSelected[entries[i].path]) visibleSelected += 1;
+      }
+      selectAll.disabled = entries.length === 0;
+      selectAll.checked = entries.length > 0 && visibleSelected === entries.length;
+      selectAll.indeterminate = visibleSelected > 0 && visibleSelected < entries.length;
+    }
+  }
+
+  function clearFileSelection() {
+    state.fileSelected = {};
+    state.fileLastSelected = null;
+    renderFiles();
+  }
+
+  function toggleFileSelection(path, checked, shiftKey) {
+    if (!state.fileSelected) state.fileSelected = {};
+    var entries = visibleFileEntries();
+    if (shiftKey && state.fileLastSelected && state.fileLastSelected !== path) {
+      var start = -1;
+      var end = -1;
+      for (var i = 0; i < entries.length; i += 1) {
+        if (entries[i].path === state.fileLastSelected) start = i;
+        if (entries[i].path === path) end = i;
+      }
+      if (start >= 0 && end >= 0) {
+        var lo = Math.min(start, end);
+        var hi = Math.max(start, end);
+        for (var j = lo; j <= hi; j += 1) {
+          if (checked) state.fileSelected[entries[j].path] = true;
+          else delete state.fileSelected[entries[j].path];
+        }
+        state.fileLastSelected = path;
+        renderFiles();
+        return;
+      }
+    }
+    if (checked) state.fileSelected[path] = true;
+    else delete state.fileSelected[path];
+    state.fileLastSelected = path;
+    var row = $('fileList') && $('fileList').querySelector('tr[data-file-row="' + CSS.escape(path) + '"]');
+    if (row) row.classList.toggle('is-selected', !!checked);
+    syncFileBatchBar(entries);
+  }
+
+  function toggleSelectAllFiles(checked) {
+    if (!state.fileSelected) state.fileSelected = {};
+    var entries = visibleFileEntries();
+    for (var i = 0; i < entries.length; i += 1) {
+      if (checked) state.fileSelected[entries[i].path] = true;
+      else delete state.fileSelected[entries[i].path];
+    }
+    state.fileLastSelected = null;
+    renderFiles();
   }
 
   function downloadBrowserFile(path) {
@@ -7189,9 +7305,15 @@
   function moveIsInvalid() {
     var move = state.fileMove;
     if (!move) return true;
-    if (move.dir === moveSourceParent(move.path)) return true;
-    if (move.isDir && (move.dir === move.path || move.dir.indexOf(move.path + '/') === 0)) {
-      return true;
+    var items = move.items && move.items.length
+      ? move.items
+      : [{ path: move.path, isDir: move.isDir }];
+    for (var i = 0; i < items.length; i += 1) {
+      var item = items[i];
+      if (move.dir === moveSourceParent(item.path)) return true;
+      if (item.isDir && (move.dir === item.path || move.dir.indexOf(item.path + '/') === 0)) {
+        return true;
+      }
     }
     return false;
   }
@@ -7304,6 +7426,31 @@
     state.fileMove = null;
   }
 
+  function openBatchMoveDialog() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    state.fileMove = {
+      path: items[0].path,
+      name: items[0].name,
+      isDir: !!items[0].is_dir,
+      items: items.map(function (e) { return { path: e.path, name: e.name, isDir: !!e.is_dir }; }),
+      dir: '',
+      parent: null
+    };
+    $('fileMoveSource').textContent = items.length === 1
+      ? t('web.files.moveSource', { name: items[0].name })
+      : t('web.files.batchMoveSource', { count: items.length });
+    $('fileMoveHint').textContent = '';
+    $('fileMoveConfirm').disabled = true;
+    var dialog = $('fileMoveDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    loadMoveDir((state.files && state.files.path) || '');
+  }
+
   function confirmMove() {
     var move = state.fileMove;
     if (!move || moveIsInvalid()) return;
@@ -7313,16 +7460,54 @@
     }
     var button = $('fileMoveConfirm');
     if (button) button.disabled = true;
-    apiWrite('/api/files/move', { path: move.path, dest: move.dir })
-      .then(function () {
-        toast(t('web.files.moved'), 'ok');
-        closeMoveDialog();
-        loadFiles();
-      })
-      .catch(function (error) {
-        showError(error, t('web.error.move_failed'));
-        if (button) button.disabled = moveIsInvalid() || !isWritable();
+    var items = move.items && move.items.length
+      ? move.items
+      : [{ path: move.path, name: move.name, isDir: move.isDir }];
+    if (items.length === 1) {
+      apiWrite('/api/files/move', { path: items[0].path, dest: move.dir })
+        .then(function () {
+          if (state.fileSelected) delete state.fileSelected[items[0].path];
+          toast(t('web.files.moved'), 'ok');
+          closeMoveDialog();
+          loadFiles();
+        })
+        .catch(function (error) {
+          showError(error, t('web.error.move_failed'));
+          if (button) button.disabled = moveIsInvalid() || !isWritable();
+        });
+      return;
+    }
+    state.filesBusy = true;
+    applyWritable();
+    var done = 0;
+    var failed = 0;
+    var lastError = null;
+    var chain = Promise.resolve();
+    items.forEach(function (item) {
+      chain = chain.then(function () {
+        return apiWrite('/api/files/move', { path: item.path, dest: move.dir })
+          .then(function () {
+            done += 1;
+            if (state.fileSelected) delete state.fileSelected[item.path];
+          })
+          .catch(function (err) {
+            failed += 1;
+            lastError = err;
+          });
       });
+    });
+    chain.then(function () {
+      state.filesBusy = false;
+      closeMoveDialog();
+      if (failed === 0) {
+        toast(t('web.files.batchMoved', { count: done }), 'ok');
+      } else if (done > 0) {
+        toast(t('web.files.batchMovePartial', { done: done, total: items.length, failed: failed }), 'warn');
+      } else {
+        showError(lastError, t('web.error.move_failed'));
+      }
+      loadFiles();
+    });
   }
 
   function openFileAction(path) {
@@ -7403,6 +7588,76 @@
       .catch(function (error) {
         showError(error, t('web.error.delete_failed'));
       });
+  }
+
+  function downloadSelectedFiles() {
+    var files = selectedFileEntries().filter(function (e) { return !e.is_dir; });
+    if (!files.length) {
+      toast(t('web.files.batchDownloadNone'), 'warn');
+      return;
+    }
+    files.forEach(function (entry, idx) {
+      window.setTimeout(function () {
+        downloadBrowserFile(entry.path);
+      }, idx * 180);
+    });
+  }
+
+  function copySelectedFilePaths() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    var text = items.map(function (e) { return e.path; }).join('\n');
+    copyPlainText(text)
+      .then(function () {
+        toast(t('web.files.batchCopied', { count: items.length }), 'ok');
+      })
+      .catch(function () {
+        toast(t('web.files.copyFailed'), 'warn');
+      });
+  }
+
+  function deleteSelectedFiles() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_delete'), 'warn');
+      return;
+    }
+    var hasDir = items.some(function (e) { return !!e.is_dir; });
+    var message = hasDir
+      ? t('web.files.batchDeleteConfirmDir', { count: items.length })
+      : t('web.files.batchDeleteConfirm', { count: items.length });
+    if (!window.confirm(message)) return;
+    state.filesBusy = true;
+    applyWritable();
+    var done = 0;
+    var failed = 0;
+    var lastError = null;
+    var chain = Promise.resolve();
+    items.forEach(function (entry) {
+      chain = chain.then(function () {
+        return apiWrite('/api/files/delete', { path: entry.path, recursive: !!entry.is_dir })
+          .then(function () {
+            done += 1;
+            if (state.fileSelected) delete state.fileSelected[entry.path];
+          })
+          .catch(function (err) {
+            failed += 1;
+            lastError = err;
+          });
+      });
+    });
+    chain.then(function () {
+      state.filesBusy = false;
+      if (failed === 0) {
+        toast(t('web.files.batchDeleted', { count: done }), 'ok');
+      } else if (done > 0) {
+        toast(t('web.files.batchDeletePartial', { done: done, total: items.length, failed: failed }), 'warn');
+      } else {
+        showError(lastError, t('web.error.delete_failed'));
+      }
+      loadFiles();
+    });
   }
 
   function createBrowserFolder() {
@@ -7517,6 +7772,11 @@
 
   function bindFileBrowser() {
     $('fileList').addEventListener('click', function (event) {
+      var check = event.target.closest('[data-file-select]');
+      if (check) {
+        toggleFileSelection(check.getAttribute('data-file-select'), check.checked, !!event.shiftKey);
+        return;
+      }
       var target = event.target.closest('[data-file-open],[data-file-download],[data-file-menu]');
       if (!target) return;
       var open = target.getAttribute('data-file-open');
@@ -7548,6 +7808,16 @@
       state.filesSort = this.value;
       renderFiles();
     });
+    if ($('fileSelectAll')) {
+      $('fileSelectAll').addEventListener('change', function () {
+        toggleSelectAllFiles(this.checked);
+      });
+    }
+    if ($('fileBatchDownload')) $('fileBatchDownload').addEventListener('click', downloadSelectedFiles);
+    if ($('fileBatchCopy')) $('fileBatchCopy').addEventListener('click', copySelectedFilePaths);
+    if ($('fileBatchMove')) $('fileBatchMove').addEventListener('click', openBatchMoveDialog);
+    if ($('fileBatchDelete')) $('fileBatchDelete').addEventListener('click', deleteSelectedFiles);
+    if ($('fileBatchClear')) $('fileBatchClear').addEventListener('click', clearFileSelection);
     $('fileNewFolder').addEventListener('click', createBrowserFolder);
     $('fileUpload').addEventListener('click', function () {
       if (!isWritable()) {

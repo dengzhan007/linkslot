@@ -1192,6 +1192,24 @@
     "web.common.search": "Search",
     "web.common.clearSearch": "Clear search",
     "web.about.packsKindPlatform": "Platform",
-    "web.about.packsFilterPlatform": "Platforms"
+    "web.about.packsFilterPlatform": "Platforms",
+    "web.files.selectAll": "Select all",
+    "web.files.selectItem": "Select {name}",
+    "web.files.selectedCount": "{count} selected",
+    "web.files.clearSelection": "Clear",
+    "web.files.batchDownload": "Download",
+    "web.files.batchCopy": "Copy paths",
+    "web.files.batchMove": "Move to...",
+    "web.files.batchDelete": "Delete",
+    "web.files.batchMoveSource": "Moving {count} selected items",
+    "web.files.batchMoved": "Moved {count} items",
+    "web.files.batchMovePartial": "Moved {done}/{total} items ({failed} failed)",
+    "web.files.batchDeleteConfirm": "Delete {count} selected items? This cannot be undone.",
+    "web.files.batchDeleteConfirmDir": "Delete {count} selected items (including folders and all contents inside)? This cannot be undone.",
+    "web.files.batchDeleted": "Deleted {count} items",
+    "web.files.batchDeletePartial": "Deleted {done}/{total} items ({failed} failed)",
+    "web.files.batchDownloadNone": "No downloadable files selected (folders cannot be downloaded directly).",
+    "web.files.batchCopied": "Copied {count} paths",
+    "web.files.readonly_delete": "Device is busy; cannot delete files right now."
   }
 }
