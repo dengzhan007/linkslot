@@ -2646,6 +2646,7 @@ pub struct App {
     quick_version_faces: Option<[(TexId, u32, u32); 2]>,
     about_face: Option<TexId>,
     wallpaper: Option<TexId>,
+    wallpaper_vignette_face: Option<TexId>,
     wallpaper_parallax: bool,
     wallpaper_vignette: bool,
     /// The active machine's screen overlay, once the frontend has uploaded
@@ -3632,6 +3633,7 @@ impl App {
             quick_version_faces: None,
             about_face: None,
             wallpaper: None,
+            wallpaper_vignette_face: None,
             wallpaper_parallax: true,
             wallpaper_vignette: true,
             fc_mask_face: None,
@@ -7372,6 +7374,10 @@ impl App {
         self.wallpaper = Some(face);
     }
 
+    pub fn set_wallpaper_vignette_face(&mut self, face: TexId) {
+        self.wallpaper_vignette_face = Some(face);
+    }
+
     /// The frontend owns the active mask texture; the app only decides when
     /// to draw it. Only one machine can be running, so one face is enough.
     pub fn set_mask_face(&mut self, face: Option<TexId>) {
@@ -7633,6 +7639,18 @@ impl App {
             self.wallpaper_parallax = effects.parallax;
             self.wallpaper_vignette = effects.vignette;
         }
+    }
+
+    fn poll_web_wallpaper_effects(&mut self) {
+        if let Some(web) = self.web.as_ref() {
+            let effects = web.wallpaper_effects();
+            self.wallpaper_parallax = effects.parallax;
+            self.wallpaper_vignette = effects.vignette;
+        }
+    }
+
+    fn active_wallpaper_vignette(&self) -> Option<TexId> {
+        self.wallpaper_vignette.then_some(self.wallpaper_vignette_face).flatten()
     }
 
     fn shelf_backdrop_parallax(&self) -> f32 {
@@ -16599,6 +16617,7 @@ impl App {
     pub(crate) fn stop_web(&mut self) {
         // Do not lose a clock request queued in the last frame before closing.
         self.poll_web_clock();
+        self.poll_web_wallpaper_effects();
         let library_changed = self
             .web
             .as_ref()
@@ -18013,6 +18032,7 @@ impl App {
         self.poll_web_start();
         if self.web.is_some() {
             self.poll_web_clock();
+            self.poll_web_wallpaper_effects();
         }
         self.poll_wifi_power();
         self.poll_boot_mods();
@@ -18766,7 +18786,7 @@ impl App {
                         kind,
                         self.collection_overlay(kind),
                         self.shelf_backdrop_parallax(),
-                        self.wallpaper_vignette,
+                        self.active_wallpaper_vignette(),
                         out,
                     ),
                     None => self.draw_flat_shelf_ground(out),
@@ -18990,7 +19010,7 @@ impl App {
                         kind,
                         self.collection_overlay(kind),
                         self.shelf_backdrop_parallax(),
-                        self.wallpaper_vignette,
+                        self.active_wallpaper_vignette(),
                         out,
                     );
                     self.shelf()
@@ -19008,7 +19028,7 @@ impl App {
                     kind,
                     self.collection_overlay(kind),
                     self.shelf_backdrop_parallax(),
-                    self.wallpaper_vignette,
+                    self.active_wallpaper_vignette(),
                     out,
                 );
                 self.shelf()

@@ -103,6 +103,8 @@ pub(crate) struct Shared {
     pub(crate) collection_upload: Arc<Mutex<Option<crate::collection::Upload>>>,
     /// Largest request body accepted by the HTTP layer, in bytes.
     pub(crate) upload_limit: AtomicUsize,
+    pub(crate) wallpaper_parallax: AtomicBool,
+    pub(crate) wallpaper_vignette: AtomicBool,
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
@@ -127,6 +129,7 @@ pub(crate) struct Shared {
 impl Shared {
     fn new(root: PathBuf, ip: &str, port: u16, canvas: (u32, u32)) -> Arc<Shared> {
         let upload_limit = settings::upload_bytes(&root);
+        let wp_effects = settings::wallpaper_effects(&root);
         Arc::new(Shared {
             root,
             writable: AtomicBool::new(true),
@@ -147,6 +150,8 @@ impl Shared {
             collection_cancel: Arc::new(AtomicBool::new(false)),
             collection_upload: Arc::new(Mutex::new(None)),
             upload_limit: AtomicUsize::new(upload_limit),
+            wallpaper_parallax: AtomicBool::new(wp_effects.parallax),
+            wallpaper_vignette: AtomicBool::new(wp_effects.vignette),
             library_generation: Arc::new(AtomicU64::new(1)),
             library_cache: Mutex::new(None),
             network_cache: Mutex::new(None),
@@ -184,6 +189,18 @@ impl Shared {
 
     pub(crate) fn set_upload_limit(&self, bytes: usize) {
         self.upload_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn wallpaper_effects(&self) -> settings::WallpaperEffects {
+        settings::WallpaperEffects {
+            parallax: self.wallpaper_parallax.load(Ordering::Relaxed),
+            vignette: self.wallpaper_vignette.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn set_wallpaper_effects(&self, effects: settings::WallpaperEffects) {
+        self.wallpaper_parallax.store(effects.parallax, Ordering::Relaxed);
+        self.wallpaper_vignette.store(effects.vignette, Ordering::Relaxed);
     }
 }
 
@@ -314,6 +331,10 @@ impl WebServer {
 
     /// Take a pending `POST /api/clock` request.  The app applies it with its
     /// live `Power` and `SlotState`, then persists the offset itself.
+    pub fn wallpaper_effects(&self) -> settings::WallpaperEffects {
+        self.shared.wallpaper_effects()
+    }
+
     pub fn take_clock_request(&self) -> Option<(i64, i16)> {
         self.shared
             .clock_request

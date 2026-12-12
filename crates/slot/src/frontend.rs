@@ -1279,6 +1279,9 @@ impl Frontend {
         let backdrop = slot_ui::shelf_backdrop_face();
         let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
         self.session.app_mut().set_shelf_backdrop(backdrop);
+        let vignette = slot_ui::wallpaper_vignette_face();
+        let vignette = compositor.create_texture(vignette.w, vignette.h, &vignette.rgba);
+        self.session.app_mut().set_wallpaper_vignette_face(vignette);
         crate::boot_time::mark("boot faces: backdrop");
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);

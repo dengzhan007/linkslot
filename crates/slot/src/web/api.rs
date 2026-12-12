@@ -774,6 +774,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             }
             super::settings::write_wallpaper_effects(&shared.root, effects)
                 .map_err(|error| Response::error(400, error))?;
+            shared.set_wallpaper_effects(effects);
         }
         let effects = super::settings::wallpaper_effects(&shared.root);
         Ok(Response::json(
