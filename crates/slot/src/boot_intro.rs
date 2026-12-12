@@ -163,10 +163,27 @@ pub fn bios_present(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Output WAV sample rate (matches H700 codec native rate, avoiding slow-motion
+/// playback when ALSA or mGBA sample rates mismatch).
+const WAV_SAMPLE_RATE: u32 = 48_000;
+
 pub fn cache_ready(root: &Path) -> bool {
-    fs::metadata(root.join(ANIM_REL))
+    let anim_ok = fs::metadata(root.join(ANIM_REL))
         .map(|m| m.is_file() && m.len() >= 20)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !anim_ok {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(root.join(WAV_REL)) else {
+        return false;
+    };
+    let mut hdr = [0u8; 28];
+    if std::io::Read::read_exact(&mut f, &mut hdr).is_err() {
+        return false;
+    }
+    &hdr[0..4] == b"RIFF"
+        && &hdr[8..12] == b"WAVE"
+        && u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]) == WAV_SAMPLE_RATE
 }
 
 pub fn save_bios(root: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -306,6 +323,41 @@ pub fn rle_encode_rgb565(pixels: &[u16], out: &mut Vec<u8>) {
     }
 }
 
+/// Resample interleaved stereo 16-bit PCM to an exact target stereo frame count
+/// using linear interpolation so audio always matches the 60 fps video duration
+/// at `WAV_SAMPLE_RATE` (48 kHz) regardless of the core's internal sample rate.
+pub fn resample_stereo_i16(samples: &[i16], target_frames: usize) -> Vec<i16> {
+    let in_frames = samples.len() / 2;
+    if in_frames == 0 || target_frames == 0 {
+        return Vec::new();
+    }
+    if in_frames == target_frames {
+        return samples[..in_frames * 2].to_vec();
+    }
+    let mut out = Vec::with_capacity(target_frames * 2);
+    let max_idx = (in_frames - 1) as f64;
+    let scale = if target_frames > 1 {
+        max_idx / (target_frames - 1) as f64
+    } else {
+        0.0
+    };
+    for i in 0..target_frames {
+        let pos = i as f64 * scale;
+        let idx = (pos.floor() as usize).min(in_frames - 1);
+        let next = (idx + 1).min(in_frames - 1);
+        let frac = pos - idx as f64;
+        let l0 = samples[idx * 2] as f64;
+        let r0 = samples[idx * 2 + 1] as f64;
+        let l1 = samples[next * 2] as f64;
+        let r1 = samples[next * 2 + 1] as f64;
+        let l = (l0 + (l1 - l0) * frac).round().clamp(-32768.0, 32767.0) as i16;
+        let r = (r0 + (r1 - r0) * frac).round().clamp(-32768.0, 32767.0) as i16;
+        out.push(l);
+        out.push(r);
+    }
+    out
+}
+
 pub fn encode_wav_stereo_i16(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
     let data_bytes = (samples.len() * 2) as u32;
     let byte_rate = sample_rate * 4;
@@ -409,7 +461,9 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool) -> Result<BakeStats, String> {
     drop(core);
     let _ = fs::remove_dir_all(&tmp_dir);
 
-    let wav = encode_wav_stereo_i16(sample_rate, &pcm);
+    let target_frames = ((WAV_SAMPLE_RATE as f64) * (CAPTURE_FRAMES as f64) / 60.0).round() as usize;
+    let resampled = resample_stereo_i16(&pcm, target_frames);
+    let wav = encode_wav_stereo_i16(WAV_SAMPLE_RATE, &resampled);
 
     let anim_path = root.join(ANIM_REL);
     let wav_path = root.join(WAV_REL);

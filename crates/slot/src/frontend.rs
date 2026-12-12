@@ -3196,6 +3196,7 @@ impl Frontend {
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
         if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
+            compositor.draw_list(&self.draws);
             return;
         }
         // The whole top notification stack (alarm, notice, toast, control bar)
