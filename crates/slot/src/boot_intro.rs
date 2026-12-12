@@ -31,12 +31,18 @@ pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
 pub const GBA_BIOS_LEN: usize = 16 * 1024;
 /// Default fixed volume when `volume_mode = fixed`.
 pub const DEFAULT_FIXED_VOLUME: u8 = 50;
-/// ~2.77 s at 60 fps: exact GBA BIOS video handoff right as the logo finishes
-/// fading to white, without lingering on a static white screen.
-const VIDEO_FRAMES: u16 = 166;
+/// Minimum frame index before checking for the BIOS fade-to-white completion
+/// (avoids false triggers on the initial blank frames at boot).
+const MIN_VIDEO_FRAMES: u16 = 160;
+/// Fallback cap for video capture if the BIOS never fades to a uniform screen
+/// (e.g., `nintendo = false`, where the BIOS halts on the logo).
+const MAX_VIDEO_FRAMES: u16 = 220;
 /// ~4.25 s at 60 fps: full audio capture so the chime decays naturally to
 /// silence while the shelf or resumed game is already on screen.
 const AUDIO_FRAMES: u16 = 255;
+/// SBAN header flags for current format (auto-detected fade-end video + 255f
+/// audio + fixed `mgba_color_correction = "GBA"`).
+const SBAN_FLAGS_CURRENT: u32 = 2;
 /// First 8 bytes of the 156-byte GBA cartridge header logo (0x04..0xA0), used
 /// only to locate the user's own copy inside `BIOS/gba_bios.bin` or a local ROM.
 const LOGO_PREFIX: [u8; 8] = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
@@ -391,10 +397,13 @@ pub fn cache_ready(root: &Path) -> bool {
     if std::io::Read::read_exact(&mut af, &mut ahdr).is_err() {
         return false;
     }
+    let frame_count = u16::from_le_bytes([ahdr[12], ahdr[13]]);
+    let flags = u32::from_le_bytes([ahdr[16], ahdr[17], ahdr[18], ahdr[19]]);
     if &ahdr[0..4] != b"SBAN"
         || u16::from_le_bytes([ahdr[4], ahdr[5]]) != 1
-        || u16::from_le_bytes([ahdr[12], ahdr[13]]) != VIDEO_FRAMES
-        || (u32::from_le_bytes([ahdr[16], ahdr[17], ahdr[18], ahdr[19]]) & 1) == 0
+        || frame_count < MIN_VIDEO_FRAMES
+        || frame_count > MAX_VIDEO_FRAMES
+        || flags != SBAN_FLAGS_CURRENT
     {
         return false;
     }
@@ -513,6 +522,13 @@ fn build_intro_rom(logo: Option<&[u8]>) -> Vec<u8> {
     // pure white and silenced sound before branching here.
     rom[0xc0..0xc4].copy_from_slice(&0xeafffffeu32.to_le_bytes());
     rom
+}
+
+fn is_uniform_frame(pixels: &[u16]) -> bool {
+    let Some(&first) = pixels.first() else {
+        return true;
+    };
+    pixels.iter().all(|&p| p == first)
 }
 
 fn xrgb8888_to_rgb565(frame: &[u8], out: &mut Vec<u16>) {
@@ -678,26 +694,44 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
     anim.extend_from_slice(&w.to_le_bytes());
     anim.extend_from_slice(&h.to_le_bytes());
     anim.extend_from_slice(&60u16.to_le_bytes()); // fps_num
-    anim.extend_from_slice(&VIDEO_FRAMES.to_le_bytes());
+    anim.extend_from_slice(&0u16.to_le_bytes()); // frame_count (patched below)
     anim.extend_from_slice(&0u16.to_le_bytes()); // audio_delay_frames
-    anim.extend_from_slice(&1u32.to_le_bytes()); // flags: bit0 = split video/audio + fixed color_correction
+    anim.extend_from_slice(&SBAN_FLAGS_CURRENT.to_le_bytes());
 
     let mut rgb565 = Vec::with_capacity((GBA_W * GBA_H) as usize);
     let mut rle = Vec::with_capacity((GBA_W * GBA_H) as usize);
     let mut pcm = Vec::<i16>::with_capacity(sample_rate as usize * 6);
+    let mut seen_non_uniform = false;
+    let mut video_done = false;
+    let mut video_frames: u16 = 0;
 
     for frame_idx in 0..AUDIO_FRAMES {
         core.run_frame(ButtonMask::default());
-        if frame_idx < VIDEO_FRAMES {
+        if !video_done {
             let frame = core.video_xrgb8888();
             xrgb8888_to_rgb565(frame, &mut rgb565);
-            rle.clear();
-            rle_encode_rgb565(&rgb565, &mut rle);
-            anim.extend_from_slice(&(rle.len() as u32).to_le_bytes());
-            anim.extend_from_slice(&rle);
+            let uniform = is_uniform_frame(&rgb565);
+            if !uniform {
+                seen_non_uniform = true;
+            }
+            // Stop video the instant the BIOS finishes fading the logo back to
+            // a uniform (white) screen, while keeping audio rolling to 255f.
+            if seen_non_uniform && frame_idx >= MIN_VIDEO_FRAMES && uniform {
+                video_done = true;
+            } else {
+                rle.clear();
+                rle_encode_rgb565(&rgb565, &mut rle);
+                anim.extend_from_slice(&(rle.len() as u32).to_le_bytes());
+                anim.extend_from_slice(&rle);
+                video_frames += 1;
+                if video_frames >= MAX_VIDEO_FRAMES {
+                    video_done = true;
+                }
+            }
         }
         pcm.extend_from_slice(&core.take_audio());
     }
+    anim[12..14].copy_from_slice(&video_frames.to_le_bytes());
 
     drop(core);
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -726,7 +760,7 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
         .map_err(|e| format!("写入 gba_boot.wav 失败：{e}"))?;
 
     Ok(BakeStats {
-        frames: VIDEO_FRAMES,
+        frames: video_frames,
         anim_bytes: anim.len(),
         wav_bytes: wav.len(),
     })
@@ -830,5 +864,14 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(wav.len(), 44 + 8);
+    }
+
+    #[test]
+    fn uniform_frame_detection() {
+        assert!(is_uniform_frame(&[]));
+        assert!(is_uniform_frame(&[0xFFFF; 16]));
+        let mut mixed = vec![0xFFFF; 16];
+        mixed[7] = 0x1234;
+        assert!(!is_uniform_frame(&mixed));
     }
 }
