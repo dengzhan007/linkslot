@@ -4072,7 +4072,7 @@ impl App {
         if self.folder_mode {
             self.state.folder_path = self.current_group_path();
         }
-        self.persist();
+        self.persist_soon();
     }
 
     fn shelf(&self) -> &Shelf {
@@ -6882,7 +6882,7 @@ impl App {
     fn remember_played(&mut self, platform: Platform, stem: &str) {
         self.state.played(platform, stem);
         self.restock_recents();
-        self.persist();
+        self.persist_soon();
     }
 
     fn seat_of(&self, stem: &str, platform: Option<Platform>) -> Option<(usize, usize)> {
