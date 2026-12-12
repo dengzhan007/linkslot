@@ -7857,6 +7857,15 @@ impl App {
             .or_else(|| self.library.iter().find(|c| c.stem == *stem))
     }
 
+    /// The ROM path currently under the shelf cursor (only on `Phase::Shelf`),
+    /// used by the device loop to warm the OS page cache once the cursor rests.
+    pub fn focused_shelf_rom(&self) -> Option<&Path> {
+        matches!(self.phase, Phase::Shelf)
+            .then(|| self.shelf().carts.get(self.shelf().index))
+            .flatten()
+            .map(|c| c.rom.as_path())
+    }
+
     pub fn single_cart(&self) -> bool {
         self.carts().count() == 1
     }

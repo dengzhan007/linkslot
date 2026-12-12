@@ -230,6 +230,7 @@ pub fn run() {
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
+    let mut rom_warmer = slot::rom_warm::RomWarmer::spawn();
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
     // 首帧上屏后短暂保持 Max（最多 3 s，待完整字体与开机后台收尾完成再切回目标档），
@@ -382,10 +383,14 @@ pub fn run() {
             }
         }
         if full_face.is_none()
+            && ui_frame
             && !frontend.app().is_inserting()
-            && boot_boost_until.is_some_and(|until| Instant::now() >= until)
+            && boot_boost_until.is_none()
         {
             full_face = Some(slot::font_load::FullFace::spawn(&root));
+        }
+        if deferred_faces {
+            rom_warmer.set_focus(frontend.app().focused_shelf_rom());
         }
         if full_face.as_ref().is_some_and(|face| face.take_done()) {
             full_font_ready = true;
