@@ -16,3 +16,9 @@ card/**/*.sh text eol=lf
 # with CRLF on one machine does not turn a 7-line changelog entry into a
 # 6000-line diff on everyone else.
 *.md text eol=lf
+
+# crates/slot/src/app.rs is committed as CRLF upstream (the golden faces and the
+# upstream history are baked around it), so store it byte for byte: with
+# core.autocrlf=true a plain "git add" would rewrite all 33k lines to LF and every
+# merge against test turns into a whole-file conflict.
+crates/slot/src/app.rs -text
