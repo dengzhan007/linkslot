@@ -1,5 +1,5 @@
 use slot_input::{Action, Btn, Gestures, RawEvent};
-use slot_store::{ButtonLayout as Layout, SlotState, read_slot_state, write_slot_state};
+use slot_store::{ButtonLayout as Layout, Platform, SlotState, read_slot_state, write_slot_state};
 #[path = "../../../crates/slot/src/input/remap.rs"]
 mod remap;
 #[path = "../../../crates/slot/src/bootlogo.rs"]
@@ -49,21 +49,21 @@ pub fn run() {
     }
     let dir=std::path::Path::new("../qa-card");
     for mode in [Layout::Off,Layout::SwapShoulders,Layout::XyShoulders,Layout::Both] {
-        let mut s=SlotState::default();s.button_layout=mode;s.turbo=!mode.uses_xy();
+        let mut s=SlotState::default();s.button_layout=mode;s.set_turbo(Platform::Gba,!mode.uses_xy());
         write_slot_state(dir,&s).unwrap();assert_eq!(read_slot_state(dir),s);
         assert_eq!(mode.step(true).step(false),mode);
         if mode.uses_xy() {
             let state=dir.join("linkSlot/Config/slot.state");
             let text=std::fs::read_to_string(&state).unwrap();
-            std::fs::write(&state,text.replace("turbo=0","turbo=1")).unwrap();
-            assert!(!read_slot_state(dir).turbo,"XY and Both must suppress stale turbo");
+            std::fs::write(&state,format!("{text}turbo_platform=gba:1\n")).unwrap();
+            assert!(!read_slot_state(dir).turbo(Platform::Gba),"XY and Both must suppress stale turbo");
             write_slot_state(dir,&s).unwrap();
         }
     }
     let state=dir.join("linkSlot/Config/slot.state");
     let text=std::fs::read_to_string(&state).unwrap();
-    std::fs::write(&state,text.replace("turbo=0","turbo=1")).unwrap();
-    assert!(!read_slot_state(dir).turbo,"XY mode suppresses stale turbo settings");
+    std::fs::write(&state,format!("{text}turbo_platform=gba:1\n")).unwrap();
+    assert!(!read_slot_state(dir).turbo(Platform::Gba),"XY mode suppresses stale turbo settings");
     std::fs::write(&state,text.lines().filter(|l|!l.starts_with("button_layout=")).collect::<Vec<_>>().join("\n")).unwrap();
     assert_eq!(read_slot_state(dir).button_layout,Layout::Off,"old cards retain default mapping");
     let bytes=std::fs::read("../../card/System/linkSlot/assets/bootlogo.bmp").unwrap();

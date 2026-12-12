@@ -74,7 +74,7 @@
     "device.app.help.shader_next": "下一个着色器：{keys}",
     "device.app.help.state_load": "读取最新存档：{keys}",
     "device.app.help.state_save": "即时存档：{keys}",
-    "device.app.help.turbo": "连发：X / Y（FC / GBA；SFC 的 X / Y 是正式按键）",
+    "device.app.help.turbo": "连发：X / Y（FC / GB / GBC / GBA，按机种开关；SFC 的 X / Y 是正式按键）",
     "device.app.help.volume": "音量：音量加 / 减；同时按静音",
     "device.app.language.not_written": "未能写入存储卡，仅本次生效",
     "device.app.language.switched": "已切换为 {name}",

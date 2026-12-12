@@ -943,21 +943,45 @@ fn the_game_page_flips_turbo_and_rewind_and_saves_each() {
     open_at(&mut a, QuickRow::Rewind);
     let card = |d: &TempDir| {
         let s = read_slot_state(d.path());
-        (s.turbo, s.rewind)
+        (s.any_turbo(), s.rewind)
     };
     assert_eq!(card(&d), (false, true));
-    assert!(!a.turbo(), "turbo is on by default");
+    assert!(!a.turbo_for(Platform::Gba), "turbo is on by default");
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (false, false));
     assert!(!a.may_rewind(), "rewind still offered with it off");
-    // Turbo lives on the 按键 page now.
+
+    // Turbo lives one page deeper now: 按键 → 连发 → 机种.
     open_at(&mut a, QuickRow::Turbo);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::TurboGba));
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (true, false));
-    assert!(a.turbo());
+    assert!(a.turbo_for(Platform::Gba));
+    assert_eq!(a.quick_value(QuickRow::TurboGba), Some(QuickValue::On));
+
+    // 每台机器一行，打开 GBA 不会顺手打开 GB / GBC / FC。
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Right);
+    assert_eq!(a.quick_value(QuickRow::TurboGb), Some(QuickValue::On));
+    assert!(a.turbo_for(Platform::Gb));
+    assert!(!a.turbo_for(Platform::Gbc));
+    assert!(!a.turbo_for(Platform::Fc));
+    let saved = read_slot_state(d.path());
+    assert!(
+        saved.turbo_platform.keys().any(|id| id.as_str() == "GBA")
+            && saved.turbo_platform.keys().any(|id| id.as_str() == "GB"),
+        "{saved:?}"
+    );
+
+    press(&mut a, Btn::Left);
+    assert!(!a.turbo_for(Platform::Gb));
+    press(&mut a, Btn::Up);
     press(&mut a, Btn::Left);
     assert_eq!(card(&d), (false, false));
-    assert!(!a.turbo());
+    assert_eq!(a.quick_menu(), Some(QuickRow::TurboGba));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Turbo));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::ButtonSettings));
 }
@@ -1245,6 +1269,7 @@ fn fake_faces(a: &mut App) {
             (id(815), 160, 40),
             (id(816), 160, 40),
             (id(817), 160, 40),
+            (id(818), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
