@@ -25,4 +25,9 @@ impl std::error::Error for AudioError {}
 pub trait AudioSink: Send {
     fn open(&mut self, sample_rate: u32) -> Result<(), AudioError>;
     fn ring(&self) -> Arc<Ring>;
+    /// A handle that can reopen the output after a route change. Only the
+    /// deferred device sink has one; the host and stub sinks are OS-routed.
+    fn control(&self) -> Option<super::AudioControl> {
+        None
+    }
 }

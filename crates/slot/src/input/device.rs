@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +8,8 @@ use std::time::Instant;
 use slot_input::{Btn, InputSource, Millis, RawEvent};
 
 use super::evdev::{
-    decode, device_name, pick_devices, to_raw, Ev, Hat, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+    decode, device_name, node_map, pick_devices, to_raw_map, Ev, Hat, PadMap, EVENT_BYTES, EV_ABS,
+    EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -16,12 +18,18 @@ const SYS: &str = "/sys/class/input";
 const PSY: &str = "/sys/class/power_supply";
 
 const LID_POLL_MS: Millis = 150;
+const SCAN_MS: Millis = 1_000;
 
 pub struct DeviceInput {
     pending: Arc<Mutex<Vec<RawEvent>>>,
     hall: Option<PathBuf>,
     lid_shut: Option<bool>,
     next_lid_poll: Millis,
+    dev: PathBuf,
+    sys: PathBuf,
+    trace: Option<Arc<Trace>>,
+    known: Arc<Mutex<HashSet<PathBuf>>>,
+    next_scan: Millis,
 }
 
 impl DeviceInput {
@@ -35,29 +43,60 @@ impl DeviceInput {
     }
 
     fn open_traced(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>) -> Self {
-        let pending: Arc<Mutex<Vec<RawEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        for node in pick_devices(dev, sys) {
-            eprintln!(
-                "slot: input {} ({})",
-                node.display(),
-                device_name(sys, &node)
-            );
-            quicken_poll(sys, &node);
-            let queue = pending.clone();
-            let name = node.display().to_string();
-            let trace = trace.clone();
-            let spawned = std::thread::Builder::new()
-                .name(format!("slot-input-{name}"))
-                .spawn(move || read_node(&node, &queue, trace.as_deref()));
-            if let Err(e) = spawned {
-                eprintln!("slot: input {name}: {e}");
-            }
-        }
-        DeviceInput {
-            pending,
+        let input = DeviceInput {
+            pending: Arc::new(Mutex::new(Vec::new())),
             hall: find_hall(Path::new(PSY)),
             lid_shut: None,
             next_lid_poll: 0,
+            dev: dev.to_path_buf(),
+            sys: sys.to_path_buf(),
+            trace,
+            known: Arc::new(Mutex::new(HashSet::new())),
+            next_scan: 0,
+        };
+        input.scan();
+        input
+    }
+
+    /// Open any node that appeared since the last scan.  Bluetooth pads only
+    /// create their evdev node after the connection succeeds, which can be
+    /// minutes after boot.
+    fn scan(&self) {
+        for node in pick_devices(&self.dev, &self.sys) {
+            {
+                let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+                if !known.insert(node.clone()) {
+                    continue;
+                }
+            }
+            eprintln!(
+                "slot: input {} ({})",
+                node.display(),
+                device_name(&self.sys, &node)
+            );
+            quicken_poll(&self.sys, &node);
+            let queue = self.pending.clone();
+            let known = self.known.clone();
+            let trace = self.trace.clone();
+            let map = node_map(&self.sys, &node);
+            let name = node.display().to_string();
+            let path = node.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("slot-input-{name}"))
+                .spawn(move || {
+                    read_node(&path, &queue, trace.as_deref(), map);
+                    known
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&path);
+                });
+            if let Err(e) = spawned {
+                eprintln!("slot: input {name}: {e}");
+                self.known
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&node);
+            }
         }
     }
 }
@@ -86,7 +125,7 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
-fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>) {
+fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>, map: PadMap) {
     let label = node
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -120,7 +159,7 @@ fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>) {
             }
             match ev.kind {
                 EV_ABS => events.extend(hat.feed(ev)),
-                _ => events.extend(to_raw(ev)),
+                _ => events.extend(to_raw_map(ev, map)),
             }
         }
         if events.is_empty() {
@@ -186,6 +225,10 @@ impl DeviceInput {
 
 impl InputSource for DeviceInput {
     fn poll(&mut self, now: Millis) -> Vec<RawEvent> {
+        if now >= self.next_scan {
+            self.next_scan = now + SCAN_MS;
+            self.scan();
+        }
         let mut out = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         if self.hall.is_some() && now >= self.next_lid_poll {
             self.next_lid_poll = now + LID_POLL_MS;

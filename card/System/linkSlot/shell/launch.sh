@@ -82,6 +82,10 @@ boot_trace "pre-read binary start"
 # here so dirty-page writeback does not contend with the read.
 dd if="$SYS/bin/linkslot" of=/dev/null bs=1M 2>/dev/null
 boot_trace "pre-read binary done"
+# ALSA reads $HOME/.asoundrc; keep the Bluetooth route on the card instead of
+# the read-only system partition, and let slot-bt.sh write the same file.
+export HOME="$SD/linkSlot"
+mkdir -p "$HOME" 2>/dev/null || true
 /lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"

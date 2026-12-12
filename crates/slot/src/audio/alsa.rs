@@ -35,6 +35,7 @@ type PcmRecover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
 type PcmDrop = unsafe extern "C" fn(*mut c_void) -> c_int;
 type PcmClose = unsafe extern "C" fn(*mut c_void) -> c_int;
 type StrError = unsafe extern "C" fn(c_int) -> *const c_char;
+type ConfigFree = unsafe extern "C" fn() -> c_int;
 
 struct Alsa {
     open: PcmOpen,
@@ -44,6 +45,9 @@ struct Alsa {
     drop: PcmDrop,
     close: PcmClose,
     strerror: StrError,
+    /// Ask alsa-lib to forget its cached config tree so a freshly written
+    /// `.asoundrc` (the Bluetooth route) is read by the next `snd_pcm_open`.
+    config_free: Option<ConfigFree>,
     _lib: Library,
 }
 
@@ -58,6 +62,11 @@ impl Alsa {
                     .map_err(|e| AudioError::Device(format!("{}: {e}", $name)))?
             };
         }
+        let config_free: Option<ConfigFree> = unsafe {
+            lib.get(b"snd_config_update_free_global\0")
+                .ok()
+                .map(|symbol| *symbol)
+        };
         unsafe {
             Ok(Alsa {
                 open: get!("snd_pcm_open"),
@@ -67,6 +76,7 @@ impl Alsa {
                 drop: get!("snd_pcm_drop"),
                 close: get!("snd_pcm_close"),
                 strerror: get!("snd_strerror"),
+                config_free,
                 _lib: lib,
             })
         }
@@ -84,6 +94,12 @@ impl Alsa {
 
     fn open_pcm(&self, rate: u32) -> Result<*mut c_void, AudioError> {
         crate::boot_intro::wait_anim_done(Duration::from_secs(7));
+        // The Bluetooth route rewrites $HOME/.asoundrc between opens; drop the
+        // cached tree so this open sees it. Safe here: every close() has
+        // already joined the previous playback thread.
+        if let Some(free) = self.config_free {
+            unsafe { free() };
+        }
         let mut last = AudioError::NoDevice;
         for name in DEVICES {
             let Ok(cname) = CString::new(name) else {
@@ -239,6 +255,7 @@ impl Playback {
                             eprintln!("slot: audio: {e}, retrying");
                             self.failing = true;
                         }
+                        std::thread::sleep(Duration::from_millis(200));
                     }
                 },
                 _ => {}
@@ -247,7 +264,12 @@ impl Playback {
                 Some(pcm) => {
                     pace.reset();
                     if !self.write(pcm, &buf) {
-                        return;
+                        // A Bluetooth transport can disappear between writes.
+                        // Drop the PCM and let the top of the loop open the
+                        // fallback chain again (bluealsa, then speaker) instead
+                        // of killing the audio thread for the whole session.
+                        self.release();
+                        std::thread::sleep(Duration::from_millis(200));
                     }
                 }
                 None => std::thread::sleep(pace.wait(Instant::now())),

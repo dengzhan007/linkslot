@@ -241,7 +241,7 @@ log.info("...")   log.warn("...")   log.error("...")   log.debug("...")
 print("...")      -- 等价于 log.info
 ```
 
-日志会带上 `[mods:<mod-id>/<action-id>]` 前缀写入 `Logs/linkSlot.log`。
+日志会带上 `[mods:<mod-id>/<action-id>]` 前缀写入 `Logs/linkSlot.log`（分类是 `[sync]`，同一行前面还有本次动作和游戏名；动作结束时的 `result=… error=… detail=…` 摘要也会写进去，即使 mod 没有输出任何日志行）。
 
 ### 6.6 `http`（仅 manual 动作）
 

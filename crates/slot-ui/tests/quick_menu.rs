@@ -154,6 +154,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
+            "蓝牙",
             "启动网络服务器",
             "同步方式",
             "云同步内容",
@@ -203,6 +204,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::ShelfLook,
             QuickRow::Masks,
             QuickRow::Theme,
+            QuickRow::Bluetooth,
         ]
     );
     let pages = [
@@ -369,12 +371,12 @@ fn the_network_page_starts_at_the_same_top_as_every_other_page() {
         "the network page does not start level with the main menu"
     );
     assert_eq!(
-        row_top(QuickRow::Web) - row_top(QuickRow::Wifi),
+        row_top(QuickRow::Bluetooth) - row_top(QuickRow::Wifi),
         QUICK_PITCH,
         "the two network rows are not one pitch apart"
     );
     assert_eq!(QUICK_TOP, row_top(QuickRow::Screen));
-    assert_eq!(row_top(QuickRow::Web), QUICK_TOP + QUICK_PITCH);
+    assert_eq!(row_top(QuickRow::Web), QUICK_TOP + 2.0 * QUICK_PITCH);
     assert_eq!(row_top(QuickRow::GbaShader), QUICK_TOP);
 }
 
@@ -583,11 +585,12 @@ fn the_values_read_as_the_menu_prints_them() {
 }
 
 #[test]
-fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
+fn sync_content_is_the_fifth_network_row_and_cycles_three_modes() {
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
+            "蓝牙",
             "启动网络服务器",
             "同步方式",
             "云同步内容",
@@ -597,7 +600,7 @@ fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
     );
     let row = QuickRow::SyncContent;
     assert_eq!(row.page(), &QuickRow::NETWORK[..]);
-    assert_eq!(row.position(), 3, "云同步内容 should be the 4th network row");
+    assert_eq!(row.position(), 4, "云同步内容 should be the 5th network row");
     assert_eq!(row.parent(), Some(QuickRow::Network));
     assert_eq!(row.child(), None);
     assert!(

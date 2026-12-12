@@ -300,6 +300,86 @@ fn a_hat_swung_end_to_end_releases_before_it_presses() {
 }
 
 #[test]
+fn an_external_gamepad_is_opened_with_the_standard_mapping() {
+    let d = tempfile::tempdir().unwrap();
+    let (dev, sys) = (d.path().join("dev/input"), d.path().join("sys/class/input"));
+    write(&dev.join("event0"), "");
+    write(
+        &sys.join("event0/device/name"),
+        "Xbox Wireless Controller\n",
+    );
+    // 0x130 is BTN_SOUTH; the bitmask is indexed from the last word, so put
+    // the bit in the last word the same way the kernel prints it.
+    write(
+        &sys.join("event0/device/capabilities/key"),
+        "1000000000000 0 0 0 0\n",
+    );
+    write(&sys.join("event0/device/uniq"), "aa:bb:cc:dd:ee:ff\n");
+    assert_eq!(
+        pick_devices(&dev, &sys).len(),
+        1,
+        "an external HID gamepad must be opened now"
+    );
+    assert_eq!(
+        slot::input::evdev::node_map(&sys, &dev.join("event0")),
+        slot::input::evdev::PadMap::Standard
+    );
+}
+
+#[test]
+fn a_bluetooth_pad_and_the_internal_pad_are_both_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let (dev, sys) = (d.path().join("dev/input"), d.path().join("sys/class/input"));
+    for node in ["event0", "event1"] {
+        write(&dev.join(node), "");
+        write(&sys.join(node).join("device/name"), "gpio-keys\n");
+        write(
+            &sys.join(node).join("device/capabilities/key"),
+            "1000000000000 0 0 0 0\n",
+        );
+    }
+    write(&sys.join("event0/device/uniq"), "aa:bb:cc:dd:ee:ff\n");
+    let names: Vec<_> = pick_devices(&dev, &sys)
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["event0", "event1"], "a pad node was skipped");
+}
+
+#[test]
+fn the_standard_map_uses_linux_west_and_north_for_x_and_y() {
+    use slot::input::evdev::{code_to_btn, code_to_btn_standard, to_raw_map, Ev, PadMap};
+    use slot_input::{Btn, RawEvent};
+
+    // Vendor layout: 0x132 is Y and 0x133 is X.
+    assert_eq!(code_to_btn(0x132), Some(Btn::Y));
+    assert_eq!(code_to_btn(0x133), Some(Btn::X));
+    // Linux HID layout: WEST (0x134) is X and NORTH (0x133) is Y.
+    assert_eq!(code_to_btn_standard(0x134), Some(Btn::X));
+    assert_eq!(code_to_btn_standard(0x133), Some(Btn::Y));
+    assert_eq!(code_to_btn_standard(0x136), Some(Btn::L1));
+    assert_eq!(code_to_btn_standard(0x137), Some(Btn::R1));
+    assert_eq!(code_to_btn_standard(0x13a), Some(Btn::Select));
+    assert_eq!(code_to_btn_standard(0x13b), Some(Btn::Start));
+    assert_eq!(code_to_btn_standard(0x13c), Some(Btn::Menu));
+    assert_eq!(code_to_btn_standard(0x138), Some(Btn::L2));
+    assert_eq!(code_to_btn_standard(0x139), Some(Btn::R2));
+    assert_eq!(code_to_btn_standard(0x220), Some(Btn::Up));
+    assert_eq!(
+        to_raw_map(
+            Ev {
+                kind: slot::input::evdev::EV_KEY,
+                code: 0x133,
+                value: 1,
+            },
+            PadMap::Standard
+        ),
+        Some(RawEvent::Down(Btn::Y))
+    );
+}
+
+#[test]
 fn the_node_carrying_only_the_power_key_is_opened() {
     let d = tempfile::tempdir().unwrap();
     let (dev, sys) = (d.path().join("dev/input"), d.path().join("sys/class/input"));

@@ -1,6 +1,39 @@
 use slot_store::{read_slot_state, write_slot_state, SlotState};
 
 #[test]
+fn the_bluetooth_level_round_trips_apart_from_the_speaker_and_headphones() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("linkSlot/Config")).unwrap();
+    let s = SlotState {
+        volume: 70,
+        volume_hp: 20,
+        volume_bt: 45,
+        muted: false,
+        muted_hp: false,
+        muted_bt: true,
+        ..Default::default()
+    };
+    write_slot_state(d.path(), &s).unwrap();
+    let back = read_slot_state(d.path());
+    assert_eq!((back.volume, back.volume_hp, back.volume_bt), (70, 20, 45));
+    assert!(!back.muted && !back.muted_hp && back.muted_bt);
+}
+
+#[test]
+fn a_state_from_before_bluetooth_uses_the_speaker_level_for_it() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("linkSlot/Config")).unwrap();
+    std::fs::write(
+        d.path().join("linkSlot/Config/slot.state"),
+        "cart=\ncart_platform=\nbrightness=5\nblue_light=0\nvolume=35\nmuted=1\nclock_set=1\nutc_offset_min=0\n",
+    )
+    .unwrap();
+    let s = read_slot_state(d.path());
+    assert_eq!((s.volume, s.volume_bt), (35, 35));
+    assert!(s.muted && s.muted_bt);
+}
+
+#[test]
 fn the_headphone_level_round_trips_apart_from_the_speaker_level() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("linkSlot/Config")).unwrap();

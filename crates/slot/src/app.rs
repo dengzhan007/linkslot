@@ -59,6 +59,7 @@ use crate::sync_job::{
 use crate::video_mode::{self, VideoMode};
 use crate::web::WebServer;
 use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
+use crate::bt_job::{self, BtDevice, BtJob, BtKind, BtMsg};
 
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 /// How many times a host may fail to arm its listener before the pair is
@@ -2152,6 +2153,52 @@ pub struct WifiUi {
     pub prompt: Option<WifiPrompt>,
 }
 
+/// One visible row in the Bluetooth page.  The app merges paired devices and
+/// scan results into this list; `detail` is already translated because the
+/// panel is only a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtRow {
+    pub addr: String,
+    pub name: String,
+    pub kind: BtKind,
+    pub paired: bool,
+    pub connected: bool,
+    pub a2dp: bool,
+    pub scanned: bool,
+}
+
+/// The full-screen Bluetooth menu, shown as an overlay while the quick menu
+/// stays underneath (so `held()` keeps the game paused).
+pub struct BtUi {
+    pub supported: bool,
+    pub known: bool,
+    pub on: bool,
+    pub audio_ready: bool,
+    pub status: String,
+    pub error: Option<String>,
+    pub rows: Vec<BtRow>,
+    pub selected: usize,
+    pub offset: usize,
+    pub scanning: bool,
+    pub busy: Option<String>,
+    pub probe_job: Option<BtJob>,
+    pub status_job: Option<BtJob>,
+    pub action_job: Option<BtJob>,
+    pub scan_job: Option<BtJob>,
+    /// Set after a successful pair so the poll handler can connect in the same
+    /// gesture.
+    pub pending_connect: Option<String>,
+    /// The address currently routed to BlueALSA, if any.
+    pub audio_active: Option<String>,
+    /// Address waiting for the route job to finish.
+    pub route_pending: Option<String>,
+    pub route_job: Option<BtJob>,
+    /// The route target that last failed.  Kept so a broken BlueALSA does not
+    /// launch a new `slot-bt.sh route` on every status poll; cleared when the
+    /// user picks a different target or toggles Bluetooth.
+    pub route_failed_for: Option<String>,
+}
+
 /// 对一条已保存网络的三种操作，和面板上的弹窗一一对应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WifiManage {
@@ -2341,6 +2388,10 @@ pub struct App {
     cheats_used: bool,
     phase: Phase,
     pub wifi_ui: Option<WifiUi>,
+    pub bt_ui: Option<BtUi>,
+    /// Reopen handle for the deferred ALSA sink; used after a Bluetooth route
+    /// change has rewritten `.asoundrc`.
+    audio_control: Option<crate::audio::AudioControl>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
     sync_refresh_at: Millis,
@@ -2724,6 +2775,13 @@ pub struct App {
     clock_sync_retry_at: Millis,
     wifi_at: Millis,
     wifi_face: Option<(TexId, u32, u32)>,
+    /// Bluetooth rune for the header.  Unlike Wi-Fi it is only drawn while
+    /// the adapter is on, so it doubles as the "Bluetooth is on" indicator.
+    bt_face: Option<(TexId, u32, u32)>,
+    bt_on: bool,
+    /// True while BlueALSA is the active output, so the volume keys move the
+    /// Bluetooth level instead of the speaker/headphone one.
+    bt_audio_active: bool,
     wifi_auto_off_minutes: u16,
     wifi_radio_on: Option<bool>,
     wifi_radio_job: Option<WifiJob>,
@@ -3422,6 +3480,8 @@ impl App {
             cheats_used: false,
             phase: Phase::Shelf,
             wifi_ui: None,
+            bt_ui: None,
+            audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
             sync_refresh_at: 0,
@@ -3700,6 +3760,9 @@ impl App {
             clock_sync_retry_at: 0,
             wifi_at: 0,
             wifi_face: None,
+            bt_face: None,
+            bt_on: false,
+            bt_audio_active: false,
             wifi_auto_off_minutes: 10,
             wifi_radio_on: None,
             wifi_radio_job: None,
@@ -7182,7 +7245,7 @@ impl App {
             QuickRow::Shortcuts | QuickRow::DateTime | QuickRow::Mods | QuickRow::ButtonSettings
             | QuickRow::SystemSettings | QuickRow::About | QuickRow::SystemUpgrade | QuickRow::Screen
             | QuickRow::Game | QuickRow::Network | QuickRow::ShelfKeys | QuickRow::ShortcutMap
-            | QuickRow::Wifi | QuickRow::Web | QuickRow::SyncStorage | QuickRow::Shelf
+            | QuickRow::Wifi | QuickRow::Bluetooth | QuickRow::Web | QuickRow::SyncStorage | QuickRow::Shelf
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
             | QuickRow::Masks | QuickRow::ImportPacks | QuickRow::LibraryRescan => None,
         }
@@ -7682,6 +7745,10 @@ impl App {
 
     pub fn set_wifi_face(&mut self, face: TexId, w: u32, h: u32) {
         self.wifi_face = Some((face, w, h));
+    }
+
+    pub fn set_bt_face(&mut self, face: TexId, w: u32, h: u32) {
+        self.bt_face = Some((face, w, h));
     }
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
@@ -10044,12 +10111,15 @@ impl App {
         }
     }
 
+    pub fn set_audio_control(&mut self, control: Option<crate::audio::AudioControl>) {
+        self.audio_control = control;
+    }
+
     pub fn set_power(&mut self, mut power: Power) {
         power.set_backlight(self.state.brightness);
         self.headphones = power.headphones();
-        self.hud.set_headphones(self.headphones);
-        let secs = power.now();
-        if secs < CLOCK_FLOOR {
+        self.hud.set_headphones(self.headphones || self.bt_audio_active);
+        let secs = power.now();        if secs < CLOCK_FLOOR {
             let build_epoch = crate::build_info::build_epoch();
             if build_epoch > 0 {
                 power.set_clock(build_epoch);
@@ -11814,8 +11884,14 @@ impl App {
 
     /// The game menu lists all eight rows on one page; every other utility
     /// page keeps the six-row paging used by the shelf and link screens.
-    pub fn utility_rows_per_page(&self) -> usize {
-        let base = match self.utility {
+    /// The M-key in-game menu uses utility kind 0; the same overlay also
+    /// carries notices and transfer dialogs, so the frontend needs this
+    /// distinction before adding the clock/battery corner.
+    pub fn utility_is_game_menu(&self) -> bool {
+        matches!(self.utility, Some((0, _)))
+    }
+
+    pub fn utility_rows_per_page(&self) -> usize {        let base = match self.utility {
             Some((0, _)) => 8,
             Some((ACHIEVEMENTS_PAGE, _)) => 5,
             _ => 6,
@@ -12954,6 +13030,20 @@ impl App {
         self.battery
     }
 
+    /// The header faces used by the shelf and the in-game menu corner.
+    pub fn status_bar(&self) -> StatusBar {
+        StatusBar {
+            clock: self.shelf_clock,
+            battery: self.battery,
+            percent: self.battery_percent,
+            bolt: self.bolt,
+            wifi: self.wifi_face,
+            wifi_on: self.wifi_connected,
+            bt: self.bt_face,
+            bt_on: self.bt_on,
+        }
+    }
+
     pub fn poweroff(&mut self) {
         self.clear_run_marker();
         self.flush_playtime_now();
@@ -13259,6 +13349,9 @@ impl App {
         }
         if self.wifi_ui.is_some() {
             return self.wifi_input(action);
+        }
+        if self.bt_ui.is_some() {
+            return self.bt_input(action);
         }
         if self.sync_ui.is_some() {
             return self.sync_storage_input(action);
@@ -15127,6 +15220,7 @@ impl App {
                 }
             }
             QuickRow::Wifi => self.open_wifi(),
+            QuickRow::Bluetooth => self.open_bluetooth(),
             QuickRow::Web => self.open_web(),
             QuickRow::SyncStorage => self.open_sync_storage(),
             // 「云同步内容」只有左右三档，A 没有子页面（proposal §8.2）。
@@ -15288,6 +15382,579 @@ impl App {
             auto_off_minutes,
             prompt: None,
         });
+    }
+
+    fn open_bluetooth(&mut self) {
+        let lang = self.language;
+        let bt_on = self.bt_on;
+        if self.link_active() {
+            self.refuse();
+            return;
+        }
+        self.keyboard = None;
+        let Some(root) = self.root.clone() else {
+            self.bt_ui = Some(BtUi {
+                supported: false,
+                known: true,
+                on: bt_on,
+                audio_ready: false,
+                status: slot_i18n::t(lang, "device.app.power.no_card_root").into(),
+                error: Some(slot_i18n::t(lang, "device.app.power.no_card_root").into()),
+                rows: Vec::new(),
+                selected: 0,
+                offset: 0,
+                scanning: false,
+                busy: None,
+                probe_job: None,
+                status_job: None,
+                action_job: None,
+                scan_job: None,
+                pending_connect: None,
+                audio_active: None,
+                route_pending: None,
+                route_job: None,
+                route_failed_for: None,
+            });
+            return;
+        };
+        let route_present = root.join("linkSlot/.asoundrc").is_file();
+        self.bt_ui = Some(BtUi {
+            supported: true,
+            known: false,
+            on: bt_on,
+            audio_ready: false,
+            status: slot_i18n::t(lang, "device.quick.bluetooth.reading").into(),
+            error: None,
+            rows: Vec::new(),
+            selected: 0,
+            offset: 0,
+            scanning: false,
+            busy: None,
+            probe_job: Some(bt_job::spawn_probe(root.clone())),
+            status_job: Some(bt_job::spawn_status(root)),
+            action_job: None,
+            scan_job: None,
+            pending_connect: None,
+            audio_active: if route_present {
+                Some(String::new())
+            } else {
+                None
+            },
+            route_pending: None,
+            route_job: None,
+            route_failed_for: None,
+        });
+    }
+
+    fn bt_input(&mut self, action: Action) {
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        if ui.probe_job.is_some() {
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                self.bt_ui = None;
+            }
+            return;
+        }
+        if ui.action_job.is_some() || ui.scan_job.is_some() {
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                self.bt_ui = None;
+            }
+            return;
+        }
+        let count = if ui.known && ui.supported {
+            1 + ui.rows.len()
+        } else {
+            0
+        };
+        match action {
+            Action::GbaDown(Btn::Up) if count > 0 => {
+                if let Some(ui) = &mut self.bt_ui {
+                    ui.selected = (ui.selected + count - 1) % count;
+                }
+                self.bt_scroll();
+            }
+            Action::GbaDown(Btn::Down) if count > 0 => {
+                if let Some(ui) = &mut self.bt_ui {
+                    ui.selected = (ui.selected + 1) % count;
+                }
+                self.bt_scroll();
+            }
+            Action::GbaDown(Btn::A) => self.bt_press(),
+            Action::GbaDown(Btn::Y) => self.bt_scan(),
+            Action::GbaDown(Btn::X) => self.bt_forget(),
+            Action::GbaDown(Btn::B) | Action::QuickMenu => self.bt_ui = None,
+            _ => {}
+        }
+    }
+
+    fn bt_scroll(&mut self) {
+        let visible = slot_ui::bluetooth::list_rows();
+        if let Some(ui) = &mut self.bt_ui {
+            if ui.selected == 0 {
+                ui.offset = 0;
+                return;
+            }
+            let index = ui.selected - 1;
+            if index < ui.offset {
+                ui.offset = index;
+            } else if index >= ui.offset + visible {
+                ui.offset = index + 1 - visible;
+            }
+        }
+    }
+
+    fn bt_press(&mut self) {
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        if ui.selected == 0 {
+            self.bt_toggle();
+            return;
+        }
+        let Some(row) = ui.rows.get(ui.selected - 1).cloned() else {
+            return;
+        };
+        let lang = self.language;
+        if row.kind == BtKind::Other {
+            if let Some(ui) = &mut self.bt_ui {
+                ui.error =
+                    Some(slot_i18n::t(lang, "device.quick.bluetooth.unsupported_device").into());
+            }
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(ui) = &mut self.bt_ui {
+            ui.error = None;
+            ui.route_failed_for = None;
+            if row.connected {
+                ui.busy =
+                    Some(slot_i18n::t(lang, "device.quick.bluetooth.disconnecting").into());
+                ui.action_job = Some(bt_job::spawn_disconnect(root, row.addr));
+            } else if row.paired {
+                ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.connecting").into());
+                ui.action_job = Some(bt_job::spawn_connect(root, row.addr));
+            } else {
+                ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.pairing").into());
+                ui.pending_connect = Some(row.addr.clone());
+                ui.action_job = Some(bt_job::spawn_pair(root, row.addr));
+            }
+        }
+    }
+
+    fn bt_toggle(&mut self) {
+        let lang = self.language;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(ui) = &mut self.bt_ui else {
+            return;
+        };
+        if ui.action_job.is_some() {
+            return;
+        }
+        let on = !ui.on;
+        ui.error = None;
+        ui.route_failed_for = None;
+        ui.busy = Some(
+            slot_i18n::t(
+                lang,
+                if on {
+                    "device.quick.bluetooth.turning_on"
+                } else {
+                    "device.quick.bluetooth.turning_off"
+                },
+            )
+            .into(),
+        );
+        ui.action_job = Some(bt_job::spawn_power(root, on));
+    }
+
+    fn bt_scan(&mut self) {
+        let lang = self.language;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(ui) = &mut self.bt_ui else {
+            return;
+        };
+        if !ui.known || !ui.on {
+            ui.error = Some(slot_i18n::t(lang, "device.quick.bluetooth.need_on").into());
+            return;
+        }
+        if ui.scan_job.is_some() || ui.action_job.is_some() {
+            return;
+        }
+        ui.error = None;
+        ui.scanning = true;
+        ui.status = slot_i18n::t(lang, "device.quick.bluetooth.scanning").into();
+        ui.scan_job = Some(bt_job::spawn_scan(root, 15));
+    }
+
+    fn bt_forget(&mut self) {
+        let lang = self.language;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        if ui.selected == 0 {
+            return;
+        }
+        let Some(row) = ui.rows.get(ui.selected - 1).cloned() else {
+            return;
+        };
+        if !row.paired {
+            return;
+        }
+        if let Some(ui) = &mut self.bt_ui {
+            ui.error = None;
+            ui.route_failed_for = None;
+            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
+            ui.action_job = Some(bt_job::spawn_forget(root, row.addr));
+        }
+    }
+
+    fn bt_row_from(device: &BtDevice, scanned: bool) -> BtRow {
+        BtRow {
+            addr: device.addr.clone(),
+            name: device.name.clone(),
+            kind: device.kind,
+            paired: device.paired,
+            connected: device.connected,
+            a2dp: device.a2dp,
+            scanned,
+        }
+    }
+
+    fn bt_merge_status(ui: &mut BtUi, devices: &[BtDevice]) {
+        let selected_addr = if ui.selected == 0 {
+            None
+        } else {
+            ui.rows.get(ui.selected - 1).map(|row| row.addr.clone())
+        };
+        for device in devices {
+            let fresh = Self::bt_row_from(device, false);
+            match ui.rows.iter_mut().find(|row| row.addr == fresh.addr) {
+                Some(row) => {
+                    let scanned = row.scanned;
+                    *row = fresh;
+                    row.scanned = scanned;
+                }
+                None => ui.rows.push(fresh),
+            }
+        }
+        // A device the paired list no longer carries is not paired any more,
+        // but a scan result for it may still be worth showing.
+        let present = |addr: &str| devices.iter().any(|device| device.addr == addr);
+        for row in ui.rows.iter_mut() {
+            if !present(&row.addr) {
+                row.paired = false;
+                row.connected = false;
+                row.a2dp = false;
+            }
+        }
+        ui.rows
+            .retain(|row| row.scanned || present(&row.addr));
+        Self::bt_sort_rows(&mut ui.rows);
+        Self::bt_restore_selection(ui, selected_addr);
+    }
+
+    fn bt_merge_scan(ui: &mut BtUi, devices: &[BtDevice]) {
+        let selected_addr = if ui.selected == 0 {
+            None
+        } else {
+            ui.rows.get(ui.selected - 1).map(|row| row.addr.clone())
+        };
+        for device in devices {
+            let fresh = Self::bt_row_from(device, true);
+            match ui.rows.iter_mut().find(|row| row.addr == fresh.addr) {
+                Some(row) => {
+                    row.name = fresh.name;
+                    row.kind = fresh.kind;
+                    row.scanned = true;
+                }
+                None => ui.rows.push(fresh),
+            }
+        }
+        Self::bt_sort_rows(&mut ui.rows);
+        Self::bt_restore_selection(ui, selected_addr);
+    }
+
+    fn bt_sort_rows(rows: &mut [BtRow]) {
+        rows.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| b.paired.cmp(&a.paired))
+                .then_with(|| kind_rank(a.kind).cmp(&kind_rank(b.kind)))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+    }
+
+    fn bt_restore_selection(ui: &mut BtUi, addr: Option<String>) {
+        ui.selected = match addr {
+            Some(addr) => ui
+                .rows
+                .iter()
+                .position(|row| row.addr == addr)
+                .map(|index| index + 1)
+                .unwrap_or(0),
+            None => 0,
+        };
+        let visible = slot_ui::bluetooth::list_rows();
+        let index = ui.selected.saturating_sub(1);
+        if ui.selected == 0 {
+            ui.offset = 0;
+        } else if index < ui.offset {
+            ui.offset = index;
+        } else if index >= ui.offset + visible {
+            ui.offset = index + 1 - visible;
+        }
+        ui.offset = ui
+            .offset
+            .min(ui.rows.len().saturating_sub(visible));
+    }
+
+    fn poll_bt(&mut self) {
+        let lang = self.language;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(ui) = self.bt_ui.as_mut() else {
+            return;
+        };
+        let audio_control = self.audio_control.clone();
+        if let Some(job) = &mut ui.probe_job {
+            match job.try_recv() {
+                Some(BtMsg::Probe(Ok(probe))) => {
+                    ui.probe_job = None;
+                    ui.supported = probe.supported;
+                    ui.audio_ready = probe.audio;
+                    ui.known = true;
+                    ui.error = if probe.supported {
+                        None
+                    } else {
+                        Some(if probe.reason.is_empty() {
+                            slot_i18n::t(lang, "device.quick.bluetooth.unsupported").to_string()
+                        } else {
+                            probe.reason.clone()
+                        })
+                    };
+                    ui.status = if probe.supported {
+                        slot_i18n::t(lang, "device.quick.bluetooth.reading").into()
+                    } else {
+                        slot_i18n::t(lang, "device.quick.bluetooth.unsupported").into()
+                    };
+                }
+                Some(BtMsg::Probe(Err(message))) => {
+                    ui.probe_job = None;
+                    ui.supported = false;
+                    ui.known = true;
+                    ui.status = slot_i18n::t(lang, "device.quick.bluetooth.unsupported").into();
+                    ui.error = Some(message);
+                }
+                Some(_) => {}
+                None => {}
+            }
+        }
+        if let Some(job) = &mut ui.status_job {
+            match job.try_recv() {
+                Some(BtMsg::Status(Ok(status))) => {
+                    ui.status_job = None;
+                    ui.known = true;
+                    ui.on = status.on;
+                    ui.audio_ready = status.audio;
+                    if ui.route_failed_for.is_none() {
+                        ui.error = None;
+                    }
+                    if status.on {
+                        let devices = status.devices;
+                        Self::bt_merge_status(ui, &devices);
+                    } else {
+                        ui.rows.clear();
+                        ui.selected = 0;
+                        ui.offset = 0;
+                        ui.status = slot_i18n::t(lang, "device.quick.bluetooth.off").into();
+                    }
+                }
+                Some(BtMsg::Status(Err(message))) => {
+                    ui.status_job = None;
+                    ui.known = true;
+                    ui.error = Some(message);
+                }
+                Some(_) => {}
+                None => {}
+            }
+        }
+        let mut action = None;
+        if let Some(job) = &mut ui.action_job {
+            action = job.try_recv();
+        }
+        if let Some(message) = action {
+            ui.action_job = None;
+            ui.busy = None;
+            match message {
+                BtMsg::Power(Ok(on)) => {
+                    ui.on = on;
+                    ui.error = None;
+                    ui.route_failed_for = None;
+                    if on {
+                        ui.status = slot_i18n::t(lang, "device.quick.bluetooth.reading").into();
+                        ui.status_job = Some(bt_job::spawn_status(root.clone()));
+                    } else {
+                        if let Some(mut job) = ui.route_job.take() {
+                            job.cancel();
+                        }
+                        ui.rows.clear();
+                        ui.selected = 0;
+                        ui.offset = 0;
+                        ui.audio_ready = false;
+                        ui.audio_active = None;
+                        ui.route_pending = None;
+                        if let Some(control) = &audio_control {
+                            control.reopen();
+                        }
+                        ui.status = slot_i18n::t(lang, "device.quick.bluetooth.off").into();
+                    }
+                }
+                BtMsg::Pair(Ok(())) => {
+                    if let Some(addr) = ui.pending_connect.take() {
+                        ui.busy = Some(
+                            slot_i18n::t(lang, "device.quick.bluetooth.connecting").into(),
+                        );
+                        ui.action_job = Some(bt_job::spawn_connect(root.clone(), addr));
+                    } else {
+                        ui.status_job = Some(bt_job::spawn_status(root.clone()));
+                    }
+                }
+                BtMsg::Connect(Ok(())) | BtMsg::Disconnect(Ok(())) | BtMsg::Forget(Ok(())) => {
+                    ui.status_job = Some(bt_job::spawn_status(root.clone()));
+                }
+                BtMsg::Power(Err(message))
+                | BtMsg::Pair(Err(message))
+                | BtMsg::Connect(Err(message))
+                | BtMsg::Disconnect(Err(message))
+                | BtMsg::Forget(Err(message)) => {
+                    ui.pending_connect = None;
+                    ui.error = Some(message);
+                }
+                BtMsg::Status(_) | BtMsg::Scan(_) | BtMsg::Probe(_) | BtMsg::Route(_)
+                | BtMsg::Unroute(_) => {}
+            }
+        }
+        let mut scanned = None;
+        if let Some(job) = &mut ui.scan_job {
+            scanned = job.try_recv();
+        }
+        if let Some(message) = scanned {
+            ui.scan_job = None;
+            ui.scanning = false;
+            match message {
+                BtMsg::Scan(Ok(devices)) => {
+                    ui.error = None;
+                    ui.status.clear();
+                    Self::bt_merge_scan(ui, &devices);
+                }
+                BtMsg::Scan(Err(message)) => {
+                    ui.error = Some(message);
+                }
+                _ => {}
+            }
+        }
+        let mut routed = None;
+        if let Some(job) = &mut ui.route_job {
+            routed = job.try_recv();
+        }
+        if let Some(message) = routed {
+            ui.route_job = None;
+            match message {
+                BtMsg::Route(Ok(())) => {
+                    ui.audio_active = ui.route_pending.take();
+                    ui.route_failed_for = None;
+                    ui.error = None;
+                    ui.status = slot_i18n::t(lang, "device.quick.bluetooth.audio_on").into();
+                    if let Some(control) = &audio_control {
+                        control.reopen();
+                    }
+                }
+                BtMsg::Route(Err(message)) => {
+                    ui.route_failed_for = ui.route_pending.take();
+                    ui.error = Some(message);
+                }
+                BtMsg::Unroute(Ok(())) => {
+                    ui.audio_active = None;
+                    ui.route_failed_for = None;
+                    ui.error = None;
+                    ui.status = slot_i18n::t(lang, "device.quick.bluetooth.audio_off").into();
+                    if let Some(control) = &audio_control {
+                        control.reopen();
+                    }
+                }
+                BtMsg::Unroute(Err(message)) => {
+                    ui.route_failed_for = Some(String::new());
+                    ui.error = Some(message);
+                }
+                _ => {}
+            }
+        }
+        let on = ui.on;
+        let audio_active = ui.audio_active.as_deref().is_some_and(|addr| !addr.is_empty());
+        self.bt_on = on;
+        self.bt_audio_active = audio_active;
+        self.hud.set_headphones(self.headphones || audio_active);
+        self.bt_sync_audio();
+    }
+
+    /// Keep ALSA in step with the Bluetooth device list: a connected A2DP
+    /// headset gets `.asoundrc` pointed at BlueALSA, anything else removes the
+    /// override.  Runs after each status/power/connect refresh and never
+    /// blocks the render thread.
+    fn bt_sync_audio(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        if ui.route_job.is_some() || ui.action_job.is_some() || ui.scan_job.is_some() {
+            return;
+        }
+        let want = if ui.on {
+            ui.rows
+                .iter()
+                .find(|row| row.kind == BtKind::Audio && row.connected && row.a2dp)
+                .map(|row| row.addr.clone())
+        } else {
+            None
+        };
+        let active = ui.audio_active.clone();
+        if let Some(failed) = &ui.route_failed_for {
+            let same = match &want {
+                Some(addr) => failed == addr,
+                None => failed.is_empty(),
+            };
+            if same {
+                return;
+            }
+        }
+        let Some(ui) = self.bt_ui.as_mut() else {
+            return;
+        };
+        match (want, active) {
+            (Some(addr), Some(active)) if addr == active => {}
+            (Some(addr), _) => {
+                ui.route_pending = Some(addr.clone());
+                ui.route_job = Some(bt_job::spawn_route(root, addr));
+            }
+            (None, Some(_)) => {
+                ui.route_pending = None;
+                ui.route_job = Some(bt_job::spawn_unroute(root));
+            }
+            _ => {}
+        }
     }
 
     fn open_sync_storage(&mut self) {
@@ -17138,6 +17805,7 @@ impl App {
             QuickRow::ControlReset => {}
             QuickRow::ImportPacks => {}
             QuickRow::LibraryRescan => {}
+            QuickRow::Bluetooth => {}
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
             QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
             QuickRow::CpuPerfAuto => return,
@@ -17416,8 +18084,7 @@ impl App {
         let level = match kind {
             HudKind::Brightness => &mut self.state.brightness,
             HudKind::BlueLight => &mut self.state.blue_light,
-            HudKind::Volume if self.headphones => &mut self.state.volume_hp,
-            HudKind::Volume => &mut self.state.volume,
+            HudKind::Volume => self.level_mut(),
             HudKind::Rewind => return false,
         };
         let moved = *level != value;
@@ -17498,7 +18165,9 @@ impl App {
     }
 
     fn level(&self) -> u8 {
-        if self.headphones {
+        if self.bt_audio_active {
+            self.state.volume_bt
+        } else if self.headphones {
             self.state.volume_hp
         } else {
             self.state.volume
@@ -17506,7 +18175,9 @@ impl App {
     }
 
     fn level_mut(&mut self) -> &mut u8 {
-        if self.headphones {
+        if self.bt_audio_active {
+            &mut self.state.volume_bt
+        } else if self.headphones {
             &mut self.state.volume_hp
         } else {
             &mut self.state.volume
@@ -17514,7 +18185,9 @@ impl App {
     }
 
     pub fn muted(&self) -> bool {
-        if self.headphones {
+        if self.bt_audio_active {
+            self.state.muted_bt
+        } else if self.headphones {
             self.state.muted_hp
         } else {
             self.state.muted
@@ -17522,7 +18195,9 @@ impl App {
     }
 
     fn muted_mut(&mut self) -> &mut bool {
-        if self.headphones {
+        if self.bt_audio_active {
+            &mut self.state.muted_bt
+        } else if self.headphones {
             &mut self.state.muted_hp
         } else {
             &mut self.state.muted
@@ -18058,6 +18733,7 @@ impl App {
         self.poll_transfer_header_anim();
         self.poll_about_hold();
         self.poll_wifi();
+        self.poll_bt();
         self.poll_clock_sync();
         self.poll_sync_storage();
         if self.sync_ui.is_some() && self.now() >= self.sync_refresh_at {
@@ -18117,7 +18793,7 @@ impl App {
             let on = self.power.as_ref().is_some_and(|p| p.headphones());
             if on != self.headphones {
                 self.headphones = on;
-                self.hud.set_headphones(on);
+                self.hud.set_headphones(on || self.bt_audio_active);
                 let now = self.now();
                 self.hud
                     .show(HudKind::Volume, self.output_volume(), self.muted(), now);
@@ -18798,6 +19474,8 @@ impl App {
                     bolt: self.bolt,
                     wifi: self.wifi_face,
                     wifi_on: self.wifi_connected,
+                    bt: self.bt_face,
+                    bt_on: self.bt_on,
                 }
                 .draw_compact(out);
             }
@@ -18839,6 +19517,8 @@ impl App {
                         bolt: self.bolt,
                         wifi: self.wifi_face,
                         wifi_on: self.wifi_connected,
+                        bt: self.bt_face,
+                        bt_on: self.bt_on,
                     }
                     .draw(out);
                     if !self.core_picker_shown().is_some()
@@ -18987,6 +19667,8 @@ impl App {
                         bolt: self.bolt,
                         wifi: self.wifi_face,
                         wifi_on: self.wifi_connected,
+                        bt: self.bt_face,
+                        bt_on: self.bt_on,
                     }
                     .draw(out);
                 }
@@ -24787,6 +25469,8 @@ impl App {
             bolt: self.bolt,
             wifi: self.wifi_face,
             wifi_on: self.wifi_connected,
+            bt: self.bt_face,
+            bt_on: self.bt_on,
         }
         .draw(out);
         // 左侧：柜内预览（marquee = 选中板标题，CRT = attract 占位）。
@@ -27768,6 +28452,14 @@ fn trusted_write(
 
 fn up(level: u8, step: u8, max: u8) -> u8 {
     level.saturating_add(step).min(max)
+}
+
+fn kind_rank(kind: BtKind) -> u8 {
+    match kind {
+        BtKind::Audio => 0,
+        BtKind::Pad => 1,
+        BtKind::Other => 2,
+    }
 }
 
 fn saved_wifi_rows(saved: &[crate::linkcfg::SavedWifi]) -> Vec<slot_ui::network::WifiEntry> {
@@ -33190,5 +33882,275 @@ mod boot_prefetch_tests {
         let carts = App::take_prefetched_scan(&dir).expect("prefetch join");
         assert!(carts.is_empty(), "an empty Games tree has no carts");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod bt_page_tests {
+    use super::*;
+
+    fn bt_app() -> App {
+        let mut app = App::new(Vec::new());
+        app.bt_ui = Some(BtUi {
+            supported: true,
+            known: true,
+            on: true,
+            audio_ready: true,
+            status: String::new(),
+            error: None,
+            rows: Vec::new(),
+            selected: 0,
+            offset: 0,
+            scanning: false,
+            busy: None,
+            probe_job: None,
+            status_job: None,
+            action_job: None,
+            scan_job: None,
+            pending_connect: None,
+            audio_active: None,
+            route_pending: None,
+            route_job: None,
+            route_failed_for: None,
+        });
+        app
+    }
+
+    fn dev(
+        addr: &str,
+        name: &str,
+        kind: BtKind,
+        paired: bool,
+        connected: bool,
+        a2dp: bool,
+    ) -> BtDevice {
+        BtDevice {
+            addr: addr.to_string(),
+            name: name.to_string(),
+            kind,
+            paired,
+            connected,
+            a2dp,
+        }
+    }
+
+    #[test]
+    fn a_connected_audio_device_sorts_above_a_paired_controller() {
+        let mut app = bt_app();
+        let ui = app.bt_ui.as_mut().unwrap();
+        App::bt_merge_status(
+            ui,
+            &[
+                dev("AA:BB:CC:DD:EE:02", "Pad", BtKind::Pad, true, false, false),
+                dev(
+                    "AA:BB:CC:DD:EE:01",
+                    "Headset",
+                    BtKind::Audio,
+                    true,
+                    true,
+                    true,
+                ),
+            ],
+        );
+        assert_eq!(ui.rows[0].name, "Headset");
+        assert!(ui.rows[0].connected);
+        assert_eq!(ui.rows[1].name, "Pad");
+    }
+
+    #[test]
+    fn a_scan_keeps_the_paired_flag_and_adds_new_devices() {
+        let mut app = bt_app();
+        let ui = app.bt_ui.as_mut().unwrap();
+        App::bt_merge_status(
+            ui,
+            &[dev(
+                "AA:BB:CC:DD:EE:01",
+                "Headset",
+                BtKind::Audio,
+                true,
+                false,
+                false,
+            )],
+        );
+        App::bt_merge_scan(
+            ui,
+            &[
+                dev(
+                    "AA:BB:CC:DD:EE:01",
+                    "Headset (scan)",
+                    BtKind::Audio,
+                    false,
+                    false,
+                    false,
+                ),
+                dev(
+                    "AA:BB:CC:DD:EE:02",
+                    "Pad",
+                    BtKind::Pad,
+                    false,
+                    false,
+                    false,
+                ),
+            ],
+        );
+        let headset = ui
+            .rows
+            .iter()
+            .find(|row| row.addr == "AA:BB:CC:DD:EE:01")
+            .expect("headset row");
+        assert!(headset.paired, "a scan must not clear the paired flag");
+        assert!(ui.rows.iter().any(|row| row.addr == "AA:BB:CC:DD:EE:02"));
+    }
+
+    #[test]
+    fn a_forgotten_device_leaves_the_list_and_the_switch_gets_the_selection() {
+        let mut app = bt_app();
+        let ui = app.bt_ui.as_mut().unwrap();
+        App::bt_merge_status(
+            ui,
+            &[dev(
+                "AA:BB:CC:DD:EE:01",
+                "Headset",
+                BtKind::Audio,
+                true,
+                false,
+                false,
+            )],
+        );
+        ui.selected = 1;
+        App::bt_merge_status(ui, &[]);
+        assert!(ui.rows.is_empty());
+        assert_eq!(ui.selected, 0);
+    }
+}
+
+#[cfg(test)]
+mod bt_input_tests {
+    use super::*;
+
+    fn bt_app(rows: Vec<BtRow>) -> App {
+        let mut app = App::new(Vec::new());
+        app.bt_ui = Some(BtUi {
+            supported: true,
+            known: true,
+            on: true,
+            audio_ready: true,
+            status: String::new(),
+            error: None,
+            rows,
+            selected: 0,
+            offset: 0,
+            scanning: false,
+            busy: None,
+            probe_job: None,
+            status_job: None,
+            action_job: None,
+            scan_job: None,
+            pending_connect: None,
+            audio_active: None,
+            route_pending: None,
+            route_job: None,
+            route_failed_for: None,
+        });
+        app
+    }
+
+    fn row(addr: &str, kind: BtKind, paired: bool, connected: bool) -> BtRow {
+        BtRow {
+            addr: addr.to_string(),
+            name: addr.to_string(),
+            kind,
+            paired,
+            connected,
+            a2dp: false,
+            scanned: false,
+        }
+    }
+
+    #[test]
+    fn down_moves_from_the_switch_to_the_first_device_and_wraps() {
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:01", BtKind::Audio, true, false)]);
+        app.bt_input(Action::GbaDown(Btn::Down));
+        assert_eq!(app.bt_ui.as_ref().unwrap().selected, 1);
+        app.bt_input(Action::GbaDown(Btn::Down));
+        assert_eq!(app.bt_ui.as_ref().unwrap().selected, 0);
+        app.bt_input(Action::GbaDown(Btn::Up));
+        assert_eq!(app.bt_ui.as_ref().unwrap().selected, 1);
+    }
+
+    #[test]
+    fn a_selected_controller_can_start_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.error.is_none());
+        assert!(ui.action_job.is_some(), "the pad did not launch a job");
+        assert!(ui.busy.is_some());
+    }
+
+    #[test]
+    fn b_closes_the_page() {
+        let mut app = bt_app(Vec::new());
+        app.bt_input(Action::GbaDown(Btn::B));
+        assert!(app.bt_ui.is_none());
+    }
+
+    #[test]
+    fn a_forgotten_scanned_device_stays_visible_as_available() {
+        let mut app = bt_app(Vec::new());
+        let ui = app.bt_ui.as_mut().unwrap();
+        App::bt_merge_scan(
+            ui,
+            &[BtDevice {
+                addr: "AA:BB:CC:DD:EE:03".to_string(),
+                name: "Headset".to_string(),
+                kind: BtKind::Audio,
+                paired: true,
+                connected: false,
+                a2dp: false,
+            }],
+        );
+        assert!(ui.rows[0].paired);
+        App::bt_merge_status(ui, &[]);
+        assert_eq!(ui.rows.len(), 1);
+        assert!(!ui.rows[0].paired, "the stale paired flag must be cleared");
+        assert!(!ui.rows[0].connected);
+    }
+
+    #[test]
+    fn only_the_game_menu_utility_gets_the_corner_clock() {
+        let mut app = App::new(Vec::new());
+        app.utility = Some((0, 0));
+        assert!(app.utility_is_game_menu());
+        app.utility = Some((5, 0));
+        assert!(!app.utility_is_game_menu());
+        app.utility = None;
+        assert!(!app.utility_is_game_menu());
+    }
+
+    #[test]
+    fn the_bluetooth_level_is_separate_from_the_speaker_and_wired_jack() {
+        let mut app = bt_app(Vec::new());
+        app.state.volume = 70;
+        app.state.volume_hp = 20;
+        app.state.volume_bt = 45;
+        app.state.muted = false;
+        app.state.muted_hp = false;
+        app.state.muted_bt = true;
+
+        assert_eq!(app.level(), 70);
+        app.headphones = true;
+        assert_eq!(app.level(), 20);
+        app.bt_audio_active = true;
+        assert_eq!(app.level(), 45, "Bluetooth reused another output's level");
+        assert!(app.muted(), "Bluetooth reused another output's mute");
+
+        app.state.muted_bt = false;
+        assert_eq!(app.output_volume(), 45);
+        app.bt_audio_active = false;
+        assert_eq!(app.output_volume(), 20, "the wired level did not come back");
     }
 }

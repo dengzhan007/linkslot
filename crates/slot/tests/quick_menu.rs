@@ -201,7 +201,7 @@ fn the_hotspot_band_page_writes_the_compatible_choice() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
@@ -1570,11 +1570,29 @@ fn gb_palettes_cycles_auto_and_the_forty_eight_palettes() {
 }
 
 #[test]
+fn the_network_bluetooth_row_opens_the_bluetooth_page() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::Network);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Bluetooth));
+    press(&mut a, Btn::A);
+    assert!(
+        a.bt_ui.is_some(),
+        "A on the Bluetooth row did not open the Bluetooth page"
+    );
+    press(&mut a, Btn::B);
+    assert!(a.bt_ui.is_none(), "B did not leave the Bluetooth page");
+}
+
+#[test]
 fn the_network_page_opens_a_second_page_of_wifi_and_web() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::Wifi));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Bluetooth));
     press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::Web));
     press(&mut a, Btn::B);
@@ -1584,12 +1602,13 @@ fn the_network_page_opens_a_second_page_of_wifi_and_web() {
 }
 
 #[test]
-fn the_network_page_has_sync_content_as_its_fourth_row() {
+fn the_network_page_has_sync_content_as_its_fifth_row() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::Wifi));
     for expected in [
+        QuickRow::Bluetooth,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
@@ -1603,7 +1622,7 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the six network rows should wrap"
+        "the seven network rows should wrap"
     );
     // The main menu now has six rows; the three button pages live under
     // 按键设置 and 日期/关于 live under 系统设置.

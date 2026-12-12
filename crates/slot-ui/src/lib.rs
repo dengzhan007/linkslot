@@ -9,6 +9,7 @@ pub mod arcade_filter_modal;
 mod barcode;
 mod battery;
 mod board;
+pub mod bluetooth;
 #[cfg(test)]
 mod cabinet_qa;
 mod cart;
@@ -158,7 +159,7 @@ pub use slot_gfx::{OUT_H, OUT_W};
 /// Re-exported so callers of the quick-menu builders and the integration tests
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
-pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
+pub use status_bar::{bt_face, draw_shelf_legend, wifi_face, StatusBar, BT_PX, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_h, about_lines, about_thanks_face, about_w, draw_about, thanks_lines,
     AboutFields, AboutPage, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,
