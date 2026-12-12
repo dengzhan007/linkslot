@@ -767,6 +767,31 @@ pub fn read_wifi_credentials(root: &Path) -> WifiCredentials {
     }
 }
 
+/// Credentials the background Wi-Fi warmup should use: `[wifi]` first (the
+/// device writes it whenever the player connects), else the sidecar's active
+/// saved network.  A card that only ever connected from the saved-network list
+/// can have an empty `[wifi]`; without this fallback the script gets no SSID
+/// and silently fails, so a long-press Y sync starts against a dead network.
+pub fn read_warmup_wifi_credentials(root: &Path) -> WifiCredentials {
+    let mut credentials = read_wifi_credentials(root);
+    if credentials.ssid.is_empty() {
+        if let Ok(Some(file)) = read_wifi_saved_file(root) {
+            let pick = file
+                .saved
+                .iter()
+                .find(|entry| entry.ssid == file.active)
+                .or_else(|| file.saved.first());
+            if let Some(entry) = pick {
+                if !entry.ssid.is_empty() {
+                    credentials.ssid = entry.ssid.clone();
+                    credentials.psk = entry.psk.clone();
+                }
+            }
+        }
+    }
+    credentials
+}
+
 fn storage_path(root: &Path) -> PathBuf {
     root.join(STORAGES_REL)
 }
@@ -3130,6 +3155,35 @@ this line is not toml
         write_wifi_auto_off(fresh.path(), 120).expect("write into new config");
         assert_eq!(read(fresh.path()).wifi.auto_off_minutes, 120);
         assert!(read_text(fresh.path()).contains("[webdav]"));
+    }
+
+    #[test]
+    fn warmup_credentials_fall_back_to_the_saved_network() {
+        let root = temp_root();
+        write_config(root.path(), "[wifi]\n");
+        let file = WifiSavedFile {
+            active: "home".to_string(),
+            saved: vec![
+                WifiSavedEntry {
+                    ssid: "home".to_string(),
+                    psk: "secret".to_string(),
+                },
+                WifiSavedEntry {
+                    ssid: "work".to_string(),
+                    psk: String::new(),
+                },
+            ],
+        };
+        save_wifi_saved_file(root.path(), &file).expect("save list");
+        let wifi = read_warmup_wifi_credentials(root.path());
+        assert_eq!(wifi.ssid, "home", "应当回退到 active 保存网络");
+        assert_eq!(wifi.psk, "secret");
+
+        // `[wifi]` wins when it is set (the device writes it on connect).
+        write_config(root.path(), "[wifi]\nssid = \"live\"\npsk = \"pw\"\n");
+        let wifi = read_warmup_wifi_credentials(root.path());
+        assert_eq!(wifi.ssid, "live");
+        assert_eq!(wifi.psk, "pw");
     }
 
     #[test]
