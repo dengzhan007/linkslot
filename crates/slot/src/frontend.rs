@@ -332,9 +332,16 @@ pub struct Frontend {
     /// 投币特效的三张贴图（金币 / 火花环 / 「+1」），整个街机相位共用一套，
     /// 不随 `ArcadeView` 变化重建。
     arcade_fx: Option<(TexId, u32, u32, TexId, u32, u32, TexId, u32, u32)>,
-    /// 封面网格的封面纹理缓存（路径 → 纹理 + 尺寸）。页内换选中项时不重解码，
-    /// 翻页后把不在新页里的删掉。
-    arcade_cover_cache: HashMap<PathBuf, (TexId, u32, u32)>,
+    /// 封面网格的封面纹理 LRU 缓存（路径 → 纹理 + 尺寸 + 访问序号），最多保留
+    /// 48 张，来回翻页零解码；离开街机相位时统一释放。
+    arcade_cover_cache: HashMap<PathBuf, (TexId, u32, u32, u64)>,
+    /// CRT 封面大图 LRU 缓存（最多 24 张），左右切换机台不重复解码 PNG。
+    arcade_crt_cache: HashMap<PathBuf, (TexId, u32, u32, u64)>,
+    /// 街机页文字贴图 LRU 缓存（最多 96 张），移动光标不重烘未变文字。
+    arcade_text_cache: HashMap<(String, u32, u32, u32, [u8; 3], bool), (TexId, u32, u32, u64)>,
+    /// X 筛选弹窗整页背景贴图缓存，仅在筛选条/计数/预览文案变化时重烘。
+    arcade_modal_cache: Option<(String, (TexId, u32, u32))>,
+    arcade_cache_tick: u64,
     /// 服务门的文字纹理（同样按视图签名重建）。
     service_shown: Option<crate::app::ServiceView>,
     service_texs: Vec<TexId>,
@@ -571,6 +578,10 @@ impl Frontend {
             arcade_texs: Vec::new(),
             arcade_fx: None,
             arcade_cover_cache: HashMap::new(),
+            arcade_crt_cache: HashMap::new(),
+            arcade_text_cache: HashMap::new(),
+            arcade_modal_cache: None,
+            arcade_cache_tick: 0,
             service_shown: None,
             service_texs: Vec::new(),
         }
@@ -1077,6 +1088,13 @@ impl Frontend {
             compositor.delete_texture(tex);
         }
         self.front_deck_shown = None;
+        for (_, (id, _, _, _)) in self.arcade_text_cache.drain() {
+            compositor.delete_texture(id);
+        }
+        if let Some((_, (id, _, _))) = self.arcade_modal_cache.take() {
+            compositor.delete_texture(id);
+        }
+        self.arcade_shown = None;
         self.session.app_mut().invalidate_cart_faces();
         crate::boot_time::mark("font switched");
     }
@@ -1920,14 +1938,94 @@ impl Frontend {
         wanted: &mut HashSet<PathBuf>,
     ) -> Option<(TexId, u32, u32)> {
         wanted.insert(path.to_path_buf());
-        if let Some(hit) = self.arcade_cover_cache.get(path) {
-            return Some(*hit);
+        self.arcade_cache_tick = self.arcade_cache_tick.wrapping_add(1);
+        let tick = self.arcade_cache_tick;
+        if let Some(hit) = self.arcade_cover_cache.get_mut(path) {
+            hit.3 = tick;
+            return Some((hit.0, hit.1, hit.2));
         }
         let rgba = slot_ui::cover_trimmed(path, 185, 185)?;
         let id = compositor.create_texture(185, 185, &rgba);
-        let entry = (id, 185, 185);
-        self.arcade_cover_cache.insert(path.to_path_buf(), entry);
-        Some(entry)
+        self.arcade_cover_cache
+            .insert(path.to_path_buf(), (id, 185, 185, tick));
+        Some((id, 185, 185))
+    }
+
+    fn arcade_crt_tex(
+        &mut self,
+        compositor: &mut Compositor,
+        path: &std::path::Path,
+    ) -> Option<(TexId, u32, u32)> {
+        self.arcade_cache_tick = self.arcade_cache_tick.wrapping_add(1);
+        let tick = self.arcade_cache_tick;
+        if let Some(hit) = self.arcade_crt_cache.get_mut(path) {
+            hit.3 = tick;
+            return Some((hit.0, hit.1, hit.2));
+        }
+        let face = slot_ui::cabinet::crt_face(Some(path), ARCADE_CRT_W, ARCADE_CRT_H)?;
+        let id = compositor.create_texture(face.w, face.h, &face.rgba);
+        self.arcade_crt_cache
+            .insert(path.to_path_buf(), (id, face.w, face.h, tick));
+        const MAX_CRT: usize = 24;
+        while self.arcade_crt_cache.len() > MAX_CRT {
+            if let Some(oldest) = self
+                .arcade_crt_cache
+                .iter()
+                .filter(|(k, _)| k.as_path() != path)
+                .min_by_key(|(_, v)| v.3)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some((old_id, _, _, _)) = self.arcade_crt_cache.remove(&oldest) {
+                    compositor.delete_texture(old_id);
+                }
+            } else {
+                break;
+            }
+        }
+        Some((id, face.w, face.h))
+    }
+
+    fn arcade_text_cached(
+        &mut self,
+        compositor: &mut Compositor,
+        text: &str,
+        w: u32,
+        h: u32,
+        px: f32,
+        color: [u8; 3],
+        tight: bool,
+    ) -> Option<(TexId, u32, u32)> {
+        let key = (text.to_string(), w, h, px.to_bits(), color, tight);
+        self.arcade_cache_tick = self.arcade_cache_tick.wrapping_add(1);
+        let tick = self.arcade_cache_tick;
+        if let Some(hit) = self.arcade_text_cache.get_mut(&key) {
+            hit.3 = tick;
+            return Some((hit.0, hit.1, hit.2));
+        }
+        let face = if tight {
+            arcade_text_face_tight(text, h, px, color)?
+        } else {
+            arcade_text_face(text, w, h, px, color)?
+        };
+        let id = compositor.create_texture(face.w, face.h, &face.rgba);
+        let entry = (id, face.w, face.h, tick);
+        self.arcade_text_cache.insert(key, entry);
+        const MAX_TEXT: usize = 96;
+        while self.arcade_text_cache.len() > MAX_TEXT {
+            if let Some(oldest) = self
+                .arcade_text_cache
+                .iter()
+                .min_by_key(|(_, v)| v.3)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some((old_id, _, _, _)) = self.arcade_text_cache.remove(&oldest) {
+                    compositor.delete_texture(old_id);
+                }
+            } else {
+                break;
+            }
+        }
+        Some((id, face.w, face.h))
     }
 
     fn sync_arcade(&mut self, compositor: &mut Compositor) {
@@ -1967,11 +2065,15 @@ impl Frontend {
             } else {
                 (88, 10, 8.5)
             };
-            if let Some(face) =
-                arcade_text_face(&card_view.title, title_w, title_h, title_px, ink)
-            {
-                card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
+            card.title = self.arcade_text_cached(
+                compositor,
+                &card_view.title,
+                title_w,
+                title_h,
+                title_px,
+                ink,
+                false,
+            );
             if let Some(path) = card_view.cover.as_deref() {
                 card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
             } else {
@@ -1995,9 +2097,7 @@ impl Frontend {
                     slot,
                     ..Default::default()
                 };
-                if let Some(face) = arcade_text_face(title, 132, 12, 9.5, ink) {
-                    card.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-                }
+                card.title = self.arcade_text_cached(compositor, title, 132, 12, 9.5, ink, false);
                 if let Some(path) = modal.covers.get(slot).and_then(|path| path.as_deref()) {
                     card.cover = self.arcade_cover_tex(compositor, path, &mut wanted);
                 } else {
@@ -2009,37 +2109,62 @@ impl Frontend {
                 }
                 faces.modal_grid.push(card);
             }
-            let modal_face = slot_ui::arcade_filter_modal::filter_modal_face(
-                &slot_ui::arcade_filter_modal::FilterModalFaceView {
-                    title: &modal.title,
-                    service: &modal.service,
-                    count: &modal.count,
-                    preview: &modal.preview,
-                    filters: &modal.filters,
-                    selected: modal.selected,
-                    select_label: &modal.select_label,
-                    filter_label: &modal.filter_label,
-                    apply_label: &modal.apply_label,
-                    cancel_label: &modal.cancel_label,
-                },
+            let modal_key = format!(
+                "{}|{}|{}|{}|{}|{}",
+                modal.title,
+                modal.service,
+                modal.count,
+                modal.preview,
+                modal.selected,
+                modal.filters.join("\x1f"),
             );
-            faces.filter_modal = Some(upload_sized(compositor, &mut self.arcade_texs, modal_face));
-        }
-        // 只保留当前轮播/弹窗要用的封面，换筛选后旧图立刻释放。
-        let stale: Vec<PathBuf> = self
-            .arcade_cover_cache
-            .keys()
-            .filter(|path| !wanted.contains(*path))
-            .cloned()
-            .collect();
-        for path in stale {
-            if let Some((id, _, _)) = self.arcade_cover_cache.remove(&path) {
-                compositor.delete_texture(id);
+            if let Some((cached_key, cached_tex)) = &self.arcade_modal_cache {
+                if *cached_key == modal_key {
+                    faces.filter_modal = Some(*cached_tex);
+                }
+            }
+            if faces.filter_modal.is_none() {
+                if let Some((_, (old_id, _, _))) = self.arcade_modal_cache.take() {
+                    compositor.delete_texture(old_id);
+                }
+                let modal_face = slot_ui::arcade_filter_modal::filter_modal_face(
+                    &slot_ui::arcade_filter_modal::FilterModalFaceView {
+                        title: &modal.title,
+                        service: &modal.service,
+                        count: &modal.count,
+                        preview: &modal.preview,
+                        filters: &modal.filters,
+                        selected: modal.selected,
+                        select_label: &modal.select_label,
+                        filter_label: &modal.filter_label,
+                        apply_label: &modal.apply_label,
+                        cancel_label: &modal.cancel_label,
+                    },
+                );
+                let id = compositor.create_texture(modal_face.w, modal_face.h, &modal_face.rgba);
+                let entry = (id, modal_face.w, modal_face.h);
+                self.arcade_modal_cache = Some((modal_key, entry));
+                faces.filter_modal = Some(entry);
             }
         }
-        if let Some(face) = arcade_text_face(&view.title, 340, 22, 17.0, ink) {
-            faces.title = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        // 封面 LRU 缓存：保留最近 48 张，避免左右切换或筛选翻页来回重复解码 PNG。
+        const MAX_COVERS: usize = 48;
+        while self.arcade_cover_cache.len() > MAX_COVERS {
+            if let Some(oldest) = self
+                .arcade_cover_cache
+                .iter()
+                .filter(|(path, _)| !wanted.contains(*path))
+                .min_by_key(|(_, entry)| entry.3)
+                .map(|(path, _)| path.clone())
+            {
+                if let Some((id, _, _, _)) = self.arcade_cover_cache.remove(&oldest) {
+                    compositor.delete_texture(id);
+                }
+            } else {
+                break;
+            }
         }
+        faces.title = self.arcade_text_cached(compositor, &view.title, 340, 22, 17.0, ink, false);
         // marquee 灯箱约 270px 宽。用去掉括号后缀的短标题（卡带名），
         // 完整标题（含 "(VERSION 2.1)" 之类）只留给下面的信息卡。
         // Arcade 是纸灯箱（深色字），NeoGeo 是红灯箱（奶油色字）。
@@ -2048,65 +2173,74 @@ impl Frontend {
         } else {
             [0x10, 0x14, 0x18]
         };
-        if let Some(face) = arcade_text_face(
-            &slot_ui::clean_label(&view.marquee_title),
+        let marquee_label = slot_ui::clean_label(&view.marquee_title);
+        faces.marquee = self.arcade_text_cached(
+            compositor,
+            &marquee_label,
             250,
             24,
             16.0,
             marquee_ink,
-        ) {
-            faces.marquee = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+            false,
+        );
         if let Some(meta) = &view.meta {
-            if let Some(face) = arcade_text_face(meta, 340, 16, 13.0, dim) {
-                faces.meta = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
+            faces.meta = self.arcade_text_cached(compositor, meta, 340, 16, 13.0, dim, false);
         }
         if let Some(set) = &view.set {
-            if let Some(face) = arcade_text_face(set, 340, 16, 12.0, dim) {
-                faces.set = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
+            faces.set = self.arcade_text_cached(compositor, set, 340, 16, 12.0, dim, false);
         }
         if let Some(geometry) = &view.geometry {
             // This line sits on the cabinet's paper body now, so it needs dark
             // ink rather than the dark-screen grey.
-            if let Some(face) = arcade_text_face(geometry, 200, 12, 11.0, [0x5f, 0x5b, 0x55]) {
-                faces.geometry = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
+            faces.geometry = self.arcade_text_cached(
+                compositor,
+                geometry,
+                200,
+                12,
+                11.0,
+                [0x5f, 0x5b, 0x55],
+                false,
+            );
         }
         // 槽口丝印。
-        if let Some(face) = arcade_text_face(
+        faces.slot = self.arcade_text_cached(
+            compositor,
             slot_i18n::t(lang, "device.app.arcade.slot"),
             70,
             9,
             7.0,
             [0x55, 0x58, 0x60],
-        ) {
-            faces.slot = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+            false,
+        );
         // 咬合条上的小标签：板名，压小到槽口顶边里。
-        if let Some(face) = arcade_text_face(&view.title, 60, 9, 7.0, [0x22, 0x1e, 0x16]) {
-            faces.seat_label = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+        faces.seat_label = self.arcade_text_cached(
+            compositor,
+            &view.title,
+            60,
+            9,
+            7.0,
+            [0x22, 0x1e, 0x16],
+            false,
+        );
         // 空槽提示：NO CARTRIDGE + 自动落槽 / B 取消两行说明。
-        if let Some(face) = arcade_text_face(
+        faces.no_cartridge = self.arcade_text_cached(
+            compositor,
             slot_i18n::t(lang, "device.app.arcade.no_cartridge"),
             220,
             16,
             13.0,
             dim,
-        ) {
-            faces.no_cartridge = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
-        if let Some(face) = arcade_text_face(
+            false,
+        );
+        faces.dock_hint = self.arcade_text_cached(
+            compositor,
             slot_i18n::t(lang, "device.app.arcade.dock_hint"),
             330,
             16,
             11.0,
             dim,
-        ) {
-            faces.dock_hint = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+            false,
+        );
         // 简介卡：可见窗口那几行 + 提示行（提示随聚焦换字）。
         if !view.intro_lines.is_empty() {
             let visible = view.intro_visible.max(1);
@@ -2126,15 +2260,15 @@ impl Frontend {
                 faces.intro = Some(upload_sized(compositor, &mut self.arcade_texs, face));
             }
         }
-        if let Some(face) = arcade_text_face(
+        faces.rack = self.arcade_text_cached(
+            compositor,
             slot_i18n::t(lang, "device.app.arcade.rack"),
             200,
             14,
             12.0,
             dim,
-        ) {
-            faces.rack = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+            false,
+        );
         // 轮播上方的计数（右对齐用 status_face 的贴字宽画布）。
         if !view.boards.is_empty() {
             let face = slot_ui::status_face(&view.boards, 11.0, slot_ui::switch_style::meta());
@@ -2142,28 +2276,36 @@ impl Frontend {
         }
         // attract 阶段的三张字：INSERT COIN（闪烁只改 alpha）、CREDIT {n}、FREE PLAY。
         // 三张都按字宽贴合：CRT 上的居中/右上对齐用的是面片宽度。
-        if let Some(face) = arcade_text_face_tight(
+        faces.insert_coin = self.arcade_text_cached(
+            compositor,
             slot_i18n::t(lang, "device.app.arcade.insert_coin"),
+            0,
             18,
             14.0,
             [255, 236, 160],
-        ) {
-            faces.insert_coin = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+            true,
+        );
         let credit = slot_i18n::t(lang, "device.app.arcade.credit")
             .replace("{n}", &format!("{:02}", view.credits));
-        if let Some(face) = arcade_text_face_tight(&credit, 14, 12.0, [255, 236, 160]) {
-            faces.credit = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-        }
+        faces.credit = self.arcade_text_cached(
+            compositor,
+            &credit,
+            0,
+            14,
+            12.0,
+            [255, 236, 160],
+            true,
+        );
         if view.free_play {
-            if let Some(face) = arcade_text_face_tight(
+            faces.free_play = self.arcade_text_cached(
+                compositor,
                 slot_i18n::t(lang, "device.app.arcade.free_play"),
+                0,
                 14,
                 12.0,
                 [120, 220, 150],
-            ) {
-                faces.free_play = Some(upload_sized(compositor, &mut self.arcade_texs, face));
-            }
+                true,
+            );
         }
         // 卡带在机器里时，架位上那枚「已插卡」角标（accent 胶囊 + ink 字）。
         if let Some(face) =
@@ -2199,19 +2341,14 @@ impl Frontend {
         let video_live = self.arcade_video_face.is_some()
             && self.arcade_video_path.is_some()
             && self.arcade_video_path == self.arcade_video_wanted;
+        let crt_cover = self.session.app().arcade_cover_path();
         if video_live {
             faces.crt = self.arcade_video_face;
-        } else if let Some(face) = slot_ui::cabinet::crt_face(
-            self.session.app().arcade_cover_path().as_deref(),
-            ARCADE_CRT_W,
-            ARCADE_CRT_H,
-        ) {
-            let face = UndoFace {
-                rgba: face.rgba,
-                w: face.w,
-                h: face.h,
-            };
-            faces.crt = Some(upload_sized(compositor, &mut self.arcade_texs, face));
+        } else if let Some(tex) = crt_cover
+            .as_deref()
+            .and_then(|p| self.arcade_crt_tex(compositor, p))
+        {
+            faces.crt = Some(tex);
         } else {
             // 没有封面也没有视频：给机台画一张自己的标题卡，而不是留在霓虹占位上
             // （那块占位和整个 Console Flat 调色板不是一套，插板后停在 attract 上
@@ -2266,20 +2403,28 @@ impl Frontend {
         for texture in self.arcade_texs.drain(..) {
             compositor.delete_texture(texture);
         }
-        if let Some((coin, _, _, ring, _, _, plus, _, _)) = self.arcade_fx.take() {
-            compositor.delete_texture(coin);
-            compositor.delete_texture(ring);
-            compositor.delete_texture(plus);
-        }
         self.session.app_mut().set_arcade_faces(crate::app::ArcadeFaces::default());
         self.arcade_shown = None;
     }
 
-    /// 离开街机界面：封面网格的缓存纹理也要一起删（翻页时只删旧页，见
-    /// `sync_arcade`）。
+    /// 离开街机界面：释放封面、CRT、文字、弹窗和投币特效等全部街机缓存纹理。
     fn release_arcade_covers(&mut self, compositor: &mut Compositor) {
-        for (_, (id, _, _)) in self.arcade_cover_cache.drain() {
+        for (_, (id, _, _, _)) in self.arcade_cover_cache.drain() {
             compositor.delete_texture(id);
+        }
+        for (_, (id, _, _, _)) in self.arcade_crt_cache.drain() {
+            compositor.delete_texture(id);
+        }
+        for (_, (id, _, _, _)) in self.arcade_text_cache.drain() {
+            compositor.delete_texture(id);
+        }
+        if let Some((_, (id, _, _))) = self.arcade_modal_cache.take() {
+            compositor.delete_texture(id);
+        }
+        if let Some((coin, _, _, ring, _, _, plus, _, _)) = self.arcade_fx.take() {
+            compositor.delete_texture(coin);
+            compositor.delete_texture(ring);
+            compositor.delete_texture(plus);
         }
     }
 
@@ -3195,6 +3340,10 @@ impl Frontend {
         self.sync_transfer(compositor);
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
+            compositor.draw_list(&self.draws);
+            return;
+        }
         // The whole top notification stack (alarm, notice, toast, control bar)
         // owns the strip under the clock/battery bar, so the headings step
         // aside for it instead of painting over or peeking around it.
@@ -4259,8 +4408,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
         self.poll_label_check();
-        self.poll_ui_faces(compositor);
-        self.poll_deferred(compositor);
+        if !self.session.app().is_gameplay_unobstructed() {
+            self.poll_ui_faces(compositor);
+            self.poll_deferred(compositor);
+        }
         let Some(rebuild) = &mut self.rebuild else {
             return false;
         };

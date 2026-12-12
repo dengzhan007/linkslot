@@ -4072,7 +4072,7 @@ impl App {
         if self.folder_mode {
             self.state.folder_path = self.current_group_path();
         }
-        self.persist();
+        self.persist_soon();
     }
 
     fn shelf(&self) -> &Shelf {
@@ -5934,6 +5934,10 @@ impl App {
     ///
     /// `app` 只会用已上传的纹理，不能自己排版；所以这里把字符串算好，前端只负责
     /// "把这段字做成贴图"。返回值同样被前端当作签名：相等就复用旧纹理。
+    pub fn in_arcade_ui(&self) -> bool {
+        matches!(self.phase, Phase::Arcade { .. })
+    }
+
     pub fn arcade_view(&self) -> Option<ArcadeView> {
         match &self.phase {
             Phase::Arcade { screen } => Some(self.arcade_view_for(screen)),
@@ -6878,7 +6882,7 @@ impl App {
     fn remember_played(&mut self, platform: Platform, stem: &str) {
         self.state.played(platform, stem);
         self.restock_recents();
-        self.persist();
+        self.persist_soon();
     }
 
     fn seat_of(&self, stem: &str, platform: Option<Platform>) -> Option<(usize, usize)> {
@@ -7034,6 +7038,7 @@ impl App {
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
+            QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -7850,6 +7855,15 @@ impl App {
             // 街机 / NeoGeo 的板不在任何卡带架里，只在 `library`；`session`
             // 靠 `seated_cart()` 找 ROM，缺了这条就永远开不了核心。
             .or_else(|| self.library.iter().find(|c| c.stem == *stem))
+    }
+
+    /// The ROM path currently under the shelf cursor (only on `Phase::Shelf`),
+    /// used by the device loop to warm the OS page cache once the cursor rests.
+    pub fn focused_shelf_rom(&self) -> Option<&Path> {
+        matches!(self.phase, Phase::Shelf)
+            .then(|| self.shelf().carts.get(self.shelf().index))
+            .flatten()
+            .map(|c| c.rom.as_path())
     }
 
     pub fn single_cart(&self) -> bool {
@@ -10072,6 +10086,7 @@ impl App {
         self.cancel_shelf_sync();
         self.stop_web();
         self.settle_saves();
+        self.sync_fast_resume_bootlogo();
         if let Some(power) = &mut self.power {
             power.restart();
         }
@@ -10079,6 +10094,20 @@ impl App {
 
     pub fn power_menu(&self) -> Option<usize> {
         self.power_menu
+    }
+
+    /// True while inserting a cartridge or actively playing a game with no overlay/menu open.
+    pub fn is_gameplay_unobstructed(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. })
+            && self.game_menu.is_none()
+            && self.power_menu.is_none()
+            && self.utility.is_none()
+            && self.link_popup.is_none()
+    }
+
+    /// True while a cartridge/board insertion & core-loading animation is active.
+    pub fn is_inserting(&self) -> bool {
+        matches!(self.phase, Phase::Inserting { .. })
     }
 
     pub fn core_picker(&self) -> Option<Core> {
@@ -12849,8 +12878,20 @@ impl App {
         self.flush_playtime_now();
         self.stop_web();
         self.settle_saves();
+        self.sync_fast_resume_bootlogo();
         if let Some(power) = &mut self.power {
             power.poweroff();
+        }
+    }
+
+    fn sync_fast_resume_bootlogo(&self) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        let intro = crate::boot_intro::read_config(root);
+        if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
+            self.flush_state();
+            crate::bootlogo::refresh(root);
         }
     }
 
@@ -14957,6 +14998,7 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::PowerHoldOff => {}
+            QuickRow::GbaBiosIntro => {}
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -17000,6 +17042,7 @@ impl App {
             QuickRow::ImportPacks => {}
             QuickRow::LibraryRescan => {}
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
+            QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb

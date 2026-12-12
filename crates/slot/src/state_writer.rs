@@ -2,12 +2,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use slot_store::{write_slot_state, SlotState};
+
+/// Coalesce rapid `persist_soon()` calls (such as `remember_shelf()` +
+/// `remember_played()` right when the user inserts a cartridge) and defer the
+/// SD-card `atomic_write` / `syncfs` until after the launch animation and cold
+/// ROM/state reads have finished. `flush()` and `Drop` bypass the debounce so
+/// shutdown and exit never lose state.
+const DEBOUNCE: Duration = Duration::from_millis(2500);
 
 #[derive(Default)]
 struct Queue {
     next: Option<(PathBuf, SlotState)>,
+    ready_at: Option<Instant>,
+    flush_now: bool,
     busy: bool,
     closed: bool,
 }
@@ -44,6 +54,7 @@ impl StateWriter {
         let (lock, wake) = &*self.shared;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         q.next = Some((root.to_path_buf(), state.clone()));
+        q.ready_at = Some(Instant::now() + DEBOUNCE);
         wake.notify_all();
     }
 
@@ -54,9 +65,12 @@ impl StateWriter {
     pub fn flush(&self) {
         let (lock, wake) = &*self.shared;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        q.flush_now = true;
+        wake.notify_all();
         while q.next.is_some() || q.busy {
             q = wake.wait(q).unwrap_or_else(|e| e.into_inner());
         }
+        q.flush_now = false;
     }
 }
 
@@ -70,14 +84,34 @@ impl Drop for StateWriter {
 }
 
 fn work(shared: &Shared, failing: &AtomicBool) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(10);
+    }
     let (lock, wake) = &**shared;
     loop {
         let (root, state) = {
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some(job) = q.next.take() {
-                    q.busy = true;
-                    break job;
+                if q.next.is_some() {
+                    let due = q.flush_now
+                        || q.closed
+                        || q.ready_at.is_none_or(|t| Instant::now() >= t);
+                    if due {
+                        let job = q.next.take().unwrap();
+                        q.ready_at = None;
+                        q.busy = true;
+                        break job;
+                    }
+                    let wait_for = q
+                        .ready_at
+                        .unwrap()
+                        .saturating_duration_since(Instant::now());
+                    let (guard, _) = wake
+                        .wait_timeout(q, wait_for)
+                        .unwrap_or_else(|e| e.into_inner());
+                    q = guard;
+                    continue;
                 }
                 if q.closed {
                     return;
