@@ -5,6 +5,59 @@
 
 ---
 
+## 2026-12-12（基于 v1.2.17：首次插卡深度提速、货架 ROM 防抖预热与 GBA BIOS 体验完善）
+
+**相对当前 `test`（v1.2.17）分支完整增量说明**：本分支在 `test` 基线上汇总包含本次更新以及下方 `2026-12-11` 的「GBA BIOS 开机动画与 Web 设置管理」「街机界面 LRU 纹理缓存与 Balanced 调频」全部改动，已无冲突合并 `origin/test`（`2aff7ab`）并对齐文件换行符。
+
+> **⚠️ 依赖说明（必读）**：**GBA BIOS 开机动画必须配合 `BaseOS-MultiFrontend` 底座才能使用。** 动画由底座侧的 `/usr/sbin/baseos-boot-anim` 播放器解码上屏，前端只负责烘焙资源、写配置，并通过 `/run/boot-anim.running` 与 `/run/boot-anim.video-done` 两个标记文件与底座交接。**只升级 `linkslot` 前端、没有升级 BaseOS 底座的设备，GBA BIOS 动画不会播放**，开机会照旧走原有静态 `bootlogo`——Web 设置页里相关开关可以保存，但不会生效。升级前端时请一并升级 BaseOS 底座。
+
+**实测数据（RG34XX / 干净冷启动）**：
+* 首次插卡主线程卡顿（`insert → load rom`）：由 **`1,456 ms` → `44–58 ms`**（插卡动画彻底流畅）。
+* 开机首卡冷启动总耗时（`insert → first frame`）：由 **`2,436 ms` → `1,724 ms`**（提速 **`0.71 s`**）。
+* 货架翻到未打开过的新游戏首次启动总耗时：**`922 ms`**（与热态二次启动的 `846 ms` 基本持平，无冷读等待感）。
+
+* **消除首次插卡 SD 卡 I/O 竞争与主线程阻塞（`app.rs` / `session.rs` / `cheevos.rs` / `state_writer.rs` / `device_app.rs` / `frontend.rs`）**
+  * 无成就定义文件时跳过主线程整盘 ROM SHA-256 哈希计算；仅对 `GB/GBC` 平台执行 `dmg_only(&rom)` 卡带头读取，避免 GBA/街机/家用机启动时额外打开 ROM。
+  * 将 `remember_shelf()` 与 `remember_played()` 由同步 `persist()` 改为异步 `persist_soon()`，并在 `StateWriter` 中引入 **2.5 秒防抖合并**（`nice(10)` 后台写入，关机/退出经 `flush()`/`Drop` 仍立即落盘），消除插卡瞬间触发全卡 `syncfs(/mnt/sdcard)` 导致的 1.39 s 主线程冷读卡顿。
+  * `slot-logsync` 同步周期由 `1 s` 调整为 `5 s`，并将全文件系统 `libc::syncfs(2)` 改为仅同步日志文件本身的 `libc::fsync(2)`。
+  * `Phase::Inserting` 期间延后非必要 UI 贴图上传；7.4 MB 完整中文字体（`FullFace::spawn`）推迟至开机 3 秒满频保护结束且当前不在插卡时再加载（开机期间使用内置 2.1 MB 常用字子集，无闪烁且不抢占首卡启动带宽）。
+
+* **货架停留防抖 ROM 页缓存预热 & 开机/插卡临时升频（`rom_warm.rs` / `core.rs` / `device_app.rs` / `app.rs`）**
+  * 新增 `crates/slot/src/rom_warm.rs`：货架焦点在同一张卡带静止 **500 ms** 后，低优先级线程（`nice(10)`）按 **256 KB** 分块将 ROM 顺序预读入 Linux 页缓存；翻页或按 A 插卡立即在当前分块结束后中断让出 SD 带宽，超过 **32 MB** 的大镜像自动跳过，同一张卡本轮开机仅预热一次，保证快速翻货架期间 SD 卡零额外负载。
+  * 开机后台预热默认核心 `.so` 进页缓存；开机首帧上屏后保持 CPU **满血（Max）** 最多 3 秒以加速后台收尾与首键响应；插卡期间（`Phase::Inserting`）自动临时拉满 CPU，进游戏首帧后恢复目标性能档位；Fast-Resume 直入游戏时延后 UI 贴图与字体重建至打开菜单或退回书架时执行。
+
+* **GBA BIOS 开机动画与设备端设置完善（`boot_intro.rs` / `bootlogo.rs` / `slot_state.rs` / `quick_menu.rs` / `translations/`）**
+  * **视音分离无缝交接**：烘焙时自动检测 BIOS 结尾淡出至纯白帧（替代固定 166 帧截断），视频结束即发出 `/run/boot-anim.video-done` 让 `linkslot` 立即上屏，后台同步播完完整 255 帧叮咚尾音。
+  * 修复 `mgba_color_correction` 选项值未正确生效的问题，以及 `fast_resume_only=1` 模式下 Fast-Resume 关机时自动将 U-Boot `bootlogo.bmp` 切为纯黑过渡、正常开机仍保留静态 Logo。
+  * 设备端 **设置 → 游戏** 新增 **`GBA BIOS 动画`** 开关（中/英文同步），支持在掌机内直接开关启动 GBA 卡带时的 BIOS 动画；新增 `gba_boot.mask.stamp` 快路径跳过无变化遮罩重编。
+
+* **上游同步与提交整理**
+  * 合并 `origin/test`（`2aff7ab`，版本号递增至 `v1.2.17`，同步前 Wi-Fi 预热回退已保存网络并输出日志），还原 `crates/slot/src/app.rs` CRLF 换行符以保持上游合入 diff 整洁。
+
+---
+
+## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画、Web 设置页管理与街机界面流畅度优化）
+
+* **优化街机货架与 X 筛选弹窗流畅度（`frontend.rs` / `device_app.rs` / `app.rs`）**
+  * 为街机封面网格（最多 48 张）、CRT 预览大图（最多 24 张）、街机页文字贴图（最多 96 张）和筛选弹窗底图加入 LRU 纹理缓存，并保留投币特效纹理不随按键反复销毁重建；离开街机相位或切换字体时自动释放。
+  * 街机界面及筛选弹窗打开期间 CPU 调频上限由 `Eco`（`480~792 MHz`）切换为 `Balanced`（`600~1008 MHz`），其余主界面仍维持 `Eco` 省电。
+
+* **新增 GBA BIOS 开机动画 + 音效（与静态开机 Logo 共存，零版权资源入库）**
+  * **⚠️ 前提：需要配合 `BaseOS-MultiFrontend` 底座使用。** 前端只负责烘焙动画/音频、写配置与交接标记；真正的解码上屏由底座侧的 `/usr/sbin/baseos-boot-anim` 完成，两侧通过 `/run/boot-anim.running`、`/run/boot-anim.video-done` 握手。**底座未升级（还是旧 BaseOS）时动画不会播放**，设置照旧保存但不生效，开机仍走静态 `bootlogo`。
+  * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`、`PUT /api/boot-intro/mask`），在 Web 设置页「通用」中新增 **开机画面** 卡片：
+    * **GBA BIOS 状态与上传**：自动检测 `BIOS/gba_bios.bin`（16 KB），未放置时明确提示并支持直接在页面内上传。
+    * **开机画面模式**：支持在「静态 Logo（默认）」与「GBA BIOS 开机动画」间自由切换；启用 GBA BIOS 模式时自动调用本机 `mGBA` 核心离线烘焙 255 帧（~4.25 s，完整保留叮咚音效自然渐弱至静音的尾音与 ALSA 排空缓冲）RLE RGB565 动画（`linkSlot/Metadata/gba_boot.anim`）与 48 kHz 16-bit 立体声 PCM 音频（`linkSlot/Metadata/gba_boot.wav`）。
+    * **仅在 Fast-Resume 续玩时启用开关**：开启后仅在休眠/关机续玩游戏时播放 GBA BIOS 开机动画，正常开机仍保留原有静态 `bootlogo`。
+    * **Nintendo 字样开关**：支持「带 Nintendo 字样（插卡效果，默认）」与「不带 Nintendo 字样（空槽效果）」。
+    * **开机音效音量**：支持「跟随上次关机前系统音量（默认，读取 `slot.state` 中的 `volume`/`muted`）」或「手动固定音量（0–100% 滑块，默认 50%）」。
+    * **内置液晶滤镜与 GBA 色彩校正**：支持在 Web 设置页选择 `LCD3x 经典液晶网格`、`像素网格（Grid）`、`横向扫描线` 或无滤镜（由 BaseOS 播放器通过预计算 LUT 实时零开销渲染，可与遮罩叠加共存），并支持开关 mGBA `color_correction` 还原真机偏暖 LCD 色彩。
+    * **实时屏幕原生遮罩**：支持「无遮罩（默认）」、「跟随当前 GBA 遮罩」、直接复用 `Overlay/GBA/*.png` 现有遮罩，或单独上传自定义 PNG 遮罩（`linkSlot/Config/boot_intro_mask.png`）；保存或上传时按设备屏幕原生分辨率预编译为 `linkSlot/Metadata/gba_boot.mask`（`SBMK` v1），由 BaseOS 播放器逐像素实时合成，像素网格与边框保持锐利。
+  * **纯黑 U-Boot 过渡与无缝交接（`bootlogo.rs` / `device_app.rs` / `audio/alsa.rs`）**
+    * 开启 GBA BIOS 模式时自动将 `boot-resource` 分区 `bootlogo.bmp` 切为纯黑画面（贴近 GBA 真机上电黑屏后亮起白底动画的表现），切回静态 Logo 时自动恢复原有开机图。
+    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 后台并行初始化并在等待前记录动画状态，彻底跳过旧静态 `bootlogo` Splash 避免结尾闪屏，待动画与音效完整结束后直接上屏主界面或 Fast-Resume 游戏；同时修复开启网络服务器弹出 IP 窗口后长按电源键时电源菜单被遮挡的问题（电源菜单与关机界面始终置于最顶层）。
+
+---
+
 ## 2026-12-11（基于 v1.2.15：H700 冷启动深度优化）
 
 **实测数据（RG34XX / 642 款游戏 / 干净冷启动）**：开机到主界面首帧（`first ui frame`）由 **`5.93 s` → `4.28 s`**（`-1.65 s`），Splash 首帧由 **`4.81 s` → `3.80 s`**（`-1.01 s`），应用内 `first ui frame` 由 **`2,214 ms` → `1,138 ms`**（提速约 2×）。

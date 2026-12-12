@@ -11410,7 +11410,181 @@
       });
   }
 
+  function syncBootIntroUi() {
+    var mode = $('webBootIntroMode') ? $('webBootIntroMode').value : 'static';
+    var opts = $('webBootBiosOptions');
+    if (opts) opts.hidden = mode !== 'gba_bios';
+    var volMode = $('webBootIntroVolMode') ? $('webBootIntroVolMode').value : 'system';
+    var volWrap = $('webBootIntroVolWrap');
+    if (volWrap) volWrap.hidden = volMode !== 'fixed';
+    var volInput = $('webBootIntroVol');
+    var volLabel = $('webBootIntroVolLabel');
+    if (volInput && volLabel) volLabel.textContent = String(volInput.value) + '%';
+  }
+
+  function populateBootIntroMaskOptions(data) {
+    var sel = $('webBootIntroMask');
+    if (!sel) return;
+    sel.innerHTML = '';
+    var addOpt = function (value, label) {
+      var opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    };
+    addOpt('none', '无遮罩（默认）');
+    var followLabel = data.active_gba_mask
+      ? '跟随当前 GBA 遮罩（' + data.active_gba_mask + '）'
+      : '跟随当前 GBA 遮罩（当前未开启）';
+    addOpt('follow_gba', followLabel);
+    if (data.custom_mask_present) {
+      addOpt('custom', '自定义开机遮罩（已上传 PNG）');
+    }
+    var masks = Array.isArray(data.gba_masks) ? data.gba_masks : [];
+    for (var i = 0; i < masks.length; i += 1) {
+      addOpt('gba:' + masks[i], 'GBA 遮罩：' + masks[i]);
+    }
+    var wanted = typeof data.mask === 'string' && data.mask ? data.mask : 'none';
+    sel.value = wanted;
+    if (sel.value !== wanted) sel.value = 'none';
+  }
+
+  function applyBootIntroData(data) {
+    if (!data) return;
+    if ($('webBootIntroMode')) {
+      $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
+    }
+    if ($('webBootIntroFastResumeOnly')) {
+      $('webBootIntroFastResumeOnly').checked = !!data.fast_resume_only;
+    }
+    if ($('webBootIntroNintendo')) {
+      $('webBootIntroNintendo').value = data.nintendo === false ? '0' : '1';
+    }
+    if ($('webBootIntroShader')) {
+      var sh = typeof data.shader === 'string' ? data.shader : 'none';
+      $('webBootIntroShader').value = sh;
+      if ($('webBootIntroShader').value !== sh) $('webBootIntroShader').value = 'none';
+    }
+    if ($('webBootIntroColorCorr')) {
+      $('webBootIntroColorCorr').checked = !!data.color_correction;
+    }
+    if ($('webBootIntroVolMode')) {
+      $('webBootIntroVolMode').value = data.volume_mode === 'fixed' ? 'fixed' : 'system';
+    }
+    if ($('webBootIntroVol')) {
+      var v = Number(data.volume);
+      $('webBootIntroVol').value = String(Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 50);
+    }
+    populateBootIntroMaskOptions(data);
+    if ($('webBootBiosState')) {
+      $('webBootBiosState').textContent = data.bios_present
+        ? '已就绪（' + (data.bios_path || 'BIOS/gba_bios.bin') + '）'
+        : '未放置（需要 16 KB gba_bios.bin）';
+    }
+    syncBootIntroUi();
+  }
+
+  function loadBootIntro() {
+    return api('/api/boot-intro')
+      .then(function (data) {
+        applyBootIntroData(data);
+      })
+      .catch(function (error) {
+        if ($('webBootIntroStatus')) {
+          $('webBootIntroStatus').textContent = '读取开机画面设置失败：' + error.message;
+        }
+      });
+  }
+
+  function saveBootIntro() {
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var mode = $('webBootIntroMode') && $('webBootIntroMode').value === 'gba_bios' ? 'gba_bios' : 'static';
+    var nintendo = !($('webBootIntroNintendo') && $('webBootIntroNintendo').value === '0');
+    var fastResumeOnly = !!($('webBootIntroFastResumeOnly') && $('webBootIntroFastResumeOnly').checked);
+    var shader = $('webBootIntroShader') && $('webBootIntroShader').value ? $('webBootIntroShader').value : 'none';
+    var colorCorrection = !!($('webBootIntroColorCorr') && $('webBootIntroColorCorr').checked);
+    var volumeMode = $('webBootIntroVolMode') && $('webBootIntroVolMode').value === 'fixed' ? 'fixed' : 'system';
+    var volume = $('webBootIntroVol') ? parseInt($('webBootIntroVol').value, 10) : 50;
+    if (!Number.isFinite(volume)) volume = 50;
+    volume = Math.max(0, Math.min(100, volume));
+    var mask = $('webBootIntroMask') && $('webBootIntroMask').value ? $('webBootIntroMask').value : 'none';
+    if (status) {
+      status.textContent = mode === 'gba_bios' ? '正在生成 GBA BIOS 动画缓存并保存…' : '正在保存…';
+    }
+    return apiWrite('/api/boot-intro', {
+      mode: mode,
+      nintendo: nintendo,
+      fast_resume_only: fastResumeOnly,
+      shader: shader,
+      color_correction: colorCorrection,
+      volume_mode: volumeMode,
+      volume: volume,
+      mask: mask
+    })
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.mode === 'gba_bios'
+          ? (data.baked ? '已生成 GBA BIOS 动画缓存并保存，重启掌机后生效。' : '开机画面设置已保存，重启掌机后生效。')
+          : '已切回静态 Logo，重启掌机后生效。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '保存失败：' + error.message;
+        showError(error, '保存开机画面设置失败');
+      });
+  }
+
+  function uploadBootBios(file) {
+    if (!file) return;
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    if (status) status.textContent = '正在上传 gba_bios.bin…';
+    putBinary('/api/boot-intro/bios', file, 'application/octet-stream')
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.baked
+          ? 'BIOS 上传成功，已重新生成 GBA BIOS 动画缓存。'
+          : 'BIOS 上传成功（BIOS/gba_bios.bin），现在可以选择 GBA BIOS 开机动画并保存。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '上传 BIOS 失败：' + error.message;
+        showError(error, '上传 GBA BIOS 失败');
+      });
+  }
+
+  function uploadBootMask(file) {
+    if (!file) return;
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    if (status) status.textContent = '正在上传并生成开机遮罩…';
+    putBinary('/api/boot-intro/mask', file, 'image/png')
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = '自定义开机遮罩已上传并启用，重启掌机后生效。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '上传开机遮罩失败：' + error.message;
+        showError(error, '上传开机遮罩失败');
+      });
+  }
+
   function loadWebSettings() {
+    loadBootIntro();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -11792,6 +11966,48 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    var bootIntroForm = $('webBootIntroForm');
+    if (bootIntroForm) {
+      bootIntroForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveBootIntro();
+      });
+    }
+    if ($('webBootIntroMode')) $('webBootIntroMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVolMode')) $('webBootIntroVolMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVol')) $('webBootIntroVol').addEventListener('input', syncBootIntroUi);
+    var bootBiosBtn = $('webBootBiosUpload');
+    var bootBiosInput = $('webBootBiosInput');
+    if (bootBiosBtn && bootBiosInput) {
+      bootBiosBtn.addEventListener('click', function () {
+        if (!isWritable()) {
+          toast(t('web.settings.readonly'), 'warn');
+          return;
+        }
+        bootBiosInput.value = '';
+        bootBiosInput.click();
+      });
+      bootBiosInput.addEventListener('change', function () {
+        var file = bootBiosInput.files && bootBiosInput.files[0];
+        if (file) uploadBootBios(file);
+      });
+    }
+    var bootMaskBtn = $('webBootMaskUpload');
+    var bootMaskInput = $('webBootMaskInput');
+    if (bootMaskBtn && bootMaskInput) {
+      bootMaskBtn.addEventListener('click', function () {
+        if (!isWritable()) {
+          toast(t('web.settings.readonly'), 'warn');
+          return;
+        }
+        bootMaskInput.value = '';
+        bootMaskInput.click();
+      });
+      bootMaskInput.addEventListener('change', function () {
+        var file = bootMaskInput.files && bootMaskInput.files[0];
+        if (file) uploadBootMask(file);
       });
     }
     var autoWifiForm = $('webAutoWifiForm');

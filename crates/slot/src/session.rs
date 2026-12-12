@@ -1607,15 +1607,18 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         if has_record && recorded != core && !recorded.is_available(&self.root) {
             self.app.note_missing_core();
         }
-        let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
-        let cheevos =
+        let cheevos = if crate::cheevos::has_defs(&self.root, platform.dir_name()) {
+            let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
             match crate::cheevos::load_for_game(&self.root, platform.dir_name(), &sha256, stem) {
                 Ok(set) => set,
                 Err(error) => {
                     eprintln!("slot: achievements: {error}");
                     None
                 }
-            };
+            }
+        } else {
+            None
+        };
         if let Some(set) = &cheevos {
             if let Err(error) = crate::cheevos::ensure_record(&self.root, &set.game) {
                 eprintln!("slot: achievements: {error}");
@@ -1630,7 +1633,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         );
         // 色板只对纯 DMG 卡有效：CGB 增强卡会按 CGB 模式跑，DMG 调色板无效。
         // 这里按卡带头记下来，快捷菜单里（phase 已不是 Playing）也能给出正确答案。
-        self.app.set_palette_capable(crate::core::dmg_only(&rom));
+        self.app.set_palette_capable(
+            matches!(platform, Platform::Gb | Platform::Gbc) && crate::core::dmg_only(&rom),
+        );
         // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app
             .set_console_aspect(crate::picture_aspect::read(&self.root));
