@@ -65,8 +65,8 @@ mod toast;
 pub mod transfer_docket;
 
 pub use backdrop::{
-    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, favorite_star_face,
-    favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset,
+    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, draw_backdrop_parallax, favorite_star_face,
+    favorite_stars_face, shelf_backdrop_face, wallpaper_vignette_face, slot_plate_from_art, slot_plate_from_art_inset,
     wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO, SLOT_PLATE_H, SLOT_PLATE_W,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
@@ -86,7 +86,7 @@ pub use board::{
     TRAY_PLATE_W, TRAY_SOCKET_U, TRAY_SOCKET_V, TURN_PAD,
 };
 pub use cart::{
-    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow,
+    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow, cart_shadow_for,
     clean_label, fc_label_panel, fit_front, front_size, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text,
     labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow, seated_box,

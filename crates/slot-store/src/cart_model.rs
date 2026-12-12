@@ -6,13 +6,15 @@ pub enum CartModel {
     #[default]
     Famicom,
     Nes,
+    Snes,
 }
 
 impl CartModel {
     pub fn parse(value: &str) -> Option<CartModel> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "famicom" | "fc" | "default" | "" => Some(CartModel::Famicom),
+            "famicom" | "fc" | "sfc" | "default" | "" => Some(CartModel::Famicom),
             "nes" => Some(CartModel::Nes),
+            "snes" => Some(CartModel::Snes),
             _ => None,
         }
     }
@@ -21,6 +23,7 @@ impl CartModel {
         match self {
             CartModel::Famicom => "famicom",
             CartModel::Nes => "nes",
+            CartModel::Snes => "snes",
         }
     }
 
@@ -42,7 +45,9 @@ mod tests {
         assert_eq!(CartModel::parse("famicom"), Some(CartModel::Famicom));
         assert_eq!(CartModel::parse("FC"), Some(CartModel::Famicom));
         assert_eq!(CartModel::parse("nes"), Some(CartModel::Nes));
-        assert_eq!(CartModel::parse("SNES"), None);
+        assert_eq!(CartModel::parse("SNES"), Some(CartModel::Snes));
+        assert_eq!(CartModel::parse("SFC"), Some(CartModel::Famicom));
+        assert_eq!(CartModel::parse("unknown"), None);
         assert_eq!(CartModel::default(), CartModel::Famicom);
     }
 }

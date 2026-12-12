@@ -277,12 +277,22 @@
       </div>
       <div class="file-breadcrumb" id="fileBreadcrumb"></div>
       <p class="muted small" id="fileSummary" data-i18n="web.common.reading">正在读取…</p>
+      <div class="file-batch-bar" id="fileBatchBar" hidden>
+        <span class="file-batch-count" id="fileBatchCount">已选 0 项</span>
+        <div class="file-batch-actions">
+          <button class="btn ghost small" type="button" id="fileBatchDownload" data-i18n="web.files.batchDownload">下载</button>
+          <button class="btn ghost small" type="button" id="fileBatchCopy" data-i18n="web.files.batchCopy">复制路径</button>
+          <button class="btn ghost small" type="button" id="fileBatchMove" data-file-write data-i18n="web.files.batchMove">移动到…</button>
+          <button class="btn danger small" type="button" id="fileBatchDelete" data-file-write data-i18n="web.files.batchDelete">删除</button>
+          <button class="btn ghost small" type="button" id="fileBatchClear" data-i18n="web.files.clearSelection">取消选择</button>
+        </div>
+      </div>
       <input id="fileUploadInput" type="file" multiple hidden>
       <div class="file-list-wrap">
         <table class="file-table file-table-main">
-          <thead><tr><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
+          <thead><tr><th class="file-check-col"><input id="fileSelectAll" type="checkbox" aria-label="全选" data-i18n-aria="web.files.selectAll"></th><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
           <tbody id="fileList">
-            <tr><td colspan="4" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
+            <tr><td colspan="5" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
           </tbody>
         </table>
       </div>
@@ -676,6 +686,30 @@
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
         </p>
+        <form id="webWallpaperEffectsForm" style="margin-bottom:14px;">
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperParallax" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperParallaxLabel">壁纸视差滚动</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperParallaxHint">
+              左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。
+            </p>
+          </div>
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperVignette" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperVignetteLabel">壁纸居中光晕</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperVignetteHint">
+              在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebWallpaperEffects" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webWallpaperEffectsStatus" class="hint" role="status"></p>
+        </form>
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <div class="actions">
           <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>

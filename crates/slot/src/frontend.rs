@@ -11,7 +11,7 @@ use slot_input::{InputSource, Millis};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Platform as CartPlatform};
 use slot_ui::{
-    about_face, about_thanks_face, arrows_hint_face, badge_face, bezel_face, cart_shadow,
+    about_face, about_thanks_face, arrows_hint_face, badge_face, bezel_face, cart_shadow, cart_shadow_for,
     chip_face_for,
     cart_face, chip_shadow_face, gb_cart_shadow, hhmm, hint_face, icon_face,
     large_word_face, menu_face,
@@ -1158,6 +1158,24 @@ impl Frontend {
         let rounded = gb_cart_shadow(GbShell::Rounded);
         let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
         self.session.app_mut().set_gb_cart_shadows(notched, rounded);
+        for (platform, model) in [
+            (slot_store::Platform::Gba, slot_store::CartModel::default()),
+            (slot_store::Platform::Gb, slot_store::CartModel::default()),
+            (slot_store::Platform::Gbc, slot_store::CartModel::default()),
+            (slot_store::Platform::Fc, slot_store::CartModel::default()),
+            (slot_store::Platform::Fc, slot_store::CartModel::Nes),
+            (slot_store::Platform::Sfc, slot_store::CartModel::default()),
+            (slot_store::Platform::Sfc, slot_store::CartModel::Snes),
+            (slot_store::Platform::Md, slot_store::CartModel::default()),
+        ] {
+            let s = cart_shadow_for(platform, model);
+            let tex = compositor.create_texture(s.w, s.h, &s.rgba);
+            self.session.app_mut().set_platform_cart_shadow(platform, model, tex);
+            if platform == slot_store::Platform::Md {
+                self.session.app_mut().set_platform_cart_shadow(slot_store::Platform::Arcade, model, tex);
+                self.session.app_mut().set_platform_cart_shadow(slot_store::Platform::Neogeo, model, tex);
+            }
+        }
         let bolt = icon_face(Icon::Charging, BOLT_PX, slot_ui::switch_style::ink());
         let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
         self.session.app_mut().set_bolt_face(bolt_id);
@@ -1274,6 +1292,9 @@ impl Frontend {
         let backdrop = slot_ui::shelf_backdrop_face();
         let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
         self.session.app_mut().set_shelf_backdrop(backdrop);
+        let vignette = slot_ui::wallpaper_vignette_face();
+        let vignette = compositor.create_texture(vignette.w, vignette.h, &vignette.rgba);
+        self.session.app_mut().set_wallpaper_vignette_face(vignette);
         crate::boot_time::mark("boot faces: backdrop");
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);
@@ -1825,6 +1846,7 @@ impl Frontend {
     }
 
     fn upload_wallpaper(&mut self, compositor: &mut Compositor) {
+        self.session.app_mut().reload_wallpaper_effects();
         let app = self.session.app();
         let seed = app.wall_secs().unsigned_abs();
         let root = app.root().map(Path::to_path_buf);

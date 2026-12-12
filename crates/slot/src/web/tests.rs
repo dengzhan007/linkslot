@@ -3422,8 +3422,8 @@ fn rom_library_lists_relative_paths_and_label_geometry() {
     assert_eq!(emerald["file"], "宝可梦.gba");
     assert_eq!(emerald["size"], 11);
     assert_eq!(emerald["has_cover"], true);
-    assert_eq!(emerald["cover_width"], 492);
-    assert_eq!(emerald["cover_height"], 258);
+    assert_eq!(emerald["cover_width"], u64::from(slot_ui::LABEL_W) * 2);
+    assert_eq!(emerald["cover_height"], u64::from(slot_ui::LABEL_H) * 2);
     assert!(emerald["cover"]
         .as_str()
         .unwrap()
@@ -3962,7 +3962,10 @@ fn replacing_a_cover_writes_a_normalized_png_and_drops_the_cache() {
         "the old label cache survived a replacement"
     );
     let stored = std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap();
-    assert_eq!(png_dimensions(&stored), (492, 258));
+    assert_eq!(
+        png_dimensions(&stored),
+        (slot_ui::LABEL_W * 2, slot_ui::LABEL_H * 2)
+    );
     assert!(shared.library_changed.load(Ordering::Acquire));
 
     let before = stored;
@@ -3991,7 +3994,10 @@ fn adding_a_cover_to_a_game_without_one_creates_the_label_file() {
     let label = root.join("Labels/GB/Tetris.png");
     assert!(label.is_file(), "the first cover was not created");
     let stored = std::fs::read(label).unwrap();
-    assert_eq!(png_dimensions(&stored), (372, 332));
+    assert_eq!(
+        png_dimensions(&stored),
+        (slot_ui::GB_LABEL_W * 2, slot_ui::GB_LABEL_H * 2)
+    );
     let value = body_json(&get(&shared, "/api/roms", ""));
     let tetris = value["games"]
         .as_array()

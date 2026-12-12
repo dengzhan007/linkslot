@@ -75,10 +75,22 @@ pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
             .and_then(Value::as_str)
             .ok_or_else(|| Response::error(400, "缺少 model 参数"))?;
         let model = slot_store::CartModel::parse(raw)
-            .ok_or_else(|| Response::error(400, "模型必须是 famicom 或 nes"))?;
+            .ok_or_else(|| Response::error(400, "模型必须是 famicom、nes、sfc 或 snes"))?;
         let entry = find(shared, request)?;
-        if entry.cart.platform != slot_store::Platform::Fc {
-            return Err(Response::error(400, "只有 FC 机种可以切换 FC/NES 卡带模型"));
+        match entry.cart.platform {
+            slot_store::Platform::Fc => {
+                if model == slot_store::CartModel::Snes {
+                    return Err(Response::error(400, "FC 机种只支持 famicom 或 nes 模型"));
+                }
+            }
+            slot_store::Platform::Sfc => {
+                if model == slot_store::CartModel::Nes {
+                    return Err(Response::error(400, "SFC 机种只支持 sfc 或 snes 模型"));
+                }
+            }
+            _ => {
+                return Err(Response::error(400, "只有 FC / SFC 机种可以切换卡带模型"));
+            }
         }
         slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
             if model == slot_store::CartModel::Famicom {
