@@ -9365,6 +9365,14 @@
         'PUT'
       );
     }
+    if (id === 'gba-cover-fronts' && method === 'fronts.delete') {
+      if (!isWritable()) return Promise.reject(new Error(t('web.files.readonly_delete')));
+      return apiWrite(
+        '/api/rom/fronts/delete?rom=' + encodePath(params.rom || '') +
+          '&id=' + encodeURIComponent(params.id || ''),
+        {}
+      );
+    }
     if (id === 'gba-zip-import' && method === 'zip.list') {
       return api('/api/rom/zip/list');
     }
