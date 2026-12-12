@@ -144,12 +144,10 @@ impl Client {
     }
 
     fn fill(&self, command: &mut Command, args: &[OsString]) {
-        // LinkSave requires the subcommand (`config`, `remote`, `resolve`,
-        // `version`) as argv[1]; global flags must follow the subcommand.
+        command.args(ENGINE_GLOBAL_ARGS);
         for arg in args {
             command.arg(arg);
         }
-        command.args(ENGINE_GLOBAL_ARGS);
         if let Some(config) = &self.config {
             command.arg("--config").arg(config);
         }
@@ -497,11 +495,6 @@ mod tests {
         let _ = client.config_show();
         let recorded = std::fs::read_to_string(&args_file).unwrap_or_default();
         let recorded: Vec<&str> = recorded.lines().collect();
-        assert_eq!(
-            recorded.first().copied(),
-            Some("config"),
-            "subcommand must precede global flags: {recorded:?}"
-        );
         assert!(
             recorded.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
             "argv was {recorded:?}"

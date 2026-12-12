@@ -5,7 +5,7 @@
 
 ---
 
-## 2026-12-12（增量更新：66SLOT 卡带外壳、货架壁纸视差与光晕开关、Web 文件批量操作与云同步修复）
+## 2026-12-12（增量更新：66SLOT 卡带外壳、货架壁纸视差与光晕开关、Web 文件批量操作）
 
 **相对当前 `origin/test`（`80b3b34`）的新增改动汇总**（`ecd2eba..832671c`，与下方历史记录一并构成本分支相对 `test` 的完整增量）：
 
@@ -22,10 +22,6 @@
 * **Web 文件管理批量操作与 Mod 前盖删除桥接（`web/static/` / `translations/`）**
   * Web 端文件管理新增行多选框、Shift 区间连选、表头全选/半选状态与顶部批量操作栏（下载、复制路径、移动到…、删除、取消选择，补齐中/英文翻译）。
   * Web Mod SDK 桥接为 `gba-cover-fronts` 开放 `fronts.delete`（`POST /api/rom/fronts/delete`），支持前盖生成器 Mod 的导入自动替换与批量清理旧前盖。
-
-* **SaveDeck / LinkSave 云同步参数修复（`sync_job.rs` / `linksave-ext/src/client.rs`）**
-  * 修复 `sync_job.rs` 调用 `linksave-ext` 时重复追加或向 `mods`/`boot` 子命令误传 `ENGINE_GLOBAL_ARGS` 的问题。
-  * 修复 `Client::fill()` 将 `ENGINE_GLOBAL_ARGS` 置于子命令之前导致 `LinkSave v0.0.6` 无法解析子命令、SaveDeck 误报「没有找到所选 webdav 同步方式」的问题（现改为追加在子命令之后）。
 
 ---
 
