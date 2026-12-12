@@ -16,6 +16,7 @@ fn status_json(shared: &Shared, cfg: &BootIntroConfig, baked: bool) -> serde_jso
         "ok": true,
         "mode": cfg.mode.as_str(),
         "nintendo": cfg.nintendo,
+        "fast_resume_only": cfg.fast_resume_only,
         "volume_mode": cfg.volume_mode.as_str(),
         "volume": cfg.volume,
         "mask": cfg.mask,
@@ -55,6 +56,11 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
             next.nintendo = raw
                 .as_bool()
                 .ok_or_else(|| Response::error(400, "Nintendo 字样开关格式错误"))?;
+        }
+        if let Some(raw) = value.get("fast_resume_only") {
+            next.fast_resume_only = raw
+                .as_bool()
+                .ok_or_else(|| Response::error(400, "仅 Fast-Resume 开关格式错误"))?;
         }
         if let Some(raw) = value.get("volume_mode") {
             let s = raw

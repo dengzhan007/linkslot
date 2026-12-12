@@ -11444,6 +11444,9 @@
     if ($('webBootIntroMode')) {
       $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
     }
+    if ($('webBootIntroFastResumeOnly')) {
+      $('webBootIntroFastResumeOnly').checked = !!data.fast_resume_only;
+    }
     if ($('webBootIntroNintendo')) {
       $('webBootIntroNintendo').value = data.nintendo === false ? '0' : '1';
     }
@@ -11483,6 +11486,7 @@
     }
     var mode = $('webBootIntroMode') && $('webBootIntroMode').value === 'gba_bios' ? 'gba_bios' : 'static';
     var nintendo = !($('webBootIntroNintendo') && $('webBootIntroNintendo').value === '0');
+    var fastResumeOnly = !!($('webBootIntroFastResumeOnly') && $('webBootIntroFastResumeOnly').checked);
     var volumeMode = $('webBootIntroVolMode') && $('webBootIntroVolMode').value === 'fixed' ? 'fixed' : 'system';
     var volume = $('webBootIntroVol') ? parseInt($('webBootIntroVol').value, 10) : 50;
     if (!Number.isFinite(volume)) volume = 50;
@@ -11494,6 +11498,7 @@
     return apiWrite('/api/boot-intro', {
       mode: mode,
       nintendo: nintendo,
+      fast_resume_only: fastResumeOnly,
       volume_mode: volumeMode,
       volume: volume,
       mask: mask

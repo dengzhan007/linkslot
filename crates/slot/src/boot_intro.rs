@@ -88,6 +88,7 @@ impl BootVolumeMode {
 pub struct BootIntroConfig {
     pub mode: BootIntroMode,
     pub nintendo: bool,
+    pub fast_resume_only: bool,
     pub volume_mode: BootVolumeMode,
     pub volume: u8,
     /// `"none"`, `"follow_gba"`, `"custom"`, or `"gba:<filename.png>"`.
@@ -99,6 +100,7 @@ impl Default for BootIntroConfig {
         Self {
             mode: BootIntroMode::Static,
             nintendo: true,
+            fast_resume_only: false,
             volume_mode: BootVolumeMode::System,
             volume: DEFAULT_FIXED_VOLUME,
             mask: "none".to_string(),
@@ -153,6 +155,9 @@ pub fn read_config(root: &Path) -> BootIntroConfig {
             "nintendo" => {
                 cfg.nintendo = value != "0" && !value.eq_ignore_ascii_case("false");
             }
+            "fast_resume_only" => {
+                cfg.fast_resume_only = value == "1" || value.eq_ignore_ascii_case("true");
+            }
             "volume_mode" => {
                 if let Some(vm) = BootVolumeMode::parse(value) {
                     cfg.volume_mode = vm;
@@ -181,9 +186,10 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
     }
     let mask = normalize_mask_spec(&cfg.mask).unwrap_or_else(|| "none".to_string());
     let body = format!(
-        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nvolume_mode={}\nvolume={}\nmask={}\n",
+        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nfast_resume_only={}\nvolume_mode={}\nvolume={}\nmask={}\n",
         cfg.mode.as_str(),
         u8::from(cfg.nintendo),
+        u8::from(cfg.fast_resume_only),
         cfg.volume_mode.as_str(),
         cfg.volume.min(100),
         mask,
@@ -682,6 +688,7 @@ mod tests {
         let custom = BootIntroConfig {
             mode: BootIntroMode::GbaBios,
             nintendo: false,
+            fast_resume_only: true,
             volume_mode: BootVolumeMode::Fixed,
             volume: 75,
             mask: "gba:LCD3x.png".to_string(),

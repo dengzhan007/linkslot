@@ -251,6 +251,7 @@ fn solid_black_bmp() -> Vec<u8> {
 pub fn chosen(card: &Path) -> Option<Logo> {
     let intro = crate::boot_intro::read_config(card);
     if intro.mode == crate::boot_intro::BootIntroMode::GbaBios
+        && !intro.fast_resume_only
         && crate::boot_intro::cache_ready(card)
     {
         return Some(Logo::Wordmark(solid_black_bmp()));

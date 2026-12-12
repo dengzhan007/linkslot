@@ -134,8 +134,10 @@ pub fn run() {
     // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
     // between the final white BIOS frame and the shelf UI.
+    let intro_cfg = slot::boot_intro::read_config(&root);
     let boot_intro_active = slot::boot_intro::is_anim_running()
-        || (slot::boot_intro::read_config(&root).mode == slot::boot_intro::BootIntroMode::GbaBios
+        || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
+            && (!intro_cfg.fast_resume_only || fast_resume)
             && slot::boot_intro::cache_ready(&root));
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
