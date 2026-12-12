@@ -993,22 +993,47 @@ fn overlay_front(face: &mut CartFace, rgba: &[u8], w: u32, h: u32) {
     if w != face.w || h != face.h || rgba.len() < (w as usize * h as usize * 4) {
         return;
     }
+    // Distinguish a full-cartridge replacement front (covers >= 75% of the
+    // base silhouette) from a small partial decal: for a full front, clip the
+    // output alpha to the front's own silhouette so a slightly wider base shell
+    // (and its per-game tint) never peeks out as coloured strips along the sides.
+    let mut base_opaque = 0usize;
+    let mut front_covered = 0usize;
+    for index in 0..(w * h) as usize {
+        let at = index * 4;
+        if face.rgba[at + 3] >= 128 {
+            base_opaque += 1;
+            if rgba[at + 3] >= 128 {
+                front_covered += 1;
+            }
+        }
+    }
+    let full_replacement = base_opaque > 0 && front_covered * 4 >= base_opaque * 3;
+
     for index in 0..(w * h) as usize {
         let at = index * 4;
         let src = rgba[at + 3] as u32;
-        if src == 0 {
-            continue;
-        }
         let dst = face.rgba[at + 3] as u32;
-        if dst == 0 {
-            continue;
-        }
-        let a = (src * dst + 127) / 255;
-        for channel in 0..3 {
-            face.rgba[at + channel] = ((rgba[at + channel] as u32 * a
-                + face.rgba[at + channel] as u32 * (255 - a)
-                + 127)
-                / 255) as u8;
+        if full_replacement {
+            if src == 0 || dst == 0 {
+                face.rgba[at + 3] = 0;
+                continue;
+            }
+            for channel in 0..3 {
+                face.rgba[at + channel] = rgba[at + channel];
+            }
+            face.rgba[at + 3] = ((src * dst + 127) / 255) as u8;
+        } else {
+            if src == 0 || dst == 0 {
+                continue;
+            }
+            let a = (src * dst + 127) / 255;
+            for channel in 0..3 {
+                face.rgba[at + channel] = ((rgba[at + channel] as u32 * a
+                    + face.rgba[at + channel] as u32 * (255 - a)
+                    + 127)
+                    / 255) as u8;
+            }
         }
     }
 }
