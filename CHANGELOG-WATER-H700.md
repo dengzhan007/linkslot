@@ -9,6 +9,8 @@
 
 **相对当前 `test`（v1.2.17）分支完整增量说明**：本分支在 `test` 基线上汇总包含本次更新以及下方 `2026-12-11` 的「GBA BIOS 开机动画与 Web 设置管理」「街机界面 LRU 纹理缓存与 Balanced 调频」全部改动，已无冲突合并 `origin/test`（`2aff7ab`）并对齐文件换行符。
 
+> **⚠️ 依赖说明（必读）**：**GBA BIOS 开机动画必须配合 `BaseOS-MultiFrontend` 底座才能使用。** 动画由底座侧的 `/usr/sbin/baseos-boot-anim` 播放器解码上屏，前端只负责烘焙资源、写配置，并通过 `/run/boot-anim.running` 与 `/run/boot-anim.video-done` 两个标记文件与底座交接。**只升级 `linkslot` 前端、没有升级 BaseOS 底座的设备，GBA BIOS 动画不会播放**，开机会照旧走原有静态 `bootlogo`——Web 设置页里相关开关可以保存，但不会生效。升级前端时请一并升级 BaseOS 底座。
+
 **实测数据（RG34XX / 干净冷启动）**：
 * 首次插卡主线程卡顿（`insert → load rom`）：由 **`1,456 ms` → `44–58 ms`**（插卡动画彻底流畅）。
 * 开机首卡冷启动总耗时（`insert → first frame`）：由 **`2,436 ms` → `1,724 ms`**（提速 **`0.71 s`**）。
@@ -41,6 +43,7 @@
   * 街机界面及筛选弹窗打开期间 CPU 调频上限由 `Eco`（`480~792 MHz`）切换为 `Balanced`（`600~1008 MHz`），其余主界面仍维持 `Eco` 省电。
 
 * **新增 GBA BIOS 开机动画 + 音效（与静态开机 Logo 共存，零版权资源入库）**
+  * **⚠️ 前提：需要配合 `BaseOS-MultiFrontend` 底座使用。** 前端只负责烘焙动画/音频、写配置与交接标记；真正的解码上屏由底座侧的 `/usr/sbin/baseos-boot-anim` 完成，两侧通过 `/run/boot-anim.running`、`/run/boot-anim.video-done` 握手。**底座未升级（还是旧 BaseOS）时动画不会播放**，设置照旧保存但不生效，开机仍走静态 `bootlogo`。
   * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`、`PUT /api/boot-intro/mask`），在 Web 设置页「通用」中新增 **开机画面** 卡片：
     * **GBA BIOS 状态与上传**：自动检测 `BIOS/gba_bios.bin`（16 KB），未放置时明确提示并支持直接在页面内上传。
     * **开机画面模式**：支持在「静态 Logo（默认）」与「GBA BIOS 开机动画」间自由切换；启用 GBA BIOS 模式时自动调用本机 `mGBA` 核心离线烘焙 255 帧（~4.25 s，完整保留叮咚音效自然渐弱至静音的尾音与 ALSA 排空缓冲）RLE RGB565 动画（`linkSlot/Metadata/gba_boot.anim`）与 48 kHz 16-bit 立体声 PCM 音频（`linkSlot/Metadata/gba_boot.wav`）。
