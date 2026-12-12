@@ -975,7 +975,15 @@ impl WifiWarmup {
             if !script.is_file() {
                 return None;
             }
-            let wifi = crate::linkcfg::read_wifi_credentials(root);
+            let wifi = crate::linkcfg::read_warmup_wifi_credentials(root);
+            // Diagnostic only: the script's output is discarded, so without
+            // this line a failed warmup is invisible in slot.log.
+            eprintln!(
+                "slot: wifi warmup: script={} ssid={:?} psk_set={}",
+                script.display(),
+                wifi.ssid,
+                !wifi.psk.is_empty()
+            );
             let (tx, rx) = channel();
             let root = root.to_path_buf();
             let worker = std::thread::Builder::new()
@@ -985,7 +993,7 @@ impl WifiWarmup {
                     // render thread: the sync that follows may only look at the
                     // cached verdict.
                     crate::sync_engine::warm(&root);
-                    let _ = Command::new("/bin/sh")
+                    let status = Command::new("/bin/sh")
                         .arg(&script)
                         .arg("up")
                         .env("SLOT_ROOT", &root)
@@ -996,6 +1004,7 @@ impl WifiWarmup {
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
+                    eprintln!("slot: wifi warmup: script exit {status:?}");
                     let _ = tx.send(());
                 })
                 .ok()?;
