@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0（2026-12-12 构建）
+- **首次插卡深度提速（H700）**：消除第一次插卡时的 SD 卡 I/O 竞争——没有成就定义时不再对整 ROM 算 SHA-256，插卡期间延迟 UI 贴图上传、核心 `.so` 预热；`remember_shelf` / `remember_played` 改走 `persist_soon` 异步落盘，不再在主线程 `syncfs` 停顿；插卡主线（`insert → load rom`）实测由 **`1,456 ms` 降到 `44–48 ms`**（明细见 `CHANGELOG-WATER-H700.md`）。
+- **货架停留防抖 ROM 页缓存预热**：新增 `rom_warm.rs`，货架焦点在同一张卡带静止 500 ms 后，用低优先级线程按 256 KB 分块顺序预读 ROM；开机与插卡瞬间临时升频，避免预览卡顿。
+- **GBA BIOS 开启动画与设置**：新增 GBA BIOS 开机动画（需配套 `BaseOS-MultiFrontend` 底包），设备端可切换；淡出结束帧改为自动检测（不再固定 166 帧截断），视频与音频分界交接，开启时把 U-Boot 静态开机图切成纯黑以贴合真机由黑到亮的观感。
+- **街机界面流畅度**：街机封面网格、CRT 预览大图、页面文字与 X 筛选弹窗底图加入 LRU 纹理缓存，街机界面改用 Balanced CPU 档，翻页与筛选不再反复重传纹理。
+- **按键页可按机种设置 X/Y 连发**：「按键」页新增按机种的 X/Y 连发开关，SFC / MD 这类 X/Y 是正式按键的机器不再被全局连发设置一并吃掉。
+- **其他修复**：`dist-windows.ps1` 补 UTF-8 BOM 以在 PowerShell 5.1 下解析；Fast-Resume 关机时开机图按 `fast_resume_only=1` 切黑；修正 `mgba_color_correction` 取值。
+
 ## v1.2.17（2026-12-12 构建）
 - **同步前的 Wi-Fi 预热更可靠**：预热原来只读 `[wifi]` 段，而有些卡是从「已保存网络」连上的、这一段是空的，`linkslot-net.sh` 收到空 SSID 后静默失败，长按 Y 的同步随即离线启动并以 DNS 失败告终。现在没有 `[wifi]` 时会回退到当前生效的已保存网络，并把脚本路径 / SSID / 退出状态写进 `slot.log`，预热是否真的跑过可以直接从设备日志确认。
 
