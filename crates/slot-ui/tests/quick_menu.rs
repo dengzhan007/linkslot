@@ -132,7 +132,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
-        ["快捷键一览", "快捷键映射", "按键映射", "连发按键（GBA）"]
+        ["快捷键一览", "快捷键映射", "按键映射", "连发按键"]
     );
     assert_eq!(
         QuickRow::SYSTEM_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -185,6 +185,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::SystemUpgrade,
             QuickRow::Game,
             QuickRow::SaveSettings,
+            QuickRow::Turbo,
             QuickRow::ButtonLayout,
             QuickRow::ButtonSettings,
             QuickRow::SystemSettings,
@@ -223,6 +224,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
     ];
     for page in pages {
         for &row in page {
@@ -255,6 +257,7 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
     ];
     for page in pages {
         for &row in page {
@@ -705,6 +708,32 @@ fn the_save_page_hangs_off_the_game_page() {
     );
 }
 
+/// 连发从一行全局开关拆成「按键 → 连发 → 机种」：一台机器一行，A 只负责
+/// 打开这个子页面，左右键改各自机种。
+#[test]
+fn the_turbo_page_hangs_off_the_button_page_one_row_per_machine() {
+    assert_eq!(QuickRow::Turbo.page(), &QuickRow::BUTTON_SETTINGS[..]);
+    assert_eq!(QuickRow::Turbo.parent(), Some(QuickRow::ButtonSettings));
+    assert!(QuickRow::Turbo.opens());
+    assert_eq!(QuickRow::Turbo.child(), Some(QuickRow::TurboGba));
+    assert!(
+        !QuickRow::Turbo.is_adjust_only(),
+        "the parent row must open the page instead of toggling a switch"
+    );
+
+    assert_eq!(
+        QuickRow::TURBO_PLATFORMS.map(|row| row.label(Language::ZhCn)),
+        ["GBA", "GB", "GBC", "FC"]
+    );
+    for row in QuickRow::TURBO_PLATFORMS {
+        assert_eq!(row.page(), &QuickRow::TURBO_PLATFORMS[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::Turbo), "{row:?}");
+        assert!(row.is_adjust_only(), "{row:?}");
+        assert!(!row.opens(), "{row:?}");
+        assert_eq!(row.child(), None, "{row:?}");
+    }
+}
+
 #[test]
 fn every_page_has_its_own_title_and_index() {
     // Order must match `page_index`; the old 6-title array had three pages
@@ -728,6 +757,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::THEMES[..],
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {

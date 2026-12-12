@@ -219,7 +219,7 @@ fn a_first_boot_rumbles_and_fast_forwards_silently_at_the_default() {
     assert!(!s.colour_correction, "boots with the picture tinted");
     assert_eq!(s.shader_gba, Shader::Grid);
     assert_eq!(s.shader_gb, Shader::Simpletex);
-    assert!(!s.turbo, "boots with button turbo enabled");
+    assert!(!s.any_turbo(), "boots with button turbo enabled");
 }
 
 #[test]
@@ -254,7 +254,6 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             // No resume keys at all: every platform follows the default.
             resume_load: BTreeMap::new(),
             resume_save: BTreeMap::new(),
-            turbo: false,
             rewind: true,
             gb_palettes: false,
             gb_palette: GbPalette::DEFAULT,
@@ -268,8 +267,64 @@ fn old_turbo_key_does_not_enable_turbo_in_v007() {
     let d = tmp_root();
     std::fs::write(d.path().join("linkSlot/Config/slot.state"), "turbo=1\n").unwrap();
     let s = read_slot_state(d.path());
-    assert!(!s.turbo, "legacy turbo=1 must not turn button turbo on");
+    assert!(
+        !s.any_turbo(),
+        "legacy turbo=1 must not turn button turbo on"
+    );
     assert!(s.rewind);
+}
+
+#[test]
+fn the_global_turbo_key_upgrades_to_all_four_turbo_platforms() {
+    let d = tmp_root();
+    std::fs::write(
+        d.path().join("linkSlot/Config/slot.state"),
+        "cart=Emerald\ncart_platform=gba\nbrightness=5\nbrightness_scale=20\nblue_light=0\nvolume=60\nmuted=0\nclock_set=1\nutc_offset_min=0\nturbo_enabled=1\n",
+    )
+    .unwrap();
+    let s = read_slot_state(d.path());
+    for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Fc] {
+        assert!(s.turbo(platform), "{platform:?} lost the old global turbo");
+    }
+    assert!(!s.turbo(Platform::Sfc), "the SFC has real X/Y buttons");
+
+    // 写回后旧键消失，四个机种各存一行；再读一次结果不变。
+    write_slot_state(d.path(), &s).unwrap();
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(!text.contains("turbo_enabled"), "{text}");
+    assert!(
+        text.lines().any(|l| l == "turbo_platform=fc:1,gb:1,gba:1,gbc:1"),
+        "{text}"
+    );
+    assert_eq!(read_slot_state(d.path()), s);
+}
+
+#[test]
+fn each_turbo_switch_is_saved_on_its_own() {
+    let d = tmp_root();
+    let mut state = SlotState::default();
+    state.set_turbo(Platform::Gba, true);
+    state.set_turbo(Platform::Fc, true);
+    write_slot_state(d.path(), &state).unwrap();
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(
+        text.lines().any(|l| l == "turbo_platform=fc:1,gba:1"),
+        "{text}"
+    );
+
+    let read = read_slot_state(d.path());
+    assert!(read.turbo(Platform::Gba));
+    assert!(read.turbo(Platform::Fc));
+    assert!(!read.turbo(Platform::Gb), "GB was never switched on");
+    assert!(!read.turbo(Platform::Gbc), "GBC was never switched on");
+
+    // 关掉一个只影响它自己。
+    let mut state = read;
+    state.set_turbo(Platform::Gba, false);
+    write_slot_state(d.path(), &state).unwrap();
+    let read = read_slot_state(d.path());
+    assert!(!read.turbo(Platform::Gba));
+    assert!(read.turbo(Platform::Fc));
 }
 
 #[test]
@@ -299,7 +354,12 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         ]
         .into_iter()
         .collect(),
-        turbo: false,
+        turbo_platform: [
+            (MachineId("GBA"), true),
+            (MachineId("FC"), true),
+        ]
+        .into_iter()
+        .collect(),
         rewind: false,
         gb_palettes: true,
         gb_palette: GbPalette::parse("GBC 深绿 →A").unwrap(),
@@ -317,7 +377,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         "shader_gb=off",
         "auto_load=fc:0,gb:1,gba:0,gbc:1",
         "auto_save=fc:1,gb:0,gba:1,gbc:0",
-        "turbo_enabled=0",
+        "turbo_platform=fc:1,gba:1",
         "rewind=0",
         "gb_palettes=1",
         "gb_palette=GBC 深绿 →A",

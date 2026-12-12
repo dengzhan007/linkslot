@@ -91,7 +91,11 @@ pub struct SlotState {
     /// The global default the platforms without their own switch follow.
     pub resume_load_default: bool,
     pub resume_save_default: bool,
-    pub turbo: bool,
+    /// Per-platform X / Y turbo switches.  Absence means off: the switch is
+    /// deliberately sparse so a platform that was never touched keeps its
+    /// factory default (no turbo) and the state file only grows when the
+    /// player turns one on.
+    pub turbo_platform: BTreeMap<MachineId, bool>,
     pub rewind: bool,
     pub gb_palettes: bool,
     pub gb_palette: GbPalette,
@@ -224,6 +228,45 @@ impl SlotState {
     pub fn toggle_resume_default(&mut self, kind: ResumeKind) {
         self.set_resume_default(kind, !self.resume_default(kind));
     }
+
+    /// Whether X / Y act as turbo A / B on `platform`.
+    ///
+    /// Only the machines whose pad has no X / Y of its own answer `true`;
+    /// the SFC, the Mega Drive and the arcade boards pass those buttons to
+    /// the core, so asking them for a turbo switch is always off.
+    pub fn turbo(&self, platform: Platform) -> bool {
+        platform.xy_is_turbo()
+            && self
+                .turbo_platform
+                .get(&platform.machine().id)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// Turn one platform's turbo switch on or off.  A switch that is turned
+    /// off is removed from the table, so the card does not accumulate `:0`
+    /// entries the next default change would have to second-guess.
+    pub fn set_turbo(&mut self, platform: Platform, on: bool) {
+        let id = platform.machine().id;
+        if on && platform.xy_is_turbo() {
+            self.turbo_platform.insert(id, true);
+        } else {
+            self.turbo_platform.remove(&id);
+        }
+    }
+
+    pub fn toggle_turbo(&mut self, platform: Platform) {
+        let on = !self.turbo(platform);
+        self.set_turbo(platform, on);
+    }
+
+    /// Whether any machine has turbo on.  The 「连发按键」 row on the 按键 page
+    /// uses this so it is not a row with no visible state.
+    pub fn any_turbo(&self) -> bool {
+        Platform::ALL
+            .into_iter()
+            .any(|platform| platform.xy_is_turbo() && self.turbo(platform))
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
@@ -330,7 +373,7 @@ impl Default for SlotState {
             resume_save: BTreeMap::new(),
             resume_load_default: true,
             resume_save_default: true,
-            turbo: false,
+            turbo_platform: BTreeMap::new(),
             rewind: true,
             gb_palettes: false,
             gb_palette: GbPalette::DEFAULT,
@@ -411,7 +454,7 @@ fn write_list(root: &Path, name: &str, list: &[Recent]) -> std::io::Result<()> {
 
 pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     let mut text = format!(
-        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nturbo_enabled={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\ntate_flip={}\n",
+        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\ntate_flip={}\n",
         s.cart.as_deref().unwrap_or(""),
         s.cart_platform.map_or(String::new(), platform_key),
         s.brightness,
@@ -428,7 +471,6 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.colour_correction as u8,
         s.shader_gba.name(),
         s.shader_gb.name(),
-        s.turbo as u8,
         s.rewind as u8,
         s.gb_palettes as u8,
         // The card keeps the name the menu shows; the core is told mGBA's
@@ -455,6 +497,12 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!(
         "perf_platform={}\n",
         crate::performance::perf_csv(&s.perf_platform)
+    ));
+    // 连发开关按机种存（`gba:1,fc:1`），只写打开的机种；没有出现的机种就是关闭。
+    // 旧卡上的全局 `turbo_enabled` 在读取时铺到四个连发机种，之后各自独立。
+    text.push_str(&format!(
+        "turbo_platform={}\n",
+        turbo_csv(&s.turbo_platform)
     ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
@@ -532,7 +580,9 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut perf_platform: BTreeMap<MachineId, CpuPerformanceMode> = BTreeMap::new();
     let mut resume_load_default: Option<bool> = None;
     let mut resume_save_default: Option<bool> = None;
-    let mut turbo = None;
+    let mut turbo_platform: BTreeMap<MachineId, bool> = BTreeMap::new();
+    let mut turbo_platform_seen = false;
+    let mut legacy_turbo: Option<bool> = None;
     let mut button_layout = ButtonLayout::Off;
     let mut show_rom_title = true;
     let mut tate_flip = false;
@@ -574,6 +624,19 @@ fn parse(text: &str) -> Option<SlotState> {
             perf_platform = crate::performance::parse_perf_csv(value);
             continue;
         }
+        // 连发开关：只保存打开的机种（`gba:1,fc:1`）。
+        if key == "turbo_platform" {
+            turbo_platform_seen = true;
+            turbo_platform = parse_resume(value);
+            // 表里只保留真正有 X/Y 连发键、且已打开的机种；手改文件写进
+            // `sfc:1` 这种不存在的开关时直接丢掉，不影响其余设置。
+            turbo_platform.retain(|id, on| {
+                *on && Platform::ALL.iter().any(|platform| {
+                    platform.xy_is_turbo() && platform.machine().id == *id
+                })
+            });
+            continue;
+        }
         // 旧格式：`auto_load_gba=1` / `auto_save_gba=0`，逐机种读取以兼容老卡。
         if let Some(rest) = key.strip_prefix("auto_load_") {
             if let Some(machine) = machine_by_key(rest) {
@@ -611,7 +674,10 @@ fn parse(text: &str) -> Option<SlotState> {
             "shader_gba" => shader_gba = Shader::parse(value).filter(|s| Shader::GBA.contains(s)),
             "resume_load_default" => resume_load_default = flag(value),
             "resume_save_default" => resume_save_default = flag(value),
-            "turbo_enabled" => turbo = flag(value),
+            // Older state files wrote one global `turbo_enabled`.  It is folded
+            // into the per-platform table after the whole file is read (see
+            // below), so a card upgraded from those builds keeps its turbo.
+            "turbo_enabled" => legacy_turbo = flag(value),
             // Older state files wrote `turbo=1` by default.  Do not read that
             // key any more: v0.0.7 starts with button turbo off for everyone.
             "turbo" => {}
@@ -680,6 +746,19 @@ fn parse(text: &str) -> Option<SlotState> {
             rescale_brightness(value)
         }
     });
+    // 旧版的 `turbo_enabled` 是全局开关：升级时原样铺到四个会用 X/Y 连发的
+    // 机种，之后各自独立。已经写过 `turbo_platform` 的卡不再回读旧键，否则
+    // 玩家全关之后旧键又会把四台机种一起打开。
+    if !turbo_platform_seen && legacy_turbo == Some(true) {
+        for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Fc] {
+            turbo_platform.insert(platform.machine().id, true);
+        }
+    }
+    // `XY 替代 LR` 时 X/Y 是肩键，没有连发可用；旧版在选到该布局时也会把
+    // 全局开关清掉，这里保持同样的语义（把四个机种的表清空）。
+    if button_layout.uses_xy() {
+        turbo_platform.clear();
+    }
     Some(SlotState {
         show_rom_title,
         fallback_cover,
@@ -707,7 +786,7 @@ fn parse(text: &str) -> Option<SlotState> {
         resume_save: migrate(resume_save),
         resume_load_default: default_load,
         resume_save_default: default_save,
-        turbo: !button_layout.uses_xy() && turbo.unwrap_or(fallback.turbo),
+        turbo_platform,
         rewind: rewind.unwrap_or(fallback.rewind),
         gb_palettes: gb_palettes.unwrap_or(fallback.gb_palettes),
         gb_palette: gb_palette.unwrap_or(fallback.gb_palette),
@@ -767,6 +846,17 @@ fn resume_csv(table: &BTreeMap<MachineId, bool>) -> String {
     table
         .iter()
         .map(|(id, on)| format!("{}:{}", id.0.to_ascii_lowercase(), u8::from(*on)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 连发表了只写打开的机种（`gba:1,fc:1`）；关闭就是不在表里，读卡时也按
+/// 「没有 = 关」处理。
+fn turbo_csv(table: &BTreeMap<MachineId, bool>) -> String {
+    table
+        .iter()
+        .filter(|(_, on)| **on)
+        .map(|(id, _)| format!("{}:1", id.0.to_ascii_lowercase()))
         .collect::<Vec<_>>()
         .join(",")
 }

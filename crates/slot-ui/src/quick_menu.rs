@@ -273,13 +273,21 @@ pub enum QuickRow {
     PowerHoldOff,
     /// 游戏 → GBA BIOS 动画：打开 GBA 卡带时是否播放 BIOS 开机动画（默认开）。
     GbaBiosIntro,
+    /// 按键 → 连发 → GBA.
+    TurboGba,
+    /// 按键 → 连发 → GB.
+    TurboGb,
+    /// 按键 → 连发 → GBC.
+    TurboGbc,
+    /// 按键 → 连发 → FC.
+    TurboFc,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 116] = [
+    pub const ALL: [QuickRow; 120] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -390,6 +398,10 @@ impl QuickRow {
         QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
         QuickRow::PowerHoldOff,
         QuickRow::GbaBiosIntro,
+        QuickRow::TurboGba,
+        QuickRow::TurboGb,
+        QuickRow::TurboGbc,
+        QuickRow::TurboFc,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -519,6 +531,13 @@ impl QuickRow {
         QuickRow::ControlPlatformNeogeo,
     ];
 
+    pub const TURBO_PLATFORMS: [QuickRow; 4] = [
+        QuickRow::TurboGba,
+        QuickRow::TurboGb,
+        QuickRow::TurboGbc,
+        QuickRow::TurboFc,
+    ];
+
     pub const CONTROLS: [QuickRow; 14] = [
         QuickRow::ControlUp,
         QuickRow::ControlDown,
@@ -561,7 +580,7 @@ impl QuickRow {
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 18] = [
+    const PAGE_KEYS: [&'static str; 19] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -580,6 +599,7 @@ impl QuickRow {
     "device.quick.title.theme",
     "device.quick.title.control_platforms",
     "device.quick.title.cpu_perf",
+    "device.quick.title.turbo_platforms",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -705,6 +725,10 @@ impl QuickRow {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => &QuickRow::CONTROL_PLATFORMS,
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => &QuickRow::TURBO_PLATFORMS,
             _ => &QuickRow::MAIN,
         }
     }
@@ -731,6 +755,7 @@ impl QuickRow {
             QuickRow::DefaultLoad => 14,
             QuickRow::ControlPlatformDefault => 16,
             QuickRow::CpuPerfGba => 17,
+            QuickRow::TurboGba => 18,
             _ => 0,
         }
     }
@@ -800,6 +825,10 @@ impl QuickRow {
             | QuickRow::DefaultLoad
             | QuickRow::ShortcutLoadState => MenuIcon::Load,
             QuickRow::Turbo | QuickRow::ControlTurboA | QuickRow::ControlTurboB => MenuIcon::Turbo,
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => MenuIcon::Turbo,
             QuickRow::Rewind | QuickRow::ShortcutRewind => MenuIcon::Rewind,
             QuickRow::ButtonLayout | QuickRow::ControlPreset => MenuIcon::Layout,
             QuickRow::RomTitle => MenuIcon::Text,
@@ -872,6 +901,10 @@ impl QuickRow {
             QuickRow::ControlR => Badge::LetterR,
             QuickRow::ControlTurboA => Badge::LetterA,
             QuickRow::ControlTurboB => Badge::LetterB,
+            QuickRow::TurboGba => Badge::CartGba,
+            QuickRow::TurboGb => Badge::CartGb,
+            QuickRow::TurboGbc => Badge::CartGbc,
+            QuickRow::TurboFc => Badge::ScreenFc,
             QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutColorCorrection
@@ -926,6 +959,10 @@ impl QuickRow {
             QuickRow::SaveGbc => "device.quick.label.save_gbc",
             QuickRow::Recents => "device.quick.label.recents",
             QuickRow::Turbo => "device.quick.label.turbo",
+            QuickRow::TurboGba => "device.quick.label.control_platform_gba",
+            QuickRow::TurboGb => "device.quick.label.control_platform_gb",
+            QuickRow::TurboGbc => "device.quick.label.control_platform_gbc",
+            QuickRow::TurboFc => "device.quick.label.control_platform_fc",
             QuickRow::Rewind => "device.quick.label.rewind",
             QuickRow::GbPalettes => "device.quick.label.gb_palettes",
             QuickRow::ButtonLayout => "device.quick.label.button_layout",
@@ -1024,6 +1061,7 @@ impl QuickRow {
                 | QuickRow::DateTime
                 | QuickRow::Mods
                 | QuickRow::ButtonSettings
+                | QuickRow::Turbo
                 | QuickRow::SystemSettings
                 | QuickRow::About
                 | QuickRow::SystemUpgrade
@@ -1090,6 +1128,10 @@ impl QuickRow {
             | QuickRow::ShortcutMap
             | QuickRow::ButtonLayout
             | QuickRow::Turbo => Some(QuickRow::ButtonSettings),
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => Some(QuickRow::Turbo),
             QuickRow::ShortcutSaveState
             | QuickRow::ShortcutLoadState
             | QuickRow::ShortcutBrightnessUp
@@ -1174,6 +1216,7 @@ impl QuickRow {
             QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
+            QuickRow::Turbo => Some(QuickRow::TURBO_PLATFORMS[0]),
             QuickRow::CpuPerfAuto => Some(QuickRow::CPU_PERF[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
             _ => None,
@@ -1243,7 +1286,10 @@ impl QuickRow {
                     | QuickRow::RomTitle
                     | QuickRow::Recents
                     | QuickRow::FallbackCover
-                    | QuickRow::Turbo
+                    | QuickRow::TurboGba
+                    | QuickRow::TurboGb
+                    | QuickRow::TurboGbc
+                    | QuickRow::TurboFc
                     | QuickRow::Language
                     | QuickRow::LidTimeout
                     | QuickRow::PowerHoldOff
@@ -2129,7 +2175,7 @@ mod tests {
 
     #[test]
     fn every_page_has_distinct_menu_icons() {
-        let pages: [&[QuickRow]; 17] = [
+        let pages: [&[QuickRow]; 18] = [
             &QuickRow::MAIN,
             &QuickRow::DISPLAY,
             &QuickRow::DISPLAY_PANEL,
@@ -2147,6 +2193,7 @@ mod tests {
             &QuickRow::CPU_PERF,
             &QuickRow::SAVES,
             QuickRow::THEMES,
+            &QuickRow::TURBO_PLATFORMS,
         ];
         for (page_index, rows) in pages.iter().enumerate() {
             let mut seen: Vec<(MenuIcon, Badge)> = Vec::new();

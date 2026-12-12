@@ -7145,7 +7145,14 @@ impl App {
                 Language::EnUs => QuickValue::LanguageEn,
             }),
             QuickRow::ButtonLayout => None,
-            QuickRow::Turbo => Some(QuickValue::flag(self.turbo())),
+            QuickRow::Turbo => Some(QuickValue::flag(
+                !self.state.button_layout.uses_xy() && self.state.any_turbo(),
+            )),
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => Self::turbo_platform_of(row)
+                .map(|platform| QuickValue::flag(self.turbo_for(platform))),
             QuickRow::Rewind => Some(QuickValue::flag(self.state.rewind)),
             QuickRow::SyncContent => Some(sync_mode_value(self.sync_mode)),
             QuickRow::CartTransfer => None,
@@ -9447,8 +9454,15 @@ impl App {
 
     pub fn button_layout(&self) -> slot_store::ButtonLayout { self.state.button_layout }
 
+    /// The running cart's X / Y turbo switch.  `XY 替代 LR` takes the two
+    /// buttons for shoulders, so turbo is off for every machine in that layout.
     pub fn turbo(&self) -> bool {
-        !self.state.button_layout.uses_xy() && self.state.turbo
+        self.turbo_for(self.platform)
+    }
+
+    /// One machine's X / Y turbo switch, regardless of which cart is running.
+    pub fn turbo_for(&self, platform: Platform) -> bool {
+        !self.state.button_layout.uses_xy() && self.state.turbo(platform)
     }
 
     pub fn records_rewind(&self) -> bool {
@@ -14964,6 +14978,17 @@ impl App {
         }
     }
 
+    /// The platform a 「连发按键」 row edits.
+    fn turbo_platform_of(row: QuickRow) -> Option<Platform> {
+        match row {
+            QuickRow::TurboGba => Some(Platform::Gba),
+            QuickRow::TurboGb => Some(Platform::Gb),
+            QuickRow::TurboGbc => Some(Platform::Gbc),
+            QuickRow::TurboFc => Some(Platform::Fc),
+            _ => None,
+        }
+    }
+
     fn open_quick_row(&mut self, row: QuickRow) {
         // Opening 画面 itself only shows the display panel; the mask
         // directories are needed when the user actually enters 遮罩. Scanning
@@ -15065,14 +15090,18 @@ impl App {
             | QuickRow::ShortcutMap
             | QuickRow::ButtonLayout
             | QuickRow::ButtonSettings
+            | QuickRow::Turbo
             | QuickRow::SystemSettings
             | QuickRow::SaveSettings => {
                 if let Some(row) = row.child() {
                     self.phase = Phase::QuickMenu { row };
                 }
             }
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => {}
             QuickRow::Recents
-            | QuickRow::Turbo
             | QuickRow::RomTitle
             | QuickRow::FallbackCover
             | QuickRow::LidTimeout
@@ -17135,18 +17164,26 @@ impl App {
             QuickRow::ControlPreset => {
                 s.button_layout = s.button_layout.step(right);
                 if s.button_layout.uses_xy() {
-                    s.turbo = false;
+                    s.turbo_platform.clear();
                 }
             }
-            QuickRow::Turbo => {
+            // 连发现在是子页面里的逐机种开关；这一行只负责打开页面。
+            QuickRow::Turbo => return,
+            QuickRow::TurboGba
+            | QuickRow::TurboGb
+            | QuickRow::TurboGbc
+            | QuickRow::TurboFc => {
+                let Some(platform) = Self::turbo_platform_of(row) else {
+                    return;
+                };
                 if s.button_layout.uses_xy() {
-                    // 连发和「XY 替代 LR」互斥：以前这一行在替代布局下会把
-                    // 开关静默写回 false（左右怎么按都没反应）。用户明确来
-                    // 开连发时，就让出替代布局，保证这一行永远切得动。
+                    // 连发和「XY 替代 LR」互斥：替代布局下 X/Y 是肩键，连发被
+                    // 遮成关闭。用户明确来开某个机种的连发时，先让出布局，
+                    // 否则这一行怎么按都没有反应。
                     s.button_layout = slot_store::ButtonLayout::Off;
-                    s.turbo = true;
+                    s.set_turbo(platform, true);
                 } else {
-                    s.turbo = !s.turbo;
+                    s.toggle_turbo(platform);
                 }
             }
             QuickRow::Rewind => s.rewind = !s.rewind,
@@ -31991,38 +32028,77 @@ mod turbo_row_tests {
 
     /// 用户反馈：按键页的「连发按键（GBA）」在左右切换时没有反应。
     /// 根因是「XY 替代 LR」会把连发遮成 off，旧的开关逻辑又拒绝写 true。
+    /// 现在连发拆成逐机种的行，每一行都要能在替代布局下切得动。
     #[test]
     fn the_turbo_row_still_switches_when_xy_takes_the_shoulders() {
         let mut app = App::new(Vec::new());
         app.state.button_layout = slot_store::ButtonLayout::XyShoulders;
-        app.state.turbo = false;
-        assert!(!app.turbo(), "the XY layout masks turbo");
+        app.state.set_turbo(Platform::Gba, false);
+        assert!(!app.turbo_for(Platform::Gba), "the XY layout masks turbo");
 
-        // 左右切一次：让出 XY 替代布局，打开连发。
-        app.change_setting(QuickRow::Turbo, true);
+        // 左右切一次：让出 XY 替代布局，打开 GBA 的连发。
+        app.change_setting(QuickRow::TurboGba, true);
         assert_eq!(
             app.state.button_layout,
             slot_store::ButtonLayout::Off,
             "turbo did not clear the XY layout"
         );
-        assert!(app.state.turbo);
-        assert!(app.turbo(), "the row still reads OFF after enabling");
+        assert!(app.state.turbo(Platform::Gba));
+        assert!(app.turbo_for(Platform::Gba), "the row still reads OFF after enabling");
+        assert_eq!(
+            app.quick_value(QuickRow::TurboGba),
+            Some(QuickValue::On)
+        );
 
-        // 再切一次：关闭。
-        app.change_setting(QuickRow::Turbo, true);
-        assert!(!app.state.turbo);
-        assert!(!app.turbo());
+        // 再切一次：只关 GBA。
+        app.change_setting(QuickRow::TurboGba, true);
+        assert!(!app.state.turbo(Platform::Gba));
+        assert_eq!(
+            app.quick_value(QuickRow::TurboGba),
+            Some(QuickValue::Off)
+        );
     }
 
-    /// 反方向也要成立：打开 XY 替代 LR 时连发自动关闭。
+    /// 反方向也要成立：打开 XY 替代 LR 时所有机种的连发一起关闭。
     #[test]
     fn the_xy_layout_still_turns_turbo_off() {
         let mut app = App::new(Vec::new());
-        app.state.turbo = true;
+        app.state.set_turbo(Platform::Gba, true);
+        app.state.set_turbo(Platform::Fc, true);
         app.change_setting(QuickRow::ControlPreset, true); // Off → SwapShoulders
         app.change_setting(QuickRow::ControlPreset, true); // → XyShoulders
         assert_eq!(app.state.button_layout, slot_store::ButtonLayout::XyShoulders);
-        assert!(!app.state.turbo, "XY替代LR 应当自动关掉连发");
+        assert!(
+            !app.state.any_turbo(),
+            "XY替代LR 应当自动关掉所有机种的连发"
+        );
+    }
+
+    /// 四行是四台机各自的开关：打开 GBA 不能让 FC / GB / GBC 跟着亮。
+    #[test]
+    fn each_platform_keeps_its_own_turbo_switch() {
+        let mut app = App::new(Vec::new());
+        app.change_setting(QuickRow::TurboGba, true);
+        app.change_setting(QuickRow::TurboFc, true);
+        assert_eq!(
+            [
+                app.quick_value(QuickRow::TurboGba),
+                app.quick_value(QuickRow::TurboGb),
+                app.quick_value(QuickRow::TurboGbc),
+                app.quick_value(QuickRow::TurboFc),
+            ],
+            [
+                Some(QuickValue::On),
+                Some(QuickValue::Off),
+                Some(QuickValue::Off),
+                Some(QuickValue::On),
+            ]
+        );
+
+        // 父行是入口，只显示「有没有机种开着」；左右键不会直接改开关。
+        assert_eq!(app.quick_value(QuickRow::Turbo), Some(QuickValue::On));
+        app.change_setting(QuickRow::Turbo, true);
+        assert!(app.state.turbo(Platform::Gba), "the parent row changed a switch");
     }
 }
 
