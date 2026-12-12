@@ -247,8 +247,12 @@ pub fn run() {
         let now_ff = frontend.fast_forwarding();
         let wanted = if now_ff {
             slot_store::CpuPerformanceMode::Max
+        } else if let Some(mode) = game_mode {
+            mode
+        } else if frontend.app().in_arcade_ui() {
+            slot_store::CpuPerformanceMode::Balanced
         } else {
-            game_mode.unwrap_or(slot_store::CpuPerformanceMode::Eco)
+            slot_store::CpuPerformanceMode::Eco
         };
         if now_ff != ff_active {
             ff_active = now_ff;

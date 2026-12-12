@@ -5,7 +5,11 @@
 
 ---
 
-## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画与 Web 设置页管理）
+## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画、Web 设置页管理与街机界面流畅度优化）
+
+* **优化街机货架与 X 筛选弹窗流畅度（`frontend.rs` / `device_app.rs` / `app.rs`）**
+  * 为街机封面网格（最多 48 张）、CRT 预览大图（最多 24 张）、街机页文字贴图（最多 96 张）和筛选弹窗底图加入 LRU 纹理缓存，并保留投币特效纹理不随按键反复销毁重建；离开街机相位或切换字体时自动释放。
+  * 街机界面及筛选弹窗打开期间 CPU 调频上限由 `Eco`（`480~792 MHz`）切换为 `Balanced`（`600~1008 MHz`），其余主界面仍维持 `Eco` 省电。
 
 * **新增 GBA BIOS 开机动画 + 音效（与静态开机 Logo 共存，零版权资源入库）**
   * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`、`PUT /api/boot-intro/mask`），在 Web 设置页「通用」中新增 **开机画面** 卡片：

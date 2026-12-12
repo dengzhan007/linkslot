@@ -5934,6 +5934,10 @@ impl App {
     ///
     /// `app` 只会用已上传的纹理，不能自己排版；所以这里把字符串算好，前端只负责
     /// "把这段字做成贴图"。返回值同样被前端当作签名：相等就复用旧纹理。
+    pub fn in_arcade_ui(&self) -> bool {
+        matches!(self.phase, Phase::Arcade { .. })
+    }
+
     pub fn arcade_view(&self) -> Option<ArcadeView> {
         match &self.phase {
             Phase::Arcade { screen } => Some(self.arcade_view_for(screen)),
