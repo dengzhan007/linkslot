@@ -698,6 +698,18 @@ impl SyncResult {
             SyncResult::Error => "失败",
         }
     }
+
+    /// The `LINKSLOT_RESULT=` spelling, reused by the card-log summary line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SyncResult::Ok => "ok",
+            SyncResult::Noop => "noop",
+            SyncResult::Partial => "partial",
+            SyncResult::Conflict => "conflict",
+            SyncResult::Choice => "choice",
+            SyncResult::Error => "error",
+        }
+    }
 }
 
 /// The final report of one sync, as the shelf overlay needs it.
@@ -1028,6 +1040,118 @@ impl WifiWarmup {
     }
 }
 
+/// Mirrors a sync child's human text into `Logs/linkSlot.log`.
+///
+/// Until the sync engine and the mods runtime became separate binaries, the
+/// CLI's `Reporter` appended every one of its lines (including the
+/// `[mods:<mod-id>/<action-id>]` trace) to `Logs/linkSlot.log`.  Since then that
+/// text only travels over stderr, which this module keeps in memory for the
+/// result banner, so an exported log bundle showed that a long-press sync ran
+/// but never why it failed.  Copy the tail (plus one summary line) back into the
+/// card log: it is still written from the worker thread, never the render one.
+struct ChildLog {
+    root: PathBuf,
+    /// `sync` for the cloud engine, `mods <id>/<action>` for a manual action.
+    label: String,
+    game: String,
+}
+
+impl ChildLog {
+    fn for_request(request: &SyncRequest) -> ChildLog {
+        let label = match request.mode {
+            SyncRequestMode::Cloud => "sync".to_string(),
+            SyncRequestMode::Mods => match (&request.boot_mod, &request.boot_action) {
+                (Some(id), Some(action)) => format!("mods {id}/{action}"),
+                (Some(id), None) => format!("mods {id}"),
+                _ => "mods".to_string(),
+            },
+            SyncRequestMode::Boot => match (&request.boot_mod, &request.boot_action) {
+                (Some(id), Some(action)) => format!("mods boot {id}/{action}"),
+                _ => "mods boot".to_string(),
+            },
+        };
+        ChildLog {
+            root: request.root.clone(),
+            label,
+            game: request.stem.clone(),
+        }
+    }
+
+    /// Append the stderr tail and the final outcome of one run.
+    ///
+    /// Mods print their failures as a single `[mods:...]` line on the last
+    /// stderr line, so the tail always holds the actionable text; the summary
+    /// keeps the parsed result/detail even when the child wrote nothing (spawn
+    /// errors, an engine too old to run) or its text was filtered by a level.
+    fn write(&self, outcome: &SyncOutcome, stderr: &[String]) {
+        self.write_stderr(stderr);
+        let level = match outcome.result {
+            SyncResult::Ok | SyncResult::Noop => crate::linkcfg::LogLevel::Info,
+            _ => crate::linkcfg::LogLevel::Warn,
+        };
+        self.note(
+            level,
+            format!(
+                "result={} error={} detail={}",
+                outcome.result.as_str(),
+                outcome.error.as_deref().unwrap_or("none"),
+                outcome.detail.as_deref().unwrap_or("-")
+            ),
+        );
+    }
+
+    /// Copy the child's stderr tail, one card-log line each.
+    fn write_stderr(&self, stderr: &[String]) {
+        for line in stderr {
+            let (level, message) = child_log_line(line);
+            self.note(level, message);
+        }
+    }
+
+    /// One line with the label/game context in front.
+    fn note(&self, level: crate::linkcfg::LogLevel, message: impl AsRef<str>) {
+        crate::diag::write(
+            &self.root,
+            level,
+            "sync",
+            format!("{} {}", self.context(), message.as_ref()),
+        );
+    }
+
+    fn context(&self) -> String {
+        if self.game.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{}「{}」:", self.label, self.game)
+        }
+    }
+}
+
+/// The level and text of one child stderr line.
+///
+/// The CLI prefixes its own text (`linkSlot:` / `linksave-ext: [警告：]`); the
+/// prefix carries the level, not part of the message the card log needs.
+fn child_log_line(line: &str) -> (crate::linkcfg::LogLevel, &str) {
+    let mut text = line.trim();
+    for prefix in [
+        "linksave-ext: 警告：",
+        "linksave-ext:",
+        "linkSlot: 警告：",
+        "linkSlot:",
+    ] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    let level = if line.contains("警告") || line.contains("[warn]") {
+        crate::linkcfg::LogLevel::Warn
+    } else {
+        crate::linkcfg::LogLevel::Info
+    };
+    (level, text)
+}
+
 /// The LinkSave engine beside the desktop frontend.
 ///
 /// `linkSlot.exe` used to be the CLI too; since the sync engine moved into its
@@ -1075,9 +1199,20 @@ pub fn engine_command(root: &Path, args: &[String]) -> Command {
         return cmd;
     }
 
+    wrapper_command(root, &argv)
+}
+
+/// `/bin/sh <root>/System/linkSlot/shell/linkslot.sh <argv...>` with piped
+/// stdout/stderr, exactly like the card's other CLI calls.
+///
+/// The wrapper routes `mods` to `linksave-ext` and everything else to
+/// `linksave`, so only the engine branch may carry [`ENGINE_GLOBAL_ARGS`]:
+/// `linksave-ext` has no `--profile`/`--data-dir` and aborts with
+/// `未知参数 "--data-dir"` before the mod ever runs.
+fn wrapper_command(root: &Path, argv: &[String]) -> Command {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"));
-    cmd.args(&argv).env("SLOT_ROOT", root);
+    cmd.args(argv).env("SLOT_ROOT", root);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1087,14 +1222,24 @@ pub fn engine_command(root: &Path, args: &[String]) -> Command {
 /// The command that runs one sync.  Public so tests can inspect its argv
 /// without spawning anything.
 pub fn system_command(request: &SyncRequest) -> Command {
-    engine_command(&request.root, &request.argv())
+    match request.mode {
+        SyncRequestMode::Cloud => engine_command(&request.root, &request.argv()),
+        // `mods run` / `mods boot` are `linksave-ext` commands: same wrapper
+        // script, but none of the engine's global flags.
+        SyncRequestMode::Mods | SyncRequestMode::Boot => {
+            wrapper_command(&request.root, &request.argv())
+        }
+    }
 }
 
 /// Best-effort `linksave-ext post-sync`: playtime merge + achievements sync.
 ///
 /// Runs on the sync worker thread after a successful cloud sync, never on the
 /// render loop, and its exit status is ignored: the save outcome is already
-/// settled and one broken achievements file must not change it.
+/// settled and one broken achievements file must not change it.  Its stderr is
+/// copied into the card log, though: while the ext could not talk to the engine
+/// at all (v1.2.12–1.3.0, argument order), playtime and achievements silently
+/// stopped syncing and nothing on the card said so.
 fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
     let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
     let mut command = Command::new("/bin/sh");
@@ -1112,8 +1257,44 @@ fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
         .env("SLOT_ROOT", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let _ = command.status();
+        .stderr(Stdio::piped());
+    let log = ChildLog {
+        root: root.to_path_buf(),
+        label: "post-sync".to_string(),
+        game: game.to_string(),
+    };
+    match command.output() {
+        Ok(output) => {
+            let stderr: Vec<String> = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .map(str::to_string)
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            log.write_stderr(&stderr);
+            let level = if output.status.success() {
+                crate::linkcfg::LogLevel::Info
+            } else {
+                crate::linkcfg::LogLevel::Warn
+            };
+            log.note(
+                level,
+                format!(
+                    "exit={}（游戏时长 / 成就合并）",
+                    output
+                        .status
+                        .code()
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "signal".to_string())
+                ),
+            );
+        }
+        // The desktop host has no /bin/sh; post-sync only runs on the card.
+        Err(error) => {
+            if cfg!(feature = "device") {
+                log.note(crate::linkcfg::LogLevel::Warn, format!("启动失败：{error}"));
+            }
+        }
+    }
 }
 
 pub struct SystemRun {
@@ -1128,13 +1309,16 @@ pub struct SystemRun {
 
 impl SystemRun {
     pub fn start(request: SyncRequest) -> SystemRun {
+        let log = ChildLog::for_request(&request);
         // LinkSave 0.0.3 renamed its defaults; a card whose engine predates
         // that would fail with "未知参数" instead of something actionable.  Only
         // a cached verdict may block here: this runs on the render thread and
         // the probe is warmed at boot (`root::ensure`).
         if request.mode == SyncRequestMode::Cloud {
             if let Some(problem) = crate::sync_engine::incompatible_cached(&request.root) {
-                return SystemRun::finished_early(problem);
+                let outcome = SyncOutcome::error(problem);
+                log.write(&outcome, &[]);
+                return SystemRun::finished_early(outcome);
             }
         }
         let mut command = system_command(&request);
@@ -1145,8 +1329,9 @@ impl SystemRun {
         let mut child_process = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                let detail = format!("无法启动同步程序：{e}");
-                let _ = tx.send(SyncUpdate::Finished(SyncOutcome::error(detail)));
+                let outcome = SyncOutcome::error(format!("无法启动同步程序：{e}"));
+                log.write(&outcome, &[]);
+                let _ = tx.send(SyncUpdate::Finished(outcome));
                 return SystemRun {
                     child,
                     pid: None,
@@ -1226,6 +1411,7 @@ impl SystemRun {
                     .collect();
                 let exit = status.and_then(|s| s.code());
                 let outcome = block.finish(exit, &stderr_tail);
+                log.write(&outcome, &stderr_tail);
                 if matches!(outcome.result, SyncResult::Ok | SyncResult::Noop) {
                     if let Some((root, platform, emulator, game)) = &post_sync {
                         run_post_sync(root, platform, emulator, game);
@@ -1247,10 +1433,11 @@ impl SystemRun {
     }
 
     /// A run that failed before spawning anything (e.g. an engine that is too
-    /// old for this frontend).  The outcome is already queued on the channel.
-    fn finished_early(detail: String) -> SystemRun {
+    /// old for this frontend).  The outcome is already queued on the channel
+    /// and written to the card log by the caller.
+    fn finished_early(outcome: SyncOutcome) -> SystemRun {
         let (tx, rx) = channel::<SyncUpdate>();
-        let _ = tx.send(SyncUpdate::Finished(SyncOutcome::error(detail)));
+        let _ = tx.send(SyncUpdate::Finished(outcome));
         SystemRun {
             child: Arc::new(Mutex::new(None)),
             pid: None,
@@ -1626,6 +1813,96 @@ mod tests {
         block.finish(Some(0), &[])
     }
 
+    /// A long-press mod sync used to leave nothing in `Logs/linkSlot.log`; the
+    /// copied stderr tail and the summary have to name the mod and the reason.
+    #[test]
+    fn a_failed_mod_run_is_written_to_the_card_log() {
+        let root = std::env::temp_dir().join(format!(
+            "slot-sync-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let log = ChildLog {
+            root: root.clone(),
+            label: "mods gbastation-battery-sync/sync".to_string(),
+            game: "龙珠大冒险".to_string(),
+        };
+        let stderr = vec![
+            "linksave-ext: 警告：[mods:gbastation-battery-sync/sync] GBAStation：请求失败"
+                .to_string(),
+            "linksave-ext: 请求 GBAStation 失败：[net] 无法连接 192.168.1.23:8080".to_string(),
+        ];
+        let outcome = SyncOutcome {
+            result: SyncResult::Error,
+            error: Some("net".to_string()),
+            detail: Some("请求 GBAStation 失败：[net] 无法连接 192.168.1.23:8080".to_string()),
+            ..SyncOutcome::error("ignored")
+        };
+        log.write(&outcome, &stderr);
+
+        let text =
+            std::fs::read_to_string(root.join("linkSlot/Logs/linkSlot.log")).expect("log file");
+        // The mod's own trace line survives, with the CLI prefix stripped and
+        // the card context in front so several syncs stay distinguishable.
+        assert!(
+            text.contains(
+                "[warn] [sync] mods gbastation-battery-sync/sync「龙珠大冒险」: \
+                 [mods:gbastation-battery-sync/sync] GBAStation：请求失败"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "[info] [sync] mods gbastation-battery-sync/sync「龙珠大冒险」: 请求 GBAStation"
+            ),
+            "{text}"
+        );
+        // The summary keeps the parsed result even if stderr said nothing.
+        assert!(
+            text.contains(
+                "result=error error=net detail=请求 GBAStation 失败：[net] 无法连接 192.168.1.23:8080"
+            ),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_successful_cloud_sync_logs_info() {
+        let root = std::env::temp_dir().join(format!(
+            "slot-sync-log-ok-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let log = ChildLog {
+            root: root.clone(),
+            label: "sync".to_string(),
+            game: "合金弹头".to_string(),
+        };
+        let outcome = parse_block(&[
+            "LINKSLOT_ACTION=sync",
+            "LINKSLOT_RESULT=noop",
+            "LINKSLOT_DETAIL=已是最新",
+        ]);
+        log.write(&outcome, &[]);
+
+        let text =
+            std::fs::read_to_string(root.join("linkSlot/Logs/linkSlot.log")).expect("log file");
+        assert!(
+            text.contains("[info] [sync] sync「合金弹头」: result=noop error=none detail=已是最新"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_state_format_conflict_explains_the_lane_mismatch() {
         let outcome = parse_block(&[
@@ -1905,6 +2182,66 @@ mod tests {
             "argv was {args:?}"
         );
         assert!(args.windows(2).any(|pair| pair == ["--resolve", "upload"]));
+    }
+
+    /// `mods run` is `linksave-ext`, which rejects the engine's `--profile` /
+    /// `--data-dir`; a card that sent them saw every long-press mod die with
+    /// `未知参数 "--data-dir"` before the script ever ran.
+    #[test]
+    fn a_mods_command_does_not_carry_the_engine_globals() {
+        let cmd = system_command(&SyncRequest::manual_for(
+            "GBA",
+            "mgba",
+            "龙珠大冒险",
+            "/mnt/sdcard",
+            "gbastation-battery-sync",
+            "sync",
+        ));
+        assert_eq!(cmd.get_program(), "/bin/sh");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter().any(|arg| arg.ends_with("linkslot.sh")),
+            "argv was {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["mods", "run"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--id", "gbastation-battery-sync"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--action", "sync"]),
+            "{args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "--profile"),
+            "argv was {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "--data-dir"),
+            "argv was {args:?}"
+        );
+
+        // `mods boot` goes to the same binary and must stay clean as well.
+        let boot = system_command(&SyncRequest::boot("/mnt/sdcard", "slot-plates", "apply"));
+        let args: Vec<String> = boot
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !args.iter().any(|arg| arg == "--data-dir"),
+            "argv was {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["mods", "boot"]),
+            "{args:?}"
+        );
     }
 
     #[test]
