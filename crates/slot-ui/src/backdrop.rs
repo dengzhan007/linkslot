@@ -840,15 +840,94 @@ pub fn draw_backdrop(
     overlay: Option<TexId>,
     out: &mut Vec<Draw>,
 ) {
+    draw_backdrop_parallax(wallpaper, base, accent, kind, overlay, 0.0, None, out);
+}
+
+/// Same as [`draw_backdrop`], but shifts an active wallpaper horizontally by
+/// `scroll_px` (wrapping seamlessly across `out_w()`) so scrolling the shelf
+/// glides the backdrop with subtle parallax depth.
+/// Pre-baked smooth 2D elliptical studio vignette (transparent in the centre,
+/// softly darkening toward the left/right edges and corners) with 4×4 ordered
+/// dithering so 8-bit alpha never produces visible banding or vertical stripes.
+pub fn wallpaper_vignette_face() -> UndoFace {
+    const BAYER4: [[f32; 4]; 4] = [
+        [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
+        [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
+        [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
+        [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
+    ];
+    let w = out_w();
+    let h = out_h();
+    let mut face = UndoFace {
+        rgba: vec![0u8; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    for y in 0..h {
+        let dy = ((y as f32 + 0.5) / hf - 0.46) * 2.0;
+        for x in 0..w {
+            let dx = ((x as f32 + 0.5) / wf - 0.5) * 2.0;
+            let r = (dx * dx + (dy * 0.45) * (dy * 0.45)).sqrt();
+            let t = ((r - 0.30) / 0.80).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let dither = (BAYER4[(y & 3) as usize][(x & 3) as usize] - 0.5) / 255.0;
+            let a = ((0.44 * smooth + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let at = ((y * w + x) * 4) as usize;
+            face.rgba[at + 3] = a;
+        }
+    }
+    face
+}
+
+pub fn draw_backdrop_parallax(
+    wallpaper: Option<TexId>,
+    base: Option<TexId>,
+    accent: [u8; 3],
+    kind: CollectionKind,
+    overlay: Option<TexId>,
+    scroll_px: f32,
+    vignette: Option<TexId>,
+    out: &mut Vec<Draw>,
+) {
+    let w = out_w() as f32;
+    let h = out_h() as f32;
     match wallpaper.or(base) {
-        Some(tex) => out.push(Draw::Tex {
-            x: 0.0,
-            y: 0.0,
-            w: out_w() as f32,
-            h: out_h() as f32,
-            tex,
-            alpha: 1.0,
-        }),
+        Some(tex) => {
+            let shift = if wallpaper.is_some() && scroll_px.is_finite() && w > 0.0 {
+                scroll_px.rem_euclid(w)
+            } else {
+                0.0
+            };
+            if shift < 0.01 || (w - shift) < 0.01 {
+                out.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            } else {
+                out.push(Draw::Tex {
+                    x: -shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+                out.push(Draw::Tex {
+                    x: w - shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
         None => out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -902,6 +981,18 @@ pub fn draw_backdrop(
         h: 92.0,
         colour: [accent[0], accent[1], accent[2], 0.045],
     });
+    if wallpaper.is_some() {
+        if let Some(tex) = vignette {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
     if wallpaper.is_none() {
         if let Some(tex) = overlay {
             out.push(Draw::Tex {
@@ -913,5 +1004,84 @@ pub fn draw_backdrop(
                 alpha: 0.90,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod parallax_tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_parallax_wraps_into_two_contiguous_tiles() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            54.0,
+            None,
+            &mut draws,
+        );
+        let tex_xs: Vec<(f32, f32)> = draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Tex { x, w, tex, .. } if *tex == TexId::from_raw(7) => Some((*x, *w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tex_xs.len(), 2);
+        let w = out_w() as f32;
+        assert!((tex_xs[0].0 + 54.0).abs() < 0.01);
+        assert!((tex_xs[1].0 - (w - 54.0)).abs() < 0.01);
+        assert!(((tex_xs[0].0 + tex_xs[0].1) - tex_xs[1].0).abs() < 0.01);
+    }
+
+    #[test]
+    fn wallpaper_parallax_zero_offset_draws_single_quad() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            None,
+            &mut draws,
+        );
+        let count = draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(7)))
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn wallpaper_vignette_draws_single_smooth_overlay_texture() {
+        let face = wallpaper_vignette_face();
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
+        let mid = (((face.h / 2) * face.w + face.w / 2) * 4 + 3) as usize;
+        let edge = (((face.h / 2) * face.w + 2) * 4 + 3) as usize;
+        assert_eq!(face.rgba[mid], 0);
+        assert!(face.rgba[edge] > 60);
+
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            Some(TexId::from_raw(9)),
+            &mut draws,
+        );
+        let vig_count = draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(9)))
+            .count();
+        assert_eq!(vig_count, 1);
     }
 }

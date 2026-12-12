@@ -605,6 +605,8 @@ fn settings_info(shared: &Shared) -> Response {
             "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             // 开机进书架时后台自动连 WiFi（Fast-Resume 直接进游戏不连）。
             "auto_connect_on_boot": crate::linkcfg::read(&shared.root).wifi.auto_connect_on_boot,
+            "wallpaper_parallax": super::settings::wallpaper_effects(&shared.root).parallax,
+            "wallpaper_vignette": super::settings::wallpaper_effects(&shared.root).vignette,
             // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
             // 这个选择，页面靠 `canvas` 判断要不要显示它。
             "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
@@ -702,12 +704,30 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_auto_connect")
             })?),
         };
+        let wallpaper_parallax = match value.get("wallpaper_parallax") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| Response::error(400, "wallpaper_parallax 必须是布尔值"))?,
+            ),
+        };
+        let wallpaper_vignette = match value.get("wallpaper_vignette") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| Response::error(400, "wallpaper_vignette 必须是布尔值"))?,
+            ),
+        };
         if language.is_none()
             && upload.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
             && picture_aspect.is_none()
             && auto_connect_on_boot.is_none()
+            && wallpaper_parallax.is_none()
+            && wallpaper_vignette.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -744,11 +764,26 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::linkcfg::write_wifi_auto_connect(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if wallpaper_parallax.is_some() || wallpaper_vignette.is_some() {
+            let mut effects = super::settings::wallpaper_effects(&shared.root);
+            if let Some(on) = wallpaper_parallax {
+                effects.parallax = on;
+            }
+            if let Some(on) = wallpaper_vignette {
+                effects.vignette = on;
+            }
+            super::settings::write_wallpaper_effects(&shared.root, effects)
+                .map_err(|error| Response::error(400, error))?;
+            shared.set_wallpaper_effects(effects);
+        }
+        let effects = super::settings::wallpaper_effects(&shared.root);
         Ok(Response::json(
             200,
             json!({
                 "ok": true,
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
+                "wallpaper_parallax": effects.parallax,
+                "wallpaper_vignette": effects.vignette,
                 "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),

@@ -1,6 +1,6 @@
 use crate::canvas::{out_h, out_w};
 use slot_gfx::{Draw, TexId};
-use slot_store::Cart;
+use slot_store::{Cart, CartModel, Platform};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
@@ -109,6 +109,7 @@ pub struct Shelf {
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
+    platform_shadows: Vec<(Platform, CartModel, TexId)>,
     /// `gb_shell_of` 要打开 ROM 读 CGB 标志；启动时给全部 GB/GBC 卡算一遍，
     /// 在 SD 上约 1 ms/张（实测卡上 273 张 ≈ 295 ms）。改成首次画到才读并
     /// 缓存：书架一屏只碰附近几张。
@@ -129,6 +130,7 @@ impl Shelf {
             shadow: None,
             gb_shadow: None,
             gbc_shadow: None,
+            platform_shadows: Vec::new(),
             ride: 0.0,
             vel: 0.0,
             held: None,
@@ -168,6 +170,22 @@ impl Shelf {
     /// The two Game Boy backing plates, for a shelf rebuilt around a folder view.
     pub fn gb_shadows(&self) -> (Option<TexId>, Option<TexId>) {
         (self.gb_shadow, self.gbc_shadow)
+    }
+
+    pub fn set_platform_shadow(&mut self, platform: Platform, model: CartModel, face: TexId) {
+        if let Some(slot) = self
+            .platform_shadows
+            .iter_mut()
+            .find(|(p, m, _)| *p == platform && *m == model)
+        {
+            slot.2 = face;
+        } else {
+            self.platform_shadows.push((platform, model, face));
+        }
+    }
+
+    pub fn platform_shadows(&self) -> &[(Platform, CartModel, TexId)] {
+        &self.platform_shadows
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
@@ -493,11 +511,21 @@ impl Shelf {
             let x = x + shake;
             let y = foot_y(ch as f32) - h + lift;
             if alpha < 1.0 {
-                let backing = match self.shell(i) {
-                    None => self.shadow,
-                    Some(GbShell::Notched) => self.gb_shadow,
-                    Some(GbShell::Rounded) => self.gbc_shadow,
-                };
+                let backing = self
+                    .platform_shadows
+                    .iter()
+                    .find(|(p, m, _)| *p == cart.platform && *m == cart.model)
+                    .or_else(|| {
+                        self.platform_shadows
+                            .iter()
+                            .find(|(p, m, _)| *p == cart.platform && *m == CartModel::default())
+                    })
+                    .map(|(_, _, tex)| *tex)
+                    .or_else(|| match self.shell(i) {
+                        None => self.shadow,
+                        Some(GbShell::Notched) => self.gb_shadow,
+                        Some(GbShell::Rounded) => self.gbc_shadow,
+                    });
                 if let Some(tex) = backing {
                     out.push(Draw::Tex {
                         x,

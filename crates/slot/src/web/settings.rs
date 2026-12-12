@@ -10,6 +10,79 @@ pub const FILE_REL: &str = "linkSlot/Config/web.toml";
 pub const DEFAULT_UPLOAD_MB: u16 = 512;
 pub const MIN_UPLOAD_MB: u16 = 1;
 pub const MAX_UPLOAD_MB: u16 = 4096;
+pub const DEFAULT_WALLPAPER_PARALLAX: bool = true;
+pub const DEFAULT_WALLPAPER_VIGNETTE: bool = true;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WallpaperEffects {
+    pub parallax: bool,
+    pub vignette: bool,
+}
+
+impl Default for WallpaperEffects {
+    fn default() -> Self {
+        Self {
+            parallax: DEFAULT_WALLPAPER_PARALLAX,
+            vignette: DEFAULT_WALLPAPER_VIGNETTE,
+        }
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn wallpaper_effects(root: &Path) -> WallpaperEffects {
+    let mut effects = WallpaperEffects::default();
+    let Ok(text) = std::fs::read_to_string(root.join(FILE_REL)) else {
+        return effects;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "wallpaper_parallax" => {
+                if let Some(v) = parse_bool(value) {
+                    effects.parallax = v;
+                }
+            }
+            "wallpaper_vignette" => {
+                if let Some(v) = parse_bool(value) {
+                    effects.vignette = v;
+                }
+            }
+            _ => {}
+        }
+    }
+    effects
+}
+
+fn write_all(root: &Path, mb: u16, effects: WallpaperEffects) -> Result<(), String> {
+    let path = root.join(FILE_REL);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建 Web 设置目录：{error}"))?;
+    }
+    let body = format!(
+        "# linkSlot Web 服务设置\n# 单个上传请求的最大字节数（MB）。默认 {DEFAULT_UPLOAD_MB}。\nmax_upload_mb = {mb}\n# 壁纸随货架左右视差滚动（默认开启）\nwallpaper_parallax = {}\n# 壁纸固定居中光晕与两侧柔暗角（默认开启）\nwallpaper_vignette = {}\n",
+        effects.parallax, effects.vignette
+    );
+    slot_store::atomic_write(&path, body.as_bytes())
+        .map_err(|error| format!("无法写入 Web 设置：{error}"))
+}
+
+pub fn write_wallpaper_effects(root: &Path, effects: WallpaperEffects) -> Result<(), String> {
+    write_all(root, upload_mb(root), effects)
+}
 
 pub fn upload_mb(root: &Path) -> u16 {
     let Ok(text) = std::fs::read_to_string(root.join(FILE_REL)) else {
@@ -43,16 +116,7 @@ pub fn write_upload_mb(root: &Path, mb: u16) -> Result<(), String> {
             "上传上限必须在 {MIN_UPLOAD_MB}–{MAX_UPLOAD_MB} MB 之间"
         ));
     }
-    let path = root.join(FILE_REL);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("无法创建 Web 设置目录：{error}"))?;
-    }
-    let body = format!(
-        "# linkSlot Web 服务设置\n# 单个上传请求的最大字节数（MB）。默认 {DEFAULT_UPLOAD_MB}。\nmax_upload_mb = {mb}\n"
-    );
-    slot_store::atomic_write(&path, body.as_bytes())
-        .map_err(|error| format!("无法写入 Web 设置：{error}"))
+    write_all(root, mb, wallpaper_effects(root))
 }
 
 #[cfg(test)]
