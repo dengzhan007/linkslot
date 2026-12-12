@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-12-12（基于 v1.2.17：首次插卡深度提速、货架 ROM 防抖预热与 GBA BIOS 体验完善）
+
+**相对当前 `test`（v1.2.17）分支完整增量说明**：本分支在 `test` 基线上汇总包含本次更新以及下方 `2026-12-11` 的「GBA BIOS 开机动画与 Web 设置管理」「街机界面 LRU 纹理缓存与 Balanced 调频」全部改动，已无冲突合并 `origin/test`（`2aff7ab`）并对齐文件换行符。
+
+**实测数据（RG34XX / 干净冷启动）**：
+* 首次插卡主线程卡顿（`insert → load rom`）：由 **`1,456 ms` → `44–58 ms`**（插卡动画彻底流畅）。
+* 开机首卡冷启动总耗时（`insert → first frame`）：由 **`2,436 ms` → `1,724 ms`**（提速 **`0.71 s`**）。
+* 货架翻到未打开过的新游戏首次启动总耗时：**`922 ms`**（与热态二次启动的 `846 ms` 基本持平，无冷读等待感）。
+
+* **消除首次插卡 SD 卡 I/O 竞争与主线程阻塞（`app.rs` / `session.rs` / `cheevos.rs` / `state_writer.rs` / `device_app.rs` / `frontend.rs`）**
+  * 无成就定义文件时跳过主线程整盘 ROM SHA-256 哈希计算；仅对 `GB/GBC` 平台执行 `dmg_only(&rom)` 卡带头读取，避免 GBA/街机/家用机启动时额外打开 ROM。
+  * 将 `remember_shelf()` 与 `remember_played()` 由同步 `persist()` 改为异步 `persist_soon()`，并在 `StateWriter` 中引入 **2.5 秒防抖合并**（`nice(10)` 后台写入，关机/退出经 `flush()`/`Drop` 仍立即落盘），消除插卡瞬间触发全卡 `syncfs(/mnt/sdcard)` 导致的 1.39 s 主线程冷读卡顿。
+  * `slot-logsync` 同步周期由 `1 s` 调整为 `5 s`，并将全文件系统 `libc::syncfs(2)` 改为仅同步日志文件本身的 `libc::fsync(2)`。
+  * `Phase::Inserting` 期间延后非必要 UI 贴图上传；7.4 MB 完整中文字体（`FullFace::spawn`）推迟至开机 3 秒满频保护结束且当前不在插卡时再加载（开机期间使用内置 2.1 MB 常用字子集，无闪烁且不抢占首卡启动带宽）。
+
+* **货架停留防抖 ROM 页缓存预热 & 开机/插卡临时升频（`rom_warm.rs` / `core.rs` / `device_app.rs` / `app.rs`）**
+  * 新增 `crates/slot/src/rom_warm.rs`：货架焦点在同一张卡带静止 **500 ms** 后，低优先级线程（`nice(10)`）按 **256 KB** 分块将 ROM 顺序预读入 Linux 页缓存；翻页或按 A 插卡立即在当前分块结束后中断让出 SD 带宽，超过 **32 MB** 的大镜像自动跳过，同一张卡本轮开机仅预热一次，保证快速翻货架期间 SD 卡零额外负载。
+  * 开机后台预热默认核心 `.so` 进页缓存；开机首帧上屏后保持 CPU **满血（Max）** 最多 3 秒以加速后台收尾与首键响应；插卡期间（`Phase::Inserting`）自动临时拉满 CPU，进游戏首帧后恢复目标性能档位；Fast-Resume 直入游戏时延后 UI 贴图与字体重建至打开菜单或退回书架时执行。
+
+* **GBA BIOS 开机动画与设备端设置完善（`boot_intro.rs` / `bootlogo.rs` / `slot_state.rs` / `quick_menu.rs` / `translations/`）**
+  * **视音分离无缝交接**：烘焙时自动检测 BIOS 结尾淡出至纯白帧（替代固定 166 帧截断），视频结束即发出 `/run/boot-anim.video-done` 让 `linkslot` 立即上屏，后台同步播完完整 255 帧叮咚尾音。
+  * 修复 `mgba_color_correction` 选项值未正确生效的问题，以及 `fast_resume_only=1` 模式下 Fast-Resume 关机时自动将 U-Boot `bootlogo.bmp` 切为纯黑过渡、正常开机仍保留静态 Logo。
+  * 设备端 **设置 → 游戏** 新增 **`GBA BIOS 动画`** 开关（中/英文同步），支持在掌机内直接开关启动 GBA 卡带时的 BIOS 动画；新增 `gba_boot.mask.stamp` 快路径跳过无变化遮罩重编。
+
+* **上游同步与提交整理**
+  * 合并 `origin/test`（`2aff7ab`，版本号递增至 `v1.2.17`，同步前 Wi-Fi 预热回退已保存网络并输出日志），还原 `crates/slot/src/app.rs` CRLF 换行符以保持上游合入 diff 整洁。
+
+---
+
 ## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画、Web 设置页管理与街机界面流畅度优化）
 
 * **优化街机货架与 X 筛选弹窗流畅度（`frontend.rs` / `device_app.rs` / `app.rs`）**
