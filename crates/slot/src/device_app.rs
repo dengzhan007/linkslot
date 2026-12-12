@@ -101,7 +101,7 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    let fast_resume = fast_resume_wanted(&root);
+    let fast_resume = slot::boot_intro::fast_resume_wanted(&root);
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
@@ -395,17 +395,6 @@ fn spawn_fonts() {
             slot_ui::warm_fonts();
             slot::boot_time::mark("fonts ready");
         });
-}
-
-fn fast_resume_wanted(root: &std::path::Path) -> bool {
-    let state = slot_store::read_slot_state(root);
-    if state.cart.is_none() {
-        return false;
-    }
-    let Some(platform) = state.cart_platform else {
-        return false;
-    };
-    state.resume(platform, slot_store::ResumeKind::Load)
 }
 
 fn sync_log_writes() {

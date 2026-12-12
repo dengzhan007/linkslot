@@ -10076,6 +10076,7 @@ impl App {
         self.cancel_shelf_sync();
         self.stop_web();
         self.settle_saves();
+        self.sync_fast_resume_bootlogo();
         if let Some(power) = &mut self.power {
             power.restart();
         }
@@ -12853,8 +12854,20 @@ impl App {
         self.flush_playtime_now();
         self.stop_web();
         self.settle_saves();
+        self.sync_fast_resume_bootlogo();
         if let Some(power) = &mut self.power {
             power.poweroff();
+        }
+    }
+
+    fn sync_fast_resume_bootlogo(&self) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        let intro = crate::boot_intro::read_config(root);
+        if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
+            self.flush_state();
+            crate::bootlogo::refresh(root);
         }
     }
 

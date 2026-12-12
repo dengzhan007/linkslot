@@ -433,6 +433,19 @@ pub fn save_bios(root: &Path, bytes: &[u8]) -> Result<(), String> {
     slot_store::atomic_write(&path, bytes).map_err(|e| format!("保存 gba_bios.bin 失败：{e}"))
 }
 
+/// Whether `slot.state` currently requests a Fast-Resume boot into an active
+/// game (matching BaseOS's `rcS` / `baseos-boot-anim` check).
+pub fn fast_resume_wanted(root: &Path) -> bool {
+    let state = slot_store::read_slot_state(root);
+    if state.cart.is_none() {
+        return false;
+    }
+    let Some(platform) = state.cart_platform else {
+        return false;
+    };
+    state.resume(platform, slot_store::ResumeKind::Load)
+}
+
 pub fn is_anim_running() -> bool {
     Path::new(LOCK_PATH).exists()
 }
