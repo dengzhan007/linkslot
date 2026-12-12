@@ -2537,6 +2537,24 @@ dialog.mod-ui-dialog {
 .file-table th { background: var(--wash-strong); color: var(--text); }
 .file-table tr:last-child td { border-bottom: none; }
 .file-table tr.is-dir .file-open { color: var(--accent); }
+.file-table tr.is-selected { background: var(--wash); }
+.file-check-col { width: 34px; text-align: center !important; padding-left: 8px !important; padding-right: 4px !important; }
+.file-check-col input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; vertical-align: middle; }
+.file-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--wash-strong);
+}
+.file-batch-bar[hidden] { display: none; }
+.file-batch-count { font-size: 12px; font-weight: 600; color: var(--text); }
+.file-batch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .file-open {
   display: inline-flex;
   align-items: center;
@@ -2588,10 +2606,10 @@ dialog.mod-ui-dialog {
 @media (max-width: 560px) {
   /* Keep the name and actions visible; size/mtime would force the row to
      scroll sideways on a phone. */
-  .file-table-main th:nth-child(2),
-  .file-table-main td:nth-child(2),
   .file-table-main th:nth-child(3),
-  .file-table-main td:nth-child(3) {
+  .file-table-main td:nth-child(3),
+  .file-table-main th:nth-child(4),
+  .file-table-main td:nth-child(4) {
     display: none;
   }
   .file-open { max-width: 130px; }

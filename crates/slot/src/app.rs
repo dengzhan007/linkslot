@@ -22,7 +22,7 @@ pub use slot_ui::service_panel::{
     ServiceView,
 };
 use slot_ui::{
-    board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend,
+    board_from_for, board_zoom, draw_backdrop_parallax, draw_empty_slot_with, draw_shelf_legend,
     draw_about, draw_slot_name, ease, grown, lid_at, lid_from_for, lift_of, on_board_for,
     shelf_cart_at, ClockPicker,
     Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice,
@@ -2393,6 +2393,7 @@ pub struct App {
     cart_shadow_face: Option<TexId>,
     gb_shadow_face: Option<TexId>,
     gbc_shadow_face: Option<TexId>,
+    platform_shadow_faces: Vec<(Platform, slot_store::CartModel, TexId)>,
     carousel: CarouselKeys,
     shortcuts: ShortcutKeys,
     controls: Controls,
@@ -2645,6 +2646,9 @@ pub struct App {
     quick_version_faces: Option<[(TexId, u32, u32); 2]>,
     about_face: Option<TexId>,
     wallpaper: Option<TexId>,
+    wallpaper_vignette_face: Option<TexId>,
+    wallpaper_parallax: bool,
+    wallpaper_vignette: bool,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -3459,6 +3463,7 @@ impl App {
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
+            platform_shadow_faces: Vec::new(),
             carousel,
             shortcuts: ShortcutKeys::default(),
             controls: Controls::default(),
@@ -3628,6 +3633,9 @@ impl App {
             quick_version_faces: None,
             about_face: None,
             wallpaper: None,
+            wallpaper_vignette_face: None,
+            wallpaper_parallax: true,
+            wallpaper_vignette: true,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -4322,6 +4330,7 @@ impl App {
         });
         self.folder_hold_fade = None;
         self.invalidate_shelf_playtime();
+        self.reload_wallpaper_effects();
         self.name_pending = true;
         self.persist();
         true
@@ -4457,6 +4466,9 @@ impl App {
         }
         if let Some(rounded) = rounded {
             shelf.set_gb_shadow(GbShell::Rounded, rounded);
+        }
+        for &(platform, model, face) in source.platform_shadows() {
+            shelf.set_platform_shadow(platform, model, face);
         }
         let faces = match self.folder_view.take() {
             Some(mut view) => {
@@ -7319,6 +7331,19 @@ impl App {
         self.apply_shelf_shadows();
     }
 
+    pub fn set_platform_cart_shadow(&mut self, platform: Platform, model: slot_store::CartModel, face: TexId) {
+        if let Some(slot) = self
+            .platform_shadow_faces
+            .iter_mut()
+            .find(|(p, m, _)| *p == platform && *m == model)
+        {
+            slot.2 = face;
+        } else {
+            self.platform_shadow_faces.push((platform, model, face));
+        }
+        self.apply_shelf_shadows();
+    }
+
     /// Re-apply the boot backing plates to every shelf.  `restock` and
     /// `reload_shelves` replace shelves wholesale, and a fresh `Shelf` starts
     /// with no shadow: without this the side cartridges lose their backing
@@ -7329,6 +7354,7 @@ impl App {
             self.gb_shadow_face,
             self.gbc_shadow_face,
         );
+        let platform_shadows = self.platform_shadow_faces.clone();
         let apply = |shelf: &mut Shelf| {
             if let Some(face) = cart {
                 shelf.set_shadow(face);
@@ -7338,6 +7364,9 @@ impl App {
             }
             if let Some(face) = rounded {
                 shelf.set_gb_shadow(GbShell::Rounded, face);
+            }
+            for &(platform, model, face) in &platform_shadows {
+                shelf.set_platform_shadow(platform, model, face);
             }
         };
         for (_, shelf) in &mut self.shelves {
@@ -7350,6 +7379,10 @@ impl App {
 
     pub fn set_wallpaper(&mut self, face: TexId) {
         self.wallpaper = Some(face);
+    }
+
+    pub fn set_wallpaper_vignette_face(&mut self, face: TexId) {
+        self.wallpaper_vignette_face = Some(face);
     }
 
     /// The frontend owns the active mask texture; the app only decides when
@@ -7603,6 +7636,40 @@ impl App {
 
     fn collection_backdrop(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
         self.collection_backdrops[kind.index()].or(self.wallpaper)
+    }
+
+    /// Subtle horizontal parallax offset (15% of cartridge spacing) so a
+    /// shelf wallpaper glides smoothly with left/right cartridge browsing.
+    pub fn reload_wallpaper_effects(&mut self) {
+        if let Some(root) = self.root() {
+            let effects = crate::web::settings::wallpaper_effects(root);
+            self.wallpaper_parallax = effects.parallax;
+            self.wallpaper_vignette = effects.vignette;
+        }
+    }
+
+    fn poll_web_wallpaper_effects(&mut self) {
+        if let Some(web) = self.web.as_ref() {
+            let effects = web.wallpaper_effects();
+            self.wallpaper_parallax = effects.parallax;
+            self.wallpaper_vignette = effects.vignette;
+        }
+    }
+
+    fn active_wallpaper_vignette(&self) -> Option<TexId> {
+        self.wallpaper_vignette.then_some(self.wallpaper_vignette_face).flatten()
+    }
+
+    fn shelf_backdrop_parallax(&self) -> f32 {
+        if !self.wallpaper_parallax {
+            return 0.0;
+        }
+        let scroll = self.shelf().scroll;
+        if scroll.is_finite() {
+            scroll * (CART_W as f32 * 0.15)
+        } else {
+            0.0
+        }
     }
 
     fn collection_overlay(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
@@ -16579,6 +16646,7 @@ impl App {
     pub(crate) fn stop_web(&mut self) {
         // Do not lose a clock request queued in the last frame before closing.
         self.poll_web_clock();
+        self.poll_web_wallpaper_effects();
         let library_changed = self
             .web
             .as_ref()
@@ -18001,6 +18069,7 @@ impl App {
         self.poll_web_start();
         if self.web.is_some() {
             self.poll_web_clock();
+            self.poll_web_wallpaper_effects();
         }
         self.poll_wifi_power();
         self.poll_boot_mods();
@@ -18747,12 +18816,14 @@ impl App {
                 // keep the flat stage: they have no backdrop slot of their own.
                 let cabinet = self.shelves[self.shelf_at].0.cabinet();
                 match self.collection_backdrop(kind).filter(|_| cabinet.is_none()) {
-                    Some(tex) => draw_backdrop(
+                    Some(tex) => draw_backdrop_parallax(
                         Some(tex),
                         None,
                         accent,
                         kind,
                         self.collection_overlay(kind),
+                        self.shelf_backdrop_parallax(),
+                        self.active_wallpaper_vignette(),
                         out,
                     ),
                     None => self.draw_flat_shelf_ground(out),
@@ -18969,12 +19040,14 @@ impl App {
                 if !resumed {
                     let accent = self.shelves[self.shelf_at].0.accent();
                     let kind = self.shelves[self.shelf_at].0.collection_kind();
-                    draw_backdrop(
+                    draw_backdrop_parallax(
                         self.collection_backdrop(kind),
                         self.shelf_backdrop,
                         accent,
                         kind,
                         self.collection_overlay(kind),
+                        self.shelf_backdrop_parallax(),
+                        self.active_wallpaper_vignette(),
                         out,
                     );
                     self.shelf()
@@ -18985,12 +19058,14 @@ impl App {
             Phase::Ejecting { cart, .. } => {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
-                draw_backdrop(
+                draw_backdrop_parallax(
                     self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
                     self.collection_overlay(kind),
+                    self.shelf_backdrop_parallax(),
+                    self.active_wallpaper_vignette(),
                     out,
                 );
                 self.shelf()
