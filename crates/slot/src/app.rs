@@ -22,7 +22,7 @@ pub use slot_ui::service_panel::{
     ServiceView,
 };
 use slot_ui::{
-    board_from_for, board_zoom, draw_backdrop, draw_empty_slot_with, draw_shelf_legend,
+    board_from_for, board_zoom, draw_backdrop_parallax, draw_empty_slot_with, draw_shelf_legend,
     draw_about, draw_slot_name, ease, grown, lid_at, lid_from_for, lift_of, on_board_for,
     shelf_cart_at, ClockPicker,
     Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice,
@@ -7618,6 +7618,17 @@ impl App {
 
     fn collection_backdrop(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
         self.collection_backdrops[kind.index()].or(self.wallpaper)
+    }
+
+    /// Subtle horizontal parallax offset (15% of cartridge spacing) so a
+    /// shelf wallpaper glides smoothly with left/right cartridge browsing.
+    fn shelf_backdrop_parallax(&self) -> f32 {
+        let scroll = self.shelf().scroll;
+        if scroll.is_finite() {
+            scroll * (CART_W as f32 * 0.15)
+        } else {
+            0.0
+        }
     }
 
     fn collection_overlay(&self, kind: slot_ui::CollectionKind) -> Option<TexId> {
@@ -18732,12 +18743,13 @@ impl App {
                 // keep the flat stage: they have no backdrop slot of their own.
                 let cabinet = self.shelves[self.shelf_at].0.cabinet();
                 match self.collection_backdrop(kind).filter(|_| cabinet.is_none()) {
-                    Some(tex) => draw_backdrop(
+                    Some(tex) => draw_backdrop_parallax(
                         Some(tex),
                         None,
                         accent,
                         kind,
                         self.collection_overlay(kind),
+                        self.shelf_backdrop_parallax(),
                         out,
                     ),
                     None => self.draw_flat_shelf_ground(out),
@@ -18954,12 +18966,13 @@ impl App {
                 if !resumed {
                     let accent = self.shelves[self.shelf_at].0.accent();
                     let kind = self.shelves[self.shelf_at].0.collection_kind();
-                    draw_backdrop(
+                    draw_backdrop_parallax(
                         self.collection_backdrop(kind),
                         self.shelf_backdrop,
                         accent,
                         kind,
                         self.collection_overlay(kind),
+                        self.shelf_backdrop_parallax(),
                         out,
                     );
                     self.shelf()
@@ -18970,12 +18983,13 @@ impl App {
             Phase::Ejecting { cart, .. } => {
                 let accent = self.shelves[self.shelf_at].0.accent();
                 let kind = self.shelves[self.shelf_at].0.collection_kind();
-                draw_backdrop(
+                draw_backdrop_parallax(
                     self.collection_backdrop(kind),
                     self.shelf_backdrop,
                     accent,
                     kind,
                     self.collection_overlay(kind),
+                    self.shelf_backdrop_parallax(),
                     out,
                 );
                 self.shelf()

@@ -64,7 +64,7 @@ mod toast;
 pub mod transfer_docket;
 
 pub use backdrop::{
-    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, favorite_star_face,
+    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, draw_backdrop_parallax, favorite_star_face,
     favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset,
     wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO, SLOT_PLATE_H, SLOT_PLATE_W,
 };

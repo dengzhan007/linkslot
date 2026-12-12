@@ -840,15 +840,58 @@ pub fn draw_backdrop(
     overlay: Option<TexId>,
     out: &mut Vec<Draw>,
 ) {
+    draw_backdrop_parallax(wallpaper, base, accent, kind, overlay, 0.0, out);
+}
+
+/// Same as [`draw_backdrop`], but shifts an active wallpaper horizontally by
+/// `scroll_px` (wrapping seamlessly across `out_w()`) so scrolling the shelf
+/// glides the backdrop with subtle parallax depth.
+pub fn draw_backdrop_parallax(
+    wallpaper: Option<TexId>,
+    base: Option<TexId>,
+    accent: [u8; 3],
+    kind: CollectionKind,
+    overlay: Option<TexId>,
+    scroll_px: f32,
+    out: &mut Vec<Draw>,
+) {
+    let w = out_w() as f32;
+    let h = out_h() as f32;
     match wallpaper.or(base) {
-        Some(tex) => out.push(Draw::Tex {
-            x: 0.0,
-            y: 0.0,
-            w: out_w() as f32,
-            h: out_h() as f32,
-            tex,
-            alpha: 1.0,
-        }),
+        Some(tex) => {
+            let shift = if wallpaper.is_some() && scroll_px.is_finite() && w > 0.0 {
+                scroll_px.rem_euclid(w)
+            } else {
+                0.0
+            };
+            if shift < 0.01 || (w - shift) < 0.01 {
+                out.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            } else {
+                out.push(Draw::Tex {
+                    x: -shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+                out.push(Draw::Tex {
+                    x: w - shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
         None => out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -913,5 +956,55 @@ pub fn draw_backdrop(
                 alpha: 0.90,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod parallax_tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_parallax_wraps_into_two_contiguous_tiles() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            54.0,
+            &mut draws,
+        );
+        let tex_xs: Vec<(f32, f32)> = draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Tex { x, w, tex, .. } if *tex == TexId::from_raw(7) => Some((*x, *w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tex_xs.len(), 2);
+        let w = out_w() as f32;
+        assert!((tex_xs[0].0 + 54.0).abs() < 0.01);
+        assert!((tex_xs[1].0 - (w - 54.0)).abs() < 0.01);
+        assert!(((tex_xs[0].0 + tex_xs[0].1) - tex_xs[1].0).abs() < 0.01);
+    }
+
+    #[test]
+    fn wallpaper_parallax_zero_offset_draws_single_quad() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            &mut draws,
+        );
+        let count = draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(7)))
+            .count();
+        assert_eq!(count, 1);
     }
 }
