@@ -25,14 +25,18 @@ pub const CUSTOM_MASK_REL: &str = "linkSlot/Config/boot_intro_mask.png";
 pub const GBA_MASKS_DIR_REL: &str = "Overlay/GBA";
 pub const BIOS_REL: &str = "BIOS/gba_bios.bin";
 pub const LOCK_PATH: &str = "/run/boot-anim.running";
+pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
 
 /// Official GBA BIOS is always 16 KiB.
 pub const GBA_BIOS_LEN: usize = 16 * 1024;
 /// Default fixed volume when `volume_mode = fixed`.
 pub const DEFAULT_FIXED_VOLUME: u8 = 50;
-/// ~4.25 s at 60 fps: covers the complete GBA BIOS logo swoop, Nintendo logo,
-/// full natural chime envelope decay to silence, and ALSA drain tail.
-const CAPTURE_FRAMES: u16 = 255;
+/// ~2.77 s at 60 fps: exact GBA BIOS video handoff right as the logo finishes
+/// fading to white, without lingering on a static white screen.
+const VIDEO_FRAMES: u16 = 166;
+/// ~4.25 s at 60 fps: full audio capture so the chime decays naturally to
+/// silence while the shelf or resumed game is already on screen.
+const AUDIO_FRAMES: u16 = 255;
 /// First 8 bytes of the 156-byte GBA cartridge header logo (0x04..0xA0), used
 /// only to locate the user's own copy inside `BIOS/gba_bios.bin` or a local ROM.
 const LOGO_PREFIX: [u8; 8] = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
@@ -389,7 +393,8 @@ pub fn cache_ready(root: &Path) -> bool {
     }
     if &ahdr[0..4] != b"SBAN"
         || u16::from_le_bytes([ahdr[4], ahdr[5]]) != 1
-        || u16::from_le_bytes([ahdr[12], ahdr[13]]) < CAPTURE_FRAMES
+        || u16::from_le_bytes([ahdr[12], ahdr[13]]) != VIDEO_FRAMES
+        || (u32::from_le_bytes([ahdr[16], ahdr[17], ahdr[18], ahdr[19]]) & 1) == 0
     {
         return false;
     }
@@ -423,8 +428,23 @@ pub fn is_anim_running() -> bool {
     Path::new(LOCK_PATH).exists()
 }
 
-/// Wait for BaseOS's `baseos-boot-anim` to finish playing video + audio so the
-/// frontend never tears `/dev/fb0` or fights over ALSA.
+/// Wait for BaseOS's `baseos-boot-anim` to finish its video frames so Mali EGL
+/// can immediately take `/dev/fb0` while the chime tail finishes decaying.
+pub fn wait_video_done(max_wait: Duration) {
+    if !is_anim_running() || Path::new(VIDEO_DONE_PATH).exists() {
+        return;
+    }
+    let started = Instant::now();
+    while is_anim_running()
+        && !Path::new(VIDEO_DONE_PATH).exists()
+        && started.elapsed() < max_wait
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait for BaseOS's `baseos-boot-anim` to finish playing both video and audio
+/// so the frontend never fights over ALSA.
 pub fn wait_anim_done(max_wait: Duration) {
     if !is_anim_running() {
         return;
@@ -643,7 +663,7 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
         .map_err(|e| format!("加载 mGBA 核心失败：{e}"))?;
     core.set_option("mgba_use_bios", "ON");
     core.set_option("mgba_skip_bios", "OFF");
-    core.set_option("mgba_color_correction", if color_correction { "ON" } else { "OFF" });
+    core.set_option("mgba_color_correction", if color_correction { "GBA" } else { "OFF" });
     core.set_option("mgba_frameskip", "0");
     core.load(&rom_path)
         .map_err(|e| format!("mGBA 启动 GBA BIOS 失败：{e}"))?;
@@ -658,29 +678,31 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
     anim.extend_from_slice(&w.to_le_bytes());
     anim.extend_from_slice(&h.to_le_bytes());
     anim.extend_from_slice(&60u16.to_le_bytes()); // fps_num
-    anim.extend_from_slice(&CAPTURE_FRAMES.to_le_bytes());
+    anim.extend_from_slice(&VIDEO_FRAMES.to_le_bytes());
     anim.extend_from_slice(&0u16.to_le_bytes()); // audio_delay_frames
-    anim.extend_from_slice(&0u32.to_le_bytes()); // flags
+    anim.extend_from_slice(&1u32.to_le_bytes()); // flags: bit0 = split video/audio + fixed color_correction
 
     let mut rgb565 = Vec::with_capacity((GBA_W * GBA_H) as usize);
     let mut rle = Vec::with_capacity((GBA_W * GBA_H) as usize);
     let mut pcm = Vec::<i16>::with_capacity(sample_rate as usize * 6);
 
-    for _ in 0..CAPTURE_FRAMES {
+    for frame_idx in 0..AUDIO_FRAMES {
         core.run_frame(ButtonMask::default());
-        let frame = core.video_xrgb8888();
-        xrgb8888_to_rgb565(frame, &mut rgb565);
-        rle.clear();
-        rle_encode_rgb565(&rgb565, &mut rle);
-        anim.extend_from_slice(&(rle.len() as u32).to_le_bytes());
-        anim.extend_from_slice(&rle);
+        if frame_idx < VIDEO_FRAMES {
+            let frame = core.video_xrgb8888();
+            xrgb8888_to_rgb565(frame, &mut rgb565);
+            rle.clear();
+            rle_encode_rgb565(&rgb565, &mut rle);
+            anim.extend_from_slice(&(rle.len() as u32).to_le_bytes());
+            anim.extend_from_slice(&rle);
+        }
         pcm.extend_from_slice(&core.take_audio());
     }
 
     drop(core);
     let _ = fs::remove_dir_all(&tmp_dir);
 
-    let target_frames = ((WAV_SAMPLE_RATE as f64) * (CAPTURE_FRAMES as f64) / 60.0).round() as usize;
+    let target_frames = ((WAV_SAMPLE_RATE as f64) * (AUDIO_FRAMES as f64) / 60.0).round() as usize;
     let mut resampled = resample_stereo_i16(&pcm, target_frames);
     // Gentle 25 ms tail fade-out to guarantee zero pop at the end of playback.
     let fade_frames = 1_200usize.min(resampled.len() / 2);
@@ -704,7 +726,7 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
         .map_err(|e| format!("写入 gba_boot.wav 失败：{e}"))?;
 
     Ok(BakeStats {
-        frames: CAPTURE_FRAMES,
+        frames: VIDEO_FRAMES,
         anim_bytes: anim.len(),
         wav_bytes: wav.len(),
     })
