@@ -85,7 +85,7 @@ pub use board::{
     TRAY_PLATE_W, TRAY_SOCKET_U, TRAY_SOCKET_V, TURN_PAD,
 };
 pub use cart::{
-    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow,
+    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow, cart_shadow_for,
     clean_label, fc_label_panel, fit_front, front_size, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text,
     labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow, seated_box,

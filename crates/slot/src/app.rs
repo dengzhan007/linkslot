@@ -2393,6 +2393,7 @@ pub struct App {
     cart_shadow_face: Option<TexId>,
     gb_shadow_face: Option<TexId>,
     gbc_shadow_face: Option<TexId>,
+    platform_shadow_faces: Vec<(Platform, slot_store::CartModel, TexId)>,
     carousel: CarouselKeys,
     shortcuts: ShortcutKeys,
     controls: Controls,
@@ -3459,6 +3460,7 @@ impl App {
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
+            platform_shadow_faces: Vec::new(),
             carousel,
             shortcuts: ShortcutKeys::default(),
             controls: Controls::default(),
@@ -4457,6 +4459,9 @@ impl App {
         }
         if let Some(rounded) = rounded {
             shelf.set_gb_shadow(GbShell::Rounded, rounded);
+        }
+        for &(platform, model, face) in source.platform_shadows() {
+            shelf.set_platform_shadow(platform, model, face);
         }
         let faces = match self.folder_view.take() {
             Some(mut view) => {
@@ -7312,6 +7317,19 @@ impl App {
         self.apply_shelf_shadows();
     }
 
+    pub fn set_platform_cart_shadow(&mut self, platform: Platform, model: slot_store::CartModel, face: TexId) {
+        if let Some(slot) = self
+            .platform_shadow_faces
+            .iter_mut()
+            .find(|(p, m, _)| *p == platform && *m == model)
+        {
+            slot.2 = face;
+        } else {
+            self.platform_shadow_faces.push((platform, model, face));
+        }
+        self.apply_shelf_shadows();
+    }
+
     /// Re-apply the boot backing plates to every shelf.  `restock` and
     /// `reload_shelves` replace shelves wholesale, and a fresh `Shelf` starts
     /// with no shadow: without this the side cartridges lose their backing
@@ -7322,6 +7340,7 @@ impl App {
             self.gb_shadow_face,
             self.gbc_shadow_face,
         );
+        let platform_shadows = self.platform_shadow_faces.clone();
         let apply = |shelf: &mut Shelf| {
             if let Some(face) = cart {
                 shelf.set_shadow(face);
@@ -7331,6 +7350,9 @@ impl App {
             }
             if let Some(face) = rounded {
                 shelf.set_gb_shadow(GbShell::Rounded, face);
+            }
+            for &(platform, model, face) in &platform_shadows {
+                shelf.set_platform_shadow(platform, model, face);
             }
         };
         for (_, shelf) in &mut self.shelves {

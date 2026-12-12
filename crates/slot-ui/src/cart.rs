@@ -360,6 +360,34 @@ pub fn gb_cart_shadow(shell: GbShell) -> CartFace {
     shadow(GB_CART_W, GB_CART_H, gb_cart_mask(shell))
 }
 
+/// Backing plate derived from the exact reference cartridge PNG silhouette,
+/// eroded by 1 px so `GL_LINEAR` scaling never leaks a dark outline past the
+/// anti-aliased shell edge.
+pub fn cart_shadow_for(platform: Platform, model: CartModel) -> CartFace {
+    if let Some(art) = reference_art_model(platform, model) {
+        let w = art.w as usize;
+        let h = art.h as usize;
+        let mut mask = vec![0u8; w * h];
+        let solid = |x: usize, y: usize| -> bool {
+            art.rgba[(y * w + x) * 4 + 3] >= 240
+        };
+        for y in 1..h.saturating_sub(1) {
+            for x in 1..w.saturating_sub(1) {
+                if solid(x, y)
+                    && solid(x - 1, y)
+                    && solid(x + 1, y)
+                    && solid(x, y - 1)
+                    && solid(x, y + 1)
+                {
+                    mask[y * w + x] = 255;
+                }
+            }
+        }
+        return shadow(art.w, art.h, &mask);
+    }
+    cart_shadow()
+}
+
 /// What the chooser pastes on the mini cartridge's label.
 ///
 /// `Text` is the built-in cloud sticker: dark plate, cloud icon, white
@@ -804,7 +832,10 @@ fn plastic_beside(face: &CartFace, s: &Spec) -> [u8; 3] {
 /// bevels; luminance is mapped onto the chosen colour instead.
 fn tint_reference_shell(face: &mut CartFace, colour: [u8; 3]) {
     for px in face.rgba.chunks_exact_mut(4) {
-        if px[3] == 0 {
+        // Tint alpha-bled transparent fringe pixels too so `GL_LINEAR`
+        // sampling across the outer edge interpolates against the tinted
+        // shell colour instead of untinted grey.
+        if px[3] == 0 && px[0] == 0 && px[1] == 0 && px[2] == 0 {
             continue;
         }
         let luma = (0.2126 * px[0] as f32
