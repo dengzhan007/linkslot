@@ -41,17 +41,21 @@ pub const FC_CART_H: u32 = 299;
 /// cassette.  The embedded art is the upstream 300x334 `66SLOT_CART_NES.png`
 /// scaled into that canvas; its magenta label window is this rectangle.
 pub const NES_LABEL_X: u32 = 154;
-pub const NES_LABEL_Y: u32 = 2;
+pub const NES_LABEL_Y: u32 = 0;
 pub const NES_LABEL_W: u32 = 121;
-pub const NES_LABEL_H: u32 = 200;
+pub const NES_LABEL_H: u32 = 201;
+pub const SNES_LABEL_X: u32 = 73;
+pub const SNES_LABEL_Y: u32 = 21;
+pub const SNES_LABEL_W: u32 = 214;
+pub const SNES_LABEL_H: u32 = 97;
 const NES_MAX_PX: f32 = NES_LABEL_H as f32 / (3.0 * 1.36);
-/// The Advance label window in the reference art: x 57..303, y 46..175.
+/// The Advance label window in the baked 66SLOT art: x 54..306, y 49..171.
 pub const fn label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
-        (w * 57 + 180) / 360,
-        (h * 46 + 100) / 202,
-        (w * 303 + 180) / 360,
-        (h * 175 + 100) / 202,
+        (w * 54 + 180) / 360,
+        (h * 49 + 100) / 202,
+        (w * 306 + 180) / 360,
+        (h * 171 + 100) / 202,
     )
 }
 
@@ -60,23 +64,23 @@ pub const LABEL_Y: u32 = label_panel(CART_W, CART_H).1;
 pub const LABEL_W: u32 = label_panel(CART_W, CART_H).2 - LABEL_X;
 pub const LABEL_H: u32 = label_panel(CART_W, CART_H).3 - LABEL_Y;
 
-/// The reference Game Boy label window: x 27..213, y 77..243 on 240x276.
+/// The reference Game Boy label window: x 31..210, y 80..239 on 240x276.
 pub const fn gb_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
-        (w * 27 + 120) / 240,
-        (h * 77 + 138) / 276,
-        (w * 213 + 120) / 240,
-        (h * 243 + 138) / 276,
+        (w * 30 + 120) / 240,
+        (h * 80 + 138) / 276,
+        (w * 210 + 120) / 240,
+        (h * 239 + 138) / 276,
     )
 }
 
 /// The reference Game Boy Color label window sits lower than the DMG one.
 pub const fn gbc_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
-        (w * 27 + 120) / 240,
-        (h * 89 + 138) / 276,
-        (w * 213 + 120) / 240,
-        (h * 255 + 138) / 276,
+        (w * 34 + 120) / 240,
+        (h * 92 + 138) / 276,
+        (w * 206 + 120) / 240,
+        (h * 247 + 138) / 276,
     )
 }
 
@@ -85,14 +89,14 @@ pub const GB_LABEL_Y: u32 = gb_label_panel(GB_CART_W, GB_CART_H).1;
 pub const GB_LABEL_W: u32 = gb_label_panel(GB_CART_W, GB_CART_H).2 - GB_LABEL_X;
 pub const GB_LABEL_H: u32 = gb_label_panel(GB_CART_W, GB_CART_H).3 - GB_LABEL_Y;
 
-/// The reference Famicom label window in the 360x299 art: 31..327 across,
-/// 31..233 down (296x202 = 1.47, the shape of a real cart label).
+/// The reference Famicom label window in the 360x299 bottom-aligned art:
+/// 28..332 across, 99..240 down.
 pub const fn fc_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
-        (w * 31 + 180) / 360,
-        (h * 31 + 150) / 299,
-        (w * 327 + 180) / 360,
-        (h * 233 + 150) / 299,
+        (w * 28 + 180) / 360,
+        (h * 99 + 150) / 299,
+        (w * 332 + 180) / 360,
+        (h * 240 + 150) / 299,
     )
 }
 
@@ -543,6 +547,7 @@ static REF_GBC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_FC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_NES: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_SFC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_SNES: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_MD: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 
 fn reference_art_model(platform: Platform, model: CartModel) -> Option<&'static ReferenceArt> {
@@ -555,6 +560,20 @@ fn reference_art_model(platform: Platform, model: CartModel) -> Option<&'static 
                         w,
                         h,
                         label: (NES_LABEL_X, NES_LABEL_Y, NES_LABEL_W, NES_LABEL_H),
+                    }
+                })
+            })
+            .as_ref();
+    }
+    if platform == Platform::Sfc && model == CartModel::Snes {
+        return REF_SNES
+            .get_or_init(|| {
+                art::decode_bytes(include_bytes!("../assets/snes_cart.png")).map(|(rgba, w, h)| {
+                    ReferenceArt {
+                        rgba,
+                        w,
+                        h,
+                        label: (SNES_LABEL_X, SNES_LABEL_Y, SNES_LABEL_W, SNES_LABEL_H),
                     }
                 })
             })
@@ -592,17 +611,17 @@ fn reference_art(platform: Platform) -> Option<&'static ReferenceArt> {
                 &include_bytes!("../assets/fc_cart.png")[..],
                 fc_label_panel(FC_CART_W, FC_CART_H),
             ),
-            // Measured from the reference card art: (27,15)-(332,121).
+            // Measured from the baked 66SLOT SFC art: (27,16)-(331,117).
             Platform::Sfc => (
                 &include_bytes!("../assets/sfc_cart.png")[..],
-                ((SFC_CART_W * 27 / 360), (SFC_CART_H * 15 / 252),
-                 (SFC_CART_W * 332 / 360), (SFC_CART_H * 121 / 252)),
+                ((SFC_CART_W * 27 / 360), (SFC_CART_H * 16 / 252),
+                 (SFC_CART_W * 331 / 360), (SFC_CART_H * 117 / 252)),
             ),
-            // Measured from the reference MD art: (52,4)-(308,210).
+            // Measured from the baked 66SLOT MD art: (53,2)-(307,209).
             Platform::Md | Platform::Arcade | Platform::Neogeo => (
                 &include_bytes!("../assets/md_cart.png")[..],
-                ((MD_CART_W * 52 / 360), (MD_CART_H * 4 / 244),
-                 (MD_CART_W * 308 / 360), (MD_CART_H * 210 / 244)),
+                ((MD_CART_W * 53 / 360), (MD_CART_H * 2 / 244),
+                 (MD_CART_W * 307 / 360), (MD_CART_H * 209 / 244)),
             ),
         };
         let (x0, y0, x1, y1) = label;
@@ -667,7 +686,51 @@ fn reference_face(
         back_sticker_margins(s, &mut face);
     }
     paste_label(s, &mut face, label);
+    apply_label_recess_shadow(s, &mut face);
     face
+}
+
+/// Cast a soft recessed inner shadow along the sticker pocket edges so pasted
+/// artwork and generated paper labels look physically seated inside the moulded
+/// plastic bevel.
+fn apply_label_recess_shadow(s: &Spec, face: &mut CartFace) {
+    let (lx, ly, lw, lh) = s.label;
+    if lw == 0 || lh == 0 {
+        return;
+    }
+    for y in 0..lh {
+        let dist_top = y;
+        let dist_bot = (lh - 1).saturating_sub(y);
+        let y_shadow = if dist_top < 6 {
+            0.68 + 0.32 * (dist_top as f32 / 6.0).powf(0.7)
+        } else if dist_bot < 2 {
+            0.93 + 0.07 * (dist_bot as f32 / 2.0)
+        } else {
+            1.0
+        };
+        for x in 0..lw {
+            let dist_left = x;
+            let dist_right = (lw - 1).saturating_sub(x);
+            let x_shadow = if dist_left < 5 {
+                0.78 + 0.22 * (dist_left as f32 / 5.0).powf(0.7)
+            } else if dist_right < 3 {
+                0.89 + 0.11 * (dist_right as f32 / 3.0)
+            } else {
+                1.0
+            };
+            let shade = y_shadow * x_shadow;
+            if shade >= 0.999 {
+                continue;
+            }
+            let d = (((y + ly) * face.w + x + lx) * 4) as usize;
+            if d + 3 >= face.rgba.len() || face.rgba[d + 3] < 128 {
+                continue;
+            }
+            for c in 0..3 {
+                face.rgba[d + c] = (face.rgba[d + c] as f32 * shade).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 /// Back the label window with the plastic colour sampled just outside it.
@@ -857,7 +920,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
         // this same face, so a GB/GBC/FC back must not turn black when the
         // cartridge is opened.
         let shell = shell_for(cart);
-        let tint = if cart.model == CartModel::Nes && cart.shell.is_none() {
+        let tint = if matches!(cart.model, CartModel::Nes | CartModel::Snes) && cart.shell.is_none() {
             // The upstream NES Game Pak is moulded grey; do not tint it with
             // the Famicom's default gold shell.  An explicit per-game colour
             // still wins.

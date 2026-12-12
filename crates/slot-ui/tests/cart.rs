@@ -94,7 +94,7 @@ fn a_label_that_decodes_is_what_the_face_shows() {
     write_label(&d, "Labelled.png", 64, 64, |_, _| [0xd0, 0x20, 0xa0]);
     let face = cart_face(&scan(d.path()).unwrap()[0]);
     assert_eq!((face.w, face.h), (CART_W, CART_H));
-    for y in [0, LABEL_H / 2, LABEL_H - 1] {
+    for y in [6, LABEL_H / 2, LABEL_H - 3] {
         assert_eq!(
             label_pixel(&face, LABEL_W / 2, y),
             [0xd0, 0x20, 0xa0],
@@ -120,10 +120,10 @@ fn a_label_of_the_wrong_aspect_is_letterboxed_not_cropped() {
     });
     let face = cart_face(&scan(d.path()).unwrap()[0]);
     let cx = LABEL_W / 2;
-    assert_eq!(label_pixel(&face, cx, 0), [0xff, 0x00, 0x00]);
+    assert_eq!(label_pixel(&face, cx, 6), [0xff, 0x00, 0x00]);
     assert_eq!(label_pixel(&face, cx, LABEL_H / 2), [0xff, 0xff, 0xff]);
     assert_eq!(
-        label_pixel(&face, cx, LABEL_H - 1),
+        label_pixel(&face, cx, LABEL_H - 3),
         [0x00, 0x00, 0xff]
     );
     assert_ne!(label_pixel(&face, 0, LABEL_H / 2), [0xff, 0xff, 0xff]);
@@ -186,7 +186,7 @@ fn the_label_is_wide_and_sits_low() {
         "top band {top:.2} against side margin {side:.2}: that is a uniform border"
     );
     assert!(
-        top > bottom * 1.6,
+        top > bottom * 1.5,
         "the label is not sitting low, top {top:.2} bottom {bottom:.2}"
     );
 }
@@ -230,7 +230,7 @@ fn the_mega_drive_cart_uses_its_reference_shell_and_tall_label() {
 };
     let face = cart_face(&cart);
     assert_eq!((face.w, face.h), (360, 244));
-    assert_eq!(label_size(&cart), (256, 206));
+    assert_eq!(label_size(&cart), (254, 207));
 }
 
 #[test]
@@ -631,21 +631,18 @@ fn the_famicom_cart_uses_the_reference_art() {
         model: CartModel::Nes,
         ..cart.clone()
     };
-    assert_eq!(label_size(&nes), (121, 200));
+    assert_eq!(label_size(&nes), (121, 201));
     let nes_face = cart_face(&nes);
     assert_eq!((nes_face.w, nes_face.h), (FC_CART_W, FC_CART_H));
     assert_ne!(face.rgba, nes_face.rgba, "NES art did not replace the Famicom face");
 
     let (left, top, right, bottom) = fc_label_panel(FC_CART_W, FC_CART_H);
     let (lw, lh) = (right - left, bottom - top);
-    assert!(
-        (lw as f32 / lh as f32 - 296.0 / 202.0).abs() < 0.03,
-        "label is not the reference 296x202 box: {lw}x{lh}"
-    );
-    assert_eq!(left, 31);
-    assert_eq!(top, 31);
-    assert_eq!(right, 327);
-    assert_eq!(bottom, 233);
+    assert_eq!(left, 28);
+    assert_eq!(top, 99);
+    assert_eq!(right, 332);
+    assert_eq!(bottom, 240);
+    assert_eq!((lw, lh), (304, 141));
 
     let pixel = |x: u32, y: u32| {
         let i = ((y * FC_CART_W + x) * 4) as usize;
@@ -768,31 +765,35 @@ fn a_receiver_preview_can_be_a_blank_platform_cart() {
 fn label_rects_match_the_reference_windows() {
     assert_eq!(
         label_rect(Platform::Gba, CartModel::Famicom),
-        (57, 46, 246, 129)
+        (54, 49, 252, 122)
     );
     assert_eq!(
         label_rect(Platform::Gb, CartModel::Famicom),
-        (27, 77, 186, 166)
+        (30, 80, 180, 159)
     );
     assert_eq!(
         label_rect(Platform::Gbc, CartModel::Famicom),
-        (27, 89, 186, 166)
+        (34, 92, 172, 155)
     );
     assert_eq!(
         label_rect(Platform::Fc, CartModel::Famicom),
-        (31, 31, 296, 202)
+        (28, 99, 304, 141)
     );
     assert_eq!(
         label_rect(Platform::Fc, CartModel::Nes),
-        (154, 2, 121, 200),
+        (154, 0, 121, 201),
         "the NES portrait label"
     );
     assert_eq!(
         label_rect(Platform::Sfc, CartModel::Famicom),
-        (27, 15, 305, 106)
+        (27, 16, 304, 101)
+    );
+    assert_eq!(
+        label_rect(Platform::Sfc, CartModel::Snes),
+        (73, 21, 214, 97)
     );
     assert_eq!(
         label_rect(Platform::Md, CartModel::Famicom),
-        (52, 4, 256, 206)
+        (53, 2, 254, 207)
     );
 }

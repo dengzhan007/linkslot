@@ -2076,7 +2076,7 @@
       toast(t('web.rom.modelReadonly'), 'warn');
       return;
     }
-    var model = $('romModel').value === 'nes' ? 'nes' : 'famicom';
+    var model = $('romModel').value || 'famicom';
     apiWrite('/api/rom/model?rom=' + encodePath(game.rom), { model: model }, 'PUT')
       .then(function (data) {
         game.model = (data && data.model) || model;
@@ -6136,10 +6136,21 @@
     $('romDialogPath').value = game.rom || '';
     $('romDialogSize').value = fmtBytes(game.size);
     renderRomSha256(game);
-    var isFc = String(game.platform || '').toUpperCase() === 'FC';
+    var platUpper = String(game.platform || '').toUpperCase();
+    var isFc = platUpper === 'FC';
+    var isSfc = platUpper === 'SFC';
     var modelField = $('romModelField');
-    if (modelField) modelField.hidden = !isFc;
-    if (isFc && $('romModel')) $('romModel').value = game.model === 'nes' ? 'nes' : 'famicom';
+    if (modelField) modelField.hidden = !(isFc || isSfc);
+    var romModelSel = $('romModel');
+    if (romModelSel && (isFc || isSfc)) {
+      if (isFc) {
+        romModelSel.innerHTML = '<option value="famicom">' + t('web.rom.modelFamicom') + '</option><option value="nes">' + t('web.rom.modelNes') + '</option>';
+        romModelSel.value = game.model === 'nes' ? 'nes' : 'famicom';
+      } else {
+        romModelSel.innerHTML = '<option value="sfc">SFC 卡带（Super Famicom）</option><option value="snes">SNES 卡带（美版）</option>';
+        romModelSel.value = game.model === 'snes' ? 'snes' : 'sfc';
+      }
+    }
     var frontModel = $('frontModel');
     if (frontModel) {
       frontModel.hidden = !isFc;
