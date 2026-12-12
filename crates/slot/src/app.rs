@@ -10087,13 +10087,18 @@ impl App {
         self.power_menu
     }
 
-    /// True while the user is actively playing a game with no overlay/menu open.
+    /// True while inserting a cartridge or actively playing a game with no overlay/menu open.
     pub fn is_gameplay_unobstructed(&self) -> bool {
-        matches!(self.phase, Phase::Playing { .. })
+        matches!(self.phase, Phase::Playing { .. } | Phase::Inserting { .. })
             && self.game_menu.is_none()
             && self.power_menu.is_none()
             && self.utility.is_none()
             && self.link_popup.is_none()
+    }
+
+    /// True while a cartridge/board insertion & core-loading animation is active.
+    pub fn is_inserting(&self) -> bool {
+        matches!(self.phase, Phase::Inserting { .. })
     }
 
     pub fn core_picker(&self) -> Option<Core> {

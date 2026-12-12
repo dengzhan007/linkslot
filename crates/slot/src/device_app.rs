@@ -274,7 +274,7 @@ pub fn run() {
         if boot_boost_until.is_some() && !boot_settling {
             boot_boost_until = None;
         }
-        let wanted = if now_ff || boot_settling {
+        let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
             mode
@@ -362,10 +362,15 @@ pub fn run() {
             if !fast_resume {
                 frontend.upload_deferred_faces(&mut compositor);
                 let card = root.clone();
+                let warm_core = slot_store::Core::parse(
+                    frontend.app().platform().machine().default_core,
+                )
+                .unwrap_or_default();
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        slot::core::warm_core_cache(&card, warm_core);
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
                         slot::boot_intro::sync_follow_mask_on_boot(&card, window);

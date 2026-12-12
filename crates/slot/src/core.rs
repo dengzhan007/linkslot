@@ -77,6 +77,18 @@ pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
     paths
 }
 
+/// Pre-read the first existing core shared library into the OS page cache
+/// (called from a low-priority background thread after the first frame) so
+/// the first game launch's `dlopen` hits RAM instead of cold SD I/O.
+pub fn warm_core_cache(root: &Path, core: Core) {
+    for path in candidates(root, core) {
+        if path.is_file() {
+            let _ = std::fs::read(&path);
+            break;
+        }
+    }
+}
+
 pub struct Opened {
     pub core: Box<dyn RetroCore>,
     pub named: bool,

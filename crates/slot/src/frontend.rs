@@ -4408,8 +4408,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
         self.poll_label_check();
-        self.poll_ui_faces(compositor);
-        self.poll_deferred(compositor);
+        if !self.session.app().is_gameplay_unobstructed() {
+            self.poll_ui_faces(compositor);
+            self.poll_deferred(compositor);
+        }
         let Some(rebuild) = &mut self.rebuild else {
             return false;
         };
