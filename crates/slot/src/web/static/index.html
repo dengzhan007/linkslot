@@ -619,6 +619,21 @@
               </select>
             </div>
             <div class="field">
+              <label for="webBootIntroShader">画面滤镜（着色器效果）</label>
+              <select id="webBootIntroShader">
+                <option value="none">无滤镜（原始锐利像素，默认）</option>
+                <option value="lcd3x">LCD3x 经典液晶网格</option>
+                <option value="grid">像素网格（Grid）</option>
+                <option value="scanlines">横向扫描线</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="check">
+                <input id="webBootIntroColorCorr" type="checkbox">
+                <span>开启 GBA 色彩校正（还原真机偏暖 LCD 观感）</span>
+              </label>
+            </div>
+            <div class="field">
               <label for="webBootIntroVolMode">开机音效音量</label>
               <select id="webBootIntroVolMode">
                 <option value="system">跟随上次关机前系统音量（默认）</option>

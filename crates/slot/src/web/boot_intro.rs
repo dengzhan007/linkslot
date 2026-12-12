@@ -17,6 +17,8 @@ fn status_json(shared: &Shared, cfg: &BootIntroConfig, baked: bool) -> serde_jso
         "mode": cfg.mode.as_str(),
         "nintendo": cfg.nintendo,
         "fast_resume_only": cfg.fast_resume_only,
+        "color_correction": cfg.color_correction,
+        "shader": cfg.shader,
         "volume_mode": cfg.volume_mode.as_str(),
         "volume": cfg.volume,
         "mask": cfg.mask,
@@ -62,6 +64,18 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
                 .as_bool()
                 .ok_or_else(|| Response::error(400, "仅 Fast-Resume 开关格式错误"))?;
         }
+        if let Some(raw) = value.get("color_correction") {
+            next.color_correction = raw
+                .as_bool()
+                .ok_or_else(|| Response::error(400, "色彩校正开关格式错误"))?;
+        }
+        if let Some(raw) = value.get("shader") {
+            let s = raw
+                .as_str()
+                .ok_or_else(|| Response::error(400, "开机画面滤镜格式错误"))?;
+            next.shader = boot_intro::normalize_shader_spec(s)
+                .ok_or_else(|| Response::error(400, "不支持的开机画面滤镜"))?;
+        }
         if let Some(raw) = value.get("volume_mode") {
             let s = raw
                 .as_str()
@@ -96,9 +110,10 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
             }
             let need_bake = prev.mode != BootIntroMode::GbaBios
                 || prev.nintendo != next.nintendo
+                || prev.color_correction != next.color_correction
                 || !boot_intro::cache_ready(&shared.root);
             if need_bake {
-                boot_intro::bake_gba_bios(&shared.root, next.nintendo)
+                boot_intro::bake_gba_bios(&shared.root, next.nintendo, next.color_correction)
                     .map_err(|e| Response::error(500, e))?;
                 baked = true;
             }
@@ -129,7 +144,7 @@ pub(crate) fn upload_bios(shared: &Shared, request: &Request) -> Response {
         let cfg = boot_intro::read_config(&shared.root);
         let mut baked = false;
         if cfg.mode == BootIntroMode::GbaBios {
-            if boot_intro::bake_gba_bios(&shared.root, cfg.nintendo).is_ok() {
+            if boot_intro::bake_gba_bios(&shared.root, cfg.nintendo, cfg.color_correction).is_ok() {
                 baked = true;
                 let _ = boot_intro::sync_mask_cache(&shared.root, &cfg.mask, shared.canvas);
                 crate::bootlogo::refresh(&shared.root);

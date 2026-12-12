@@ -141,7 +141,7 @@ pub fn run() {
             && slot::boot_intro::cache_ready(&root));
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
-    slot::boot_intro::wait_anim_done(Duration::from_secs(6));
+    slot::boot_intro::wait_anim_done(Duration::from_secs(7));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
@@ -310,7 +310,7 @@ pub fn run() {
             }
         }
         if !ui_frame {
-            slot::boot_intro::wait_anim_done(Duration::from_secs(6));
+            slot::boot_intro::wait_anim_done(Duration::from_secs(7));
         }
         let swap = Instant::now();
         let work = swap - began;

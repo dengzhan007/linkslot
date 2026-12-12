@@ -11460,6 +11460,14 @@
     if ($('webBootIntroNintendo')) {
       $('webBootIntroNintendo').value = data.nintendo === false ? '0' : '1';
     }
+    if ($('webBootIntroShader')) {
+      var sh = typeof data.shader === 'string' ? data.shader : 'none';
+      $('webBootIntroShader').value = sh;
+      if ($('webBootIntroShader').value !== sh) $('webBootIntroShader').value = 'none';
+    }
+    if ($('webBootIntroColorCorr')) {
+      $('webBootIntroColorCorr').checked = !!data.color_correction;
+    }
     if ($('webBootIntroVolMode')) {
       $('webBootIntroVolMode').value = data.volume_mode === 'fixed' ? 'fixed' : 'system';
     }
@@ -11497,6 +11505,8 @@
     var mode = $('webBootIntroMode') && $('webBootIntroMode').value === 'gba_bios' ? 'gba_bios' : 'static';
     var nintendo = !($('webBootIntroNintendo') && $('webBootIntroNintendo').value === '0');
     var fastResumeOnly = !!($('webBootIntroFastResumeOnly') && $('webBootIntroFastResumeOnly').checked);
+    var shader = $('webBootIntroShader') && $('webBootIntroShader').value ? $('webBootIntroShader').value : 'none';
+    var colorCorrection = !!($('webBootIntroColorCorr') && $('webBootIntroColorCorr').checked);
     var volumeMode = $('webBootIntroVolMode') && $('webBootIntroVolMode').value === 'fixed' ? 'fixed' : 'system';
     var volume = $('webBootIntroVol') ? parseInt($('webBootIntroVol').value, 10) : 50;
     if (!Number.isFinite(volume)) volume = 50;
@@ -11509,6 +11519,8 @@
       mode: mode,
       nintendo: nintendo,
       fast_resume_only: fastResumeOnly,
+      shader: shader,
+      color_correction: colorCorrection,
       volume_mode: volumeMode,
       volume: volume,
       mask: mask

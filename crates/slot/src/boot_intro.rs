@@ -30,9 +30,9 @@ pub const LOCK_PATH: &str = "/run/boot-anim.running";
 pub const GBA_BIOS_LEN: usize = 16 * 1024;
 /// Default fixed volume when `volume_mode = fixed`.
 pub const DEFAULT_FIXED_VOLUME: u8 = 50;
-/// ~3.33 s at 60 fps: covers the complete GBA BIOS logo swoop, Nintendo logo,
-/// chime decay, and fade-out to white.
-const CAPTURE_FRAMES: u16 = 200;
+/// ~4.25 s at 60 fps: covers the complete GBA BIOS logo swoop, Nintendo logo,
+/// full natural chime envelope decay to silence, and ALSA drain tail.
+const CAPTURE_FRAMES: u16 = 255;
 /// First 8 bytes of the 156-byte GBA cartridge header logo (0x04..0xA0), used
 /// only to locate the user's own copy inside `BIOS/gba_bios.bin` or a local ROM.
 const LOGO_PREFIX: [u8; 8] = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
@@ -89,6 +89,9 @@ pub struct BootIntroConfig {
     pub mode: BootIntroMode,
     pub nintendo: bool,
     pub fast_resume_only: bool,
+    pub color_correction: bool,
+    /// `"none"`, `"lcd3x"`, `"grid"`, or `"scanlines"`.
+    pub shader: String,
     pub volume_mode: BootVolumeMode,
     pub volume: u8,
     /// `"none"`, `"follow_gba"`, `"custom"`, or `"gba:<filename.png>"`.
@@ -101,10 +104,23 @@ impl Default for BootIntroConfig {
             mode: BootIntroMode::Static,
             nintendo: true,
             fast_resume_only: false,
+            color_correction: false,
+            shader: "none".to_string(),
             volume_mode: BootVolumeMode::System,
             volume: DEFAULT_FIXED_VOLUME,
             mask: "none".to_string(),
         }
+    }
+}
+
+/// Validate and normalize a `shader` selector string.
+pub fn normalize_shader_spec(raw: &str) -> Option<String> {
+    match raw.trim() {
+        "" | "none" => Some("none".to_string()),
+        "lcd3x" => Some("lcd3x".to_string()),
+        "grid" => Some("grid".to_string()),
+        "scanlines" => Some("scanlines".to_string()),
+        _ => None,
     }
 }
 
@@ -158,6 +174,14 @@ pub fn read_config(root: &Path) -> BootIntroConfig {
             "fast_resume_only" => {
                 cfg.fast_resume_only = value == "1" || value.eq_ignore_ascii_case("true");
             }
+            "color_correction" => {
+                cfg.color_correction = value == "1" || value.eq_ignore_ascii_case("true");
+            }
+            "shader" => {
+                if let Some(spec) = normalize_shader_spec(value) {
+                    cfg.shader = spec;
+                }
+            }
             "volume_mode" => {
                 if let Some(vm) = BootVolumeMode::parse(value) {
                     cfg.volume_mode = vm;
@@ -185,11 +209,14 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录：{e}"))?;
     }
     let mask = normalize_mask_spec(&cfg.mask).unwrap_or_else(|| "none".to_string());
+    let shader = normalize_shader_spec(&cfg.shader).unwrap_or_else(|| "none".to_string());
     let body = format!(
-        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nfast_resume_only={}\nvolume_mode={}\nvolume={}\nmask={}\n",
+        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nfast_resume_only={}\ncolor_correction={}\nshader={}\nvolume_mode={}\nvolume={}\nmask={}\n",
         cfg.mode.as_str(),
         u8::from(cfg.nintendo),
         u8::from(cfg.fast_resume_only),
+        u8::from(cfg.color_correction),
+        shader,
         cfg.volume_mode.as_str(),
         cfg.volume.min(100),
         mask,
@@ -575,7 +602,7 @@ pub fn encode_wav_stereo_i16(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
 
 /// Generate `linkSlot/Metadata/gba_boot.anim` and `gba_boot.wav` from the
 /// user's `BIOS/gba_bios.bin` using the installed mGBA libretro core.
-pub fn bake_gba_bios(root: &Path, nintendo: bool) -> Result<BakeStats, String> {
+pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Result<BakeStats, String> {
     let bios_file = bios_path(root);
     let bios_bytes = fs::read(&bios_file)
         .map_err(|_| "未找到 BIOS/gba_bios.bin，请先上传或放置正版 GBA BIOS".to_string())?;
@@ -616,7 +643,7 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool) -> Result<BakeStats, String> {
         .map_err(|e| format!("加载 mGBA 核心失败：{e}"))?;
     core.set_option("mgba_use_bios", "ON");
     core.set_option("mgba_skip_bios", "OFF");
-    core.set_option("mgba_color_correction", "OFF");
+    core.set_option("mgba_color_correction", if color_correction { "ON" } else { "OFF" });
     core.set_option("mgba_frameskip", "0");
     core.load(&rom_path)
         .map_err(|e| format!("mGBA 启动 GBA BIOS 失败：{e}"))?;
@@ -654,7 +681,16 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool) -> Result<BakeStats, String> {
     let _ = fs::remove_dir_all(&tmp_dir);
 
     let target_frames = ((WAV_SAMPLE_RATE as f64) * (CAPTURE_FRAMES as f64) / 60.0).round() as usize;
-    let resampled = resample_stereo_i16(&pcm, target_frames);
+    let mut resampled = resample_stereo_i16(&pcm, target_frames);
+    // Gentle 25 ms tail fade-out to guarantee zero pop at the end of playback.
+    let fade_frames = 1_200usize.min(resampled.len() / 2);
+    let total_frames = resampled.len() / 2;
+    for i in 0..fade_frames {
+        let idx = (total_frames - fade_frames + i) * 2;
+        let gain = (fade_frames - 1 - i) as f64 / fade_frames as f64;
+        resampled[idx] = (resampled[idx] as f64 * gain).round() as i16;
+        resampled[idx + 1] = (resampled[idx + 1] as f64 * gain).round() as i16;
+    }
     let wav = encode_wav_stereo_i16(WAV_SAMPLE_RATE, &resampled);
 
     let anim_path = root.join(ANIM_REL);
@@ -689,6 +725,8 @@ mod tests {
             mode: BootIntroMode::GbaBios,
             nintendo: false,
             fast_resume_only: true,
+            color_correction: true,
+            shader: "lcd3x".to_string(),
             volume_mode: BootVolumeMode::Fixed,
             volume: 75,
             mask: "gba:LCD3x.png".to_string(),
