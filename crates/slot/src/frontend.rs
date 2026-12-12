@@ -1830,6 +1830,7 @@ impl Frontend {
     }
 
     fn upload_wallpaper(&mut self, compositor: &mut Compositor) {
+        self.session.app_mut().reload_wallpaper_effects();
         let app = self.session.app();
         let seed = app.wall_secs().unsigned_abs();
         let root = app.root().map(Path::to_path_buf);

@@ -1210,6 +1210,12 @@
     "web.files.batchDeletePartial": "Deleted {done}/{total} items ({failed} failed)",
     "web.files.batchDownloadNone": "No downloadable files selected (folders cannot be downloaded directly).",
     "web.files.batchCopied": "Copied {count} paths",
-    "web.files.readonly_delete": "Device is busy; cannot delete files right now."
+    "web.files.readonly_delete": "Device is busy; cannot delete files right now.",
+    "web.settings.wallpaperParallaxLabel": "Wallpaper parallax scrolling",
+    "web.settings.wallpaperParallaxHint": "Glides the shelf wallpaper at 15% of cartridge scroll speed for continuous horizontal backdrops. Enabled by default.",
+    "web.settings.wallpaperVignetteLabel": "Wallpaper center spotlight",
+    "web.settings.wallpaperVignetteHint": "Adds a fixed subtle center glow and soft side vignette to frame the active cartridge. Disable for custom-composed wallpapers. Enabled by default.",
+    "web.settings.wallpaperEffectsSaved": "Wallpaper display settings saved; takes effect as soon as the Web UI closes.",
+    "web.settings.wallpaperEffectsFailed": "Failed to save wallpaper display settings: {message}"
   }
 }

@@ -840,7 +840,7 @@ pub fn draw_backdrop(
     overlay: Option<TexId>,
     out: &mut Vec<Draw>,
 ) {
-    draw_backdrop_parallax(wallpaper, base, accent, kind, overlay, 0.0, out);
+    draw_backdrop_parallax(wallpaper, base, accent, kind, overlay, 0.0, false, out);
 }
 
 /// Same as [`draw_backdrop`], but shifts an active wallpaper horizontally by
@@ -853,6 +853,7 @@ pub fn draw_backdrop_parallax(
     kind: CollectionKind,
     overlay: Option<TexId>,
     scroll_px: f32,
+    vignette: bool,
     out: &mut Vec<Draw>,
 ) {
     let w = out_w() as f32;
@@ -945,6 +946,9 @@ pub fn draw_backdrop_parallax(
         h: 92.0,
         colour: [accent[0], accent[1], accent[2], 0.045],
     });
+    if wallpaper.is_some() && vignette {
+        draw_wallpaper_center_glow(w, h, out);
+    }
     if wallpaper.is_none() {
         if let Some(tex) = overlay {
             out.push(Draw::Tex {
@@ -955,6 +959,49 @@ pub fn draw_backdrop_parallax(
                 tex,
                 alpha: 0.90,
             });
+        }
+    }
+}
+
+/// Fixed screen-space center spotlight and soft horizontal side vignette drawn
+/// over a scrolling wallpaper so the active cartridge remains the focal point
+/// while the backdrop glides smoothly behind it.
+fn draw_wallpaper_center_glow(w: f32, h: f32, out: &mut Vec<Draw>) {
+    const STRIPS: usize = 48;
+    let sw = w / STRIPS as f32;
+    for i in 0..STRIPS {
+        let u = ((i as f32 + 0.5) / STRIPS as f32) * 2.0 - 1.0; // -1.0 .. 1.0
+        let d = u.abs();
+        let x = i as f32 * sw;
+        // Subtle warm-white lift in the center third
+        if d < 0.38 {
+            let t = 1.0 - d / 0.38;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let alpha = 0.055 * smooth;
+            if alpha > 0.002 {
+                out.push(Draw::Rect {
+                    x,
+                    y: 0.0,
+                    w: sw + 0.5,
+                    h,
+                    colour: [1.0, 0.97, 0.92, alpha],
+                });
+            }
+        }
+        // Soft dark vignette toward left/right edges
+        if d > 0.22 {
+            let t = ((d - 0.22) / 0.78).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let alpha = 0.42 * smooth;
+            if alpha > 0.002 {
+                out.push(Draw::Rect {
+                    x,
+                    y: 0.0,
+                    w: sw + 0.5,
+                    h,
+                    colour: [0.0, 0.0, 0.0, alpha],
+                });
+            }
         }
     }
 }
@@ -973,6 +1020,7 @@ mod parallax_tests {
             CollectionKind::Gba,
             None,
             54.0,
+            false,
             &mut draws,
         );
         let tex_xs: Vec<(f32, f32)> = draws
@@ -999,6 +1047,7 @@ mod parallax_tests {
             CollectionKind::Gba,
             None,
             0.0,
+            false,
             &mut draws,
         );
         let count = draws
@@ -1006,5 +1055,32 @@ mod parallax_tests {
             .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(7)))
             .count();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn wallpaper_vignette_adds_fixed_center_glow_and_side_shade() {
+        let mut off = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            false,
+            &mut off,
+        );
+        let mut on = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            true,
+            &mut on,
+        );
+        assert!(on.len() > off.len() + 20);
     }
 }

@@ -1210,6 +1210,12 @@
     "web.files.batchDeletePartial": "已删除 {done}/{total} 项，{failed} 项失败",
     "web.files.batchDownloadNone": "所选项中没有可下载的文件（文件夹不支持直接下载）。",
     "web.files.batchCopied": "已复制 {count} 条路径",
-    "web.files.readonly_delete": "设备正在游戏或同步中，暂时不能删除文件。"
+    "web.files.readonly_delete": "设备正在游戏或同步中，暂时不能删除文件。",
+    "web.settings.wallpaperParallaxLabel": "壁纸视差滚动",
+    "web.settings.wallpaperParallaxHint": "左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。",
+    "web.settings.wallpaperVignetteLabel": "壁纸居中光晕",
+    "web.settings.wallpaperVignetteHint": "在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。",
+    "web.settings.wallpaperEffectsSaved": "壁纸显示效果已保存，关闭 Web 界面后立即生效。",
+    "web.settings.wallpaperEffectsFailed": "保存壁纸显示效果失败：{message}"
   }
 }

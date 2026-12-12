@@ -2646,6 +2646,8 @@ pub struct App {
     quick_version_faces: Option<[(TexId, u32, u32); 2]>,
     about_face: Option<TexId>,
     wallpaper: Option<TexId>,
+    wallpaper_parallax: bool,
+    wallpaper_vignette: bool,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -3630,6 +3632,8 @@ impl App {
             quick_version_faces: None,
             about_face: None,
             wallpaper: None,
+            wallpaper_parallax: true,
+            wallpaper_vignette: true,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -4324,6 +4328,7 @@ impl App {
         });
         self.folder_hold_fade = None;
         self.invalidate_shelf_playtime();
+        self.reload_wallpaper_effects();
         self.name_pending = true;
         self.persist();
         true
@@ -7622,7 +7627,18 @@ impl App {
 
     /// Subtle horizontal parallax offset (15% of cartridge spacing) so a
     /// shelf wallpaper glides smoothly with left/right cartridge browsing.
+    pub fn reload_wallpaper_effects(&mut self) {
+        if let Some(root) = self.root() {
+            let effects = crate::web::settings::wallpaper_effects(root);
+            self.wallpaper_parallax = effects.parallax;
+            self.wallpaper_vignette = effects.vignette;
+        }
+    }
+
     fn shelf_backdrop_parallax(&self) -> f32 {
+        if !self.wallpaper_parallax {
+            return 0.0;
+        }
         let scroll = self.shelf().scroll;
         if scroll.is_finite() {
             scroll * (CART_W as f32 * 0.15)
@@ -18750,6 +18766,7 @@ impl App {
                         kind,
                         self.collection_overlay(kind),
                         self.shelf_backdrop_parallax(),
+                        self.wallpaper_vignette,
                         out,
                     ),
                     None => self.draw_flat_shelf_ground(out),
@@ -18973,6 +18990,7 @@ impl App {
                         kind,
                         self.collection_overlay(kind),
                         self.shelf_backdrop_parallax(),
+                        self.wallpaper_vignette,
                         out,
                     );
                     self.shelf()
@@ -18990,6 +19008,7 @@ impl App {
                     kind,
                     self.collection_overlay(kind),
                     self.shelf_backdrop_parallax(),
+                    self.wallpaper_vignette,
                     out,
                 );
                 self.shelf()

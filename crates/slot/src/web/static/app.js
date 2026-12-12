@@ -11883,6 +11883,8 @@
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
         if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
+        if ($('webWallpaperParallax')) $('webWallpaperParallax').checked = data.wallpaper_parallax !== false;
+        if ($('webWallpaperVignette')) $('webWallpaperVignette').checked = data.wallpaper_vignette !== false;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -12120,7 +12122,37 @@
       });
   }
 
+  function saveWebWallpaperEffects() {
+    var status = $('webWallpaperEffectsStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', {
+      wallpaper_parallax: !!($('webWallpaperParallax') && $('webWallpaperParallax').checked),
+      wallpaper_vignette: !!($('webWallpaperVignette') && $('webWallpaperVignette').checked)
+    })
+      .then(function () {
+        if (status) status.textContent = t('web.settings.wallpaperEffectsSaved');
+        toast(t('web.settings.wallpaperEffectsSaved'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.wallpaperEffectsFailed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function bindSettings() {
+    var wpForm = $('webWallpaperEffectsForm');
+    if (wpForm) {
+      wpForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebWallpaperEffects();
+      });
+    }
     var clockForm = $('webClockForm');
     if (clockForm) {
       clockForm.addEventListener('submit', function (event) {

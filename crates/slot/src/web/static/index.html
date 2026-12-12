@@ -686,6 +686,30 @@
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
         </p>
+        <form id="webWallpaperEffectsForm" style="margin-bottom:14px;">
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperParallax" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperParallaxLabel">壁纸视差滚动</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperParallaxHint">
+              左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。
+            </p>
+          </div>
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperVignette" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperVignetteLabel">壁纸居中光晕</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperVignetteHint">
+              在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebWallpaperEffects" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webWallpaperEffectsStatus" class="hint" role="status"></p>
+        </form>
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <div class="actions">
           <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
