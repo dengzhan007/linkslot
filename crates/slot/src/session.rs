@@ -1633,7 +1633,9 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         );
         // 色板只对纯 DMG 卡有效：CGB 增强卡会按 CGB 模式跑，DMG 调色板无效。
         // 这里按卡带头记下来，快捷菜单里（phase 已不是 Playing）也能给出正确答案。
-        self.app.set_palette_capable(crate::core::dmg_only(&rom));
+        self.app.set_palette_capable(
+            matches!(platform, Platform::Gb | Platform::Gbc) && crate::core::dmg_only(&rom),
+        );
         // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app
             .set_console_aspect(crate::picture_aspect::read(&self.root));

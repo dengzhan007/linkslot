@@ -12,7 +12,7 @@ const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 
 const MARGIN: Duration = Duration::from_micros(1500);
 
-const LOG_SYNC: Duration = Duration::from_secs(1);
+const LOG_SYNC: Duration = Duration::from_secs(5);
 
 /// Fast-Resume delays non-essential background work (fonts / boot-logo /
 /// log-sync / menu faces) until after the first game frames are on screen.
@@ -381,7 +381,10 @@ pub fn run() {
                     .spawn(sync_log_writes);
             }
         }
-        if full_face.is_none() {
+        if full_face.is_none()
+            && !frontend.app().is_inserting()
+            && boot_boost_until.is_some_and(|until| Instant::now() >= until)
+        {
             full_face = Some(slot::font_load::FullFace::spawn(&root));
         }
         if full_face.as_ref().is_some_and(|face| face.take_done()) {
@@ -453,7 +456,7 @@ fn sync_log_writes() {
         if st.st_size != synced {
             #[cfg(target_os = "linux")]
             unsafe {
-                libc::syncfs(2);
+                libc::fsync(2);
             }
             synced = st.st_size;
         }
