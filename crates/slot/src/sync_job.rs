@@ -1061,14 +1061,11 @@ pub fn host_cli() -> Option<PathBuf> {
 /// cards cannot hold an executable bit); the desktop host calls the native
 /// `linksave` binary directly.  Every call carries [`ENGINE_GLOBAL_ARGS`] so the
 /// engine sees the card's layout and private data directory.
-pub fn engine_command(root: &Path, args: &[String]) -> Command {
-    let mut argv: Vec<String> = args.to_vec();
-    argv.extend(ENGINE_GLOBAL_ARGS.iter().map(|arg| arg.to_string()));
-
+fn engine_command_raw(root: &Path, argv: &[String]) -> Command {
     #[cfg(not(feature = "device"))]
     if let Some(cli) = host_cli() {
         let mut cmd = Command::new(cli);
-        cmd.args(&argv).env("SLOT_ROOT", root);
+        cmd.args(argv).env("SLOT_ROOT", root);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1077,17 +1074,25 @@ pub fn engine_command(root: &Path, args: &[String]) -> Command {
 
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"));
-    cmd.args(&argv).env("SLOT_ROOT", root);
+    cmd.args(argv).env("SLOT_ROOT", root);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
 }
 
+pub fn engine_command(root: &Path, args: &[String]) -> Command {
+    let mut argv: Vec<String> = args.to_vec();
+    argv.extend(ENGINE_GLOBAL_ARGS.iter().map(|arg| arg.to_string()));
+    engine_command_raw(root, &argv)
+}
+
 /// The command that runs one sync.  Public so tests can inspect its argv
-/// without spawning anything.
+/// without spawning anything.  `request.argv()` already decides whether to
+/// include [`ENGINE_GLOBAL_ARGS`] (`Cloud` needs them; `Mods` / `Boot` route
+/// to `linksave-ext`, which rejects `--data-dir` / `--profile`).
 pub fn system_command(request: &SyncRequest) -> Command {
-    engine_command(&request.root, &request.argv())
+    engine_command_raw(&request.root, &request.argv())
 }
 
 /// Best-effort `linksave-ext post-sync`: playtime merge + achievements sync.
@@ -1905,6 +1910,46 @@ mod tests {
             "argv was {args:?}"
         );
         assert!(args.windows(2).any(|pair| pair == ["--resolve", "upload"]));
+    }
+
+    #[test]
+    fn system_command_omits_engine_global_args_for_mods_and_does_not_duplicate_on_cloud() {
+        let mod_req = SyncRequest::manual_for(
+            "GBA",
+            "mgba",
+            "火红",
+            "/mnt/sdcard",
+            "savedeck-battery-bridge",
+            "sync",
+        );
+        let mod_args: Vec<String> = system_command(&mod_req)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !mod_args.iter().any(|a| a == "--data-dir" || a == "--profile"),
+            "mods command must not include linksave global flags: {mod_args:?}"
+        );
+
+        let boot_req = SyncRequest::boot("/mnt/sdcard", "savedeck-battery-bridge", "boot");
+        let boot_args: Vec<String> = system_command(&boot_req)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !boot_args.iter().any(|a| a == "--data-dir" || a == "--profile"),
+            "boot mods command must not include linksave global flags: {boot_args:?}"
+        );
+
+        let cloud_args: Vec<String> = system_command(&request(None))
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            cloud_args.iter().filter(|a| a.as_str() == "--data-dir").count(),
+            1,
+            "cloud command should pass --data-dir exactly once: {cloud_args:?}"
+        );
     }
 
     #[test]
