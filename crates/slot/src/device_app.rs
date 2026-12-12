@@ -131,6 +131,9 @@ pub fn run() {
         slot::app::App::prefetch_boot_io(&root);
         slot::boot_time::mark("boot io done");
     }
+    // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
+    // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
+    slot::boot_intro::wait_anim_done(Duration::from_secs(5));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };

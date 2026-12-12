@@ -15,7 +15,7 @@
     * **开机音效音量**：支持「跟随上次关机前系统音量（默认，读取 `slot.state` 中的 `volume`/`muted`）」或「手动固定音量（0–100% 滑块，默认 50%）」。
   * **纯黑 U-Boot 过渡与无缝交接（`bootlogo.rs` / `device_app.rs` / `audio/alsa.rs`）**
     * 开启 GBA BIOS 模式时自动将 `boot-resource` 分区 `bootlogo.bmp` 切为纯黑画面（贴近 GBA 真机上电黑屏后亮起白底动画的表现），切回静态 Logo 时自动恢复原有开机图。
-    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 跳过静态 Splash 并等待动画/音效结束后无缝上屏主界面首帧与打开 ALSA 音频，Fast-Resume 续玩时自动跳过。
+    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 跳过静态 Splash 并等待动画/音效结束后无缝上屏主界面首帧与打开 ALSA 音频，Fast-Resume 续玩同样播放开机动画；同时修复开启网络服务器弹出 IP 窗口后长按电源键时电源菜单被遮挡的问题（电源菜单与关机界面始终置于最顶层）。
 
 ---
 

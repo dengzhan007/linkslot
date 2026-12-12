@@ -3195,6 +3195,9 @@ impl Frontend {
         self.sync_transfer(compositor);
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
+            return;
+        }
         // The whole top notification stack (alarm, notice, toast, control bar)
         // owns the strip under the clock/battery bar, so the headings step
         // aside for it instead of painting over or peeking around it.
