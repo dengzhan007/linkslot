@@ -1909,6 +1909,45 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
 }
 
 #[test]
+fn the_boot_wifi_auto_connect_is_saved_for_the_next_boot() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["auto_connect_on_boot"], false, "默认关闭");
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"auto_connect_on_boot": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    // 掌机启动时读的是 config.toml 的 [wifi] 段。
+    assert!(crate::linkcfg::read(dir.path()).wifi.auto_connect_on_boot);
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["auto_connect_on_boot"],
+        true
+    );
+
+    let off = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"auto_connect_on_boot": false}),
+        true,
+    );
+    assert_eq!(off.status, 200, "{}", body_text(&off));
+    assert!(!crate::linkcfg::read(dir.path()).wifi.auto_connect_on_boot);
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"auto_connect_on_boot": "on"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
 fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

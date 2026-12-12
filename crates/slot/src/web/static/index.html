@@ -563,23 +563,8 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
-        <section class="card">
+        <section class="card" id="emulatorCard" hidden>
         <h2 data-i18n="web.settings.emulatorTitle">模拟器</h2>
-        <form id="webFcSettingsForm">
-          <div class="field">
-            <label class="check">
-              <input id="webFcNoSpriteLimit" type="checkbox">
-              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
-              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webFcSettingsStatus" class="hint" role="status"></p>
-        </form>
         <!-- 只有 4:3 的屏才有这个选择：方屏上没有 4:3 可言，Wide 又不走这套比例。 -->
         <form id="webPictureForm" hidden>
           <div class="field">
@@ -726,6 +711,24 @@
           </div>
         </div>
       </section>
+        <section class="card settings-wide" id="fcSettingsCard" hidden>
+        <h2 data-i18n="web.settings.fcSettingsTitle">FC 模拟器设置</h2>
+        <form id="webFcSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFcNoSpriteLimit" type="checkbox">
+              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
+              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webFcSettingsStatus" class="hint" role="status"></p>
+        </form>
+      </section>
       </div>
     </div>
 
@@ -757,6 +760,22 @@
         </form>
       </section>
       </div>
+    <section class="card">
+      <h2 data-i18n="web.network.autoConnectTitle">开机自动连接</h2>
+      <form id="webAutoWifiForm">
+        <label class="check">
+          <input id="webAutoWifi" type="checkbox">
+          <span data-i18n="web.network.autoConnectLabel">开机进入主界面时自动连接已保存的 WiFi</span>
+        </label>
+        <p class="hint" data-i18n="web.network.autoConnectHint">
+          默认关闭。开启后，掌机开机进入主界面（书架）时会在后台连接卡上保存的 WiFi；如果开机直接恢复上次游戏（Fast-Resume），则不会连接。保存后下次开机生效。
+        </p>
+        <div class="actions">
+          <button class="btn primary" type="submit" id="saveWebAutoWifi" data-i18n="web.common.save">保存设置</button>
+        </div>
+        <p id="webAutoWifiStatus" class="hint" role="status"></p>
+      </form>
+    </section>
     <section class="card">
       <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
       <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>

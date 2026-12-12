@@ -352,6 +352,10 @@ impl ApplicationHandler<()> for Slot {
         };
         self.canvas = canvas;
         self.frontend.upload_faces(&mut compositor);
+        // The device uploads these after the first frame (or on the fast-resume
+        // path); without them the PC host has no sync animation art, no
+        // transfer legend, no collection overlays and no rack plates.
+        self.frontend.upload_deferred_faces(&mut compositor);
         self.frontend
             .upload_bezel(&mut compositor, surface.window_size());
         self.gfx = Some((surface, compositor));
