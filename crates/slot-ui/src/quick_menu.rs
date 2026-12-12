@@ -271,13 +271,15 @@ pub enum QuickRow {
     CpuPerfNeogeo,
     /// 系统 → 游戏内长按电源关机：游戏内长按电源键直接帧边界保存并关机（默认关）。
     PowerHoldOff,
+    /// 游戏 → GBA BIOS 动画：打开 GBA 卡带时是否播放 BIOS 开机动画（默认开）。
+    GbaBiosIntro,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 115] = [
+    pub const ALL: [QuickRow; 116] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -387,6 +389,7 @@ impl QuickRow {
         QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
         QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
         QuickRow::PowerHoldOff,
+        QuickRow::GbaBiosIntro,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -533,11 +536,12 @@ impl QuickRow {
         QuickRow::ControlReset,
     ];
 
-    pub const GAME: [QuickRow; 5] = [
+    pub const GAME: [QuickRow; 6] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Rewind,
         QuickRow::Rumble,
+        QuickRow::GbaBiosIntro,
         QuickRow::SaveSettings,
     ];
 
@@ -618,6 +622,7 @@ impl QuickRow {
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
             | QuickRow::Rumble
+            | QuickRow::GbaBiosIntro
             | QuickRow::SaveSettings
             => &QuickRow::GAME,
             QuickRow::DefaultLoad
@@ -751,6 +756,7 @@ impl QuickRow {
             QuickRow::CpuPerfArcade => MenuIcon::Star,
             QuickRow::CpuPerfNeogeo => MenuIcon::Home,
             QuickRow::PowerHoldOff => MenuIcon::Save,
+            QuickRow::GbaBiosIntro => MenuIcon::Chip,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
@@ -903,6 +909,7 @@ impl QuickRow {
             QuickRow::CpuPerfArcade => "device.quick.label.cpu_perf_arcade",
             QuickRow::CpuPerfNeogeo => "device.quick.label.cpu_perf_neogeo",
             QuickRow::PowerHoldOff => "device.quick.label.power_hold_off",
+            QuickRow::GbaBiosIntro => "device.quick.label.gba_bios_intro",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
@@ -1069,6 +1076,7 @@ impl QuickRow {
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
             | QuickRow::Rumble
+            | QuickRow::GbaBiosIntro
             | QuickRow::SaveSettings => Some(QuickRow::Game),
             QuickRow::DefaultLoad
             | QuickRow::DefaultSave
@@ -1239,6 +1247,7 @@ impl QuickRow {
                     | QuickRow::Language
                     | QuickRow::LidTimeout
                     | QuickRow::PowerHoldOff
+                    | QuickRow::GbaBiosIntro
                     | QuickRow::SyncContent
                     | QuickRow::CpuPerfGba
                     | QuickRow::CpuPerfGb

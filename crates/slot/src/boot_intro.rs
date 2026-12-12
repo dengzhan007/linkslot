@@ -21,6 +21,7 @@ pub const CONF_REL: &str = "linkSlot/Config/boot_intro.conf";
 pub const ANIM_REL: &str = "linkSlot/Metadata/gba_boot.anim";
 pub const WAV_REL: &str = "linkSlot/Metadata/gba_boot.wav";
 pub const MASK_REL: &str = "linkSlot/Metadata/gba_boot.mask";
+const MASK_STAMP_REL: &str = "linkSlot/Metadata/gba_boot.mask.stamp";
 pub const CUSTOM_MASK_REL: &str = "linkSlot/Config/boot_intro_mask.png";
 pub const GBA_MASKS_DIR_REL: &str = "Overlay/GBA";
 pub const BIOS_REL: &str = "BIOS/gba_bios.bin";
@@ -316,7 +317,26 @@ pub fn encode_sbmk_mask(width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
+fn mask_source_stamp(src_path: &Path, canvas: (u32, u32)) -> Option<String> {
+    let meta = fs::metadata(src_path).ok()?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = src_path.file_name()?.to_string_lossy();
+    Some(format!(
+        "{name}|{}|{mtime_secs}|{}x{}
+",
+        meta.len(),
+        canvas.0,
+        canvas.1
+    ))
+}
+
 fn remove_mask_cache(root: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(root.join(MASK_STAMP_REL));
     match fs::remove_file(root.join(MASK_REL)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -373,16 +393,40 @@ pub fn sync_mask_cache(root: &Path, mask_spec: &str, canvas: (u32, u32)) -> Resu
     }
     slot_store::atomic_write(&out_path, &sbmk)
         .map_err(|e| format!("写入 gba_boot.mask 失败：{e}"))?;
+    if let Some(stamp) = mask_source_stamp(&src_path, canvas) {
+        let _ = slot_store::atomic_write(&root.join(MASK_STAMP_REL), stamp.as_bytes());
+    }
     Ok(true)
 }
 
 /// Keep `gba_boot.mask` in sync on boot when `mask=follow_gba` is selected so
 /// switching the handheld's GBA mask takes effect on the next reboot too.
+/// Skips PNG decoding and SD writes when the existing cache already matches
+/// the active GBA mask and canvas size.
 pub fn sync_follow_mask_on_boot(root: &Path, canvas: (u32, u32)) {
     let cfg = read_config(root);
-    if cfg.mode == BootIntroMode::GbaBios && cfg.mask == "follow_gba" {
-        let _ = sync_mask_cache(root, &cfg.mask, canvas);
+    if cfg.mode != BootIntroMode::GbaBios || cfg.mask != "follow_gba" {
+        return;
     }
+    let dst_path = root.join(MASK_REL);
+    let Some(name) = active_gba_mask(root) else {
+        if dst_path.exists() {
+            let _ = remove_mask_cache(root);
+        }
+        return;
+    };
+    let src_path = root.join(GBA_MASKS_DIR_REL).join(name);
+    if dst_path.is_file() {
+        if let (Some(expected), Ok(actual)) = (
+            mask_source_stamp(&src_path, canvas),
+            fs::read_to_string(root.join(MASK_STAMP_REL)),
+        ) {
+            if actual == expected {
+                return;
+            }
+        }
+    }
+    let _ = sync_mask_cache(root, &cfg.mask, canvas);
 }
 
 /// Output WAV sample rate (matches H700 codec native rate, avoiding slow-motion

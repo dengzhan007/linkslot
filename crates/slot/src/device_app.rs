@@ -18,6 +18,11 @@ const LOG_SYNC: Duration = Duration::from_secs(1);
 /// log-sync / menu faces) until after the first game frames are on screen.
 const DEFER_FRAMES: u32 = 8;
 
+/// Hold CPU at Max during initial post-boot settling (font parse, deferred
+/// textures, bootlogo/Wi-Fi warmup) so neither Fast-Resume's opening seconds
+/// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
+const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
+
 struct Pacer {
     last_return: Option<Instant>,
     period: Duration,
@@ -227,9 +232,14 @@ pub fn run() {
     let mut full_face: Option<slot::font_load::FullFace> = None;
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
-    // 首帧（含 first advance / first render）保持开机全速，上屏后再切 Eco。
+    // 首帧上屏后短暂保持 Max（最多 3 s，待完整字体与开机后台收尾完成再切回目标档），
+    // 避免开机第 2 帧立刻降到 Eco 拖慢字体解析、贴图上传、书架首键响应与 Fast-Resume 初期帧率。
     let mut game_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut ff_active = false;
+    let mut boot_boost_until: Option<Instant> = None;
+    let mut full_font_ready = false;
+    let mut pending_fast_resume_faces = fast_resume;
+    let mut pending_font_changed = false;
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -238,6 +248,19 @@ pub fn run() {
             first_advance = false;
             slot::boot_time::mark("first advance");
         }
+        // Fast-Resume 纯游戏画面期间不阻塞主线程做 UI 贴图上传 / 字体重建；
+        // 一旦打开游戏菜单、电源菜单、联机弹窗或退回书架，在当帧渲染前立刻补齐。
+        let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
+        if pending_fast_resume_faces && !gameplay_unobstructed {
+            pending_fast_resume_faces = false;
+            frontend.upload_boot_faces(&mut compositor);
+            frontend.upload_deferred_faces(&mut compositor);
+            slot::boot_time::mark("faces (fast-resume lazy)");
+        }
+        if pending_font_changed && !gameplay_unobstructed {
+            pending_font_changed = false;
+            frontend.on_font_changed(&mut compositor);
+        }
         // 游戏态 / 单游戏覆盖 / 平台默认 / 核心切换都会改变生效档位，
         // 每帧重新解析（cpufreq 层去重，未变则不写 sysfs）。
         let now_game = frontend.app().performance_mode();
@@ -245,7 +268,13 @@ pub fn run() {
             game_mode = now_game;
         }
         let now_ff = frontend.fast_forwarding();
-        let wanted = if now_ff {
+        let boot_settling = boot_boost_until.is_some_and(|until| {
+            Instant::now() < until && !(full_font_ready && frame_no >= DEFER_FRAMES)
+        });
+        if boot_boost_until.is_some() && !boot_settling {
+            boot_boost_until = None;
+        }
+        let wanted = if now_ff || boot_settling {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
             mode
@@ -289,6 +318,7 @@ pub fn run() {
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
+                        lower_thread_priority();
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&logo);
                         slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
@@ -297,12 +327,6 @@ pub fn run() {
                 let _ = std::thread::Builder::new()
                     .name("slot-logsync".into())
                     .spawn(sync_log_writes);
-                frontend.upload_boot_faces(&mut compositor);
-                // Fast-Resume 同样要把「菜单/联机/收藏页」那批贴图补上：同步
-                // 动画（sync_art）、传输图例、收藏覆盖和卡带铭牌都在里面。
-                // 漏掉这一步时长按 Y 的同步过程只有一个空底色。
-                frontend.upload_deferred_faces(&mut compositor);
-                slot::boot_time::mark("faces (fast-resume lazy)");
             }
         }
         // 普通启动（进书架）时按 Web 设置里的「开机自动连接」把 WiFi 拉起来；
@@ -325,6 +349,7 @@ pub fn run() {
         }
         if !ui_frame {
             ui_frame = true;
+            boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
         }
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
@@ -340,6 +365,7 @@ pub fn run() {
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
+                        lower_thread_priority();
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
                         slot::boot_intro::sync_follow_mask_on_boot(&card, window);
@@ -354,7 +380,12 @@ pub fn run() {
             full_face = Some(slot::font_load::FullFace::spawn(&root));
         }
         if full_face.as_ref().is_some_and(|face| face.take_done()) {
-            frontend.on_font_changed(&mut compositor);
+            full_font_ready = true;
+            if frontend.app().is_gameplay_unobstructed() {
+                pending_font_changed = true;
+            } else {
+                frontend.on_font_changed(&mut compositor);
+            }
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);
@@ -388,16 +419,25 @@ pub fn run() {
     }
 }
 
+fn lower_thread_priority() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(10);
+    }
+}
+
 fn spawn_fonts() {
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
         .spawn(|| {
+            lower_thread_priority();
             slot_ui::warm_fonts();
             slot::boot_time::mark("fonts ready");
         });
 }
 
 fn sync_log_writes() {
+    lower_thread_priority();
     let mut synced = 0;
     loop {
         std::thread::sleep(LOG_SYNC);

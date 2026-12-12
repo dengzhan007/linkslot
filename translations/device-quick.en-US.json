@@ -385,6 +385,7 @@
     "device.quick.label.hotspot_band": "Hotspot band",
     "device.toast.service_busy": "CANNOT OPEN WHILE RUNNING",
     "device.quick.label.power_hold_off": "In-Game Hold Power Off",
+    "device.quick.label.gba_bios_intro": "GBA BIOS Intro",
     "device.quick.value.perf_eco": "Eco",
     "device.quick.value.perf_balanced": "Balanced",
     "device.quick.value.perf_performance": "Performance",

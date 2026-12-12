@@ -125,6 +125,8 @@ pub struct SlotState {
     pub transfer_content: u8,
     /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。旧卡无此行读作关。
     pub power_hold_off: bool,
+    /// 游戏设置：打开 GBA 卡带时是否播放 GBA BIOS 开机动画（默认开）。
+    pub gba_bios_intro: bool,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -348,6 +350,7 @@ impl Default for SlotState {
             folder_path: None,
             transfer_content: 0,
             power_hold_off: false,
+            gba_bios_intro: true,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -455,6 +458,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
+    text.push_str(&format!("gba_bios_intro={}\n", s.gba_bios_intro as u8));
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -540,6 +544,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut folder_path = None;
     let mut transfer_content = 0u8;
     let mut power_hold_off: Option<bool> = None;
+    let mut gba_bios_intro: Option<bool> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -615,6 +620,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "fallback_cover" => fallback_cover = flag(value).unwrap_or(false),
             "tate_flip" => tate_flip = flag(value).unwrap_or(false),
             "power_hold_off" => power_hold_off = flag(value),
+            "gba_bios_intro" => gba_bios_intro = flag(value),
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
@@ -721,6 +727,7 @@ fn parse(text: &str) -> Option<SlotState> {
         folder_path,
         transfer_content,
         power_hold_off: power_hold_off.unwrap_or(false),
+        gba_bios_intro: gba_bios_intro.unwrap_or(true),
         perf_platform,
     })
 }

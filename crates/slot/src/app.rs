@@ -7038,6 +7038,7 @@ impl App {
             // 恢复默认按键: the row acts on A, it has no value column.
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
+            QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10084,6 +10085,15 @@ impl App {
 
     pub fn power_menu(&self) -> Option<usize> {
         self.power_menu
+    }
+
+    /// True while the user is actively playing a game with no overlay/menu open.
+    pub fn is_gameplay_unobstructed(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && self.game_menu.is_none()
+            && self.power_menu.is_none()
+            && self.utility.is_none()
+            && self.link_popup.is_none()
     }
 
     pub fn core_picker(&self) -> Option<Core> {
@@ -14974,6 +14984,7 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::PowerHoldOff => {}
+            QuickRow::GbaBiosIntro => {}
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -17017,6 +17028,7 @@ impl App {
             QuickRow::ImportPacks => {}
             QuickRow::LibraryRescan => {}
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
+            QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
