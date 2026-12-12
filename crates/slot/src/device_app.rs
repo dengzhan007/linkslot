@@ -131,9 +131,15 @@ pub fn run() {
         slot::app::App::prefetch_boot_io(&root);
         slot::boot_time::mark("boot io done");
     }
+    // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
+    // for the lock to disappear, so we never flash the old static bootlogo.bmp
+    // between the final white BIOS frame and the shelf UI.
+    let boot_intro_active = slot::boot_intro::is_anim_running()
+        || (slot::boot_intro::read_config(&root).mode == slot::boot_intro::BootIntroMode::GbaBios
+            && slot::boot_intro::cache_ready(&root));
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
-    slot::boot_intro::wait_anim_done(Duration::from_secs(5));
+    slot::boot_intro::wait_anim_done(Duration::from_secs(6));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
@@ -181,7 +187,7 @@ pub fn run() {
     let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
     let mut drawn = false;
     if boot_marker.is_some()
-        && !slot::boot_intro::is_anim_running()
+        && !boot_intro_active
         && draw_boot_splash(&mut compositor, &root, window)
     {
         let _ = surface.swap();
@@ -278,6 +284,7 @@ pub fn run() {
                     .spawn(move || {
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&logo);
+                        slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
                         slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()
@@ -288,7 +295,7 @@ pub fn run() {
             }
         }
         if !ui_frame {
-            slot::boot_intro::wait_anim_done(Duration::from_secs(5));
+            slot::boot_intro::wait_anim_done(Duration::from_secs(6));
         }
         let swap = Instant::now();
         let work = swap - began;
@@ -315,6 +322,7 @@ pub fn run() {
                     .spawn(move || {
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
+                        slot::boot_intro::sync_follow_mask_on_boot(&card, window);
                         slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()

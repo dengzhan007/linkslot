@@ -83,7 +83,7 @@ impl Alsa {
     }
 
     fn open_pcm(&self, rate: u32) -> Result<*mut c_void, AudioError> {
-        crate::boot_intro::wait_anim_done(Duration::from_secs(5));
+        crate::boot_intro::wait_anim_done(Duration::from_secs(6));
         let mut last = AudioError::NoDevice;
         for name in DEVICES {
             let Ok(cname) = CString::new(name) else {

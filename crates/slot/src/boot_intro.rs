@@ -1,12 +1,14 @@
-//! GBA BIOS boot animation configuration, BIOS upload, offline baker, and
-//! runtime handoff with BaseOS's `/usr/sbin/baseos-boot-anim`.
+//! GBA BIOS boot animation configuration, BIOS upload, offline baker, mask
+//! compiler, and runtime handoff with BaseOS's `/usr/sbin/baseos-boot-anim`.
 //!
 //! Zero copyrighted assets are stored in this repository. When the user enables
 //! `gba_bios` mode and provides their own `BIOS/gba_bios.bin`, this module runs
-//! the bundled mGBA libretro core offline for ~155 frames (~2.58 s) against a
+//! the bundled mGBA libretro core offline for ~200 frames (~3.33 s) against a
 //! minimal 32 KB GBA ROM, capturing 240×160 RLE RGB565 video into
-//! `linkSlot/Metadata/gba_boot.anim` and 16-bit stereo PCM audio into
-//! `linkSlot/Metadata/gba_boot.wav`.
+//! `linkSlot/Metadata/gba_boot.anim` and 48 kHz 16-bit stereo PCM audio into
+//! `linkSlot/Metadata/gba_boot.wav`. An optional screen-native mask overlay is
+//! compiled from `Overlay/GBA/*.png` or `linkSlot/Config/boot_intro_mask.png`
+//! into `linkSlot/Metadata/gba_boot.mask` (`SBMK` v1).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,9 @@ use slot_store::Core;
 pub const CONF_REL: &str = "linkSlot/Config/boot_intro.conf";
 pub const ANIM_REL: &str = "linkSlot/Metadata/gba_boot.anim";
 pub const WAV_REL: &str = "linkSlot/Metadata/gba_boot.wav";
+pub const MASK_REL: &str = "linkSlot/Metadata/gba_boot.mask";
+pub const CUSTOM_MASK_REL: &str = "linkSlot/Config/boot_intro_mask.png";
+pub const GBA_MASKS_DIR_REL: &str = "Overlay/GBA";
 pub const BIOS_REL: &str = "BIOS/gba_bios.bin";
 pub const LOCK_PATH: &str = "/run/boot-anim.running";
 
@@ -25,8 +30,9 @@ pub const LOCK_PATH: &str = "/run/boot-anim.running";
 pub const GBA_BIOS_LEN: usize = 16 * 1024;
 /// Default fixed volume when `volume_mode = fixed`.
 pub const DEFAULT_FIXED_VOLUME: u8 = 50;
-/// ~2.58 s at 60 fps: covers the complete GBA BIOS logo swoop, chime, and fade.
-const CAPTURE_FRAMES: u16 = 155;
+/// ~3.33 s at 60 fps: covers the complete GBA BIOS logo swoop, Nintendo logo,
+/// chime decay, and fade-out to white.
+const CAPTURE_FRAMES: u16 = 200;
 /// First 8 bytes of the 156-byte GBA cartridge header logo (0x04..0xA0), used
 /// only to locate the user's own copy inside `BIOS/gba_bios.bin` or a local ROM.
 const LOGO_PREFIX: [u8; 8] = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
@@ -78,12 +84,14 @@ impl BootVolumeMode {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BootIntroConfig {
     pub mode: BootIntroMode,
     pub nintendo: bool,
     pub volume_mode: BootVolumeMode,
     pub volume: u8,
+    /// `"none"`, `"follow_gba"`, `"custom"`, or `"gba:<filename.png>"`.
+    pub mask: String,
 }
 
 impl Default for BootIntroConfig {
@@ -93,6 +101,30 @@ impl Default for BootIntroConfig {
             nintendo: true,
             volume_mode: BootVolumeMode::System,
             volume: DEFAULT_FIXED_VOLUME,
+            mask: "none".to_string(),
+        }
+    }
+}
+
+/// Validate and normalize a `mask` selector string.
+pub fn normalize_mask_spec(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    match trimmed {
+        "" | "none" => Some("none".to_string()),
+        "follow_gba" => Some("follow_gba".to_string()),
+        "custom" => Some("custom".to_string()),
+        _ => {
+            let name = trimmed.strip_prefix("gba:")?.trim();
+            if name.is_empty()
+                || name.len() > 128
+                || name.starts_with('.')
+                || name.contains(['/', '\\', '\0'])
+                || name.chars().any(|c| c.is_control())
+                || !name.to_ascii_lowercase().ends_with(".png")
+            {
+                return None;
+            }
+            Some(format!("gba:{name}"))
         }
     }
 }
@@ -131,6 +163,11 @@ pub fn read_config(root: &Path) -> BootIntroConfig {
                     cfg.volume = v.min(100);
                 }
             }
+            "mask" => {
+                if let Some(spec) = normalize_mask_spec(value) {
+                    cfg.mask = spec;
+                }
+            }
             _ => {}
         }
     }
@@ -142,12 +179,14 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录：{e}"))?;
     }
+    let mask = normalize_mask_spec(&cfg.mask).unwrap_or_else(|| "none".to_string());
     let body = format!(
-        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nvolume_mode={}\nvolume={}\n",
+        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nvolume_mode={}\nvolume={}\nmask={}\n",
         cfg.mode.as_str(),
         u8::from(cfg.nintendo),
         cfg.volume_mode.as_str(),
         cfg.volume.min(100),
+        mask,
     );
     slot_store::atomic_write(&path, body.as_bytes())
         .map_err(|e| format!("无法写入开机画面配置：{e}"))
@@ -163,22 +202,169 @@ pub fn bios_present(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+pub fn list_gba_masks(root: &Path) -> Vec<String> {
+    let dir = root.join(GBA_MASKS_DIR_REL);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut masks: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_file() && !slot_store::is_hidden(&e.path()))
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if name.to_ascii_lowercase().ends_with(".png") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    masks.sort_by_key(|name| name.to_ascii_lowercase());
+    masks
+}
+
+pub fn active_gba_mask(root: &Path) -> Option<String> {
+    let masks = list_gba_masks(root);
+    let state = slot_store::read_slot_state(root);
+    match state.gba_mask.as_deref() {
+        Some("") => masks.first().cloned(),
+        Some(name) => masks
+            .into_iter()
+            .find(|file| file.eq_ignore_ascii_case(name)),
+        None => None,
+    }
+}
+
+pub fn custom_mask_present(root: &Path) -> bool {
+    root.join(CUSTOM_MASK_REL).is_file()
+}
+
+pub fn save_custom_mask(root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("遮罩图片为空".to_string());
+    }
+    let path = root.join(CUSTOM_MASK_REL);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录：{e}"))?;
+    }
+    slot_store::atomic_write(&path, bytes).map_err(|e| format!("保存自定义开机遮罩失败：{e}"))?;
+    Ok(path)
+}
+
+/// Encode screen-native RGBA8888 pixels into BaseOS's `SBMK` v1 binary mask:
+/// 12-byte LE header (`"SBMK"`, version=1, width, height, flags=0) followed by
+/// `width * height * 4` bytes of premultiplied `[r_pm, g_pm, b_pm, inv_a]`.
+pub fn encode_sbmk_mask(width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
+    let pixels = (width as usize) * (height as usize);
+    let mut out = Vec::with_capacity(12 + pixels * 4);
+    out.extend_from_slice(b"SBMK");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    for px in rgba.chunks_exact(4).take(pixels) {
+        let a = px[3] as u16;
+        let r_pm = ((px[0] as u16 * a + 127) / 255) as u8;
+        let g_pm = ((px[1] as u16 * a + 127) / 255) as u8;
+        let b_pm = ((px[2] as u16 * a + 127) / 255) as u8;
+        let inv_a = 255u8 - px[3];
+        out.extend_from_slice(&[r_pm, g_pm, b_pm, inv_a]);
+    }
+    out
+}
+
+fn remove_mask_cache(root: &Path) -> Result<(), String> {
+    match fs::remove_file(root.join(MASK_REL)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("无法移除旧遮罩缓存：{e}")),
+    }
+}
+
+/// Compile `mask_spec` into `linkSlot/Metadata/gba_boot.mask` at `canvas`
+/// resolution, or remove the mask cache when disabled. Returns `Ok(true)` if a
+/// mask cache file is active after the call.
+pub fn sync_mask_cache(root: &Path, mask_spec: &str, canvas: (u32, u32)) -> Result<bool, String> {
+    let spec = normalize_mask_spec(mask_spec).ok_or_else(|| "不支持的遮罩设置".to_string())?;
+    let source: Option<PathBuf> = if spec == "none" {
+        None
+    } else if spec == "custom" {
+        let p = root.join(CUSTOM_MASK_REL);
+        if p.is_file() {
+            Some(p)
+        } else {
+            return Err("尚未上传自定义开机遮罩，请先上传 PNG 遮罩图".to_string());
+        }
+    } else if spec == "follow_gba" {
+        active_gba_mask(root).map(|name| root.join(GBA_MASKS_DIR_REL).join(name))
+    } else if let Some(name) = spec.strip_prefix("gba:") {
+        let p = root.join(GBA_MASKS_DIR_REL).join(name);
+        if p.is_file() {
+            Some(p)
+        } else {
+            return Err(format!("未找到 GBA 遮罩文件：{GBA_MASKS_DIR_REL}/{name}"));
+        }
+    } else {
+        None
+    };
+
+    let Some(src_path) = source else {
+        remove_mask_cache(root)?;
+        return Ok(false);
+    };
+
+    if canvas.0 == 0
+        || canvas.1 == 0
+        || canvas.0 > u16::MAX as u32
+        || canvas.1 > u16::MAX as u32
+    {
+        return Err(format!("无效屏幕画布尺寸：{}×{}", canvas.0, canvas.1));
+    }
+
+    let rgba = slot_ui::bezel_face(&src_path, canvas.0, canvas.1)
+        .ok_or_else(|| "无法解码遮罩 PNG 图片".to_string())?;
+    let sbmk = encode_sbmk_mask(canvas.0 as u16, canvas.1 as u16, &rgba);
+    let out_path = root.join(MASK_REL);
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建 Metadata 目录：{e}"))?;
+    }
+    slot_store::atomic_write(&out_path, &sbmk)
+        .map_err(|e| format!("写入 gba_boot.mask 失败：{e}"))?;
+    Ok(true)
+}
+
+/// Keep `gba_boot.mask` in sync on boot when `mask=follow_gba` is selected so
+/// switching the handheld's GBA mask takes effect on the next reboot too.
+pub fn sync_follow_mask_on_boot(root: &Path, canvas: (u32, u32)) {
+    let cfg = read_config(root);
+    if cfg.mode == BootIntroMode::GbaBios && cfg.mask == "follow_gba" {
+        let _ = sync_mask_cache(root, &cfg.mask, canvas);
+    }
+}
+
 /// Output WAV sample rate (matches H700 codec native rate, avoiding slow-motion
 /// playback when ALSA or mGBA sample rates mismatch).
 const WAV_SAMPLE_RATE: u32 = 48_000;
 
 pub fn cache_ready(root: &Path) -> bool {
-    let anim_ok = fs::metadata(root.join(ANIM_REL))
-        .map(|m| m.is_file() && m.len() >= 20)
-        .unwrap_or(false);
-    if !anim_ok {
+    let Ok(mut af) = fs::File::open(root.join(ANIM_REL)) else {
+        return false;
+    };
+    let mut ahdr = [0u8; 20];
+    if std::io::Read::read_exact(&mut af, &mut ahdr).is_err() {
         return false;
     }
-    let Ok(mut f) = fs::File::open(root.join(WAV_REL)) else {
+    if &ahdr[0..4] != b"SBAN"
+        || u16::from_le_bytes([ahdr[4], ahdr[5]]) != 1
+        || u16::from_le_bytes([ahdr[12], ahdr[13]]) < CAPTURE_FRAMES
+    {
+        return false;
+    }
+    let Ok(mut wf) = fs::File::open(root.join(WAV_REL)) else {
         return false;
     };
     let mut hdr = [0u8; 28];
-    if std::io::Read::read_exact(&mut f, &mut hdr).is_err() {
+    if std::io::Read::read_exact(&mut wf, &mut hdr).is_err() {
         return false;
     }
     &hdr[0..4] == b"RIFF"
@@ -498,9 +684,41 @@ mod tests {
             nintendo: false,
             volume_mode: BootVolumeMode::Fixed,
             volume: 75,
+            mask: "gba:LCD3x.png".to_string(),
         };
         write_config(dir.path(), &custom).unwrap();
         assert_eq!(read_config(dir.path()), custom);
+    }
+
+    #[test]
+    fn mask_spec_validation_rejects_traversal() {
+        assert_eq!(normalize_mask_spec("none").as_deref(), Some("none"));
+        assert_eq!(normalize_mask_spec("follow_gba").as_deref(), Some("follow_gba"));
+        assert_eq!(normalize_mask_spec("custom").as_deref(), Some("custom"));
+        assert_eq!(normalize_mask_spec("gba:GBA_LCD.png").as_deref(), Some("gba:GBA_LCD.png"));
+        assert_eq!(normalize_mask_spec("gba:../evil.png"), None);
+        assert_eq!(normalize_mask_spec("gba:not_a_png.jpg"), None);
+        assert_eq!(normalize_mask_spec("unknown"), None);
+    }
+
+    #[test]
+    fn sbmk_mask_encoding_premultiplies_alpha() {
+        let rgba = [
+            255u8, 0, 0, 255, // opaque red
+            0, 255, 0, 0, // fully transparent
+            200, 100, 50, 128, // ~50% alpha
+            10, 20, 30, 255, // opaque dark
+        ];
+        let encoded = encode_sbmk_mask(2, 2, &rgba);
+        assert_eq!(&encoded[0..4], b"SBMK");
+        assert_eq!(u16::from_le_bytes([encoded[4], encoded[5]]), 1);
+        assert_eq!(u16::from_le_bytes([encoded[6], encoded[7]]), 2);
+        assert_eq!(u16::from_le_bytes([encoded[8], encoded[9]]), 2);
+        assert_eq!(encoded.len(), 12 + 16);
+        assert_eq!(&encoded[12..16], &[255, 0, 0, 0]);
+        assert_eq!(&encoded[16..20], &[0, 0, 0, 255]);
+        assert_eq!(&encoded[20..24], &[100, 50, 25, 127]);
+        assert_eq!(&encoded[24..28], &[10, 20, 30, 0]);
     }
 
     #[test]

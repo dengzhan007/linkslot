@@ -153,6 +153,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/boot-intro", super::boot_intro::info),
     route!(Post, "/api/boot-intro", super::boot_intro::save),
     route!(Put, "/api/boot-intro/bios", super::boot_intro::upload_bios),
+    route!(Put, "/api/boot-intro/mask", super::boot_intro::upload_mask),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
     route!(Post, "/api/crypto/encrypt", crypto_encrypt),

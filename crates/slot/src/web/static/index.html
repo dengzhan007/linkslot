@@ -638,6 +638,20 @@
               <label for="webBootIntroVol">固定音量：<b class="mono" id="webBootIntroVolLabel">50%</b></label>
               <input id="webBootIntroVol" type="range" min="0" max="100" step="1" value="50">
             </div>
+            <div class="field">
+              <label for="webBootIntroMask">开机动画遮罩</label>
+              <select id="webBootIntroMask">
+                <option value="none">无遮罩（默认）</option>
+                <option value="follow_gba">跟随当前 GBA 遮罩</option>
+              </select>
+              <div class="actions" style="margin-top:8px">
+                <button class="btn" type="button" id="webBootMaskUpload">上传开机遮罩 (PNG)</button>
+                <input id="webBootMaskInput" type="file" accept="image/png,.png" hidden>
+              </div>
+              <p class="hint" id="webBootMaskHint">
+                可直接复用 <span class="mono">Overlay/GBA/</span> 里的现有遮罩，或单独上传带透明通道的 PNG 遮罩图（按屏幕原生分辨率实时叠加，保持清晰像素网格）。
+              </p>
+            </div>
           </div>
           <div class="actions">
             <button class="btn primary" type="submit" id="saveWebBootIntro">保存设置</button>

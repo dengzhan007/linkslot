@@ -8,14 +8,15 @@
 ## 2026-12-11（基于 v1.2.15：GBA BIOS 开机动画与 Web 设置页管理）
 
 * **新增 GBA BIOS 开机动画 + 音效（与静态开机 Logo 共存，零版权资源入库）**
-  * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`），在 Web 设置页「通用」中新增 **开机画面** 卡片：
+  * 新增 `crates/slot/src/boot_intro.rs` 与 Web API（`GET/POST /api/boot-intro`、`PUT /api/boot-intro/bios`、`PUT /api/boot-intro/mask`），在 Web 设置页「通用」中新增 **开机画面** 卡片：
     * **GBA BIOS 状态与上传**：自动检测 `BIOS/gba_bios.bin`（16 KB），未放置时明确提示并支持直接在页面内上传。
-    * **开机画面模式**：支持在「静态 Logo（默认）」与「GBA BIOS 开机动画」间自由切换；启用 GBA BIOS 模式时自动调用本机 `mGBA` 核心离线烘焙 155 帧 RLE RGB565 动画（`linkSlot/Metadata/gba_boot.anim`）与 16-bit 立体声 PCM 音频（`linkSlot/Metadata/gba_boot.wav`）。
+    * **开机画面模式**：支持在「静态 Logo（默认）」与「GBA BIOS 开机动画」间自由切换；启用 GBA BIOS 模式时自动调用本机 `mGBA` 核心离线烘焙 200 帧（~3.33 s，完整覆盖 Nintendo 字样与音效尾音）RLE RGB565 动画（`linkSlot/Metadata/gba_boot.anim`）与 48 kHz 16-bit 立体声 PCM 音频（`linkSlot/Metadata/gba_boot.wav`）。
     * **Nintendo 字样开关**：支持「带 Nintendo 字样（插卡效果，默认）」与「不带 Nintendo 字样（空槽效果）」。
     * **开机音效音量**：支持「跟随上次关机前系统音量（默认，读取 `slot.state` 中的 `volume`/`muted`）」或「手动固定音量（0–100% 滑块，默认 50%）」。
+    * **实时屏幕原生遮罩**：支持「无遮罩（默认）」、「跟随当前 GBA 遮罩」、直接复用 `Overlay/GBA/*.png` 现有遮罩，或单独上传自定义 PNG 遮罩（`linkSlot/Config/boot_intro_mask.png`）；保存或上传时按设备屏幕原生分辨率预编译为 `linkSlot/Metadata/gba_boot.mask`（`SBMK` v1），由 BaseOS 播放器逐像素实时合成，像素网格与边框保持锐利。
   * **纯黑 U-Boot 过渡与无缝交接（`bootlogo.rs` / `device_app.rs` / `audio/alsa.rs`）**
     * 开启 GBA BIOS 模式时自动将 `boot-resource` 分区 `bootlogo.bmp` 切为纯黑画面（贴近 GBA 真机上电黑屏后亮起白底动画的表现），切回静态 Logo 时自动恢复原有开机图。
-    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 跳过静态 Splash 并等待动画/音效结束后无缝上屏主界面首帧与打开 ALSA 音频，Fast-Resume 续玩同样播放开机动画；同时修复开启网络服务器弹出 IP 窗口后长按电源键时电源菜单被遮挡的问题（电源菜单与关机界面始终置于最顶层）。
+    * 配合 BaseOS `/usr/sbin/baseos-boot-anim` 与 `/run/boot-anim.running` 锁文件，动画播放期间 `linkslot` 后台并行初始化并在等待前记录动画状态，彻底跳过旧静态 `bootlogo` Splash 避免结尾闪屏，待动画与音效完整结束后直接上屏主界面或 Fast-Resume 游戏；同时修复开启网络服务器弹出 IP 窗口后长按电源键时电源菜单被遮挡的问题（电源菜单与关机界面始终置于最顶层）。
 
 ---
 
