@@ -1,7 +1,19 @@
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static START: OnceLock<Instant> = OnceLock::new();
+
+/// Boot marks are buffered until the first UI frame is on screen.
+///
+/// Every `eprintln!` is a small write to `slot.log` on the SD card.  During the
+/// font/EGL/scan burst those writes block for tens to hundreds of milliseconds,
+/// so the instrumentation was slowing down the very phase it measured (dev-008
+/// showed the marks costing ~30–150 ms each).  The buffer is flushed once, in
+/// order, right before the `first ui frame` line; later marks print directly.
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FLUSHED: AtomicBool = AtomicBool::new(false);
+const FLUSH_PHASE: &str = "first ui frame";
 
 /// Milliseconds since the frontend process started.  This is the number that
 /// matters for app work, but it is not comparable with the launcher's lines.
@@ -26,21 +38,43 @@ fn uptime_s() -> f64 {
 }
 
 pub fn mark(phase: &str) {
-    eprintln!(
+    let line = format!(
         "slot: boot: {phase} at {:.1} ms (uptime {:.2}s)",
         ms(),
         uptime_s()
     );
+    if FLUSHED.load(Ordering::Relaxed) {
+        eprintln!("{line}");
+        return;
+    }
+    let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+    if FLUSHED.load(Ordering::Relaxed) {
+        drop(pending);
+        eprintln!("{line}");
+        return;
+    }
+    pending.push(line);
+    if phase == FLUSH_PHASE {
+        FLUSHED.store(true, Ordering::Relaxed);
+        let mut text = String::with_capacity(pending.len() * 64);
+        for line in pending.iter() {
+            text.push_str(line);
+            text.push('\n');
+        }
+        pending.clear();
+        drop(pending);
+        eprint!("{text}");
+    }
 }
 
 /// Stamp the running binary into the log once at start-up: the card's
-/// ersion.json describes the package that was copied, not which build is
+/// version.json describes the package that was copied, not which build is
 /// actually executing, and a report that only has the package version has
 /// already cost one round of guessing.
 pub fn mark_version() {
     eprintln!(
         "slot: version: linkslot {} ({})",
         env!("CARGO_PKG_VERSION"),
-        option_env!("GIT_COMMIT").unwrap_or("no git stamp")
+        option_env!("SLOT_GIT_HASH").unwrap_or("no git stamp")
     );
 }

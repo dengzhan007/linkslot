@@ -15,6 +15,11 @@
 //! connect: same as status after delegating to linkslot-net.sh up
 //! ```
 //!
+//! `wpa_cli` prints an SSID through `wpa_ssid_txt()`, which escapes every
+//! non-ASCII byte as `\xHH`.  [`parse_status`] and [`parse_scan`] decode that
+//! form, so a Chinese SSID reaches the UI (and the next `wpa.conf`) as the
+//! real name instead of `\xe4\xb8\xad...`.
+//!
 //! Every child process is bounded: status/scan/radio get 20 s and connect
 //! 60 s (the second `status` probe after connect gets its own status budget).
 //! A timeout or [`WifiJob::cancel`] kills the child and reports a Chinese
@@ -509,6 +514,92 @@ pub(crate) fn parse_stderr_summary(stderr: &str) -> String {
     summary
 }
 
+/// Decode the printable form `wpa_supplicant` prints for an SSID.
+///
+/// The control interface (`wpa_cli status` / `scan_results`) runs the SSID
+/// through `wpa_ssid_txt()`, which keeps printable ASCII and escapes every
+/// other byte as `\xHH` (plus `\\`, `\"`, `\n`, `\r`, `\t`, `\e`).  Without
+/// this step a Chinese SSID would reach the UI — and the `wpa.conf` written on
+/// the next connect — as `\xe4\xb8\xad...`, so the device would not recognise
+/// the network it just scanned.
+///
+/// SSIDs are byte strings: a UTF-8 name (Chinese included) decodes back to the
+/// original bytes.  A name that is not valid UTF-8 is left in its escaped
+/// form, which is still representable in the UI and config.
+pub(crate) fn decode_wpa_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        let Some(&kind) = bytes.get(i + 1) else {
+            out.push(b'\\');
+            break;
+        };
+        match kind {
+            b'\\' => {
+                out.push(b'\\');
+                i += 2;
+            }
+            b'"' => {
+                out.push(b'"');
+                i += 2;
+            }
+            b'n' => {
+                out.push(b'\n');
+                i += 2;
+            }
+            b'r' => {
+                out.push(b'\r');
+                i += 2;
+            }
+            b't' => {
+                out.push(b'\t');
+                i += 2;
+            }
+            b'e' => {
+                out.push(0x1b);
+                i += 2;
+            }
+            b'x' => {
+                // printf_decode() accepts one or two hex digits.
+                let mut j = i + 2;
+                let mut value = 0u8;
+                let mut digits = 0;
+                while digits < 2 {
+                    let Some(digit) = bytes.get(j).and_then(|byte| (*byte as char).to_digit(16))
+                    else {
+                        break;
+                    };
+                    value = value.wrapping_mul(16).wrapping_add(digit as u8);
+                    j += 1;
+                    digits += 1;
+                }
+                if digits == 0 {
+                    // A bare `\x` is dropped, exactly like printf_decode().
+                    i += 2;
+                } else {
+                    out.push(value);
+                    i = j;
+                }
+            }
+            _ => {
+                // printf_decode() drops the backslash and keeps the character.
+                out.push(kind);
+                i += 2;
+            }
+        }
+    }
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => text.to_string(),
+    }
+}
+
 /// Parse the `status` contract.  Connected without an IPv4 address is an
 /// error: the UI must not show "connected" for a link that cannot sync.
 pub(crate) fn parse_status(stdout: &str) -> Result<WifiStatus, String> {
@@ -527,7 +618,7 @@ pub(crate) fn parse_status(stdout: &str) -> Result<WifiStatus, String> {
                 "disconnected" => connected = Some(false),
                 _ => return Err(format!("Wi-Fi 状态输出无效：state={value}")),
             },
-            "ssid" => ssid = value.to_string(),
+            "ssid" => ssid = decode_wpa_text(value),
             "ip" => ip = value.to_string(),
             _ => {}
         }
@@ -566,7 +657,7 @@ pub(crate) fn parse_scan(stdout: &str) -> Result<Vec<WifiNetwork>, String> {
         };
         let secured = matches!(secured.trim(), "1" | "true" | "yes");
         networks.push(WifiNetwork {
-            ssid: ssid.to_string(),
+            ssid: decode_wpa_text(ssid),
             signal,
             secured,
         });
@@ -614,6 +705,49 @@ mod parse_tests {
         assert!(parse_status("garbage without state").is_err());
         assert!(parse_status("state=connected\nssid=home\n").is_err());
         assert!(parse_status("state=connecting").is_err());
+    }
+
+    #[test]
+    fn a_chinese_ssid_is_decoded_from_the_wpa_escapes() {
+        // wpa_supplicant prints 中文 as \xe4\xb8\xad\xe6\x96\x87.
+        assert_eq!(
+            parse_status("state=connected\nssid=\\xe4\\xb8\\xad\\xe6\\x96\\x87\nip=192.168.1.5\n")
+                .unwrap(),
+            WifiStatus::Connected {
+                ssid: "中文".to_string(),
+                ip: "192.168.1.5".to_string(),
+            }
+        );
+        let networks = parse_scan("\\xe4\\xb8\\xad\\xe6\\x96\\x87\t-45\t1\n").unwrap();
+        assert_eq!(
+            networks,
+            vec![WifiNetwork {
+                ssid: "中文".to_string(),
+                signal: -45,
+                secured: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn the_control_interface_escapes_decode_like_wpa_supplicant() {
+        assert_eq!(decode_wpa_text("Home 5G"), "Home 5G");
+        assert_eq!(decode_wpa_text(r"\\"), "\\");
+        assert_eq!(decode_wpa_text(r#"a\"b"#), "a\"b");
+        assert_eq!(decode_wpa_text(r"a\nb\tc\rd"), "a\nb\tc\rd");
+        assert_eq!(decode_wpa_text(r"\e"), "\u{1b}");
+        assert_eq!(decode_wpa_text(r"\x41"), "A");
+        assert_eq!(decode_wpa_text(r"\x9"), "\t");
+        // A lone `\x` and an unknown escape follow printf_decode().
+        assert_eq!(decode_wpa_text(r"\xzz"), "zz");
+        assert_eq!(decode_wpa_text(r"\q"), "q");
+        assert_eq!(decode_wpa_text("x\\"), "x\\");
+        // Bytes that do not form UTF-8 stay in the escaped form.
+        assert_eq!(decode_wpa_text(r"\xff"), r"\xff");
+        assert_eq!(
+            decode_wpa_text(r"Home \xe4\xb8\xad\xe6\x96\x87 5G"),
+            "Home 中文 5G"
+        );
     }
 
     #[test]

@@ -15,6 +15,11 @@
 #   --legacy           转发到旧脚本 build/aarch64-linux.sh
 #
 # 环境变量：DOCKER_IMAGE / DOCKER_PLATFORM / JOBS / REGISTRY
+#
+# 包名：DEV 分支出包不加版本号，用 dev 小版本号：
+#   linkslot-v<Cargo.toml 版本>-dev-<三位>-h700.zip（例如 linkslot-v1.2.14-dev-001-h700.zip）
+#   NNN 记在 dist/dev-build.txt（"<版本> <构建号>"），同一基础版本内递增，版本变化时重置为 001；
+#   其它分支仍出 linkslot-v<版本>-h700.zip。新语义版本只由 test 分支构建。
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -38,6 +43,8 @@ export SLOT_BUILD_DATE
 if command -v git >/dev/null 2>&1; then
 	SLOT_GIT_HASH=${SLOT_GIT_HASH:-$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)}
 	[ -n "${SLOT_GIT_HASH:-}" ] && export SLOT_GIT_HASH
+	SLOT_GIT_BRANCH=${SLOT_GIT_BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)}
+	[ -n "${SLOT_GIT_BRANCH:-}" ] && export SLOT_GIT_BRANCH
 fi
 
 say() { printf '==> %s\n' "$*"; }
@@ -104,8 +111,8 @@ if [ "$TARGET" = host ]; then
 	command -v cargo >/dev/null 2>&1 || die "找不到 cargo"
 	say "构建桌面版 slot"
 	run cargo build --release -p slot
-	say "构建桌面版 linkSlot（默认特性，无 TLS/Lua）"
-	run cargo build -p linkslot
+	say "构建桌面版 linksave-ext（扩展：mods / 成就 / 时长）"
+	run cargo build -p linksave-ext
 	say "完成：target/release/slot.exe（或 slot）"
 	exit 0
 fi
@@ -129,30 +136,62 @@ if [ "$NATIVE" = 1 ] && command -v ldd >/dev/null 2>&1; then
 fi
 
 if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
-	container="docker run --rm --platform $DOCKER_PLATFORM \
- -v $ROOT:/src -w /src \
- -v linkslot-cargo-registry:/usr/local/cargo/registry \
- -v linkslot-cargo-git:/usr/local/cargo/git \
- -v linkslot-rustup:/usr/local/rustup \
- -e CARGO_HOME=/usr/local/cargo \
- $DOCKER_IMAGE \
- sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot"
+	# The engine comes from outside the repo on this host, so both the binary
+	# and (optionally) the LinkSave checkout are mounted into the container and
+	# pointed at with container paths.  Without this the inner build would die
+	# at "必须设置 LINKSAVE_SRC 或 LINKSAVE_BIN".
 	if [ "$DRY" = 1 ]; then
-		say "非 aarch64 Linux 主机，将在容器中构建："
-		printf '  %s\n' "$container"
+		say "非 aarch64 Linux 主机，将在容器中构建（引擎只读挂载传入）："
+		printf '  docker run --rm --platform %s -v %s:/src -w /src ... %s \\\n' \
+			"$DOCKER_PLATFORM" "$ROOT" "$DOCKER_IMAGE"
+		printf '    sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot\n'
+		if [ -n "${LINKSAVE_BIN:-}" ]; then
+			printf '  引擎挂载：-v %s:/linksave-bin:ro -e LINKSAVE_BIN=/linksave-bin\n' "$LINKSAVE_BIN"
+		elif [ -n "${LINKSAVE_SRC:-}" ]; then
+			printf '  源码挂载：-v %s:/linksave-src -e LINKSAVE_SRC=/linksave-src\n' "$LINKSAVE_SRC"
+		fi
 		exit 0
 	fi
 	command -v docker >/dev/null 2>&1 ||
 		die "当前主机不能原生构建 aarch64，且找不到 docker。请安装 Docker（支持 linux/arm64）或在 glibc ≤2.31 的 aarch64 Linux 上运行。"
 	say "在 $DOCKER_IMAGE ($DOCKER_PLATFORM) 容器中构建"
-	docker run --rm --platform "$DOCKER_PLATFORM" \
-		-v "$ROOT:/src" -w /src \
+	# MSYS / Git Bash rewrite container-internal paths such as `-w /src` into
+	# host paths before docker sees them (the error reads "working directory
+	# 'C:/.../msys2/src' is invalid").  Hand docker Windows paths and disable the
+	# rewriting for this one call.
+	conv_root=$ROOT
+	conv_link_bin=${LINKSAVE_BIN:-}
+	conv_link_src=${LINKSAVE_SRC:-}
+	if command -v cygpath >/dev/null 2>&1; then
+		conv_root=$(cygpath -w "$ROOT")
+		[ -n "$conv_link_bin" ] && conv_link_bin=$(cygpath -w "$conv_link_bin")
+		[ -n "$conv_link_src" ] && conv_link_src=$(cygpath -w "$conv_link_src")
+		MSYS2_ARG_CONV_EXCL='*'
+		MSYS_NO_PATHCONV=1
+		export MSYS2_ARG_CONV_EXCL MSYS_NO_PATHCONV
+	fi
+	set -- docker run --rm --platform "$DOCKER_PLATFORM" \
+		-v "$conv_root:/src" -w /src \
 		-v linkslot-cargo-registry:/usr/local/cargo/registry \
 		-v linkslot-cargo-git:/usr/local/cargo/git \
 		-v linkslot-rustup:/usr/local/rustup \
-		-e CARGO_HOME=/usr/local/cargo \
-		"$DOCKER_IMAGE" \
-		sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot ||
+		-e CARGO_HOME=/usr/local/cargo
+	if [ -n "$conv_link_bin" ]; then
+		set -- "$@" -v "$conv_link_bin:/linksave-bin:ro" -e LINKSAVE_BIN=/linksave-bin
+	elif [ -n "$conv_link_src" ]; then
+		set -- "$@" -v "$conv_link_src:/linksave-src" -e LINKSAVE_SRC=/linksave-src
+	fi
+	if [ -n "${SLOT_GIT_HASH:-}" ]; then
+		set -- "$@" -e "SLOT_GIT_HASH=$SLOT_GIT_HASH"
+	fi
+	if [ -n "${SLOT_GIT_BRANCH:-}" ]; then
+		set -- "$@" -e "SLOT_GIT_BRANCH=$SLOT_GIT_BRANCH"
+	fi
+	if [ -n "${SLOT_BUILD_DATE:-}" ]; then
+		set -- "$@" -e "SLOT_BUILD_DATE=$SLOT_BUILD_DATE"
+	fi
+	set -- "$@" "$DOCKER_IMAGE" sh build/dist.sh h700 --in-container --out /src/artifacts/linkslot
+	"$@" ||
 		die "容器构建失败（exec format error 时先装 binfmt：docker run --privileged --rm tonistiigi/binfmt --install arm64）"
 	exit 0
 fi
@@ -168,9 +207,47 @@ say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
 
-say "2/6 构建 linkSlot CLI（tls-rustls + mods）"
-cargo_build --profile linkslot --target-dir "$BUILD" -p linkslot --features tls-rustls,mods
-[ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linkSlot" ] || die "缺少 $BUILD/linkslot/linkSlot"
+say "2/6 准备 linkSlot CLI（LinkSave）"
+# 二进制来源（阶段 A）：
+#   1) LINKSAVE_SRC=/path/LinkSave  → 从 LinkSave 源码构建（推荐）
+#   2) LINKSAVE_BIN=/path/linksave  → 直接用预编译的 aarch64 二进制
+#   3) 都未设置                      → 直接失败
+SYNC_BIN=""
+if [ -n "${LINKSAVE_SRC:-}" ]; then
+	[ -f "$LINKSAVE_SRC/Cargo.toml" ] || die "LINKSAVE_SRC 不是 LinkSave 仓库：$LINKSAVE_SRC"
+	cargo_build --manifest-path "$LINKSAVE_SRC/Cargo.toml" --profile linkslot \
+		--target-dir "$BUILD/linksave" --features tls-rustls
+	SYNC_BIN="$BUILD/linksave/linkslot/linksave"
+	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "缺少 $SYNC_BIN"
+elif [ -n "${LINKSAVE_BIN:-}" ]; then
+	SYNC_BIN="$LINKSAVE_BIN"
+	[ "$DRY" = 1 ] || [ -f "$SYNC_BIN" ] || die "找不到 LinkSave 二进制：$SYNC_BIN"
+else
+	die "必须设置 LINKSAVE_SRC（LinkSave 源码目录）或 LINKSAVE_BIN（预编译 linksave 二进制）"
+fi
+
+# 0.0.3 起引擎才有 `--profile` / `--data-dir`，本版前端每个云同步调用都带这两个
+# 参数；旧引擎会当成未知参数直接失败（见 doc/linksave-0.0.3-upgrade-checklist.md）。
+# 这里只能在二进制里查字符串（aarch64 产物未必能在构建机上执行）。
+if [ "$DRY" = 0 ]; then
+	grep -qa -- '--data-dir' "$SYNC_BIN" ||
+		die "同步引擎不含 --data-dir（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
+	grep -qa -- '--profile' "$SYNC_BIN" ||
+		die "同步引擎不含 --profile（需要 LinkSave ≥ 0.0.3）：$SYNC_BIN"
+	# 0.0.4 起 `kind = "http"` 走自建 linksave-server；旧引擎会把它当未知
+	# 类型拒绝（配置错误）。缺特性只提示、不阻断：WebDAV 仍可正常同步。
+	grep -qa -- 'http-backend' "$SYNC_BIN" ||
+		warn "同步引擎不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在卡上不可用"
+	# 0.0.6 起即时存档按「核心构建」分云端 lane；缺 state-format 时前端会
+	# 回退到引擎默认的私有 lane（同 profile 设备共享），同步仍可用。
+	grep -qa -- 'state-format' "$SYNC_BIN" ||
+		warn "同步引擎不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane"
+fi
+
+
+say "2b/6 构建 linksave-ext（扩展：成就 / 游戏时长）"
+cargo_build --profile linkslot --target-dir "$BUILD" -p linksave-ext --features tls-rustls
+[ "$DRY" = 1 ] || [ -f "$BUILD/linkslot/linksave-ext" ] || die "缺少 $BUILD/linkslot/linksave-ext"
 
 say "3/6 取/编模拟器核心"
 if [ "$NO_CORES" = 1 ]; then
@@ -191,14 +268,23 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
-run cp "$BUILD/linkslot/linkSlot" "$OUT/System/linkSlot/bin/linkslot_sync"
+run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
+run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
+# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
+run mkdir -p "$OUT/System/linkSlot/assets/fonts"
+run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
+	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
 run cp "$ROOT/card/Wallpapers/README.txt" "$OUT/Wallpapers/README.txt"
 run cp "$ROOT/card/linkSlot/mods/README.txt" "$OUT/linkSlot/mods/README.txt"
 run cp "$ROOT/README-ZH-CN.md" "$OUT/README-ZH-CN.md"
+# 水版更新日志随卡分发，方便用户直接看这一版改了什么。
+for f in "$ROOT"/CHANGELOG-WATER-*.md; do
+	[ -e "$f" ] && run cp "$f" "$OUT/$(basename "$f")"
+done
 run mkdir -p "$OUT/System/linkSlot/licenses"
 run cp -R "$ROOT/licenses/." "$OUT/System/linkSlot/licenses/"
 run cp "$ROOT/LICENSE" "$OUT/System/linkSlot/licenses/slot-GPL-3.0.txt"
@@ -249,15 +335,27 @@ for p in "$ROOT"/cores/mgba/*.patch; do [ -e "$p" ] && run cp "$p" "$OUT/System/
 [ -f "$ROOT/vendor/mgba_libretro.so.meta" ] && run cp "$ROOT/vendor/mgba_libretro.so.meta" "$OUT/System/linkSlot/licenses/mgba-$(grep '^commit=' "$ROOT/vendor/mgba_libretro.so.meta" | cut -d= -f2).meta"
 
 say "5/6 生成 version.json"
+VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
+[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
+DEV_NO=
+DEV_TAG=
+DEV_FILE="$ROOT/dist/dev-build.txt"
+if [ "${SLOT_GIT_BRANCH:-}" = "DEV" ]; then
+	# DEV 分支不加语义版本：同一基础版本内 001、002…，版本一变回到 001。
+	DEV_NO=$(sh "$ROOT/build/dev_build_no.sh" "$DEV_FILE" "$VERSION")
+	DEV_TAG=$(printf 'dev-%03d' "$DEV_NO")
+fi
 if [ "$DRY" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	[ -n "$VERSION" ] || die "无法从 Cargo.toml 读取 workspace 版本"
-	run python3 "$ROOT/build/version_json.py" \
+	set -- python3 "$ROOT/build/version_json.py" \
 		--dir "$OUT" \
 		--version "$VERSION" \
 		--commit "${SLOT_GIT_HASH:-unknown}" \
 		--upstream "slot-1.6.0" \
 		--build-date "$SLOT_BUILD_DATE"
+	if [ -n "$DEV_TAG" ]; then
+		set -- "$@" --dev "$DEV_TAG"
+	fi
+	run "$@"
 fi
 
 say "6/6 校验与打包"
@@ -267,8 +365,17 @@ else
 	run sh "$ROOT/build/verify.sh" "$OUT"
 fi
 if [ "$NO_PACKAGE" = 0 ]; then
-	VERSION=${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' "$ROOT/Cargo.toml")}
-	run python3 "$ROOT/build/package.py" --dir "$OUT" --out "$ROOT/artifacts/linkslot-v$VERSION-h700.zip"
+	if [ -n "$DEV_TAG" ]; then
+		PACKAGE="$ROOT/artifacts/linkslot-v$VERSION-$DEV_TAG-h700.zip"
+		say "DEV 构建：基础版本 $VERSION · $DEV_TAG"
+	else
+		PACKAGE="$ROOT/artifacts/linkslot-v$VERSION-h700.zip"
+	fi
+	run python3 "$ROOT/build/package.py" --dir "$OUT" --out "$PACKAGE"
+	if [ -n "$DEV_NO" ] && [ "$DRY" = 0 ]; then
+		mkdir -p "$ROOT/dist"
+		printf '%s %s\n' "$VERSION" "$DEV_NO" >"$DEV_FILE"
+	fi
 fi
 
 say "完成：$OUT"

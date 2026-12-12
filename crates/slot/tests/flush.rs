@@ -97,9 +97,8 @@ fn opening_the_menu_flushes_and_the_choice_powers_off() {
         "durable before the user has read a single row"
     );
 
-    a.apply(Action::GbaDown(Btn::Down));
     a.apply(Action::GbaDown(Btn::A));
-    assert!(a.powering_off(), "Power Off is the second row");
+    assert!(a.powering_off(), "Power Off is the default row");
     assert_eq!(
         read_slot_state(d.path()).cart,
         Some("Emerald".into()),
@@ -114,7 +113,11 @@ fn a_release_after_the_hold_does_nothing_on_its_own() {
     a.apply(Action::PowerHold);
     a.apply(Action::PowerOff);
     assert!(!a.powering_off());
-    assert_eq!(a.power_menu(), Some(0), "and leaves the menu up");
+    assert_eq!(
+        a.power_menu(),
+        Some(slot_ui::PowerChoice::PowerOff.index()),
+        "and leaves the menu up"
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ build/
 ├─ modpack.py        # 把 mods/<id>/ 打成可分发的 mod ZIP（顶层 mods/<id>/）
 ├─ pack_lsp.py       # 把可选核心打成 .lsp 扩展包（Web 关于页上传安装）
 │                     # 成就包用独立工具 linkslot_tool（linkslot-ra）生成
+├─ dev_build_no.sh    # DEV 分支构建号（dist/dev-build.txt；同版本内递增，换版本重置）
 ├─ manifest.py       # 读取 manifest/cores.toml（无第三方依赖）
 ├─ skeleton.txt      # 卡目录骨架（由 gen-skeleton.py 从 root.rs DIRS 生成）
 ├─ container/        # 构建镜像 Dockerfile
@@ -93,6 +94,13 @@ sh build/verify.sh artifacts/linkslot --release
 python3 build/package.py --dir artifacts/linkslot --out artifacts/linkslot-v1.0.0-h700.zip
 ```
 
+包名按当前 git 分支自动决定：
+
+- **DEV 分支**：不升语义版本，出 `artifacts/linkslot-v<Cargo.toml 版本>-dev-<NNN>-h700.zip`，例如 `linkslot-v1.2.14-dev-001-h700.zip`。NNN 存在 `dist/dev-build.txt`（格式 `<版本> <构建号>`），同一基础版本内递增 001、002…，基础版本一变就重置为 001。
+- **test 分支**：发布版本由 test 分支构建（patch +1），出 `linkslot-v<版本>-h700.zip`。
+- 其它分支/游离 HEAD：仍出 `linkslot-v<版本>-h700.zip`。
+- DEV 包的 `linkSlot/version.json` 会多一个 `"dev": "dev-001"` 字段（正式包没有），便于在卡上核对是哪个 DEV 构建。
+
 ## 产物
 
 ```
@@ -109,7 +117,8 @@ artifacts/linkslot/
 │  └─ linkSlot/
 │     ├─ bin/
 │     │  ├─ linkslot        # 前端主程序（aarch64）
-│     │  ├─ linkslot_sync   # 云同步 CLI（TLS + Lua）
+│     │  ├─ linksave        # 云同步引擎（LinkSave）
+│     │  ├─ linksave_ext    # 扩展（mods / 成就 / 时长）
 │     │  └─ fsck.exfat
 │     ├─ shell/             # 全部 .sh（launch.sh、linkslot.sh、slot-wifi.sh…）
 │     ├─ cores/<核心>/      # 每个核心一个目录（mgba、gpsp、snes9x…）

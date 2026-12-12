@@ -93,7 +93,7 @@ pub const GBA: Machine = Machine {
     id: MachineId("GBA"),
     dir: "GBA",
     name: "Game Boy Advance",
-    rom_ext: &["gba"],
+    rom_ext: &["gba", "zip"],
     canvas: (240, 160),
     picture: (240, 160),
     cores: &["mgba", "gpsp"],
@@ -113,7 +113,7 @@ pub const GB: Machine = Machine {
     id: MachineId("GB"),
     dir: "GB",
     name: "Game Boy",
-    rom_ext: &["gb", "gbc"],
+    rom_ext: &["gb", "gbc", "zip"],
     canvas: (240, 160),
     picture: (160, 144),
     cores: &["mgba"],
@@ -133,7 +133,7 @@ pub const GBC: Machine = Machine {
     id: MachineId("GBC"),
     dir: "GBC",
     name: "Game Boy Color",
-    rom_ext: &["gb", "gbc"],
+    rom_ext: &["gb", "gbc", "zip"],
     canvas: (240, 160),
     picture: (160, 144),
     cores: &["mgba"],
@@ -153,7 +153,7 @@ pub const FC: Machine = Machine {
     id: MachineId("FC"),
     dir: "FC",
     name: "Famicom",
-    rom_ext: &["nes"],
+    rom_ext: &["nes", "zip"],
     canvas: (256, 224),
     picture: (256, 224),
     cores: &["fceumm"],
@@ -173,7 +173,7 @@ pub const SFC: Machine = Machine {
     id: MachineId("SFC"),
     dir: "SFC",
     name: "Super Famicom",
-    rom_ext: &["sfc", "smc", "fig"],
+    rom_ext: &["sfc", "smc", "fig", "zip"],
     canvas: (256, 224),
     picture: (256, 224),
     cores: &["snes9x", "supafaust"],
@@ -193,7 +193,7 @@ pub const MD: Machine = Machine {
     id: MachineId("MD"),
     dir: "MD",
     name: "Mega Drive",
-    rom_ext: &["md", "gen", "smd", "bin"],
+    rom_ext: &["md", "gen", "smd", "bin", "zip"],
     canvas: (320, 224),
     picture: (320, 224),
     cores: &["genesis_plus_gx"],
@@ -219,7 +219,12 @@ pub const ARCADE: Machine = Machine {
     dir: "Arcade",
     name: "Arcade",
     rom_ext: &["zip"],
-    canvas: (384, 224),
+    // 柜子画布要装得下最宽的板子：PGM（三国战记那类）是 448×224，Irem M92
+    // （海底大战争）是 384×240，CPS 是 384×224。画布比板子窄时 wrapper 会按
+    // 画布宽度把帧切掉（右边直接没了），所以这里取 512×256 留足余量。
+    // 板子比画布小的时候 wrapper 会居中补黑，`App::arcade_source_rect` 再按
+    // 核心上报的真实尺寸把补边裁回去。
+    canvas: (512, 256),
     // PCB 贴纸的尺寸；Phase 4 换成街机柜子的画面框。
     picture: (240, 163),
     cores: &["fbneo"],
@@ -329,6 +334,21 @@ impl Platform {
         self.machine().canvas
     }
 
+    /// X / Y 是不是 A / B 的「连发」别名。
+    ///
+    /// 只有 FC / GBA / GB / GBC 这么做：它们的原机没有这么些键，前端就拿
+    /// X/Y 当连发用。街机 / NeoGeo 的四键、MD 的六键、SFC 的 X/Y 都是真按键，
+    /// 必须原样交给核心——否则第三、四个键（NeoGeo 的 C/D）会完全按不出来。
+    ///
+    /// 写成穷举 `match` 而不是 `matches!`：多一个机种时编译器会逼着表态，
+    /// 而不是悄悄落进"不是连发/是连发"的默认里。
+    pub fn xy_is_turbo(self) -> bool {
+        match self {
+            Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Fc => true,
+            Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo => false,
+        }
+    }
+
     pub fn accepts(self, path: &Path) -> bool {
         path.extension()
             .and_then(|e| e.to_str())
@@ -366,4 +386,109 @@ pub fn all_rom_ext() -> impl Iterator<Item = &'static str> {
         }
     }
     seen.into_iter()
+}
+
+/// H700 CPU 性能档位。序列化键：`eco` / `balanced` / `performance` / `max`。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuPerformanceMode {
+    #[default]
+    Eco,
+    Balanced,
+    Performance,
+    Max,
+}
+
+impl CpuPerformanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "eco" => Some(Self::Eco),
+            "balanced" => Some(Self::Balanced),
+            "performance" => Some(Self::Performance),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+/// 未显式锁定性能模式时，按平台 + 当前核心推导默认档位。
+/// GBA 特意按核心区分：mGBA 用 Performance，gpSP/armGBA 等轻量核心用 Balanced。
+pub fn default_performance_for(platform: Platform, core_id: &str) -> CpuPerformanceMode {
+    match platform {
+        Platform::Gb | Platform::Gbc | Platform::Fc => CpuPerformanceMode::Eco,
+        Platform::Gba => {
+            if core_id.eq_ignore_ascii_case("mgba") {
+                CpuPerformanceMode::Performance
+            } else {
+                CpuPerformanceMode::Balanced
+            }
+        }
+        Platform::Md | Platform::Sfc | Platform::Neogeo => CpuPerformanceMode::Balanced,
+        Platform::Arcade => CpuPerformanceMode::Performance,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gba_default_follows_active_core() {
+        assert_eq!(
+            default_performance_for(Platform::Gba, "mgba"),
+            CpuPerformanceMode::Performance
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "gpsp"),
+            CpuPerformanceMode::Balanced
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "armgba"),
+            CpuPerformanceMode::Balanced
+        );
+        assert_eq!(
+            default_performance_for(Platform::Gba, "unknown_light"),
+            CpuPerformanceMode::Balanced
+        );
+    }
+
+    #[test]
+    fn platform_defaults() {
+        for p in [Platform::Gb, Platform::Gbc, Platform::Fc] {
+            assert_eq!(default_performance_for(p, "any"), CpuPerformanceMode::Eco);
+        }
+        for p in [Platform::Md, Platform::Sfc, Platform::Neogeo] {
+            assert_eq!(
+                default_performance_for(p, "any"),
+                CpuPerformanceMode::Balanced
+            );
+        }
+        assert_eq!(
+            default_performance_for(Platform::Arcade, "fbneo"),
+            CpuPerformanceMode::Performance
+        );
+    }
+
+    #[test]
+    fn mode_keys_roundtrip() {
+        for mode in [
+            CpuPerformanceMode::Eco,
+            CpuPerformanceMode::Balanced,
+            CpuPerformanceMode::Performance,
+            CpuPerformanceMode::Max,
+        ] {
+            assert_eq!(CpuPerformanceMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(CpuPerformanceMode::parse("ECO"), Some(CpuPerformanceMode::Eco));
+        assert_eq!(CpuPerformanceMode::parse("bogus"), None);
+    }
 }

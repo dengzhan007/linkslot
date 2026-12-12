@@ -4,9 +4,9 @@
 //!
 //! The app owns the list; this module only rasterises the snapshot.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use slot_gfx::{OUT_H, OUT_W};
 
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
@@ -36,13 +36,31 @@ pub struct ModsMenuView<'a> {
 }
 
 const SIDE: f32 = 24.0;
-const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
+fn card_w() -> f32 {
+    out_w() as f32 - 2.0 * SIDE
+}
 const LIST_TOP: f32 = 96.0;
+
+fn list_top() -> f32 {
+    LIST_TOP
+}
+
+fn error_top() -> f32 {
+    list_top() + visible_rows() as f32 * (ROW_H + ROW_GAP) + 1.0
+}
 const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;
+/// Wide 上一屏的 mod 行数（方屏更多，见 [`visible_rows`]）。
 const MAX_ROWS: usize = 5;
-const ERROR_TOP: f32 = 402.0;
-const HINT_TOP: f32 = 434.0;
+/// 一屏能放下的 mod 行数：Wide 上沿用 5 行，方屏按可用高度（720×720 是 9 行）。
+pub fn visible_rows() -> usize {
+    let avail = hint_top() - 8.0 - list_top();
+    ((avail / (ROW_H + ROW_GAP)).floor() as usize).max(MAX_ROWS)
+}
+/// 页脚提示带顶边：Wide 上 434。
+fn hint_top() -> f32 {
+    out_h() as f32 - 46.0
+}
 const RAIL_W: f32 = 88.0;
 const RAIL_H: f32 = 30.0;
 const KNOB: f32 = 26.0;
@@ -53,7 +71,7 @@ fn accent() -> [u8; 4] {
 }
 
 pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, view.rows.len(), lang);
 
     if view.rows.is_empty() {
@@ -64,8 +82,8 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
         card_at(
             &mut face,
             SIDE,
-            LIST_TOP + 24.0,
-            CARD_W,
+            list_top() + 24.0,
+            card_w(),
             76.0,
             false,
         );
@@ -75,8 +93,8 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
             24.0,
             16.0,
             SIDE,
-            LIST_TOP + 24.0,
-            CARD_W,
+            list_top() + 24.0,
+            card_w(),
             76.0,
             colour,
         );
@@ -85,16 +103,17 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
     }
 
     let selected = view.selected.min(view.rows.len() - 1);
-    let max_offset = view.rows.len().saturating_sub(MAX_ROWS);
+    let visible = visible_rows();
+    let max_offset = view.rows.len().saturating_sub(visible);
     let start = view.offset.min(max_offset);
     for (index, row) in view
         .rows
         .iter()
         .enumerate()
         .skip(start)
-        .take(MAX_ROWS)
+        .take(visible)
     {
-        let y = LIST_TOP + (index - start) as f32 * (ROW_H + ROW_GAP);
+        let y = list_top() + (index - start) as f32 * (ROW_H + ROW_GAP);
         mod_row(&mut face, y, row, index == selected, lang);
     }
 
@@ -104,9 +123,9 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
             error,
             16.0,
             12.0,
-            CARD_W,
+            card_w(),
             SIDE,
-            ERROR_TOP,
+            error_top(),
             24.0,
             accent_ink(),
         );
@@ -116,7 +135,7 @@ pub fn mods_menu(view: &ModsMenuView<'_>, lang: Language) -> UndoFace {
 }
 
 fn heading(face: &mut UndoFace, count: usize, lang: Language) {
-    kb::fill(face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    kb::fill(face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     kb::draw_left(
         face,
         slot_i18n::t(lang, "device.app.mods.settings"),
@@ -139,7 +158,7 @@ fn heading(face: &mut UndoFace, count: usize, lang: Language) {
         14.0,
         12.0,
         140.0,
-        OUT_W as f32 - 32.0 - 140.0,
+        out_w() as f32 - 32.0 - 140.0,
         52.0,
         24.0,
         sw::ink_dim(),
@@ -150,8 +169,8 @@ fn hint(face: &mut UndoFace, lang: Language) {
     crate::plate::draw_hint_bar(
         face,
         SIDE,
-        HINT_TOP,
-        CARD_W,
+        hint_top(),
+        card_w(),
         &[
             (
                 crate::plate::HintCap::VerticalArrows,
@@ -181,7 +200,7 @@ fn card_at(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, selected: bool) 
 }
 
 fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, lang: Language) {
-    card_at(face, SIDE, y, CARD_W, ROW_H, selected);
+    card_at(face, SIDE, y, card_w(), ROW_H, selected);
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     let dim = if selected {
         [0x4a, 0x4a, 0x54]
@@ -193,7 +212,7 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
         row.name,
         21.0,
         15.0,
-        CARD_W - 170.0,
+        card_w() - 170.0,
         SIDE + 20.0,
         y + 3.0,
         28.0,
@@ -217,14 +236,14 @@ fn mod_row(face: &mut UndoFace, y: f32, row: &ModsMenuRow<'_>, selected: bool, l
         &status,
         14.0,
         12.0,
-        CARD_W - 170.0,
+        card_w() - 170.0,
         SIDE + 20.0,
         y + 31.0,
         18.0,
         status_colour,
     );
 
-    let rail_x = OUT_W as f32 - SIDE - 24.0 - RAIL_W;
+    let rail_x = out_w() as f32 - SIDE - 24.0 - RAIL_W;
     let rail_y = y + (ROW_H - RAIL_H) / 2.0;
     let track = if row.enabled { accent() } else { RAIL_OFF };
     sw::fill_round(face, rail_x, rail_y, RAIL_W, RAIL_H, RAIL_H / 2.0, track);
@@ -274,7 +293,7 @@ mod tests {
             error: None,
         };
         let face = mods_menu(&view, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         assert!(face.rgba.chunks(4).any(|p| p[0] > 48 && p[1] > 48));
 
         let other = ModsMenuView {
@@ -313,7 +332,28 @@ mod tests {
             error: Some("无法读取 mods 目录"),
         };
         let face = mods_menu(&empty, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
         assert!(face.rgba.chunks(4).any(|p| p[0] > 32));
+    }
+
+    /// 方屏上列表多放几行、错误行跟着列表走；Wide 的数值一个像素不动。
+    #[test]
+    fn the_list_grows_on_a_square_canvas() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(visible_rows(), 5);
+            assert!((error_top() - 402.0).abs() < 0.1, "{}", error_top());
+        });
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(visible_rows(), 9);
+            assert!(
+                error_top() + 24.0 <= hint_top(),
+                "the error line runs into the footer: {} > {}",
+                error_top() + 24.0,
+                hint_top()
+            );
+        });
+        with_canvas(Canvas::STANDARD, || assert_eq!(visible_rows(), 5));
     }
 }

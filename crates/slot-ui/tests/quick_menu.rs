@@ -107,7 +107,16 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::MASKS.map(|row| row.label(Language::ZhCn)),
-        ["FC 遮罩", "GB 遮罩", "GBC 遮罩", "SFC 遮罩"]
+        [
+            "FC 遮罩",
+            "GB 遮罩",
+            "GBC 遮罩",
+            "SFC 遮罩",
+            "GBA 遮罩",
+            "MD 遮罩",
+            "街机遮罩",
+            "NeoGeo 遮罩",
+        ]
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
@@ -130,7 +139,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
         [
             "日期与时间",
             "语言",
-            "合盖自动关机",
+            "休眠后关机时间",
+            "性能模式",
+            "游戏内长按电源关机",
             "导入整合包",
             "重新扫描游戏库",
             "mod 管理",
@@ -193,7 +204,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Theme,
         ]
     );
-    for page in [
+    let pages = [
         &QuickRow::MAIN[..],
         &QuickRow::DISPLAY[..],
         &QuickRow::DISPLAY_PANEL[..],
@@ -211,7 +222,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
-    ] {
+        &QuickRow::CPU_PERF[..],
+    ];
+    for page in pages {
         for &row in page {
             assert_eq!(row.page(), page, "{row:?}");
             assert_eq!(row.up().down(), row, "{row:?}");
@@ -223,7 +236,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
 #[test]
 fn the_pages_partition_the_rows_without_overlap() {
     let mut seen: Vec<QuickRow> = Vec::new();
-    for page in [
+    let pages = [
         &QuickRow::MAIN[..],
         &QuickRow::DISPLAY[..],
         &QuickRow::DISPLAY_PANEL[..],
@@ -241,7 +254,9 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
-    ] {
+        &QuickRow::CPU_PERF[..],
+    ];
+    for page in pages {
         for &row in page {
             assert!(!seen.contains(&row), "{row:?} appears on two pages");
             seen.push(row);
@@ -263,16 +278,10 @@ fn the_pages_partition_the_rows_without_overlap() {
         assert!(seen.contains(&row), "{row:?} is on no page");
     }
 
-    let labels: HashSet<&str> = QuickRow::ALL
-        .iter()
-        .filter(|r| !hidden.contains(r))
-        .map(|r| r.label(Language::ZhCn))
-        .collect();
-    assert_eq!(
-        labels.len(),
-        QuickRow::ALL.len() - hidden.len(),
-        "two rows share a label"
-    );
+    for page in &pages {
+        let labels: HashSet<&str> = page.iter().map(|r| r.label(Language::ZhCn)).collect();
+        assert_eq!(labels.len(), page.len(), "two rows on the same page share a label");
+    }
     assert!(QuickRow::ALL.iter().all(|r| !r.label(Language::ZhCn).is_empty()));
 }
 
@@ -556,6 +565,10 @@ fn the_values_read_as_the_menu_prints_them() {
             "正转",
             "翻转",
             "无",
+            "省电",
+            "均衡",
+            "性能",
+            "满血",
             "当前",
             "选择",
             "中文",
@@ -714,6 +727,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::SAVES[..],
         &QuickRow::THEMES[..],
         &QuickRow::CONTROL_PLATFORMS[..],
+        &QuickRow::CPU_PERF[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {

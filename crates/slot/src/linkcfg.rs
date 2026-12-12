@@ -1,8 +1,8 @@
 //! LinkSlot configuration editing for the on-device settings screens.
 //!
-//! The file is owned by the `linkSlot` CLI and lives at
-//! `<root>/linkSlot/Config/config.toml`; `crates/linkslot/src/config.rs` holds
-//! the canonical template and validation rules.  The device UI only edits a
+//! The file lives at `<root>/linkSlot/Config/config.toml` and is owned by this
+//! editor; LinkSave only reads it (its `[webdav]` section and the
+//! `storages.toml` sidecar are still supported).  The device UI only edits a
 //! handful of keys and must not re-serialize the whole document: comments,
 //! unknown sections and unknown keys belong to the user and survive every
 //! write.
@@ -18,11 +18,10 @@
 //! new password, but leaving [`WebdavEdit::password`] as `None` keeps the
 //! existing one.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "device")]
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use slot_store::atomic_write;
@@ -35,6 +34,15 @@ pub const CONFIG_REL: &str = "linkSlot/Config/config.toml";
 pub const STORAGES_REL: &str = "linkSlot/Config/storages.toml";
 pub const LOG_LEVEL_REL: &str = "linkSlot/Config/log_level.txt";
 pub const DEFAULT_STORAGE_ID: &str = "default";
+
+/// Cloud `layout.json` app name every linkSlot card must use.
+///
+/// LinkSave 0.0.3 reads it from `[webdav].app` (or the active `storages.toml`
+/// entry) and falls back to its neutral build default `linksave`.  A linkSlot
+/// card whose config predates that switch would therefore be refused by the
+/// engine ("云端 layout.json 属于其它应用") or push into a second, empty tree —
+/// so the key is written once on boot (`ensure_engine_defaults`).
+pub const LAYOUT_APP: &str = "linkSlot";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
@@ -322,18 +330,12 @@ pub fn default_device_name() -> String {
 const DEFAULT_REMOTE_ROOT: &str = "/linkSlot";
 /// Default idle minutes before the device turns Wi-Fi off (`0` = never).
 const DEFAULT_AUTO_OFF_MINUTES: u16 = 10;
-/// How long the fallback `linkSlot config init` may take before it is killed.
-/// How long `linkslot.sh config init` may run before it is killed.  These
-/// callers sit on the UI and web threads, so the budget is a stall ceiling, not
-/// a real timeout: a shell script plus a native binary answers in well under a
-/// second on the handheld, and a hung one must not freeze the screen for the
-/// 15 s it used to.
-const INIT_TIMEOUT: Duration = Duration::from_secs(3);
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// WebDAV part of the config, as shown by the settings screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebdavConfig {
+    /// Backend kind: `webdav` (default) or `http` (self-hosted linksave-server).
+    pub kind: String,
     pub url: String,
     pub remote_root: String,
     pub username: String,
@@ -347,6 +349,7 @@ pub struct WebdavConfig {
 impl Default for WebdavConfig {
     fn default() -> Self {
         WebdavConfig {
+            kind: "webdav".to_string(),
             url: String::new(),
             remote_root: DEFAULT_REMOTE_ROOT.to_string(),
             username: String::new(),
@@ -404,6 +407,12 @@ struct StorageEntry {
     name: String,
     #[serde(default)]
     kind: String,
+    /// Cloud `layout.json` app name.  LinkSave ≥ 0.0.3 reads it from the active
+    /// entry when the sidecar is the source, and falls back to `linksave` when
+    /// it is empty — so a linkSlot card must always write it back (see
+    /// [`LAYOUT_APP`] and [`ensure_engine_defaults`]).
+    #[serde(default)]
+    app: String,
     #[serde(default)]
     url: String,
     #[serde(default)]
@@ -427,6 +436,9 @@ pub struct WifiConfig {
     pub manage: bool,
     /// Idle minutes before the device turns Wi-Fi off; `0` means never.
     pub auto_off_minutes: u16,
+    /// Connect the saved network in the background when the handheld boots to
+    /// the shelf; skipped when the boot goes straight into a game.
+    pub auto_connect_on_boot: bool,
 }
 
 impl Default for WifiConfig {
@@ -436,6 +448,7 @@ impl Default for WifiConfig {
             psk_set: false,
             manage: true,
             auto_off_minutes: DEFAULT_AUTO_OFF_MINUTES,
+            auto_connect_on_boot: false,
         }
     }
 }
@@ -607,6 +620,8 @@ pub struct LinkConfig {
 /// replaces it, so `Some(String::new())` clears it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebdavEdit {
+    /// `webdav` or `http`; empty means `webdav`.
+    pub kind: String,
     pub url: String,
     pub remote_root: String,
     pub username: String,
@@ -637,7 +652,144 @@ pub fn read(root: &Path) -> LinkConfig {
         config.storages = vec![default_storage(&config.webdav)];
         config.active_storage = DEFAULT_STORAGE_ID.to_string();
     }
+    if main_config_has_storage_table(root) {
+        let warning = "主配置里有 [[storage]]（LinkSave 的 config init / config set 写的）：\
+                       引擎会优先用它，本页只编辑 [webdav] 与 storages.toml。\
+                       请用电脑上的 linksave config set 修改这些同步方式。";
+        config.storages_warning = Some(match config.storages_warning.take() {
+            Some(existing) => format!("{existing}；{warning}"),
+            None => warning.to_string(),
+        });
+    }
     config
+}
+
+/// True when the main config owns the sync methods (`active` + `[[storage]]`).
+///
+/// LinkSave's own `config init` / `config set --active` write that schema and
+/// the engine prefers it over `[webdav]` and the `storages.toml` sidecar.  This
+/// settings editor cannot touch array tables, so it surfaces a warning instead
+/// of silently saving into a section the engine ignores.
+pub fn main_config_has_storage_table(root: &Path) -> bool {
+    std::fs::read_to_string(config_path(root))
+        .map(|text| {
+            text.lines()
+                .any(|line| line.trim().starts_with("[[storage]]"))
+        })
+        .unwrap_or(false)
+}
+
+/// Make sure this card's config names the linkSlot cloud namespace.
+///
+/// LinkSave 0.0.3 takes the cloud `layout.json` app from `[webdav].app` (or the
+/// active `storages.toml` entry) and defaults to its neutral `linksave`; older
+/// engines hard-coded `linkSlot`.  A card upgraded from those engines needs the
+/// key once, otherwise the engine refuses the existing cloud ("属于其它应用").
+/// Only a missing/empty value is filled — a deliberately different app name is
+/// left untouched.
+///
+/// Returns a short note when something was written, for the boot log.
+pub fn ensure_engine_defaults(root: &Path) -> Option<String> {
+    if main_config_has_storage_table(root) {
+        // The engine takes the cloud app from the active `[[storage]]` entry,
+        // and this editor does not rewrite array tables: report instead of
+        // pretending a `[webdav].app` write would take effect.
+        return Some(
+            "主配置含 [[storage]]：跳过 [webdav] 迁移；请用电脑上的 \
+             linksave config set --app linkSlot 补 app"
+                .to_string(),
+        );
+    }
+    let mut changed = Vec::new();
+
+    // 1) `[webdav].app` in config.toml (the source when there is no sidecar).
+    if let Ok(text) = std::fs::read_to_string(config_path(root)) {
+        let has_app = parse_raw(&text)
+            .app
+            .map(|app| !app.trim().is_empty())
+            .unwrap_or(false);
+        if !has_app {
+            let updated = apply_edits(
+                &text,
+                &[Edit {
+                    section: Section::Webdav,
+                    key: "app",
+                    value: EditValue::Str(LAYOUT_APP),
+                }],
+            );
+            match write_config(root, &updated) {
+                Ok(()) => changed.push("config.toml"),
+                Err(error) => eprintln!("slot: 写入 webdav.app 失败：{error}"),
+            }
+        }
+    }
+
+    // 2) Every `[[storage]]` entry in the sidecar (the source once the user has
+    //    saved a named sync method: LinkSave replaces `[webdav]` with it).
+    match read_storage_file(root) {
+        Ok(Some(mut file)) if !file.storage.is_empty() => {
+            let mut touched = false;
+            for entry in &mut file.storage {
+                if entry.app.trim().is_empty() {
+                    entry.app = LAYOUT_APP.to_string();
+                    touched = true;
+                }
+            }
+            if touched {
+                match write_storage_file(root, &file) {
+                    Ok(()) => changed.push("storages.toml"),
+                    Err(error) => eprintln!("slot: 写入同步方式 app 失败：{error}"),
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("slot: {error}"),
+    }
+
+    (!changed.is_empty()).then(|| format!("linkSave app 已补写（{}）", changed.join("、")))
+}
+
+/// `[wifi]` secrets the on-card `linkslot-net.sh` needs.
+///
+/// Internal only: the Web API exposes `psk_set`, never the PSK itself.
+pub struct WifiCredentials {
+    pub ssid: String,
+    pub psk: String,
+    pub timeout_secs: u32,
+}
+
+pub fn read_wifi_credentials(root: &Path) -> WifiCredentials {
+    let raw = existing_raw(root);
+    WifiCredentials {
+        ssid: raw.ssid,
+        psk: raw.psk,
+        timeout_secs: raw.wifi_timeout_secs.unwrap_or(30).max(1),
+    }
+}
+
+/// Credentials the background Wi-Fi warmup should use: `[wifi]` first (the
+/// device writes it whenever the player connects), else the sidecar's active
+/// saved network.  A card that only ever connected from the saved-network list
+/// can have an empty `[wifi]`; without this fallback the script gets no SSID
+/// and silently fails, so a long-press Y sync starts against a dead network.
+pub fn read_warmup_wifi_credentials(root: &Path) -> WifiCredentials {
+    let mut credentials = read_wifi_credentials(root);
+    if credentials.ssid.is_empty() {
+        if let Ok(Some(file)) = read_wifi_saved_file(root) {
+            let pick = file
+                .saved
+                .iter()
+                .find(|entry| entry.ssid == file.active)
+                .or_else(|| file.saved.first());
+            if let Some(entry) = pick {
+                if !entry.ssid.is_empty() {
+                    credentials.ssid = entry.ssid.clone();
+                    credentials.psk = entry.psk.clone();
+                }
+            }
+        }
+    }
+    credentials
 }
 
 fn storage_path(root: &Path) -> PathBuf {
@@ -664,9 +816,13 @@ fn read_storage_file(root: &Path) -> Result<Option<StorageFile>, String> {
 pub fn storage_password(root: &Path, id: &str) -> Option<String> {
     if let Ok(Some(file)) = read_storage_file(root) {
         if let Some(entry) = file.storage.iter().find(|entry| entry.id == id) {
-            return Some(entry.password.clone());
+            if !entry.password.is_empty() {
+                return Some(entry.password.clone());
+            }
         }
     }
+    // 默认同步方式就是旧 `[webdav]` 的化身：条目里没存密码时，"测试连接"
+    // 要和引擎实际读的 `[webdav]` 对齐，而不是拿一个空密码去撞 401。
     if id.is_empty() || id == DEFAULT_STORAGE_ID {
         return Some(existing_raw(root).password);
     }
@@ -685,9 +841,7 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
         .position(|entry| entry.id == id)
         .ok_or_else(|| format!("同步方式「{id}」不存在"))?;
     let entry = &file.storage[at];
-    if entry.kind != "webdav" {
-        return Err(format!("同步方式「{id}」类型 {} 暂不支持", entry.kind));
-    }
+    let kind = normalize_kind(&entry.kind)?;
     validate_storage_entry(entry)?;
     let keep_remote = read(root).webdav.keep_remote;
     file.active = id.to_string();
@@ -700,6 +854,7 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
     write_legacy_webdav(
         root,
         WebdavEdit {
+            kind,
             url: active.url.clone(),
             remote_root: active.remote_root.clone(),
             username: active.username.clone(),
@@ -711,16 +866,22 @@ pub fn activate_storage(root: &Path, id: &str) -> Result<(), String> {
     )
 }
 
-/// A temporary `config.toml` for testing a non-active WebDAV profile without
-/// changing the card's real configuration.
+/// A temporary `config.toml` for testing a non-active profile without changing
+/// the card's real configuration.
 pub struct TestConfig {
     dir: PathBuf,
     path: PathBuf,
+    kind: String,
 }
 
 impl TestConfig {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Backend kind the temporary config pins (`webdav` / `http`).
+    pub fn kind(&self) -> &str {
+        &self.kind
     }
 }
 
@@ -738,6 +899,7 @@ struct TestDocument<'a> {
 
 #[derive(Serialize)]
 struct TestWebdav<'a> {
+    kind: &'a str,
     url: &'a str,
     remote_root: &'a str,
     username: &'a str,
@@ -762,12 +924,9 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
         .iter()
         .find(|entry| entry.id == id)
         .ok_or_else(|| format!("同步方式「{id}」不存在"))?;
-    if entry.kind != "webdav" {
-        return Err(format!("同步方式「{id}」类型 {} 暂不支持", entry.kind));
-    }
+    let kind = normalize_kind(&entry.kind)?;
     validate_storage_entry(entry)?;
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let unique = SystemTime::now()        .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     let dir = std::env::temp_dir().join(format!(
@@ -779,6 +938,7 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
     let path = dir.join("config.toml");
     let document = TestDocument {
         webdav: TestWebdav {
+            kind: &kind,
             url: &entry.url,
             remote_root: &entry.remote_root,
             username: &entry.username,
@@ -792,14 +952,19 @@ pub fn profile_test_config(root: &Path, id: &str) -> Result<TestConfig, String> 
         .map_err(|error| format!("无法生成测试配置：{error}"))?;
     atomic_write(&path, text.as_bytes())
         .map_err(|error| format!("无法写入测试配置 {}：{error}", path.display()))?;
-    Ok(TestConfig { dir, path })
+    Ok(TestConfig { dir, path, kind })
 }
 
 fn default_storage(webdav: &WebdavConfig) -> StorageProfile {
+    let kind = normalize_kind(&webdav.kind).unwrap_or_else(|_| "webdav".to_string());
     StorageProfile {
         id: DEFAULT_STORAGE_ID.to_string(),
-        name: "默认 WebDAV".to_string(),
-        kind: "webdav".to_string(),
+        name: if kind == "http" {
+            "默认服务器".to_string()
+        } else {
+            "默认 WebDAV".to_string()
+        },
+        kind,
         url: webdav.url.clone(),
         remote_root: webdav.remote_root.clone(),
         username: webdav.username.clone(),
@@ -834,13 +999,9 @@ fn apply_storage_file(config: &mut LinkConfig, file: StorageFile) -> Result<(), 
                 STORAGES_REL, file.active
             )
         })?;
-    if active.kind != "webdav" {
-        return Err(format!(
-            "{} 的生效配置 kind=\"{}\" 暂不支持，已回退旧 WebDAV 配置",
-            STORAGES_REL, active.kind
-        ));
-    }
+    let kind = normalize_kind(&active.kind)?;
     let webdav = WebdavConfig {
+        kind,
         url: active.url.clone(),
         remote_root: if active.remote_root.is_empty() {
             DEFAULT_REMOTE_ROOT.to_string()
@@ -875,9 +1036,8 @@ pub fn write_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         .ok_or_else(|| format!("{} 的 active 配置不存在", STORAGES_REL))?;
     let mirror = {
         let entry = &mut file.storage[at];
-        if entry.kind != "webdav" {
-            return Err(format!("生效配置 kind=\"{}\" 暂不支持", entry.kind));
-        }
+        let kind = normalize_kind(&edit.kind)?;
+        entry.kind = kind.clone();
         entry.url = edit.url.trim().to_string();
         entry.remote_root = normalize_remote_root(&edit.remote_root)?;
         entry.username = edit.username.trim().to_string();
@@ -888,6 +1048,7 @@ pub fn write_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         entry.insecure = edit.insecure;
         validate_storage_entry(entry)?;
         WebdavEdit {
+            kind,
             url: entry.url.clone(),
             remote_root: entry.remote_root.clone(),
             username: entry.username.clone(),
@@ -936,6 +1097,10 @@ pub fn save_storages(
     }
 
     let existing = read_storage_file(root)?.unwrap_or_default();
+    // 旧卡只有 `[webdav]` 时 sidecar 还不存在：第一次保存命名同步方式时密码框
+    // 留空是"保留已存密码"，不能读成空串——下面还会把它镜像回 `[webdav]`，
+    // 一旦清掉，用户只是改了个名字/URL 保存一次，云同步就开始 401。
+    let legacy_password = existing_raw(root).password;
     let mut entries = Vec::new();
     for edit in edits {
         let old = existing
@@ -945,26 +1110,34 @@ pub fn save_storages(
         let mut entry = StorageEntry {
             id: edit.id.trim().to_string(),
             name: edit.name.trim().to_string(),
-            kind: edit.kind.trim().to_string(),
+            kind: normalize_kind(&edit.kind)?,
+            // A save must not drop the cloud namespace: re-read it from the
+            // stored entry (an older card may not have one yet).
+            app: old
+                .map(|entry| entry.app.trim().to_string())
+                .filter(|app| !app.is_empty())
+                .unwrap_or_else(|| LAYOUT_APP.to_string()),
             url: edit.url.trim().to_string(),
             remote_root: normalize_remote_root(&edit.remote_root)?,
             username: edit.username.trim().to_string(),
             password: match &edit.password {
                 Some(password) => password.clone(),
-                None => old.map(|entry| entry.password.clone()).unwrap_or_default(),
+                None => old
+                    .map(|entry| entry.password.clone())
+                    .unwrap_or_else(|| {
+                        // 默认条目就是旧 `[webdav]` 的化身；其它新条目没有可继承的密码。
+                        if edit.id.trim() == DEFAULT_STORAGE_ID {
+                            legacy_password.clone()
+                        } else {
+                            String::new()
+                        }
+                    }),
             },
             ca_cert: edit.ca_cert.trim().to_string(),
             insecure: edit.insecure,
         };
-        if entry.kind.is_empty() {
-            entry.kind = "webdav".to_string();
-        }
-        if entry.id == active && entry.kind != "webdav" {
-            return Err(format!("生效同步方式 kind=\"{}\" 暂不支持", entry.kind));
-        }
-        if entry.kind == "webdav" || entry.id == active {
-            validate_storage_entry(&entry)?;
-        }
+        entry.kind = normalize_kind(&edit.kind)?;
+        validate_storage_entry(&entry)?;
         entries.push(entry);
     }
 
@@ -981,6 +1154,7 @@ pub fn save_storages(
     write_legacy_webdav(
         root,
         WebdavEdit {
+            kind: active_entry.kind.clone(),
             url: active_entry.url.clone(),
             remote_root: active_entry.remote_root.clone(),
             username: active_entry.username.clone(),
@@ -1001,15 +1175,28 @@ fn valid_storage_id(id: &str) -> bool {
         && id.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
 }
 
+/// Backend kinds LinkSave ≥ 0.0.4 can open: `webdav` (default) or `http`
+/// (self-hosted `linksave-server`).  An empty value means `webdav`.
+pub(crate) fn normalize_kind(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "webdav" => Ok("webdav".to_string()),
+        "http" => Ok("http".to_string()),
+        other => Err(format!(
+            "同步方式类型「{other}」暂不支持（支持 webdav / http）"
+        )),
+    }
+}
+
 fn validate_storage_entry(entry: &StorageEntry) -> Result<(), String> {
+    normalize_kind(&entry.kind)?;
     let url = validate_url(&entry.url)?;
     normalize_remote_root(&entry.remote_root)?;
     validate_ca_cert(entry.ca_cert.trim())?;
     if entry.username.is_empty() && !entry.password.is_empty() {
-        return Err("已设置 WebDAV 密码时，用户名不能为空".to_string());
+        return Err("已设置同步密码时，用户名不能为空".to_string());
     }
     if url.is_empty() {
-        return Err("WebDAV 地址不能为空".to_string());
+        return Err("同步地址不能为空".to_string());
     }
     Ok(())
 }
@@ -1027,6 +1214,7 @@ fn write_storage_file(root: &Path, file: &StorageFile) -> Result<(), String> {
 }
 
 fn write_legacy_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
+    let kind = normalize_kind(&edit.kind)?;
     let url = validate_url(&edit.url)?;
     let remote_root = normalize_remote_root(&edit.remote_root)?;
     let username = edit.username.trim().to_string();
@@ -1039,11 +1227,16 @@ fn write_legacy_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
         None => current.password.clone(),
     };
     if username.is_empty() && !password.is_empty() {
-        return Err("已设置 WebDAV 密码时，用户名不能为空".to_string());
+        return Err("已设置同步密码时，用户名不能为空".to_string());
     }
 
     let text = ensure_config(root)?;
     let mut edits = vec![
+        Edit {
+            section: Section::Webdav,
+            key: "kind",
+            value: EditValue::Str(&kind),
+        },
         Edit {
             section: Section::Webdav,
             key: "url",
@@ -1053,6 +1246,13 @@ fn write_legacy_webdav(root: &Path, edit: WebdavEdit) -> Result<(), String> {
             section: Section::Webdav,
             key: "remote_root",
             value: EditValue::Str(&remote_root),
+        },
+        // Keep the cloud namespace pinned to this card's app name; LinkSave
+        // ≥ 0.0.3 falls back to its neutral `linksave` when the key is absent.
+        Edit {
+            section: Section::Webdav,
+            key: "app",
+            value: EditValue::Str(LAYOUT_APP),
         },
         Edit {
             section: Section::Webdav,
@@ -1273,6 +1473,20 @@ pub fn write_wifi_auto_off(root: &Path, minutes: u16) -> Result<(), String> {
     write_config(root, &updated)
 }
 
+/// Save `wifi.auto_connect_on_boot`: connect the saved network in the
+/// background when the handheld boots to the shelf (Fast-Resume straight into
+/// a game skips it). Preserves every other key.
+pub fn write_wifi_auto_connect(root: &Path, on: bool) -> Result<(), String> {
+    let text = ensure_config(root)?;
+    let edits = [Edit {
+        section: Section::Wifi,
+        key: "auto_connect_on_boot",
+        value: EditValue::Bool(on),
+    }];
+    let updated = apply_edits(&text, &edits);
+    write_config(root, &updated)
+}
+
 /// Validate + save `[sync] mode`, preserving every other key and section.
 ///
 /// A missing `[sync]` section is appended with just this key; other sections
@@ -1295,8 +1509,12 @@ pub fn write_sync_mode(root: &Path, mode: SyncMode) -> Result<(), String> {
 /// Values parsed from the file, including the secrets `read` hides.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawConfig {
+    /// Backend kind (`webdav` / `http`); `None` means the key is absent.
+    kind: Option<String>,
     url: String,
     remote_root: Option<String>,
+    /// Cloud `layout.json` app name; `None` means "the key is absent".
+    app: Option<String>,
     username: String,
     password: String,
     ca_cert: String,
@@ -1307,6 +1525,8 @@ pub(crate) struct RawConfig {
     psk: String,
     manage: Option<bool>,
     auto_off_minutes: Option<u16>,
+    auto_connect_on_boot: Option<bool>,
+    wifi_timeout_secs: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1352,6 +1572,13 @@ pub(crate) fn parse_document(text: &str) -> LinkConfig {
     let raw = parse_raw(text);
     LinkConfig {
         webdav: WebdavConfig {
+            kind: raw
+                .kind
+                .as_deref()
+                .map(|kind| kind.trim())
+                .filter(|kind| !kind.is_empty())
+                .unwrap_or("webdav")
+                .to_string(),
             url: raw.url,
             remote_root: raw
                 .remote_root
@@ -1370,6 +1597,7 @@ pub(crate) fn parse_document(text: &str) -> LinkConfig {
             psk_set: !raw.psk.is_empty(),
             manage: raw.manage.unwrap_or(true),
             auto_off_minutes: raw.auto_off_minutes.unwrap_or(DEFAULT_AUTO_OFF_MINUTES),
+            auto_connect_on_boot: raw.auto_connect_on_boot.unwrap_or(false),
         },
         sync: SyncConfig {
             mode: raw.mode.unwrap_or_default(),
@@ -1395,6 +1623,11 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
         };
         match section {
             Section::Webdav => match key {
+                "kind" => {
+                    if let Some(value) = parse_toml_string(value) {
+                        raw.kind = Some(value);
+                    }
+                }
                 "url" => {
                     if let Some(value) = parse_toml_string(value) {
                         raw.url = value;
@@ -1403,6 +1636,11 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
                 "remote_root" => {
                     if let Some(value) = parse_toml_string(value) {
                         raw.remote_root = Some(value);
+                    }
+                }
+                "app" => {
+                    if let Some(value) = parse_toml_string(value) {
+                        raw.app = Some(value);
                     }
                 }
                 "username" => {
@@ -1467,6 +1705,16 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
                         if WIFI_AUTO_OFF_CHOICES.contains(&minutes) {
                             raw.auto_off_minutes = Some(minutes);
                         }
+                    }
+                }
+                "auto_connect_on_boot" => {
+                    if let Some(on) = parse_toml_bool(value) {
+                        raw.auto_connect_on_boot = Some(on);
+                    }
+                }
+                "timeout_secs" => {
+                    if let Some(seconds) = parse_toml_int(value) {
+                        raw.wifi_timeout_secs = Some(u32::from(seconds));
                     }
                 }
                 _ => {}
@@ -1727,35 +1975,20 @@ pub(crate) fn toml_quote(value: &str) -> String {
     out
 }
 
-/// Make sure a config file exists (CLI `config init` first, built-in template
-/// second) and return its current text.
+/// Make sure a config file exists and return its current text.
+///
+/// The template is the frontend's own.  LinkSave ≥ 0.0.3's `config init` writes
+/// an `active` + `[[storage]]` document, and the engine prefers that table over
+/// the `[webdav]` section this settings UI edits — mixing the two would make
+/// every save here invisible to the engine.  The legacy template is still fully
+/// supported by the engine, so the card keeps one editable schema.
 fn ensure_config(root: &Path) -> Result<String, String> {
     let path = config_path(root);
     if let Some(text) = read_non_empty(&path) {
         return Ok(text);
     }
-    // Ask the CLI for the canonical template at most once per root: a hung
-    // script used to freeze the settings screen (or the web handler) for its
-    // full spin budget on *every* write while the file stayed missing.
-    if !cli_init_tried(root) && init_via_cli(root) {
-        if let Some(text) = read_non_empty(&path) {
-            return Ok(text);
-        }
-    }
     write_config(root, MINIMAL_TEMPLATE)?;
     Ok(MINIMAL_TEMPLATE.to_string())
-}
-
-/// Whether the CLI template migration already ran for this root in this
-/// process.  Keyed by root because tests (and, in principle, more than one
-/// card) use several roots in one process.
-fn cli_init_tried(root: &Path) -> bool {
-    static TRIED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    let mut tried = TRIED
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    !tried.insert(root.to_path_buf())
 }
 
 fn read_non_empty(path: &Path) -> Option<String> {
@@ -1764,47 +1997,6 @@ fn read_non_empty(path: &Path) -> Option<String> {
         None
     } else {
         Some(text)
-    }
-}
-
-/// Ask `System/linkSlot/shell/linkslot.sh config init` to create the canonical template.
-fn init_via_cli(root: &Path) -> bool {
-    let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
-    if !script.is_file() {
-        return false;
-    }
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg(&script)
-        .arg("config")
-        .arg("init")
-        .arg("--root")
-        .arg(root)
-        .env("SLOT_ROOT", root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(_) => return false,
-    };
-    let deadline = Instant::now() + INIT_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => {}
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
-        }
-        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -1942,8 +2134,11 @@ pub(crate) const MINIMAL_TEMPLATE: &str = r#"# linkSlot 配置文件（由设备
 # 本文件中的 password 留空即可。
 
 [webdav]
+kind = "webdav"
 url = ""
 remote_root = "/linkSlot"
+# 云端 layout.json 的 app：linkSlot 部署固定为 linkSlot（LinkSave 0.0.3 起缺省是 linksave）
+app = "linkSlot"
 username = ""
 password = ""
 ca_cert = ""
@@ -2069,6 +2264,7 @@ mod tests {
 
     fn sample_edit() -> WebdavEdit {
         WebdavEdit {
+            kind: "webdav".to_string(),
             url: "https://nas.example.com/dav".to_string(),
             remote_root: "/linkSlot".to_string(),
             username: "rg34xx".to_string(),
@@ -2260,6 +2456,96 @@ password = "p2"
         let mut bad = edit.clone();
         bad.url = "ftp://bad".to_string();
         assert!(save_storages(root.path(), "home", &[bad], false).is_err());
+    }
+
+    /// 旧卡只有 `[webdav]` 时，Web 上"不改密码、直接保存"一次不能把密码清掉。
+    #[test]
+    fn the_first_named_profile_keeps_the_legacy_password() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"https://dav.jianguoyun.com/dav/\"\n\
+             remote_root = \"/我的坚果云/linkSlot\"\nusername = \"me@example.com\"\n\
+             password = \"app-pass\"\n",
+        );
+        assert!(!root.path().join(STORAGES_REL).exists());
+        let edit = StorageEdit {
+            id: DEFAULT_STORAGE_ID.to_string(),
+            name: "默认 WebDAV".to_string(),
+            kind: "webdav".to_string(),
+            url: "https://dav.jianguoyun.com/dav/".to_string(),
+            remote_root: "/我的坚果云/linkSlot".to_string(),
+            username: "me@example.com".to_string(),
+            // 密码框留空 = 保留卡上已存的密码。
+            password: None,
+            ca_cert: String::new(),
+            insecure: false,
+        };
+        save_storages(root.path(), DEFAULT_STORAGE_ID, &[edit.clone()], false)
+            .expect("save the default profile");
+        let sidecar = std::fs::read_to_string(root.path().join(STORAGES_REL)).unwrap();
+        assert!(sidecar.contains("password = \"app-pass\""), "{sidecar}");
+        let legacy = read_text(root.path());
+        assert!(legacy.contains("password = \"app-pass\""), "{legacy}");
+        assert!(read(root.path()).webdav.password_set);
+
+        // 明确的"清除密码"仍然要清空。
+        let mut clear = edit;
+        clear.password = Some(String::new());
+        save_storages(root.path(), DEFAULT_STORAGE_ID, &[clear], false).expect("clear");
+        assert!(!read(root.path()).webdav.password_set);
+    }
+
+    #[test]
+    fn the_default_profile_password_falls_back_to_the_legacy_section() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"https://dav.example/dav\"\nusername = \"u\"\npassword = \"legacy\"\n",
+        );
+        // 没有 sidecar：默认条目的密码就在 [webdav]。
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("legacy")
+        );
+        // sidecar 里默认条目没写密码：引擎读的仍是对 `[webdav]` 的镜像，
+        // 「测试连接」也不能拿空密码去试。
+        write_storages(
+            root.path(),
+            r#"active = "default"
+
+[[storage]]
+id = "default"
+name = "默认 WebDAV"
+kind = "webdav"
+url = "https://dav.example/dav"
+remote_root = "/linkSlot"
+username = "u"
+"#,
+        );
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("legacy")
+        );
+        // 条目自己存了密码就以条目为准。
+        write_storages(
+            root.path(),
+            r#"active = "default"
+
+[[storage]]
+id = "default"
+name = "默认 WebDAV"
+kind = "webdav"
+url = "https://dav.example/dav"
+remote_root = "/linkSlot"
+username = "u"
+password = "entry-pass"
+"#,
+        );
+        assert_eq!(
+            storage_password(root.path(), DEFAULT_STORAGE_ID).as_deref(),
+            Some("entry-pass")
+        );
     }
 
     #[test]
@@ -2468,6 +2754,121 @@ this line is not toml
     }
 
     #[test]
+    fn the_default_template_names_the_link_slot_cloud_namespace() {
+        assert!(
+            MINIMAL_TEMPLATE.contains("app = \"linkSlot\""),
+            "template must pin the cloud app: {MINIMAL_TEMPLATE}"
+        );
+        let parsed = parse_raw(MINIMAL_TEMPLATE);
+        assert_eq!(parsed.app.as_deref(), Some("linkSlot"));
+    }
+
+    #[test]
+    fn a_legacy_card_gets_the_app_key_written_once() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"http://old/dav\"\nremote_root = \"/linkSlot\"\n",
+        );
+        write_storages(
+            root.path(),
+            "active = \"work\"\n\n[[storage]]\nid = \"work\"\nname = \"工作\"\nkind = \"webdav\"\nurl = \"https://work.example/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n",
+        );
+
+        let note = ensure_engine_defaults(root.path()).expect("migration wrote something");
+        assert!(note.contains("config.toml"), "{note}");
+        assert!(note.contains("storages.toml"), "{note}");
+        let text = read_text(root.path());
+        assert!(text.contains("app = \"linkSlot\""), "{text}");
+        let sidecar =
+            std::fs::read_to_string(root.path().join(STORAGES_REL)).expect("read sidecar");
+        assert!(sidecar.contains("app = \"linkSlot\""), "{sidecar}");
+
+        // Idempotent: a second boot writes nothing.
+        assert!(ensure_engine_defaults(root.path()).is_none());
+    }
+
+    #[test]
+    fn a_deliberate_app_name_is_not_overwritten() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[webdav]\nurl = \"http://old/dav\"\napp = \"otherApp\"\n",
+        );
+        assert!(ensure_engine_defaults(root.path()).is_none());
+        assert!(read_text(root.path()).contains("app = \"otherApp\""));
+    }
+
+    #[test]
+    fn a_cli_configured_card_warns_instead_of_mixing_schemas() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "active = \"default\"\n\n[[storage]]\nid = \"default\"\nname = \"默认\"\nkind = \"webdav\"\nurl = \"https://nas.example.com/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n",
+        );
+        assert!(main_config_has_storage_table(root.path()));
+
+        let config = read(root.path());
+        let warning = config.storages_warning.unwrap_or_default();
+        assert!(warning.contains("[[storage]]"), "{warning}");
+
+        // The boot migration must leave the engine-owned file alone and say
+        // why the `[webdav].app` write would not take effect.
+        let note = ensure_engine_defaults(root.path()).expect("note");
+        assert!(note.contains("[[storage]]"), "{note}");
+        assert!(read_text(root.path()).contains("[[storage]]"));
+    }
+
+    #[test]
+    fn a_legacy_config_has_no_storage_warning() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        assert!(!main_config_has_storage_table(root.path()));
+        assert!(read(root.path()).storages_warning.is_none());
+    }
+
+    #[test]
+    fn saving_a_storage_keeps_the_cloud_namespace() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        let edits = vec![StorageEdit {
+            id: "home".to_string(),
+            name: "家里".to_string(),
+            kind: "webdav".to_string(),
+            url: "https://home.example/dav".to_string(),
+            remote_root: "/linkSlot".to_string(),
+            username: "me".to_string(),
+            password: Some("p".to_string()),
+            ca_cert: String::new(),
+            insecure: false,
+        }];
+        save_storages(root.path(), "home", &edits, false).expect("save storages");
+        let sidecar =
+            std::fs::read_to_string(root.path().join(STORAGES_REL)).expect("read sidecar");
+        assert!(sidecar.contains("app = \"linkSlot\""), "{sidecar}");
+
+        // A second save must not drop the key again.
+        save_storages(root.path(), "home", &edits, false).expect("save again");
+        let sidecar =
+            std::fs::read_to_string(root.path().join(STORAGES_REL)).expect("read sidecar");
+        assert!(sidecar.contains("app = \"linkSlot\""), "{sidecar}");
+        assert!(read_text(root.path()).contains("app = \"linkSlot\""));
+    }
+
+    #[test]
+    fn wifi_credentials_are_read_for_the_net_script() {
+        let root = temp_root();
+        write_config(
+            root.path(),
+            "[wifi]\nssid = \"Cafe\"\npsk = \"secret\"\ntimeout_secs = 12\n",
+        );
+        let wifi = read_wifi_credentials(root.path());
+        assert_eq!(wifi.ssid, "Cafe");
+        assert_eq!(wifi.psk, "secret");
+        assert_eq!(wifi.timeout_secs, 12);
+    }
+
+    #[test]
     fn password_none_keeps_and_some_empty_clears() {
         let root = temp_root();
         write_webdav(root.path(), sample_edit()).expect("initial write");
@@ -2513,6 +2914,18 @@ this line is not toml
         let raw = parse_raw(&text);
         assert_eq!(raw.ssid, ssid);
         assert_eq!(raw.psk, psk);
+    }
+
+    #[test]
+    fn a_chinese_wifi_name_round_trips_and_keeps_its_byte_length() {
+        let root = temp_root();
+        write_wifi(root.path(), "中文网络", "secret123").expect("chinese ssid");
+        assert_eq!(parse_raw(&read_text(root.path())).ssid, "中文网络");
+
+        // The 32-byte limit is on the raw UTF-8 name, not on an escaped form:
+        // 10 Chinese characters are 30 bytes, 11 are 33.
+        write_wifi(root.path(), &"网".repeat(10), "secret123").expect("30-byte ssid");
+        assert!(write_wifi(root.path(), &"网".repeat(11), "secret123").is_err());
     }
 
     #[test]
@@ -2745,6 +3158,66 @@ this line is not toml
     }
 
     #[test]
+    fn warmup_credentials_fall_back_to_the_saved_network() {
+        let root = temp_root();
+        write_config(root.path(), "[wifi]\n");
+        let file = WifiSavedFile {
+            active: "home".to_string(),
+            saved: vec![
+                WifiSavedEntry {
+                    ssid: "home".to_string(),
+                    psk: "secret".to_string(),
+                },
+                WifiSavedEntry {
+                    ssid: "work".to_string(),
+                    psk: String::new(),
+                },
+            ],
+        };
+        save_wifi_saved_file(root.path(), &file).expect("save list");
+        let wifi = read_warmup_wifi_credentials(root.path());
+        assert_eq!(wifi.ssid, "home", "应当回退到 active 保存网络");
+        assert_eq!(wifi.psk, "secret");
+
+        // `[wifi]` wins when it is set (the device writes it on connect).
+        write_config(root.path(), "[wifi]\nssid = \"live\"\npsk = \"pw\"\n");
+        let wifi = read_warmup_wifi_credentials(root.path());
+        assert_eq!(wifi.ssid, "live");
+        assert_eq!(wifi.psk, "pw");
+    }
+
+    #[test]
+    fn auto_connect_on_boot_defaults_off_and_round_trips() {
+        let root = temp_root();
+        write_config(root.path(), "[wifi]\nssid = \"home\"\n");
+        assert!(!read(root.path()).wifi.auto_connect_on_boot, "默认关闭");
+
+        for (value, expected) in [("true", true), ("false", false), ("1", false)] {
+            write_config(
+                root.path(),
+                &format!("[wifi]\nauto_connect_on_boot = {value}\n"),
+            );
+            assert_eq!(
+                read(root.path()).wifi.auto_connect_on_boot,
+                expected,
+                "{value}"
+            );
+        }
+
+        write_config(root.path(), FULL_CONFIG);
+        write_wifi_auto_connect(root.path(), true).expect("write on");
+        assert!(read(root.path()).wifi.auto_connect_on_boot);
+        let text = read_text(root.path());
+        assert!(text.contains("auto_connect_on_boot = true"), "{text}");
+        assert!(text.contains("ssid = \"old-wifi\""), "{text}");
+        assert!(text.contains("auto_off_minutes = 30"), "{text}");
+
+        write_wifi_auto_connect(root.path(), false).expect("write off");
+        assert!(!read(root.path()).wifi.auto_connect_on_boot);
+        assert!(read_text(root.path()).contains("auto_connect_on_boot = false"));
+    }
+
+    #[test]
     fn write_wifi_auto_off_rejects_unknown_choices() {
         let root = temp_root();
         let error = write_wifi_auto_off(root.path(), 7).expect_err("invalid choice");
@@ -2910,140 +3383,63 @@ this line is not toml
 
     #[cfg(unix)]
     #[test]
-    fn prefers_cli_generated_template_when_available() {
+    fn edits_an_existing_config_in_place_and_keeps_its_keys() {
         let root = temp_root();
-        let system = root.path().join(crate::root::SYSTEM_SHELL);
-        std::fs::create_dir_all(&system).expect("create System");
-        let script = system.join("linkslot.sh");
-        std::fs::write(
-            &script,
-            r#"#!/bin/sh
-# Fake `linkSlot config init`: writes a config flagged as CLI-generated.
-root=/mnt/sdcard
-while [ "$#" -gt 0 ]; do
-	if [ "$1" = "--root" ]; then root="$2"; fi
-	shift
-done
-mkdir -p "$root/linkSlot/Config" || exit 1
-cat > "$root/linkSlot/Config/config.toml" <<'EOF'
-# generated-by-cli
-[webdav]
-url = "http://placeholder/dav"
-remote_root = "/linkSlot"
-username = "u"
-password = "p"
-ca_cert = ""
-insecure = false
-
-[device]
-id = ""
-
-[sync]
-timeout_secs = 20
-retries = 2
-keep_remote = false
-
-[wifi]
-manage = true
-ssid = ""
-psk = ""
-auto_off_minutes = 10
-timeout_secs = 30
-EOF
-"#,
-        )
-        .expect("write fake cli");
+        // Whatever wrote the file, the editor only touches the keys it owns.
+        write_config(
+            root.path(),
+            "# generated-by-cli\n[webdav]\nurl = \"http://placeholder/dav\"\nremote_root = \"/linkSlot\"\nusername = \"u\"\npassword = \"p\"\nca_cert = \"\"\ninsecure = false\n\n[device]\nid = \"\"\n\n[sync]\ntimeout_secs = 20\nretries = 2\nkeep_remote = false\n\n[wifi]\nmanage = true\nssid = \"\"\npsk = \"\"\nauto_off_minutes = 10\ntimeout_secs = 30\n",
+        );
 
         let mut edit = sample_edit();
         edit.url = "http://edited/dav".to_string();
         edit.username = "u".to_string();
         edit.password = None;
-        write_webdav(root.path(), edit).expect("write with cli init");
+        write_webdav(root.path(), edit).expect("write existing config");
 
         let text = read_text(root.path());
         assert!(
             text.contains("# generated-by-cli"),
-            "CLI template was not preferred: {text}"
+            "comments must survive: {text}"
         );
-        assert_eq!(read(root.path()).webdav.url, "http://edited/dav");
-        assert!(read(root.path()).webdav.password_set);
+        let config = read(root.path());
+        assert_eq!(config.webdav.url, "http://edited/dav");
+        assert!(config.webdav.password_set);
         assert_eq!(
-            read(root.path()).wifi.auto_off_minutes,
+            config.wifi.auto_off_minutes,
             10,
-            "write_webdav must keep auto_off_minutes from the CLI template"
+            "write_webdav must keep auto_off_minutes"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_cli_template_migration_runs_once_per_root() {
+    fn a_missing_config_uses_the_frontend_template_without_calling_the_cli() {
         let root = temp_root();
         let system = root.path().join(crate::root::SYSTEM_SHELL);
         std::fs::create_dir_all(&system).expect("create System");
+        // If the engine were asked to `config init`, this fake would leave its
+        // `active` + `[[storage]]` template behind — a schema this editor does
+        // not maintain, and one the engine would prefer over `[webdav]`.
         std::fs::write(
             system.join("linkslot.sh"),
-            r#"#!/bin/sh
-root=/mnt/sdcard
-while [ "$#" -gt 0 ]; do
-	if [ "$1" = "--root" ]; then root="$2"; fi
-	shift
-done
-mkdir -p "$root/linkSlot/Config" || exit 1
-cat > "$root/linkSlot/Config/config.toml" <<'EOF'
-# generated-by-cli
-[webdav]
-url = "http://placeholder/dav"
-remote_root = "/linkSlot"
-username = "u"
-password = "p"
-ca_cert = ""
-insecure = false
-
-[device]
-id = ""
-EOF
-"#,
+            "#!/bin/sh\nmkdir -p \"$4/linkSlot/Config\"\nprintf '# generated-by-cli\\n[[storage]]\\n' > \"$4/linkSlot/Config/config.toml\"\n",
         )
         .expect("write fake cli");
 
-        write_webdav(root.path(), sample_edit()).expect("first write asks the cli");
-        assert!(
-            read_text(root.path()).contains("# generated-by-cli"),
-            "the first missing-config write should still prefer the cli template"
-        );
-
-        // The player removed the config: the CLI was already tried for this
-        // root, so the fallback template must be used instead of paying the
-        // script's spin budget again.
-        std::fs::remove_file(config_path(root.path())).expect("drop config");
-        write_webdav(root.path(), sample_edit()).expect("second write skips the cli");
+        write_webdav(root.path(), sample_edit()).expect("write");
         let text = read_text(root.path());
         assert!(
             !text.contains("# generated-by-cli"),
-            "the cli ran twice for the same root: {text}"
+            "the engine was asked for a template: {text}"
         );
+        assert!(!text.contains("[[storage]]"), "{text}");
         assert!(
-            text.contains("[wifi]"),
-            "the fallback template is broken: {text}"
+            text.contains("[webdav]") && text.contains("[wifi]"),
+            "the frontend template is broken: {text}"
         );
-    }
-
-    #[test]
-    fn the_cli_migration_is_remembered_per_root_not_globally() {
-        let first = temp_root();
-        let second = temp_root();
-        assert!(
-            !cli_init_tried(first.path()),
-            "the first attempt for a root must reach the CLI"
-        );
-        assert!(
-            cli_init_tried(first.path()),
-            "a second attempt for the same root must be skipped"
-        );
-        assert!(
-            !cli_init_tried(second.path()),
-            "a different root must still get its own attempt"
-        );
+        // The engine's own data directory must not be created by the UI.
+        assert!(!root.path().join("linksave/Config/config.toml").exists());
     }
 
     #[test]
@@ -3056,5 +3452,95 @@ EOF
         assert_eq!(read_log_level(root.path()), LogLevel::Debug);
         std::fs::write(root.path().join(LOG_LEVEL_REL), "verbose\n").unwrap();
         assert_eq!(read_log_level(root.path()), LogLevel::Info);
+    }
+
+    #[test]
+    fn http_backend_profiles_round_trip_through_the_sidecar() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        write_storages(
+            root.path(),
+            "active = \"srv\"\n\n[[storage]]\nid = \"nas\"\nname = \"NAS\"\nkind = \"webdav\"\nurl = \"https://nas.example/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+
+        let config = read(root.path());
+        assert_eq!(config.active_storage, "srv");
+        assert_eq!(config.webdav.kind, "http");
+        assert_eq!(config.webdav.url, "http://127.0.0.1:8788/v1");
+        assert!(config.webdav.password_set);
+        assert_eq!(config.storages.len(), 2);
+        assert_eq!(config.storages[1].kind, "http");
+        assert!(
+            config.storages_warning.is_none(),
+            "{:?}",
+            config.storages_warning
+        );
+    }
+
+    #[test]
+    fn switching_to_an_http_profile_writes_the_legacy_kind() {
+        let root = temp_root();
+        write_config(root.path(), "[webdav]\nurl = \"http://old/dav\"\n");
+        write_storages(
+            root.path(),
+            "active = \"nas\"\n\n[[storage]]\nid = \"nas\"\nname = \"NAS\"\nkind = \"webdav\"\nurl = \"https://nas.example/dav\"\nremote_root = \"/linkSlot\"\nusername = \"me\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+
+        activate_storage(root.path(), "srv").expect("switch to http");
+        let text = read_text(root.path());
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert!(text.contains("url = \"http://127.0.0.1:8788/v1\""), "{text}");
+        let config = read(root.path());
+        assert_eq!(config.active_storage, "srv");
+        assert_eq!(config.webdav.kind, "http");
+    }
+
+    #[test]
+    fn saving_http_profiles_keeps_the_kind_and_rejects_unknown_ones() {
+        let root = temp_root();
+        let edit = |kind: &str| StorageEdit {
+            id: "srv".to_string(),
+            name: "服务器".to_string(),
+            kind: kind.to_string(),
+            url: "http://127.0.0.1:8788/v1".to_string(),
+            remote_root: "/linkSlot".to_string(),
+            username: "me".to_string(),
+            password: Some("p".to_string()),
+            ca_cert: String::new(),
+            insecure: false,
+        };
+        save_storages(root.path(), "srv", &[edit("http")], false).expect("save http profile");
+        let config = read(root.path());
+        assert_eq!(config.storages[0].kind, "http");
+        assert_eq!(config.webdav.kind, "http");
+
+        let error = save_storages(root.path(), "srv", &[edit("s3")], false)
+            .expect_err("unknown kind must be rejected");
+        assert!(error.contains("暂不支持"), "{error}");
+    }
+
+    #[test]
+    fn the_test_config_writes_the_backend_kind() {
+        let root = temp_root();
+        write_storages(
+            root.path(),
+            "active = \"srv\"\n\n[[storage]]\nid = \"srv\"\nname = \"服务器\"\nkind = \"http\"\nurl = \"http://127.0.0.1:8788/v1\"\nremote_root = \"/linkSlot\"\nusername = \"alice\"\npassword = \"secret\"\n",
+        );
+        let test = profile_test_config(root.path(), "srv").expect("test config");
+        let text = std::fs::read_to_string(test.path()).expect("read test config");
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert!(text.contains("[webdav]"), "{text}");
+    }
+
+    #[test]
+    fn writing_a_legacy_http_profile_pins_the_kind() {
+        let root = temp_root();
+        let mut edit = sample_edit();
+        edit.kind = "http".to_string();
+        edit.url = "http://127.0.0.1:8788/v1".to_string();
+        write_webdav(root.path(), edit).expect("write legacy http");
+        let text = read_text(root.path());
+        assert!(text.contains("kind = \"http\""), "{text}");
+        assert_eq!(read(root.path()).webdav.kind, "http");
     }
 }

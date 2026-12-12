@@ -1,17 +1,19 @@
-﻿# Windows 桌面版出包（P2-07 的桌面分支）。
+# Windows 桌面版出包（P2-07 的桌面分支）。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -NoBuild      # 只重新组装
 #
-# 产物：dist\windows\（slot.exe + linkSlot.exe + sdcard\ 卡根 + 启动脚本 + 许可证 + README）。
+# 产物：dist\windows\（slot.exe + linksave.exe + sdcard\ 卡根 + 启动脚本 + 许可证 + README）。
 # 与 h700 整包的区别：桌面版不需要 shell 脚本与 ARM 核心，模拟器核心要用户自备
 # Windows 版 `<core>_libretro.dll`；构建过程也不碰 vendor/ 与 card/。
 #
 # 选项：
 #   -Out DIR          产物目录（默认 dist\windows）
 #   -TargetDir DIR    Cargo 中间目录（默认仓库 target\）
-#   -CliFeatures F    linkSlot CLI 特性（默认 tls-rustls,mods；失败自动退回默认特性）
+#   -LinkSaveBin FILE 现成的 linksave.exe（与 -LinkSaveSrc 二选一，必须给一个）
+#   -LinkSaveSrc DIR  LinkSave 源码仓库（现场构建引擎）
+#   -LinkSaveFeatures F  引擎特性（默认 tls-rustls，HTTPS WebDAV 需要）
 #   -Static           静态链接 MSVC CRT（会重编全部依赖；默认动态 + 附带 VC 运行库 DLL）
 #   -NoBuild          跳过 cargo 构建，只用现有产物组装
 #   -Zip              额外生成 artifacts\linkslot-v<版本>-windows.zip
@@ -19,7 +21,9 @@
 param(
     [string]$Out = 'dist\windows',
     [string]$TargetDir = '',
-    [string]$CliFeatures = 'tls-rustls,mods',
+    [string]$LinkSaveBin = '',
+    [string]$LinkSaveSrc = '',
+    [string]$LinkSaveFeatures = 'tls-rustls',
     [switch]$Static,
     [switch]$NoBuild,
     [switch]$Zip
@@ -46,6 +50,23 @@ if (-not $python) { Warn '找不到 python，version.json 与 zip 将跳过' }
 
 $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $version) { throw '无法从 Cargo.toml 读取 workspace 版本' }
+
+# 构建号随基础版本走：同一个版本内递增，版本号一变就从 001 重新开始。
+# dist\pc-build.txt 记两列："<版本> <构建号>"，与四开包共用同一个计数器。
+$counterFile = Join-Path $root 'dist\pc-build.txt'
+$last = 0
+if (Test-Path $counterFile) {
+    $text = (Get-Content -LiteralPath $counterFile -Raw).Trim()
+    if ($text -match '^\d+$') {
+        # 旧格式只有数字，视为属于当前版本。
+        $last = [int]$text
+    } elseif ($text -match '^(\S+)\s+(\d+)$') {
+        if ($Matches[1] -eq $version) { $last = [int]$Matches[2] }
+    }
+}
+$build = $last + 1
+$tag = '{0:D3}' -f $build
+Write-Host "==> Windows 桌面版 $version.$tag"
 
 # ---------- 构建身份 ----------
 # build.rs 会自己问 git，但这台机器 PATH 上先命中 msys2 git，受限环境里它起不来；
@@ -80,27 +101,38 @@ if (-not $NoBuild) {
     cargo build --release -p slot @cargoCommon
     if ($LASTEXITCODE -ne 0) { throw "slot 构建失败" }
 
-    Say "2/5 构建 linkSlot.exe（--release --features $CliFeatures）"
-    # ring（tls-rustls 依赖）在 Windows/MSVC 上要 NASM，mlua 要 vendored C 编译；
-    # 按 tls-rustls,mods → mods → 默认特性 依次退让，保证出包不被工具链卡死。
-    $tried = New-Object System.Collections.Generic.List[string]
-    $tried.Add($CliFeatures)
-    if ($CliFeatures -match 'tls-rustls') { $tried.Add('mods') }
-    $tried.Add('')
-    $built = $false
-    foreach ($feat in $tried) {
-        if ($feat) { cargo build --release -p linkslot @cargoCommon --features $feat }
-        else { cargo build --release -p linkslot @cargoCommon }
-        if ($LASTEXITCODE -eq 0) { $CliFeatures = if ($feat) { $feat } else { 'default' }; $built = $true; break }
-        Warn "linkslot 以 [$feat] 构建失败，继续退让"
+    Say "2/5 准备 linksave.exe（LinkSave 云同步引擎）"
+    # 引擎来自 LinkSave 仓库：-LinkSaveSrc 现场构建，或 -LinkSaveBin 直接用现成
+    # 的 exe（LinkSave/dist/linksave-v0.0.3-windows-x86_64/linksave.exe 即可）。
+    $engine = $null
+    if ($LinkSaveSrc) {
+        if (-not (Test-Path (Join-Path $LinkSaveSrc 'Cargo.toml'))) {
+            throw "LinkSaveSrc 不是 LinkSave 仓库：$LinkSaveSrc"
+        }
+        $engineArgs = @('build', '--release', '--manifest-path', (Join-Path $LinkSaveSrc 'Cargo.toml'))
+        if ($LinkSaveFeatures) { $engineArgs += @('--features', $LinkSaveFeatures) }
+        if ($TargetDir) { $engineArgs += @('--target-dir', (Join-Path $TargetDir 'linksave')) }
+        cargo @engineArgs
+        if ($LASTEXITCODE -ne 0) { throw 'linksave 构建失败' }
+        $engine = if ($TargetDir) {
+            Join-Path $TargetDir 'linksave\release\linksave.exe'
+        } else {
+            Join-Path $root 'target\release\linksave.exe'
+        }
+    } elseif ($LinkSaveBin) {
+        if (-not (Test-Path $LinkSaveBin)) { throw "找不到 LinkSave 二进制：$LinkSaveBin" }
+        $engine = $LinkSaveBin
+    } else {
+        throw '缺少 LinkSave 引擎：请用 -LinkSaveBin <linksave.exe> 或 -LinkSaveSrc <LinkSave 仓库>'
     }
-    if (-not $built) { throw 'linkslot 构建失败' }
-    Say "linkSlot.exe 特性：$CliFeatures"
+    if (-not (Test-Path $engine)) { throw "缺少 $engine" }
+    Copy-Item $engine (Join-Path $binDir 'linksave.exe') -Force
+    Say "linksave.exe：$engine"
 } else {
     Say '1/5 跳过构建（-NoBuild）'
 }
 
-foreach ($f in 'slot.exe', 'linkSlot.exe') {
+foreach ($f in 'slot.exe', 'linksave.exe') {
     if (-not (Test-Path (Join-Path $binDir $f))) { throw "缺少 $binDir\$f" }
 }
 
@@ -111,7 +143,13 @@ if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
 New-Item -ItemType Directory -Force -Path $outDir, (Join-Path $outDir 'licenses') | Out-Null
 
 Copy-Item (Join-Path $binDir 'slot.exe') (Join-Path $outDir 'slot.exe')
-Copy-Item (Join-Path $binDir 'linkSlot.exe') (Join-Path $outDir 'linkSlot.exe')
+Copy-Item (Join-Path $binDir 'linksave.exe') (Join-Path $outDir 'linksave.exe')
+# 卡根里也放一份：前端的云同步以 `--root sdcard` 运行，引擎按卡内路径查找。
+New-Item -ItemType Directory -Force -Path (Join-Path $outDir 'sdcard\System\linkSlot\bin') | Out-Null
+Copy-Item (Join-Path $binDir 'linksave.exe') (Join-Path $outDir 'sdcard\System\linkSlot\bin\linksave.exe') -Force
+# 完整字体：前端首帧后从卡里解析，开机只解析内嵌子集。
+New-Item -ItemType Directory -Force -Path (Join-Path $outDir 'sdcard\System\linkSlot\assets\fonts') | Out-Null
+Copy-Item 'crates\slot-ui\assets\SlotSimplifiedChinese.ttf' (Join-Path $outDir 'sdcard\System\linkSlot\assets\fonts\SlotSimplifiedChinese.ttf') -Force
 Copy-Item 'LICENSE' (Join-Path $outDir 'licenses\slot-GPL-3.0.txt')
 Copy-Item 'NOTICE' (Join-Path $outDir 'licenses\NOTICE.txt')
 Copy-Item 'third_party\rcheevos\LICENSE' (Join-Path $outDir 'licenses\rcheevos-MIT.txt') -ErrorAction SilentlyContinue
@@ -142,7 +180,7 @@ if (-not $Static) {
 @echo off
 setlocal
 set "SLOT_ROOT=%~dp0sdcard"
-set "LINKSLOT_CLI=%~dp0linkSlot.exe"
+set "LINKSAVE_CLI=%~dp0linksave.exe"
 "%~dp0slot.exe" %*
 "@ | Set-Content -Encoding ascii (Join-Path $outDir 'run.bat')
 
@@ -150,7 +188,7 @@ set "LINKSLOT_CLI=%~dp0linkSlot.exe"
 @echo off
 setlocal
 set "SLOT_ROOT=%~dp0sdcard"
-"%~dp0linkSlot.exe" %*
+"%~dp0linksave.exe" %*
 "@ | Set-Content -Encoding ascii (Join-Path $outDir 'linkslot.bat')
 
 Write-Utf8 (Join-Path $outDir 'BUILDINFO.toml') (@"
@@ -161,7 +199,7 @@ dirty = $dirty
 date = "$buildDate"
 target = "x86_64-pc-windows-msvc"
 slot_features = "host"
-linkslot_features = "$CliFeatures"
+linksave_features = "$LinkSaveFeatures"
 "@)
 
 $readme = @'
@@ -197,13 +235,76 @@ sdcard\System\linkSlot\cores\<核心名>\<核心名>_libretro.dll
 
 ## 云同步 CLI
 
-`linkSlot.exe` 是独立的命令行（`--version`、`sync` / `push` / `pull` / `status` /
-`config`）。`run.bat` 会把 `LINKSLOT_CLI` 指向它，前端里的云同步就直接调用这个 exe。
+`linksave.exe` 是 LinkSave 的独立命令行（`version`、`sync` / `push` / `pull` /
+`status` / `config`、`remote batch`）。`run.bat` 会把 `LINKSAVE_CLI` 指向它，前端里的云同步
+就直接调用这个 exe；`sdcard\System\linkSlot\bin\linksave.exe` 是卡根内的同一份引擎。
 
 - 配置：`sdcard\linkSlot\Config\config.toml`，可用 `linkslot.bat config init` 生成模板；
-- 密码建议放在环境变量 `LINKSLOT_WEBDAV_PASSWORD` 里；
-- 本包内的 CLI 特性见 `BUILDINFO.toml`：带 `tls-rustls` 时支持 https 的 WebDAV，
-  退回默认特性时只支持 http。
+- 卡上的同步必须带 `--profile linkslot --data-dir linkSlot`（前端会自动加），手敲命令
+  时不要漏，否则引擎会按它自己的中性默认值读错目录；
+- 同步方式两种：WebDAV（`kind = "webdav"`，默认）与自建 `linksave-server`
+  （`kind = "http"`，地址填 `http://主机:8788/v1`，Basic 认证）；Web 设置页可直接选类型；
+- 密码建议放在环境变量 `LINKSAVE_WEBDAV_PASSWORD` 里；
+- 本包内的引擎特性见 `BUILDINFO.toml`：带 `tls-rustls` 时支持 https 的 WebDAV；
+  不含 `http-backend` 的引擎只能用 WebDAV。
+
+## 按键对应
+
+键盘按键直接当掌机按键用（`crates/slot/src/input/keys.rs`）：
+
+| 掌机 | 键盘 | 掌机 | 键盘 |
+|---|---|---|---|
+| 十字键 ↑↓←→ | 方向键 | START | Enter |
+| A | Z | SELECT | 右 Shift |
+| B | X | MENU（M） | Tab 或反引号 |
+| X | C | 音量 +/- | = / - |
+| Y | V | 电源（休眠/唤醒） | \ |
+| L1 | A | 合盖（休眠/唤醒） | ] |
+| R1 | S | L2 | Q |
+|  |  | R2 | W |
+
+组合键窗口约 0.6 秒：**按住右 Shift（SELECT），再在 0.6 秒内按另一个键**。
+
+| 操作 | 键盘 |
+|---|---|
+| 保存即时存档 | 右 Shift + S |
+| 读取最新即时存档 | 右 Shift + A |
+| 提高 / 降低亮度 | 右 Shift + ↑ / ↓ |
+| 降低 / 提高蓝光 | 右 Shift + ← / → |
+| 切换色彩校正 | 右 Shift + V |
+| 上一个 / 下一个调色板 | 右 Shift + Q / W |
+| 下一个 / 上一个着色器 | 右 Shift + Z / X |
+| 切换静音 | 右 Shift + = 或 - |
+| 连接联机 | 右 Shift + Tab |
+| 进入 / 退出文件夹模式 | 按住右 Shift 约 1 秒 |
+
+其他常用操作：
+
+| 操作 | 键盘 |
+|---|---|
+| 游戏内快进 | 按住 W（双击锁定，再按解除） |
+| 游戏内倒带 | 按住 Q（需开启倒带） |
+| FC / GB / GBC 画面切换 | A = 拉伸铺满，S = 原始比例 |
+| SFC / MD 画面切换 | 右 Shift + Q / W |
+| 游戏菜单（M） | Tab 或反引号 |
+| 长按 M 约 1 秒退出游戏 | 按住 Tab 或反引号 |
+| 主界面长按 A 从头开始 | 按住 Z 约 0.5 秒 |
+
+手柄（Xbox 类，走 SDL/gilrs）也能直接玩：
+
+| 手柄 | 掌机 |
+|---|---|
+| 十字键 / 左摇杆 | 十字键 |
+| A（南） | B |
+| B（东） | A |
+| X（西） | Y |
+| Y（北） | X |
+| LB / RB | L1 / R1 |
+| LT / RT | L2 / R2 |
+| Back / Start / Guide | SELECT / START / MENU |
+
+注意：窗口只能用右上角 × 关闭；当前没有 Esc 退出或 F11 全屏的热键（窗口尺寸用
+环境变量 `SLOT_WINDOW=宽x高` 指定）。
 
 ## 与掌机版的差异
 
@@ -230,11 +331,20 @@ $prevRoot = $env:SLOT_ROOT
 $env:SLOT_ROOT = (Join-Path $outDir 'sdcard')
 & (Join-Path $outDir 'slot.exe') --init-root (Join-Path $outDir 'sdcard')
 if ($LASTEXITCODE -ne 0) { throw "slot.exe --init-root 失败（exit $LASTEXITCODE）" }
-foreach ($d in 'Games\GBA', 'linkSlot\Config', 'linkSlot\Logs', 'System\linkSlot\cores') {
+foreach ($d in 'Games\GBA', 'linkSlot\Config', 'linkSlot\Logs', 'System\linkSlot\bin', 'System\linkSlot\cores') {
     if (-not (Test-Path (Join-Path $outDir "sdcard\$d"))) { throw "卡根缺少 $d" }
 }
-$cliVer = (& (Join-Path $outDir 'linkSlot.exe') --version 2>&1 | Out-String).Trim()
-Say "linkSlot.exe --version -> $cliVer"
+$engineOut = (& (Join-Path $outDir 'linksave.exe') version --json 2>&1 | Out-String).Trim()
+Say "linksave.exe version --json -> $engineOut"
+if ($engineOut -notmatch '"protocol":1' -or $engineOut -notmatch '"profile"' -or $engineOut -notmatch '"data-dir"') {
+    throw "linksave.exe 不是 LinkSave ≥ 0.0.3（需要 protocol 1 + profile + data-dir）：$engineOut"
+}
+if ($engineOut -notmatch '"http-backend"') {
+    Warn 'linksave.exe 不含 http-backend（LinkSave < 0.0.4）：Web 端的「LinkSave 服务器」同步在桌面上不可用'
+}
+if ($engineOut -notmatch '"state-format"') {
+    Warn 'linksave.exe 不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane'
+}
 if ($prevRoot) { $env:SLOT_ROOT = $prevRoot } else { Remove-Item Env:\SLOT_ROOT -ErrorAction SilentlyContinue }
 
 # ---------- 5/5 version.json 与可选 zip ----------
@@ -245,15 +355,24 @@ if ($python) {
     if ($LASTEXITCODE -ne 0) { Warn 'version.json 生成失败' }
     if ($Zip) {
         # 注意：PowerShell 变量名不区分大小写，局部名不能叫 $zip（会撞上 -Zip 开关）。
-        $zipPath = Join-Path $root "artifacts\linkslot-v$version-windows.zip"
+        $zipName = "linkslot-$version.$tag-windows.zip"
+        $zipPath = Join-Path $root ("artifacts\" + $zipName)
         & $python 'build/package.py' --dir $outDir --out $zipPath
-        if ($LASTEXITCODE -ne 0) { Warn 'zip 打包失败' } else { Say "已打包 $zipPath" }
+        if ($LASTEXITCODE -ne 0) {
+            Warn 'zip 打包失败'
+        } else {
+            $counterDir = Split-Path -Parent $counterFile
+            if (-not (Test-Path $counterDir)) { New-Item -ItemType Directory -Force -Path $counterDir | Out-Null }
+            Set-Content -LiteralPath $counterFile -Value ("{0} {1}" -f $version, $build) -Encoding ascii
+            Say "已打包 $zipPath"
+            Say ("    下次构建号 {0:D3}" -f ($build + 1))
+        }
     }
 } else {
     Warn '跳过 version.json 与 zip（无 python）'
 }
 
 $sizeSlot = (Get-Item (Join-Path $outDir 'slot.exe')).Length
-$sizeCli = (Get-Item (Join-Path $outDir 'linkSlot.exe')).Length
+$sizeCli = (Get-Item (Join-Path $outDir 'linksave.exe')).Length
 Say "完成：$outDir"
-Write-Host ("  slot.exe {0:N1} MB · linkSlot.exe {1:N1} MB" -f ($sizeSlot / 1MB), ($sizeCli / 1MB))
+Write-Host ("  slot.exe {0:N1} MB · linksave.exe {1:N1} MB" -f ($sizeSlot / 1MB), ($sizeCli / 1MB))

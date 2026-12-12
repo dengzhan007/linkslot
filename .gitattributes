@@ -11,3 +11,8 @@ build/*.ps1 text eol=lf
 # Card scripts run through /bin/sh on the device and in MSYS tests.
 card/**/*.sh text eol=lf
 *.sh text eol=lf
+
+# Markdown is edited on Windows, macOS and Linux alike; pin it to LF so a save
+# with CRLF on one machine does not turn a 7-line changelog entry into a
+# 6000-line diff on everyone else.
+*.md text eol=lf

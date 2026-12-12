@@ -13,5 +13,6 @@ pub use core::{core, core_ids, cores_for, ColourSpec, CoreId, CoreSpec, CORES};
 pub use layout::{resolve_root, DEVICE_ROOT};
 pub use power::{Battery, Charge};
 pub use machine::{
-    by_dir, by_id, machine, Machine, MachineArt, MachineId, Platform, QuickSwitch, MACHINES,
+    by_dir, by_id, default_performance_for, machine, CpuPerformanceMode, Machine, MachineArt,
+    MachineId, Platform, QuickSwitch, MACHINES,
 };

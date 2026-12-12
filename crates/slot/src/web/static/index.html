@@ -154,13 +154,11 @@
         <button class="search-clear" type="button" data-search-clear="romSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
       </div>
       <button class="btn primary" type="button" id="addGame" title="选择机种并上传一个 ROM" data-i18n-title="web.roms.addTitle" data-i18n="web.roms.add">添加游戏</button>
-      <button class="btn ghost" type="button" id="collectionImport" title="选择 1 个或多个游戏包 ZIP 导入" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入游戏包</button>
-      <button class="btn ghost" type="button" id="batchImport" title="只支持从 linkSlot 导出的整合包；选择一个文件夹或多个整合包 ZIP，逐个导入" data-i18n-title="web.roms.batchImportTitle" data-i18n="web.roms.batchImport">整合包批量导入</button>
+      <button class="btn ghost" type="button" id="collectionImport" title="只支持从 linkSlot 导出的整合包；选择一个文件夹，或选一个/多个整合包 ZIP" data-i18n-title="web.roms.importTitle" data-i18n="web.roms.import">导入linkslot游戏包</button>
       <button class="btn ghost" type="button" id="batchExport" title="选择一批 ROM，逐个导出游戏包" data-i18n-title="web.roms.batchExportTitle" data-i18n="web.roms.batchExport">批量导出</button>
       <button class="btn danger" type="button" id="bulkDelete" title="按平台筛选或搜索后批量删除 ROM" data-i18n-title="web.roms.bulkDeleteTitle" data-i18n="web.roms.bulkDelete">批量删除</button>
       <input id="collectionImportFile" type="file" multiple accept=".zip,application/zip" hidden>
       <input id="batchImportFolder" type="file" webkitdirectory multiple hidden>
-      <input id="batchImportZips" type="file" multiple accept=".zip,application/zip" hidden>
     </div>
     <p class="hint rom-import-note" data-i18n="web.roms.batchImportNote">只支持从 linkSlot 导出的整合包。</p>
     <div class="collection-status" id="collectionStatus" hidden>
@@ -231,6 +229,7 @@
   <!-- ============================ 存档 ============================ -->
   <section class="page" data-page="saves" hidden>
     <div class="toolbar">
+      <button class="btn primary" type="button" id="uploadSave" data-i18n="web.saves.uploadButton">上传存档</button>
       <button class="btn" type="button" id="refreshSaves" data-i18n="web.saves.refresh">刷新存档</button>
       <span class="muted small" id="savesSummary" data-i18n="web.common.reading">正在读取…</span>
       <div class="toolbar-filter">
@@ -361,18 +360,26 @@
   <section class="page" data-page="sync" hidden>
     <div class="grid cols-2">
       <section class="card">
-        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加 WebDAV</button></h2>
-        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方 WebDAV 表单后，点「保存设置」生效。</p>
+        <h2><span data-i18n="web.sync.title">同步方式</span> <button class="btn ghost small" type="button" id="addStorage" data-i18n="web.sync.add">+ 添加同步方式</button></h2>
+        <p class="hint" data-i18n="web.sync.hint">同一时间只使用一个同步方式；点选同步方式会立即切换并保存。修改下方表单后，点「保存设置」生效。</p>
         <div id="storageList" class="storage-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <p class="hint warn" id="storageWarning" hidden></p>
       </section>
 
       <section class="card">
-        <h2 data-i18n="web.sync.edit">编辑 WebDAV</h2>
+        <h2 data-i18n="web.sync.edit">编辑同步方式</h2>
         <form id="webdavForm" autocomplete="off">
           <div class="field">
             <label for="wdName" data-i18n="web.common.name">名称</label>
             <input id="wdName" type="text" spellcheck="false" placeholder="家里 NAS" data-i18n-placeholder="web.sync.urlExample">
+          </div>
+          <div class="field">
+            <label for="wdKind" data-i18n="web.sync.kind">类型</label>
+            <select id="wdKind">
+              <option value="webdav" data-i18n="web.sync.kind_webdav">WebDAV</option>
+              <option value="http" data-i18n="web.sync.kind_http">LinkSave 服务器</option>
+            </select>
+            <p class="hint" id="wdKindHint"></p>
           </div>
           <div class="field">
             <label for="wdUrl" data-i18n="web.sync.url">服务器地址</label>
@@ -391,22 +398,26 @@
             <input id="wdPassword" type="password" autocomplete="new-password" placeholder="留空 = 保留现有密码" data-i18n-placeholder="web.sync.passwordTitle">
             <p class="hint" id="wdPasswordState"></p>
           </div>
-          <div class="field">
-            <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
-            <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+          <div class="field advanced-toggle">
+            <button class="btn ghost small" type="button" id="toggleAdvanced" aria-expanded="false" aria-controls="advancedFields" data-i18n="web.sync.advanced">高级设置</button>
           </div>
-          <div class="field">
-            <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
-            <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
-            <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+          <div id="advancedFields" hidden>
+            <div class="field">
+              <label for="wdCaCert" data-i18n="web.sync.ca">自签 CA 证书（可选）</label>
+              <input id="wdCaCert" type="text" spellcheck="false" placeholder="Config/linkSlot/ca.pem">
+            </div>
+            <div class="field">
+              <label class="check"><input id="wdInsecure" type="checkbox"><span data-i18n="web.sync.insecure">跳过 TLS 证书校验（仅调试用）</span></label>
+              <label class="check"><input id="wdKeepRemote" type="checkbox"><span data-i18n="web.sync.keepRemote">保留云端旧文件（keep_remote）</span></label>
+              <label class="check"><input id="wdClearPassword" type="checkbox"><span data-i18n="web.sync.clearPassword">清除已保存的密码</span></label>
+            </div>
           </div>
           <div class="row-actions">
             <button class="btn primary" type="submit" id="saveWebdav" data-i18n="web.common.save">保存设置</button>
             <button class="btn ok" type="button" id="testWebdav" data-i18n="web.sync.test">测试连接</button>
             <button class="btn ghost" type="button" id="removeStorage" data-i18n="web.sync.delete">删除此项</button>
           </div>
-          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>
-        </form>
+          <p class="hint" data-i18n="web.sync.testHint">测试连接使用当前表单（无需先保存）；修改生效配置前仍建议保存后再同步。</p>        </form>
       </section>
 
       <section class="card">
@@ -414,6 +425,19 @@
         <div id="cacheList" class="cache-wrap"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <h3 data-i18n="web.sync.lastOutput">上次同步输出</h3>
         <pre class="log" id="syncOutput">—</pre>
+      </section>
+
+      <section class="card">
+        <h2 data-i18n="web.sync.maint">维护</h2>
+        <p class="hint" data-i18n="web.sync.migrateHint">LinkSave 0.0.3 起云端电池存档的文件名从 battery.sav 改成「游戏名.sav」；旧云端仍可读写，需要统一命名时可在这里迁移。迁移只改云端文件名并把 layout.json 升到 2，不会删存档。</p>
+        <div class="row-actions">
+          <button class="btn ghost" type="button" id="migratePreview" data-i18n="web.sync.migratePreview">预览迁移</button>
+          <button class="btn" type="button" id="migrateApply" data-i18n="web.sync.migrateApply">执行迁移</button>
+          <button class="btn ghost" type="button" id="showProfile" data-i18n="web.sync.profileShow">查看 profile</button>
+        </div>
+        <p class="hint" id="migrateStatus" role="status"></p>
+        <pre class="log" id="profileOutput">—</pre>
+        <p class="hint" data-i18n="web.sync.profileHint">profile 决定本地目录与云端布局；内置 linkslot 对应 States/、Saves/、Games/ 与环形即时存档。</p>
       </section>
     </div>
   </section>
@@ -493,7 +517,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">机种背景</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
@@ -539,28 +563,31 @@
           <p id="webClockStatus" class="hint" role="status"></p>
         </form>
       </section>
-        <section class="card">
+        <section class="card" id="emulatorCard" hidden>
         <h2 data-i18n="web.settings.emulatorTitle">模拟器</h2>
-        <form id="webFcSettingsForm">
+        <!-- 只有 4:3 的屏才有这个选择：方屏上没有 4:3 可言，Wide 又不走这套比例。 -->
+        <form id="webPictureForm" hidden>
           <div class="field">
-            <label class="check">
-              <input id="webFcNoSpriteLimit" type="checkbox">
-              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
-              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
+            <label for="webPictureAspect" data-i18n="web.settings.pictureAspectLabel">主机画面比例（FC / SFC / MD）</label>
+            <select id="webPictureAspect">
+              <option value="4:3" data-i18n="web.settings.pictureAspectCrt">4:3（CRT，默认）</option>
+              <option value="8:7" data-i18n="web.settings.pictureAspectPixel">8:7（按源像素）</option>
+            </select>
+            <p class="hint" data-i18n="web.settings.pictureAspectHint">
+              默认按 CRT 的 4:3 铺满。改成 8:7 后，FC / SFC 的 256×224 按像素原始比例显示（左右各留一点黑边），比例更准但画面略窄。保存后下一次进入游戏生效。
             </p>
           </div>
           <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
+            <button class="btn primary" type="submit" id="saveWebPicture" data-i18n="web.common.save">保存设置</button>
           </div>
-          <p id="webFcSettingsStatus" class="hint" role="status"></p>
+          <p id="webPictureStatus" class="hint" role="status"></p>
         </form>
       </section>
       </div>
     </div>
 
     <div id="settingsBackdrops" data-settings-panel="backdrops" role="tabpanel" hidden>
+      <div class="platform-tabs" id="platformTabs" role="tablist" aria-label="游戏平台" data-i18n-aria="web.settings.platformTabsAria"></div>
       <div class="grid cols-2">
         <section class="card settings-wide">
         <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
@@ -577,17 +604,63 @@
         <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
       </section>
         <section class="card settings-wide">
-        <h2 data-i18n="web.settings.bezelTitle">屏幕遮罩</h2>
-        <p class="hint" data-i18n="web.settings.bezelHint">
-          上传一张 4:3 的 PNG 作为掌机屏幕上的遮罩（边框/装饰层），例如 720×540 或 960×720；上传后重启掌机生效。
+        <h2 data-i18n="web.settings.masksTitle">机种遮罩</h2>
+        <p class="hint" data-i18n="web.settings.masksHint">
+          按机种做一张盖在游戏画面上的遮罩：选机种、传图、拖动和缩放调好位置，保存后会出现在掌机「画面 → 遮罩」里，可以随时切换。
         </p>
-        <div id="bezelStatus" class="hint" role="status"></div>
-        <img id="bezelPreview" class="backdrop-thumb" alt="" hidden>
-        <div class="actions">
-          <button class="btn" type="button" id="bezelUpload" data-i18n="web.settings.bezelUpload">上传遮罩</button>
-          <button class="btn danger" type="button" id="bezelReset" data-i18n="web.settings.bezelReset" hidden>恢复默认遮罩</button>
+        <div class="mask-editor">
+          <div class="mask-stage">
+            <canvas id="maskCanvas" width="720" height="480" tabindex="0"></canvas>
+          </div>
+          <div class="mask-side">
+            <p class="hint" id="maskCanvasInfo" role="status"></p>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksName">名称</span>
+              <input type="text" id="maskName" maxlength="64" autocomplete="off" spellcheck="false">
+            </label>
+            <input id="maskInput" type="file" accept="image/png" hidden>
+            <div class="actions">
+              <button class="btn" type="button" id="maskPick" data-i18n="web.settings.masksPick">选择遮罩图</button>
+            </div>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksZoom">缩放</span>
+              <input type="range" id="maskZoom" min="10" max="300" step="1" value="100">
+            </label>
+            <div class="mask-nudge" role="group" data-i18n-aria="web.settings.masksNudgeGroup" aria-label="微调位置">
+              <button class="btn" type="button" id="maskNudgeUp" data-i18n-title="web.settings.masksNudgeUp" data-i18n-aria="web.settings.masksNudgeUp" title="上移 1 像素">↑</button>
+              <button class="btn" type="button" id="maskNudgeLeft" data-i18n-title="web.settings.masksNudgeLeft" data-i18n-aria="web.settings.masksNudgeLeft" title="左移 1 像素">←</button>
+              <button class="btn" type="button" id="maskNudgeRight" data-i18n-title="web.settings.masksNudgeRight" data-i18n-aria="web.settings.masksNudgeRight" title="右移 1 像素">→</button>
+              <button class="btn" type="button" id="maskNudgeDown" data-i18n-title="web.settings.masksNudgeDown" data-i18n-aria="web.settings.masksNudgeDown" title="下移 1 像素">↓</button>
+            </div>
+            <p class="hint" data-i18n="web.settings.masksNudgeHint">
+              方向键或上面的按钮可以一个像素一个像素地挪；按住 Shift 一次挪 10 像素。
+            </p>
+            <div class="actions">
+              <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
+              <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>
+            </div>
+            <p class="hint" id="maskStatus"></p>
+            <div id="maskList" class="net-list"></div>
+          </div>
         </div>
-        <input id="bezelInput" type="file" accept="image/png" hidden>
+      </section>
+        <section class="card settings-wide" id="fcSettingsCard" hidden>
+        <h2 data-i18n="web.settings.fcSettingsTitle">FC 模拟器设置</h2>
+        <form id="webFcSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFcNoSpriteLimit" type="checkbox">
+              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
+              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webFcSettingsStatus" class="hint" role="status"></p>
+        </form>
       </section>
       </div>
     </div>
@@ -620,6 +693,22 @@
         </form>
       </section>
       </div>
+    <section class="card">
+      <h2 data-i18n="web.network.autoConnectTitle">开机自动连接</h2>
+      <form id="webAutoWifiForm">
+        <label class="check">
+          <input id="webAutoWifi" type="checkbox">
+          <span data-i18n="web.network.autoConnectLabel">开机进入主界面时自动连接已保存的 WiFi</span>
+        </label>
+        <p class="hint" data-i18n="web.network.autoConnectHint">
+          默认关闭。开启后，掌机开机进入主界面（书架）时会在后台连接卡上保存的 WiFi；如果开机直接恢复上次游戏（Fast-Resume），则不会连接。保存后下次开机生效。
+        </p>
+        <div class="actions">
+          <button class="btn primary" type="submit" id="saveWebAutoWifi" data-i18n="web.common.save">保存设置</button>
+        </div>
+        <p id="webAutoWifiStatus" class="hint" role="status"></p>
+      </form>
+    </section>
     <section class="card">
       <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
       <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
@@ -1352,6 +1441,50 @@
   </div>
 </div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+<dialog id="savePickDialog" class="modal save-pick-dialog" aria-labelledby="savePickTitle">
+  <div class="dialog-head">
+    <div>
+      <h2 id="savePickTitle" data-i18n="web.saves.uploadButton">上传存档</h2>
+      <p class="hint" data-i18n="web.saves.pick_hint">先选游戏库里的游戏，再选存档类型和文件；上传后写入这个游戏的存档位置。</p>
+    </div>
+    <button class="icon-btn" type="button" id="closeSavePick" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
+  </div>
+  <div class="field">
+    <label for="savePickPlatform" data-i18n="web.saves.pick_platform">机种</label>
+    <select id="savePickPlatform"></select>
+  </div>
+  <div class="field">
+    <label for="savePickSearch" data-i18n="web.saves.pick_game">游戏</label>
+    <div class="search-field rom-search">
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+      <input id="savePickSearch" type="search" placeholder="搜索游戏名或文件名" data-i18n-placeholder="web.roms.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+      <button class="search-clear" type="button" data-search-clear="savePickSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+    </div>
+    <div id="savePickList" class="net-list save-pick-list" role="listbox"></div>
+    <p class="hint" id="savePickChosen" data-i18n="web.saves.pick_none">还没有选择游戏</p>
+  </div>
+  <div class="field">
+    <label for="savePickKind" data-i18n="web.saves.pick_kind">存档类型</label>
+    <select id="savePickKind">
+      <option value="state" data-i18n="web.saves.upload_state">即时存档</option>
+      <option value="sav" data-i18n="web.saves.upload_battery">电池存档</option>
+    </select>
+  </div>
+  <div class="field">
+    <label for="savePickName" data-i18n="web.saves.pick_file">存档文件</label>
+    <div class="rom-cheat-row">
+      <input id="savePickName" class="mono" type="text" readonly placeholder="尚未选择文件" data-i18n-placeholder="web.common.noFileChosen">
+      <button class="btn primary" type="button" id="savePickFile" data-i18n="web.addGame.chooseFile">选择文件</button>
+    </div>
+  </div>
+  <p class="hint" id="savePickStatus"></p>
+  <div class="row-actions">
+    <button class="btn ghost" type="button" id="savePickCancel" data-i18n="web.common.cancel">取消</button>
+    <button class="btn primary" type="button" id="savePickSubmit" disabled data-i18n="web.saves.pick_submit">完成</button>
+  </div>
+  <input id="savePickInput" type="file" accept=".state,.sav,.srm" hidden>
+</dialog>
+
 <dialog id="saveUploadDialog" class="modal save-upload-dialog" aria-labelledby="saveUploadTitle">
   <div class="dialog-head">
     <div>

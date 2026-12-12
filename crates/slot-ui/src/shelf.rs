@@ -1,11 +1,13 @@
-use slot_gfx::{Draw, TexId, OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
+use slot_gfx::{Draw, TexId};
 use slot_store::Cart;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use crate::cart::{cart_box, gb_shell_of, label_colour, label_text, CART_H, CART_W};
 use crate::hud::Millis;
 use crate::silhouette::GbShell;
-use crate::slot_chrome::{draw_empty_slot, MOUTH_H};
+use crate::slot_chrome::draw_empty_slot;
 use crate::status_bar::{STATUS_H, STATUS_MARGIN};
 
 const PLAYTIME_GAP: f32 = 6.0;
@@ -19,9 +21,11 @@ pub fn playtime_plate(cart: (f32, f32, f32, f32), face: (u32, u32)) -> (f32, f32
     let w = face.0 as f32 + 2.0 * PLAYTIME_PAD;
     let h = face.1 as f32 + 2.0 * PLAYTIME_PAD;
     let min_x = STATUS_MARGIN;
-    let max_x = (OUT_W as f32 - STATUS_MARGIN - w).max(min_x);
+    let max_x = (out_w() as f32 - STATUS_MARGIN - w).max(min_x);
     let x = (cart_x + cart_w / 2.0 - w / 2.0).clamp(min_x, max_x);
-    let mouth_top = OUT_H as f32 - MOUTH_H;
+    // 插槽带顶边从锚点表拿：方屏是 S2 贴底版（568），不是 `h - 58`。
+    // 以前这里自己算 `out_h() - MOUTH_H`，方屏上会把时长牌放进插槽带里。
+    let mouth_top = crate::layout::chrome().mouth_top;
     let max_y = (mouth_top - PLAYTIME_MOUTH_GAP - h).max(STATUS_H + 4.0);
     let y = (cart_y + cart_h + PLAYTIME_GAP).min(max_y);
     (x, y, w, h)
@@ -33,7 +37,9 @@ const SIDE_ALPHA: f32 = 0.55;
 
 /// Kept for callers/tests that describe the shelf's resting foot.  The shelf
 /// itself uses `foot_y`; this is the no-slack GBA foot.
-pub const SHELF_CART_FOOT: f32 = (OUT_H as f32 + CART_H as f32) / 2.0;
+pub fn shelf_cart_foot() -> f32 {
+    (out_h() as f32 + CART_H as f32) / 2.0
+}
 
 /// Compatibility wrapper for the v1.0.50 `display_box` spelling.
 pub fn display_box(platform: slot_store::Platform) -> (f32, f32) {
@@ -52,16 +58,25 @@ fn raise() -> f32 {
 }
 
 pub fn panel_middle_y() -> f32 {
-    OUT_H as f32 / 2.0 + raise()
+    out_h() as f32 / 2.0 + raise()
 }
 
 pub fn rest_y(h: f32) -> f32 {
-    let y = if h > CART_H as f32 {
-        (OUT_H as f32 - MOUTH_H - h) / 2.0
+    // 脚线来自锚点表：Wide 上就是旧公式（h<=202 → 341；更高的卡带居中在
+    // 插槽带上方 → (422+h)/2），1:1 画布上空间够，所有卡带都直接踩脚线，
+    // 这样卡带始终"坐"在插槽上（设计 S2），不会被吊在半空。
+    let chrome = crate::layout::chrome();
+    let square = crate::canvas::canvas().class() == crate::canvas::Class::Square;
+    let foot = if square {
+        // 方屏：卡带在标题与插槽带之间居中，上方不再空出一大块。
+        let centre = (chrome.stage_top + chrome.mouth_top) / 2.0;
+        centre + h / 2.0
+    } else if h > CART_H as f32 {
+        (chrome.mouth_top + h) / 2.0
     } else {
-        (OUT_H + CART_H) as f32 / 2.0 - h
+        chrome.cart_foot
     };
-    y - raise()
+    foot - h - raise()
 }
 
 pub fn foot_y(h: f32) -> f32 {
@@ -94,7 +109,10 @@ pub struct Shelf {
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
-    shells: Vec<Option<GbShell>>,
+    /// `gb_shell_of` 要打开 ROM 读 CGB 标志；启动时给全部 GB/GBC 卡算一遍，
+    /// 在 SD 上约 1 ms/张（实测卡上 273 张 ≈ 295 ms）。改成首次画到才读并
+    /// 缓存：书架一屏只碰附近几张。
+    shells: Vec<OnceLock<Option<GbShell>>>,
     ride: f32,
     vel: f32,
     held: Option<(i32, Millis, usize)>,
@@ -103,7 +121,7 @@ pub struct Shelf {
 impl Shelf {
     pub fn new(carts: Vec<Cart>) -> Self {
         Shelf {
-            shells: carts.iter().map(gb_shell_of).collect(),
+            shells: carts.iter().map(|_| OnceLock::new()).collect(),
             faces: vec![None; carts.len()],
             carts,
             index: 0,
@@ -115,6 +133,13 @@ impl Shelf {
             vel: 0.0,
             held: None,
         }
+    }
+
+    /// GB/GBC 外壳（Notched/Rounded），首次访问时才读 ROM 并缓存；
+    /// 非 GB 机种返回 `None`。侧边卡带只用得到附近几张。
+    pub fn shell(&self, i: usize) -> Option<GbShell> {
+        let slot = self.shells.get(i)?;
+        *slot.get_or_init(|| gb_shell_of(&self.carts[i]))
     }
 
     pub fn select(&mut self, i: usize) {
@@ -377,7 +402,7 @@ impl Shelf {
         };
         let offset = target - scroll;
         let scale = shrink(offset);
-        (OUT_W as f32 / 2.0 + offset * w - w * scale / 2.0, scale)
+        (out_w() as f32 / 2.0 + offset * w - w * scale / 2.0, scale)
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -461,14 +486,14 @@ impl Shelf {
             let (cw, ch) = cart_box(cart.platform);
             let (w, h) = (cw as f32 * scale, ch as f32 * scale);
             let away = offset.signum() * (1.0 + offset.abs());
-            let x = OUT_W as f32 / 2.0 + offset * cw as f32 - w / 2.0 + away * PART * recede;
-            if x + w <= 0.0 || x >= OUT_W as f32 || alpha <= 0.0 {
+            let x = out_w() as f32 / 2.0 + offset * cw as f32 - w / 2.0 + away * PART * recede;
+            if x + w <= 0.0 || x >= out_w() as f32 || alpha <= 0.0 {
                 continue;
             }
             let x = x + shake;
             let y = foot_y(ch as f32) - h + lift;
             if alpha < 1.0 {
-                let backing = match self.shells.get(i).copied().flatten() {
+                let backing = match self.shell(i) {
                     None => self.shadow,
                     Some(GbShell::Notched) => self.gb_shadow,
                     Some(GbShell::Rounded) => self.gbc_shadow,

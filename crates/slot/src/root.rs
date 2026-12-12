@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHELL};
@@ -65,11 +67,49 @@ pub const DIRS: [&str; 52] = [
 ];
 
 pub fn ensure(root: &Path) {
+    warm(root);
+    // Warm the engine capability probe off the render thread so the first sync
+    // can decide instantly whether the card still has a pre-0.0.3 engine.
+    let warm = root.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("slot-engine-probe".into())
+        .spawn(move || crate::sync_engine::warm(&warm));
+}
+
+/// The filesystem half of [`ensure`]: create the card directories, move legacy
+/// config and migrate legacy mods.
+///
+/// Split out so the boot path can warm these entries while the GPU libraries
+/// are still being loaded; [`ensure`] repeats it later (every step is
+/// idempotent) and adds the engine probe.
+pub fn warm(root: &Path) {
+    // 卡上通常已经有整套目录骨架。对已存在的路径调用 `create_dir_all` 会在冷
+    // 缓存上逐级 stat（52 个目录在 H700 上实测约 0.7 s），所以每个父目录只列
+    // 一次目录项，只补真正缺的子目录。
+    let mut listings: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
     for sub in DIRS {
-        let _ = std::fs::create_dir_all(root.join(sub));
+        let path = root.join(sub);
+        let Some(name) = path.file_name().map(OsString::from) else {
+            continue;
+        };
+        let parent = path.parent().unwrap_or(root).to_path_buf();
+        let children = listings.entry(parent.clone()).or_insert_with(|| {
+            std::fs::read_dir(&parent)
+                .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+                .unwrap_or_default()
+        });
+        if !children.contains(&name) {
+            let _ = std::fs::create_dir_all(&path);
+            children.insert(name);
+        }
     }
     if let Err(e) = slot_store::move_config(root) {
         eprintln!("slot: config: {e}");
+    }
+    // LinkSave ≥ 0.0.3 defaults the cloud `layout.json` app to its neutral
+    // `linksave`; a linkSlot card must keep naming itself `linkSlot`.
+    if let Some(note) = crate::linkcfg::ensure_engine_defaults(root) {
+        eprintln!("slot: config: {note}");
     }
     match slot_mods::migrate_legacy_mods(root) {
         Ok(0) => {}
@@ -176,4 +216,43 @@ pub fn has_real_bios(root: &Path) -> bool {
 
 pub fn saves_dir(root: &Path) -> PathBuf {
     root.join("Saves")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-root-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn warm_creates_the_whole_skeleton_on_an_empty_card() {
+        let dir = scratch("empty");
+        warm(&dir);
+        for sub in DIRS {
+            assert!(dir.join(sub).is_dir(), "warm did not create {sub}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_keeps_an_existing_skeleton_and_files() {
+        let dir = scratch("existing");
+        warm(&dir);
+        let marker = dir.join("Games").join("keep.txt");
+        std::fs::write(&marker, b"keep").expect("marker");
+        warm(&dir);
+        for sub in DIRS {
+            assert!(dir.join(sub).is_dir(), "warm removed {sub}");
+        }
+        assert!(marker.is_file(), "warm removed a file inside the skeleton");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

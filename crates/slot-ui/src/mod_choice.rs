@@ -4,9 +4,9 @@
 //! dimmed overlay and the choice card is the only opaque element.  It is not
 //! tied to sync units or the cloud, so any `manual` action can use it.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use slot_gfx::{OUT_H, OUT_W};
 
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
@@ -72,13 +72,13 @@ fn accent() -> [u8; 4] {
 }
 
 pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
+    let mut face = kb::blank(out_w(), out_h(), [0, 0, 0, 0]);
     kb::fill(
         &mut face,
         0.0,
         0.0,
-        OUT_W as f32,
-        OUT_H as f32,
+        out_w() as f32,
+        out_h() as f32,
         [0, 0, 0, 168],
     );
 
@@ -86,8 +86,8 @@ pub fn mod_choice_face(view: &ModChoiceView, lang: Language) -> UndoFace {
         ModChoiceKind::Choice => CHOICE_H,
         ModChoiceKind::Confirm | ModChoiceKind::Message => PROMPT_H,
     };
-    let x = ((OUT_W as f32 - CARD_W) / 2.0).round();
-    let y = ((OUT_H as f32 - card_h) / 2.0).round();
+    let x = ((out_w() as f32 - CARD_W) / 2.0).round();
+    let y = ((out_h() as f32 - card_h) / 2.0).round();
     sw::fill_round(
         &mut face,
         x,
@@ -335,7 +335,7 @@ mod tests {
     fn face_is_full_screen_and_selection_changes_pixels() {
         let first = mod_choice_face(&view(0), Language::ZhCn);
         let second = mod_choice_face(&view(1), Language::ZhCn);
-        assert_eq!((first.w, first.h), (OUT_W, OUT_H));
+        assert_eq!((first.w, first.h), (out_w(), out_h()));
         assert_ne!(first.rgba, second.rgba, "selected row did not move");
         assert!(
             first
@@ -352,7 +352,7 @@ mod tests {
         let empty = ModChoiceView::default();
         assert_eq!(empty.selected_index(), 0);
         let face = mod_choice_face(&empty, Language::ZhCn);
-        assert_eq!((face.w, face.h), (OUT_W, OUT_H));
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
     }
 
     /// Four options used to run under the key bar; the list must end above it.
@@ -366,8 +366,8 @@ mod tests {
             selected: 3,
         };
         let face = mod_choice_face(&view, Language::ZhCn);
-        let x = (OUT_W as f32 - CARD_W) / 2.0;
-        let y = (OUT_H as f32 - CHOICE_H) / 2.0;
+        let x = (out_w() as f32 - CARD_W) / 2.0;
+        let y = (out_h() as f32 - CHOICE_H) / 2.0;
         let last_bottom = y + OPTION_TOP + 3.0 * (ROW_H + ROW_GAP) + ROW_H;
         let bar_top = y + CHOICE_H - 56.0;
         assert!(
@@ -401,8 +401,8 @@ mod tests {
             let i = ((py as u32 * face.w + px as u32) * 4) as usize;
             [face.rgba[i], face.rgba[i + 1], face.rgba[i + 2]]
         };
-        let x = (OUT_W as f32 - CARD_W) / 2.0;
-        let y = (OUT_H as f32 - PROMPT_H) / 2.0;
+        let x = (out_w() as f32 - CARD_W) / 2.0;
+        let y = (out_h() as f32 - PROMPT_H) / 2.0;
         let left_pill = x + (CARD_W - (2.0 * PILL_W + PILL_GAP)) / 2.0;
         let right_pill = left_pill + PILL_W + PILL_GAP;
         let mid = y + PILL_TOP + PILL_H / 2.0;
@@ -463,8 +463,8 @@ mod tests {
             f.rgba[((py * f.w + px) * 4 + 3) as usize]
         };
         assert!(alpha_at(&without, 4, 4) > 100, "the overlay is gone");
-        let x = (OUT_W - CARD_W as u32) / 2;
-        let y = (OUT_H - PROMPT_H as u32) / 2;
+        let x = (out_w() - CARD_W as u32) / 2;
+        let y = (out_h() - PROMPT_H as u32) / 2;
         assert_eq!(
             alpha_at(&without, x + CARD_W as u32 / 2, y + 30),
             255,

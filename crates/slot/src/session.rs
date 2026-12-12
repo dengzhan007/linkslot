@@ -373,6 +373,16 @@ impl Session {
         }
     }
 
+    /// Publish the size of the frame the core actually hands over, so the app can
+    /// crop the black margin the wrapper pads the machine canvas with.  Cleared
+    /// between games, exactly like the rotation.
+    pub fn sync_core_picture(&mut self) {
+        let picture = self.emu.as_ref().and_then(EmuHandle::video_size);
+        if self.app.core_picture() != picture {
+            self.app.set_core_picture(picture);
+        }
+    }
+
     pub fn set_driven(&mut self, driven: bool) {
         self.driven = driven;
         if let Some(emu) = &self.emu {
@@ -1343,6 +1353,10 @@ impl Session {
         self.fast && self.playing() && self.app.may_fast_forward()
     }
 
+    pub fn fast_forwarding(&self) -> bool {
+        self.actually_fast_forwarding()
+    }
+
     fn inserting(&self) -> bool {
         matches!(self.app.phase(), Phase::Inserting { .. })
     }
@@ -1611,12 +1625,20 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);
         self.app.set_platform(platform);
+        self.app.set_video_mode(
+            crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas()),
+        );
+        // 色板只对纯 DMG 卡有效：CGB 增强卡会按 CGB 模式跑，DMG 调色板无效。
+        // 这里按卡带头记下来，快捷菜单里（phase 已不是 Playing）也能给出正确答案。
+        self.app.set_palette_capable(crate::core::dmg_only(&rom));
+        // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app
-            .set_video_mode(crate::video_mode::video_mode_for(&self.root, stem));
+            .set_console_aspect(crate::picture_aspect::read(&self.root));
         let resume = (!self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();
         launch("resume state read");
+        crate::boot_time::mark("load resume.state");
         let player = self.app.link_player();
         // mGBA's cable needs the player before load; armGBA's netpacket link
         // needs Link Mode Separate and the port before load. gpSP needs
@@ -1669,18 +1691,22 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         self.app.set_named_core(opened.named);
         launch("core opened");
+        crate::boot_time::mark("load core");
         let sav = persist::read_sav(&self.root, platform, stem);
         launch("save read");
         let ring = self.sink.ring();
+        crate::boot_time::mark("load rom");
         let emu = match player.filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba) {
             Some(p) => EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules),
             None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),
         };
         emu.set_volume(self.app.output_volume());
         // The Super Famicom has real X/Y buttons, so they go to the core like
-        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  Only
-        // the Famicom (and the Game Boys) still use X/Y as the turbo keys.
-        let direct_xy = matches!(platform, Platform::Md | Platform::Sfc);
+        // the Mega Drive's six-button C/Z instead of becoming turbo A/B.  The
+        // same holds for an arcade board / NeoGeo: its third and fourth buttons
+        // (C/D) are X/Y on this pad, so treating them as turbo aliases made
+        // both dead.  Only the Famicom and the Game Boys use X/Y as turbo keys.
+        let direct_xy = !platform.xy_is_turbo();
         emu.set_direct_xy(direct_xy);
         if direct_xy {
             eprintln!("slot: input: X/Y reach the core as real buttons");

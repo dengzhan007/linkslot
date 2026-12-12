@@ -23,7 +23,11 @@ fn levels_clamp_and_persist() {
         a.apply(Action::BrightnessDown);
     }
     a.flush_state();
-    assert_eq!(read_slot_state(d.path()).brightness, 0);
+    // 0.0.3 起亮度的下限是 1（BRIGHTNESS_MIN），0 只在老卡上按 0..9 刻度读入时出现。
+    assert_eq!(
+        read_slot_state(d.path()).brightness,
+        slot_store::BRIGHTNESS_MIN
+    );
 }
 
 #[test]

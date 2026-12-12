@@ -59,7 +59,7 @@ fn the_quick_menu_renders_full_screen() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
@@ -137,7 +137,7 @@ fn every_fast_forward_speed_sits_on_the_rows_right_edge_and_clears_the_label() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
@@ -183,7 +183,7 @@ fn the_screen_page_sets_gb_palettes_in_line_with_the_rows_above() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
-    let Ok(mut c) = Compositor::new(&surface) else {
+    let Ok(mut c) = Compositor::wide(&surface) else {
         return;
     };
     let d = tmp_root_with_carts(&["Emerald", "Fusion"]);

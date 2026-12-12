@@ -27,6 +27,7 @@ mod http;
 mod i18n;
 mod link_trust;
 mod logs;
+mod masks;
 mod backdrops;
 mod bezels;
 mod mod_docs;
@@ -37,9 +38,10 @@ mod paths;
 mod play;
 pub(crate) mod roms;
 mod saves;
+mod save_upload;
 mod settings;
 mod upgrade;
-mod util;
+pub(crate) mod util;
 mod zip_import;
 mod tianma;
 mod collection;
@@ -64,6 +66,12 @@ pub const PORT_END: u16 = 8089;
 const MAX_CONNECTIONS: usize = 8;
 /// Socket read/write timeout for one request.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The canvas used when the caller cannot name one (tests, the QA harness).
+///
+/// The UI hands the real canvas to [`WebServer::start_with`]; the per-machine
+/// mask editor needs it because a mask is authored at exactly the size the
+/// frontend draws it at, which differs per panel.
+pub const DEFAULT_CANVAS: (u32, u32) = (720, 480);
 
 /// State shared by the listener and every connection thread.
 pub(crate) struct Shared {
@@ -109,10 +117,14 @@ pub(crate) struct Shared {
     /// frame so the live `Power`/`SlotState` stay authoritative instead of two
     /// writers racing over `slot.state`.
     pub(crate) clock_request: Mutex<Option<(i64, i16)>>,
+    /// The canvas the frontend draws on (720×480 / 640×480 / 720×720).  A mask
+    /// is authored at exactly this size, so the editor and the upload check
+    /// both need it.
+    pub(crate) canvas: (u32, u32),
 }
 
 impl Shared {
-    fn new(root: PathBuf, ip: &str, port: u16) -> Arc<Shared> {
+    fn new(root: PathBuf, ip: &str, port: u16, canvas: (u32, u32)) -> Arc<Shared> {
         let upload_limit = settings::upload_bytes(&root);
         Arc::new(Shared {
             root,
@@ -139,6 +151,7 @@ impl Shared {
             network_cache: Mutex::new(None),
             storage_cache: Mutex::new(None),
             clock_request: Mutex::new(None),
+            canvas,
         })
     }
 
@@ -201,6 +214,13 @@ impl WebServer {
     /// Ports 8080–8089 are tried in order; the URL uses the device's Wi-Fi
     /// IPv4 address so the UI can show/print a reachable link.
     pub fn start(root: PathBuf) -> Result<WebServer, String> {
+        Self::start_with(root, DEFAULT_CANVAS)
+    }
+
+    /// Start the server for `root`, telling it which canvas the frontend draws
+    /// on.  Only the mask editor uses it today: a mask is authored at exactly
+    /// the canvas size, so the page has to know 640×480 from 720×720.
+    pub fn start_with(root: PathBuf, canvas: (u32, u32)) -> Result<WebServer, String> {
         #[cfg(feature = "device")]
         let ip = match crate::wifi_job::status_sync(&root) {
             Ok(crate::wifi_job::WifiStatus::Connected { ip, .. }) if !ip.trim().is_empty() => {
@@ -215,7 +235,7 @@ impl WebServer {
         // offline fallback; the listener itself still binds 0.0.0.0.
         #[cfg(not(feature = "device"))]
         let ip = host_ipv4().unwrap_or_else(|| "127.0.0.1".to_string());
-        Self::bind(root, ip, PORT_START..=PORT_END)
+        Self::bind(root, ip, PORT_START..=PORT_END, canvas)
     }
 
     /// Bind the first free port in `ports` and start the accept thread.
@@ -226,6 +246,7 @@ impl WebServer {
         root: PathBuf,
         ip: String,
         ports: std::ops::RangeInclusive<u16>,
+        canvas: (u32, u32),
     ) -> Result<WebServer, String> {
         let first = *ports.start();
         let last = *ports.end();
@@ -246,7 +267,7 @@ impl WebServer {
             .local_addr()
             .map_err(|error| format!("无法读取 Web 监听端口：{error}"))?
             .port();
-        let shared = Shared::new(root, &ip, port);
+        let shared = Shared::new(root, &ip, port, canvas);
         let accept_shared = shared.clone();
         let accept = std::thread::Builder::new()
             .name("slot-web".to_string())
@@ -442,7 +463,7 @@ mod test_support {
     use super::*;
 
     pub fn test_shared(root: PathBuf) -> Arc<Shared> {
-        Shared::new(root, "127.0.0.1", 18080)
+        Shared::new(root, "127.0.0.1", 18080, DEFAULT_CANVAS)
     }
 
     pub fn request(method: Method, path: &str, query: &str) -> Request {

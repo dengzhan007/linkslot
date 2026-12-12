@@ -1,4 +1,4 @@
-use slot_gfx::OUT_W;
+use crate::canvas::{out_w};
 use slot_i18n::Language;
 use slot_store::GbPalette;
 
@@ -32,6 +32,7 @@ pub enum Toast {
     ShaderLcd3x,
     ShaderGrid,
     ShaderDot,
+    ShaderHalftone,
     ShaderSimpletex,
     ShaderFourPass,
     FavoriteOn,
@@ -42,6 +43,9 @@ pub enum Toast {
     LogDebug,
     LogDebugFailed,
     Palette(GbPalette),
+    /// 这张卡不能用 DMG 色板：CGB 增强卡 / GBC 专用卡会按 CGB 模式跑，
+    /// 纯 DMG 调色板对它们无效；联机时核心选项归联机方管。
+    PaletteUnsupported,
     Duplicate,
     UpgradeNoPackage,
     UpgradeStarted,
@@ -90,7 +94,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 53] = [
+    const FIXED: [Toast; 54] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -106,6 +110,7 @@ impl Toast {
         Toast::ShaderLcd3x,
         Toast::ShaderGrid,
         Toast::ShaderDot,
+        Toast::ShaderHalftone,
         Toast::ShaderSimpletex,
         Toast::ShaderFourPass,
         Toast::FavoriteOn,
@@ -217,6 +222,9 @@ impl Toast {
     pub fn text(self, lang: Language) -> &'static str {
         match self {
             Toast::Palette(p) => palette_name(p, lang),
+            Toast::PaletteUnsupported => {
+                slot_i18n::t(lang, "device.toast.palette_unsupported")
+            }
             Toast::StateSaved => slot_i18n::t(lang, "device.toast.state_saved"),
             Toast::StateLoaded => slot_i18n::t(lang, "device.toast.state_loaded"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
@@ -235,6 +243,7 @@ impl Toast {
             Toast::ShaderLcd3x => slot_i18n::t(lang, "device.toast.shader_lcd3x"),
             Toast::ShaderGrid => slot_i18n::t(lang, "device.toast.shader_grid"),
             Toast::ShaderDot => slot_i18n::t(lang, "device.toast.shader_dot"),
+            Toast::ShaderHalftone => slot_i18n::t(lang, "device.toast.shader_halftone"),
             Toast::ShaderSimpletex => slot_i18n::t(lang, "device.toast.shader_simpletex"),
             Toast::ShaderFourPass => slot_i18n::t(lang, "device.toast.shader_four_pass"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),
@@ -424,13 +433,13 @@ fn setting(_toast: Toast) -> Setting {
 pub fn toast_rect(toast: Toast) -> (f32, f32, f32, f32) {
     let (w, h) = toast_box(toast);
     let (w, h) = (w as f32, h as f32);
-    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+    ((out_w() as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
 
 /// The storage-card alarm: a persistent large notification in the top stack.
 pub fn alarm_rect() -> (f32, f32, f32, f32) {
     let (w, h) = (crate::notice::NOTICE_W, crate::notice::NOTICE_H);
-    ((OUT_W as f32 - w) / 2.0, TOAST_TOP, w, h)
+    ((out_w() as f32 - w) / 2.0, TOAST_TOP, w, h)
 }
 
 const TOAST_PAD: u32 = 9;

@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
 use slot::input::HostInput;
-use slot_gfx::{Compositor, HostSurface, Surface};
+use slot_gfx::{Canvas, Compositor, HostSurface, Surface};
+use slot_input::{Btn, RawEvent};
 use slot_power::SimPlatform;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -52,7 +53,11 @@ fn picture_stalled(output_unchanged: bool, source_changed: bool) -> bool {
 
 struct Slot {
     gfx: Option<(HostSurface, Compositor)>,
+    /// 启动时定下的画布（D2：运行期不换）。
+    canvas: Canvas,
     frontend: Frontend,
+    /// The card's full face, parsed on a worker after the first frame.
+    full_face: Option<slot::font_load::FullFace>,
     input: HostInput,
     last_frame: Instant,
     room_started_was: bool,
@@ -70,13 +75,23 @@ struct Slot {
     /// How many times the stalled compositor was rebuilt.
     rebuilds: u32,
     last_published: u64,
+    /// Debug/QA: synthetic input from `SLOT_SCRIPT`, replayed by `tick`.
+    ///
+    /// Format: `tap:Menu@6000;down:Start@8000;up:Start@8120` (times in ms from the
+    /// first frame). Not compiled into the device frontend.
+    script: Vec<(Duration, RawEvent)>,
+    script_at: Option<Instant>,
 }
 
 impl Slot {
     fn new() -> Self {
+        let script = script_from_env();
+        eprintln!("slot: script {} steps", script.len());
         Slot {
             gfx: None,
+            canvas: Canvas::WIDE,
             frontend: Frontend::boot(Box::new(SimPlatform::new())),
+            full_face: None,
             input: HostInput::new(),
             last_frame: Instant::now(),
             room_started_was: false,
@@ -86,6 +101,8 @@ impl Slot {
             frozen_ticks: 0,
             last_published: 0,
             rebuilds: 0,
+            script,
+            script_at: None,
         }
     }
 
@@ -95,9 +112,20 @@ impl Slot {
     /// reaches the link peers.  The event loop's `about_to_wait` also ticks,
     /// so the picture cannot freeze behind a still-live game.
     fn tick(&mut self, events: &ActiveEventLoop) {
+        self.run_script();
         let Some((surface, compositor)) = self.gfx.as_mut() else {
             return;
         };
+        // Desktop parity: parse the card's full face after the first frame, the
+        // same way the device frontend does.
+        if self.full_face.is_none() {
+            if let Some(root) = self.frontend.app().root() {
+                self.full_face = Some(slot::font_load::FullFace::spawn(root));
+            }
+        }
+        if self.full_face.as_ref().is_some_and(|face| face.take_done()) {
+            self.frontend.on_font_changed(compositor);
+        }
         if self.last_frame.elapsed() < FRAME {
             surface.request_redraw();
             return;
@@ -145,7 +173,7 @@ impl Slot {
                 // Last resort: a new compositor owns none of the textures the
                 // frontend cached (faces, the room page), so this must stay
                 // limited to a genuinely stuck renderer.
-                match Compositor::new(surface) {
+                match Compositor::new(surface, self.canvas) {
                     Ok(fresh) => {
                         *compositor = fresh;
                         self.rebuilds = self.rebuilds.saturating_add(1);
@@ -221,13 +249,100 @@ impl Slot {
     }
 }
 
+/// Parse `SLOT_SCRIPT`: `tap:Menu@6000;down:A@8000;up:A@8120`.
+fn script_from_env() -> Vec<(Duration, RawEvent)> {
+    let Ok(text) = std::env::var("SLOT_SCRIPT") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in text.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((spec, at)) = part.rsplit_once('@') else {
+            eprintln!("slot: script: no @time in {part:?}");
+            continue;
+        };
+        let Ok(ms) = at.trim().parse::<u64>() else {
+            eprintln!("slot: script: bad time in {part:?}");
+            continue;
+        };
+        let (action, button) = spec.split_once(':').unwrap_or(("tap", spec));
+        let Some(btn) = script_btn(button.trim()) else {
+            eprintln!("slot: script: unknown button in {part:?}");
+            continue;
+        };
+        match action.trim().to_ascii_lowercase().as_str() {
+            "down" => out.push((Duration::from_millis(ms), RawEvent::Down(btn))),
+            "up" => out.push((Duration::from_millis(ms), RawEvent::Up(btn))),
+            _ => {
+                out.push((Duration::from_millis(ms), RawEvent::Down(btn)));
+                out.push((Duration::from_millis(ms + 120), RawEvent::Up(btn)));
+            }
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+fn script_btn(name: &str) -> Option<Btn> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "up" => Btn::Up,
+        "down" => Btn::Down,
+        "left" => Btn::Left,
+        "right" => Btn::Right,
+        "a" => Btn::A,
+        "b" => Btn::B,
+        "x" => Btn::X,
+        "y" => Btn::Y,
+        "l1" => Btn::L1,
+        "r1" => Btn::R1,
+        "l2" => Btn::L2,
+        "r2" => Btn::R2,
+        "start" => Btn::Start,
+        "select" => Btn::Select,
+        "menu" => Btn::Menu,
+        "volup" => Btn::VolUp,
+        "voldown" => Btn::VolDown,
+        "power" => Btn::Power,
+        "lid" => Btn::Lid,
+        _ => return None,
+    })
+}
+
+impl Slot {
+    /// Debug/QA: replay one due step of `SLOT_SCRIPT` per tick.
+    fn run_script(&mut self) {
+        if self.script.is_empty() {
+            return;
+        }
+
+        let at = *self.script_at.get_or_insert_with(Instant::now);
+        let elapsed = at.elapsed();
+        while let Some((due, event)) = self.script.first().copied() {
+            if due > elapsed {
+                break;
+            }
+            self.script.remove(0);
+            eprintln!("slot: script {event:?} at {}ms", due.as_millis());
+            self.input.inject(event);
+        }
+    }
+}
+
 impl ApplicationHandler<()> for Slot {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
         }
-        let built = HostSurface::new(events).and_then(|s| Compositor::new(&s).map(|c| (s, c)));
-        let (surface, mut compositor) = match built {
+        let built = HostSurface::new(events).and_then(|s| {
+            let canvas = slot::screen::boot_canvas(s.window_size());
+            slot_ui::set_canvas(canvas);
+            eprintln!("slot: host canvas {}", slot::screen::describe(canvas));
+            Compositor::new(&s, canvas).map(|c| (s, c, canvas))
+        });
+        let (surface, mut compositor, canvas) = match built {
             Ok(gfx) => gfx,
             Err(e) => {
                 eprintln!("slot: {e}");
@@ -235,7 +350,12 @@ impl ApplicationHandler<()> for Slot {
                 return;
             }
         };
+        self.canvas = canvas;
         self.frontend.upload_faces(&mut compositor);
+        // The device uploads these after the first frame (or on the fast-resume
+        // path); without them the PC host has no sync animation art, no
+        // transfer legend, no collection overlays and no rack plates.
+        self.frontend.upload_deferred_faces(&mut compositor);
         self.frontend
             .upload_bezel(&mut compositor, surface.window_size());
         self.gfx = Some((surface, compositor));

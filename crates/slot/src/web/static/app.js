@@ -37,11 +37,18 @@
     files: null,
     filesBusy: false,
     sync: null,
+    // 云同步表单的低频选项（CA / 跳过校验 / keep_remote / 清除密码）默认折叠。
+    syncAdvancedOpen: false,
     networks: null,
     savedNetworks: [],
     networkStatus: null,
     roms: null,
     romFilter: '',
+    // 设置 → 游戏平台设置：当前子 tab（GBA / GB / … / ARCADE）。
+    platformTab: 'GBA',
+    backdropRows: [],
+    // 「上传存档」：从游戏库里挑一个游戏，再传即时/电池存档进去。
+    savePick: { games: [], platform: '', stem: '', title: '', file: null },
     romQuery: '',
     romView: null,
     exportPlan: null,
@@ -431,6 +438,18 @@
     });
   }
 
+  /// 同上，只是用 POST（存档上传是"新建一份"，不是覆盖某个确定路径）。
+  function postBinary(url, body, contentType) {
+    return api(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType || 'application/octet-stream',
+        'X-Slot-Web': '1'
+      },
+      body: body
+    });
+  }
+
   // fetch() cannot report upload progress, so the version package goes through
   // XHR: `onProgress(loaded, total)` runs as the browser pushes the bytes, and
   // the same { error } shape as api() comes out the other end.
@@ -696,7 +715,11 @@
       loadClock();
     } else if (wanted === 'backdrops') {
       loadBackdrops();
+      loadMasks();
       loadBezel();
+      // FC 的模拟器设置挂在这个页面上（平台子 tab 选 FC 时才显示），
+      // 进来时顺带刷新，掌机上刚改过的值不会显示成旧的。
+      loadWebSettings();
     } else if (wanted === 'network') {
       loadNetworkStatus();
       loadLinkTrust();
@@ -1504,8 +1527,6 @@
     if (addGame) addGame.disabled = !writable || romBusy;
     var collectionImport = $('collectionImport');
     if (collectionImport) collectionImport.disabled = !writable || romBusy;
-    var batchImport = $('batchImport');
-    if (batchImport) batchImport.disabled = !writable || romBusy;
     var batchExport = $('batchExport');
     if (batchExport) batchExport.disabled = !writable || romBusy;
     var coverSave = $('coverSave');
@@ -4411,6 +4432,25 @@
     return ADD_GAME_PLATFORMS[value] ? value : 'GBA';
   }
 
+  /// 没装街机平台包就别把 Arcade / NeoGeo 列进「添加游戏」。
+  ///
+  /// 那两个目录只有平台包激活后才会被扫描，没装时传进去也上不了书架，列出来
+  /// 只会让人白传一次。宿主列表来自 `/api/settings` 的 `hosted_platforms`。
+  function applyHostedPlatforms(hosted) {
+    state.hostedPlatforms = Array.isArray(hosted) ? hosted : [];
+    var select = $('addGamePlatform');
+    if (!select) return;
+    var options = select.options;
+    for (var i = 0; i < options.length; i += 1) {
+      var option = options[i];
+      if (option.value !== 'Arcade' && option.value !== 'NeoGeo') continue;
+      var on = state.hostedPlatforms.indexOf(option.value) >= 0;
+      option.hidden = !on;
+      option.disabled = !on;
+      if (!on && select.value === option.value) select.value = 'GBA';
+    }
+  }
+
   function syncAddGamePlatform() {
     var platform = addGamePlatform();
     var spec = ADD_GAME_PLATFORMS[platform];
@@ -4436,8 +4476,17 @@
       return;
     }
     var dialog = $('addGameDialog');
-    syncAddGamePlatform();
-    if (dialog && dialog.showModal) dialog.showModal();
+    // 每次打开都读一次：用户可能刚在设置里导入了街机包，不必刷新页面。
+    var show = function () {
+      syncAddGamePlatform();
+      if (dialog && dialog.showModal) dialog.showModal();
+    };
+    api('/api/settings')
+      .then(function (data) {
+        if (data) applyHostedPlatforms(data.hosted_platforms);
+        show();
+      })
+      .catch(show);
   }
 
   function closeAddGame() {
@@ -5628,7 +5677,8 @@
 
   function pickBatchImportZips() {
     closeModal('batchImportPickDialog');
-    var input = $('batchImportZips');
+    // 复用「导入游戏包」那个多选输入：选 1 个走单包，选多个走批量。
+    var input = $('collectionImportFile');
     if (input) {
       input.value = '';
       input.click();
@@ -6518,9 +6568,9 @@
     if (addSubmit) addSubmit.addEventListener('click', submitAddGame);
     var collectionImport = $('collectionImport');
     if (collectionImport) {
-      collectionImport.addEventListener('click', function () {
-        $('collectionImportFile').click();
-      });
+      // 一个按钮两件事：先问「文件夹还是 ZIP」，选完之后 1 个走单包装导入、
+      // 多个自动进批量流程（见 collectionImportFile 的 change）。
+      collectionImport.addEventListener('click', openBatchImportPick);
     }
     var collectionImportFile = $('collectionImportFile');
     if (collectionImportFile) {
@@ -7927,7 +7977,7 @@
       profiles = [{
         id: 'default',
         name: t('web.sync.default_name'),
-        kind: 'webdav',
+        kind: webdav.kind || 'webdav',
         url: webdav.url || '',
         remote_root: webdav.remote_root || '',
         username: webdav.username || '',
@@ -8036,9 +8086,28 @@
       });
   }
 
+  function kindLabel(kind) {
+    return kind === 'http' ? t('web.sync.kind_http') : t('web.sync.kind_webdav');
+  }
+
+  function updateKindHint() {
+    var kind = value('wdKind') || 'webdav';
+    var hint = $('wdKindHint');
+    if (hint) hint.textContent = kind === 'http'
+      ? t('web.sync.kind_hint_http')
+      : t('web.sync.kind_hint_webdav');
+    var url = $('wdUrl');
+    if (url) {
+      url.placeholder = kind === 'http'
+        ? 'http://192.168.1.10:8788/v1'
+        : 'https://nas.example.com/dav';
+    }
+  }
+
   function captureWebdavForm() {
     var profile = selectedProfile();
     if (!profile) return;
+    profile.kind = value('wdKind') || 'webdav';
     profile.name = value('wdName').trim();
     profile.url = value('wdUrl').trim();
     profile.remote_root = value('wdRemoteRoot').trim();
@@ -8050,9 +8119,32 @@
     if (password) profile.password = password;
   }
 
+  function hasAdvancedValues(profile) {
+    return !!(
+      (profile && String(profile.ca_cert || '').trim()) ||
+      (profile && profile.insecure) ||
+      checked('wdKeepRemote')
+    );
+  }
+
+  function setAdvanced(open) {
+    state.syncAdvancedOpen = !!open;
+    var box = $('advancedFields');
+    var button = $('toggleAdvanced');
+    if (box) box.hidden = !state.syncAdvancedOpen;
+    if (button) {
+      button.setAttribute('aria-expanded', state.syncAdvancedOpen ? 'true' : 'false');
+      button.textContent = t(
+        state.syncAdvancedOpen ? 'web.sync.advancedHide' : 'web.sync.advanced'
+      );
+    }
+  }
+
   function fillWebdavForm(profile) {
     profile = profile || selectedProfile();
     if (!profile) return;
+    $('wdKind').value = profile.kind === 'http' ? 'http' : 'webdav';
+    updateKindHint();
     $('wdName').value = profile.name || '';
     $('wdUrl').value = profile.url || '';
     $('wdRemoteRoot').value = profile.remote_root || '';
@@ -8065,6 +8157,10 @@
     $('wdPasswordState').textContent = profile.password_set
       ? t('web.sync.password_saved')
       : t('web.sync.password_empty');
+    // Keep the advanced section open when this profile already carries
+    // advanced values (a hidden keep_remote / CA / insecure flag would come
+    // back on save without the user seeing it), or when the user opened it.
+    setAdvanced(state.syncAdvancedOpen || hasAdvancedValues(profile));
   }
 
   function storageId() {
@@ -8092,7 +8188,8 @@
           '<button class="btn ghost small" type="button" data-edit-storage="' + esc(profile.id) + '">' +
           esc(t('web.sync.edit_button')) + '</button>' +
           '<div class="storage-meta"><strong>' + esc(profile.name || profile.id) + '</strong>' +
-          '<span class="storage-kind">' + esc(profile.kind || 'webdav') + '</span>' +
+          '<span class="storage-kind storage-kind-' + esc(profile.kind === 'http' ? 'http' : 'webdav') + '">' +
+          esc(kindLabel(profile.kind)) + '</span>' +
           '<span class="storage-url">' + esc(profile.url || t('web.sync.no_url')) + '</span></div>' +
         '</div>'
       );
@@ -10469,49 +10566,112 @@
 
   // ---------------------------------------------------------------- 事件
 
+  /// 当前子 tab 的平台（背景图/遮罩/以后别的机种设置都按它取）。
+  function platformNow() {
+    return state.platformTab || 'GBA';
+  }
+
+  /// 平台子 tab 的来源：/api/masks 的机种列表（装了街机包才会出现 ARCADE /
+  /// NEOGEO），加载失败时退回内置六台。
+  function platformTabs() {
+    var list = (masks.rows || []).map(function (row) { return row.platform; });
+    return list.length ? list : ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD'];
+  }
+
+  function renderPlatformTabs() {
+    var host = $('platformTabs');
+    if (!host) return;
+    host.textContent = '';
+    platformTabs().forEach(function (platform) {
+      var button = document.createElement('button');
+      button.className = 'btn small';
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('data-platform-tab', platform);
+      button.setAttribute('aria-selected', platformNow() === platform ? 'true' : 'false');
+      button.textContent = platform;
+      host.appendChild(button);
+    });
+    renderFcSettingsCard();
+  }
+
+  /// FC 专属的模拟器设置（无精灵限制）：只有平台子 tab 选中 FC 时出现。
+  function renderFcSettingsCard() {
+    var card = $('fcSettingsCard');
+    if (card) card.hidden = platformNow() !== 'FC';
+  }
+
+  function selectPlatformTab(platform) {
+    state.platformTab = platform;
+    masks.platform = platform;
+    var work = maskWork(platform);
+    if (!work.name) work.name = maskNextName(platform);
+    renderPlatformTabs();
+    renderBackdropCard();
+    renderMaskEditor();
+  }
+
+  /// 只画当前平台那一行背景图（上传/删除按钮沿用 data-backdrop-* 委托）。
+  function renderBackdropCard() {
+    var container = $('backdropList');
+    if (!container) return;
+    var platform = platformNow();
+    var rows = state.backdropRows || [];
+    var row = null;
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].platform === platform) { row = rows[i]; break; }
+    }
+    container.textContent = '';
+    if (!row) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = t('web.settings.backdropsEmpty', { platform: platform });
+      container.appendChild(empty);
+      return;
+    }
+    var item = document.createElement('div');
+    item.className = 'net-item';
+    var preview = document.createElement('div');
+    preview.className = 'grow';
+    var title = document.createElement('b');
+    title.textContent = row.platform;
+    var stateEl = document.createElement('div');
+    stateEl.className = 'net-sub';
+    stateEl.textContent = row.configured
+      ? t('web.settings.backdropsSet')
+      : t('web.settings.backdropsDefault');
+    preview.appendChild(title);
+    preview.appendChild(stateEl);
+    item.appendChild(preview);
+    if (row.configured) {
+      var image = document.createElement('img');
+      image.alt = row.platform;
+      image.className = 'backdrop-thumb';
+      image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
+      item.appendChild(image);
+    }
+    var upload = document.createElement('button');
+    upload.className = 'btn small';
+    upload.type = 'button';
+    upload.textContent = t('web.settings.backdropsUpload');
+    upload.setAttribute('data-backdrop-upload', row.platform);
+    item.appendChild(upload);
+    if (row.configured) {
+      var remove = document.createElement('button');
+      remove.className = 'btn danger small';
+      remove.type = 'button';
+      remove.textContent = t('web.settings.backdropsDelete');
+      remove.setAttribute('data-backdrop-delete', row.platform);
+      item.appendChild(remove);
+    }
+    container.appendChild(item);
+  }
+
   function renderBackdrops(data) {
     var container = $('backdropList');
     if (!container) return;
-    var rows = (data && data.platforms) || [];
-    container.textContent = '';
-    rows.forEach(function (row) {
-      var item = document.createElement('div');
-      item.className = 'net-item';
-      var preview = document.createElement('div');
-      preview.className = 'grow';
-      var title = document.createElement('b');
-      title.textContent = row.platform;
-      var state = document.createElement('div');
-      state.className = 'net-sub';
-      state.textContent = row.configured
-        ? t('web.settings.backdropsSet')
-        : t('web.settings.backdropsDefault');
-      preview.appendChild(title);
-      preview.appendChild(state);
-      item.appendChild(preview);
-      if (row.configured) {
-        var image = document.createElement('img');
-        image.alt = row.platform;
-        image.className = 'backdrop-thumb';
-        image.src = '/api/files/view?path=' + encodePath(row.path) + '&v=' + Date.now();
-        item.appendChild(image);
-      }
-      var upload = document.createElement('button');
-      upload.className = 'btn small';
-      upload.type = 'button';
-      upload.textContent = t('web.settings.backdropsUpload');
-      upload.setAttribute('data-backdrop-upload', row.platform);
-      item.appendChild(upload);
-      if (row.configured) {
-        var remove = document.createElement('button');
-        remove.className = 'btn danger small';
-        remove.type = 'button';
-        remove.textContent = t('web.settings.backdropsDelete');
-        remove.setAttribute('data-backdrop-delete', row.platform);
-        item.appendChild(remove);
-      }
-      container.appendChild(item);
-    });
+    state.backdropRows = (data && data.platforms) || [];
+    renderBackdropCard();
   }
 
   function loadBackdrops() {
@@ -10627,6 +10787,575 @@
       });
   }
 
+  // -------------------------------------------------- 机种遮罩（Overlay/<机种>/）
+  //
+  // The device draws one canvas-sized PNG over the game picture and cycles
+  // through whatever is in Overlay/<machine>/.  The editor below previews that,
+  // lets the player pan/zoom, and bakes the result into the PNG before upload —
+  // so the handheld needs no transform of its own.
+
+  // The picture rect comes from the server (`/api/masks` -> `game`), because it
+  // depends on the canvas class and on the 主机画面比例 setting: FC is 4:3 by
+  // default now, and 8:7 only when the player asks for it.  The fallback below
+  // is the old 8:7-era table, used only if an older server omits the field.
+  var MASK_GAME_ASPECT = {
+    GBA: 240 / 160,
+    GB: 160 / 144,
+    GBC: 160 / 144,
+    FC: 256 / 224,
+    SFC: 256 / 224,
+    MD: 320 / 224
+  };
+
+  var masks = {
+    loaded: false,
+    canvas: { width: 720, height: 480 },
+    platform: 'GBA',
+    rows: [],
+    work: {},
+    backdrops: {},
+    drag: null
+  };
+
+  function maskPlatforms() {
+    var list = (masks.rows || []).map(function (row) { return row.platform; });
+    return list.length ? list : ['GBA', 'GB', 'GBC', 'FC', 'SFC', 'MD'];
+  }
+
+  function maskRow(platform) {
+    for (var i = 0; i < masks.rows.length; i++) {
+      if (masks.rows[i].platform === platform) return masks.rows[i];
+    }
+    return null;
+  }
+
+  function maskWork(platform) {
+    if (!masks.work[platform]) {
+      masks.work[platform] = {
+        image: null,
+        name: '',
+        zoom: 1,
+        dx: 0,
+        dy: 0
+      };
+    }
+    return masks.work[platform];
+  }
+
+  function maskCanvasEl() {
+    return $('maskCanvas');
+  }
+
+  // The scale that makes the image cover the canvas, before the zoom slider.
+  function maskCoverScale(image) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    return Math.max(cw / image.naturalWidth, ch / image.naturalHeight);
+  }
+
+  function maskDrawImage(ctx, image, zoom, dx, dy) {
+    var scale = maskCoverScale(image) * zoom;
+    var w = image.naturalWidth * scale;
+    var h = image.naturalHeight * scale;
+    ctx.drawImage(
+      image,
+      masks.canvas.width / 2 + dx - w / 2,
+      masks.canvas.height / 2 + dy - h / 2,
+      w,
+      h
+    );
+  }
+
+  function maskFit(platform) {
+    var work = maskWork(platform);
+    work.zoom = 1;
+    work.dx = 0;
+    work.dy = 0;
+  }
+
+  function maskBackdrop(platform) {
+    if (masks.backdrops[platform] !== undefined) {
+      return masks.backdrops[platform];
+    }
+    masks.backdrops[platform] = null;
+    var image = new Image();
+    image.onload = function () {
+      masks.backdrops[platform] = image;
+      if (masks.platform === platform) drawMaskStage();
+    };
+    image.onerror = function () {
+      masks.backdrops[platform] = null;
+    };
+    // Only machines with an uploaded backdrop have one; the shelf otherwise
+    // uses its built-in ground.
+    image.src =
+      '/api/files/view?path=' +
+      encodePath('linkSlot/Backdrops/' + platform.toLowerCase() + '.png');
+    return null;
+  }
+
+  function maskDrawBackdrop(ctx) {
+    var image = maskBackdrop(masks.platform);
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    if (image && image.naturalWidth) {
+      var scale = Math.max(cw / image.naturalWidth, ch / image.naturalHeight);
+      var w = image.naturalWidth * scale;
+      var h = image.naturalHeight * scale;
+      ctx.drawImage(image, (cw - w) / 2, (ch - h) / 2, w, h);
+      return;
+    }
+    var ground = ctx.createLinearGradient(0, 0, 0, ch);
+    ground.addColorStop(0, '#2a2a31');
+    ground.addColorStop(1, '#121216');
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, 0, cw, ch);
+  }
+
+  /// The rect the machine's picture takes on the device's canvas.
+  ///
+  /// Prefers the server's `game` rect, which uses the same rules the handheld
+  /// does; falls back to fitting the machine's source aspect into the canvas.
+  function maskGameRect() {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var row = maskRow(masks.platform);
+    var game = row && row.game;
+    if (game && game.w > 0 && game.h > 0) {
+      return {
+        x: Math.round(game.x),
+        y: Math.round(game.y),
+        w: Math.round(game.w),
+        h: Math.round(game.h)
+      };
+    }
+    var aspect = MASK_GAME_ASPECT[masks.platform] || 4 / 3;
+    var w = cw;
+    var h = Math.round(w / aspect);
+    if (h > ch) {
+      h = ch;
+      w = Math.round(h * aspect);
+    }
+    return {
+      x: Math.round((cw - w) / 2),
+      y: Math.round((ch - h) / 2),
+      w: w,
+      h: h
+    };
+  }
+
+  // The picture rect, drawn under the mask so the player can see what stays
+  // visible through the transparent part of their PNG.
+  function maskDrawGameFrame(ctx) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var game = maskGameRect();
+    var x = game.x;
+    var y = game.y;
+    var w = game.w;
+    var h = game.h;
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 8, 10, 0.55)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.font = '600 ' + Math.max(12, Math.round(ch / 30)) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t('web.settings.masksGameFrame'), cw / 2, y + h / 2);
+    ctx.restore();
+  }
+
+  function drawMaskStage() {
+    var canvas = maskCanvasEl();
+    if (!canvas) return;
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    maskDrawBackdrop(ctx);
+    maskDrawGameFrame(ctx);
+    var work = maskWork(masks.platform);
+    if (work.image) maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
+  }
+
+  /// 把一个像素级别的位移加到当前工作图上。
+  ///
+  /// 拖动适合粗调，最后一两个像素总对不准；这里给按钮和方向键用，步长默认 1
+  /// 像素（画布像素，不是屏幕像素），按住 Shift 变 10。
+  function maskNudge(dx, dy) {
+    var work = maskWork(masks.platform);
+    if (!work.image) return;
+    work.dx += dx;
+    work.dy += dy;
+    drawMaskStage();
+  }
+
+  // 机种 tab 就是面板顶部那条平台子 tab，这里只保持两边平台一致。
+  function renderMaskTabs() {
+    renderPlatformTabs();
+    renderBackdropCard();
+  }
+
+  function renderMaskList() {
+    var host = $('maskList');
+    if (!host) return;
+    var row = maskRow(masks.platform);
+    var list = (row && row.masks) || [];
+    host.textContent = '';
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = t('web.settings.masksEmpty');
+      host.appendChild(empty);
+      return;
+    }
+    list.forEach(function (mask) {
+      var item = document.createElement('div');
+      item.className = 'net-item';
+      var info = document.createElement('div');
+      info.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = mask.name;
+      info.appendChild(title);
+      if (row.selected === mask.name) {
+        var active = document.createElement('div');
+        active.className = 'net-sub';
+        active.textContent = t('web.settings.masksActive');
+        info.appendChild(active);
+      }
+      item.appendChild(info);
+      var load = document.createElement('button');
+      load.className = 'btn small';
+      load.type = 'button';
+      load.textContent = t('web.settings.masksEdit');
+      load.setAttribute('data-mask-edit', mask.name);
+      item.appendChild(load);
+      var remove = document.createElement('button');
+      remove.className = 'btn danger small';
+      remove.type = 'button';
+      remove.textContent = t('web.settings.masksDelete');
+      remove.setAttribute('data-mask-delete', mask.name);
+      item.appendChild(remove);
+      host.appendChild(item);
+    });
+  }
+
+  function maskNextName(platform) {
+    var row = maskRow(platform);
+    var taken = {};
+    ((row && row.masks) || []).forEach(function (mask) {
+      taken[mask.name.toLowerCase()] = true;
+    });
+    for (var index = 1; index < 100; index++) {
+      var name = platform + (index < 10 ? '0' + index : String(index)) + '.png';
+      if (!taken[name.toLowerCase()]) return name;
+    }
+    return platform + '.png';
+  }
+
+  function renderMaskStatus(message) {
+    var info = $('maskCanvasInfo');
+    var status = $('maskStatus');
+    if (info) {
+      info.textContent = t('web.settings.masksCanvas', {
+        width: masks.canvas.width,
+        height: masks.canvas.height
+      });
+    }
+    if (status) status.textContent = message || '';
+  }
+
+  function renderMaskEditor(message) {
+    renderMaskTabs();
+    renderMaskList();
+    var name = $('maskName');
+    var work = maskWork(masks.platform);
+    if (name && document.activeElement !== name) {
+      name.value = work.name || maskNextName(masks.platform);
+    }
+    var zoom = $('maskZoom');
+    if (zoom) zoom.value = String(Math.round(work.zoom * 100));
+    renderMaskStatus(message);
+    drawMaskStage();
+  }
+
+  function loadMasks() {
+    var host = $('maskCanvas');
+    if (!host) return Promise.resolve();
+    return api('/api/masks')
+      .then(function (data) {
+        masks.loaded = true;
+        masks.rows = (data && data.platforms) || [];
+        if (data && data.canvas) {
+          masks.canvas.width = data.canvas.width || masks.canvas.width;
+          masks.canvas.height = data.canvas.height || masks.canvas.height;
+        }
+        if (maskPlatforms().indexOf(masks.platform) < 0) masks.platform = maskPlatforms()[0];
+        // 子 tab 的来源就是这份机种列表；默认停在 GBA，列表里没有就取第一台。
+        if (platformTabs().indexOf(state.platformTab) < 0) {
+          state.platformTab = maskPlatforms()[0];
+        }
+        masks.platform = state.platformTab;
+        var work = maskWork(masks.platform);
+        if (!work.name) work.name = maskNextName(masks.platform);
+        renderPlatformTabs();
+        renderBackdropCard();
+        renderMaskEditor();
+      })
+      .catch(function (error) {
+        host.textContent = t('web.settings.masksFailed', {
+          message: (error && error.message) || ''
+        });
+      });
+  }
+
+  function maskLoadImage(src, platform, name, message) {
+    var image = new Image();
+    image.onload = function () {
+      var work = maskWork(platform);
+      work.image = image;
+      work.name = name;
+      maskFit(platform);
+      if (masks.platform === platform) {
+        var input = $('maskName');
+        if (input) input.value = name;
+        renderMaskEditor(message);
+      }
+    };
+    image.onerror = function () {
+      renderMaskStatus(t('web.settings.masksBadImage'));
+    };
+    // Same-origin GET; cache-bust so a replaced mask does not show old bytes.
+    image.src = src;
+  }
+
+  function maskPickFile(file) {
+    if (!file) return;
+    var platform = masks.platform;
+    var reader = new FileReader();
+    reader.onload = function () {
+      maskLoadImage(
+        reader.result,
+        platform,
+        maskNextName(platform),
+        t('web.settings.masksLoaded', { name: '' })
+      );
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function maskCompositeBlob() {
+    var work = maskWork(masks.platform);
+    if (!work.image) return Promise.resolve(null);
+    var canvas = document.createElement('canvas');
+    canvas.width = masks.canvas.width;
+    canvas.height = masks.canvas.height;
+    var ctx = canvas.getContext('2d');
+    // Transparent background: only the mask itself is uploaded, never the
+    // preview's backdrop or placeholder.
+    maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
+    if (!canvas.toBlob) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      canvas.toBlob(function (blob) {
+        resolve(blob);
+      }, 'image/png');
+    });
+  }
+
+  function maskCleanName(raw) {
+    var name = (raw || '').trim();
+    if (!name) return '';
+    name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim();
+    if (!name) return '';
+    if (!/\.png$/i.test(name)) name += '.png';
+    return name;
+  }
+
+  function saveMask() {
+    var platform = masks.platform;
+    var work = maskWork(platform);
+    var input = $('maskName');
+    var name = maskCleanName(input && input.value);
+    if (!name) {
+      renderMaskStatus(t('web.settings.masksNameRequired'));
+      return Promise.resolve();
+    }
+    if (!work.image) {
+      renderMaskStatus(t('web.settings.masksNoImage'));
+      return Promise.resolve();
+    }
+    return maskCompositeBlob()
+      .then(function (blob) {
+        if (!blob) {
+          renderMaskStatus(t('web.settings.masksBadImage'));
+          return null;
+        }
+        return putBinary(
+          '/api/masks?platform=' +
+            encodeURIComponent(platform) +
+            '&name=' +
+            encodeURIComponent(name),
+          blob,
+          'image/png'
+        ).then(function () {
+          work.name = name;
+          toast(t('web.settings.masksSaved', { name: name }), 'ok');
+          return loadMasks();
+        });
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.masksFailed', { message: '' }));
+      });
+  }
+
+  function deleteMask(name) {
+    if (!window.confirm(t('web.settings.masksDeleteConfirm', { name: name }))) {
+      return Promise.resolve();
+    }
+    return apiWrite('/api/masks/delete', { platform: masks.platform, name: name })
+      .then(function () {
+        toast(t('web.settings.masksDeleted', { name: name }), 'ok');
+        return loadMasks();
+      })
+      .catch(function (error) {
+        showError(error, t('web.settings.masksFailed', { message: '' }));
+      });
+  }
+
+  function bindMaskEditor() {
+    var tabs = $('platformTabs');
+    if (tabs) {
+      tabs.addEventListener('click', function (event) {
+        var button = event.target.closest('[data-platform-tab]');
+        if (button) selectPlatformTab(button.getAttribute('data-platform-tab'));
+      });
+    }
+    var pick = $('maskPick');
+    var input = $('maskInput');
+    if (pick && input) {
+      pick.addEventListener('click', function () {
+        input.click();
+      });
+      input.addEventListener('change', function () {
+        if (input.files && input.files[0]) maskPickFile(input.files[0]);
+        input.value = '';
+      });
+    }
+    var list = $('maskList');
+    if (list) {
+      list.addEventListener('click', function (event) {
+        var remove = event.target.closest('[data-mask-delete]');
+        if (remove) {
+          deleteMask(remove.getAttribute('data-mask-delete'));
+          return;
+        }
+        var edit = event.target.closest('[data-mask-edit]');
+        if (!edit) return;
+        var name = edit.getAttribute('data-mask-edit');
+        var row = maskRow(masks.platform);
+        if (!row) return;
+        maskLoadImage(
+          '/api/files/view?path=' + encodePath(row.dir + '/' + name) + '&v=' + Date.now(),
+          masks.platform,
+          name,
+          t('web.settings.masksLoaded', { name: name })
+        );
+      });
+    }
+    var zoom = $('maskZoom');
+    if (zoom) {
+      zoom.addEventListener('input', function () {
+        var work = maskWork(masks.platform);
+        work.zoom = Math.max(0.1, Math.min(3, Number(zoom.value) / 100 || 1));
+        drawMaskStage();
+      });
+    }
+    var fit = $('maskFit');
+    if (fit) {
+      fit.addEventListener('click', function () {
+        maskFit(masks.platform);
+        var range = $('maskZoom');
+        if (range) range.value = '100';
+        drawMaskStage();
+      });
+    }
+    var save = $('maskSave');
+    if (save) save.addEventListener('click', saveMask);
+
+    var nudge = function (id, dx, dy) {
+      var button = $(id);
+      if (!button) return;
+      button.addEventListener('click', function (event) {
+        maskNudge(dx * (event.shiftKey ? 10 : 1), dy * (event.shiftKey ? 10 : 1));
+      });
+    };
+    nudge('maskNudgeUp', 0, -1);
+    nudge('maskNudgeDown', 0, 1);
+    nudge('maskNudgeLeft', -1, 0);
+    nudge('maskNudgeRight', 1, 0);
+
+    var canvas = maskCanvasEl();
+    if (canvas) {
+      canvas.addEventListener('pointerdown', function (event) {
+        var work = maskWork(masks.platform);
+        if (!work.image) return;
+        var rect = canvas.getBoundingClientRect();
+        masks.drag = {
+          x: event.clientX,
+          y: event.clientY,
+          dx: work.dx,
+          dy: work.dy,
+          // Screen pixels per canvas pixel: the canvas is CSS-scaled down.
+          ratio: rect.width ? masks.canvas.width / rect.width : 1
+        };
+        canvas.classList.add('dragging');
+        if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+      });
+      canvas.addEventListener('pointermove', function (event) {
+        if (!masks.drag) return;
+        var work = maskWork(masks.platform);
+        work.dx = masks.drag.dx + (event.clientX - masks.drag.x) * masks.drag.ratio;
+        work.dy = masks.drag.dy + (event.clientY - masks.drag.y) * masks.drag.ratio;
+        drawMaskStage();
+      });
+      var endDrag = function (event) {
+        if (!masks.drag) return;
+        masks.drag = null;
+        canvas.classList.remove('dragging');
+        if (canvas.releasePointerCapture && event.pointerId !== undefined) {
+          try {
+            canvas.releasePointerCapture(event.pointerId);
+          } catch (error) {
+            // The pointer may already be gone.
+          }
+        }
+      };
+      canvas.addEventListener('pointerup', endDrag);
+      canvas.addEventListener('pointercancel', endDrag);
+      // 方向键微调：canvas 带 tabindex，点一下就能聚焦；不拦默认行为会滚动页面。
+      canvas.addEventListener('keydown', function (event) {
+        var step = event.shiftKey ? 10 : 1;
+        var move = null;
+        if (event.key === 'ArrowUp') move = [0, -step];
+        else if (event.key === 'ArrowDown') move = [0, step];
+        else if (event.key === 'ArrowLeft') move = [-step, 0];
+        else if (event.key === 'ArrowRight') move = [step, 0];
+        if (!move) return;
+        event.preventDefault();
+        maskNudge(move[0], move[1]);
+      });
+    }
+  }
+
   function loadCryptoKeyStatus() {
     var status = $('webCryptoStatus');
     if (!status) return Promise.resolve();
@@ -10686,13 +11415,28 @@
       .then(function (data) {
         if (!data) return;
         useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
+        applyHostedPlatforms(data.hosted_platforms);
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
+        if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
           });
+        }
+        // 主机画面比例只对 4:3 的屏有意义，页面按服务端报的画布尺寸决定显示。
+        var pictureForm = $('webPictureForm');
+        if (pictureForm) {
+          var canvas = data.canvas || {};
+          var fourThree = !!(canvas.width && canvas.height && canvas.width * 3 === canvas.height * 4);
+          pictureForm.hidden = !fourThree;
+          // 卡片里现在只剩画面比例，比例不可用时整张卡片一起收起来。
+          var emulatorCard = $('emulatorCard');
+          if (emulatorCard) emulatorCard.hidden = !fourThree;
+          if (fourThree && $('webPictureAspect')) {
+            $('webPictureAspect').value = data.picture_aspect === '8:7' ? '8:7' : '4:3';
+          }
         }
         if ($('webSettingsStatus')) {
           $('webSettingsStatus').textContent = t('web.settings.current_limit', {
@@ -10743,6 +11487,35 @@
       });
   }
 
+  /// 主机画面比例（FC/SFC/MD 铺 4:3 还是按源像素）：写卡上的 picture_aspect.txt，
+  /// 掌机在开局时读一次。只有 4:3 的屏会显示这个表单。
+  function saveWebPicture() {
+    var status = $('webPictureStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var select = $('webPictureAspect');
+    var aspect = select && select.value === '8:7' ? '8:7' : '4:3';
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { picture_aspect: aspect })
+      .then(function (data) {
+        var saved = data && data.picture_aspect === '8:7' ? '8:7' : '4:3';
+        if (select) select.value = saved;
+        var text = t('web.settings.pictureAspectSaved', {
+          aspect: t(saved === '8:7' ? 'web.settings.pictureAspectPixel' : 'web.settings.pictureAspectCrt')
+        });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.save_failed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   /// FC 的「无精灵限制」：写卡上的 core-options.txt，掌机进入游戏时读取，
   /// 正在跑的 fceumm 约一秒内也会切换（它每帧看 GET_VARIABLE_UPDATE）。
   function saveWebFcSettings() {
@@ -10766,6 +11539,31 @@
         if (status) {
           status.textContent = t('web.settings.save_failed', { message: error.message });
         }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// 开机进书架时后台自动连 WiFi：写 config.toml 的 `[wifi] auto_connect_on_boot`，
+  /// 掌机启动时读取；Fast-Resume 直接进游戏的那次不连。
+  function saveWebAutoWifi() {
+    var status = $('webAutoWifiStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webAutoWifi') && $('webAutoWifi').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { auto_connect_on_boot: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.auto_connect_on_boot);
+        if ($('webAutoWifi')) $('webAutoWifi').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.network.autoConnectSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = t('web.settings.save_failed', { message: error.message });
         showError(error, t('web.settings.save_error'));
       });
   }
@@ -10989,6 +11787,20 @@
         saveWebFcSettings();
       });
     }
+    var pictureForm = $('webPictureForm');
+    if (pictureForm) {
+      pictureForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebPicture();
+      });
+    }
+    var autoWifiForm = $('webAutoWifiForm');
+    if (autoWifiForm) {
+      autoWifiForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebAutoWifi();
+      });
+    }
     var savePermissions = $('saveModPermissions');
     if (savePermissions) {
       savePermissions.addEventListener('click', saveModPermissions);
@@ -11185,6 +11997,10 @@
   }
 
   function bindWebdavForm() {
+    $('toggleAdvanced').addEventListener('click', function () {
+      setAdvanced(!state.syncAdvancedOpen);
+    });
+    $('wdKind').addEventListener('change', updateKindHint);
     $('addStorage').addEventListener('click', function () {
       captureWebdavForm();
       var profile = {
@@ -11218,7 +12034,13 @@
         if (state.profiles[index].id === state.selectedStorage) at = index;
       }
       if (at < 0) return;
-      var removed = state.profiles[at].id;
+      var victim = state.profiles[at];
+      // Deleting a sync method is destructive (and the active one may switch
+      // under the user), so ask once before dropping it from the list.
+      if (!window.confirm(t('web.sync.deleteConfirm', { name: victim.name || victim.id }))) {
+        return;
+      }
+      var removed = victim.id;
       state.profiles.splice(at, 1);
       if (state.activeStorage === removed) state.activeStorage = state.profiles[0].id;
       state.selectedStorage = state.activeStorage;
@@ -11260,6 +12082,7 @@
       toast(t('web.sync.testing_toast'), 'ok', 1800);
       apiWrite('/api/sync/test', {
         id: current.id,
+        kind: current.kind || 'webdav',
         url: current.url,
         remote_root: current.remote_root,
         username: current.username,
@@ -11320,6 +12143,68 @@
             button.disabled = !isWritable();
             button.textContent = t('web.common.save');
           }
+        });
+    });
+
+    function syncMaintenance(dryRun) {
+      if (!isWritable()) {
+        toast(t('web.sync.readonly_maint'), 'warn');
+        return;
+      }
+      if (!dryRun && !window.confirm(t('web.sync.migrateConfirm'))) return;
+      var button = $(dryRun ? 'migratePreview' : 'migrateApply');
+      var status = $('migrateStatus');
+      if (button) button.disabled = true;
+      if (status) status.textContent = t('web.sync.migrateRunning');
+      apiWrite('/api/sync/migrate', { dry_run: dryRun })
+        .then(function (result) {
+          var data = (result && result.data) || {};
+          var renamed = (data.renamed || []).length;
+          var skipped = (data.skipped || []).length;
+          var text;
+          if (result && result.ok) {
+            text = t(
+              dryRun ? 'web.sync.migratePreviewDone' : 'web.sync.migrateDone',
+              { renamed: renamed, skipped: skipped }
+            );
+          } else {
+            text = (result && result.detail) || t('web.sync.migrateFailed');
+          }
+          if (status) status.textContent = text;
+          if (result && result.ok) {
+            toast(text, 'ok', 6000);
+            loadSync();
+          } else {
+            toast(text, 'error', 8000);
+          }
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.migrateFailed'));
+          if (status) status.textContent = '';
+        })
+        .then(function () {
+          if (button) button.disabled = !isWritable();
+        });
+    }
+    $('migratePreview').addEventListener('click', function () {
+      syncMaintenance(true);
+    });
+    $('migrateApply').addEventListener('click', function () {
+      syncMaintenance(false);
+    });
+    $('showProfile').addEventListener('click', function () {
+      var output = $('profileOutput');
+      if (output) output.textContent = t('web.common.reading');
+      api('/api/sync/profile')
+        .then(function (result) {
+          if (!output) return;
+          var data = result && result.data;
+          output.textContent = data
+            ? JSON.stringify(data, null, 2)
+            : (result && result.detail) || t('web.sync.profileEmpty');
+        })
+        .catch(function (error) {
+          showError(error, t('web.sync.profileFailed'));
         });
     });
   }
@@ -11479,6 +12364,215 @@
 
     if (select) select.addEventListener('change', save);
     if (button) button.addEventListener('click', save);
+  }
+
+  // -------------------------------------------------- 上传存档（选游戏）
+  //
+  // 存档页顶栏那个按钮：玩家手上有一份别处来的存档，想塞进库里已有的游戏。
+  // 游戏列表来自 `/api/roms`，机种 + 搜索在前端过滤；真正写入交给
+  // `POST /api/saves/upload`——核心名由服务端按"这张卡当前选中的核心"解析，
+  // 前端不需要知道 mGBA / gpSP 这些目录名。
+
+  function savePickState() {
+    return state.savePick;
+  }
+
+  function renderSavePickList() {
+    var pick = savePickState();
+    var host = $('savePickList');
+    if (!host) return;
+    host.textContent = '';
+    var query = ($('savePickSearch') && $('savePickSearch').value || '').trim().toLowerCase();
+    var rows = pick.games.filter(function (game) {
+      if (pick.platform && game.platform !== pick.platform) return false;
+      if (!query) return true;
+      return (
+        String(game.title || '').toLowerCase().indexOf(query) >= 0 ||
+        String(game.stem || '').toLowerCase().indexOf(query) >= 0
+      );
+    });
+    if (!rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      // 库是空的和"筛不出来"要分开说：前者该去添加游戏，后者是搜索词的问题。
+      empty.textContent = pick.games.length
+        ? t('web.saves.pick_empty')
+        : t('web.saves.pick_library_empty');
+      host.appendChild(empty);
+      return;
+    }
+    rows.slice(0, 400).forEach(function (game) {
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'net-item' + (game.stem === pick.stem ? ' connected' : '');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', game.stem === pick.stem ? 'true' : 'false');
+      var grow = document.createElement('div');
+      grow.className = 'grow';
+      var title = document.createElement('b');
+      title.textContent = game.title || game.stem;
+      var sub = document.createElement('div');
+      sub.className = 'net-sub';
+      sub.textContent = game.platform + ' · ' + game.file;
+      grow.appendChild(title);
+      grow.appendChild(sub);
+      item.appendChild(grow);
+      item.addEventListener('click', function () {
+        pick.stem = game.stem;
+        pick.platform = game.platform;
+        pick.title = game.title || game.stem;
+        var chosen = $('savePickChosen');
+        if (chosen) {
+          chosen.textContent = t('web.saves.pick_chosen', {
+            game: pick.title,
+            platform: pick.platform
+          });
+        }
+        renderSavePickList();
+        syncSavePickSubmit();
+      });
+      host.appendChild(item);
+    });
+  }
+
+  function syncSavePickSubmit() {
+    var pick = savePickState();
+    var submit = $('savePickSubmit');
+    if (submit) submit.disabled = !(pick.stem && pick.file);
+  }
+
+  function renderSavePickPlatforms() {
+    var select = $('savePickPlatform');
+    if (!select) return;
+    var pick = savePickState();
+    select.textContent = '';
+    var all = document.createElement('option');
+    all.value = '';
+    all.textContent = t('web.common.all');
+    select.appendChild(all);
+    var seen = [];
+    pick.games.forEach(function (game) {
+      if (seen.indexOf(game.platform) >= 0) return;
+      seen.push(game.platform);
+      var option = document.createElement('option');
+      option.value = game.platform;
+      option.textContent = game.platform;
+      select.appendChild(option);
+    });
+    select.value = pick.platform;
+  }
+
+  function openSavePick() {
+    if (!isWritable()) {
+      toast(t('web.files.readonly_upload'), 'warn');
+      return;
+    }
+    state.savePick = { games: [], platform: '', stem: '', title: '', file: null };
+    var search = $('savePickSearch');
+    if (search) search.value = '';
+    var name = $('savePickName');
+    if (name) name.value = '';
+    var chosen = $('savePickChosen');
+    if (chosen) chosen.textContent = t('web.saves.pick_none');
+    var status = $('savePickStatus');
+    if (status) status.textContent = '';
+    var dialog = $('savePickDialog');
+    if (dialog && dialog.showModal) dialog.showModal();
+    syncSavePickSubmit();
+    api('/api/roms')
+      .then(function (data) {
+        state.savePick.games = (data && data.games) || [];
+        renderSavePickPlatforms();
+        renderSavePickList();
+      })
+      .catch(function (error) {
+        var host = $('savePickList');
+        if (host) {
+          host.textContent = '';
+          var empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = t('web.saves.pick_failed', {
+            message: (error && error.message) || ''
+          });
+          host.appendChild(empty);
+        }
+      });
+  }
+
+  function submitSavePick() {
+    var pick = savePickState();
+    if (!pick.stem || !pick.file) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_upload'), 'warn');
+      return;
+    }
+    var status = $('savePickStatus');
+    var kind = ($('savePickKind') && $('savePickKind').value) || 'state';
+    var query =
+      'platform=' + encodeURIComponent(pick.platform) +
+      '&stem=' + encodeURIComponent(pick.stem) +
+      '&kind=' + encodeURIComponent(kind);
+    if (status) status.textContent = t('web.saves.pick_uploading');
+    postBinary('/api/saves/upload?' + query, pick.file, 'application/octet-stream')
+      .then(function () {
+        var dialog = $('savePickDialog');
+        if (dialog) dialog.close();
+        toast(
+          t('web.saves.pick_done', { game: pick.title, kind: t(kind === 'state' ? 'web.saves.upload_state' : 'web.saves.upload_battery') }),
+          'ok'
+        );
+        loadSaves();
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.saves.pick_error', {
+            message: (error && error.message) || ''
+          });
+        }
+      });
+  }
+
+  function bindSavePick() {
+    var button = $('uploadSave');
+    if (button) button.addEventListener('click', openSavePick);
+    var close = $('closeSavePick');
+    if (close) close.addEventListener('click', function () {
+      $('savePickDialog').close();
+    });
+    var cancel = $('savePickCancel');
+    if (cancel) cancel.addEventListener('click', function () {
+      $('savePickDialog').close();
+    });
+    var platform = $('savePickPlatform');
+    if (platform) platform.addEventListener('change', function () {
+      savePickState().platform = platform.value;
+      renderSavePickList();
+    });
+    var search = $('savePickSearch');
+    if (search) search.addEventListener('input', renderSavePickList);
+    var pickFile = $('savePickFile');
+    if (pickFile) pickFile.addEventListener('click', function () {
+      var input = $('savePickInput');
+      if (input) {
+        input.value = '';
+        input.click();
+      }
+    });
+    var input = $('savePickInput');
+    if (input) input.addEventListener('change', function () {
+      var file = input.files && input.files[0] ? input.files[0] : null;
+      if (!file) return;
+      savePickState().file = file;
+      var name = $('savePickName');
+      if (name) name.value = file.name;
+      syncSavePickSubmit();
+    });
+    var submit = $('savePickSubmit');
+    if (submit) submit.addEventListener('click', submitSavePick);
+    var dialog = $('savePickDialog');
+    if (dialog) dialog.addEventListener('close', function () {
+      state.savePick.file = null;
+    });
   }
 
   function bindSaveUpload() {
@@ -12095,9 +13189,6 @@
   function bindBatchTools() {
     var batchExport = $('batchExport');
     if (batchExport) batchExport.addEventListener('click', openExportPlanDialog);
-    var batchImport = $('batchImport');
-    if (batchImport) batchImport.addEventListener('click', openBatchImportPick);
-
     var pickFolder = $('batchImportPickFolder');
     if (pickFolder) pickFolder.addEventListener('click', pickBatchImportFolder);
     var pickZips = $('batchImportPickZips');
@@ -12110,12 +13201,6 @@
     if (folderInput) {
       folderInput.addEventListener('change', function () {
         batchImportFilesChanged(folderInput);
-      });
-    }
-    var zipsInput = $('batchImportZips');
-    if (zipsInput) {
-      zipsInput.addEventListener('change', function () {
-        batchImportFilesChanged(zipsInput);
       });
     }
     var batchCancel = $('batchImportCancel');
@@ -12222,6 +13307,7 @@
     bindFrontEditor();
     bindUpload();
     bindSaveUpload();
+    bindSavePick();
     bindFileBrowser();
     bindDelegatedActions();
     bindWebdavForm();
@@ -12236,6 +13322,7 @@
     bindLogExport();
     bindPacks();
     bindSettings();
+    bindMaskEditor();
     loadI18n().then(function () {
       applyI18n();
       restoreExportPlan();

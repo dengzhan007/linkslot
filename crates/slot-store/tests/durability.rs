@@ -143,7 +143,7 @@ fn a_first_boot_is_neither_dark_nor_silent() {
 fn an_old_card_brightness_rescales_to_the_new_twenty_step_scale() {
     let d = tmp_root();
     let known = "blue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    for (old, new) in [(0, 0), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
+    for (old, new) in [(0, 1), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
         std::fs::write(
             d.path().join("linkSlot/Config/slot.state"),
             format!("cart=Emerald\nbrightness={old}\n{known}"),
@@ -670,6 +670,8 @@ fn the_fc_mask_selection_round_trips() {
     s.fc_mask = Some("FC02.png".to_string());
     s.gb_mask = Some("GB02.png".to_string());
     s.gbc_mask = Some("GBC03.png".to_string());
+    s.gba_mask = Some("GBA01.png".to_string());
+    s.md_mask = Some("MD04.png".to_string());
     write_slot_state(d.path(), &s).unwrap();
     assert_eq!(read_slot_state(d.path()).fc_mask.as_deref(), Some("FC02.png"));
     assert_eq!(read_slot_state(d.path()).gb_mask.as_deref(), Some("GB02.png"));
@@ -677,10 +679,17 @@ fn the_fc_mask_selection_round_trips() {
         read_slot_state(d.path()).gbc_mask.as_deref(),
         Some("GBC03.png")
     );
+    assert_eq!(
+        read_slot_state(d.path()).gba_mask.as_deref(),
+        Some("GBA01.png")
+    );
+    assert_eq!(read_slot_state(d.path()).md_mask.as_deref(), Some("MD04.png"));
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
     assert!(text.lines().any(|l| l == "fc_mask=FC02.png"), "{text}");
     assert!(text.lines().any(|l| l == "gb_mask=GB02.png"), "{text}");
     assert!(text.lines().any(|l| l == "gbc_mask=GBC03.png"), "{text}");
+    assert!(text.lines().any(|l| l == "gba_mask=GBA01.png"), "{text}");
+    assert!(text.lines().any(|l| l == "md_mask=MD04.png"), "{text}");
 
     // A card from before the selection existed wrote 1: keep the mask on,
     // meaning "the first file on the card".

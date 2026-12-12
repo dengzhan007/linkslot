@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use slot::link_art_builder::LinkArtBuilder;
 use slot::link_screen::{LinkSprites, Sprite};
-use slot_ui::{Language, TexId, ADAPTER_W, PORT_W, ROUTER_W};
+use slot_ui::{port_w, Language, TexId, ADAPTER_W, ROUTER_W};
 
 #[test]
 fn the_art_arrives_once_and_only_once() {
@@ -17,7 +17,7 @@ fn the_art_arrives_once_and_only_once() {
         assert!(Instant::now() < deadline, "the link art never arrived");
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert_eq!(art.port.w, PORT_W);
+    assert_eq!(art.port.w, port_w());
     assert_eq!(art.adapter.w, ADAPTER_W);
     assert_eq!(art.router.w, ROUTER_W);
     assert!(builder.take().is_none(), "the art was built twice");

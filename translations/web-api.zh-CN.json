@@ -49,6 +49,8 @@
     "web_api.error.mod_ui_missing": "mod UI 不存在",
     "web_api.error.generic": "请求失败，请重试",
     "web_api.error.invalid_force_time": "force_network_time 必须是布尔值",
-    "web_api.error.invalid_fc_sprite": "fc_no_sprite_limit 必须是布尔值"
+    "web_api.error.invalid_fc_sprite": "fc_no_sprite_limit 必须是布尔值",
+    "web_api.error.invalid_auto_connect": "auto_connect_on_boot 必须是布尔值",
+    "web_api.error.invalid_picture_aspect": "picture_aspect 只能是 4:3 或 8:7"
   }
 }

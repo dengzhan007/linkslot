@@ -45,9 +45,34 @@ impl RunOutput {
 ///
 /// The pipe readers run on their own threads, so a chatty child can never
 /// deadlock against a full pipe buffer while we poll `try_wait`.
-pub fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOutput, String> {
+pub fn run_with_timeout(command: Command, timeout: Duration) -> Result<RunOutput, String> {
+    run_child(command, timeout, None)
+}
+
+/// Like [`run_with_timeout`], but feeds `input` to the child's stdin first.
+///
+/// `linksave remote batch` reads one NDJSON operation per line and answers only
+/// after EOF, so a caller that probes the WebDAV server this way must write and
+/// then close the pipe.
+pub fn run_with_timeout_input(
+    command: Command,
+    timeout: Duration,
+    input: &[u8],
+) -> Result<RunOutput, String> {
+    run_child(command, timeout, Some(input))
+}
+
+fn run_child(
+    mut command: Command,
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> Result<RunOutput, String> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // A killed `/bin/sh` can leave its children (`linkSlot`, `sleep`, ...)
@@ -58,6 +83,15 @@ pub fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOu
     let mut child = command
         .spawn()
         .map_err(|err| format!("无法启动命令：{err}"))?;
+
+    if let Some(input) = input {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input);
+            // Dropping `stdin` closes the pipe: the engine sees EOF, answers
+            // the whole batch and exits.
+        }
+    }
 
     let out_reader = child.stdout.take().map(|pipe| {
         std::thread::Builder::new()
@@ -134,6 +168,19 @@ fn join_reader(handle: Option<std::io::Result<std::thread::JoinHandle<Vec<u8>>>>
             .unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// PNG width and height from the IHDR chunk (the file signature is checked).
+///
+/// Both image uploads (the boot-level bezel and the per-machine masks) need the
+/// size before they accept a file, and neither may link a decoder for it.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 /// File modification time in seconds since the Unix epoch (0 when unknown).
@@ -329,6 +376,20 @@ mod tests {
     fn tail_lines_of_missing_file_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(tail_lines(&dir.path().join("nope.log"), 10, 1024).is_empty());
+    }
+
+    #[test]
+    fn a_png_reports_its_header_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&960u32.to_be_bytes());
+        png.extend_from_slice(&720u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((960, 720)));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        assert_eq!(png_size(b"not an image"), None);
+        assert_eq!(png_size(b"\xff\xd8\xff\xe0jpeg"), None);
     }
 
     #[test]

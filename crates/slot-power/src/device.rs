@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::{Battery, Charge, LedState, Platform, RepairResult};
+use crate::cpufreq::CpuFreq;
+use crate::{Battery, Charge, CpuPerformanceMode, LedState, Platform, RepairResult};
 
 /// 亮度档位上限：0 = 关背光，1..=19 有效（共 20 档，和 `slot_store::BRIGHTNESS_MAX` 一致）。
 const TOP_STEP: u32 = 19;
@@ -104,6 +105,7 @@ pub struct DevicePlatform {
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
     led: Option<Led>,
+    cpufreq: CpuFreq,
 }
 
 impl DevicePlatform {
@@ -151,10 +153,11 @@ impl DevicePlatform {
             rtc,
             motor,
             led,
+            cpufreq: CpuFreq::probe(sysfs),
         }
     }
 
-    fn breadcrumb(&self, line: &str) {
+    fn breadcrumb_inner(&self, line: &str, sync: bool) {
         use std::io::Write;
         let dir = self.root.join("linkSlot/Logs");
         let _ = fs::create_dir_all(&dir);
@@ -164,12 +167,20 @@ impl DevicePlatform {
             .open(dir.join("ags-shutdown-trace.log"))
         {
             let _ = writeln!(f, "{} {line}", self.now());
-            let _ = f.sync_all();
+            if sync {
+                let _ = f.sync_all();
+            }
         }
     }
 
+    fn breadcrumb(&self, line: &str) {
+        self.breadcrumb_inner(line, true);
+    }
+
     pub fn trace_boot(&self) {
-        self.breadcrumb("boot: platform up, trace working");
+        // Avoid fsync on the SD card during boot (can stall 400+ ms while the
+        // library scan is running); shutdown/restart paths still sync_all().
+        self.breadcrumb_inner("boot: platform up, trace working", false);
     }
 
     pub fn report(&self) -> String {
@@ -502,6 +513,10 @@ impl Platform for DevicePlatform {
             .output()
             .map(|o| card_kernel_lines(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default()
+    }
+
+    fn set_cpu_performance(&mut self, mode: CpuPerformanceMode) {
+        self.cpufreq.set(mode);
     }
 
     fn set_backlight(&mut self, step: u8) {

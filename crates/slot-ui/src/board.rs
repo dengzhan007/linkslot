@@ -1,6 +1,6 @@
+use crate::canvas::{out_w};
 use std::path::Path;
 
-use slot_gfx::OUT_W;
 use slot_store::{Cart, Core, Platform};
 
 use crate::art;
@@ -912,7 +912,7 @@ pub struct Placed {
 }
 
 pub fn shelf_cart() -> Placed {
-    shelf_cart_at((OUT_W - CART_W) as f32 / 2.0, 1.0)
+    shelf_cart_at((out_w() - CART_W) as f32 / 2.0, 1.0)
 }
 
 pub fn shelf_cart_at(x: f32, scale: f32) -> Placed {
@@ -936,13 +936,11 @@ pub fn board_from(shelf: Placed, progress: f32) -> Placed {
 /// The board lift, with a portrait rest position for the GB board.
 pub fn board_from_for(platform: Platform, shelf: Placed, progress: f32) -> Placed {
     let (w, h) = board_size(platform);
+    let (bx, by) = crate::layout::chrome().board_rest;
     let (x, y) = match platform {
-        Platform::Gb | Platform::Gbc => (210.0, 90.0),
-        Platform::Gba | Platform::Fc | Platform::Sfc => (BOARD_X, BOARD_Y),
-        Platform::Md => (BOARD_X, 174.0),
-        // TODO(phase 4): 街机没有"抬板"这一动作（柜子里是屏幕亮起来）。
-        // 先按 MD 的落位摆，免得动画中途飞到屏幕外。
-        Platform::Arcade | Platform::Neogeo => (BOARD_X, 174.0),
+        Platform::Gb | Platform::Gbc => (bx + 36.0, by - 60.0),
+        Platform::Gba | Platform::Fc | Platform::Sfc => (bx, by),
+        Platform::Md | Platform::Arcade | Platform::Neogeo => (bx, by + 24.0),
     };
     let rest = Placed {
         x,

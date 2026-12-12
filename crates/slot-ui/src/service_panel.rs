@@ -8,9 +8,9 @@
 //! adding new GPU primitives; the confirmation dialog is stamped on top of the
 //! same face.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::menu_icon;
 use crate::plate::{
@@ -21,22 +21,44 @@ use crate::service_dialog::{service_confirm_face, ServiceConfirmView};
 use crate::switch_style as sw;
 use crate::text;
 
-pub const PAGE_W: f32 = OUT_W as f32;
-pub const PAGE_H: f32 = OUT_H as f32;
+pub fn page_w() -> f32 {
+    out_w() as f32
+}
+
+pub fn page_h() -> f32 {
+    out_h() as f32
+}
 const SIDE: f32 = 24.0;
-const CONTENT_W: f32 = 672.0;
+fn content_w() -> f32 {
+    crate::layout::row_w()
+}
 const TITLE_PX: f32 = 24.0;
 const SUBTITLE_PX: f32 = 12.0;
 const TAB_PX: f32 = 14.0;
 const TAB_H: f32 = 30.0;
 const TAB_Y: f32 = 76.0;
 const SECTION_Y: f32 = 112.0;
+
+fn section_y() -> f32 {
+    SECTION_Y
+}
+
+fn row_top() -> f32 {
+    ROW_TOP
+}
+
+fn dip_row_top() -> f32 {
+    DIP_ROW_TOP
+}
 const ROW_TOP: f32 = 134.0;
 const ROW_H: f32 = 56.0;
 const ROW_PITCH: f32 = 62.0;
 const STATUS_Y: f32 = 352.0;
 const STATUS_H: f32 = 44.0;
-const FOOTER_Y: f32 = 440.0;
+/// 页脚提示行顶边：Wide 上 440。
+fn footer_y() -> f32 {
+    out_h() as f32 - 40.0
+}
 const BOARD_CARD_H: f32 = 170.0;
 const BOARD_ACTION_Y: f32 = 318.0;
 const INFO_CARD_H: f32 = 150.0;
@@ -370,7 +392,7 @@ fn chip(face: &mut UndoFace, x: f32, y: f32, label: &str, tone: ServiceTone) {
 }
 
 fn header(face: &mut UndoFace, view: &ServiceView, lang: Language) {
-    fill(face, 0.0, 0.0, PAGE_W, 2.0, accent4());
+    fill(face, 0.0, 0.0, page_w(), 2.0, accent4());
 
     let title = view.title.to_uppercase();
     kb::draw_left(
@@ -419,7 +441,7 @@ fn header(face: &mut UndoFace, view: &ServiceView, lang: Language) {
         let label = slot_i18n::t(lang, "device.app.arcade.service.unsaved_chip");
         let text_w = kb::ink_width(label, 11.0);
         let w = 20.0 + 6.0 + 7.0 + text_w;
-        let x = SIDE + CONTENT_W - w;
+        let x = SIDE + content_w() - w;
         let y = 40.0;
         sw::fill_round(face, x, y, w, 22.0, 11.0, accent4());
         sw::fill_round(
@@ -442,7 +464,7 @@ fn header(face: &mut UndoFace, view: &ServiceView, lang: Language) {
         );
     }
 
-    fill(face, SIDE, 66.0, CONTENT_W, 1.0, sw::surface_border());
+    fill(face, SIDE, 66.0, content_w(), 1.0, sw::surface_border());
 }
 
 fn tabs(face: &mut UndoFace, view: &ServiceView) {
@@ -486,7 +508,7 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
         face,
         &view.section,
         SIDE,
-        SECTION_Y,
+        section_y(),
         400.0,
         12.0,
         10.0,
@@ -499,7 +521,7 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
             face,
             meta,
             296.0,
-            SECTION_Y,
+            section_y(),
             400.0,
             12.0,
             10.0,
@@ -512,9 +534,9 @@ fn section(face: &mut UndoFace, view: &ServiceView) {
 
 fn overview(face: &mut UndoFace, view: &ServiceView) {
     for (index, row) in view.rows.iter().enumerate() {
-        let y = ROW_TOP + index as f32 * ROW_PITCH;
+        let y = row_top() + index as f32 * ROW_PITCH;
         let selected = index == view.focus;
-        card(face, SIDE, y, CONTENT_W, ROW_H, 11.0, selected);
+        card(face, SIDE, y, content_w(), ROW_H, 11.0, selected);
         if selected {
             sw::fill_round(face, 16.0, y + 14.0, 3.0, 28.0, 1.5, accent4());
         }
@@ -561,7 +583,7 @@ fn overview(face: &mut UndoFace, view: &ServiceView) {
         note_text(face, note, 88.0, 312.0, 608.0, 28.0, 12.0, 10.0);
     }
 
-    card(face, SIDE, STATUS_Y, CONTENT_W, STATUS_H, 10.0, false);
+    card(face, SIDE, STATUS_Y, content_w(), STATUS_H, 10.0, false);
     for divider in [248.0, 472.0] {
         fill(
             face,
@@ -621,7 +643,7 @@ fn overview(face: &mut UndoFace, view: &ServiceView) {
 }
 
 fn board(face: &mut UndoFace, board: &ServiceBoardView) {
-    card(face, SIDE, ROW_TOP, CONTENT_W, BOARD_CARD_H, 12.0, false);
+    card(face, SIDE, row_top(), content_w(), BOARD_CARD_H, 12.0, false);
     line_text(
         face,
         &board.title,
@@ -637,7 +659,7 @@ fn board(face: &mut UndoFace, board: &ServiceBoardView) {
     let chip_w = 19.0 + kb::ink_width(&board.chip.to_uppercase(), 10.0) + 14.0;
     chip(
         face,
-        SIDE + CONTENT_W - 16.0 - chip_w,
+        SIDE + content_w() - 16.0 - chip_w,
         150.0,
         &board.chip,
         board.chip_tone,
@@ -730,7 +752,7 @@ fn board(face: &mut UndoFace, board: &ServiceBoardView) {
     );
 
     let y = BOARD_ACTION_Y;
-    card(face, SIDE, y, CONTENT_W, ROW_H, 11.0, true);
+    card(face, SIDE, y, content_w(), ROW_H, 11.0, true);
     sw::fill_round(face, 16.0, y + 14.0, 3.0, 28.0, 1.5, accent4());
     icon(face, ServiceIcon::Eject, 40.0, y + 11.0, sw::ink_selected());
     line_text(
@@ -772,7 +794,7 @@ fn board(face: &mut UndoFace, board: &ServiceBoardView) {
 }
 
 fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
-    card(face, SIDE, ROW_TOP, CONTENT_W, INFO_CARD_H, 12.0, false);
+    card(face, SIDE, row_top(), content_w(), INFO_CARD_H, 12.0, false);
     if let Some(empty) = &view.empty {
         icon(face, ServiceIcon::Chip, 343.0, 158.0, sw::ink());
         line_text(
@@ -780,7 +802,7 @@ fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
             &empty.title,
             SIDE,
             190.0,
-            CONTENT_W,
+            content_w(),
             32.0,
             18.0,
             14.0,
@@ -792,7 +814,7 @@ fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
             &empty.body,
             SIDE,
             226.0,
-            CONTENT_W,
+            content_w(),
             24.0,
             11.0,
             9.0,
@@ -831,7 +853,7 @@ fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
     if let Some(badge) = &view.badge {
         let upper = badge.to_uppercase();
         let w = kb::ink_width(&upper, 10.5) + 18.0;
-        let x = SIDE + CONTENT_W - 16.0 - w;
+        let x = SIDE + content_w() - 16.0 - w;
         sw::fill_round(face, x, 150.0, w, 22.0, 11.0, sw::surface_border());
         sw::fill_round(face, x + 1.0, 151.0, w - 2.0, 20.0, 10.0, sw::surface());
         kb::draw_box(face, &upper, 10.5, 9.0, x, 150.0, w, 22.0, sw::ink_dim());
@@ -871,7 +893,7 @@ fn info(face: &mut UndoFace, view: &ServiceInfoView, lang: Language) {
                 let pill_w = 19.0 + kb::ink_width(&label.to_uppercase(), 10.0) + 14.0;
                 chip(
                     face,
-                    SIDE + CONTENT_W - 20.0 - pill_w,
+                    SIDE + content_w() - 20.0 - pill_w,
                     cy - 10.0,
                     label,
                     tone,
@@ -910,7 +932,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
             face,
             &meta,
             296.0,
-            SECTION_Y,
+            section_y(),
             400.0,
             12.0,
             10.0,
@@ -920,14 +942,14 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
         );
     }
     if let Some(empty) = &view.empty {
-        card(face, SIDE, ROW_TOP, CONTENT_W, INFO_CARD_H, 12.0, false);
+        card(face, SIDE, row_top(), content_w(), INFO_CARD_H, 12.0, false);
         icon(face, ServiceIcon::Dip, 343.0, 158.0, sw::ink());
         line_text(
             face,
             &empty.title,
             SIDE,
             190.0,
-            CONTENT_W,
+            content_w(),
             32.0,
             18.0,
             14.0,
@@ -939,7 +961,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
             &empty.body,
             SIDE,
             226.0,
-            CONTENT_W,
+            content_w(),
             24.0,
             11.0,
             9.0,
@@ -968,7 +990,7 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
         face,
         &meta,
         296.0,
-        SECTION_Y,
+        section_y(),
         400.0,
         12.0,
         10.0,
@@ -978,9 +1000,9 @@ fn dip(face: &mut UndoFace, view: &ServiceDipView, focus: usize, lang: Language)
     );
     let focus = focus.min(len - 1);
     for (slot, index) in (start..start + take).enumerate() {
-        let y = DIP_ROW_TOP + slot as f32 * DIP_PITCH;
+        let y = dip_row_top() + slot as f32 * DIP_PITCH;
         let selected = index == focus;
-        card(face, SIDE, y, CONTENT_W, DIP_ROW_H, 11.0, selected);
+        card(face, SIDE, y, content_w(), DIP_ROW_H, 11.0, selected);
         if selected {
             sw::fill_round(face, 16.0, y + 11.0, 3.0, 26.0, 1.5, accent4());
         }
@@ -1072,13 +1094,13 @@ fn footer(face: &mut UndoFace, view: &ServiceView, lang: Language) {
             Hint::UpDown => vertical_arrows_hint_face(label),
             Hint::LeftRight => arrows_hint_face(label),
         };
-        stamp(face, &hint, x.round() as i32, FOOTER_Y.round() as i32);
+        stamp(face, &hint, x.round() as i32, footer_y().round() as i32);
         x += hint.w as f32 - HINT_EDGE as f32 + 14.0;
     }
 }
 
 pub fn service_page_face(view: &ServiceView, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     header(&mut face, view, lang);
     tabs(&mut face, view);
     section(&mut face, view);

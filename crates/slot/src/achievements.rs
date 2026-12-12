@@ -299,7 +299,8 @@ pub fn count_saves(root: &Path) -> u64 {
 /// Load the cached totals (scanning once if absent), then refresh the cheap
 /// live fields from the current shelf and save counts.
 pub fn refresh_totals(root: &Path, carts: u64, platforms: u8) -> Totals {
-    let mut totals = load_totals(root).unwrap_or_else(|| {
+    let loaded = load_totals(root);
+    let mut totals = loaded.clone().unwrap_or_else(|| {
         let (seconds, plays, games) = scan_playtime(root);
         Totals {
             schema: SCHEMA,
@@ -313,7 +314,9 @@ pub fn refresh_totals(root: &Path, carts: u64, platforms: u8) -> Totals {
     totals.carts = carts;
     totals.platforms = platforms;
     totals.saves = count_saves(root);
-    let _ = save_totals(root, &totals);
+    if loaded.as_ref() != Some(&totals) {
+        let _ = save_totals(root, &totals);
+    }
     totals
 }
 

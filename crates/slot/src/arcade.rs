@@ -229,7 +229,7 @@ pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> 
             front: None,
         },
         system_dir: Some(root.join(folder)),
-        // 街机的 canvas 固定在 `slot_model` 的机台表里（Arcade 384×224、
+        // 街机的 canvas 固定在 `slot_model` 的机台表里（Arcade 512×256、
         // NeoGeo 320×224）；真实尺寸由 `av_info` 在 load 之后覆盖。
         canvas: platform.frame(),
     }
@@ -1179,9 +1179,11 @@ mod tests {
         let card = tempfile::tempdir().unwrap();
         let root = card.path();
         // 与 `slot_model` 的机台表一致；真实尺寸由 `av_info` 在 load 后给。
+        // 柜子画布取 512×256 是为了装下 PGM（448×224）这类宽板子——画布比板子
+        // 窄的时候 wrapper 会把右边切掉（三国战记就是这么缺的）。
         assert_eq!(
             launch_plan(root, Platform::Arcade, "sf2", "").canvas,
-            (384, 224)
+            (512, 256)
         );
         assert_eq!(
             launch_plan(root, Platform::Neogeo, "mslug", "").canvas,

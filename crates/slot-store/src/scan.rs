@@ -144,7 +144,7 @@ pub fn scan_quiet(root: &Path) -> Result<Vec<Cart>, StoreError> {
     collect(root)
 }
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const CACHE_FILE: &str = "linkSlot/Metadata/library.cache";
 const RESCAN_FILE: &str = "linkSlot/Metadata/library.rescan";
 
@@ -174,15 +174,27 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
     } else {
         let started = Instant::now();
         if let Some(mut cached) = load_cache(root, true) {
+            let loaded = started.elapsed();
             refresh_metadata(root, &mut cached);
+            let ready = started.elapsed();
             eprintln!(
                 "slot: scan: cache hit ({} games, {:.1} ms)",
                 cached.len(),
-                started.elapsed().as_secs_f64() * 1e3
+                ready.as_secs_f64() * 1e3
             );
+            eprintln!(
+                "slot: scan: cache split: load {:.1} ms, metadata {:.1} ms",
+                loaded.as_secs_f64() * 1e3,
+                (ready - loaded).as_secs_f64() * 1e3
+            );
+            let report_started = Instant::now();
             if let Err(error) = write_library_report(root, &cached) {
                 eprintln!("slot: library report: {error}");
             }
+            eprintln!(
+                "slot: scan: report {:.1} ms",
+                report_started.elapsed().as_secs_f64() * 1e3
+            );
             return Ok(cached);
         }
         eprintln!("slot: scan: cache miss; full scan");
@@ -267,6 +279,8 @@ fn load_cache_any(root: &Path) -> Option<Vec<Cart>> {
 /// up here without forcing a full directory walk.
 fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
     let cached = crate::cart_meta::read_all(root);
+    let mut index = crate::fronts::FrontIndex::load(root);
+    let mut changed = false;
     for cart in carts {
         let key = crate::cart_meta::relative(root, &cart.rom);
         let Some(meta) = cached.get(&key) else {
@@ -281,7 +295,14 @@ fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
         if cart.platform == Platform::Fc {
             cart.model = crate::CartModel::from_meta(&meta.extra);
         }
-        cart.front = crate::fronts::selected_path(root, cart, Some(meta));
+        let (front, updated) = index.selected_path(root, cart, meta);
+        cart.front = front;
+        changed |= updated;
+    }
+    if changed {
+        if let Err(error) = index.save(root) {
+            eprintln!("slot: front cache: {error}");
+        }
     }
 }
 
@@ -316,7 +337,7 @@ fn library_signature(root: &Path) -> u64 {
     for platform in crate::platform_packs::available_platforms(root) {
         platform.dir_name().hash(&mut hasher);
     }
-    hash_tree(&root.join("Games"), &mut hasher, true);
+    hash_tree(&root.join("Games"), &mut hasher, false);
     hash_tree(&root.join("Labels"), &mut hasher, false);
     for file in [
         crate::CART_SHELL_FILE,

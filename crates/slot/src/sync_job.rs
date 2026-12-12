@@ -1,15 +1,16 @@
-//! Cloud-sync jobs (linkSlot CLI) run out of process and are polled from the
+//! Cloud-sync jobs (LinkSave engine) run out of process and are polled from the
 //! frame loop, following the `LinkStarter` pattern in `link_start.rs`: nothing
 //! here may block the render thread.
 //!
-//! Project book v0.6: the handheld only runs `linkSlot sync`.  A conflict
+//! Project book v0.6: the handheld only runs `linksave sync`.  A conflict
 //! answer is retried by the UI with `sync --resolve upload|download`; the CLI
 //! then backs up whatever it overwrites.  On the device the CLI is invoked
 //! through `/bin/sh <root>/System/linkSlot/shell/linkslot.sh` (FAT32 cards
 //! cannot hold an executable bit); the desktop host calls the native
-//! `linkSlot` binary directly.  Every argument is passed as its own argv
+//! `linksave` binary directly.  Every argument is passed as its own argv
 //! entry, never spliced into a shell string, so Chinese names and spaces are
-//! safe.
+//! safe.  Every cloud call also names the card's engine profile and private
+//! data directory ([`ENGINE_GLOBAL_ARGS`]).
 //!
 //! Progress arrives as `LINKSLOT_STAGE=` and `LINKSLOT_DIRECTION=` lines on
 //! stdout; the final `LINKSLOT_*` block gives the aggregate result, direction,
@@ -37,6 +38,25 @@ pub const SYNC_TIMEOUT_MS: u64 = 120_000;
 
 /// How long the app shows the result banner before returning to Idle.
 pub const SYNC_RESULT_MS: u64 = 1_500;
+
+/// Where LinkSave keeps its private book-keeping on a linkSlot card
+/// (`Config/`, `cache/`, locks, `device.txt`, `Logs/`).
+///
+/// LinkSave 0.0.3 renamed its neutral default to `linksave`; this card has kept
+/// its files under `linkSlot` since the split, so every engine call names the
+/// old directory explicitly instead of migrating it (the cache, the sync locks
+/// and the device id all live there).
+pub const ENGINE_DATA_DIR: &str = "linkSlot";
+
+/// The built-in LinkSave profile this card speaks: `States/<platform>/<core>/
+/// <game>/`, `Saves/<platform>/<game>.sav`, `Games/` and a ring of timestamped
+/// save states.  LinkSave 0.0.3 defaults to its neutral `generic` profile, so
+/// the card must name its own layout on every call.
+pub const ENGINE_PROFILE: &str = "linkslot";
+
+/// Global flags every LinkSave invocation needs (see the two constants above).
+pub const ENGINE_GLOBAL_ARGS: [&str; 4] =
+    ["--profile", ENGINE_PROFILE, "--data-dir", ENGINE_DATA_DIR];
 
 /// How long the confirm key must be held to start a sync (project book §6.1).
 pub const SYNC_HOLD_MS: u64 = 1_618;
@@ -322,6 +342,18 @@ pub struct SyncRequest {
     pub emulator: String,
     pub stem: String,
     pub root: PathBuf,
+    /// The exact ROM file the shelf selected (`--rom`).
+    ///
+    /// Optional: without it the engine looks for a unique
+    /// `<root>/Games/<platform>/<game>.*` itself.  Passing it avoids that scan
+    /// and the "several files share this stem" error.
+    pub rom: Option<PathBuf>,
+    /// `--core-build`: shared save-state lane token (LinkSave ≥ 0.0.6).
+    ///
+    /// A short fingerprint of the installed core binary; the same core build
+    /// shares one cloud lane, a different build keeps its own.  `None` keeps
+    /// the engine's default private lane (`caller` = profile).
+    pub core_build: Option<String>,
     /// Cloud sync or manual mods (`mods run`).
     pub mode: SyncRequestMode,
     /// `--only state|sav`: process just this unit (v0.0.10 conflict pages).
@@ -352,6 +384,8 @@ impl SyncRequest {
             emulator: emulator.into(),
             stem: stem.into(),
             root: root.into(),
+            rom: None,
+            core_build: None,
             mode: SyncRequestMode::Cloud,
             only: None,
             resolve: ResolveSpec::default(),
@@ -366,6 +400,38 @@ impl SyncRequest {
     /// Attach the manual action's optional animation declaration.
     pub fn with_ui(mut self, ui: Option<ActionUi>) -> Self {
         self.ui = ui;
+        self
+    }
+
+    /// Pass the exact ROM file to the engine (`--rom`).
+    pub fn with_rom(mut self, rom: impl Into<PathBuf>) -> Self {
+        self.rom = Some(rom.into());
+        self
+    }
+
+    /// Set the shared save-state lane token (`--core-build`).
+    pub fn with_core_build(mut self, token: Option<String>) -> Self {
+        self.core_build = token;
+        self
+    }
+
+    /// Enable the shared save-state lane when it is safe to do so.
+    ///
+    /// Only LinkSave ≥ 0.0.6 understands `--core-build`; older engines reject
+    /// the unknown flag, so the token is applied only after `version --json`
+    /// advertises the `state-format` feature.  Cards without the emulator's
+    /// core binary (desktop builds with user-supplied DLLs) keep the engine's
+    /// default private lane — there is no build to identify.
+    pub fn with_shared_core_build(mut self) -> Self {
+        if self.mode == SyncRequestMode::Cloud {
+            if let Some(token) = core_build_token(&self.root, &self.emulator) {
+                let supported = crate::sync_engine::caps(&self.root)
+                    .is_some_and(|caps| caps.has("state-format"));
+                if supported {
+                    self.core_build = Some(token);
+                }
+            }
+        }
         self
     }
 
@@ -406,6 +472,8 @@ impl SyncRequest {
             emulator: String::new(),
             stem: String::new(),
             root: root.into(),
+            rom: None,
+            core_build: None,
             mode: SyncRequestMode::Boot,
             only: None,
             resolve: ResolveSpec::default(),
@@ -491,6 +559,20 @@ impl SyncRequest {
             "--root".to_string(),
             self.root.to_string_lossy().into_owned(),
         ]);
+        // The shelf already knows the exact file; handing it over skips the
+        // engine's own `<Games>/<platform>/<game>.*` lookup (which refuses to
+        // guess when two files share a stem).  Mods requests go to
+        // `linksave-ext`, whose parser has no such flag.
+        if self.mode == SyncRequestMode::Cloud {
+            if let Some(rom) = &self.rom {
+                argv.push("--rom".to_string());
+                argv.push(rom.to_string_lossy().into_owned());
+            }
+            if let Some(token) = &self.core_build {
+                argv.push("--core-build".to_string());
+                argv.push(token.clone());
+            }
+        }
         if self.mode == SyncRequestMode::Mods {
             if let Some(mod_id) = &self.boot_mod {
                 argv.push("--id".to_string());
@@ -518,6 +600,11 @@ impl SyncRequest {
             argv.push("--expect".to_string());
             argv.push(value);
         }
+        // Every cloud call names the card's layout and private data directory:
+        // LinkSave 0.0.3 defaults to its neutral `generic` profile and
+        // `<root>/linksave`, which would read the wrong save paths and miss the
+        // config/cache this card has kept in `linkSlot` since the split.
+        argv.extend(ENGINE_GLOBAL_ARGS.iter().map(|arg| arg.to_string()));
         argv
     }
 }
@@ -771,8 +858,35 @@ fn conflict_text(error: Option<&str>) -> &'static str {
         Some("remote-rollback") => "云端版本异常回退",
         Some("remote-newer") => "云端有更新",
         Some("changed-since") => "云端已被其它设备更新，请基于最新版本重新选择方向",
+        // LinkSave ≥ 0.0.6: the cloud state belongs to another core build /
+        // caller, or is the old identity-less `state/<core>/` lane.
+        Some("state-format") => "云端即时存档来自旧版本或其它构建，请选择导入方向",
         _ => "云端与本地不一致",
     }
+}
+
+/// Short, stable `--core-build` token for the installed emulator core.
+///
+/// The core binary is the build identity: the same build (same bytes) gets the
+/// same token on every device, so they share one cloud save-state lane; a
+/// rebuilt/replaced core gets a different lane instead of mixing states.
+/// 12 hex characters keep the cloud path short on FAT32 cards.
+pub fn core_build_token(root: &Path, emulator: &str) -> Option<String> {
+    if emulator.is_empty()
+        || !emulator
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return None;
+    }
+    let dir = root.join("System/linkSlot/cores").join(emulator);
+    for ext in ["so", "dll", "dylib"] {
+        let path = dir.join(format!("{emulator}_libretro.{ext}"));
+        if let Ok(hash) = crate::rom_id::sha256_file(&path) {
+            return Some(hash.chars().take(12).collect());
+        }
+    }
+    None
 }
 
 fn version_line(side: &str, info: &VersionInfo) -> String {
@@ -852,23 +966,45 @@ impl WifiWarmup {
         }
         #[cfg(feature = "device")]
         {
-            let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
+            // `linkslot.sh net up` used to delegate to the engine; LinkSave
+            // 0.0.3 dropped the whole `net` family, so the card calls its own
+            // Wi-Fi script directly (same variables the CLI used to pass).
+            let script = root
+                .join(crate::root::SYSTEM_SHELL)
+                .join("linkslot-net.sh");
             if !script.is_file() {
                 return None;
             }
+            let wifi = crate::linkcfg::read_warmup_wifi_credentials(root);
+            // Diagnostic only: the script's output is discarded, so without
+            // this line a failed warmup is invisible in slot.log.
+            eprintln!(
+                "slot: wifi warmup: script={} ssid={:?} psk_set={}",
+                script.display(),
+                wifi.ssid,
+                !wifi.psk.is_empty()
+            );
             let (tx, rx) = channel();
             let root = root.to_path_buf();
             let worker = std::thread::Builder::new()
                 .name("slot-wifi-warmup".to_string())
                 .spawn(move || {
-                    let _ = Command::new("/bin/sh")
+                    // Refresh the engine capability probe while we are off the
+                    // render thread: the sync that follows may only look at the
+                    // cached verdict.
+                    crate::sync_engine::warm(&root);
+                    let status = Command::new("/bin/sh")
                         .arg(&script)
-                        .args(["net", "up", "--timeout", "30"])
+                        .arg("up")
                         .env("SLOT_ROOT", &root)
+                        .env("LINKSLOT_WIFI_SSID", &wifi.ssid)
+                        .env("LINKSLOT_WIFI_PSK", &wifi.psk)
+                        .env("LINKSLOT_WIFI_TIMEOUT", wifi.timeout_secs.to_string())
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
+                    eprintln!("slot: wifi warmup: script exit {status:?}");
                     let _ = tx.send(());
                 })
                 .ok()?;
@@ -892,18 +1028,23 @@ impl WifiWarmup {
     }
 }
 
-/// The native CLI beside the desktop frontend.  The handheld has no
-/// `linkSlot.exe`; its CLI is invoked through `linkslot.sh` below.
+/// The LinkSave engine beside the desktop frontend.
+///
+/// `linkSlot.exe` used to be the CLI too; since the sync engine moved into its
+/// own binary it is only the GUI, so it is never spawned as a command here (it
+/// would open a window and never return).
 #[cfg(not(feature = "device"))]
 pub fn host_cli() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LINKSLOT_CLI").map(PathBuf::from) {
-        if path.is_file() {
-            return Some(path);
+    for name in ["LINKSAVE_CLI", "LINKSLOT_CLI"] {
+        if let Some(path) = std::env::var_os(name).map(PathBuf::from) {
+            if path.is_file() {
+                return Some(path);
+            }
         }
     }
     let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     for _ in 0..3 {
-        for name in ["linkSlot.exe", "linkSlot"] {
+        for name in ["linksave.exe", "linksave"] {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
@@ -914,31 +1055,65 @@ pub fn host_cli() -> Option<PathBuf> {
     None
 }
 
-/// The command that runs one sync.  Public so tests can inspect its argv
-/// without spawning anything.
-pub fn system_command(request: &SyncRequest) -> Command {
+/// The command that runs the sync engine with `args` on this card / host.
+///
+/// On the device the binary is reached through `/bin/sh linkslot.sh` (FAT32
+/// cards cannot hold an executable bit); the desktop host calls the native
+/// `linksave` binary directly.  Every call carries [`ENGINE_GLOBAL_ARGS`] so the
+/// engine sees the card's layout and private data directory.
+pub fn engine_command(root: &Path, args: &[String]) -> Command {
+    let mut argv: Vec<String> = args.to_vec();
+    argv.extend(ENGINE_GLOBAL_ARGS.iter().map(|arg| arg.to_string()));
+
     #[cfg(not(feature = "device"))]
     if let Some(cli) = host_cli() {
         let mut cmd = Command::new(cli);
-        for arg in request.argv() {
-            cmd.arg(arg);
-        }
-        cmd.env("SLOT_ROOT", &request.root)
-            .stdin(Stdio::null())
+        cmd.args(&argv).env("SLOT_ROOT", root);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         return cmd;
     }
 
     let mut cmd = Command::new("/bin/sh");
-    cmd.arg(request.root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"));
-    for arg in request.argv() {
-        cmd.arg(arg);
-    }
+    cmd.arg(root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh"));
+    cmd.args(&argv).env("SLOT_ROOT", root);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+/// The command that runs one sync.  Public so tests can inspect its argv
+/// without spawning anything.
+pub fn system_command(request: &SyncRequest) -> Command {
+    engine_command(&request.root, &request.argv())
+}
+
+/// Best-effort `linksave-ext post-sync`: playtime merge + achievements sync.
+///
+/// Runs on the sync worker thread after a successful cloud sync, never on the
+/// render loop, and its exit status is ignored: the save outcome is already
+/// settled and one broken achievements file must not change it.
+fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
+    let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg(script)
+        .arg("post-sync")
+        .arg("--platform")
+        .arg(platform)
+        .arg("--emulator")
+        .arg(emulator)
+        .arg("--game")
+        .arg(game)
+        .arg("--root")
+        .arg(root)
+        .env("SLOT_ROOT", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = command.status();
 }
 
 pub struct SystemRun {
@@ -953,6 +1128,15 @@ pub struct SystemRun {
 
 impl SystemRun {
     pub fn start(request: SyncRequest) -> SystemRun {
+        // LinkSave 0.0.3 renamed its defaults; a card whose engine predates
+        // that would fail with "未知参数" instead of something actionable.  Only
+        // a cached verdict may block here: this runs on the render thread and
+        // the probe is warmed at boot (`root::ensure`).
+        if request.mode == SyncRequestMode::Cloud {
+            if let Some(problem) = crate::sync_engine::incompatible_cached(&request.root) {
+                return SystemRun::finished_early(problem);
+            }
+        }
         let mut command = system_command(&request);
         let (tx, rx) = channel::<SyncUpdate>();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -1010,6 +1194,16 @@ impl SystemRun {
 
         let child_slot = child.clone();
         let stderr_slot = stderr.clone();
+        // Save-adjacent extensions (playtime / achievements) live in
+        // `linksave-ext`; run them after a successful cloud sync only.
+        let post_sync = (request.mode == SyncRequestMode::Cloud).then(|| {
+            (
+                request.root.clone(),
+                request.platform.clone(),
+                request.emulator.clone(),
+                request.stem.clone(),
+            )
+        });
         let worker = std::thread::Builder::new()
             .name("slot-sync".into())
             .spawn(move || {
@@ -1032,6 +1226,11 @@ impl SystemRun {
                     .collect();
                 let exit = status.and_then(|s| s.code());
                 let outcome = block.finish(exit, &stderr_tail);
+                if matches!(outcome.result, SyncResult::Ok | SyncResult::Noop) {
+                    if let Some((root, platform, emulator, game)) = &post_sync {
+                        run_post_sync(root, platform, emulator, game);
+                    }
+                }
                 let _ = tx.send(SyncUpdate::Finished(outcome));
             })
             .ok();
@@ -1044,6 +1243,22 @@ impl SystemRun {
             cancelled,
             exited: false,
             worker,
+        }
+    }
+
+    /// A run that failed before spawning anything (e.g. an engine that is too
+    /// old for this frontend).  The outcome is already queued on the channel.
+    fn finished_early(detail: String) -> SystemRun {
+        let (tx, rx) = channel::<SyncUpdate>();
+        let _ = tx.send(SyncUpdate::Finished(SyncOutcome::error(detail)));
+        SystemRun {
+            child: Arc::new(Mutex::new(None)),
+            pid: None,
+            rx,
+            stderr: Arc::new(Mutex::new(VecDeque::new())),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            exited: false,
+            worker: None,
         }
     }
 
@@ -1412,6 +1627,59 @@ mod tests {
     }
 
     #[test]
+    fn a_state_format_conflict_explains_the_lane_mismatch() {
+        let outcome = parse_block(&[
+            "LINKSLOT_ACTION=sync",
+            "LINKSLOT_RESULT=conflict",
+            "LINKSLOT_ERROR=state-format",
+            "LINKSLOT_DETAIL=即时存档存在冲突，请选择覆盖方向",
+            "LINKSLOT_CONFLICT_UNIT=state",
+            "LINKSLOT_STATE_RESULT=conflict",
+            "LINKSLOT_STATE_ERROR=state-format",
+        ]);
+        assert_eq!(outcome.result, SyncResult::Conflict);
+        assert_eq!(outcome.conflict_units, [UnitKind::State]);
+        assert_eq!(
+            outcome.conflict_line(),
+            "云端即时存档来自旧版本或其它构建，请选择导入方向"
+        );
+    }
+
+    #[test]
+    fn the_shared_core_build_is_the_core_binary_fingerprint() {
+        let root = tempfile::tempdir().expect("root");
+        let core = root.path().join("System/linkSlot/cores/mgba");
+        std::fs::create_dir_all(&core).expect("core dir");
+        assert!(core_build_token(root.path(), "mgba").is_none());
+        std::fs::write(core.join("mgba_libretro.so"), b"core-build-a").expect("core");
+        let token = core_build_token(root.path(), "mgba").expect("token");
+        assert_eq!(token.len(), 12);
+        assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_eq!(
+            core_build_token(root.path(), "mgba").as_deref(),
+            Some(token.as_str())
+        );
+        std::fs::write(core.join("mgba_libretro.so"), b"core-build-b").expect("core");
+        assert_ne!(core_build_token(root.path(), "mgba"), Some(token));
+        // Unsafe emulator ids are never turned into a path.
+        assert!(core_build_token(root.path(), "../mgba").is_none());
+    }
+
+    #[test]
+    fn argv_carries_the_shared_core_build_only_when_set() {
+        let request = SyncRequest::new("GBA", "mgba", "合金弹头", "/mnt/sdcard");
+        assert!(!request.argv().iter().any(|arg| arg == "--core-build"));
+        let argv = request
+            .with_core_build(Some("abc123def456".to_string()))
+            .argv();
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--core-build", "abc123def456"]),
+            "argv was {argv:?}"
+        );
+    }
+
+    #[test]
     fn an_ok_block_keeps_the_direction_and_version() {
         let outcome = parse_block(&[
             "LINKSLOT_ACTION=sync",
@@ -1514,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn argv_is_sync_with_an_optional_resolve() {
+    fn argv_is_sync_with_the_card_engine_flags_and_an_optional_resolve() {
         assert_eq!(
             request(None).argv(),
             [
@@ -1527,13 +1795,22 @@ mod tests {
                 "合金弹头",
                 "--root",
                 "/mnt/sdcard",
+                "--profile",
+                "linkslot",
+                "--data-dir",
+                "linkSlot",
             ]
         );
         let forced = request(Some(Resolve::Download)).argv();
-        assert_eq!(forced.last().map(String::as_str), Some("download"));
-        assert!(forced.contains(&"--resolve".to_string()));
+        assert!(
+            forced.windows(2).any(|pair| pair == ["--resolve", "download"]),
+            "argv was {forced:?}"
+        );
         let forced = request(Some(Resolve::Upload)).argv();
-        assert_eq!(forced.last().map(String::as_str), Some("upload"));
+        assert!(
+            forced.windows(2).any(|pair| pair == ["--resolve", "upload"]),
+            "argv was {forced:?}"
+        );
     }
 
     #[test]
@@ -1593,7 +1870,15 @@ mod tests {
             .join("linkslot.sh");
         assert_eq!(PathBuf::from(&args[0]), script);
         assert_eq!(args[1], "sync");
-        assert_eq!(args.last().map(String::as_str), Some("upload"));
+        assert!(
+            args.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
+            "argv was {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--data-dir", "linkSlot"]),
+            "argv was {args:?}"
+        );
+        assert!(args.windows(2).any(|pair| pair == ["--resolve", "upload"]));
     }
 
     #[cfg(not(feature = "device"))]
@@ -1611,7 +1896,32 @@ mod tests {
             .collect();
         let sync_at = args.iter().position(|arg| arg == "sync").expect("sync");
         assert_eq!(args[sync_at], "sync");
-        assert_eq!(args.last().map(String::as_str), Some("upload"));
+        assert!(
+            args.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
+            "argv was {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--data-dir", "linkSlot"]),
+            "argv was {args:?}"
+        );
+        assert!(args.windows(2).any(|pair| pair == ["--resolve", "upload"]));
+    }
+
+    #[test]
+    fn argv_carries_the_exact_rom_when_the_shelf_knows_it() {
+        let argv = SyncRequest::new("GBA", "mgba", "合金弹头", "/mnt/sdcard")
+            .with_rom("/mnt/sdcard/Games/GBA/合金弹头.gba")
+            .argv();
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--rom", "/mnt/sdcard/Games/GBA/合金弹头.gba"]),
+            "argv was {argv:?}"
+        );
+        // Without a ROM the engine keeps its own discovery.
+        assert!(!SyncRequest::new("GBA", "mgba", "x", "/r")
+            .argv()
+            .iter()
+            .any(|arg| arg == "--rom"));
     }
 
     #[test]
@@ -1623,10 +1933,27 @@ mod tests {
         assert_eq!(&argv[0..2], &["mods", "run"]);
         assert!(!argv.iter().any(|arg| arg == "--only"));
         assert!(!argv.iter().any(|arg| arg == "--resolve"));
+        // `linksave-ext` rejects unknown arguments, so the engine-only flags
+        // must never ride along on a mods request.
+        assert!(!argv.iter().any(|arg| arg == "--profile"));
+        assert!(!argv.iter().any(|arg| arg == "--data-dir"));
         assert_eq!(request.mode, SyncRequestMode::Mods);
         assert_eq!(
             SyncRequest::new("GBA", "mgba", "x", "/r").mode,
             SyncRequestMode::Cloud
+        );
+    }
+
+    #[test]
+    fn a_cloud_request_names_the_card_profile_and_data_dir() {
+        let argv = SyncRequest::new("GBA", "mgba", "合金弹头", "/mnt/sdcard").argv();
+        assert!(
+            argv.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
+            "argv was {argv:?}"
+        );
+        assert!(
+            argv.windows(2).any(|pair| pair == ["--data-dir", "linkSlot"]),
+            "argv was {argv:?}"
         );
     }
 
@@ -1890,8 +2217,9 @@ mod tests {
                 sav: Some(7),
             })
             .argv();
+        let tail = &argv[argv.len() - 10..argv.len() - 4];
         assert_eq!(
-            &argv[argv.len() - 6..],
+            tail,
             [
                 "--only",
                 "state",
@@ -1900,6 +2228,15 @@ mod tests {
                 "--expect",
                 "state=12,sav=7",
             ]
+        );
+        // The card's engine flags come last so the per-run arguments keep their
+        // historical order.
+        assert_eq!(
+            argv[argv.len() - 4..]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ENGINE_GLOBAL_ARGS
         );
         assert!(argv.iter().any(|arg| arg == "合金弹头"));
 

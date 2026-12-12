@@ -1,9 +1,10 @@
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 use slot_store::{Device, GbPalette};
 
 use slot_store::{Platform, ResumeKind};
 
-use crate::draw::{Draw, TexId, OUT_H, OUT_W};
+use crate::draw::{Draw, TexId};
 use crate::plate::{hint_face_sized, UndoFace};
 use crate::power_menu::{MENU_H, MENU_PAD, MENU_PX};
 use crate::switch_style;
@@ -95,6 +96,13 @@ pub(crate) enum Badge {
     ScreenGb,
     ScreenGbc,
     ScreenSfc,
+    /// The Advance's widescreen, and the Mega Drive's 4:3 box.
+    ScreenGba,
+    ScreenMd,
+    /// 街机柜：竖柜 + 屏幕 + 底座。
+    ScreenArcade,
+    /// NeoGeo：竖着的卡带盒。
+    ScreenNeo,
     DpadUp,
     DpadDown,
     DpadLeft,
@@ -242,13 +250,34 @@ pub enum QuickRow {
     ImportPacks,
     /// 系统 → 重新扫描游戏库: queue a one-shot full scan for the next boot.
     LibraryRescan,
+    /// 画面 → 遮罩 → GBA: `Overlay/GBA/*.png`.  Added just before `SplitLink`
+    /// (which is outside `QuickRow::ALL`) so no existing row's index moves.
+    GbaMask,
+    /// 画面 → 遮罩 → MD: `Overlay/MD/*.png`, same placement rule.
+    MdMask,
+    /// 画面 → 遮罩 → 街机: `Overlay/ARCADE/*.png`（装了街机平台包才有内容）。
+    ArcadeMask,
+    /// 画面 → 遮罩 → NeoGeo: `Overlay/NEOGEO/*.png`，同上。
+    NeogeoMask,
+    /// 系统 → 平台性能模式页面（每机种一行，加一个「自动/随核心」）。
+    CpuPerfAuto,
+    CpuPerfGba,
+    CpuPerfGb,
+    CpuPerfGbc,
+    CpuPerfFc,
+    CpuPerfSfc,
+    CpuPerfMd,
+    CpuPerfArcade,
+    CpuPerfNeogeo,
+    /// 系统 → 游戏内长按电源关机：游戏内长按电源键直接帧边界保存并关机（默认关）。
+    PowerHoldOff,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 101] = [
+    pub const ALL: [QuickRow; 115] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -350,6 +379,14 @@ impl QuickRow {
         QuickRow::TateFlip,
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
+        QuickRow::GbaMask,
+        QuickRow::MdMask,
+        QuickRow::ArcadeMask,
+        QuickRow::NeogeoMask,
+        QuickRow::CpuPerfAuto, QuickRow::CpuPerfGba, QuickRow::CpuPerfGb,
+        QuickRow::CpuPerfGbc, QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc,
+        QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
+        QuickRow::PowerHoldOff,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -381,11 +418,18 @@ impl QuickRow {
         QuickRow::ColourCorrection,
     ];
 
-    pub const MASKS: [QuickRow; 4] = [
+    /// The four original rows keep their order; the Advance and Mega Drive were
+    /// appended when the Web page started uploading a mask per machine, so no
+    /// existing row moves under the cursor.
+    pub const MASKS: [QuickRow; 8] = [
         QuickRow::FcMask,
         QuickRow::GbMask,
         QuickRow::GbcMask,
         QuickRow::SfcMask,
+        QuickRow::GbaMask,
+        QuickRow::MdMask,
+        QuickRow::ArcadeMask,
+        QuickRow::NeogeoMask,
     ];
 
     /// One shipped theme.  `ThemeDefault`/`ThemeWeb` remain as compatibility
@@ -407,10 +451,17 @@ impl QuickRow {
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
     /// 语言 comes second so it is one press below the date, the row people
     /// reach for first when the screen is in a language they cannot read.
-    pub const SYSTEM_SETTINGS: [QuickRow; 8] = [
+    pub const CPU_PERF: [QuickRow; 8] = [
+        QuickRow::CpuPerfGba, QuickRow::CpuPerfGb, QuickRow::CpuPerfGbc,
+        QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc, QuickRow::CpuPerfMd,
+        QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
+    ];
+    pub const SYSTEM_SETTINGS: [QuickRow; 10] = [
         QuickRow::DateTime,
         QuickRow::Language,
         QuickRow::LidTimeout,
+        QuickRow::CpuPerfAuto,
+        QuickRow::PowerHoldOff,
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
         QuickRow::Mods,
@@ -506,7 +557,7 @@ impl QuickRow {
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 17] = [
+    const PAGE_KEYS: [&'static str; 18] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -524,6 +575,7 @@ impl QuickRow {
     "device.quick.title.save_settings",
     "device.quick.title.theme",
     "device.quick.title.control_platforms",
+    "device.quick.title.cpu_perf",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -554,9 +606,9 @@ impl QuickRow {
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => &QuickRow::DISPLAY_EFFECTS,
-            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask => {
-                &QuickRow::MASKS
-            }
+            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
+            | QuickRow::GbaMask | QuickRow::MdMask | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => &QuickRow::MASKS,
             QuickRow::ShelfLook | QuickRow::ShelfKeys => &QuickRow::SHELF,
             QuickRow::ThemeDefault | QuickRow::ThemeWarm => &QuickRow::THEMES,
             QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
@@ -595,7 +647,17 @@ impl QuickRow {
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
+            | QuickRow::CpuPerfAuto
+            | QuickRow::PowerHoldOff
             | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
+            QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => &QuickRow::CPU_PERF,
             QuickRow::ShelfPrev
             | QuickRow::ShelfNext
             | QuickRow::ShelfFav
@@ -663,6 +725,7 @@ impl QuickRow {
             QuickRow::DateTime => 13,
             QuickRow::DefaultLoad => 14,
             QuickRow::ControlPlatformDefault => 16,
+            QuickRow::CpuPerfGba => 17,
             _ => 0,
         }
     }
@@ -678,6 +741,16 @@ impl QuickRow {
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
+            QuickRow::CpuPerfAuto => MenuIcon::Gear,
+            QuickRow::CpuPerfGba => MenuIcon::Cart,
+            QuickRow::CpuPerfGb => MenuIcon::Cover,
+            QuickRow::CpuPerfGbc => MenuIcon::Palette,
+            QuickRow::CpuPerfFc => MenuIcon::Gamepad,
+            QuickRow::CpuPerfSfc => MenuIcon::Monitor,
+            QuickRow::CpuPerfMd => MenuIcon::Layout,
+            QuickRow::CpuPerfArcade => MenuIcon::Star,
+            QuickRow::CpuPerfNeogeo => MenuIcon::Home,
+            QuickRow::PowerHoldOff => MenuIcon::Save,
             QuickRow::TateFlip => MenuIcon::Monitor,
             QuickRow::SystemUpgrade => MenuIcon::Update,
             QuickRow::GbaShader => MenuIcon::ShaderGba,
@@ -692,7 +765,11 @@ impl QuickRow {
             | QuickRow::FcMask
             | QuickRow::GbMask
             | QuickRow::GbcMask
-            | QuickRow::SfcMask => MenuIcon::Mask,
+            | QuickRow::SfcMask
+            | QuickRow::GbaMask
+            | QuickRow::MdMask
+            | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => MenuIcon::Mask,
             QuickRow::Brightness | QuickRow::ShortcutBrightnessUp | QuickRow::ShortcutBrightnessDown => {
                 MenuIcon::Sun
             }
@@ -773,6 +850,10 @@ impl QuickRow {
             QuickRow::GbMask => Badge::ScreenGb,
             QuickRow::GbcMask => Badge::ScreenGbc,
             QuickRow::SfcMask => Badge::ScreenSfc,
+            QuickRow::GbaMask => Badge::ScreenGba,
+            QuickRow::MdMask => Badge::ScreenMd,
+            QuickRow::ArcadeMask => Badge::ScreenArcade,
+            QuickRow::NeogeoMask => Badge::ScreenNeo,
             QuickRow::ControlUp => Badge::DpadUp,
             QuickRow::ControlDown => Badge::DpadDown,
             QuickRow::ControlLeft => Badge::DpadLeft,
@@ -812,6 +893,16 @@ impl QuickRow {
             QuickRow::DateTime => "device.quick.label.date_time",
             QuickRow::Mods => "device.quick.label.mods",
             QuickRow::About => "device.quick.label.about",
+            QuickRow::CpuPerfAuto => "device.quick.label.cpu_perf_auto",
+            QuickRow::CpuPerfGba => "device.quick.label.cpu_perf_gba",
+            QuickRow::CpuPerfGb => "device.quick.label.cpu_perf_gb",
+            QuickRow::CpuPerfGbc => "device.quick.label.cpu_perf_gbc",
+            QuickRow::CpuPerfFc => "device.quick.label.cpu_perf_fc",
+            QuickRow::CpuPerfSfc => "device.quick.label.cpu_perf_sfc",
+            QuickRow::CpuPerfMd => "device.quick.label.cpu_perf_md",
+            QuickRow::CpuPerfArcade => "device.quick.label.cpu_perf_arcade",
+            QuickRow::CpuPerfNeogeo => "device.quick.label.cpu_perf_neogeo",
+            QuickRow::PowerHoldOff => "device.quick.label.power_hold_off",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
@@ -891,6 +982,10 @@ impl QuickRow {
             QuickRow::GbMask => "device.quick.label.gb_mask",
             QuickRow::GbcMask => "device.quick.label.gbc_mask",
             QuickRow::SfcMask => "device.quick.label.sfc_mask",
+            QuickRow::GbaMask => "device.quick.label.gba_mask",
+            QuickRow::MdMask => "device.quick.label.md_mask",
+            QuickRow::ArcadeMask => "device.quick.label.arcade_mask",
+            QuickRow::NeogeoMask => "device.quick.label.neogeo_mask",
             QuickRow::Masks => "device.quick.label.masks",
             QuickRow::Theme => "device.quick.label.theme",
             QuickRow::ThemeDefault => "device.quick.label.theme_default",
@@ -957,9 +1052,8 @@ impl QuickRow {
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => Some(QuickRow::DisplayEffects),
-            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask => {
-                Some(QuickRow::Masks)
-            }
+            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
+            | QuickRow::GbaMask | QuickRow::MdMask => Some(QuickRow::Masks),
             QuickRow::ShelfLook | QuickRow::ShelfKeys => Some(QuickRow::Shelf),
             QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => {
                 Some(QuickRow::Theme)
@@ -1041,7 +1135,17 @@ impl QuickRow {
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
+            | QuickRow::CpuPerfAuto
+            | QuickRow::PowerHoldOff
             | QuickRow::About => Some(QuickRow::SystemSettings),
+            QuickRow::CpuPerfGba
+            | QuickRow::CpuPerfGb
+            | QuickRow::CpuPerfGbc
+            | QuickRow::CpuPerfFc
+            | QuickRow::CpuPerfSfc
+            | QuickRow::CpuPerfMd
+            | QuickRow::CpuPerfArcade
+            | QuickRow::CpuPerfNeogeo => Some(QuickRow::CpuPerfAuto),
             _ => None,
         }
     }
@@ -1062,6 +1166,7 @@ impl QuickRow {
             QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
+            QuickRow::CpuPerfAuto => Some(QuickRow::CPU_PERF[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
             _ => None,
         }
@@ -1102,6 +1207,53 @@ impl QuickRow {
             _ => None,
         }
     }
+
+    /// True when this row is adjusted strictly with Left/Right and pressing A
+    /// does not open a subpage or trigger an action.
+    pub fn is_adjust_only(self) -> bool {
+        self.resume().is_some() || matches!(self, QuickRow::DefaultLoad | QuickRow::DefaultSave)
+            || matches!(
+                self,
+                QuickRow::FastForward
+                    | QuickRow::FastForwardSound
+                    | QuickRow::Rewind
+                    | QuickRow::Rumble
+                    | QuickRow::Brightness
+                    | QuickRow::BlueLight
+                    | QuickRow::ColourCorrection
+                    | QuickRow::GbaShader
+                    | QuickRow::GbShader
+                    | QuickRow::GbPalettes
+                    | QuickRow::FcMask
+                    | QuickRow::GbMask
+                    | QuickRow::GbcMask
+                    | QuickRow::SfcMask
+                    | QuickRow::GbaMask
+                    | QuickRow::MdMask
+                    | QuickRow::ArcadeMask
+                    | QuickRow::NeogeoMask
+                    | QuickRow::RomTitle
+                    | QuickRow::Recents
+                    | QuickRow::FallbackCover
+                    | QuickRow::Turbo
+                    | QuickRow::Language
+                    | QuickRow::LidTimeout
+                    | QuickRow::PowerHoldOff
+                    | QuickRow::SyncContent
+                    | QuickRow::CpuPerfGba
+                    | QuickRow::CpuPerfGb
+                    | QuickRow::CpuPerfGbc
+                    | QuickRow::CpuPerfFc
+                    | QuickRow::CpuPerfSfc
+                    | QuickRow::CpuPerfMd
+                    | QuickRow::CpuPerfArcade
+                    | QuickRow::CpuPerfNeogeo
+                    | QuickRow::ShelfPrev
+                    | QuickRow::ShelfNext
+                    | QuickRow::ShelfFav
+                    | QuickRow::ShelfJump
+            )
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1140,6 +1292,7 @@ pub enum QuickValue {
     Lcd3x,
     Grid,
     Dot,
+    Halftone,
     Simpletex,
     FourPass,
     SwapShoulders,
@@ -1163,6 +1316,10 @@ pub enum QuickValue {
     TateFlipped,
     /// A shortcut that was turned off: no chording will fire it.
     Unbound,
+    PerfEco,
+    PerfBalanced,
+    PerfPerformance,
+    PerfMax,
     /// The palette that is already selected in the theme list.
     ThemeCurrent,
     /// A palette that can be selected in the theme list.
@@ -1174,7 +1331,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 50] = [
+    pub const ALL: [QuickValue; 54] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1221,6 +1378,10 @@ impl QuickValue {
         QuickValue::TateCw,
         QuickValue::TateFlipped,
         QuickValue::Unbound,
+        QuickValue::PerfEco,
+        QuickValue::PerfBalanced,
+        QuickValue::PerfPerformance,
+        QuickValue::PerfMax,
         QuickValue::ThemeCurrent,
         QuickValue::ThemePick,
         QuickValue::LanguageZh,
@@ -1320,6 +1481,7 @@ impl QuickValue {
             QuickValue::Lcd3x => "LCD3x",
             QuickValue::Grid => slot_i18n::t(lang, "device.quick.value.grid"),
             QuickValue::Dot => slot_i18n::t(lang, "device.quick.value.dot"),
+            QuickValue::Halftone => slot_i18n::t(lang, "device.quick.value.halftone"),
             QuickValue::Simpletex => slot_i18n::t(lang, "device.quick.value.simpletex"),
             QuickValue::FourPass => slot_i18n::t(lang, "device.quick.value.four_pass"),
             QuickValue::SwapShoulders => slot_i18n::t(lang, "device.quick.value.swap_shoulders"),
@@ -1337,6 +1499,10 @@ impl QuickValue {
             QuickValue::TateCw => slot_i18n::t(lang, "device.quick.value.tate_cw"),
             QuickValue::TateFlipped => slot_i18n::t(lang, "device.quick.value.tate_flipped"),
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
+            QuickValue::PerfEco => slot_i18n::t(lang, "device.quick.value.perf_eco"),
+            QuickValue::PerfBalanced => slot_i18n::t(lang, "device.quick.value.perf_balanced"),
+            QuickValue::PerfPerformance => slot_i18n::t(lang, "device.quick.value.perf_performance"),
+            QuickValue::PerfMax => slot_i18n::t(lang, "device.quick.value.perf_max"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
             QuickValue::ThemePick => slot_i18n::t(lang, "device.quick.value.theme_pick"),
         }
@@ -1441,7 +1607,11 @@ fn shortcut_chord(device: Device) -> &'static str {
 pub const QUICK_PITCH: f32 = 58.0;
 pub const QUICK_TOP: f32 = 90.0;
 pub const QUICK_EDGE: f32 = 24.0;
-pub const QUICK_CARD_W: u32 = 672;
+/// 快捷菜单卡宽：Wide 上 672，640 上 592。
+pub fn quick_card_w() -> u32 {
+    crate::layout::row_w() as u32
+}
+/// Wide / 640 上的卡高；方屏上单行更高，见 [`quick_card_h`]。
 pub const QUICK_CARD_H: u32 = 52;
 const CARD_Y: f32 = 90.0;
 const ICON_BOX: f32 = 34.0;
@@ -1450,6 +1620,38 @@ const LABEL_X: f32 = 84.0;
 const RIGHT_PAD: f32 = 18.0;
 const CARET_PX: f32 = 18.0;
 const LEGEND_Y: f32 = 444.0;
+
+/// 页脚图例贴底：Wide 上 444。
+fn legend_y() -> f32 {
+    out_h() as f32 - 36.0
+}
+
+/// 菜单卡的高度：480 高画布是 52；720×720 的方屏上单行更高。
+///
+/// 方屏比 Wide 多 240 px 高，卡宽也已经铺到 672；行还是 52 高会显得又扁又空，
+/// 所以按 72 来画（圆角跟着卡高走）。
+pub fn quick_card_h() -> u32 {
+    if out_h() >= 720 {
+        72
+    } else {
+        QUICK_CARD_H
+    }
+}
+
+/// 行距：480 高画布保持历史值 58，方屏把 6 行铺到图例上方。
+///
+/// 以前行距和卡高都是写死的 58 / 52（Wide 的排法），方屏上六行只占上半屏，
+/// 图例上方空出一大块。方屏现在按"首行贴标题、末行贴图例"算行距。
+pub fn quick_pitch() -> f32 {
+    if out_h() <= 480 {
+        return QUICK_PITCH;
+    }
+    let rows = MAX_ROWS as f32 - 1.0;
+    if rows <= 0.0 {
+        return QUICK_PITCH;
+    }
+    ((legend_y() - CARD_Y - quick_card_h() as f32) / rows).max(QUICK_PITCH)
+}
 const LEGEND_PX: f32 = 18.0;
 /// Height of a legend row: `hint_face_sized` rounds `px × 1.5`.
 pub(crate) const LEGEND_H: u32 = 27;
@@ -1463,19 +1665,20 @@ pub(crate) const VALUE_H: u32 = 22;
 /// Console Flat menu: only the selected row has a face.  Unselected rows are
 /// the flat page background; the face stays transparent.
 pub fn quick_card_face(selected: bool) -> UndoFace {
+    let h = quick_card_h();
     if selected {
         switch_style::rounded_face(
-            QUICK_CARD_W,
-            QUICK_CARD_H,
-            11.0,
+            quick_card_w(),
+            h,
+            (h as f32 * 0.21).round(),
             switch_style::selected(),
             None,
         )
     } else {
         UndoFace {
-            rgba: vec![0u8; (QUICK_CARD_W * QUICK_CARD_H * 4) as usize],
-            w: QUICK_CARD_W,
-            h: QUICK_CARD_H,
+            rgba: vec![0u8; (quick_card_w() * h * 4) as usize],
+            w: quick_card_w(),
+            h,
         }
     }
 }
@@ -1579,7 +1782,7 @@ fn quick_text_face_at(label: &str, colour: [u8; 3], px: f32, min_px: f32, height
     };
     // Long labels shrink instead of being special-cased per language: English
     // strings are routinely wider than the Chinese they replace.
-    let layout = text::fit(font, label, OUT_W as f32, 1, px, min_px);
+    let layout = text::fit(font, label, out_w() as f32, 1, px, min_px);
     let set = layout
         .lines
         .iter()
@@ -1640,10 +1843,11 @@ pub fn quick_caret_face_state(right: bool, lit: bool) -> UndoFace {
 
 /// The bottom key hints.  They are rasterised at the menu's own type size; the
 /// compositor used to shrink a 16px row to 72%, which left the footer unreadable.
-pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
+pub fn quick_legend_faces(lang: Language) -> [UndoFace; 6] {
     [
         hint_face_sized("B", slot_i18n::t(lang, "device.quick.legend.back"), LEGEND_PX),
-        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open_adjust"), LEGEND_PX),
+        hint_face_sized("A", slot_i18n::t(lang, "device.quick.legend.open"), LEGEND_PX),
+        crate::plate::arrows_hint_face(slot_i18n::t(lang, "device.quick.legend.adjust")),
         // Same cream cap + cream label as the other two hints: the old warm
         // fill (`#2A2420` cap, `#B3A596` label) all but vanished on the
         // charcoal footer.
@@ -1652,15 +1856,17 @@ pub fn quick_legend_faces(lang: Language) -> [UndoFace; 3] {
             slot_i18n::t(lang, "device.quick.legend.close"),
             LEGEND_PX,
         ),
+        hint_face_sized("X", slot_i18n::t(lang, "device.quick.legend.reset_default"), LEGEND_PX),
+        hint_face_sized("Y", slot_i18n::t(lang, "device.quick.legend.reset_all"), LEGEND_PX),
     ]
 }
 
 /// Old warm menu ground: warm charcoal top fading into a darker foot.
 pub fn quick_background_face() -> UndoFace {
     let mut face = UndoFace {
-        rgba: vec![0u8; (OUT_W * OUT_H * 4) as usize],
-        w: OUT_W,
-        h: OUT_H,
+        rgba: vec![0u8; (out_w() * out_h() * 4) as usize],
+        w: out_w(),
+        h: out_h(),
     };
     for px in face.rgba.chunks_exact_mut(4) {
         px.copy_from_slice(&switch_style::bg());
@@ -1682,18 +1888,25 @@ pub struct QuickMenuFaces {
     pub page_metas: [(TexId, u32, u32); QuickRow::QUICK_PAGES],
     /// 01–07 row index faces.
     pub numbers: Vec<(TexId, u32, u32)>,
-    pub legend: [(TexId, u32); 3],
+    pub legend: [(TexId, u32); 6],
 }
 
 pub struct QuickMenu<'a> {
     pub row: QuickRow,
     pub values: [Option<QuickValue>; QuickRow::ALL.len()],
+    /// 这一行在当前卡上不可用（灰色、没有值、按了只给提示）。
+    /// GB 色板是第一个用例：CGB 增强卡跑在 CGB 模式，DMG 色板无效。
+    pub unavailable: Option<QuickRow>,
     pub clock: Option<[(TexId, u32, u32); 2]>,
     /// Mask values are file names, so they arrive as ready faces.
     pub fc_mask_value: Option<(TexId, u32, u32)>,
     pub gb_mask_value: Option<(TexId, u32, u32)>,
     pub gbc_mask_value: Option<(TexId, u32, u32)>,
     pub sfc_mask_value: Option<(TexId, u32, u32)>,
+    pub gba_mask_value: Option<(TexId, u32, u32)>,
+    pub md_mask_value: Option<(TexId, u32, u32)>,
+    pub arcade_mask_value: Option<(TexId, u32, u32)>,
+    pub neogeo_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
@@ -1710,8 +1923,8 @@ impl QuickMenu<'_> {
         out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
-            w: OUT_W as f32,
-            h: OUT_H as f32,
+            w: out_w() as f32,
+            h: out_h() as f32,
             colour: colour(switch_style::bg()),
         });
         if let Some(faces) = self.faces {
@@ -1721,7 +1934,7 @@ impl QuickMenu<'_> {
         out.push(Draw::Rect {
             x: 28.0,
             y: 40.0,
-            w: OUT_W as f32 - 56.0,
+            w: out_w() as f32 - 56.0,
             h: 1.0,
             colour: colour(switch_style::surface_border()),
         });
@@ -1747,7 +1960,7 @@ impl QuickMenu<'_> {
         push(
             out,
             meta_tex,
-            OUT_W as f32 - 32.0 - meta_w as f32,
+            out_w() as f32 - 32.0 - meta_w as f32,
             50.0,
             meta_w,
             meta_h,
@@ -1756,16 +1969,20 @@ impl QuickMenu<'_> {
         let card_right = card_x + faces.cards[0].1 as f32;
         let page = self.row.page();
         let (offset, take) = page_window(page, self.row.position());
+        let pitch = quick_pitch();
         for (at, &row) in page.iter().enumerate().skip(offset).take(take) {
-            let y = CARD_Y + QUICK_PITCH * (at - offset) as f32;
+            let y = CARD_Y + pitch * (at - offset) as f32;
             let lit = row == self.row;
             let state = lit as usize;
+            // 当前卡上不可用的行：字号照样画，但调暗、不画值也不画箭头——按下去
+            // 只会弹一句原因（GB 色板遇到 CGB 增强卡就是这样）。
+            let dim = if self.unavailable == Some(row) { 0.4 } else { 1.0 };
             let (card_tex, card_w, card_h) = faces.cards[state];
             if lit {
                 push(out, card_tex, card_x, y, card_w, card_h);
                 out.push(Draw::Rect {
                     x: card_x - 8.0,
-                    y: y + 14.0,
+                    y: y + (card_h as f32 - 26.0) / 2.0,
                     w: 3.0,
                     h: 26.0,
                     colour: colour([switch_style::accent()[0], switch_style::accent()[1], switch_style::accent()[2], 255]),
@@ -1773,10 +1990,13 @@ impl QuickMenu<'_> {
             }
             if let Some(&(tex, w, h)) = faces.icons.get(row.index()).map(|f| &f[state]) {
                 let _ = ICON_BOX;
-                push(out, tex, ICON_X, y + (card_h as f32 - h as f32) / 2.0, w, h);
+                push_alpha(out, tex, ICON_X, y + (card_h as f32 - h as f32) / 2.0, w, h, dim);
             }
             if let Some(&(tex, w, h)) = faces.labels.get(row.index()).map(|f| &f[state]) {
-                push(out, tex, LABEL_X, y + (card_h as f32 - h as f32) / 2.0, w, h);
+                push_alpha(out, tex, LABEL_X, y + (card_h as f32 - h as f32) / 2.0, w, h, dim);
+            }
+            if dim < 1.0 {
+                continue;
             }
             let value = match row {
                 QuickRow::DateTime => self.clock.map(|c| c[state]),
@@ -1784,6 +2004,10 @@ impl QuickMenu<'_> {
                 QuickRow::GbMask => self.gb_mask_value,
                 QuickRow::GbcMask => self.gbc_mask_value,
                 QuickRow::SfcMask => self.sfc_mask_value,
+                QuickRow::GbaMask => self.gba_mask_value,
+                QuickRow::MdMask => self.md_mask_value,
+                QuickRow::ArcadeMask => self.arcade_mask_value,
+                QuickRow::NeogeoMask => self.neogeo_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::ControlUp
@@ -1836,18 +2060,27 @@ impl QuickMenu<'_> {
 
         // Old warm menu keybar: B 返回 / A 打开·调整 on the left, M 关闭 on
         // the right.  The faces still contain the keycap, now at full size.
-        let legend_y = LEGEND_Y;
+        let legend_y = legend_y();
         let mut x = 28.0;
-        for i in 0..2 {
-            let (tex, w) = faces.legend[i];
-            push(out, tex, x, legend_y, w, LEGEND_H);
-            x += w as f32 - 2.0 + 14.0;
+        if QuickRow::CPU_PERF.contains(&self.row) {
+            for i in [0, 2, 4, 5] {
+                let (tex, w) = faces.legend[i];
+                push(out, tex, x, legend_y, w, LEGEND_H);
+                x += w as f32 - 2.0 + 10.0;
+            }
+        } else {
+            let action_idx = if self.row.is_adjust_only() { 2 } else { 1 };
+            for i in [0, action_idx] {
+                let (tex, w) = faces.legend[i];
+                push(out, tex, x, legend_y, w, LEGEND_H);
+                x += w as f32 - 2.0 + 14.0;
+            }
         }
-        let (close_tex, close_w) = faces.legend[2];
+        let (close_tex, close_w) = faces.legend[3];
         push(
             out,
             close_tex,
-            OUT_W as f32 - 28.0 - close_w as f32,
+            out_w() as f32 - 28.0 - close_w as f32,
             legend_y,
             close_w,
             LEGEND_H,
@@ -1865,7 +2098,7 @@ fn colour(c: [u8; 4]) -> [f32; 4] {
 }
 
 pub fn row_top(row: QuickRow) -> f32 {
-    CARD_Y + QUICK_PITCH * row.position() as f32
+    CARD_Y + quick_pitch() * row.position() as f32
 }
 
 const MAX_ROWS: usize = 6;
@@ -1887,7 +2120,7 @@ mod tests {
 
     #[test]
     fn every_page_has_distinct_menu_icons() {
-        let pages: [&[QuickRow]; 16] = [
+        let pages: [&[QuickRow]; 17] = [
             &QuickRow::MAIN,
             &QuickRow::DISPLAY,
             &QuickRow::DISPLAY_PANEL,
@@ -1902,6 +2135,7 @@ mod tests {
             &QuickRow::SHORTCUTS,
             &QuickRow::NETWORK,
             &QuickRow::SYSTEM_SETTINGS,
+            &QuickRow::CPU_PERF,
             &QuickRow::SAVES,
             QuickRow::THEMES,
         ];
@@ -1933,6 +2167,35 @@ mod tests {
                 row.index() < QuickRow::ALL.len(),
                 "{row:?} is outside the value table"
             );
+        }
+    }
+
+    /// 方屏上六行要铺到图例上方；两个 480 高画布的排法一个像素都不动。
+    #[test]
+    fn the_square_canvas_stretches_the_rows_to_the_legend() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(quick_card_h(), 72);
+            let pitch = quick_pitch();
+            let last_bottom =
+                CARD_Y + pitch * (MAX_ROWS - 1) as f32 + quick_card_h() as f32;
+            assert!(
+                last_bottom <= legend_y() + 1.0,
+                "the last row overlaps the legend: {last_bottom} > {}",
+                legend_y()
+            );
+            assert!(
+                last_bottom >= out_h() as f32 - 40.0,
+                "the last row stops short of the legend: {last_bottom}"
+            );
+        });
+        for canvas in [Canvas::WIDE, Canvas::STANDARD] {
+            with_canvas(canvas, || {
+                assert_eq!(quick_card_h(), QUICK_CARD_H);
+                assert_eq!(quick_pitch(), QUICK_PITCH);
+                assert_eq!(row_top(QuickRow::Wifi), QUICK_TOP);
+            });
         }
     }
 
@@ -1990,12 +2253,17 @@ mod tests {
 }
 
 fn push(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32) {
+    push_alpha(out, tex, x, y, w, h, 1.0);
+}
+
+/// 同上，但带透明度（不可用的行要画得淡一点）。
+fn push_alpha(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32, alpha: f32) {
     out.push(Draw::Tex {
         x: x.round(),
         y: y.round(),
         w: w as f32,
         h: h as f32,
         tex,
-        alpha: 1.0,
+        alpha,
     });
 }

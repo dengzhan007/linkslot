@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use slot_gfx::{Compositor, Draw, ScreenEffect, TexId, OUT_H, OUT_W};
+use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
@@ -203,6 +203,9 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
+    /// The menu/link/collection art is rasterised off the boot path; the main
+    /// thread only uploads it once the worker is done.
+    deferred: Option<std::sync::mpsc::Receiver<DeferredFaces>>,
     /// Which language the on-screen menu textures are in.
     faces_lang: FacesLang,
     rebuild_faces: RebuildFaces,
@@ -246,6 +249,14 @@ pub struct Frontend {
     gbc_mask_value_shown: Option<String>,
     sfc_mask_value_tex: Option<TexId>,
     sfc_mask_value_shown: Option<String>,
+    gba_mask_value_tex: Option<TexId>,
+    gba_mask_value_shown: Option<String>,
+    md_mask_value_tex: Option<TexId>,
+    md_mask_value_shown: Option<String>,
+    arcade_mask_value_tex: Option<TexId>,
+    arcade_mask_value_shown: Option<String>,
+    neogeo_mask_value_tex: Option<TexId>,
+    neogeo_mask_value_shown: Option<String>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     clocks: Clocks,
@@ -457,6 +468,7 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
+            deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
             link_art: LinkArtBuilder::spawn(lang),
@@ -494,6 +506,14 @@ impl Frontend {
             gbc_mask_value_shown: None,
             sfc_mask_value_tex: None,
             sfc_mask_value_shown: None,
+            gba_mask_value_tex: None,
+            gba_mask_value_shown: None,
+            md_mask_value_tex: None,
+            md_mask_value_shown: None,
+            arcade_mask_value_tex: None,
+            arcade_mask_value_shown: None,
+            neogeo_mask_value_tex: None,
+            neogeo_mask_value_shown: None,
             undo_tex: None,
             switcher: Switcher::default(),
             clocks: Clocks::default(),
@@ -706,8 +726,8 @@ impl Frontend {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -990,10 +1010,75 @@ impl Frontend {
 
     pub fn upload_faces(&mut self, compositor: &mut Compositor) {
         self.upload_boot_faces(compositor);
+        self.upload_deferred_faces(compositor);
         if let Some((generation, faces)) = self.ui_faces.take().and_then(|rx| rx.recv().ok()) {
             self.faces_lang.finish(generation);
             self.place_ui_faces(compositor, faces);
         }
+    }
+
+    /// The card's full face finished loading after boot: drop the cached text
+    /// textures so they are rasterised again with it, and retire the cart
+    /// faces (a game name may use glyphs the boot subset did not have).
+    pub fn on_font_changed(&mut self, compositor: &mut Compositor) {
+        fn drop_tex(compositor: &mut Compositor, tex: &mut Option<TexId>) {
+            if let Some(tex) = tex.take() {
+                compositor.delete_texture(tex);
+            }
+        }
+        drop_tex(compositor, &mut self.utility_tex);
+        self.utility_shown = None;
+        drop_tex(compositor, &mut self.notice_tex);
+        self.notice_shown = None;
+        drop_tex(compositor, &mut self.guide_tex);
+        self.guide_shown = None;
+        drop_tex(compositor, &mut self.hold_tex);
+        drop_tex(compositor, &mut self.nav_title);
+        self.nav_title_shown.clear();
+        drop_tex(compositor, &mut self.shelf_title_tex);
+        self.shelf_title_shown = None;
+        for tex in &mut self.quick_mods_texs {
+            drop_tex(compositor, tex);
+        }
+        for pair in &mut self.quick_chord_texs {
+            for tex in pair {
+                drop_tex(compositor, tex);
+            }
+        }
+        for tex in &mut self.quick_version_texs {
+            drop_tex(compositor, tex);
+        }
+        drop_tex(compositor, &mut self.folder_tex);
+        self.folder_shown = None;
+        drop_tex(compositor, &mut self.folder_prev_tex);
+        self.folder_prev_shown = None;
+        drop_tex(compositor, &mut self.transfer_header_tex);
+        self.transfer_header_shown = None;
+        drop_tex(compositor, &mut self.folder_hold_tex);
+        self.folder_hold_lang = None;
+        for tex in self.polaroid_texes.drain(..) {
+            compositor.delete_texture(tex);
+        }
+        drop_tex(compositor, &mut self.title_tex);
+        // The board face carries the ROM-name marking, so the full font makes
+        // it stale — but dropping the texture here left the app's cached
+        // `core_board_face` id pointing at a deleted texture (the PCB went
+        // black), and the sync's `core_built` key then skipped the rebuild.
+        // Keep the current textures alive and forget the keys so
+        // `sync_core_picker` uploads the new faces in place.
+        self.core_asked = None;
+        self.core_built = None;
+        drop_tex(compositor, &mut self.core_picker_title_tex);
+        self.core_picker_title_lang = None;
+        for (tex, _, _) in self.front_deck_texs.drain(..) {
+            compositor.delete_texture(tex);
+        }
+        if let Some((tex, _, _)) = self.front_deck_title.take() {
+            compositor.delete_texture(tex);
+        }
+        self.front_deck_shown = None;
+        self.session.app_mut().invalidate_cart_faces();
+        crate::boot_time::mark("font switched");
     }
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
@@ -1011,7 +1096,7 @@ impl Frontend {
             Some(rx) => self.ui_faces = Some(rx),
             None => {
                 // No worker thread: build here so the menu still gets labels.
-                let faces = UiFaces::build(lang);
+                let faces = build_ui_faces(lang, slot_ui::canvas());
                 self.faces_lang.baked_now(lang);
                 self.place_ui_faces(compositor, faces);
             }
@@ -1063,6 +1148,7 @@ impl Frontend {
         self.session
             .app_mut()
             .set_wifi_face(wifi_id, wifi_w, wifi_h);
+        crate::boot_time::mark("boot faces: hud");
         let shelf_left = sized_legend_faces(
             compositor,
             &[
@@ -1153,106 +1239,42 @@ impl Frontend {
         self.session
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
-        // The transfer room swaps the shelf hints for its own keys.
-        let transfer_left = sized_legend_faces(
-            compositor,
-            &[
-                ("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
-                ("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
-            ],
-        );
-        let transfer_right = sized_legend_faces(
-            compositor,
-            &[("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))],
-        );
-        self.session
-            .app_mut()
-            .set_transfer_legend_faces(transfer_left, transfer_right);
-        let sync = crate::app::SyncArt {
-            card: sync_face(compositor, slot_ui::sync_card_face()),
-            ring: [
-                sync_face(compositor, slot_ui::sync_ring_face(0)),
-                sync_face(compositor, slot_ui::sync_ring_face(1)),
-                sync_face(compositor, slot_ui::sync_ring_face(2)),
-                sync_face(compositor, slot_ui::sync_ring_face(3)),
-                sync_face(compositor, slot_ui::sync_ring_face(4)),
-                sync_face(compositor, slot_ui::sync_ring_face(5)),
-            ],
-            cloud: sync_face(compositor, slot_ui::cloud_face(42.0)),
-            target: sync_face(compositor, slot_ui::sync_target_face()),
-            check: sync_face(compositor, slot_ui::sync_check_face()),
-            arrow_up: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Up, 12.0)),
-            arrow_down: sync_face(compositor, slot_ui::arrow_face(slot_ui::Arrow::Down, 12.0)),
-            seal: sync_face(compositor, slot_ui::sync_seal_face()),
-            head: sync_face(compositor, slot_ui::sync_head_face()),
-            scan: sync_face(compositor, slot_ui::sync_scan_face()),
-        };
-        self.session.app_mut().set_sync_art(sync);
-        let transfer_art = crate::app::TransferArt {
-            check: sync_face(compositor, slot_ui::transfer_docket::check_face()),
-            badge: sync_face(compositor, slot_ui::transfer_docket::badge_face()),
-            arrow_right: sync_face(compositor, slot_ui::transfer_docket::arrow_face(false)),
-            arrow_left: sync_face(compositor, slot_ui::transfer_docket::arrow_face(true)),
-        };
-        self.session.app_mut().set_transfer_art(transfer_art);
-        crate::boot_time::mark("shelf faces");
+        crate::boot_time::mark("boot faces: legends");
         let backdrop = slot_ui::shelf_backdrop_face();
         let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
         self.session.app_mut().set_shelf_backdrop(backdrop);
-        for kind in slot_ui::CollectionKind::ALL {
-            let overlay = slot_ui::collection_overlay_face(kind);
-            let overlay = compositor.create_texture(overlay.w, overlay.h, &overlay.rgba);
-            self.session.app_mut().set_collection_overlay(kind, overlay);
-        }
-        // The rack's nameplate, upstream's `System/linkSlot/assets/carts/slot_back_<machine>.png`
-        // when the card supplies it, and a built-in plate otherwise. The plate
-        // sits behind the cart inside the slot; the full-screen wall stays the
-        // card's wallpaper.
-        let root = self.session.app().root().map(Path::to_path_buf);
-        let carts_dir = root.as_ref().map(|root| root.join("System/linkSlot/assets/carts"));
-        // A "plate pack" mod can ship `slot_back_<machine>.png` in its own
-        // directory. Card art wins, then the lowest-`order` enabled mod that
-        // has the file, then the built-in engraved plate.
-        let plate_mods: Vec<PathBuf> = root
-            .as_deref()
-            .map(|root| {
-                let mut mods = slot_mods::list(root).unwrap_or_default();
-                mods.retain(|entry| entry.enabled && entry.error.is_none());
-                mods.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-                mods.into_iter()
-                    .map(|entry| root.join("linkSlot/mods").join(entry.id))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for kind in slot_ui::CollectionKind::ALL {
-            let file = kind.slot_back_file();
-            let card_art = carts_dir
-                .as_deref()
-                .and_then(|dir| slot_ui::decode(&dir.join(file)))
-                .or_else(|| {
-                    plate_mods
-                        .iter()
-                        .find_map(|dir| slot_ui::decode(&dir.join(file)))
-                });
-            let (rgba, w, h) = match card_art {
-                Some((rgba, w, h)) => {
-                    let face = slot_ui::slot_plate_from_art(&rgba, w, h);
-                    (face.rgba, face.w, face.h)
-                }
-                None => {
-                    let face = slot_ui::collection_plate_face(kind, lang);
-                    (face.rgba, face.w, face.h)
-                }
-            };
-            let tex = compositor.create_texture(w, h, &rgba);
-            self.session
-                .app_mut()
-                .set_collection_slot_back(kind, Some((tex, w, h)));
-        }
-        crate::boot_time::mark("plates");
+        crate::boot_time::mark("boot faces: backdrop");
         crate::boot_time::mark("wallpaper start");
         self.upload_wallpaper(compositor);
         crate::boot_time::mark("wallpaper");
+        crate::boot_time::mark("shelf faces");
+    }
+
+    /// 只有菜单 / 联机 / 收藏页才会用到的贴图。
+    ///
+    /// 这些纹理的 CPU 光栅化 + 主线程上传合计约 250 ms，以前卡在书架首帧
+    /// 前面。现在留到首帧上屏后一次性补齐；若某页在补齐前被打开，绘制侧
+    /// 会走「没有贴图」的降级路径，最多一帧。
+    pub fn upload_deferred_faces(&mut self, compositor: &mut Compositor) {
+        crate::boot_time::mark("deferred faces start");
+        let lang = self.session.app().language();
+        // Everything below (transfer legends, sync art, collection overlays and
+        // the rack nameplates) used to be rasterised on the main thread right
+        // after the shelf appeared: ~400 ms of dropped frames.  Build it on a
+        // low-priority worker and upload the raw faces when they land; a page
+        // opened before then draws without its texture for at most a moment.
+        match self.spawn_deferred_faces(lang) {
+            Some(rx) => {
+                self.deferred = Some(rx);
+                crate::boot_time::mark("deferred faces spawned");
+            }
+            None => {
+                let root = self.session.app().root().map(Path::to_path_buf);
+                let faces = build_deferred_faces(root, lang, slot_ui::canvas());
+                self.place_deferred_faces(compositor, faces);
+                crate::boot_time::mark("deferred faces");
+            }
+        }
         self.upload_collection_backdrops(compositor);
     }
 
@@ -1287,7 +1309,7 @@ impl Frontend {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
-                    let faces = UiFaces::build(lang);
+                    let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
                     self.place_ui_faces(compositor, faces);
                 }
@@ -1305,10 +1327,21 @@ impl Frontend {
         generation: u64,
     ) -> Option<std::sync::mpsc::Receiver<(u64, UiFaces)>> {
         let (tx, rx) = std::sync::mpsc::channel();
+        // `slot_ui` 的画布是线程局部的：新线程默认拿到 720×480。而这一批贴图
+        // 里有按画布宽高算的东西（快捷菜单卡宽、街机柜的信息卡），640×480 的
+        // 面板上会按 720 算出 672 宽，右边 80px 直接冲出屏幕。画出画布之前必须
+        // 把画布带进线程。
+        let canvas = slot_ui::canvas();
         let spawned = std::thread::Builder::new()
             .name("slot-ui-faces".into())
             .spawn(move || {
-                let _ = tx.send((generation, UiFaces::build(lang)));
+                // 菜单贴图不参与首帧；把 CPU 让给启动关键路径（字体解析、
+                // 首屏贴图、GL 上传）。只降本线程，失败也无所谓。
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
         match spawned {
             Ok(_) => Some(rx),
@@ -1317,6 +1350,100 @@ impl Frontend {
                 None
             }
         }
+    }
+
+    /// Rasterise the menu/link/collection art on a low-priority worker.
+    fn spawn_deferred_faces(
+        &mut self,
+        lang: Language,
+    ) -> Option<std::sync::mpsc::Receiver<DeferredFaces>> {
+        let root = self.session.app().root().map(Path::to_path_buf);
+        let canvas = slot_ui::canvas();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-deferred".into())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                let _ = tx.send(build_deferred_faces(root, lang, canvas));
+            });
+        match spawned {
+            Ok(_) => Some(rx),
+            Err(error) => {
+                eprintln!("slot: deferred faces thread: {error}");
+                None
+            }
+        }
+    }
+
+    /// Upload the deferred art once the worker is done; called every frame.
+    fn poll_deferred(&mut self, compositor: &mut Compositor) {
+        let Some(rx) = &self.deferred else {
+            return;
+        };
+        let faces = match rx.try_recv() {
+            Ok(faces) => faces,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.deferred = None;
+                return;
+            }
+        };
+        self.deferred = None;
+        self.place_deferred_faces(compositor, faces);
+        crate::boot_time::mark("deferred faces");
+    }
+
+    /// Upload the raw faces built by [`build_deferred_faces`] and hand them to
+    /// the app.  Only GL work happens here; the CPU-heavy rasterisation already
+    /// happened on the worker.
+    fn place_deferred_faces(&mut self, compositor: &mut Compositor, faces: DeferredFaces) {
+        let transfer_left = faces
+            .transfer_left
+            .iter()
+            .map(|f| (compositor.create_texture(f.w, f.h, &f.rgba), f.w))
+            .collect();
+        let transfer_right = faces
+            .transfer_right
+            .iter()
+            .map(|f| (compositor.create_texture(f.w, f.h, &f.rgba), f.w))
+            .collect();
+        self.session
+            .app_mut()
+            .set_transfer_legend_faces(transfer_left, transfer_right);
+        let sync = crate::app::SyncArt {
+            card: sync_face(compositor, faces.sync.card),
+            ring: faces.sync.ring.map(|face| sync_face(compositor, face)),
+            cloud: sync_face(compositor, faces.sync.cloud),
+            target: sync_face(compositor, faces.sync.target),
+            check: sync_face(compositor, faces.sync.check),
+            arrow_up: sync_face(compositor, faces.sync.arrow_up),
+            arrow_down: sync_face(compositor, faces.sync.arrow_down),
+            seal: sync_face(compositor, faces.sync.seal),
+            head: sync_face(compositor, faces.sync.head),
+            scan: sync_face(compositor, faces.sync.scan),
+        };
+        self.session.app_mut().set_sync_art(sync);
+        let transfer_art = crate::app::TransferArt {
+            check: sync_face(compositor, faces.transfer_art.check),
+            badge: sync_face(compositor, faces.transfer_art.badge),
+            arrow_right: sync_face(compositor, faces.transfer_art.arrow_right),
+            arrow_left: sync_face(compositor, faces.transfer_art.arrow_left),
+        };
+        self.session.app_mut().set_transfer_art(transfer_art);
+        for (kind, face) in faces.overlays {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.session.app_mut().set_collection_overlay(kind, tex);
+        }
+        for (kind, w, h, rgba) in faces.plates {
+            let tex = compositor.create_texture(w, h, &rgba);
+            self.session
+                .app_mut()
+                .set_collection_slot_back(kind, Some((tex, w, h)));
+        }
+        crate::boot_time::mark("plates");
     }
 
     fn place_ui_faces(&mut self, compositor: &mut Compositor, faces: UiFaces) {
@@ -1661,7 +1788,7 @@ impl Frontend {
                 self.session.app_mut().set_collection_backdrop(kind, None);
                 continue;
             };
-            let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+            let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
             self.session.app_mut().set_collection_backdrop(kind, Some(id));
         }
     }
@@ -1680,15 +1807,17 @@ impl Frontend {
             return;
         };
         crate::boot_time::mark("wallpaper decoded");
-        let id = compositor.create_texture(OUT_W, OUT_H, &rgba);
+        let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
         self.session.app_mut().set_wallpaper(id);
     }
 
     pub fn upload_bezel(&mut self, compositor: &mut Compositor, panel: (u32, u32)) {
-        if !slot_gfx::framed(panel) {
+        // 原生画布不需要旧遮罩：那张图是按 640×427 的屏幕窗口做的，叠上去会
+        // 盖住底部 53px。它只剩"非原生 + 4:3"的兼容路径在用。
+        if !slot_gfx::framed(panel) || slot_ui::canvas().is_native(panel) {
             return;
         }
-        slot_ui::set_shelf_slack((OUT_W * panel.1 / panel.0).saturating_sub(OUT_H) as f32);
+        slot_ui::set_shelf_slack((slot_ui::out_w() * panel.1 / panel.0).saturating_sub(slot_ui::out_h()) as f32);
         let Some(path) = self
             .session
             .app()
@@ -1859,7 +1988,7 @@ impl Frontend {
         // 由 app 叠在上面。
         if let Some(modal) = &view.modal {
             for (slot, title) in modal.titles.iter().enumerate() {
-                if slot >= slot_ui::arcade_filter_modal::GRID_X.len() * 2 {
+                if slot >= slot_ui::arcade_filter_modal::GRID_COLS * slot_ui::arcade_filter_modal::GRID_ROWS {
                     break;
                 }
                 let mut card = crate::app::ArcadeGridCard {
@@ -2773,11 +2902,11 @@ impl Frontend {
                     let loaded = root
                         .map(|root| root.join("Overlay").join(dir).join(&name))
                         .filter(|path| path.is_file())
-                        .and_then(|path| bezel_face(&path, OUT_W, OUT_H).map(|rgba| (path, rgba)));
+                        .and_then(|path| bezel_face(&path, slot_ui::out_w(), slot_ui::out_h()).map(|rgba| (path, rgba)));
                     match loaded {
                         Some((path, rgba)) => {
                             self.fc_mask_tex =
-                                Some(compositor.create_texture(OUT_W, OUT_H, &rgba));
+                                Some(compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba));
                             self.fc_mask_tex_name = Some(key);
                             self.fc_mask_missing = false;
                             eprintln!("slot: {dir} mask {}", path.display());
@@ -2840,6 +2969,46 @@ impl Frontend {
                 .app_mut()
                 .set_sfc_mask_value(Some((tex, face.w, face.h)));
         }
+        let label = self.session.app().mask_label_for(CartPlatform::Gba);
+        if self.gba_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.gba_mask_value_tex = Some(tex);
+            self.gba_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_gba_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Md);
+        if self.md_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.md_mask_value_tex = Some(tex);
+            self.md_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_md_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Arcade);
+        if self.arcade_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.arcade_mask_value_tex = Some(tex);
+            self.arcade_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_arcade_mask_value(Some((tex, face.w, face.h)));
+        }
+        let label = self.session.app().mask_label_for(CartPlatform::Neogeo);
+        if self.neogeo_mask_value_shown.as_deref() != Some(label.as_str()) {
+            let face = quick_value_face(&label, false);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.neogeo_mask_value_tex = Some(tex);
+            self.neogeo_mask_value_shown = Some(label);
+            self.session
+                .app_mut()
+                .set_neogeo_mask_value(Some((tex, face.w, face.h)));
+        }
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
@@ -2858,6 +3027,8 @@ impl Frontend {
         // A TATE core (FBNeo) names its turn while loading; publish it before the
         // canvas/picture rects below are derived from it.
         self.session.sync_core_rotation();
+        // 核心本轮实际交出的画面尺寸：街机画布比板子的分辨率大，补边要裁掉。
+        self.session.sync_core_picture();
         // The canvas the picture is composited into: the Advance's 240x160, or a
         // Famicom's 256x224. It has to be told before the picture/source rects
         // are, because those are ratios of *this* canvas and the pipeline sizes
@@ -2867,11 +3038,14 @@ impl Frontend {
         compositor.set_blue_light(self.session.app().blue_light());
         compositor.set_picture(self.session.app().picture_rect());
         compositor.set_screen_fit(self.session.app().picture_fit());
+        compositor.set_fit_from_picture(self.session.app().picture_from_picture());
+        compositor.set_fit_aspect(self.session.app().picture_aspect());
         compositor.set_screen_effect(match self.session.app().screen_shader() {
             slot_store::Shader::Off => ScreenEffect::None,
             slot_store::Shader::Lcd3x => ScreenEffect::Lcd3x,
             slot_store::Shader::Grid => ScreenEffect::Grid,
             slot_store::Shader::Dot => ScreenEffect::Dot,
+            slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
         });
@@ -3049,7 +3223,7 @@ impl Frontend {
                     let y = crate::app::TRANSFER_HEADER_Y
                         + self.session.app().transfer_header_offset();
                     self.draws.push(Draw::Tex {
-                        x: (OUT_W as f32 - w) / 2.0,
+                        x: (slot_ui::out_w() as f32 - w) / 2.0,
                         y: y.round(),
                         w,
                         h,
@@ -3093,10 +3267,13 @@ impl Frontend {
                     // The notification stack owns the top of the screen; let
                     // the game title return when the rows clear.
                     if !top_up && !sync_sheet_up {
+                        // 带子跟着画布收窄（640×480 是 584），再整体居中；
+                        // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
+                        let w = slot_ui::shelf_title_w() as f32;
                         self.draws.push(Draw::Tex {
-                            x: 28.0,
+                            x: ((slot_ui::out_w() as f32 - w) / 2.0).round(),
                             y,
-                            w: slot_ui::SHELF_TITLE_W as f32,
+                            w,
                             h,
                             tex,
                             alpha: 1.0,
@@ -3323,11 +3500,12 @@ impl Frontend {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -3341,8 +3519,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3363,8 +3541,8 @@ impl Frontend {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3504,7 +3682,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some(face) = face else {
             return;
         };
-        let x = (slot_gfx::OUT_W as f32 - face.w as f32) / 2.0;
+        let x = (slot_ui::out_w() as f32 - face.w as f32) / 2.0;
         self.draws.push(Draw::Tex {
             x,
             y: top,
@@ -3539,8 +3717,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3578,8 +3756,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3617,8 +3795,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: 720.0,
-                h: 480.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
                 tex,
                 alpha: 1.0,
             });
@@ -3687,8 +3865,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3712,11 +3890,19 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             let mut rows = Vec::with_capacity(ui.profiles.len());
             let mut details = Vec::with_capacity(ui.profiles.len());
             for profile in &ui.profiles {
-                let detail = if profile.remote_root.is_empty() {
+                // The device picker shows the backend type before the endpoint:
+                // a card can hold both WebDAV and linksave-server profiles.
+                let kind = if profile.kind.trim() == "http" {
+                    slot_i18n::t(lang, "device.quick.sync.kind_http")
+                } else {
+                    slot_i18n::t(lang, "device.quick.sync.kind_webdav")
+                };
+                let endpoint = if profile.remote_root.is_empty() {
                     profile.url.clone()
                 } else {
                     format!("{} · {}", profile.url, profile.remote_root)
                 };
+                let detail = format!("{kind} · {endpoint}");
                 key.push_str(&format!(
                     "|{}:{}:{}",
                     profile.id, profile.password_set, detail
@@ -3757,8 +3943,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3805,8 +3991,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3831,8 +4017,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -3905,7 +4091,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     panel_key.3,
                 );
                 upload(compositor, &mut self.keyboard_panel_tex, panel);
-                self.keyboard_panel_size = (720, 480);
+                self.keyboard_panel_size = (slot_ui::out_w(), slot_ui::out_h());
                 self.keyboard_panel_shown = Some(panel_key);
             }
             if self.keyboard_selection_shown.as_ref() != Some(&selection_key) {
@@ -3946,7 +4132,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 });
             }
             if let Some(tex) = self.keyboard_input_tex {
-                let (ix, iy) = slot_ui::keyboard::INPUT_POS;
+                let (ix, iy) = slot_ui::keyboard::input_pos();
                 self.draws.push(Draw::Tex {
                     x: ix,
                     y: iy,
@@ -4009,8 +4195,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -4074,6 +4260,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let lang = self.session.app().language();
         self.poll_label_check();
         self.poll_ui_faces(compositor);
+        self.poll_deferred(compositor);
         let Some(rebuild) = &mut self.rebuild else {
             return false;
         };
@@ -4177,11 +4364,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
                 } else {
-                    slot_ui::navigation::panel_with_limit(
+                    slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
                         &content.1,
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
                         lang,
                     )
                 };
@@ -4195,8 +4383,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
-                    w: 720.0,
-                    h: 480.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
                     tex,
                     alpha: 1.0,
                 });
@@ -4249,6 +4437,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app()
     }
 
+    /// 快进是否真正生效（按住 R2 且游戏在运行），用于 CPU 性能档位临时切 Max。
+    pub fn fast_forwarding(&self) -> bool {
+        self.session.fast_forwarding()
+    }
+
     pub fn core_settling(&self) -> bool {
         self.session.core_settling()
     }
@@ -4285,6 +4478,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn poweroff(&mut self) {
         self.session.app_mut().poweroff();
+    }
+
+    /// 热生效 CPU 性能档位。
+    pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
+        self.session.app_mut().set_cpu_performance(mode);
     }
 }
 
@@ -4722,6 +4920,153 @@ fn sized_legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> V
         .collect()
 }
 
+/// 为一块画布构建整套 UI 贴图。
+///
+/// 贴图尺寸取决于画布（快捷菜单卡宽按 `row_w()`、街机柜信息卡按画面比例…），
+/// 而 `slot_ui` 的画布是线程局部的——所以这里显式把画布带进来，后台线程和
+/// 主线程走同一条路，谁也不会拿到默认的 720×480。
+/// Raw faces for everything that used to be uploaded right after the first
+/// frame: transfer legends, the sync/transfer art, collection overlays and the
+/// rack nameplates.  [`build_deferred_faces`] fills this on a worker and
+/// [`Frontend::place_deferred_faces`] only uploads textures from it.
+struct DeferredFaces {
+    transfer_left: Vec<slot_ui::UndoFace>,
+    transfer_right: Vec<slot_ui::UndoFace>,
+    sync: DeferredSyncArt,
+    transfer_art: DeferredTransferArt,
+    overlays: Vec<(slot_ui::CollectionKind, slot_ui::UndoFace)>,
+    plates: Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)>,
+}
+
+struct DeferredSyncArt {
+    card: slot_ui::CartFace,
+    ring: [slot_ui::CartFace; 6],
+    cloud: slot_ui::CartFace,
+    target: slot_ui::CartFace,
+    check: slot_ui::CartFace,
+    arrow_up: slot_ui::CartFace,
+    arrow_down: slot_ui::CartFace,
+    seal: slot_ui::CartFace,
+    head: slot_ui::CartFace,
+    scan: slot_ui::CartFace,
+}
+
+struct DeferredTransferArt {
+    check: slot_ui::CartFace,
+    badge: slot_ui::CartFace,
+    arrow_right: slot_ui::CartFace,
+    arrow_left: slot_ui::CartFace,
+}
+
+fn build_deferred_faces(
+    root: Option<PathBuf>,
+    lang: Language,
+    canvas: slot_ui::Canvas,
+) -> DeferredFaces {
+    slot_ui::set_canvas(canvas);
+    // The transfer room swaps the shelf hints for its own keys.
+    let transfer_left = vec![
+        hint_face("A", slot_i18n::t(lang, "device.app.transfer.legend_send")),
+        hint_face("Y", slot_i18n::t(lang, "device.app.transfer.legend_content")),
+    ];
+    let transfer_right = vec![hint_face("M", slot_i18n::t(lang, "device.app.transfer.legend_exit"))];
+    let sync = DeferredSyncArt {
+        card: slot_ui::sync_card_face(),
+        ring: [
+            slot_ui::sync_ring_face(0),
+            slot_ui::sync_ring_face(1),
+            slot_ui::sync_ring_face(2),
+            slot_ui::sync_ring_face(3),
+            slot_ui::sync_ring_face(4),
+            slot_ui::sync_ring_face(5),
+        ],
+        cloud: slot_ui::cloud_face(42.0),
+        target: slot_ui::sync_target_face(),
+        check: slot_ui::sync_check_face(),
+        arrow_up: slot_ui::arrow_face(slot_ui::Arrow::Up, 12.0),
+        arrow_down: slot_ui::arrow_face(slot_ui::Arrow::Down, 12.0),
+        seal: slot_ui::sync_seal_face(),
+        head: slot_ui::sync_head_face(),
+        scan: slot_ui::sync_scan_face(),
+    };
+    let transfer_art = DeferredTransferArt {
+        check: slot_ui::transfer_docket::check_face(),
+        badge: slot_ui::transfer_docket::badge_face(),
+        arrow_right: slot_ui::transfer_docket::arrow_face(false),
+        arrow_left: slot_ui::transfer_docket::arrow_face(true),
+    };
+    let overlays = slot_ui::CollectionKind::ALL
+        .into_iter()
+        .map(|kind| (kind, slot_ui::collection_overlay_face(kind)))
+        .collect();
+    let plates = build_plate_faces(root, lang, canvas);
+    DeferredFaces {
+        transfer_left,
+        transfer_right,
+        sync,
+        transfer_art,
+        overlays,
+        plates,
+    }
+}
+
+/// Build the six rack nameplates: card art wins, then the lowest-`order`
+/// enabled plate-pack mod, then the built-in engraved plate.  Runs on the
+/// plate worker (or inline when the thread cannot start); `slot_ui`'s canvas
+/// is thread-local, so pass it in.
+fn build_plate_faces(
+    root: Option<PathBuf>,
+    lang: Language,
+    canvas: slot_ui::Canvas,
+) -> Vec<(slot_ui::CollectionKind, u32, u32, Vec<u8>)> {
+    slot_ui::set_canvas(canvas);
+    let carts_dir = root
+        .as_deref()
+        .map(|root| root.join("System/linkSlot/assets/carts"));
+    let plate_mods: Vec<PathBuf> = root
+        .as_deref()
+        .map(|root| {
+            let mut mods = slot_mods::list(root).unwrap_or_default();
+            mods.retain(|entry| entry.enabled && entry.error.is_none());
+            mods.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+            mods.into_iter()
+                .map(|entry| root.join("linkSlot/mods").join(entry.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut faces = Vec::with_capacity(slot_ui::CollectionKind::ALL.len());
+    for kind in slot_ui::CollectionKind::ALL {
+        let file = kind.slot_back_file();
+        let card_art = carts_dir
+            .as_deref()
+            .and_then(|dir| slot_ui::decode(&dir.join(file)))
+            .or_else(|| {
+                plate_mods
+                    .iter()
+                    .find_map(|dir| slot_ui::decode(&dir.join(file)))
+            });
+        let (rgba, w, h) = match card_art {
+            Some((rgba, w, h)) => {
+                let face = slot_ui::slot_plate_from_art(&rgba, w, h);
+                (face.rgba, face.w, face.h)
+            }
+            None => {
+                let face = slot_ui::collection_plate_face(kind, lang);
+                (face.rgba, face.w, face.h)
+            }
+        };
+        faces.push((kind, w, h, rgba));
+    }
+    faces
+}
+
+fn build_ui_faces(lang: Language, canvas: slot_ui::Canvas) -> UiFaces {
+    slot_ui::set_canvas(canvas);
+    let faces = UiFaces::build(lang);
+    crate::boot_time::mark("ui faces baked");
+    faces
+}
+
 struct UiFaces {
     link_badges: Vec<CartFace>,
     shutdown: Vec<UndoFace>,
@@ -4741,7 +5086,7 @@ struct UiFaces {
     /// 机种 names for the 按键映射 page's chip: 默认 first, then the platforms.
     quick_platform_chips: Vec<UndoFace>,
     quick_numbers: Vec<UndoFace>,
-    quick_legend: [UndoFace; 3],
+    quick_legend: [UndoFace; 6],
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,
@@ -5674,6 +6019,31 @@ mod faces_lang_tests {
         assert!(state.want(Language::EnUs).is_some(), "a retry must be possible");
     }
 
+    /// 贴图必须按**设备画布**构建，后台线程也一样。
+    ///
+    /// 快捷菜单卡宽来自 `row_w()`（画布宽 − 48）。画布是线程局部状态，新线程
+    /// 默认拿 720×480，所以在 640×480 的 35XXSP 上卡宽被算成 672，右边 80px
+    /// 直接冲出屏幕——系统页的数值列、街机柜的信息卡都会被切掉。
+    #[test]
+    fn ui_faces_follow_the_canvas_even_on_a_worker_thread() {
+        for canvas in [
+            slot_ui::Canvas::WIDE,
+            slot_ui::Canvas::STANDARD,
+            slot_ui::Canvas::SQUARE,
+            slot_gfx::Canvas::new(1024, 768, slot_gfx::Class::Standard),
+        ] {
+            let handle =
+                std::thread::spawn(move || build_ui_faces(Language::ZhCn, canvas));
+            let faces = handle.join().expect("the face thread panicked");
+            let want = (canvas.w() - 48) as u32;
+            assert_eq!(
+                faces.quick_cards[0].w, want,
+                "{canvas}: the quick-menu card was sized for another canvas"
+            );
+            assert_eq!(faces.quick_cards[1].w, want, "{canvas}: selected card");
+        }
+    }
+
     #[test]
     fn both_languages_build_the_whole_menu_batch() {
         // `build` only rasterises; it never touches GL, so it is safe here.
@@ -5788,6 +6158,59 @@ mod tests {
             "two custom fronts shared a core-face cache key"
         );
     }
+    #[test]
+    fn the_deferred_face_set_is_fully_rasterised() {
+        // The deferred worker only builds raw faces; the main thread uploads
+        // them.  Make sure every face actually has pixels, so a broken builder
+        // shows up here instead of as a blank menu on the device.
+        let canvas = slot_ui::Canvas::WIDE;
+        slot_ui::set_canvas(canvas);
+        let faces = build_deferred_faces(None, Language::default(), canvas);
+        assert_eq!(faces.transfer_left.len(), 2);
+        assert_eq!(faces.transfer_right.len(), 1);
+        assert!(faces
+            .transfer_left
+            .iter()
+            .chain(faces.transfer_right.iter())
+            .all(|face| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        let sync = &faces.sync;
+        for face in [
+            &sync.card,
+            &sync.cloud,
+            &sync.target,
+            &sync.check,
+            &sync.arrow_up,
+            &sync.arrow_down,
+            &sync.seal,
+            &sync.head,
+            &sync.scan,
+        ] {
+            assert!(face.w > 0 && face.h > 0 && !face.rgba.is_empty());
+        }
+        assert!(sync
+            .ring
+            .iter()
+            .all(|face| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        for face in [
+            &faces.transfer_art.check,
+            &faces.transfer_art.badge,
+            &faces.transfer_art.arrow_right,
+            &faces.transfer_art.arrow_left,
+        ] {
+            assert!(face.w > 0 && face.h > 0 && !face.rgba.is_empty());
+        }
+        assert_eq!(faces.overlays.len(), slot_ui::CollectionKind::ALL.len());
+        assert!(faces
+            .overlays
+            .iter()
+            .all(|(_, face)| face.w > 0 && face.h > 0 && !face.rgba.is_empty()));
+        assert_eq!(faces.plates.len(), slot_ui::CollectionKind::ALL.len());
+        assert!(faces
+            .plates
+            .iter()
+            .all(|(_, w, h, rgba)| *w > 0 && *h > 0 && !rgba.is_empty()));
+    }
+
     use crate::app::{ConflictPage, ConflictUnitUi, ConflictUi, SyncChoice};
 
     fn unit(locked: bool) -> ConflictUnitUi {

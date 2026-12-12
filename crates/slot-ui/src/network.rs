@@ -7,9 +7,9 @@
 //! behind the centred dialog.  Only the drawing changed: the switch, auto-off,
 //! scan, selection and connection logic all live in the app.
 
+use crate::canvas::{out_h, out_w};
 use slot_i18n::Language;
 
-use crate::draw::{OUT_H, OUT_W};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -69,7 +69,9 @@ pub struct WifiPanelView<'a> {
 }
 
 const SIDE: f32 = 24.0;
-const CARD_W: f32 = OUT_W as f32 - 2.0 * SIDE;
+fn card_w() -> f32 {
+    out_w() as f32 - 2.0 * SIDE
+}
 const SWITCH_TOP: f32 = 90.0;
 const SWITCH_H: f32 = 54.0;
 const AUTO_OFF_TOP: f32 = 154.0;
@@ -79,9 +81,23 @@ const STATUS_H: f32 = 24.0;
 const LIST_TOP: f32 = 248.0;
 const ROW_H: f32 = 44.0;
 const ROW_GAP: f32 = 6.0;
+/// Wide 上一屏的扫描结果行数（方屏更多，见 [`list_rows`]）。
 const LIST_ROWS: usize = 3;
-const MANUAL_TOP: f32 = LIST_TOP + LIST_ROWS as f32 * (ROW_H + ROW_GAP);
-const HINT_TOP: f32 = 452.0;
+fn manual_top() -> f32 {
+    LIST_TOP + list_rows() as f32 * (ROW_H + ROW_GAP)
+}
+/// 页脚提示带顶边：Wide 上 452，方屏贴底。
+fn hint_top() -> f32 {
+    out_h() as f32 - 28.0
+}
+
+/// 一屏能放下的 WiFi 扫描结果行数：Wide 上沿用历史的 3 行，方屏把多出来的
+/// 高度分给列表（720×720 是 7 行），页脚提示始终贴底。
+pub fn list_rows() -> usize {
+    let bottom = hint_top() - 8.0;
+    let avail = bottom - LIST_TOP - (ROW_H + ROW_GAP);
+    ((avail / (ROW_H + ROW_GAP)).floor() as usize).max(LIST_ROWS)
+}
 const READING_TOP: f32 = 120.0;
 const READING_H: f32 = 64.0;
 
@@ -135,11 +151,11 @@ pub fn wifi_panel(view: &WifiPanelView, lang: Language) -> UndoFace {
 
 /// 面板本体（弹窗关掉时看到的就是它）。
 fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(&mut face, slot_i18n::t(lang, "device.quick.wifi.title"));
 
     if !view.radio_known {
-        card_at(&mut face, SIDE, READING_TOP, CARD_W, READING_H, false);
+        card_at(&mut face, SIDE, READING_TOP, card_w(), READING_H, false);
         kb::draw_box(
             &mut face,
             slot_i18n::t(lang, "device.quick.wifi.reading"),
@@ -147,7 +163,7 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
             16.0,
             SIDE,
             READING_TOP,
-            CARD_W,
+            card_w(),
             READING_H,
             sw::ink_dim(),
         );
@@ -167,18 +183,19 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
     if view.rows.is_empty() {
         centred_message(&mut face, slot_i18n::t(lang, "device.quick.wifi.none"));
     }
-    let start = if view.rows.len() > LIST_ROWS {
-        view.offset.min(view.rows.len() - LIST_ROWS)
+    let take = list_rows();
+    let start = if view.rows.len() > take {
+        view.offset.min(view.rows.len() - take)
     } else {
         0
     };
-    for (i, entry) in view.rows.iter().enumerate().skip(start).take(LIST_ROWS) {
+    for (i, entry) in view.rows.iter().enumerate().skip(start).take(take) {
         let row = i - start;
         let y = LIST_TOP + row as f32 * (ROW_H + ROW_GAP);
         let selected = !view.manual_row && view.selected == i + 2;
         wifi_row(&mut face, y, entry, selected, view, lang);
     }
-    card_at(&mut face, SIDE, MANUAL_TOP, CARD_W, ROW_H, view.manual_row);
+    card_at(&mut face, SIDE, manual_top(), card_w(), ROW_H, view.manual_row);
     let manual_ink = if view.manual_row {
         sw::ink_selected()
     } else {
@@ -189,9 +206,9 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
         slot_i18n::t(lang, "device.quick.wifi.manual"),
         21.0,
         15.0,
-        CARD_W - 56.0,
+        card_w() - 56.0,
         SIDE + 46.0,
-        MANUAL_TOP,
+        manual_top(),
         ROW_H,
         manual_ink,
     );
@@ -201,7 +218,7 @@ fn wifi_panel_base(view: &WifiPanelView, lang: Language) -> UndoFace {
 
 /// The Console Flat heading: one hairline and the 30px page title.
 fn heading(face: &mut UndoFace, title: &str) {
-    kb::fill(face, 28.0, 40.0, OUT_W as f32 - 56.0, 1.0, sw::surface_border());
+    kb::fill(face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     kb::draw_left(face, title, 30.0, 18.0, 420.0, 32.0, 44.0, 38.0, sw::ink());
 }
 
@@ -212,8 +229,8 @@ fn hint(face: &mut UndoFace, lang: Language) {
     draw_hint_bar(
         face,
         SIDE,
-        HINT_TOP,
-        CARD_W,
+        hint_top(),
+        card_w(),
         &[
             (HintCap::Key("A"), slot_i18n::t(lang, "device.quick.wifi.key_select")),
             (HintCap::Arrows, slot_i18n::t(lang, "device.quick.wifi.key_auto_off")),
@@ -244,7 +261,7 @@ fn card_at(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, selected: bool) 
 /// The Wi-Fi switch card: label on the left, a track and a white round knob on
 /// the right.  The accent track means "on"; the grey track means "off".
 fn switch_row(face: &mut UndoFace, on: bool, selected: bool) {
-    card_at(face, SIDE, SWITCH_TOP, CARD_W, SWITCH_H, selected);
+    card_at(face, SIDE, SWITCH_TOP, card_w(), SWITCH_H, selected);
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     kb::draw_left(
         face,
@@ -257,7 +274,7 @@ fn switch_row(face: &mut UndoFace, on: bool, selected: bool) {
         SWITCH_H,
         ink,
     );
-    let rail_x = OUT_W as f32 - SIDE - 24.0 - RAIL_W;
+    let rail_x = out_w() as f32 - SIDE - 24.0 - RAIL_W;
     let rail_y = SWITCH_TOP + (SWITCH_H - RAIL_H) / 2.0;
     let track = if on { accent() } else { RAIL_OFF };
     sw::fill_round(face, rail_x, rail_y, RAIL_W, RAIL_H, RAIL_H / 2.0, track);
@@ -281,7 +298,7 @@ fn switch_row(face: &mut UndoFace, on: bool, selected: bool) {
 /// The slot_i18n::t(lang, "device.quick.wifi.auto_off") setting card: label on the left, the current choice on
 /// the right.  It stays reachable while the radio is off.
 fn auto_off_row(face: &mut UndoFace, value: &str, selected: bool, lang: Language) {
-    card_at(face, SIDE, AUTO_OFF_TOP, CARD_W, AUTO_OFF_H, selected);
+    card_at(face, SIDE, AUTO_OFF_TOP, card_w(), AUTO_OFF_H, selected);
     let ink = if selected { sw::ink_selected() } else { sw::ink() };
     kb::draw_left(
         face,
@@ -300,7 +317,7 @@ fn auto_off_row(face: &mut UndoFace, value: &str, selected: bool, lang: Language
         16.0,
         12.0,
         280.0,
-        OUT_W as f32 - SIDE - 20.0,
+        out_w() as f32 - SIDE - 20.0,
         AUTO_OFF_TOP,
         AUTO_OFF_H,
         ink,
@@ -347,7 +364,7 @@ fn status_card(face: &mut UndoFace, view: &WifiPanelView, lang: Language) {
     } else {
         (line1, ink1)
     };
-    kb::draw_left(face, &text, 16.0, 12.0, CARD_W - 40.0, SIDE + 12.0, STATUS_TOP, STATUS_H, ink);
+    kb::draw_left(face, &text, 16.0, 12.0, card_w() - 40.0, SIDE + 12.0, STATUS_TOP, STATUS_H, ink);
 }
 
 /// One row message centred over the list area.
@@ -359,7 +376,7 @@ fn centred_message(face: &mut UndoFace, text: &str) {
         15.0,
         SIDE,
         LIST_TOP,
-        CARD_W,
+        card_w(),
         100.0,
         sw::ink_dim(),
     );
@@ -374,7 +391,7 @@ fn wifi_row(
     lang: Language,
 ) {
     let current = is_current(view.connected, &entry.ssid);
-    card_at(face, SIDE, y, CARD_W, ROW_H, selected);
+    card_at(face, SIDE, y, card_w(), ROW_H, selected);
     // The associated network keeps a red rail of its own, so it reads even
     // while the cursor sits on another row (the focused row already carries the
     // same rail outside its card).
@@ -450,7 +467,7 @@ fn wifi_row(
         14.0,
         12.0,
         110.0,
-        SIDE + CARD_W - 18.0,
+        SIDE + card_w() - 18.0,
         y,
         ROW_H,
         dim,
@@ -509,18 +526,18 @@ const DIALOG_H: f32 = 300.0;
 /// card with the slot_i18n::t(lang, "device.quick.web.title") heading, the service state, the address and the
 /// hint.  `error` wins over `url`; both `None` draws the "starting…" state.
 pub fn web_dialog(url: Option<&str>, error: Option<&str>, lang: Language) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, [0, 0, 0, 0]);
+    let mut face = kb::blank(out_w(), out_h(), [0, 0, 0, 0]);
     kb::fill(
         &mut face,
         0.0,
         0.0,
-        OUT_W as f32,
-        OUT_H as f32,
+        out_w() as f32,
+        out_h() as f32,
         [0, 0, 0, 168],
     );
 
-    let x = ((OUT_W as f32 - DIALOG_W) / 2.0).round();
-    let y = ((OUT_H as f32 - DIALOG_H) / 2.0).round();
+    let x = ((out_w() as f32 - DIALOG_W) / 2.0).round();
+    let y = ((out_h() as f32 - DIALOG_H) / 2.0).round();
     sw::fill_round(
         &mut face,
         x,
@@ -683,5 +700,30 @@ fn blit_over(dst: &mut UndoFace, src: &UndoFace) {
             d[c] = ((s[c] as u32 * a + d[c] as u32 * inv + 127) / 255) as u8;
         }
         d[3] = 255;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{out_h, with_canvas, Canvas};
+
+    /// 方屏上列表多放几行、手动行贴着提示；Wide/640 的数值一个像素不动。
+    #[test]
+    fn the_wifi_list_grows_on_a_square_canvas() {
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(list_rows(), 3);
+            assert!((manual_top() - 398.0).abs() < 0.1, "{}", manual_top());
+            assert!((hint_top() - 452.0).abs() < 0.1, "{}", hint_top());
+        });
+        with_canvas(Canvas::STANDARD, || assert_eq!(list_rows(), 3));
+        with_canvas(Canvas::SQUARE, || {
+            assert_eq!(list_rows(), 7);
+            assert!(
+                manual_top() + ROW_H < hint_top(),
+                "the manual row runs into the footer"
+            );
+            assert!(hint_top() + 28.0 <= out_h() as f32 + 0.5);
+        });
     }
 }

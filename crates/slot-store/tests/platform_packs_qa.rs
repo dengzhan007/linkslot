@@ -148,7 +148,7 @@ fn qa01_the_scan_report_does_not_promise_arcade_while_it_is_dormant() {
     );
     assert!(!log.contains("NeoGeo"));
     assert!(log.contains("Games/GBA"), "报告漏了内置机种：\n{log}");
-    assert!(!log.contains(".zip"), "没装包时 .zip 不该出现在支持列表里：\n{log}");
+    assert!(log.contains(".zip"), "启用 zip 读取后 .zip 应出现在支持列表里：\n{log}");
 }
 
 // ---------------------------------------------------------------------------

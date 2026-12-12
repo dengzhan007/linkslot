@@ -1,6 +1,7 @@
 use slot_i18n::Language;
 
 use crate::art::render_svg;
+use crate::canvas::out_w;
 use crate::cart::CartFace;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -16,7 +17,10 @@ const HOTSPOT_JOIN_SVG: &str = include_str!("../assets/link_hotspot_join.svg");
 const WIFI_HOST_SVG: &str = include_str!("../assets/link_wifi_host.svg");
 const WIFI_JOIN_SVG: &str = include_str!("../assets/link_wifi_join.svg");
 
-pub const PORT_W: u32 = 720;
+/// 端口图是一整条画布宽的美术：4:3 画布上要按画布重新栅格化。
+pub fn port_w() -> u32 {
+    out_w()
+}
 pub const PORT_H: u32 = 92;
 pub const PORT_Y: f32 = 388.0;
 pub const PLUG_W: u32 = 92;
@@ -84,15 +88,7 @@ pub fn capacity_face(four: bool, lang: Language) -> UndoFace {
     );
     let [r, g, b] = sw::accent();
     let (active_x, inactive_x) = if four { (106.0, 4.0) } else { (4.0, 106.0) };
-    sw::fill_round(
-        &mut face,
-        active_x,
-        4.0,
-        100.0,
-        34.0,
-        17.0,
-        [r, g, b, 255],
-    );
+    sw::fill_round(&mut face, active_x, 4.0, 100.0, 34.0, 17.0, [r, g, b, 255]);
     let (active_label, inactive_label) = if four {
         (
             "device.app.link.capacity_four",
@@ -146,8 +142,8 @@ fn segment_text(face: &mut UndoFace, x: f32, label: &str, colour: [u8; 3]) {
             let out = a + under;
             for c in 0..3 {
                 face.rgba[dst + c] =
-                    ((tmp[src + c] as u32 * a + face.rgba[dst + c] as u32 * under + out / 2)
-                        / out) as u8;
+                    ((tmp[src + c] as u32 * a + face.rgba[dst + c] as u32 * under + out / 2) / out)
+                        as u8;
             }
             face.rgba[dst + 3] = out as u8;
         }
@@ -189,7 +185,7 @@ pub fn link_art(lang: Language) -> LinkArt {
         mirror(&arcs_right[2]),
     ];
     LinkArt {
-        port: svg_face(PORT_SVG, PORT_W, PORT_H),
+        port: svg_face(PORT_SVG, port_w(), PORT_H),
         plug_host: svg_face(PLUG_HOST_SVG, PLUG_W, PLUG_H),
         plug_join: svg_face(PLUG_JOIN_SVG, PLUG_W, PLUG_H),
         adapter: adapter_face(lang),
@@ -233,7 +229,6 @@ pub fn link_art(lang: Language) -> LinkArt {
         arrow_right: svg_face(&arrow_svg("M2 2 L14 11 L2 20 Z"), ARROW_W, ARROW_H),
     }
 }
-
 
 fn wifi_line_face(colour: &str, host: bool) -> CartFace {
     let (x1, y1, x2, y2) = if host {
@@ -283,7 +278,11 @@ fn hotspot_arc_face(colour: &str, host: bool, ring: usize, dashed: bool) -> Cart
     let (cx, cy) = if host { (110.0, 124.0) } else { (332.0, 124.0) };
     let a = 48.0f32.to_radians();
     let (dx, dy) = (rx * a.cos(), ry * a.sin());
-    let dash = if dashed && !host { r#" stroke-dasharray="9 7""# } else { "" };
+    let dash = if dashed && !host {
+        r#" stroke-dasharray="9 7""#
+    } else {
+        ""
+    };
     let (x0, x1) = if host {
         (cx + dx, cx + dx)
     } else {

@@ -5,7 +5,7 @@
 //! app supplies already-localised labels and a tiny state enum; this module only
 //! lays the page out.
 
-use crate::draw::{OUT_H, OUT_W};
+use crate::canvas::{out_h, out_w};
 use crate::keyboard as kb;
 use crate::plate::UndoFace;
 use crate::switch_style as sw;
@@ -99,8 +99,13 @@ const CARD_GAP: f32 = 16.0;
 const CARD_TOP: f32 = 112.0;
 const CARD_RADIUS: f32 = 12.0;
 
+/// 480 高的房间页在更高画布上下移居中（Wide/640 上为 0）。
+fn tall() -> f32 {
+    crate::layout::tall_offset()
+}
+
 pub fn room_panel(view: &RoomPanelView) -> UndoFace {
-    let mut face = kb::blank(OUT_W, OUT_H, sw::bg());
+    let mut face = kb::blank(out_w(), out_h(), sw::bg());
     kb::draw_text(&mut face, &view.title, 27.0, SIDE, 20.0, sw::ink());
     kb::draw_text(&mut face, &view.subtitle, 14.0, SIDE, 58.0, sw::ink_dim());
     if !view.badge.is_empty() {
@@ -115,7 +120,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
             [0x20, 0x2A, 0x26, 0xFF]
         };
         let w = text_width(&view.badge, 13.0) + 28.0;
-        let x = OUT_W as f32 - SIDE - w;
+        let x = out_w() as f32 - SIDE - w;
         sw::fill_round(&mut face, x, 20.0, w, 26.0, 13.0, fill);
         draw_centred(&mut face, &view.badge, 13.0, x + w / 2.0, 27.0, ink);
     }
@@ -124,7 +129,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
         let col = index % 2;
         let row = index / 2;
         let x = SIDE + col as f32 * (CARD_W + CARD_GAP);
-        let y = CARD_TOP + row as f32 * (CARD_H + CARD_GAP);
+        let y = CARD_TOP + tall() + row as f32 * (CARD_H + CARD_GAP);
         if view.selected == index {
             sw::fill_round(
                 &mut face,
@@ -148,7 +153,7 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
     }
 
     if !view.status.is_empty() {
-        kb::draw_text(&mut face, &view.status, 15.0, SIDE, 356.0, sw::ink_dim());
+        kb::draw_text(&mut face, &view.status, 15.0, SIDE, 356.0 + tall(), sw::ink_dim());
     }
     if !view.actions.is_empty() {
         draw_action_cards(&mut face, &view.actions);
@@ -162,15 +167,15 @@ pub fn room_panel(view: &RoomPanelView) -> UndoFace {
             .filter(|(key, _)| key.len() <= 2)
             .unwrap_or(("A", view.action.as_str()));
         let x = SIDE;
-        let y = 378.0;
-        let w = OUT_W as f32 - 2.0 * SIDE;
+        let y = 378.0 + tall();
+        let w = out_w() as f32 - 2.0 * SIDE;
         let h = 44.0;
         sw::fill_round(&mut face, x, y, w, h, 10.0, rgba(sw::accent()));
         kb::draw_text(&mut face, key, 16.0, x + 20.0, y + 13.0, sw::ink());
         kb::draw_text(&mut face, label, 16.0, x + 52.0, y + 13.0, sw::ink());
     }
     if !view.hint.is_empty() {
-        kb::draw_text(&mut face, &view.hint, 13.0, SIDE, 442.0, sw::ink_dim());
+        kb::draw_text(&mut face, &view.hint, 13.0, SIDE, 442.0 + tall(), sw::ink_dim());
     }
     face
 }
@@ -181,9 +186,9 @@ fn draw_action_cards(face: &mut UndoFace, actions: &[RoomActionView]) {
     let n = actions.len().max(1) as f32;
     let gap = 12.0;
     let x0 = SIDE;
-    let y = 382.0;
+    let y = 382.0 + tall();
     let h = 42.0;
-    let w = (OUT_W as f32 - 2.0 * SIDE - gap * (n - 1.0)) / n;
+    let w = (out_w() as f32 - 2.0 * SIDE - gap * (n - 1.0)) / n;
     for (index, action) in actions.iter().enumerate() {
         let x = x0 + index as f32 * (w + gap);
         let (fill, border, key_ink, label_ink) = if action.primary {

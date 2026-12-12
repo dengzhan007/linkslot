@@ -41,35 +41,56 @@ bash build/aarch64-linux.sh
 
 该脚本等价于 `task dist:device OUT=target/aarch64-linux`，但不需要安装 `task`，并固定输出到 `target/aarch64-linux/`。
 
-## 云同步 CLI（linkSlot）
+## 云同步引擎（LinkSave）
 
-`crates/linkslot` 是独立 CLI（不编入 `slot` 主二进制），构建与主程序分开：
+同步引擎已拆成独立仓库 **LinkSave**（旧 `crates/linkslot` 已删除），本仓库只负责打包与调用：
 
-- 主机快速检查（HTTP；不含 TLS，Windows 无 C 工具链也能编/测）：
+- 从源码构建（推荐）：`LINKSAVE_SRC=/path/LinkSave build/dist.sh h700`；脚本会以
+  `--profile linkslot --features tls-rustls` 构建
+  `target-brick/aarch64-unknown-linux-gnu/linkslot/linksave`。
+- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.6**：
+  出包脚本会检查 `--profile` / `--data-dir`，并提示缺失的 `http-backend` / `state-format`。
+- **即时存档 lane**（0.0.6 起）：前端在卡内找到 `<核心>_libretro.so`、且引擎
+  `version --json` 含 `state-format` 时，自动给 `sync` 加 `--core-build <核心指纹>`
+  （核心 `.so` 的 SHA-256 前 12 位）走共享 lane；找不到核心或旧引擎则回退默认私有 lane。
+  首次从 0.0.5 及更早的云端升级时，旧 `state/<核心>/` 会触发一次 `state-format` 冲突，
+  需在掌机上选方向导入（或者用 `--resolve state=download` 手工跑一次）。
+- **HTTP 服务器同步**（`kind = "http"`，自建 `linksave-server`）需要 **LinkSave ≥ 0.0.4**
+  （`http-backend` 特性）。出包脚本会检查特性字符串：缺了只提示，不阻断（WebDAV 仍可用）。
+  服务器程序来自 LinkSave 仓库 `server/`（`go build -o bin/linksave-server ./cmd/linksave-server`），
+  发行包里也带 `linksave-server-v0.3.2-<平台>` 预编译二进制与飞牛 `.fpk`；0.3.1 起服务端
+  自带 Web 管理页（`http://主机:8788/`）和 SQLite 索引（`-index`，默认在程序旁）；0.3.2
+  起管理页支持按单元删除存档/缩略图，且默认监听 `0.0.0.0:8788`（未配认证会警告），
+  部署见 README 10.1.1。客户端 API 地址始终是 `http://主机:8788/v1`。
+- 主机侧自测（不需要设备）：
   ```sh
-  cargo test -p linkslot
-  cargo build -p linkslot
-  ```
-- 设备发行构建（HTTPS 必须启用 `tls-rustls`，需要 ring 的 C 工具链）：
-  ```sh
-  # arm64 Linux 或 rust:1-bullseye arm64 容器里原生构建
-  cargo build --profile linkslot --target-dir target-device -p linkslot --features tls-rustls
+  cargo build --manifest-path /path/LinkSave/Cargo.toml --features tls-rustls
+  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend + state-format
 
-  # 或在 x86_64 Ubuntu VM 上交叉编译
-  rustup target add aarch64-unknown-linux-gnu
-  sudo apt install gcc-aarch64-linux-gnu
-  CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-  AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
-  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-  cargo build --profile linkslot --target aarch64-unknown-linux-gnu -p linkslot --features tls-rustls
+  # 真实引擎 + 真实 HTTP 服务端的冒烟（Windows / Linux 都可）
+  LINKSAVE_BIN=/path/LinkSave/target/release/linksave \
+  LINKSAVE_SERVER_BIN=/path/linksave-server \
+    cargo test -p slot --test web_endpoints -- --test-threads=1
   ```
+  设置 `LINKSAVE_SERVER_BIN` 时会额外跑「LinkSave 服务器」的配置/切换/测速、真实推拉往返，
+  以及（0.0.6+）共享 lane 的端到端测试。
 - 产物检查：
   ```sh
-  file target-device/linkslot/linkSlot        # 必须是 aarch64
-  readelf -V target-device/linkslot/linkSlot | grep GLIBC | sort -u   # 需要 ≤ 2.31（bullseye）
-  ls -lh target-device/linkslot/linkSlot      # strip 后目标 < 5MB
+  file …/linksave                                        # 必须是 aarch64
+  readelf -V …/linksave | grep GLIBC | sort -u           # 需要 ≤ 2.31（bullseye）
   ```
-- 部署文件：`System/linkSlot/bin/linkslot`（动态链接 AArch64 二进制）+ `System/linkSlot/shell/linkslot.sh`（`/bin/sh` 包装，经 `/lib/ld-linux-aarch64.so.1` 启动，FAT32 无可执行位也适用）+ `System/linkSlot/shell/linkslot-net.sh`（按需连接家用 Wi-Fi）。`task dist:device` / `task deploy:device` 已包含这三个文件。
-- 配置：`linkSlot/Config/config.toml`，可用 `System/linkSlot/shell/linkslot.sh config init` 生成模板；密码建议用环境变量 `LINKSLOT_WEBDAV_PASSWORD`。
-- 手持端行为（v0.6）：主界面选中卡带后长按 **Y 约 1.5 秒**触发 `linkSlot sync`；冲突时 UI 直接做“覆盖云端/覆盖本地”方向选择并自动备份被覆盖方。`push`/`pull`/`status` 保留给 PC/调试使用。
-- 注意：本仓库原有的 Windows 构建链（Rust + LLD + bullseye sysroot）**没有交叉 C 编译器**，直接编 `--features tls-rustls` 会卡在 ring；需要先按上面任一方式准备工具链（M0 阶段确认）。主机默认构建不支持 HTTPS，`url` 为 https 时会给出配置错误。
+- 部署文件：`System/linkSlot/bin/linksave`（动态链接 AArch64 二进制）+ `System/linkSlot/shell/linkslot.sh`
+  （`/bin/sh` 包装，经 `/lib/ld-linux-aarch64.so.1` 启动，FAT32 无可执行位也适用）+
+  `System/linkSlot/shell/linkslot-net.sh`（按需连接家用 Wi-Fi）。`task dist:device` /
+  `task deploy:device` 已包含这三个文件。
+- 配置：`linkSlot/Config/config.toml`，可用 `linkslot.sh config init` 生成模板。卡上每次调用都要带
+  `--profile linkslot --data-dir linkSlot`（前端与 `linksave_ext` 会自动加）：LinkSave 0.0.3
+  的默认值是中性的 `generic` 布局与 `<卡根>/linksave` 私有目录，漏掉等于换了一张新卡。
+  密码建议用环境变量 `LINKSAVE_WEBDAV_PASSWORD`（旧名 `LINKSLOT_WEBDAV_PASSWORD` 仍兼容）。
+- 手持端行为：主界面选中卡带后长按 **Y 约 1.5 秒**触发 `linksave sync`；冲突时 UI 直接做
+  “覆盖云端/覆盖本地”方向选择并自动备份被覆盖方。`push` / `pull` / `status` 保留给 PC/调试使用。
+- 注意：本仓库原有的 Windows 构建链（Rust + LLD + bullseye sysroot）**没有交叉 C 编译器**，
+  直接编 `--features tls-rustls` 会卡在 ring；需要先按上面任一方式准备工具链。主机默认构建
+  不支持 HTTPS，`url` 为 https 时会给出配置错误。
+- 同步引擎的这次口径变更（`--profile`/`--data-dir`、云端 `app` 迁移、`net` 命令替换）见本次
+  改造清单（`doc/` 下的本地规划文档）与 CHANGELOG。

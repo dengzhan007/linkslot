@@ -10,10 +10,18 @@ use crate::switch_style as sw;
 
 pub const HEADER_W: u32 = 664;
 pub const HEADER_H: u32 = 60;
-pub const SHELF_TITLE_W: u32 = 664;
 pub const SHELF_TITLE_H: u32 = 58;
 /// A one-line title for tall cartridges that leave no room above the cart.
 pub const SHELF_TITLE_COMPACT_H: u32 = 24;
+
+/// 主界面标题带的宽度：左右各留 28，跟着画布走。
+///
+/// 这里以前写死 664（Wide 的宽度）并固定画在 x=28：640×480 上面比屏幕还宽，
+/// 面内文字按 664 居中，整体落到屏幕中心右侧 40 px，标题相对卡带就是歪的。
+/// 现在按画布算（Wide 664、640×480 584、方屏 664），画的时候再居中。
+pub fn shelf_title_w() -> u32 {
+    crate::canvas::out_w().saturating_sub(56)
+}
 
 /// One shelf tab: the already-localised label and whether it is the active
 /// rack.
@@ -204,7 +212,8 @@ pub fn design_plate_face(code: &str, name: &str) -> UndoFace {
 /// A compact one-line title used when a tall cartridge leaves less than a full
 /// title band between the status bar and the cart's top edge.
 pub fn game_title_compact(title: &str) -> UndoFace {
-    let mut face = kb::blank(SHELF_TITLE_W, SHELF_TITLE_COMPACT_H, [0, 0, 0, 0]);
+    let w = shelf_title_w();
+    let mut face = kb::blank(w, SHELF_TITLE_COMPACT_H, [0, 0, 0, 0]);
     if title.is_empty() {
         return face;
     }
@@ -215,7 +224,7 @@ pub fn game_title_compact(title: &str) -> UndoFace {
         15.0,
         12.0,
         0.0,
-        SHELF_TITLE_W as f32 - 24.0,
+        w as f32 - 24.0,
         SHELF_TITLE_COMPACT_H as f32,
         sw::ink(),
     );
@@ -225,7 +234,8 @@ pub fn game_title_compact(title: &str) -> UndoFace {
 /// The centred title above the selected cart: game name on top, platform and
 /// playtime on the meta line.
 pub fn game_title(title: &str, meta: &str) -> UndoFace {
-    let mut face = kb::blank(SHELF_TITLE_W, SHELF_TITLE_H, [0, 0, 0, 0]);
+    let w = shelf_title_w();
+    let mut face = kb::blank(w, SHELF_TITLE_H, [0, 0, 0, 0]);
     if title.is_empty() && meta.is_empty() {
         return face;
     }
@@ -239,7 +249,7 @@ pub fn game_title(title: &str, meta: &str) -> UndoFace {
             15.0,
             12.0,
             0.0,
-            SHELF_TITLE_W as f32 - 24.0,
+            w as f32 - 24.0,
             SHELF_TITLE_H as f32,
             sw::ink(),
         );
@@ -251,7 +261,7 @@ pub fn game_title(title: &str, meta: &str) -> UndoFace {
             14.0,
             12.0,
             0.0,
-            SHELF_TITLE_W as f32 - 24.0,
+            w as f32 - 24.0,
             32.0,
             sw::ink(),
         );
@@ -262,7 +272,7 @@ pub fn game_title(title: &str, meta: &str) -> UndoFace {
             9.0,
             12.0,
             32.0,
-            SHELF_TITLE_W as f32 - 24.0,
+            w as f32 - 24.0,
             18.0,
             sw::ink_dim(),
         );
@@ -311,5 +321,54 @@ mod tests {
         let face = game_title("", "");
         assert!(face.rgba.chunks(4).all(|px| px[3] == 0));
         assert!(inked(&game_title("银河战士 融合", "GBA · 12 小时")));
+    }
+
+    #[test]
+    fn the_title_band_follows_the_canvas_width() {
+        use crate::canvas::{out_w, with_canvas, Canvas};
+
+        with_canvas(Canvas::WIDE, || {
+            assert_eq!(shelf_title_w(), 664);
+            assert_eq!(game_title("宝可梦·皮卡丘", "").w, 664);
+            assert_eq!(game_title_compact("宝可梦·皮卡丘").w, 664);
+        });
+        // 640×480 以前沿用了 664 的宽度：画到 x=28 时右侧出屏，面内居中的
+        // 文字落到屏幕中心右侧 40 px。宽度必须跟着画布收窄。
+        with_canvas(Canvas::STANDARD, || {
+            assert_eq!(out_w(), 640);
+            assert_eq!(shelf_title_w(), 584);
+            assert_eq!(game_title("宝可梦·皮卡丘", "").w, 584);
+            assert_eq!(game_title_compact("宝可梦·皮卡丘").w, 584);
+        });
+        with_canvas(Canvas::SQUARE, || assert_eq!(shelf_title_w(), 664));
+        assert_eq!(crate::canvas::out_w(), 720, "the thread canvas was restored");
+    }
+
+    /// 标题墨迹在面内居中——frontend 把面居中画到屏幕上，字才是居中的。
+    #[test]
+    fn the_title_ink_is_centred_in_its_band() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        for canvas in [Canvas::WIDE, Canvas::STANDARD, Canvas::SQUARE] {
+            with_canvas(canvas, || {
+                let face = game_title("宝可梦·皮卡丘", "");
+                let (mut left, mut right) = (face.w, 0);
+                for y in 0..face.h {
+                    for x in 0..face.w {
+                        let at = ((y * face.w + x) * 4) as usize;
+                        if face.rgba[at + 3] > 0 {
+                            left = left.min(x);
+                            right = right.max(x);
+                        }
+                    }
+                }
+                let ink_centre = (left + right) as f32 / 2.0;
+                assert!(
+                    (ink_centre - face.w as f32 / 2.0).abs() <= 2.0,
+                    "{canvas}: title ink centre {ink_centre} is off the band centre {}",
+                    face.w as f32 / 2.0
+                );
+            });
+        }
     }
 }

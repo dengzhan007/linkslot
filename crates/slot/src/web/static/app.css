@@ -1017,6 +1017,74 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
   border: 1px solid var(--line);
 }
 
+/* ============================================================ 机种遮罩编辑器 */
+
+.platform-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.platform-tabs .btn[aria-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mask-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.mask-tabs .btn[aria-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mask-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 16px;
+  align-items: start;
+}
+.mask-stage {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  display: flex;
+  justify-content: center;
+}
+/* The canvas keeps the device canvas as its backing size; CSS only shrinks it. */
+#maskCanvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  touch-action: none;
+  cursor: grab;
+}
+#maskCanvas.dragging { cursor: grabbing; }
+.mask-side { display: flex; flex-direction: column; gap: 10px; }
+.mask-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.mask-field input[type="text"] { width: 100%; }
+.mask-field input[type="range"] { width: 100%; }
+.mask-side .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 「上传存档」的游戏选择列表：定高可滚，别把对话框撑出屏幕。 */
+.save-pick-list {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.save-pick-list .net-item { cursor: pointer; text-align: left; width: 100%; }
+/* 方向键微调：十字排列，1 像素一步。 */
+.mask-nudge {
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  grid-template-rows: repeat(2, 32px);
+  gap: 6px;
+  justify-content: start;
+}
+.mask-nudge .btn { padding: 0; font-size: 16px; line-height: 1; }
+#maskNudgeUp { grid-column: 2; grid-row: 1; }
+#maskNudgeLeft { grid-column: 1; grid-row: 2; }
+#maskNudgeDown { grid-column: 2; grid-row: 2; }
+#maskNudgeRight { grid-column: 3; grid-row: 2; }
+#maskCanvas:focus-visible { outline: 2px solid var(--accent, #5ac8fa); outline-offset: 2px; }
+@media (max-width: 900px) {
+  .mask-editor { grid-template-columns: 1fr; }
+}
+
 .signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
 .signal i { width: 3px; border-radius: 1px; background: var(--border); }
 .signal i:nth-child(1) { height: 4px; }
@@ -1104,6 +1172,27 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+.storage-kind {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
+.storage-kind-http {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Cloud sync: CA / TLS / keep_remote / clear-password stay behind this
+   toggle; the normal form stays short. */
+.advanced-toggle {
+  margin: -2px 0 8px;
+}
+
+#advancedFields[hidden] {
+  display: none;
 }
 
 .storage-item .btn {
