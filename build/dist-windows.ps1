@@ -1,4 +1,4 @@
-# Windows 桌面版出包（P2-07 的桌面分支）。
+﻿# Windows 桌面版出包（P2-07 的桌面分支）。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
