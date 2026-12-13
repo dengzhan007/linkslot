@@ -14,6 +14,7 @@ use crate::web::Shared;
 fn status_json(shared: &Shared, cfg: &BootIntroConfig, baked: bool) -> serde_json::Value {
     json!({
         "ok": true,
+        "available": boot_intro::baseos_boot_anim_available(),
         "mode": cfg.mode.as_str(),
         "nintendo": cfg.nintendo,
         "fast_resume_only": cfg.fast_resume_only,

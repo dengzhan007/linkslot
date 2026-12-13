@@ -25,7 +25,24 @@ const MASK_STAMP_REL: &str = "linkSlot/Metadata/gba_boot.mask.stamp";
 pub const CUSTOM_MASK_REL: &str = "linkSlot/Config/boot_intro_mask.png";
 pub const GBA_MASKS_DIR_REL: &str = "Overlay/GBA";
 pub const BIOS_REL: &str = "BIOS/gba_bios.bin";
+pub const BASEOS_BOOT_ANIM_BIN: &str = "/usr/sbin/baseos-boot-anim";
 pub const LOCK_PATH: &str = "/run/boot-anim.running";
+
+pub fn baseos_boot_anim_available() -> bool {
+    let p = Path::new(BASEOS_BOOT_ANIM_BIN);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        false
+    }
+}
 pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
 
 /// Official GBA BIOS is always 16 KiB.

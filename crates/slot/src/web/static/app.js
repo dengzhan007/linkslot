@@ -11832,8 +11832,22 @@
     if (sel.value !== wanted) sel.value = 'none';
   }
 
+  var bootIntroAvailable = true;
+
+  function syncBootIntroAvailability() {
+    var card = $('webBootIntroCard');
+    if (!card) return;
+    var ok = !!bootIntroAvailable;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webBootIntroUnavailableBanner')) $('webBootIntroUnavailableBanner').hidden = ok;
+    card.querySelectorAll('input, select, button').forEach(function (el) {
+      el.disabled = !ok;
+    });
+  }
+
   function applyBootIntroData(data) {
     if (!data) return;
+    bootIntroAvailable = data.available !== false;
     if ($('webBootIntroMode')) {
       $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
     }
@@ -11865,6 +11879,7 @@
         : '未放置（需要 16 KB gba_bios.bin）';
     }
     syncBootIntroUi();
+    syncBootIntroAvailability();
   }
 
   function loadBootIntro() {
@@ -11880,6 +11895,7 @@
   }
 
   function saveBootIntro() {
+    if (!bootIntroAvailable) return Promise.resolve();
     var status = $('webBootIntroStatus');
     if (!isWritable()) {
       toast(t('web.settings.readonly'), 'warn');
@@ -11923,6 +11939,7 @@
   }
 
   function uploadBootBios(file) {
+    if (!bootIntroAvailable) return;
     if (!file) return;
     var status = $('webBootIntroStatus');
     if (!isWritable()) {
@@ -11946,6 +11963,7 @@
   }
 
   function uploadBootMask(file) {
+    if (!bootIntroAvailable) return;
     if (!file) return;
     var status = $('webBootIntroStatus');
     if (!isWritable()) {
@@ -11966,8 +11984,819 @@
       });
   }
 
+
+  var ledState = {
+    available: false,
+    config: null,
+    defaults: null,
+    runtime: null,
+  };
+
+  var LED_ACTIONS_GPIO = [
+    ['keep', '不干预'],
+    ['auto', '系统自动'],
+    ['on', '常亮'],
+    ['off', '熄灭'],
+    ['blink_slow', '慢闪'],
+    ['blink_fast', '快闪'],
+    ['breathe', '呼吸'],
+  ];
+
+  var LED_ACTIONS_CHG = [
+    ['keep', '不干预'],
+    ['auto', '系统自动'],
+    ['on', '常亮'],
+    ['off', '熄灭'],
+    ['blink_slow', '慢闪 (1Hz)'],
+    ['blink_fast', '快闪 (4Hz)'],
+    ['breathe', '硬件呼吸'],
+  ];
+
+  var LED_SCENE_LABELS = {
+    achievement: '成就解锁 (2.5s)',
+    save_state: '即时存档 (0.5s)',
+    sleep: '休眠待机',
+    low_bat_3: '极低电量 3 档',
+    low_bat_2: '低电量 2 档',
+    low_bat_1: '低电量 1 档',
+    charge_full: '已充满',
+    charging: '充电中',
+    link_active: '联机 / 传卡中',
+    syncing: '云存档同步中',
+    web_active: 'Web 服务开启中',
+    quick_menu: '快捷菜单 / 暂停',
+    in_game: '进入游戏',
+    shelf: '货架 / 主界面',
+  };
+
+  var LED_DEFAULT_ORDER = [
+    'achievement', 'save_state', 'sleep',
+    'low_bat_3', 'low_bat_2', 'low_bat_1',
+    'charge_full', 'charging',
+    'link_active', 'syncing', 'web_active',
+    'quick_menu', 'in_game', 'shelf',
+  ];
+
+  var LED_SIMPLE_GROUPS = [
+    {
+      title: '绿灯（界面、游玩与事件）',
+      slot: 'work',
+      dot: 'led-dot-green',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['shelf', 'in_game', 'quick_menu', 'sleep', 'syncing', 'link_active', 'achievement', 'save_state', 'web_active'],
+    },
+    {
+      title: '红灯（低电量梯度提醒）',
+      slot: 'lowpwr',
+      dot: 'led-dot-red',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['low_bat_1', 'low_bat_2', 'low_bat_3'],
+    },
+    {
+      title: '橙灯（充电指示）',
+      slot: 'chg',
+      dot: 'led-dot-orange',
+      actions: LED_ACTIONS_CHG,
+      allowMs: false,
+      keys: ['charging', 'charge_full'],
+    },
+  ];
+
+  var LED_STATE_NAMES = {
+    any: '',
+    shelf: '货架',
+    in_game: '游戏中',
+    quick_menu: '快捷菜单',
+    sleep: '休眠',
+  };
+
+  var LED_POWER_NAMES = {
+    any: '',
+    charging: '充电中',
+    discharging: '未充电',
+    full: '已充满',
+  };
+
+  function ledFmtMin(m) {
+    var hh = String(Math.floor(m / 60)).padStart(2, '0');
+    var mm = String(m % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function ledCustomCondSummary(c) {
+    var parts = [];
+    if (c.state && c.state !== 'any' && LED_STATE_NAMES[c.state]) parts.push(LED_STATE_NAMES[c.state]);
+    if (c.power && c.power !== 'any' && LED_POWER_NAMES[c.power]) parts.push(LED_POWER_NAMES[c.power]);
+    if (c.bat_min != null && c.bat_max != null) {
+      parts.push(c.bat_min + '%–' + c.bat_max + '%');
+    } else if (c.bat_min != null) {
+      parts.push('≥' + c.bat_min + '%');
+    } else if (c.bat_max != null) {
+      parts.push('≤' + c.bat_max + '%');
+    }
+    if (c.time_start_min != null && c.time_end_min != null) {
+      parts.push(ledFmtMin(c.time_start_min) + '–' + ledFmtMin(c.time_end_min));
+    }
+    return parts.length ? parts.join(' · ') : '始终命中';
+  }
+
+  function ledEnsureOrder(rules) {
+    rules.custom_scenes = Array.isArray(rules.custom_scenes) ? rules.custom_scenes : [];
+    var validCustom = {};
+    rules.custom_scenes.forEach(function (c) { validCustom[c.id] = c; });
+    var raw = Array.isArray(rules.scene_order) && rules.scene_order.length ? rules.scene_order : LED_DEFAULT_ORDER.slice();
+    var out = [];
+    var seen = {};
+    raw.forEach(function (k) {
+      if ((LED_SCENE_LABELS[k] || validCustom[k]) && !seen[k]) {
+        seen[k] = true;
+        out.push(k);
+      }
+    });
+    LED_DEFAULT_ORDER.forEach(function (k) {
+      if (!seen[k]) { seen[k] = true; out.push(k); }
+    });
+    rules.custom_scenes.forEach(function (c) {
+      if (!seen[c.id]) { seen[c.id] = true; out.push(c.id); }
+    });
+    rules.scene_order = out;
+    return validCustom;
+  }
+
+  function ledActionSupportsPeriod(act) {
+    return act === 'breathe' || act === 'blink_slow' || act === 'blink_fast';
+  }
+
+  function ledDefaultPeriod(act) {
+    if (act === 'breathe') return 2400;
+    if (act === 'blink_slow') return 1000;
+    if (act === 'blink_fast') return 250;
+    return 1000;
+  }
+
+  function ledFillSelect(sel, options, selectedVal) {
+    if (!sel) return;
+    sel.innerHTML = '';
+    options.forEach(function (pair) {
+      var opt = document.createElement('option');
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      if (pair[0] === selectedVal) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function ledActiveProfile() {
+    if (!ledState.config || !ledState.config.profiles || !ledState.config.profiles.length) return null;
+    var id = ledState.config.active_profile_id;
+    for (var i = 0; i < ledState.config.profiles.length; i++) {
+      if (ledState.config.profiles[i].id === id) return ledState.config.profiles[i];
+    }
+    return ledState.config.profiles[0];
+  }
+
+  function ledFmtEffect(eff) {
+    if (!eff) return 'auto';
+    var name = eff.action || 'auto';
+    return eff.period_ms ? (name + '(' + eff.period_ms + 'ms)') : name;
+  }
+
+  function ledMakeSlotCell(ruleObj, slotName, dotClass, actions, allowMs) {
+    var cell = document.createElement('div');
+    cell.className = 'led-scene-cell';
+    var dot = document.createElement('span');
+    dot.className = 'led-dot ' + dotClass;
+    cell.appendChild(dot);
+
+    var slotObj = ruleObj[slotName] || { action: 'keep' };
+    ruleObj[slotName] = slotObj;
+
+    var sel = document.createElement('select');
+    ledFillSelect(sel, actions, slotObj.action || 'keep');
+    sel.classList.toggle('is-keep', (slotObj.action || 'keep') === 'keep');
+    cell.appendChild(sel);
+
+    var msWrap = null;
+    var msInput = null;
+    if (allowMs) {
+      msWrap = document.createElement('span');
+      msWrap.className = 'led-ms-wrap';
+      msWrap.hidden = !ledActionSupportsPeriod(slotObj.action);
+      msInput = document.createElement('input');
+      msInput.type = 'number';
+      msInput.className = 'led-ms-input';
+      msInput.min = slotObj.action === 'breathe' ? '300' : '100';
+      msInput.max = '20000';
+      msInput.step = '50';
+      msInput.value = slotObj.period_ms != null ? String(slotObj.period_ms) : String(ledDefaultPeriod(slotObj.action));
+      msInput.addEventListener('change', function () {
+        var v = parseInt(msInput.value, 10);
+        if (!isNaN(v)) slotObj.period_ms = v;
+      });
+      var msUnit = document.createElement('span');
+      msUnit.className = 'led-ms-unit';
+      msUnit.textContent = 'ms';
+      msWrap.appendChild(msInput);
+      msWrap.appendChild(msUnit);
+      cell.appendChild(msWrap);
+    }
+
+    sel.addEventListener('change', function () {
+      slotObj.action = sel.value;
+      sel.classList.toggle('is-keep', sel.value === 'keep');
+      if (msInput && msWrap) {
+        var show = ledActionSupportsPeriod(sel.value);
+        msWrap.hidden = !show;
+        if (show) {
+          msInput.min = sel.value === 'breathe' ? '300' : '100';
+          if (!slotObj.period_ms) {
+            slotObj.period_ms = ledDefaultPeriod(sel.value);
+          }
+          msInput.value = String(slotObj.period_ms);
+        } else {
+          delete slotObj.period_ms;
+        }
+      }
+    });
+
+    return cell;
+  }
+
+  function renderLedCard() {
+    var cfg = ledState.config;
+    if (!cfg) return;
+    if ($('webLedEnabled')) $('webLedEnabled').checked = !!cfg.enabled;
+    if ($('webLedSchedEnabled')) $('webLedSchedEnabled').checked = !!cfg.schedule_enabled;
+
+    var viewMode = cfg.rule_view_mode === 'by_scene' ? 'by_scene' : 'by_led';
+    document.querySelectorAll('[data-led-view]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-led-view') === viewMode);
+    });
+    if ($('webLedOpenCustom')) $('webLedOpenCustom').hidden = (viewMode !== 'by_scene');
+    if (viewMode !== 'by_scene' && $('webLedCustomForm')) $('webLedCustomForm').hidden = true;
+
+    var rt = ledState.runtime || {};
+    if ($('webLedRuntime')) {
+      var availTxt = ledState.available ? 'baseos-led 已就绪' : '未检测到 baseos-led（需 BaseOS v1.6.0.2+）';
+      var batTxt = rt.battery_percent != null ? ('电量 ' + rt.battery_percent + '%' + (rt.charge_full ? ' (已满)' : rt.charging ? ' (充电中)' : '')) : '';
+      var effTxt = '绿:' + ledFmtEffect(rt.effective_work) + ' 红:' + ledFmtEffect(rt.effective_lowpwr) + ' 橙:' + ledFmtEffect(rt.effective_chg);
+      $('webLedRuntime').textContent = [availTxt, batTxt, effTxt].filter(Boolean).join(' · ');
+    }
+
+    // Preview dropdowns (populate once)
+    if ($('webLedPrevWork') && !$('webLedPrevWork').options.length) {
+      ledFillSelect($('webLedPrevWork'), LED_ACTIONS_GPIO, 'breathe');
+      ledFillSelect($('webLedPrevLowpwr'), LED_ACTIONS_GPIO, 'keep');
+      ledFillSelect($('webLedPrevChg'), LED_ACTIONS_CHG, 'keep');
+    }
+
+    // Profile chips
+    var chips = $('webLedProfileChips');
+    if (chips) {
+      chips.innerHTML = '';
+      (cfg.profiles || []).forEach(function (prof) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip' + (prof.id === cfg.active_profile_id ? ' active' : '');
+        btn.textContent = prof.name;
+        btn.addEventListener('click', function () {
+          switchLedMode(prof.id);
+        });
+        chips.appendChild(btn);
+      });
+    }
+
+    // Schedule list
+    var schedList = $('webLedSchedList');
+    if (schedList) {
+      schedList.innerHTML = '';
+      if (!cfg.schedules || !cfg.schedules.length) {
+        var empty = document.createElement('p');
+        empty.className = 'hint';
+        empty.textContent = '暂无定时切换规则，点击上方「+ 添加」。';
+        schedList.appendChild(empty);
+      } else {
+        cfg.schedules.forEach(function (item, idx) {
+          var row = document.createElement('div');
+          row.className = 'led-sched-row';
+
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.checked = !!item.enabled;
+          chk.addEventListener('change', function () { item.enabled = chk.checked; });
+
+          var timeInput = document.createElement('input');
+          timeInput.type = 'time';
+          var hh = String(item.hour || 0).padStart(2, '0');
+          var mm = String(item.minute || 0).padStart(2, '0');
+          timeInput.value = hh + ':' + mm;
+          timeInput.addEventListener('change', function () {
+            var parts = (timeInput.value || '00:00').split(':');
+            item.hour = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 0));
+            item.minute = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 0));
+          });
+
+          var arrow = document.createElement('span');
+          arrow.textContent = '→ 切换为';
+          arrow.className = 'hint';
+
+          var sel = document.createElement('select');
+          (cfg.profiles || []).forEach(function (p) {
+            var opt = document.createElement('option');
+            opt.value = p.id;
+            opt.textContent = p.name;
+            if (p.id === item.profile_id) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          sel.addEventListener('change', function () { item.profile_id = sel.value; });
+
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'btn danger';
+          del.textContent = '删除';
+          del.addEventListener('click', function () {
+            cfg.schedules.splice(idx, 1);
+            renderLedCard();
+          });
+
+          row.appendChild(chk);
+          row.appendChild(timeInput);
+          row.appendChild(arrow);
+          row.appendChild(sel);
+          row.appendChild(del);
+          schedList.appendChild(row);
+        });
+      }
+    }
+
+    // Active profile rules
+    var prof = ledActiveProfile();
+    if (!prof || !prof.rules) return;
+    var rules = prof.rules;
+    var validCustom = ledEnsureOrder(rules);
+
+    if ($('webLedEditingName')) $('webLedEditingName').textContent = prof.name;
+    if ($('webLedPreviewModeName')) $('webLedPreviewModeName').textContent = prof.name;
+    if ($('webLedSuppressCharge')) $('webLedSuppressCharge').checked = !!rules.suppress_low_battery_while_charging;
+    if ($('webLedSuppressOrangeGame')) $('webLedSuppressOrangeGame').checked = !!rules.suppress_orange_in_game;
+    if ($('webLedLow1')) $('webLedLow1').value = String(rules.low_bat_1_pct);
+    if ($('webLedLow2')) $('webLedLow2').value = String(rules.low_bat_2_pct);
+    if ($('webLedLow3')) $('webLedLow3').value = String(rules.low_bat_3_pct);
+    if ($('webLedDeleteProfile')) $('webLedDeleteProfile').disabled = (cfg.profiles.length <= 1);
+
+    var ruleHint = $('webLedRuleHint');
+    if (ruleHint) {
+      ruleHint.textContent = viewMode === 'by_led'
+        ? '常规视图按灯颜色分栏，互不冲突；如需调整跨场景优先级或添加自定义条件，可切换到「高级」。'
+        : '高级视图优先级从上到下：命中后仅覆盖非「不干预」的灯，点 ↑ ↓ 调整顺序，也可添加自定义场景。';
+    }
+
+    var table = $('webLedSceneTable');
+    if (!table) return;
+    table.innerHTML = '';
+
+    if (viewMode === 'by_led') {
+      LED_SIMPLE_GROUPS.forEach(function (group) {
+        var title = document.createElement('div');
+        title.className = 'led-group-title';
+        title.textContent = group.title;
+        table.appendChild(title);
+
+        group.keys.forEach(function (key) {
+          var rule = rules[key];
+          if (!rule) return;
+          var row = document.createElement('div');
+          row.className = 'led-simple-row';
+
+          var lbl = document.createElement('label');
+          lbl.className = 'check';
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.checked = !!rule.enabled;
+          chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+          var sp = document.createElement('span');
+          sp.textContent = LED_SCENE_LABELS[key] || key;
+          lbl.appendChild(chk);
+          lbl.appendChild(sp);
+          row.appendChild(lbl);
+
+          row.appendChild(ledMakeSlotCell(rule, group.slot, group.dot, group.actions, group.allowMs));
+          table.appendChild(row);
+        });
+      });
+
+      if (rules.custom_scenes.length) {
+        var ctitle = document.createElement('div');
+        ctitle.className = 'led-group-title';
+        ctitle.textContent = '自定义场景（在「高级」中调整顺序或删除）';
+        table.appendChild(ctitle);
+        rules.custom_scenes.forEach(function (c) {
+          var crow = document.createElement('div');
+          crow.className = 'led-simple-row';
+          var clbl = document.createElement('label');
+          clbl.className = 'check';
+          var cchk = document.createElement('input');
+          cchk.type = 'checkbox';
+          cchk.checked = !!c.enabled;
+          cchk.addEventListener('change', function () { c.enabled = cchk.checked; });
+          var csp = document.createElement('span');
+          csp.textContent = c.name;
+          clbl.appendChild(cchk);
+          clbl.appendChild(csp);
+          crow.appendChild(clbl);
+
+          var ctag = document.createElement('span');
+          ctag.className = 'led-cond-tag';
+          ctag.textContent = ledCustomCondSummary(c);
+          crow.appendChild(ctag);
+          table.appendChild(crow);
+        });
+      }
+      syncLedAvailability();
+      return;
+    }
+
+    // Advanced ("高级"): flat priority list top-to-bottom with ↑ ↓ reorder & custom scenes
+    rules.scene_order.forEach(function (key, idx) {
+      var customObj = validCustom[key] || null;
+      var rule = customObj || rules[key];
+      if (!rule) return;
+
+      var row = document.createElement('div');
+      row.className = 'led-scene-row';
+
+      var head = document.createElement('div');
+      head.className = 'led-scene-head';
+
+      var titleWrap = document.createElement('div');
+      titleWrap.className = 'led-scene-title';
+
+      var rank = document.createElement('span');
+      rank.className = 'led-rank';
+      rank.textContent = '#' + (idx + 1);
+      titleWrap.appendChild(rank);
+
+      var lbl = document.createElement('label');
+      lbl.className = 'check';
+      var chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!rule.enabled;
+      chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+      var sp = document.createElement('span');
+      sp.textContent = customObj ? customObj.name : (LED_SCENE_LABELS[key] || key);
+      lbl.appendChild(chk);
+      lbl.appendChild(sp);
+      titleWrap.appendChild(lbl);
+
+      if (customObj) {
+        var ctag = document.createElement('span');
+        ctag.className = 'led-cond-tag';
+        ctag.textContent = ledCustomCondSummary(customObj);
+        titleWrap.appendChild(ctag);
+      }
+      head.appendChild(titleWrap);
+
+      var btns = document.createElement('div');
+      btns.className = 'led-order-btns';
+
+      var upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = 'btn';
+      upBtn.textContent = '↑';
+      upBtn.title = '提高优先级';
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener('click', function () {
+        if (idx <= 0) return;
+        var tmp = rules.scene_order[idx - 1];
+        rules.scene_order[idx - 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(upBtn);
+
+      var dnBtn = document.createElement('button');
+      dnBtn.type = 'button';
+      dnBtn.className = 'btn';
+      dnBtn.textContent = '↓';
+      dnBtn.title = '降低优先级';
+      dnBtn.disabled = idx === rules.scene_order.length - 1;
+      dnBtn.addEventListener('click', function () {
+        if (idx >= rules.scene_order.length - 1) return;
+        var tmp = rules.scene_order[idx + 1];
+        rules.scene_order[idx + 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(dnBtn);
+
+      if (customObj) {
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn danger';
+        delBtn.textContent = '×';
+        delBtn.title = '删除自定义场景';
+        delBtn.addEventListener('click', function () {
+          rules.custom_scenes = rules.custom_scenes.filter(function (c) { return c.id !== customObj.id; });
+          rules.scene_order = rules.scene_order.filter(function (k) { return k !== customObj.id; });
+          renderLedCard();
+        });
+        btns.appendChild(delBtn);
+      }
+
+      head.appendChild(btns);
+      row.appendChild(head);
+
+      var slotsWrap = document.createElement('div');
+      slotsWrap.className = 'led-scene-slots';
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'work', 'led-dot-green', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
+      row.appendChild(slotsWrap);
+      table.appendChild(row);
+    });
+    syncLedAvailability();
+  }
+
+  function syncLedAvailability() {
+    var card = $('webLedCard');
+    if (!card) return;
+    var ok = !!ledState.available;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webLedUnavailableBanner')) $('webLedUnavailableBanner').hidden = ok;
+    if (!ok) {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        el.disabled = true;
+      });
+    } else {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        if (el.id === 'webLedDeleteProfile') return;
+        if (el.classList.contains('btn') && (el.textContent === '↑' || el.textContent === '↓')) return;
+        el.disabled = false;
+      });
+    }
+  }
+
+  function loadLedConfig() {
+    if (!$('webLedCard')) return Promise.resolve();
+    return api('/api/led')
+      .then(function (data) {
+        if (!data) return;
+        ledState.available = !!data.available;
+        ledState.config = data.config;
+        ledState.defaults = data.defaults;
+        ledState.runtime = data.runtime || {};
+        renderLedCard();
+      })
+      .catch(function (error) {
+        if ($('webLedStatus')) $('webLedStatus').textContent = '读取指示灯配置失败：' + error.message;
+      });
+  }
+
+  function collectLedTopFields() {
+    var cfg = ledState.config;
+    if (!cfg) return null;
+    if ($('webLedEnabled')) cfg.enabled = $('webLedEnabled').checked;
+    if ($('webLedSchedEnabled')) cfg.schedule_enabled = $('webLedSchedEnabled').checked;
+    var prof = ledActiveProfile();
+    if (prof && prof.rules) {
+      if ($('webLedSuppressCharge')) prof.rules.suppress_low_battery_while_charging = $('webLedSuppressCharge').checked;
+      if ($('webLedSuppressOrangeGame')) prof.rules.suppress_orange_in_game = $('webLedSuppressOrangeGame').checked;
+      if ($('webLedLow1')) prof.rules.low_bat_1_pct = parseInt($('webLedLow1').value, 10) || 20;
+      if ($('webLedLow2')) prof.rules.low_bat_2_pct = parseInt($('webLedLow2').value, 10) || 10;
+      if ($('webLedLow3')) prof.rules.low_bat_3_pct = parseInt($('webLedLow3').value, 10) || 5;
+    }
+    return cfg;
+  }
+
+  function saveLedConfig() {
+    if (!ledState.available) return;
+    var cfg = collectLedTopFields();
+    if (!cfg) return;
+    var status = $('webLedStatus');
+    if (status) status.textContent = '正在保存指示灯配置…';
+    apiWrite('/api/led', cfg)
+      .then(function (data) {
+        if (data && data.config) ledState.config = data.config;
+        renderLedCard();
+        if (status) status.textContent = '已保存并实时应用到掌机。';
+        setTimeout(loadLedConfig, 600);
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '保存失败：' + error.message;
+        showError(error, '保存指示灯配置失败');
+      });
+  }
+
+  function switchLedMode(profileId) {
+    if (!ledState.available) return;
+    if (!ledState.config) return;
+    ledState.config.active_profile_id = profileId;
+    renderLedCard();
+    var status = $('webLedStatus');
+    if (status) status.textContent = '正在切换模式…';
+    apiWrite('/api/led/mode', { profile_id: profileId })
+      .then(function (data) {
+        if (data && data.config) ledState.config = data.config;
+        renderLedCard();
+        if (status) status.textContent = '已切换模式并实时生效。';
+        setTimeout(loadLedConfig, 600);
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '切换模式失败：' + error.message;
+        showError(error, '切换模式失败');
+      });
+  }
+
+  function runLedPreview(stop) {
+    if (!ledState.available) return;
+    var status = $('webLedStatus');
+    var payload = stop ? { stop: true } : {
+      stop: false,
+      duration_secs: 5,
+      work: {
+        action: $('webLedPrevWork') ? $('webLedPrevWork').value : 'keep',
+        period_ms: $('webLedPrevWorkMs') ? (parseInt($('webLedPrevWorkMs').value, 10) || 2400) : 2400,
+      },
+      lowpwr: {
+        action: $('webLedPrevLowpwr') ? $('webLedPrevLowpwr').value : 'keep',
+        period_ms: $('webLedPrevLowpwrMs') ? (parseInt($('webLedPrevLowpwrMs').value, 10) || 1600) : 1600,
+      },
+      chg: {
+        action: $('webLedPrevChg') ? $('webLedPrevChg').value : 'keep',
+      },
+    };
+    apiWrite('/api/led/preview', payload)
+      .then(function () {
+        if (status) status.textContent = stop ? '已停止预览，恢复当前模式。' : '已发送 5 秒试灯预览到掌机。';
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '预览失败：' + error.message;
+      });
+  }
+
+  function parseLedTimeMin(str) {
+    if (!str || str.indexOf(':') < 0) return null;
+    var parts = str.split(':');
+    var h = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return Math.min(23, Math.max(0, h)) * 60 + Math.min(59, Math.max(0, m));
+  }
+
+  function bindLedEvents() {
+    document.querySelectorAll('[data-led-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-led-tab');
+        document.querySelectorAll('[data-led-tab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-led-tab') === target);
+        });
+        document.querySelectorAll('[data-led-panel]').forEach(function (panel) {
+          panel.hidden = panel.getAttribute('data-led-panel') !== target;
+        });
+      });
+    });
+    document.querySelectorAll('[data-led-view]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!ledState.config) return;
+        ledState.config.rule_view_mode = btn.getAttribute('data-led-view') === 'by_scene' ? 'by_scene' : 'by_led';
+        renderLedCard();
+      });
+    });
+    if ($('webLedOpenCustom') && $('webLedCustomForm')) {
+      $('webLedOpenCustom').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = !$('webLedCustomForm').hidden;
+        if (!$('webLedCustomForm').hidden && $('webLedCustomName')) $('webLedCustomName').focus();
+      });
+    }
+    if ($('webLedCustomCancel') && $('webLedCustomForm')) {
+      $('webLedCustomCancel').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = true;
+      });
+    }
+    if ($('webLedCustomAdd')) {
+      $('webLedCustomAdd').addEventListener('click', function () {
+        var prof = ledActiveProfile();
+        if (!prof || !prof.rules) return;
+        var name = ($('webLedCustomName') && $('webLedCustomName').value || '').trim() || '自定义场景';
+        var stateVal = $('webLedCustomState') ? $('webLedCustomState').value : 'any';
+        var powerVal = $('webLedCustomPower') ? $('webLedCustomPower').value : 'any';
+        var bMinRaw = $('webLedCustomBatMin') ? $('webLedCustomBatMin').value.trim() : '';
+        var bMaxRaw = $('webLedCustomBatMax') ? $('webLedCustomBatMax').value.trim() : '';
+        var tStart = parseLedTimeMin($('webLedCustomTimeStart') ? $('webLedCustomTimeStart').value : '');
+        var tEnd = parseLedTimeMin($('webLedCustomTimeEnd') ? $('webLedCustomTimeEnd').value : '');
+        var id = 'custom_' + Date.now();
+        var item = {
+          id: id,
+          name: name,
+          enabled: true,
+          state: stateVal,
+          power: powerVal,
+          work: { action: 'keep' },
+          lowpwr: { action: 'keep' },
+          chg: { action: 'keep' },
+        };
+        if (bMinRaw !== '' && !isNaN(parseInt(bMinRaw, 10))) item.bat_min = Math.min(100, Math.max(0, parseInt(bMinRaw, 10)));
+        if (bMaxRaw !== '' && !isNaN(parseInt(bMaxRaw, 10))) item.bat_max = Math.min(100, Math.max(0, parseInt(bMaxRaw, 10)));
+        if (tStart != null && tEnd != null) {
+          item.time_start_min = tStart;
+          item.time_end_min = tEnd;
+        }
+        ledEnsureOrder(prof.rules);
+        prof.rules.custom_scenes.push(item);
+        prof.rules.scene_order.unshift(id);
+        if ($('webLedCustomName')) $('webLedCustomName').value = '';
+        if ($('webLedCustomBatMin')) $('webLedCustomBatMin').value = '';
+        if ($('webLedCustomBatMax')) $('webLedCustomBatMax').value = '';
+        if ($('webLedCustomTimeStart')) $('webLedCustomTimeStart').value = '';
+        if ($('webLedCustomTimeEnd')) $('webLedCustomTimeEnd').value = '';
+        if ($('webLedCustomForm')) $('webLedCustomForm').hidden = true;
+        renderLedCard();
+      });
+    }
+    if ($('webLedSave')) $('webLedSave').addEventListener('click', saveLedConfig);
+    if ($('webLedReset')) {
+      $('webLedReset').addEventListener('click', function () {
+        if (!ledState.defaults) return;
+        if (!window.confirm('确认将所有 LED 模式与定时规则恢复为默认配置吗？')) return;
+        ledState.config = JSON.parse(JSON.stringify(ledState.defaults));
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedNewProfile')) {
+      $('webLedNewProfile').addEventListener('click', function () {
+        var cur = ledActiveProfile();
+        if (!cur || !ledState.config) return;
+        var name = window.prompt('请输入新模式名称：', cur.name + ' 副本');
+        if (!name || !name.trim()) return;
+        var id = 'mode_' + Date.now();
+        ledState.config.profiles.push({
+          id: id,
+          name: name.trim(),
+          rules: JSON.parse(JSON.stringify(cur.rules)),
+        });
+        ledState.config.active_profile_id = id;
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedRenameProfile')) {
+      $('webLedRenameProfile').addEventListener('click', function () {
+        var cur = ledActiveProfile();
+        if (!cur) return;
+        var name = window.prompt('重命名当前模式：', cur.name);
+        if (!name || !name.trim()) return;
+        cur.name = name.trim();
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedDeleteProfile')) {
+      $('webLedDeleteProfile').addEventListener('click', function () {
+        var cfg = ledState.config;
+        var cur = ledActiveProfile();
+        if (!cfg || !cur || cfg.profiles.length <= 1) return;
+        if (!window.confirm('确认删除模式「' + cur.name + '」吗？')) return;
+        cfg.profiles = cfg.profiles.filter(function (p) { return p.id !== cur.id; });
+        cfg.active_profile_id = cfg.profiles[0].id;
+        cfg.schedules = (cfg.schedules || []).filter(function (s) { return s.profile_id !== cur.id; });
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedAddSched')) {
+      $('webLedAddSched').addEventListener('click', function () {
+        if (!ledState.config || !ledState.config.profiles.length) return;
+        ledState.config.schedules = ledState.config.schedules || [];
+        ledState.config.schedules.push({
+          id: 'sched_' + Date.now(),
+          enabled: true,
+          hour: 22,
+          minute: 0,
+          profile_id: ledState.config.profiles[0].id,
+        });
+        renderLedCard();
+      });
+    }
+    if ($('webLedPrevWork') && $('webLedPrevWorkMsWrap')) {
+      $('webLedPrevWork').addEventListener('change', function () {
+        $('webLedPrevWorkMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevWork').value);
+      });
+    }
+    if ($('webLedPrevLowpwr') && $('webLedPrevLowpwrMsWrap')) {
+      $('webLedPrevLowpwr').addEventListener('change', function () {
+        $('webLedPrevLowpwrMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevLowpwr').value);
+      });
+    }
+    if ($('webLedPreviewRun')) $('webLedPreviewRun').addEventListener('click', function () { runLedPreview(false); });
+    if ($('webLedPreviewStop')) $('webLedPreviewStop').addEventListener('click', function () { runLedPreview(true); });
+  }
+
   function loadWebSettings() {
     loadBootIntro();
+    loadLedConfig();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -12383,6 +13212,7 @@
         saveWebPicture();
       });
     }
+    bindLedEvents();
     var bootIntroForm = $('webBootIntroForm');
     if (bootIntroForm) {
       bootIntroForm.addEventListener('submit', function (event) {

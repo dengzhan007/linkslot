@@ -42,6 +42,7 @@ pub mod import_packs;
 pub mod input;
 pub mod label_cache;
 pub mod latency;
+pub mod led;
 pub mod link_art_builder;
 pub mod link_kind;
 mod link_log;
