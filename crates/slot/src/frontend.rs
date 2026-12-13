@@ -4701,6 +4701,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.set_driven(true);
     }
 
+    pub fn prestart_fast_resume(&mut self) {
+        self.session.prestart_fast_resume();
+    }
+
     /// Called once before the process leaves the main loop.
     pub fn shutdown(&mut self) {
         self.session.app_mut().flush_playtime_now();

@@ -155,17 +155,24 @@ pub fn run() {
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
-    // Pre-bake CPU-only boot textures (paper, HUD icons/shadows, backdrop,
-    // vignette, and wallpaper PNG decode) while BaseOS's boot animation is
-    // still playing, so post-surface upload only pushes ready RGBA buffers.
-    if !fast_resume {
-        let pre_panel = FbdevSurface::probe_panel_size();
-        let pre_window = if pre_panel.0 < pre_panel.1 {
-            (pre_panel.1, pre_panel.0)
-        } else {
-            pre_panel
-        };
-        slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
+    // CPU-only work while BaseOS's framebuffer boot animation is still playing:
+    // - Normal boot: pre-bake CPU boot textures (paper, HUD/shadows, backdrop,
+    //   vignette, wallpaper PNG decode).
+    // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
+    //   decompression + resume.state restore on the worker thread (pausing at
+    //   frame 0 until the main loop calls step_emulator()).
+    let pre_panel = FbdevSurface::probe_panel_size();
+    let pre_window = if pre_panel.0 < pre_panel.1 {
+        (pre_panel.1, pre_panel.0)
+    } else {
+        pre_panel
+    };
+    slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    if fast_resume {
+        frontend.drive_emulator();
+        frontend.prestart_fast_resume();
+    } else {
         frontend.prebake_boot_faces();
     }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
@@ -329,7 +336,10 @@ pub fn run() {
             slot::boot_time::mark("first render");
         }
         frame_no += 1;
-        if frame_no >= DEFER_FRAMES {
+        // On Fast-Resume, wait until the first real game frame is rendered
+        // before spawning deferred font/bootlogo/logsync work so they never
+        // compete with ROM decompression or state restore.
+        if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
             if let Some(card) = deferred.take() {
                 spawn_fonts();
                 let logo = card;
