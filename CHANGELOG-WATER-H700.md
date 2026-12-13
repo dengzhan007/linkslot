@@ -26,8 +26,9 @@
 * **内置默认展柜货架壁纸（`card/Wallpapers/default-cabinet.png` / `build/dist.sh`）**
   * 随卡内置 720×480 无缝拼接暖灰展柜货架默认壁纸 `Wallpapers/default-cabinet.png`（配合货架视差滚动与居中光晕效果），`build/dist.sh` 改为整目录打包 `card/Wallpapers/`；未启用带壁纸的主题包时开机自动作为默认壁纸生效，用户可随时在 `Wallpapers/` 增删替换。
 
-* **冷启动与开机动画并行初始化（`device_app.rs`）**
+* **冷启动与开机动画并行初始化及贴图 CPU 预烘焙（`device_app.rs` / `frontend.rs` / `fbdev.rs`）**
   * 将不依赖 `/dev/fb0` 与 OpenGL 的 `DevicePlatform::new`、`Frontend::boot_with`（Session/App 初始化与贴图工作线程）及 `DeviceInput::open` 提前至 `wait_video_done()` / `open_surface()` 之前，与 EGL `dlopen` 及 GBA BIOS 开机动画并发执行，缩短动画结束或静态开机后的进货架/Fast-Resume 等待。
+  * 新增只读面板分辨率探测 `FbdevSurface::probe_panel_size()` 与纯 CPU 贴图预烘焙 `Frontend::prebake_boot_faces()`：在非 Fast-Resume 路径等待开机动画期间提前完成纸纹解码、HUD 图标与各平台卡带阴影光栅化、书架底纹/暗角生成以及壁纸选图与 PNG 解码，`open_surface()` 建好 GL 后 `upload_boot_faces()` 直接复用已烘焙 RGBA 缓冲区上传纹理（若实际画布尺寸不一致则自动回退现烤）。
 
 ---
 

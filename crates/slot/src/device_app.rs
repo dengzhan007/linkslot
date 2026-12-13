@@ -155,9 +155,22 @@ pub fn run() {
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
+    // Pre-bake CPU-only boot textures (paper, HUD icons/shadows, backdrop,
+    // vignette, and wallpaper PNG decode) while BaseOS's boot animation is
+    // still playing, so post-surface upload only pushes ready RGBA buffers.
+    if !fast_resume {
+        let pre_panel = FbdevSurface::probe_panel_size();
+        let pre_window = if pre_panel.0 < pre_panel.1 {
+            (pre_panel.1, pre_panel.0)
+        } else {
+            pre_panel
+        };
+        slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+        frontend.prebake_boot_faces();
+    }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
-    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, and app boot already
-    // ran in parallel.
+    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
+    // texture pre-baking already ran in parallel.
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
