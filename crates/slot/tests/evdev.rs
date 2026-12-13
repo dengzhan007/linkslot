@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use slot::input::evdev::{decode, has_bit, pick_devices, to_raw, EVENT_BYTES};
+use slot::input::evdev::{
+    analog_axis, analog_value, decode, has_bit, node_identity, normalize_analog, pick_devices,
+    to_raw, AbsInfo, EVENT_BYTES,
+};
 use slot_input::{Btn, RawEvent};
 
 fn packet(kind: u16, code: u16, value: i32) -> [u8; EVENT_BYTES] {
@@ -108,6 +111,30 @@ fn devices_are_picked_by_capability_and_never_by_position() {
         .map(|n| n.to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["event1", "event2"]);
+}
+
+#[test]
+fn an_external_avrcp_remote_does_not_steal_a_gamepad_slot() {
+    let d = input_tree();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event3/device");
+    write(
+        &d.path().join("dev/input/event3"),
+        "",
+    );
+    write(&device.join("name"), "客厅电视 (AVRCP)\n");
+    write(&device.join("phys"), "cc:98:8b:11:22:33\n");
+    // KEY_VOLUMEUP (115), not one of the gamepad key bits.
+    write(&device.join("capabilities/key"), "0 8000000000000\n");
+
+    let picked = pick_devices(
+        &d.path().join("dev/input"),
+        &sys,
+    );
+    assert!(
+        !picked.iter().any(|path| path.ends_with("event3")),
+        "the AVRCP node was opened as a gamepad: {picked:?}"
+    );
 }
 
 #[test]
@@ -409,4 +436,121 @@ fn a_hat_axis_is_traced_as_the_axis_it_is() {
     );
     assert!(line.contains("hat0y"), "{line}");
     assert!(!line.contains("ignored"), "{line}");
+}
+
+#[test]
+fn analog_triggers_become_l2_and_r2_with_hysteresis() {
+    use slot::input::evdev::{Triggers, ABS_BRAKE, ABS_GAS, ABS_RZ, ABS_Z};
+    use slot_input::{Btn, RawEvent};
+
+    let ev = |code: u16, value: i32| slot::input::evdev::Ev {
+        kind: slot::input::evdev::EV_ABS,
+        code,
+        value,
+    };
+    let mut triggers = Triggers::default();
+    assert_eq!(
+        triggers.feed(ev(ABS_Z, 200)),
+        vec![RawEvent::Down(Btn::L2)]
+    );
+    assert!(triggers.feed(ev(ABS_Z, 201)).is_empty());
+    assert!(
+        triggers.feed(ev(ABS_Z, 24)).is_empty(),
+        "release needs hysteresis"
+    );
+    assert_eq!(triggers.feed(ev(ABS_Z, 0)), vec![RawEvent::Up(Btn::L2)]);
+    assert_eq!(
+        triggers.feed(ev(ABS_RZ, 255)),
+        vec![RawEvent::Down(Btn::R2)]
+    );
+    assert_eq!(triggers.feed(ev(ABS_RZ, 0)), vec![RawEvent::Up(Btn::R2)]);
+    assert_eq!(
+        triggers.feed(ev(ABS_BRAKE, 200)),
+        vec![RawEvent::Down(Btn::L2)]
+    );
+    assert_eq!(
+        triggers.feed(ev(ABS_GAS, 200)),
+        vec![RawEvent::Down(Btn::R2)]
+    );
+}
+
+#[test]
+fn controller_identity_prefers_the_bluetooth_mac_over_event_number() {
+    let d = tempfile::tempdir().unwrap();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event9/device");
+    fs::create_dir_all(device.join("id")).unwrap();
+    fs::write(device.join("name"), "Xbox Wireless Controller\n").unwrap();
+    fs::write(device.join("uniq"), "B1:3B:A9:BE:7B:4A\n").unwrap();
+    fs::write(device.join("phys"), "cc:98:8b:11:22:33\n").unwrap();
+    fs::write(device.join("id/vendor"), "045e\n").unwrap();
+    fs::write(device.join("id/product"), "0b13\n").unwrap();
+    let alias = sys.join("event3/device");
+    fs::create_dir_all(alias.join("id")).unwrap();
+    for file in ["name", "uniq", "phys", "id/vendor", "id/product"] {
+        fs::copy(device.join(file), alias.join(file)).unwrap();
+    }
+
+    let one = node_identity(&sys, &sys.join("event9"));
+    let two = node_identity(&sys, &sys.join("event3"));
+    assert_eq!(one.id, two.id);
+    assert_eq!(one.id.as_str(), "bt:B1:3B:A9:BE:7B:4A");
+    assert!(one.external);
+}
+
+#[test]
+fn the_builtin_pad_has_one_fixed_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event1/device");
+    fs::create_dir_all(&device).unwrap();
+    fs::write(device.join("name"), "ANBERNIC-keys\n").unwrap();
+    let identity = node_identity(&sys, &sys.join("event1"));
+    assert!(identity.id.is_builtin());
+    assert!(!identity.external);
+}
+
+#[test]
+fn analog_sticks_map_to_the_four_libretro_axes() {
+    use slot_input::AnalogAxis;
+    use slot::input::evdev::{ABS_RX, ABS_RY, ABS_X, ABS_Y};
+
+    assert_eq!(analog_axis(ABS_X), Some(AnalogAxis::LeftX));
+    assert_eq!(analog_axis(ABS_Y), Some(AnalogAxis::LeftY));
+    assert_eq!(analog_axis(ABS_RX), Some(AnalogAxis::RightX));
+    assert_eq!(analog_axis(ABS_RY), Some(AnalogAxis::RightY));
+    assert_eq!(analog_axis(0x02), None, "the left trigger is not a stick");
+    assert_eq!(analog_value(-40_000), i16::MIN);
+    assert_eq!(analog_value(40_000), i16::MAX);
+    assert_eq!(analog_value(1234), 1234);
+}
+
+#[test]
+fn unsigned_pad_axes_are_centred_before_reaching_libretro() {
+    let unsigned = AbsInfo {
+        minimum: 0,
+        maximum: 255,
+        flat: 0,
+    };
+    assert_eq!(normalize_analog(127, unsigned), 0);
+    assert_eq!(normalize_analog(128, unsigned), 255);
+    assert_eq!(normalize_analog(129, unsigned), 511);
+    assert_eq!(normalize_analog(255, unsigned), i16::MAX);
+    assert_eq!(normalize_analog(0, unsigned), -32511);
+
+    let dead = AbsInfo {
+        flat: 2,
+        ..unsigned
+    };
+    assert_eq!(normalize_analog(129, dead), 0);
+    assert_eq!(normalize_analog(130, dead), 767);
+
+    let signed = AbsInfo {
+        minimum: -32768,
+        maximum: 32767,
+        flat: 0,
+    };
+    assert_eq!(normalize_analog(0, signed), 0);
+    assert_eq!(normalize_analog(32767, signed), i16::MAX);
+    assert_eq!(normalize_analog(-32768, signed), i16::MIN);
 }

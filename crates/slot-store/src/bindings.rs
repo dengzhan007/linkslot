@@ -758,8 +758,16 @@ impl ShortcutKeys {
 }
 
 pub fn read_shortcuts(root: &Path) -> ShortcutKeys {
+    read_shortcuts_file(&root.join(crate::config::LINKSLOT_DIR).join(SHORTCUTS_FILE))
+}
+
+pub fn write_shortcuts(root: &Path, keys: &ShortcutKeys) -> std::io::Result<()> {
+    write_shortcuts_file(&root.join(crate::config::LINKSLOT_DIR).join(SHORTCUTS_FILE), keys)
+}
+
+pub(crate) fn read_shortcuts_file(path: &Path) -> ShortcutKeys {
     let mut keys = ShortcutKeys::default();
-    let Ok(text) = std::fs::read_to_string(root.join(crate::config::LINKSLOT_DIR).join(SHORTCUTS_FILE)) else {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return keys;
     };
     for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -773,12 +781,12 @@ pub fn read_shortcuts(root: &Path) -> ShortcutKeys {
     keys
 }
 
-pub fn write_shortcuts(root: &Path, keys: &ShortcutKeys) -> std::io::Result<()> {
+pub(crate) fn write_shortcuts_file(path: &Path, keys: &ShortcutKeys) -> std::io::Result<()> {
     let text: String = Shortcut::ALL
         .iter()
         .map(|s| format!("{}={}\n", s.key(), Binding::key(keys.get(*s))))
         .collect();
-    write(&root.join(crate::config::LINKSLOT_DIR).join(SHORTCUTS_FILE), &text)
+    write(path, &text)
 }
 
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
@@ -789,12 +797,19 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 pub fn read_controls(root: &Path) -> Controls {
-    std::fs::read_to_string(root.join(crate::config::LINKSLOT_DIR).join(CONTROLS_FILE))
-        .map_or_else(|_| Controls::default(), |text| Controls::parse(&text))
+    read_controls_file(&root.join(crate::config::LINKSLOT_DIR).join(CONTROLS_FILE))
 }
 
 pub fn write_controls(root: &Path, c: &Controls) -> std::io::Result<()> {
-    write(&root.join(crate::config::LINKSLOT_DIR).join(CONTROLS_FILE), &c.text())
+    write_controls_file(&root.join(crate::config::LINKSLOT_DIR).join(CONTROLS_FILE), c)
+}
+
+pub(crate) fn read_controls_file(path: &Path) -> Controls {
+    std::fs::read_to_string(path).map_or_else(|_| Controls::default(), |text| Controls::parse(&text))
+}
+
+pub(crate) fn write_controls_file(path: &Path, c: &Controls) -> std::io::Result<()> {
+    write(path, &c.text())
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

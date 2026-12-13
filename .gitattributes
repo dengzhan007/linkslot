@@ -22,3 +22,10 @@ card/**/*.sh text eol=lf
 # core.autocrlf=true a plain "git add" would rewrite all 33k lines to LF and every
 # merge against test turns into a whole-file conflict.
 crates/slot/src/app.rs -text
+
+# Web assets ship inside the binary and are edited on Windows, macOS and Linux.
+# Pin them to LF so a save with CRLF does not turn a 40-line app.js change into
+# a 14k-line diff (index.html already flipped once and cost a 3.2k-line diff).
+*.html text eol=lf
+*.js text eol=lf
+*.css text eol=lf
