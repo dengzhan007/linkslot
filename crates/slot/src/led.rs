@@ -172,10 +172,172 @@ fn default_low_bat_3() -> u8 {
     5
 }
 
+pub const BUILTIN_SCENE_KEYS: [&str; 14] = [
+    "achievement",
+    "save_state",
+    "sleep",
+    "low_bat_3",
+    "low_bat_2",
+    "low_bat_1",
+    "charge_full",
+    "charging",
+    "link_active",
+    "syncing",
+    "web_active",
+    "quick_menu",
+    "in_game",
+    "shelf",
+];
+
+pub fn default_scene_order() -> Vec<String> {
+    BUILTIN_SCENE_KEYS.iter().map(|s| (*s).to_string()).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LedRuleViewMode {
+    #[default]
+    ByLed,
+    ByScene,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomStateCond {
+    #[default]
+    Any,
+    Shelf,
+    InGame,
+    QuickMenu,
+    Sleep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomPowerCond {
+    #[default]
+    Any,
+    Charging,
+    Discharging,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomSceneRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub state: CustomStateCond,
+    #[serde(default)]
+    pub power: CustomPowerCond,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bat_min: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bat_max: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_start_min: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_end_min: Option<u16>,
+    #[serde(default)]
+    pub work: LedSlotConfig,
+    #[serde(default)]
+    pub lowpwr: LedSlotConfig,
+    #[serde(default)]
+    pub chg: LedSlotConfig,
+}
+
+impl CustomSceneRule {
+    pub fn sanitize(&mut self) {
+        if let Some(v) = self.bat_min.as_mut() {
+            *v = (*v).min(100);
+        }
+        if let Some(v) = self.bat_max.as_mut() {
+            *v = (*v).min(100);
+        }
+        if let (Some(lo), Some(hi)) = (self.bat_min, self.bat_max) {
+            if lo > hi {
+                self.bat_min = Some(hi);
+                self.bat_max = Some(lo);
+            }
+        }
+        match (self.time_start_min, self.time_end_min) {
+            (Some(s), Some(e)) => {
+                self.time_start_min = Some(s.min(1439));
+                self.time_end_min = Some(e.min(1439));
+            }
+            _ => {
+                self.time_start_min = None;
+                self.time_end_min = None;
+            }
+        }
+        self.work.sanitize(true);
+        self.lowpwr.sanitize(true);
+        self.chg.sanitize(false);
+    }
+
+    pub fn matches(&self, ctx: &LedContext, now_local_min: Option<u16>) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let state_ok = match self.state {
+            CustomStateCond::Any => true,
+            CustomStateCond::Shelf => !ctx.in_game && !ctx.sleeping && !ctx.quick_menu,
+            CustomStateCond::InGame => ctx.in_game && !ctx.sleeping,
+            CustomStateCond::QuickMenu => ctx.quick_menu && !ctx.sleeping,
+            CustomStateCond::Sleep => ctx.sleeping,
+        };
+        if !state_ok {
+            return false;
+        }
+        let power_ok = match self.power {
+            CustomPowerCond::Any => true,
+            CustomPowerCond::Charging => ctx.charging && !ctx.charge_full,
+            CustomPowerCond::Discharging => !ctx.charging && !ctx.charge_full,
+            CustomPowerCond::Full => ctx.charge_full,
+        };
+        if !power_ok {
+            return false;
+        }
+        if self.bat_min.is_some() || self.bat_max.is_some() {
+            let Some(pct) = ctx.battery_percent else {
+                return false;
+            };
+            if let Some(lo) = self.bat_min {
+                if pct < lo {
+                    return false;
+                }
+            }
+            if let Some(hi) = self.bat_max {
+                if pct > hi {
+                    return false;
+                }
+            }
+        }
+        if let (Some(start), Some(end)) = (self.time_start_min, self.time_end_min) {
+            let Some(now) = now_local_min else {
+                return false;
+            };
+            let in_window = if start <= end {
+                now >= start && now <= end
+            } else {
+                now >= start || now <= end
+            };
+            if !in_window {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedRules {
     #[serde(default = "default_true")]
     pub suppress_low_battery_while_charging: bool,
+    #[serde(default)]
+    pub suppress_orange_in_game: bool,
     #[serde(default = "default_low_bat_1")]
     pub low_bat_1_pct: u8,
     #[serde(default = "default_low_bat_2")]
@@ -213,12 +375,18 @@ pub struct LedRules {
     pub save_state: SceneRule,
     #[serde(default)]
     pub web_active: SceneRule,
+
+    #[serde(default = "default_scene_order")]
+    pub scene_order: Vec<String>,
+    #[serde(default)]
+    pub custom_scenes: Vec<CustomSceneRule>,
 }
 
 impl LedRules {
     pub fn daily_default() -> Self {
         Self {
             suppress_low_battery_while_charging: true,
+            suppress_orange_in_game: false,
             low_bat_1_pct: 20,
             low_bat_2_pct: 10,
             low_bat_3_pct: 5,
@@ -306,6 +474,8 @@ impl LedRules {
                 lowpwr: LedSlotConfig::keep(),
                 chg: LedSlotConfig::keep(),
             },
+            scene_order: default_scene_order(),
+            custom_scenes: Vec::new(),
         }
     }
 
@@ -381,6 +551,44 @@ impl LedRules {
         self.achievement.sanitize();
         self.save_state.sanitize();
         self.web_active.sanitize();
+
+        let mut seen_custom: Vec<String> = Vec::new();
+        for (idx, c) in self.custom_scenes.iter_mut().enumerate() {
+            let trimmed = c.id.trim();
+            if trimmed.is_empty()
+                || BUILTIN_SCENE_KEYS.contains(&trimmed)
+                || seen_custom.iter().any(|s| s == trimmed)
+            {
+                c.id = format!("custom_{}", idx + 1);
+            } else {
+                c.id = trimmed.to_string();
+            }
+            seen_custom.push(c.id.clone());
+            if c.name.trim().is_empty() {
+                c.name = format!("自定义场景 {}", idx + 1);
+            }
+            c.sanitize();
+        }
+
+        let mut normalized: Vec<String> = Vec::new();
+        for key in &self.scene_order {
+            let valid = BUILTIN_SCENE_KEYS.contains(&key.as_str())
+                || self.custom_scenes.iter().any(|c| c.id == *key);
+            if valid && !normalized.iter().any(|k| k == key) {
+                normalized.push(key.clone());
+            }
+        }
+        for key in BUILTIN_SCENE_KEYS {
+            if !normalized.iter().any(|k| k == key) {
+                normalized.push(key.to_string());
+            }
+        }
+        for c in &self.custom_scenes {
+            if !normalized.iter().any(|k| k == &c.id) {
+                normalized.push(c.id.clone());
+            }
+        }
+        self.scene_order = normalized;
     }
 }
 
@@ -410,8 +618,10 @@ pub struct LedScheduleItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub rule_view_mode: LedRuleViewMode,
     #[serde(default)]
     pub active_profile_id: String,
     #[serde(default)]
@@ -425,7 +635,8 @@ pub struct LedConfig {
 impl Default for LedConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
+            rule_view_mode: LedRuleViewMode::ByLed,
             active_profile_id: "daily".to_string(),
             schedule_enabled: false,
             schedules: vec![
@@ -798,7 +1009,8 @@ impl LedController {
         let base = if !self.config.enabled {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         } else if let Some(profile) = self.config.active_profile() {
-            evaluate_rules(&profile.rules, ctx, self.pulse.map(|(k, _)| k))
+            let now_min = current_local_minute_of_day(ctx.utc_offset_min);
+            evaluate_rules_at(&profile.rules, ctx, self.pulse.map(|(k, _)| k), now_min)
         } else {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         };
@@ -857,80 +1069,185 @@ impl LedController {
     }
 }
 
+fn current_local_minute_of_day(utc_offset_min: i16) -> Option<u16> {
+    let dur = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let unix_secs = dur.as_secs() as i64;
+    if unix_secs < 1_672_531_200 {
+        return None;
+    }
+    let local_mins = (unix_secs + (utc_offset_min as i64) * 60).div_euclid(60);
+    Some(local_mins.rem_euclid(1440) as u16)
+}
+
 pub fn evaluate_rules(
     rules: &LedRules,
     ctx: &LedContext,
     pulse: Option<PulseKind>,
 ) -> [AppliedLed; 3] {
+    evaluate_rules_at(rules, ctx, pulse, None)
+}
+
+pub fn evaluate_rules_at(
+    rules: &LedRules,
+    ctx: &LedContext,
+    pulse: Option<PulseKind>,
+    now_local_min: Option<u16>,
+) -> [AppliedLed; 3] {
     let mut out: [Option<AppliedLed>; 3] = [None, None, None];
+
+    let apply_slots = |out: &mut [Option<AppliedLed>; 3],
+                       work: LedSlotConfig,
+                       lowpwr: LedSlotConfig,
+                       chg: LedSlotConfig| {
+        if out[0].is_none() {
+            out[0] = AppliedLed::from_slot(work, true);
+        }
+        if out[1].is_none() {
+            out[1] = AppliedLed::from_slot(lowpwr, true);
+        }
+        if out[2].is_none() {
+            out[2] = AppliedLed::from_slot(chg, false);
+        }
+    };
 
     let apply_rule = |out: &mut [Option<AppliedLed>; 3], rule: &SceneRule| {
         if !rule.enabled {
             return;
         }
-        if out[0].is_none() {
-            out[0] = AppliedLed::from_slot(rule.work, true);
-        }
-        if out[1].is_none() {
-            out[1] = AppliedLed::from_slot(rule.lowpwr, true);
-        }
-        if out[2].is_none() {
-            out[2] = AppliedLed::from_slot(rule.chg, false);
-        }
+        apply_slots(out, rule.work, rule.lowpwr, rule.chg);
     };
 
-    // 1. Momentary pulse events (highest priority)
-    match pulse {
-        Some(PulseKind::Achievement) => apply_rule(&mut out, &rules.achievement),
-        Some(PulseKind::SaveState) => apply_rule(&mut out, &rules.save_state),
-        None => {}
-    }
-
-    // 2. Sleep
-    if ctx.sleeping {
-        apply_rule(&mut out, &rules.sleep);
-    }
-
-    // 3. Low battery tiers (suppressed while charging if configured)
     let is_plugged = ctx.charging || ctx.charge_full;
-    if !(rules.suppress_low_battery_while_charging && is_plugged) {
-        if let Some(pct) = ctx.battery_percent {
-            if pct <= rules.low_bat_3_pct {
-                apply_rule(&mut out, &rules.low_bat_3);
-            } else if pct <= rules.low_bat_2_pct {
-                apply_rule(&mut out, &rules.low_bat_2);
-            } else if pct <= rules.low_bat_1_pct {
-                apply_rule(&mut out, &rules.low_bat_1);
+    let suppress_low = rules.suppress_low_battery_while_charging && is_plugged;
+    let suppress_chg = rules.suppress_orange_in_game && ctx.in_game && !ctx.sleeping;
+
+    let order: Vec<&str> = if rules.scene_order.is_empty() {
+        BUILTIN_SCENE_KEYS.to_vec()
+    } else {
+        rules.scene_order.iter().map(|s| s.as_str()).collect()
+    };
+
+    for key in order {
+        match key {
+            "achievement" => {
+                if pulse == Some(PulseKind::Achievement) {
+                    apply_rule(&mut out, &rules.achievement);
+                }
+            }
+            "save_state" => {
+                if pulse == Some(PulseKind::SaveState) {
+                    apply_rule(&mut out, &rules.save_state);
+                }
+            }
+            "sleep" => {
+                if ctx.sleeping {
+                    apply_rule(&mut out, &rules.sleep);
+                }
+            }
+            "low_bat_3" => {
+                if !suppress_low {
+                    if let Some(pct) = ctx.battery_percent {
+                        if pct <= rules.low_bat_3_pct {
+                            apply_rule(&mut out, &rules.low_bat_3);
+                        }
+                    }
+                }
+            }
+            "low_bat_2" => {
+                if !suppress_low {
+                    if let Some(pct) = ctx.battery_percent {
+                        if pct <= rules.low_bat_2_pct && pct > rules.low_bat_3_pct {
+                            apply_rule(&mut out, &rules.low_bat_2);
+                        }
+                    }
+                }
+            }
+            "low_bat_1" => {
+                if !suppress_low {
+                    if let Some(pct) = ctx.battery_percent {
+                        if pct <= rules.low_bat_1_pct && pct > rules.low_bat_2_pct {
+                            apply_rule(&mut out, &rules.low_bat_1);
+                        }
+                    }
+                }
+            }
+            "charge_full" => {
+                if ctx.charge_full {
+                    if suppress_chg {
+                        if rules.charge_full.enabled {
+                            apply_slots(
+                                &mut out,
+                                rules.charge_full.work,
+                                rules.charge_full.lowpwr,
+                                LedSlotConfig::simple(LedAction::Off),
+                            );
+                        }
+                    } else {
+                        apply_rule(&mut out, &rules.charge_full);
+                    }
+                }
+            }
+            "charging" => {
+                if ctx.charging && !ctx.charge_full {
+                    if suppress_chg {
+                        if rules.charging.enabled {
+                            apply_slots(
+                                &mut out,
+                                rules.charging.work,
+                                rules.charging.lowpwr,
+                                LedSlotConfig::simple(LedAction::Off),
+                            );
+                        }
+                    } else {
+                        apply_rule(&mut out, &rules.charging);
+                    }
+                }
+            }
+            "link_active" => {
+                if ctx.link_active {
+                    apply_rule(&mut out, &rules.link_active);
+                }
+            }
+            "syncing" => {
+                if ctx.syncing {
+                    apply_rule(&mut out, &rules.syncing);
+                }
+            }
+            "web_active" => {
+                if ctx.web_active {
+                    apply_rule(&mut out, &rules.web_active);
+                }
+            }
+            "quick_menu" => {
+                if ctx.quick_menu {
+                    apply_rule(&mut out, &rules.quick_menu);
+                }
+            }
+            "in_game" => {
+                if ctx.in_game {
+                    apply_rule(&mut out, &rules.in_game);
+                }
+            }
+            "shelf" => {
+                if !ctx.in_game {
+                    apply_rule(&mut out, &rules.shelf);
+                }
+            }
+            other => {
+                if let Some(custom) = rules.custom_scenes.iter().find(|c| c.id == other) {
+                    if custom.matches(ctx, now_local_min) {
+                        apply_slots(&mut out, custom.work, custom.lowpwr, custom.chg);
+                    }
+                }
             }
         }
     }
 
-    // 4. Charge state
-    if ctx.charge_full {
-        apply_rule(&mut out, &rules.charge_full);
-    } else if ctx.charging {
-        apply_rule(&mut out, &rules.charging);
-    }
-
-    // 5. Active background / network features
-    if ctx.link_active {
-        apply_rule(&mut out, &rules.link_active);
-    }
-    if ctx.syncing {
-        apply_rule(&mut out, &rules.syncing);
-    }
-    if ctx.web_active {
-        apply_rule(&mut out, &rules.web_active);
-    }
-
-    // 6. UI / gameplay state
-    if ctx.quick_menu {
-        apply_rule(&mut out, &rules.quick_menu);
-    }
-    if ctx.in_game {
-        apply_rule(&mut out, &rules.in_game);
-    } else {
-        apply_rule(&mut out, &rules.shelf);
+    if suppress_chg && out[2].is_none() {
+        out[2] = Some(AppliedLed {
+            action: LedAction::Off,
+            period_ms: None,
+        });
     }
 
     [
@@ -1044,5 +1361,57 @@ mod tests {
             cfg.profiles[0].rules.low_bat_1.lowpwr.period_ms,
             Some(MIN_BREATHE_MS)
         );
+    }
+
+    #[test]
+    fn default_config_starts_disabled() {
+        let cfg = LedConfig::default();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.rule_view_mode, LedRuleViewMode::ByLed);
+    }
+
+    #[test]
+    fn custom_priority_order_and_custom_scene() {
+        let mut rules = LedRules::daily_default();
+        // Move in_game above charging and set orange Off in_game
+        rules.in_game.chg = LedSlotConfig::simple(LedAction::Off);
+        rules.scene_order.retain(|k| k != "in_game");
+        rules.scene_order.insert(0, "in_game".to_string());
+
+        let ctx = LedContext {
+            in_game: true,
+            charging: true,
+            battery_percent: Some(50),
+            ..Default::default()
+        };
+        let res = evaluate_rules_at(&rules, &ctx, None, Some(23 * 60 + 30));
+        assert_eq!(res[2].action, LedAction::Off);
+
+        // Add custom overnight scene at top priority
+        rules.custom_scenes.push(CustomSceneRule {
+            id: "custom_night_game".to_string(),
+            name: "深夜游戏充电".to_string(),
+            enabled: true,
+            state: CustomStateCond::InGame,
+            power: CustomPowerCond::Charging,
+            bat_min: None,
+            bat_max: Some(60),
+            time_start_min: Some(23 * 60),
+            time_end_min: Some(7 * 60),
+            work: LedSlotConfig::simple(LedAction::Off),
+            lowpwr: LedSlotConfig::simple(LedAction::On),
+            chg: LedSlotConfig::simple(LedAction::BlinkSlow),
+        });
+        rules.scene_order.insert(0, "custom_night_game".to_string());
+        rules.sanitize();
+
+        let res_night = evaluate_rules_at(&rules, &ctx, None, Some(23 * 60 + 30));
+        assert_eq!(res_night[1].action, LedAction::On);
+        assert_eq!(res_night[2].action, LedAction::BlinkSlow);
+
+        // Outside time window (12:00), custom scene should not match
+        let res_noon = evaluate_rules_at(&rules, &ctx, None, Some(12 * 60));
+        assert_eq!(res_noon[1].action, LedAction::Off);
+        assert_eq!(res_noon[2].action, LedAction::Off);
     }
 }

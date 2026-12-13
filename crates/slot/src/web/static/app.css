@@ -3109,7 +3109,10 @@ dialog.mod-ui-dialog {
 .led-dot-green { background: #22c55e; box-shadow: 0 0 5px #22c55e; }
 .led-dot-red { background: #ef4444; box-shadow: 0 0 5px #ef4444; }
 .led-dot-orange { background: #f59e0b; box-shadow: 0 0 5px #f59e0b; }
-.led-ms-input { width: 56px !important; min-width: 48px; padding: 3px 4px !important; font-family: var(--mono); font-size: 11px !important; }
+.led-ms-wrap { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.led-ms-wrap[hidden] { display: none !important; }
+.led-ms-input { width: 52px !important; min-width: 44px; padding: 3px 3px !important; font-family: var(--mono); font-size: 11px !important; text-align: right; }
+.led-ms-unit { font-family: var(--mono); font-size: 10px; color: var(--muted); flex: none; }
 .led-pct-input { width: 46px !important; padding: 2px 4px !important; font-family: var(--mono); font-size: 11px !important; text-align: center; }
 .led-bat-bar { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); margin-bottom: 8px; font-size: 12px; }
 .led-thresholds { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
@@ -3120,6 +3123,28 @@ dialog.mod-ui-dialog {
 .led-scene-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
 .led-scene-cell { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .led-scene-cell select { flex: 1; min-width: 0; width: auto !important; font-size: 11px !important; padding: 3px 4px !important; }
+.led-rule-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px; }
+.led-view-switch { display: inline-flex; gap: 5px; }
+.led-view-switch .chip { font-size: 11px; padding: 3px 10px; min-height: 26px; }
+.led-add-custom-btn { padding: 3px 8px !important; min-height: 26px !important; font-size: 11px !important; }
+.led-toggle-row { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.led-rule-hint { font-size: 11px; color: var(--muted); margin: 0 0 6px; line-height: 1.4; }
+.led-custom-form { padding: 8px; border: 1px solid var(--accent-line); border-radius: 7px; background: var(--panel-2); margin-bottom: 8px; font-size: 11px; }
+.led-custom-row input { width: 100%; font-size: 12px !important; padding: 4px 6px !important; margin-bottom: 6px; }
+.led-custom-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.led-custom-grid label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); font-size: 11px; }
+.led-custom-grid select, .led-custom-grid input[type="time"] { font-size: 11px !important; padding: 3px 4px !important; width: 100%; }
+.led-range-inputs { display: flex; align-items: center; gap: 3px; }
+.led-range-inputs input[type="time"] { min-width: 0; flex: 1; }
+.led-scene-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.led-scene-title { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
+.led-rank { font-family: var(--mono); font-size: 10px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; flex: none; }
+.led-cond-tag { font-size: 10px; color: var(--muted); background: var(--panel-2); border-radius: 4px; padding: 1px 5px; }
+.led-order-btns { display: inline-flex; gap: 3px; flex: none; }
+.led-order-btns .btn { padding: 1px 6px; min-height: 22px; font-size: 11px; line-height: 1.2; }
+.led-scene-cell select.is-keep { opacity: 0.62; }
+.led-simple-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); font-size: 12px; }
+.led-simple-row .led-scene-cell { flex: 0 1 170px; justify-content: flex-end; }
 @media (max-width: 600px) {
-  .led-preview-grid, .led-scene-slots { grid-template-columns: 1fr; }
+  .led-preview-grid, .led-scene-slots, .led-custom-grid { grid-template-columns: 1fr; }
 }

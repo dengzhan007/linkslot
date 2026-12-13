@@ -11994,37 +11994,118 @@
     ['breathe', '硬件呼吸'],
   ];
 
-  var LED_SCENE_GROUPS = [
+  var LED_SCENE_LABELS = {
+    achievement: '成就解锁 (2.5s)',
+    save_state: '即时存档 (0.5s)',
+    sleep: '休眠待机',
+    low_bat_3: '极低电量 3 档',
+    low_bat_2: '低电量 2 档',
+    low_bat_1: '低电量 1 档',
+    charge_full: '已充满',
+    charging: '充电中',
+    link_active: '联机 / 传卡中',
+    syncing: '云存档同步中',
+    web_active: 'Web 服务开启中',
+    quick_menu: '快捷菜单 / 暂停',
+    in_game: '进入游戏',
+    shelf: '货架 / 主界面',
+  };
+
+  var LED_DEFAULT_ORDER = [
+    'achievement', 'save_state', 'sleep',
+    'low_bat_3', 'low_bat_2', 'low_bat_1',
+    'charge_full', 'charging',
+    'link_active', 'syncing', 'web_active',
+    'quick_menu', 'in_game', 'shelf',
+  ];
+
+  var LED_SIMPLE_GROUPS = [
     {
-      title: '游玩与界面状态',
-      items: [
-        ['shelf', '货架 / 主界面'],
-        ['in_game', '进入游戏'],
-        ['quick_menu', '快捷菜单 / 暂停'],
-        ['sleep', '休眠待机'],
-      ],
+      title: '绿灯（界面、游玩与事件）',
+      slot: 'work',
+      dot: 'led-dot-green',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['shelf', 'in_game', 'quick_menu', 'sleep', 'syncing', 'link_active', 'achievement', 'save_state', 'web_active'],
     },
     {
-      title: '充电与电量梯度',
-      items: [
-        ['charging', '充电中'],
-        ['charge_full', '已充满'],
-        ['low_bat_1', '低电量 1 档'],
-        ['low_bat_2', '低电量 2 档'],
-        ['low_bat_3', '极低电量 3 档'],
-      ],
+      title: '红灯（低电量梯度提醒）',
+      slot: 'lowpwr',
+      dot: 'led-dot-red',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['low_bat_1', 'low_bat_2', 'low_bat_3'],
     },
     {
-      title: '瞬时事件与后台状态',
-      items: [
-        ['syncing', '云存档同步中'],
-        ['link_active', '联机 / 传卡中'],
-        ['achievement', '成就解锁 (2.5s)'],
-        ['save_state', '即时存档 (0.5s)'],
-        ['web_active', 'Web 服务开启中'],
-      ],
+      title: '橙灯（充电指示）',
+      slot: 'chg',
+      dot: 'led-dot-orange',
+      actions: LED_ACTIONS_CHG,
+      allowMs: false,
+      keys: ['charging', 'charge_full'],
     },
   ];
+
+  var LED_STATE_NAMES = {
+    any: '',
+    shelf: '货架',
+    in_game: '游戏中',
+    quick_menu: '快捷菜单',
+    sleep: '休眠',
+  };
+
+  var LED_POWER_NAMES = {
+    any: '',
+    charging: '充电中',
+    discharging: '未充电',
+    full: '已充满',
+  };
+
+  function ledFmtMin(m) {
+    var hh = String(Math.floor(m / 60)).padStart(2, '0');
+    var mm = String(m % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function ledCustomCondSummary(c) {
+    var parts = [];
+    if (c.state && c.state !== 'any' && LED_STATE_NAMES[c.state]) parts.push(LED_STATE_NAMES[c.state]);
+    if (c.power && c.power !== 'any' && LED_POWER_NAMES[c.power]) parts.push(LED_POWER_NAMES[c.power]);
+    if (c.bat_min != null && c.bat_max != null) {
+      parts.push(c.bat_min + '%–' + c.bat_max + '%');
+    } else if (c.bat_min != null) {
+      parts.push('≥' + c.bat_min + '%');
+    } else if (c.bat_max != null) {
+      parts.push('≤' + c.bat_max + '%');
+    }
+    if (c.time_start_min != null && c.time_end_min != null) {
+      parts.push(ledFmtMin(c.time_start_min) + '–' + ledFmtMin(c.time_end_min));
+    }
+    return parts.length ? parts.join(' · ') : '始终命中';
+  }
+
+  function ledEnsureOrder(rules) {
+    rules.custom_scenes = Array.isArray(rules.custom_scenes) ? rules.custom_scenes : [];
+    var validCustom = {};
+    rules.custom_scenes.forEach(function (c) { validCustom[c.id] = c; });
+    var raw = Array.isArray(rules.scene_order) && rules.scene_order.length ? rules.scene_order : LED_DEFAULT_ORDER.slice();
+    var out = [];
+    var seen = {};
+    raw.forEach(function (k) {
+      if ((LED_SCENE_LABELS[k] || validCustom[k]) && !seen[k]) {
+        seen[k] = true;
+        out.push(k);
+      }
+    });
+    LED_DEFAULT_ORDER.forEach(function (k) {
+      if (!seen[k]) { seen[k] = true; out.push(k); }
+    });
+    rules.custom_scenes.forEach(function (c) {
+      if (!seen[c.id]) { seen[c.id] = true; out.push(c.id); }
+    });
+    rules.scene_order = out;
+    return validCustom;
+  }
 
   function ledActionSupportsPeriod(act) {
     return act === 'breathe' || act === 'blink_slow' || act === 'blink_fast';
@@ -12064,11 +12145,79 @@
     return eff.period_ms ? (name + '(' + eff.period_ms + 'ms)') : name;
   }
 
+  function ledMakeSlotCell(ruleObj, slotName, dotClass, actions, allowMs) {
+    var cell = document.createElement('div');
+    cell.className = 'led-scene-cell';
+    var dot = document.createElement('span');
+    dot.className = 'led-dot ' + dotClass;
+    cell.appendChild(dot);
+
+    var slotObj = ruleObj[slotName] || { action: 'keep' };
+    ruleObj[slotName] = slotObj;
+
+    var sel = document.createElement('select');
+    ledFillSelect(sel, actions, slotObj.action || 'keep');
+    sel.classList.toggle('is-keep', (slotObj.action || 'keep') === 'keep');
+    cell.appendChild(sel);
+
+    var msWrap = null;
+    var msInput = null;
+    if (allowMs) {
+      msWrap = document.createElement('span');
+      msWrap.className = 'led-ms-wrap';
+      msWrap.hidden = !ledActionSupportsPeriod(slotObj.action);
+      msInput = document.createElement('input');
+      msInput.type = 'number';
+      msInput.className = 'led-ms-input';
+      msInput.min = slotObj.action === 'breathe' ? '300' : '100';
+      msInput.max = '20000';
+      msInput.step = '50';
+      msInput.value = slotObj.period_ms != null ? String(slotObj.period_ms) : String(ledDefaultPeriod(slotObj.action));
+      msInput.addEventListener('change', function () {
+        var v = parseInt(msInput.value, 10);
+        if (!isNaN(v)) slotObj.period_ms = v;
+      });
+      var msUnit = document.createElement('span');
+      msUnit.className = 'led-ms-unit';
+      msUnit.textContent = 'ms';
+      msWrap.appendChild(msInput);
+      msWrap.appendChild(msUnit);
+      cell.appendChild(msWrap);
+    }
+
+    sel.addEventListener('change', function () {
+      slotObj.action = sel.value;
+      sel.classList.toggle('is-keep', sel.value === 'keep');
+      if (msInput && msWrap) {
+        var show = ledActionSupportsPeriod(sel.value);
+        msWrap.hidden = !show;
+        if (show) {
+          msInput.min = sel.value === 'breathe' ? '300' : '100';
+          if (!slotObj.period_ms) {
+            slotObj.period_ms = ledDefaultPeriod(sel.value);
+          }
+          msInput.value = String(slotObj.period_ms);
+        } else {
+          delete slotObj.period_ms;
+        }
+      }
+    });
+
+    return cell;
+  }
+
   function renderLedCard() {
     var cfg = ledState.config;
     if (!cfg) return;
     if ($('webLedEnabled')) $('webLedEnabled').checked = !!cfg.enabled;
     if ($('webLedSchedEnabled')) $('webLedSchedEnabled').checked = !!cfg.schedule_enabled;
+
+    var viewMode = cfg.rule_view_mode === 'by_scene' ? 'by_scene' : 'by_led';
+    document.querySelectorAll('[data-led-view]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-led-view') === viewMode);
+    });
+    if ($('webLedOpenCustom')) $('webLedOpenCustom').hidden = (viewMode !== 'by_scene');
+    if (viewMode !== 'by_scene' && $('webLedCustomForm')) $('webLedCustomForm').hidden = true;
 
     var rt = ledState.runtime || {};
     if ($('webLedRuntime')) {
@@ -12108,7 +12257,7 @@
       if (!cfg.schedules || !cfg.schedules.length) {
         var empty = document.createElement('p');
         empty.className = 'hint';
-        empty.textContent = '暂无定时切换规则，点击下方按钮添加。';
+        empty.textContent = '暂无定时切换规则，点击上方「+ 添加」。';
         schedList.appendChild(empty);
       } else {
         cfg.schedules.forEach(function (item, idx) {
@@ -12168,104 +12317,184 @@
     var prof = ledActiveProfile();
     if (!prof || !prof.rules) return;
     var rules = prof.rules;
+    var validCustom = ledEnsureOrder(rules);
+
     if ($('webLedEditingName')) $('webLedEditingName').textContent = prof.name;
     if ($('webLedSuppressCharge')) $('webLedSuppressCharge').checked = !!rules.suppress_low_battery_while_charging;
+    if ($('webLedSuppressOrangeGame')) $('webLedSuppressOrangeGame').checked = !!rules.suppress_orange_in_game;
     if ($('webLedLow1')) $('webLedLow1').value = String(rules.low_bat_1_pct);
     if ($('webLedLow2')) $('webLedLow2').value = String(rules.low_bat_2_pct);
     if ($('webLedLow3')) $('webLedLow3').value = String(rules.low_bat_3_pct);
     if ($('webLedDeleteProfile')) $('webLedDeleteProfile').disabled = (cfg.profiles.length <= 1);
 
+    var ruleHint = $('webLedRuleHint');
+    if (ruleHint) {
+      ruleHint.textContent = viewMode === 'by_led'
+        ? '常规视图按灯颜色分栏，互不冲突；如需调整跨场景优先级或添加自定义条件，可切换到「高级」。'
+        : '高级视图优先级从上到下：命中后仅覆盖非「不干预」的灯，点 ↑ ↓ 调整顺序，也可添加自定义场景。';
+    }
+
     var table = $('webLedSceneTable');
     if (!table) return;
     table.innerHTML = '';
 
-    LED_SCENE_GROUPS.forEach(function (group) {
-      var title = document.createElement('div');
-      title.className = 'led-group-title';
-      title.textContent = group.title;
-      table.appendChild(title);
+    if (viewMode === 'by_led') {
+      LED_SIMPLE_GROUPS.forEach(function (group) {
+        var title = document.createElement('div');
+        title.className = 'led-group-title';
+        title.textContent = group.title;
+        table.appendChild(title);
 
-      group.items.forEach(function (pair) {
-        var key = pair[0];
-        var labelText = pair[1];
-        var rule = rules[key];
-        if (!rule) return;
+        group.keys.forEach(function (key) {
+          var rule = rules[key];
+          if (!rule) return;
+          var row = document.createElement('div');
+          row.className = 'led-simple-row';
 
-        var row = document.createElement('div');
-        row.className = 'led-scene-row';
+          var lbl = document.createElement('label');
+          lbl.className = 'check';
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.checked = !!rule.enabled;
+          chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+          var sp = document.createElement('span');
+          sp.textContent = LED_SCENE_LABELS[key] || key;
+          lbl.appendChild(chk);
+          lbl.appendChild(sp);
+          row.appendChild(lbl);
 
-        var lbl = document.createElement('label');
-        lbl.className = 'check';
-        var chk = document.createElement('input');
-        chk.type = 'checkbox';
-        chk.checked = !!rule.enabled;
-        chk.addEventListener('change', function () { rule.enabled = chk.checked; });
-        var sp = document.createElement('span');
-        sp.textContent = labelText;
-        lbl.appendChild(chk);
-        lbl.appendChild(sp);
-        row.appendChild(lbl);
-
-        function makeSlotCell(slotName, dotClass, actions, allowMs) {
-          var cell = document.createElement('div');
-          cell.className = 'led-scene-cell';
-          var dot = document.createElement('span');
-          dot.className = 'led-dot ' + dotClass;
-          cell.appendChild(dot);
-
-          var slotObj = rule[slotName] || { action: 'keep' };
-          rule[slotName] = slotObj;
-
-          var sel = document.createElement('select');
-          ledFillSelect(sel, actions, slotObj.action || 'keep');
-          cell.appendChild(sel);
-
-          var msInput = null;
-          if (allowMs) {
-            msInput = document.createElement('input');
-            msInput.type = 'number';
-            msInput.className = 'led-ms-input';
-            msInput.min = slotObj.action === 'breathe' ? '300' : '100';
-            msInput.max = '20000';
-            msInput.step = '50';
-            msInput.placeholder = 'ms';
-            msInput.value = slotObj.period_ms != null ? String(slotObj.period_ms) : String(ledDefaultPeriod(slotObj.action));
-            msInput.hidden = !ledActionSupportsPeriod(slotObj.action);
-            msInput.addEventListener('change', function () {
-              var v = parseInt(msInput.value, 10);
-              if (!isNaN(v)) slotObj.period_ms = v;
-            });
-            cell.appendChild(msInput);
-          }
-
-          sel.addEventListener('change', function () {
-            slotObj.action = sel.value;
-            if (msInput) {
-              var show = ledActionSupportsPeriod(sel.value);
-              msInput.hidden = !show;
-              if (show) {
-                msInput.min = sel.value === 'breathe' ? '300' : '100';
-                if (!slotObj.period_ms) {
-                  slotObj.period_ms = ledDefaultPeriod(sel.value);
-                }
-                msInput.value = String(slotObj.period_ms);
-              } else {
-                delete slotObj.period_ms;
-              }
-            }
-          });
-
-          return cell;
-        }
-
-        var slotsWrap = document.createElement('div');
-        slotsWrap.className = 'led-scene-slots';
-        slotsWrap.appendChild(makeSlotCell('work', 'led-dot-green', LED_ACTIONS_GPIO, true));
-        slotsWrap.appendChild(makeSlotCell('lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
-        slotsWrap.appendChild(makeSlotCell('chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
-        row.appendChild(slotsWrap);
-        table.appendChild(row);
+          row.appendChild(ledMakeSlotCell(rule, group.slot, group.dot, group.actions, group.allowMs));
+          table.appendChild(row);
+        });
       });
+
+      if (rules.custom_scenes.length) {
+        var ctitle = document.createElement('div');
+        ctitle.className = 'led-group-title';
+        ctitle.textContent = '自定义场景（在「高级」中调整顺序或删除）';
+        table.appendChild(ctitle);
+        rules.custom_scenes.forEach(function (c) {
+          var crow = document.createElement('div');
+          crow.className = 'led-simple-row';
+          var clbl = document.createElement('label');
+          clbl.className = 'check';
+          var cchk = document.createElement('input');
+          cchk.type = 'checkbox';
+          cchk.checked = !!c.enabled;
+          cchk.addEventListener('change', function () { c.enabled = cchk.checked; });
+          var csp = document.createElement('span');
+          csp.textContent = c.name;
+          clbl.appendChild(cchk);
+          clbl.appendChild(csp);
+          crow.appendChild(clbl);
+
+          var ctag = document.createElement('span');
+          ctag.className = 'led-cond-tag';
+          ctag.textContent = ledCustomCondSummary(c);
+          crow.appendChild(ctag);
+          table.appendChild(crow);
+        });
+      }
+      return;
+    }
+
+    // Advanced ("高级"): flat priority list top-to-bottom with ↑ ↓ reorder & custom scenes
+    rules.scene_order.forEach(function (key, idx) {
+      var customObj = validCustom[key] || null;
+      var rule = customObj || rules[key];
+      if (!rule) return;
+
+      var row = document.createElement('div');
+      row.className = 'led-scene-row';
+
+      var head = document.createElement('div');
+      head.className = 'led-scene-head';
+
+      var titleWrap = document.createElement('div');
+      titleWrap.className = 'led-scene-title';
+
+      var rank = document.createElement('span');
+      rank.className = 'led-rank';
+      rank.textContent = '#' + (idx + 1);
+      titleWrap.appendChild(rank);
+
+      var lbl = document.createElement('label');
+      lbl.className = 'check';
+      var chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!rule.enabled;
+      chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+      var sp = document.createElement('span');
+      sp.textContent = customObj ? customObj.name : (LED_SCENE_LABELS[key] || key);
+      lbl.appendChild(chk);
+      lbl.appendChild(sp);
+      titleWrap.appendChild(lbl);
+
+      if (customObj) {
+        var ctag = document.createElement('span');
+        ctag.className = 'led-cond-tag';
+        ctag.textContent = ledCustomCondSummary(customObj);
+        titleWrap.appendChild(ctag);
+      }
+      head.appendChild(titleWrap);
+
+      var btns = document.createElement('div');
+      btns.className = 'led-order-btns';
+
+      var upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = 'btn';
+      upBtn.textContent = '↑';
+      upBtn.title = '提高优先级';
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener('click', function () {
+        if (idx <= 0) return;
+        var tmp = rules.scene_order[idx - 1];
+        rules.scene_order[idx - 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(upBtn);
+
+      var dnBtn = document.createElement('button');
+      dnBtn.type = 'button';
+      dnBtn.className = 'btn';
+      dnBtn.textContent = '↓';
+      dnBtn.title = '降低优先级';
+      dnBtn.disabled = idx === rules.scene_order.length - 1;
+      dnBtn.addEventListener('click', function () {
+        if (idx >= rules.scene_order.length - 1) return;
+        var tmp = rules.scene_order[idx + 1];
+        rules.scene_order[idx + 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(dnBtn);
+
+      if (customObj) {
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn danger';
+        delBtn.textContent = '×';
+        delBtn.title = '删除自定义场景';
+        delBtn.addEventListener('click', function () {
+          rules.custom_scenes = rules.custom_scenes.filter(function (c) { return c.id !== customObj.id; });
+          rules.scene_order = rules.scene_order.filter(function (k) { return k !== customObj.id; });
+          renderLedCard();
+        });
+        btns.appendChild(delBtn);
+      }
+
+      head.appendChild(btns);
+      row.appendChild(head);
+
+      var slotsWrap = document.createElement('div');
+      slotsWrap.className = 'led-scene-slots';
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'work', 'led-dot-green', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
+      row.appendChild(slotsWrap);
+      table.appendChild(row);
     });
   }
 
@@ -12293,6 +12522,7 @@
     var prof = ledActiveProfile();
     if (prof && prof.rules) {
       if ($('webLedSuppressCharge')) prof.rules.suppress_low_battery_while_charging = $('webLedSuppressCharge').checked;
+      if ($('webLedSuppressOrangeGame')) prof.rules.suppress_orange_in_game = $('webLedSuppressOrangeGame').checked;
       if ($('webLedLow1')) prof.rules.low_bat_1_pct = parseInt($('webLedLow1').value, 10) || 20;
       if ($('webLedLow2')) prof.rules.low_bat_2_pct = parseInt($('webLedLow2').value, 10) || 10;
       if ($('webLedLow3')) prof.rules.low_bat_3_pct = parseInt($('webLedLow3').value, 10) || 5;
@@ -12363,6 +12593,15 @@
       });
   }
 
+  function parseLedTimeMin(str) {
+    if (!str || str.indexOf(':') < 0) return null;
+    var parts = str.split(':');
+    var h = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return Math.min(23, Math.max(0, h)) * 60 + Math.min(59, Math.max(0, m));
+  }
+
   function bindLedEvents() {
     document.querySelectorAll('[data-led-tab]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -12375,6 +12614,64 @@
         });
       });
     });
+    document.querySelectorAll('[data-led-view]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!ledState.config) return;
+        ledState.config.rule_view_mode = btn.getAttribute('data-led-view') === 'by_scene' ? 'by_scene' : 'by_led';
+        renderLedCard();
+      });
+    });
+    if ($('webLedOpenCustom') && $('webLedCustomForm')) {
+      $('webLedOpenCustom').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = !$('webLedCustomForm').hidden;
+        if (!$('webLedCustomForm').hidden && $('webLedCustomName')) $('webLedCustomName').focus();
+      });
+    }
+    if ($('webLedCustomCancel') && $('webLedCustomForm')) {
+      $('webLedCustomCancel').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = true;
+      });
+    }
+    if ($('webLedCustomAdd')) {
+      $('webLedCustomAdd').addEventListener('click', function () {
+        var prof = ledActiveProfile();
+        if (!prof || !prof.rules) return;
+        var name = ($('webLedCustomName') && $('webLedCustomName').value || '').trim() || '自定义场景';
+        var stateVal = $('webLedCustomState') ? $('webLedCustomState').value : 'any';
+        var powerVal = $('webLedCustomPower') ? $('webLedCustomPower').value : 'any';
+        var bMinRaw = $('webLedCustomBatMin') ? $('webLedCustomBatMin').value.trim() : '';
+        var bMaxRaw = $('webLedCustomBatMax') ? $('webLedCustomBatMax').value.trim() : '';
+        var tStart = parseLedTimeMin($('webLedCustomTimeStart') ? $('webLedCustomTimeStart').value : '');
+        var tEnd = parseLedTimeMin($('webLedCustomTimeEnd') ? $('webLedCustomTimeEnd').value : '');
+        var id = 'custom_' + Date.now();
+        var item = {
+          id: id,
+          name: name,
+          enabled: true,
+          state: stateVal,
+          power: powerVal,
+          work: { action: 'keep' },
+          lowpwr: { action: 'keep' },
+          chg: { action: 'keep' },
+        };
+        if (bMinRaw !== '' && !isNaN(parseInt(bMinRaw, 10))) item.bat_min = Math.min(100, Math.max(0, parseInt(bMinRaw, 10)));
+        if (bMaxRaw !== '' && !isNaN(parseInt(bMaxRaw, 10))) item.bat_max = Math.min(100, Math.max(0, parseInt(bMaxRaw, 10)));
+        if (tStart != null && tEnd != null) {
+          item.time_start_min = tStart;
+          item.time_end_min = tEnd;
+        }
+        ledEnsureOrder(prof.rules);
+        prof.rules.custom_scenes.push(item);
+        prof.rules.scene_order.unshift(id);
+        if ($('webLedCustomName')) $('webLedCustomName').value = '';
+        if ($('webLedCustomBatMin')) $('webLedCustomBatMin').value = '';
+        if ($('webLedCustomBatMax')) $('webLedCustomBatMax').value = '';
+        if ($('webLedCustomTimeStart')) $('webLedCustomTimeStart').value = '';
+        if ($('webLedCustomTimeEnd')) $('webLedCustomTimeEnd').value = '';
+        if ($('webLedCustomForm')) $('webLedCustomForm').hidden = true;
+        renderLedCard();
+      });
+    }
     if ($('webLedSave')) $('webLedSave').addEventListener('click', saveLedConfig);
     if ($('webLedReset')) {
       $('webLedReset').addEventListener('click', function () {
@@ -12440,14 +12737,14 @@
         renderLedCard();
       });
     }
-    if ($('webLedPrevWork') && $('webLedPrevWorkMs')) {
+    if ($('webLedPrevWork') && $('webLedPrevWorkMsWrap')) {
       $('webLedPrevWork').addEventListener('change', function () {
-        $('webLedPrevWorkMs').hidden = !ledActionSupportsPeriod($('webLedPrevWork').value);
+        $('webLedPrevWorkMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevWork').value);
       });
     }
-    if ($('webLedPrevLowpwr') && $('webLedPrevLowpwrMs')) {
+    if ($('webLedPrevLowpwr') && $('webLedPrevLowpwrMsWrap')) {
       $('webLedPrevLowpwr').addEventListener('change', function () {
-        $('webLedPrevLowpwrMs').hidden = !ledActionSupportsPeriod($('webLedPrevLowpwr').value);
+        $('webLedPrevLowpwrMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevLowpwr').value);
       });
     }
     if ($('webLedPreviewRun')) $('webLedPreviewRun').addEventListener('click', function () { runLedPreview(false); });

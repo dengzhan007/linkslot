@@ -717,12 +717,12 @@
               <div class="led-preview-item">
                 <span class="led-dot led-dot-green"></span><b>绿</b>
                 <select id="webLedPrevWork"></select>
-                <input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" placeholder="ms" class="led-ms-input">
+                <span id="webLedPrevWorkMsWrap" class="led-ms-wrap"><input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
               </div>
               <div class="led-preview-item">
                 <span class="led-dot led-dot-red"></span><b>红</b>
                 <select id="webLedPrevLowpwr"></select>
-                <input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" placeholder="ms" class="led-ms-input" hidden>
+                <span id="webLedPrevLowpwrMsWrap" class="led-ms-wrap" hidden><input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
               </div>
               <div class="led-preview-item">
                 <span class="led-dot led-dot-orange"></span><b>橙</b>
@@ -733,17 +733,73 @@
         </div>
 
         <div class="led-panel" data-led-panel="rules" hidden>
+          <div class="led-rule-toolbar">
+            <div class="led-view-switch" role="tablist" aria-label="规则设置视图">
+              <button class="chip active" type="button" data-led-view="by_led">常规</button>
+              <button class="chip" type="button" data-led-view="by_scene">高级</button>
+            </div>
+            <button class="btn led-add-custom-btn" type="button" id="webLedOpenCustom" hidden>+ 自定义场景</button>
+          </div>
           <div class="led-bat-bar">
-            <label class="check">
-              <input id="webLedSuppressCharge" type="checkbox">
-              <span>充电时抑制低电量红灯</span>
-            </label>
+            <div class="led-toggle-row">
+              <label class="check">
+                <input id="webLedSuppressCharge" type="checkbox">
+                <span>充电时抑制低电量红灯</span>
+              </label>
+              <label class="check">
+                <input id="webLedSuppressOrangeGame" type="checkbox">
+                <span>游戏中熄灭橙灯</span>
+              </label>
+            </div>
             <div class="led-thresholds">
               <label>1档≤<input id="webLedLow1" type="number" min="1" max="99" value="20" class="led-pct-input">%</label>
               <label>2档≤<input id="webLedLow2" type="number" min="1" max="99" value="10" class="led-pct-input">%</label>
               <label>3档≤<input id="webLedLow3" type="number" min="1" max="99" value="5" class="led-pct-input">%</label>
             </div>
           </div>
+          <div id="webLedCustomForm" class="led-custom-form" hidden>
+            <div class="led-custom-row">
+              <input id="webLedCustomName" type="text" maxlength="32" placeholder="场景名称（如：游戏中充电、深夜静默）">
+            </div>
+            <div class="led-custom-grid">
+              <label>画面
+                <select id="webLedCustomState">
+                  <option value="any">任意</option>
+                  <option value="shelf">货架主界面</option>
+                  <option value="in_game">游戏中</option>
+                  <option value="quick_menu">快捷菜单</option>
+                  <option value="sleep">休眠待机</option>
+                </select>
+              </label>
+              <label>电源
+                <select id="webLedCustomPower">
+                  <option value="any">任意</option>
+                  <option value="charging">充电中</option>
+                  <option value="discharging">未充电</option>
+                  <option value="full">已充满</option>
+                </select>
+              </label>
+              <label>电量%
+                <span class="led-range-inputs">
+                  <input id="webLedCustomBatMin" type="number" min="0" max="100" placeholder="最低" class="led-pct-input">
+                  <span>–</span>
+                  <input id="webLedCustomBatMax" type="number" min="0" max="100" placeholder="最高" class="led-pct-input">
+                </span>
+              </label>
+              <label>时段
+                <span class="led-range-inputs">
+                  <input id="webLedCustomTimeStart" type="time">
+                  <span>–</span>
+                  <input id="webLedCustomTimeEnd" type="time">
+                </span>
+              </label>
+            </div>
+            <div class="led-mini-actions" style="margin-top:6px">
+              <button class="btn primary" type="button" id="webLedCustomAdd">添加到顶部</button>
+              <button class="btn" type="button" id="webLedCustomCancel">取消</button>
+            </div>
+          </div>
+          <p class="led-rule-hint" id="webLedRuleHint"></p>
           <div id="webLedSceneTable" class="led-scene-table"></div>
         </div>
 
