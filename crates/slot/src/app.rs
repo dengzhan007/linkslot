@@ -2741,6 +2741,7 @@ pub struct App {
     undo_face: Option<TexId>,
     clock_faces: Option<(TexId, TexId)>,
     quick_menu_faces: Option<QuickMenuFaces>,
+    quick_title_override: Option<(TexId, u32, u32)>,
     /// Faces for the chords drawn on the mapping rows.
     quick_chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
     /// 机种 names for the 按键映射 page's chip: default first, then
@@ -3749,6 +3750,7 @@ impl App {
             undo_face: None,
             clock_faces: None,
             quick_menu_faces: None,
+            quick_title_override: None,
             quick_chord_values: Vec::new(),
             quick_platform_faces: Vec::new(),
             quick_clock_faces: None,
@@ -7123,7 +7125,9 @@ impl App {
             page: ControllerPage::List,
             selected: 0,
             offset: 0,
-            note: None,
+            note: Some(
+                slot_i18n::t(self.language, "device.quick.controllers.hint").to_string(),
+            ),
         });
     }
 
@@ -7695,7 +7699,6 @@ impl App {
             }),
             // 手柄: the page opens P1–P4 assignment and per-pad maps.
             QuickRow::Controllers => Some(QuickValue::Controllers),
-            QuickRow::ButtonLayout => None,
             QuickRow::Turbo => Some(QuickValue::flag(
                 !self.state.button_layout.uses_xy() && self.state.any_turbo(),
             )),
@@ -7735,6 +7738,37 @@ impl App {
 
     pub fn set_quick_menu_faces(&mut self, faces: QuickMenuFaces) {
         self.quick_menu_faces = Some(faces);
+    }
+
+    pub fn set_quick_title_override(&mut self, title: Option<(TexId, u32, u32)>) {
+        self.quick_title_override = title;
+    }
+
+    /// The runtime title for a mapping page scoped to one external controller.
+    /// The built-in mapping page keeps its static title.
+    pub fn controller_mapping_title(&self) -> Option<String> {
+        if let Phase::QuickMenu { row } = self.phase {
+            if !QuickRow::CONTROLS.contains(&row) && !QuickRow::CONTROL_PLATFORMS.contains(&row) {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        let id = self.control_target.as_ref()?;
+        if id.is_builtin() {
+            return None;
+        }
+        let profile = self.controllers.as_ref()?.get(id)?;
+        let mut name: String = profile.name.chars().take(28).collect();
+        if profile.name.chars().count() > 28 {
+            name.push('…');
+        }
+        Some(format!(
+            "{} · {} · {}",
+            name,
+            profile.player.label(),
+            slot_i18n::t(self.language, "device.quick.controllers.mapping")
+        ))
     }
 
     pub fn set_quick_special_values(
@@ -15687,14 +15721,6 @@ impl App {
             };
             return;
         }
-        // 按键映射: edits the built-in pad's own profile now, through the same
-        // 机种 → mapping pages a controller uses.
-        if row == QuickRow::ButtonLayout {
-            return self.begin_controller_mapping(
-                ControllerId::builtin(),
-                ControlOrigin::Settings,
-            );
-        }
         match row {
             QuickRow::Controllers => self.open_controllers(),
             // Handled above: they open the mapping page for their platform.
@@ -15774,7 +15800,6 @@ impl App {
             | QuickRow::Game
             | QuickRow::ShelfKeys
             | QuickRow::ShortcutMap
-            | QuickRow::ButtonLayout
             | QuickRow::ButtonSettings
             | QuickRow::Turbo
             | QuickRow::SystemSettings
@@ -18431,7 +18456,6 @@ impl App {
             }
             QuickRow::RomTitle => s.show_rom_title = !s.show_rom_title,
             QuickRow::LidTimeout => { let choices=[3,10,30,0]; let i=choices.iter().position(|v|*v==s.lid_minutes).unwrap_or(0); s.lid_minutes=choices[(i+if right {1}else{3})%4]; },
-            QuickRow::ButtonLayout => {}
             // Handled before the state borrow: the layout is per-profile now.
             QuickRow::ControlPreset => {}
             // 连发现在是子页面里的逐机种开关；这一行只负责打开页面。
@@ -19982,6 +20006,7 @@ impl App {
             Phase::QuickMenu { row } => {
                 QuickMenu {
                     row: *row,
+                    title_override: self.quick_title_override,
                     values: QuickRow::ALL.map(|r| self.quick_value(r)),
                     clock: self.quick_clock_faces,
                     fc_mask_value: self.fc_mask_value,
@@ -32065,15 +32090,16 @@ mod controller_page_tests {
         assert!(!app.take_controllers_reload(), "opening the page wrote a profile");
     }
 
-    /// 设置 (main page) → 手柄: the row was appended to the top page, and B
-    /// closes the overlay back onto 设置 without leaving the quick menu.
+    /// 设置 → 按键与手柄 → 手柄管理: the row lives inside the input page now,
+    /// and B closes the overlay back onto that page.
     #[test]
     fn the_main_settings_page_opens_the_controller_page() {
         let (_d, mut app) = app_with_two_pads();
         app.open_quick_menu();
-        for _ in 0..QuickRow::Controllers.position() {
+        for _ in 0..QuickRow::ButtonSettings.position() {
             press(&mut app, Btn::Down);
         }
+        press(&mut app, Btn::A);
         assert_eq!(app.quick_menu(), Some(QuickRow::Controllers));
         press(&mut app, Btn::A);
         assert!(app.controllers_ui.is_some(), "A did not open 手柄");
@@ -32082,7 +32108,7 @@ mod controller_page_tests {
         assert_eq!(
             app.quick_menu(),
             Some(QuickRow::Controllers),
-            "B did not close back onto 设置"
+            "B did not close back onto 按键与手柄"
         );
     }
 
@@ -32101,6 +32127,35 @@ mod controller_page_tests {
             .map(|option| option.label)
             .collect();
         assert_eq!(labels, ["未分配", "P1", "P2", "P3", "P4"]);
+    }
+
+    #[test]
+    fn the_mapping_title_names_the_selected_controller_and_slot() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_controllers();
+        assert!(
+            app.controllers_ui
+                .as_ref()
+                .and_then(|ui| ui.note.as_deref())
+                .is_some_and(|note| note.contains("P1")),
+            "the controller list lost its mapping hint"
+        );
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A); // assignment page
+        app.controllers_ui.as_mut().unwrap().selected = 5;
+        press(&mut app, Btn::A); // 按键映射
+        assert_eq!(app.control_target, Some(pad_a()));
+        assert_eq!(
+            app.controller_mapping_title().as_deref(),
+            Some("Pad A · P2 · 按键映射")
+        );
+
+        // The built-in page keeps its static title.
+        app.controllers_ui = None;
+        app.open_controllers();
+        press(&mut app, Btn::A);
+        assert_eq!(app.control_target, Some(ControllerId::builtin()));
+        assert!(app.controller_mapping_title().is_none());
     }
 
     /// The rows another external reserves are greyed and the write is refused:
@@ -32226,11 +32281,9 @@ mod controller_page_tests {
         let b_before = profile_file(dir.path(), &pad_b(), "controls.txt");
         let builtin_before = profile_file(dir.path(), &ControllerId::builtin(), "controls.txt");
 
-        // 按键与快捷键 → 按键映射 (the old entry) now edits the built-in profile.
-        app.phase = Phase::QuickMenu {
-            row: QuickRow::ButtonLayout,
-        };
-        app.open_quick_row(QuickRow::ButtonLayout);
+        // 按键与手柄 → 手柄管理 → 内置手柄 edits the built-in profile.
+        app.open_controllers();
+        press(&mut app, Btn::A);
         assert_eq!(app.control_target, Some(ControllerId::builtin()));
         press(&mut app, Btn::A); // fallback platform → mapping page
         app.begin_control_capture(QuickRow::ControlA, GameButton::A);
@@ -32293,7 +32346,7 @@ mod control_platform_tests {
     fn a_platform_row_opens_the_mapping_page_for_that_platform() {
         let mut app = App::new(Vec::new());
         app.phase = Phase::QuickMenu {
-            row: QuickRow::ButtonLayout,
+            row: QuickRow::Controllers,
         };
         app.open_quick_row(QuickRow::ControlPlatformGba);
         assert_eq!(app.controls_platform, Some(Platform::Gba));

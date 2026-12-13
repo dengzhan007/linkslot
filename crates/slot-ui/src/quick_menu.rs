@@ -143,7 +143,6 @@ pub enum QuickRow {
     Turbo,
     Rewind,
     GbPalettes,
-    ButtonLayout,
     RomTitle,
     FallbackCover,
     LidTimeout,
@@ -296,7 +295,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 122] = [
+    pub const ALL: [QuickRow; 121] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -322,7 +321,6 @@ impl QuickRow {
         QuickRow::Turbo,
         QuickRow::Rewind,
         QuickRow::GbPalettes,
-        QuickRow::ButtonLayout,
         QuickRow::RomTitle,
         QuickRow::FallbackCover,
         QuickRow::LidTimeout,
@@ -415,16 +413,13 @@ impl QuickRow {
         QuickRow::Controllers,
     ];
 
-    pub const MAIN: [QuickRow; 7] = [
+    pub const MAIN: [QuickRow; 6] = [
         QuickRow::Screen,
         QuickRow::Shelf,
         QuickRow::Game,
         QuickRow::ButtonSettings,
         QuickRow::Network,
         QuickRow::SystemSettings,
-        // 手柄 sits on the top settings page so a pad can be found without
-        // going through the keyboard settings first.
-        QuickRow::Controllers,
     ];
 
     pub const DISPLAY: [QuickRow; 5] = [
@@ -470,9 +465,9 @@ impl QuickRow {
     pub const SHELF_LOOK: [QuickRow; 2] = [QuickRow::RomTitle, QuickRow::Recents];
 
     pub const BUTTON_SETTINGS: [QuickRow; 4] = [
+        QuickRow::Controllers,
         QuickRow::Shortcuts,
         QuickRow::ShortcutMap,
-        QuickRow::ButtonLayout,
         // Turbo is a pad mapping switch, so it lives with the pad remap.
         QuickRow::Turbo,
     ];
@@ -676,10 +671,10 @@ impl QuickRow {
             | QuickRow::CartTransfer
             | QuickRow::HotspotBand
             | QuickRow::SplitLink => &QuickRow::NETWORK,
-            // 按键: shortcuts, the mapping page and the pad remap live together.
-            QuickRow::Shortcuts
+            // 按键与手柄: controller management, shortcuts and turbo live together.
+            QuickRow::Controllers
+            | QuickRow::Shortcuts
             | QuickRow::ShortcutMap
-            | QuickRow::ButtonLayout
             | QuickRow::Turbo => &QuickRow::BUTTON_SETTINGS,
             QuickRow::DateTime
             | QuickRow::Language
@@ -763,7 +758,7 @@ impl QuickRow {
             QuickRow::RomTitle => 6,
             QuickRow::ShelfPrev => 7,
             QuickRow::FastForward => 8,
-            QuickRow::Shortcuts => 9,
+            QuickRow::Controllers | QuickRow::Shortcuts => 9,
             QuickRow::ShortcutSaveState => 10,
             QuickRow::ControlUp => 11,
             QuickRow::Wifi => 12,
@@ -849,7 +844,7 @@ impl QuickRow {
             | QuickRow::TurboGbc
             | QuickRow::TurboFc => MenuIcon::Turbo,
             QuickRow::Rewind | QuickRow::ShortcutRewind => MenuIcon::Rewind,
-            QuickRow::ButtonLayout | QuickRow::ControlPreset => MenuIcon::Layout,
+            QuickRow::ControlPreset => MenuIcon::Layout,
             QuickRow::RomTitle => MenuIcon::Text,
             QuickRow::FallbackCover | QuickRow::ShelfLook => MenuIcon::Cover,
             QuickRow::LidTimeout => MenuIcon::Calendar,
@@ -985,7 +980,6 @@ impl QuickRow {
             QuickRow::TurboFc => "device.quick.label.control_platform_fc",
             QuickRow::Rewind => "device.quick.label.rewind",
             QuickRow::GbPalettes => "device.quick.label.gb_palettes",
-            QuickRow::ButtonLayout => "device.quick.label.button_layout",
             QuickRow::Controllers => "device.quick.label.controllers",
             QuickRow::RomTitle => "device.quick.label.rom_title",
             QuickRow::FallbackCover => "device.quick.label.fallback_cover",
@@ -1100,7 +1094,6 @@ impl QuickRow {
                 | QuickRow::SaveSettings
                 | QuickRow::ShelfKeys
                 | QuickRow::ShortcutMap
-                | QuickRow::ButtonLayout
                 | QuickRow::Wifi
                 | QuickRow::Bluetooth
                 | QuickRow::Web
@@ -1150,7 +1143,7 @@ impl QuickRow {
             | QuickRow::SaveGbc => Some(QuickRow::SaveSettings),
             QuickRow::Shortcuts
             | QuickRow::ShortcutMap
-            | QuickRow::ButtonLayout
+            | QuickRow::Controllers
             | QuickRow::Turbo => Some(QuickRow::ButtonSettings),
             QuickRow::TurboGba
             | QuickRow::TurboGb
@@ -1194,7 +1187,7 @@ impl QuickRow {
             | QuickRow::ControlPlatformSfc
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
-            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::ButtonLayout),
+            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::Controllers),
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
@@ -1238,7 +1231,6 @@ impl QuickRow {
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
             QuickRow::ShelfKeys => Some(QuickRow::SHELF_KEYS[0]),
             QuickRow::ShortcutMap => Some(QuickRow::SHORTCUTS[0]),
-            QuickRow::ButtonLayout => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
             QuickRow::Turbo => Some(QuickRow::TURBO_PLATFORMS[0]),
@@ -1814,6 +1806,12 @@ pub fn quick_title_face(index: usize, lang: Language) -> UndoFace {
     )
 }
 
+/// A page title built from runtime text, used when the page is scoped to one
+/// controller (`Xbox Wireless Controller · P2 · 按键映射`).
+pub fn quick_title_text_face(text: &str) -> UndoFace {
+    quick_text_face_at(text, switch_style::ink(), 30.0, 18.0, TITLE_H)
+}
+
 /// Right-aligned page coordinate, e.g. `03 / 12` (current page / total pages).
 /// The page name already sits on the left of the header, so the right side is
 /// just a language-neutral position marker.
@@ -1978,6 +1976,9 @@ pub struct QuickMenuFaces {
 
 pub struct QuickMenu<'a> {
     pub row: QuickRow,
+    /// Runtime header that replaces the static page title, used by the
+    /// per-controller mapping pages.
+    pub title_override: Option<(TexId, u32, u32)>,
     pub values: [Option<QuickValue>; QuickRow::ALL.len()],
     /// 这一行在当前卡上不可用（灰色、没有值、按了只给提示）。
     /// GB 色板是第一个用例：CGB 增强卡跑在 CGB 模式，DMG 色板无效。
@@ -2027,11 +2028,16 @@ impl QuickMenu<'_> {
             return;
         };
         let page = self.row.page_index();
-        if let Some(&(tex, w, h)) = faces.titles.get(page) {
+        if let Some((tex, w, h)) = self
+            .title_override
+            .or_else(|| faces.titles.get(page).copied())
+        {
             push(out, tex, 14.0, 44.0, w, h);
         }
         if let Some((chip_tex, chip_w, chip_h)) = self.platform_chip {
-            let (_, title_w, _) = faces.titles[page];
+            let title_w = self
+                .title_override
+                .map_or(faces.titles[page].1, |(_, w, _)| w);
             push(
                 out,
                 chip_tex,
@@ -2286,11 +2292,9 @@ mod tests {
     }
 
     #[test]
-    fn the_main_page_keeps_six_rows_visible_and_scrolls_to_手柄() {
+    fn the_main_page_keeps_all_six_rows_visible() {
         assert_eq!(page_window(&QuickRow::MAIN, 5), (0, 6));
-        // 手柄 was appended as the seventh top-level row, so the window slides
-        // one row when the selection reaches it.
-        assert_eq!(page_window(&QuickRow::MAIN, 6), (1, 6));
+        assert_eq!(QuickRow::MAIN.len(), 6);
         // 主题 and 竖屏方向 live under 画面 too, and the page must still fit.
         assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 5));
     }

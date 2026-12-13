@@ -17,7 +17,8 @@ use slot_ui::{
     large_word_face, menu_face,
     photo_face, quick_background_face, quick_caret_face_state, quick_card_face, quick_icon_face,
     quick_label_face_state,
-    quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face, quick_value_face,
+    quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
+    quick_title_text_face, quick_value_face,
     rebuild_count_face, rebuild_title_face,
     set_clock_hint_face, socket_face, status_face, title_face, toast_face,
     wallpaper_face,
@@ -179,6 +180,8 @@ pub struct Frontend {
     shelf_title_shown: Option<(String, bool)>,
     quick_special_open: bool,
     quick_special_key: Option<(slot_i18n::Language, usize, String)>,
+    quick_title_tex: Option<TexId>,
+    quick_title_key: Option<(slot_i18n::Language, String)>,
     quick_mods_texs: [Option<TexId>; 2],
     /// Chords drawn on the mapping rows: one texture pair per row.
     quick_chord_texs: Vec<[Option<TexId>; 2]>,
@@ -466,6 +469,7 @@ impl Frontend {
             nav_title: None, nav_title_shown: String::new(),
             shelf_title_tex: None, shelf_title_shown: None,
             quick_special_open: false, quick_special_key: None,
+            quick_title_tex: None, quick_title_key: None,
             quick_mods_texs: [None; 2], quick_version_texs: [None; 2],
             quick_chord_texs: Vec::new(), quick_chord_key: None,
             folder_tex: None, folder_shown: None,
@@ -899,6 +903,26 @@ impl Frontend {
             .set_quick_special_values(mods_faces, version_faces);
         self.quick_special_open = true;
         self.quick_special_key = Some(key);
+    }
+
+    fn sync_quick_title(&mut self, compositor: &mut Compositor) {
+        let app = self.session.app();
+        let lang = app.language();
+        let title = app.controller_mapping_title();
+        let key = (lang, title.clone().unwrap_or_default());
+        if self.quick_title_key.as_ref() == Some(&key) {
+            return;
+        }
+        let face = title.map(|title| {
+            let face = quick_title_text_face(&title);
+            let size = (face.w, face.h);
+            let tex = upload(compositor, &mut self.quick_title_tex, face);
+            (tex, size.0, size.1)
+        });
+        self.session
+            .app_mut()
+            .set_quick_title_override(face);
+        self.quick_title_key = Some(key);
     }
 
     fn sync_front_deck(&mut self, compositor: &mut Compositor) {
@@ -3250,6 +3274,7 @@ impl Frontend {
         let lang = self.session.app().language();
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
+        self.sync_quick_title(compositor);
         self.sync_quick_chords(compositor);
         // A TATE core (FBNeo) names its turn while loading; publish it before the
         // canvas/picture rects below are derived from it.

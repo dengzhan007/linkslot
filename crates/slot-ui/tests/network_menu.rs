@@ -75,10 +75,9 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "画面",
             "主界面",
             "游戏",
-            "按键与快捷键",
+            "按键与手柄",
             "网络",
             "系统",
-            "手柄",
         ]
     );
     assert_eq!(
@@ -186,8 +185,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     // Moving around the main menu and the network page stays inside the page.
     assert_eq!(QuickRow::Network.up(), QuickRow::ButtonSettings);
     assert_eq!(QuickRow::Network.down(), QuickRow::SystemSettings);
-    assert_eq!(QuickRow::SystemSettings.down(), QuickRow::Controllers);
-    assert_eq!(QuickRow::Controllers.down(), QuickRow::Screen);
+    assert_eq!(QuickRow::SystemSettings.down(), QuickRow::Screen);
     assert_eq!(QuickRow::Shelf.up(), QuickRow::Screen);
     assert_eq!(QuickRow::Shelf.down(), QuickRow::Game);
     assert_eq!(QuickRow::Wifi.down(), QuickRow::Bluetooth);
