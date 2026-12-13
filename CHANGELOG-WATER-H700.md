@@ -30,6 +30,7 @@
   * 将不依赖 `/dev/fb0` 与 OpenGL 的 `DevicePlatform::new`、`Frontend::boot_with`（Session/App 初始化与贴图工作线程）及 `DeviceInput::open` 提前至 `wait_video_done()` / `open_surface()` 之前，与 EGL `dlopen` 及 GBA BIOS 开机动画并发执行，缩短动画结束或静态开机后的进货架/Fast-Resume 等待。
   * 新增只读面板分辨率探测 `FbdevSurface::probe_panel_size()` 与纯 CPU 贴图预烘焙 `Frontend::prebake_boot_faces()`：在非 Fast-Resume 路径等待开机动画期间提前完成纸纹解码、HUD 图标与各平台卡带阴影光栅化、书架底纹/暗角生成以及壁纸选图与 PNG 解码，`open_surface()` 建好 GL 后 `upload_boot_faces()` 直接复用已烘焙 RGBA 缓冲区上传纹理（若实际画布尺寸不一致则自动回退现烤）。
   * 新增 Fast-Resume 动画期并发预热 `Frontend::prestart_fast_resume()` / `Session::prestart_fast_resume()`：在 `wait_video_done()` 前开启 `driven` 模式并提前拉起核心加载、ROM 解压与 `resume.state` 恢复（加载完成后停在 0 帧等待主循环步进，不抢声音不丢帧）；同时将 Fast-Resume 的延迟后台任务（字体/bootlogo/logsync）严格延后至 `first game frame` 真正出图后触发，避免与 ROM 解压争抢 I/O 与 CPU。
+  * 消除 Fast-Resume 开机动画尾帧到游戏画面之间的黑屏闪烁：在 `prestart_fast_resume()` 前提前拉满 CPU（`Max`）加速 ROM 解压，并在 `fast_resume && boot_intro_active` 尚未吐出首帧游戏画面前暂缓 `surface.swap()`（带 3 秒兜底超时），让屏幕停留在白色 BIOS 尾帧直到游戏首帧直接上屏。
 
 ---
 

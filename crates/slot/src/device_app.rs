@@ -170,6 +170,7 @@ pub fn run() {
     };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
     if fast_resume {
+        frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
     } else {
@@ -265,6 +266,7 @@ pub fn run() {
     let mut full_font_ready = false;
     let mut pending_fast_resume_faces = fast_resume;
     let mut pending_font_changed = false;
+    let fast_resume_wait_start = Instant::now();
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -329,6 +331,19 @@ pub fn run() {
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
+        }
+        // On Fast-Resume after a boot animation, keep the final BIOS frame on
+        // /dev/fb0 instead of swapping an empty black frame while the emulator
+        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        let hold_black_swap = !ui_frame
+            && fast_resume
+            && boot_intro_active
+            && !game_marked
+            && (frontend.app().is_inserting() || gameplay_unobstructed)
+            && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+        if hold_black_swap {
+            std::thread::sleep(Duration::from_millis(8));
+            continue;
         }
         frontend.render(&mut compositor, window);
         if first_render {
