@@ -358,6 +358,22 @@ pub(super) fn front_template(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/rom/front/default?rom=...` — the cartridge exactly as the shelf
+/// draws it with no custom front: the default shell plus its own cover (or the
+/// generated label).  The Web front list shows it as a read-only card so the
+/// player can see what "default" actually looks like.
+pub(super) fn front_default(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let entry = find(shared, request)?;
+        let mut cart = entry.cart.clone();
+        cart.front = None;
+        let face = slot_ui::cart_face(&cart);
+        let png = encode_png(&face.rgba, face.w, face.h)?;
+        Ok(Response::new(200, "image/png", png).with_header("Cache-Control", "no-store"))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `GET /api/rom/fronts/index` — front names grouped by GBA game stem.
 ///
 /// The cover mod needs one cheap round trip to hide already-imported fronts;

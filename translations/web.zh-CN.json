@@ -863,6 +863,8 @@
     "web.rom.frontHint": "最多 5 张；上传后会被裁成当前平台的固定前盖尺寸，空白处保持透明。",
     "web.rom.frontAdd": "上传前盖",
     "web.rom.frontNone": "还没有自定义前盖，当前使用默认外观。",
+    "web.rom.frontDefault": "默认外壳",
+    "web.rom.frontDefaultNote": "原厂外观，不可编辑",
     "web.rom.frontNamePrompt": "输入前盖名称",
     "web.rom.frontModel": "前盖适用模型",
     "web.rom.frontModelAny": "通用",

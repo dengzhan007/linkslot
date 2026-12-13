@@ -773,6 +773,27 @@ fn front_template_exposes_the_real_cart_shape() {
 }
 
 #[test]
+fn the_default_front_endpoint_draws_the_cart_as_shipped() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let response = get(
+        &shared,
+        "/api/rom/front/default",
+        &rom_query("Games/FC/Test.nes"),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response.content_type, "image/png");
+    let decoder = png::Decoder::new(response.body.as_slice());
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        slot_ui::front_size(slot_store::Platform::Fc, slot_store::CartModel::Famicom)
+    );
+}
+
+#[test]
 fn adds_an_sfc_rom_to_the_chosen_platform() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());

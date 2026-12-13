@@ -863,6 +863,8 @@
     "web.rom.frontHint": "Up to 5; uploads are fitted to the platform front size and keep transparent margins.",
     "web.rom.frontAdd": "Upload front",
     "web.rom.frontNone": "No custom fronts yet; the default look is in use.",
+    "web.rom.frontDefault": "Default shell",
+    "web.rom.frontDefaultNote": "Factory look; not editable",
     "web.rom.frontNamePrompt": "Enter a name for the front",
     "web.rom.frontModel": "Front model",
     "web.rom.frontModelAny": "Any",

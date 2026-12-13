@@ -99,6 +99,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/rom/fronts/index", super::roms::fronts_index),
     route!(Get, "/api/rom/front", super::roms::front_get),
     route!(Get, "/api/rom/front/template", super::roms::front_template),
+    route!(Get, "/api/rom/front/default", super::roms::front_default),
     route!(Post, "/api/rom/fronts", super::roms::front_put),
     route!(Put, "/api/rom/fronts/select", super::roms::front_select),
     route!(Post, "/api/rom/fronts/delete", super::roms::front_delete),

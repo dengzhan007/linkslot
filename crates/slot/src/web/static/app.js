@@ -2112,6 +2112,29 @@
         state.frontCountRom = game.rom;
         frontQuickUpdateCount();
         frontQuickRefreshPreview(game);
+        // The default shell is always the first card: it is what the device
+        // draws when no custom front is selected.  It is display-only — no
+        // edit/select/more buttons, so it cannot be operated.  A face kept for
+        // another model does not count as "in use" here.
+        var selectedVisible = !!data.selected && faces.some(function (face) {
+          return face.id === data.selected;
+        });
+        var defaultCard = document.createElement('div');
+        defaultCard.className = 'front-card front-default' + (selectedVisible ? '' : ' selected');
+        var defaultImage = document.createElement('img');
+        defaultImage.src = '/api/rom/front/default?rom=' + encodePath(game.rom);
+        defaultImage.alt = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultImage);
+        var defaultName = document.createElement('strong');
+        defaultName.textContent = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultName);
+        var defaultNote = document.createElement('span');
+        defaultNote.className = 'muted small';
+        defaultNote.textContent = selectedVisible
+          ? t('web.rom.frontDefaultNote')
+          : t('web.rom.frontSelected');
+        defaultCard.appendChild(defaultNote);
+        box.appendChild(defaultCard);
         if (!faces.length) {
           var empty = document.createElement('p');
           empty.className = 'hint';
