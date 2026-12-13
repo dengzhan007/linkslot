@@ -865,6 +865,7 @@
     "web.rom.frontNone": "还没有自定义前盖，当前使用默认外观。",
     "web.rom.frontDefault": "默认外壳",
     "web.rom.frontDefaultNote": "原厂外观，不可编辑",
+    "web.rom.frontDefaultUsed": "已切换回默认外观",
     "web.rom.frontNamePrompt": "输入前盖名称",
     "web.rom.frontModel": "前盖适用模型",
     "web.rom.frontModelAny": "通用",

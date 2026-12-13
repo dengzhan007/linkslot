@@ -2134,6 +2134,21 @@
           ? t('web.rom.frontDefaultNote')
           : t('web.rom.frontSelected');
         defaultCard.appendChild(defaultNote);
+        if (selectedVisible) {
+          // Switching back to the default look is the one thing this card can
+          // do; it still has no edit/delete/more actions.
+          var defaultActions = document.createElement('div');
+          defaultActions.className = 'row-actions';
+          var useDefault = document.createElement('button');
+          useDefault.type = 'button';
+          useDefault.className = 'btn ghost small';
+          useDefault.textContent = t('web.rom.frontSelect');
+          useDefault.addEventListener('click', function () {
+            selectDefaultFront(game);
+          });
+          defaultActions.appendChild(useDefault);
+          defaultCard.appendChild(defaultActions);
+        }
         box.appendChild(defaultCard);
         if (!faces.length) {
           var empty = document.createElement('p');
@@ -2286,6 +2301,24 @@
       'PUT'
     )
       .then(function () {
+        loadFronts(game);
+        loadRoms();
+      })
+      .catch(function (error) {
+        showError(error, t('web.rom.frontUploadFailed'));
+      });
+  }
+
+  function selectDefaultFront(game) {
+    if (!isWritable()) {
+      toast(t('web.rom.frontReadonly'), 'warn');
+      return;
+    }
+    // No `id` asks the server to clear the custom front and fall back to the
+    // cartridge's own shell.
+    apiWrite('/api/rom/fronts/select?rom=' + encodePath(game.rom), {}, 'PUT')
+      .then(function () {
+        toast(t('web.rom.frontDefaultUsed'));
         loadFronts(game);
         loadRoms();
       })

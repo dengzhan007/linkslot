@@ -564,18 +564,35 @@ pub(super) fn front_put(shared: &Shared, request: &Request) -> Response {
 }
 
 /// `PUT /api/rom/fronts/select?rom=...&id=...`
+///
+/// Without `id` (or with `id=default` / `id=none`) the selection is cleared so
+/// the cartridge falls back to its default shell — that is how the Web front
+/// list's "默认外壳" card switches back.
 pub(super) fn front_select(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
         let entry = find(shared, request)?;
         let id = http::query_param(request, "id")
             .map_err(|error| Response::error(error.status, error.message))?
-            .ok_or_else(|| Response::error(400, "缺少 id 参数"))?;
+            .unwrap_or_default();
+        if id.is_empty() || id == "default" || id == "none" {
+            clear_front(shared, &entry)?;
+            shared.touch_library_changed();
+            return Ok(Response::json(200, json!({ "ok": true, "id": Value::Null })));
+        }
         select_front(shared, &entry, &id)?;
         shared.touch_library_changed();
         Ok(Response::json(200, json!({ "ok": true, "id": id })))
     })();
     handled.unwrap_or_else(|response| response)
+}
+
+fn clear_front(shared: &Shared, entry: &Entry) -> Result<(), Response> {
+    slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
+        meta.extra.remove("front_face");
+    })
+    .map_err(|e| Response::error(500, format!("更新前盖选择失败：{e}")))?;
+    Ok(())
 }
 
 /// `DELETE /api/rom/fronts?rom=...&id=...`

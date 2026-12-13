@@ -635,6 +635,48 @@ fn fronts_can_be_uploaded_selected_and_deleted() {
 }
 
 #[test]
+fn the_default_front_can_be_switched_back_on() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let png = png_bytes(4, 4, [90, 20, 30, 255]);
+    let rom = "Games/FC/Test.nes";
+    let uploaded = post_bytes(
+        &shared,
+        "/api/rom/fronts",
+        &format!("{}&name=One&model=any", rom_query(rom)),
+        &png,
+        true,
+    );
+    assert_eq!(uploaded.status, 200, "{}", body_text(&uploaded));
+    let id = body_json(&uploaded)["id"].as_str().unwrap().to_string();
+    let selected = put(
+        &shared,
+        "/api/rom/fronts/select",
+        &format!("{}&id={id}", rom_query(rom)),
+        b"",
+        true,
+    );
+    assert_eq!(selected.status, 200, "{}", body_text(&selected));
+
+    // No `id` (the Web "默认外壳" card) clears the selection and puts the
+    // cartridge back on its own shell.
+    let cleared = put(&shared, "/api/rom/fronts/select", &rom_query(rom), b"", true);
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert!(body_json(&cleared)["id"].is_null());
+    let list = response_json(&get(&shared, "/api/rom/fronts", &rom_query(rom)));
+    assert!(list["selected"].is_null());
+    let carts = slot_store::scan_quiet(root).unwrap();
+    assert!(
+        carts.iter().all(|cart| cart.front.is_none()),
+        "the old front is still applied after switching back to default"
+    );
+    // The front itself is not deleted by switching away.
+    assert_eq!(list["faces"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn front_projects_round_trip_with_revision_checks() {
     let dir = rom_fixture();
     let root = dir.path();
