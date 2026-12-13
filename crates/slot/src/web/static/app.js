@@ -12302,7 +12302,7 @@
     if (!cfg) return;
     var status = $('webLedStatus');
     if (status) status.textContent = '正在保存指示灯配置…';
-    api('/api/led', { method: 'POST', json: cfg })
+    apiWrite('/api/led', cfg)
       .then(function (data) {
         if (data && data.config) ledState.config = data.config;
         renderLedCard();
@@ -12321,7 +12321,7 @@
     renderLedCard();
     var status = $('webLedStatus');
     if (status) status.textContent = '正在切换模式…';
-    api('/api/led/mode', { method: 'POST', json: { profile_id: profileId } })
+    apiWrite('/api/led/mode', { profile_id: profileId })
       .then(function (data) {
         if (data && data.config) ledState.config = data.config;
         renderLedCard();
@@ -12351,7 +12351,7 @@
         action: $('webLedPrevChg') ? $('webLedPrevChg').value : 'keep',
       },
     };
-    api('/api/led/preview', { method: 'POST', json: payload })
+    apiWrite('/api/led/preview', payload)
       .then(function () {
         if (status) status.textContent = stop ? '已停止预览，恢复当前模式。' : '已发送 5 秒试灯预览到掌机。';
       })
