@@ -3487,6 +3487,47 @@ pub struct ServiceFaces {
     pub page: Option<(TexId, u32, u32)>,
 }
 
+/// Controller names like "Xbox Wireless Controller" are wider than the mapping
+/// page header can hold.  Keep the distinctive part, not a blind truncation.
+fn short_controller_title_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "xbox wireless controller" | "xbox controller" => "Xbox",
+        "dualsense wireless controller" | "dualsense" => "DualSense",
+        "dualshock 4" | "dualshock4" => "DualShock 4",
+        "switch pro controller" | "nintendo switch pro controller" => "Switch Pro",
+        "pro controller" => "Pro",
+        "wireless controller" => "Wireless",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+
+    let suffixes = [
+        " wireless controller",
+        " wireless gamepad",
+        " controller",
+        " gamepad",
+    ];
+    let mut base = trimmed;
+    for suffix in suffixes {
+        if lower.ends_with(suffix) {
+            base = trimmed[..trimmed.len() - suffix.len()].trim_end();
+            break;
+        }
+    }
+    if base.is_empty() {
+        base = trimmed;
+    }
+    let mut short: String = base.chars().take(16).collect();
+    if base.chars().count() > 16 {
+        short.push('…');
+    }
+    short
+}
+
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
@@ -7771,13 +7812,9 @@ impl App {
             return None;
         }
         let profile = self.controllers.as_ref()?.get(id)?;
-        let mut name: String = profile.name.chars().take(28).collect();
-        if profile.name.chars().count() > 28 {
-            name.push('…');
-        }
         Some(format!(
             "{} · {} · {}",
-            name,
+            short_controller_title_name(&profile.name),
             profile.player.label(),
             slot_i18n::t(self.language, "device.quick.controllers.mapping")
         ))
@@ -32249,6 +32286,31 @@ mod controller_page_tests {
         press(&mut app, Btn::A);
         assert_eq!(app.control_target, Some(ControllerId::builtin()));
         assert!(app.controller_mapping_title().is_none());
+    }
+
+    #[test]
+    fn mapping_titles_use_short_controller_names() {
+        assert_eq!(
+            short_controller_title_name("Xbox Wireless Controller"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("XBOX WIRELESS CONTROLLER"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("DualSense Wireless Controller"),
+            "DualSense"
+        );
+        assert_eq!(
+            short_controller_title_name("8BitDo Ultimate Wireless Controller"),
+            "8BitDo Ultimate"
+        );
+        assert_eq!(short_controller_title_name("Pad A"), "Pad A");
+        assert_eq!(
+            short_controller_title_name("ABCDEFGHIJKLMNOPQRST"),
+            "ABCDEFGHIJKLMNOP…"
+        );
     }
 
     /// The rows another external reserves are greyed and the write is refused:
