@@ -12258,9 +12258,12 @@
           return cell;
         }
 
-        row.appendChild(makeSlotCell('work', 'led-dot-green', LED_ACTIONS_GPIO, true));
-        row.appendChild(makeSlotCell('lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
-        row.appendChild(makeSlotCell('chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
+        var slotsWrap = document.createElement('div');
+        slotsWrap.className = 'led-scene-slots';
+        slotsWrap.appendChild(makeSlotCell('work', 'led-dot-green', LED_ACTIONS_GPIO, true));
+        slotsWrap.appendChild(makeSlotCell('lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
+        slotsWrap.appendChild(makeSlotCell('chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
+        row.appendChild(slotsWrap);
         table.appendChild(row);
       });
     });
@@ -12361,6 +12364,17 @@
   }
 
   function bindLedEvents() {
+    document.querySelectorAll('[data-led-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-led-tab');
+        document.querySelectorAll('[data-led-tab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-led-tab') === target);
+        });
+        document.querySelectorAll('[data-led-panel]').forEach(function (panel) {
+          panel.hidden = panel.getAttribute('data-led-panel') !== target;
+        });
+      });
+    });
     if ($('webLedSave')) $('webLedSave').addEventListener('click', saveLedConfig);
     if ($('webLedReset')) {
       $('webLedReset').addEventListener('click', function () {
@@ -12424,6 +12438,16 @@
           profile_id: ledState.config.profiles[0].id,
         });
         renderLedCard();
+      });
+    }
+    if ($('webLedPrevWork') && $('webLedPrevWorkMs')) {
+      $('webLedPrevWork').addEventListener('change', function () {
+        $('webLedPrevWorkMs').hidden = !ledActionSupportsPeriod($('webLedPrevWork').value);
+      });
+    }
+    if ($('webLedPrevLowpwr') && $('webLedPrevLowpwrMs')) {
+      $('webLedPrevLowpwr').addEventListener('change', function () {
+        $('webLedPrevLowpwrMs').hidden = !ledActionSupportsPeriod($('webLedPrevLowpwr').value);
       });
     }
     if ($('webLedPreviewRun')) $('webLedPreviewRun').addEventListener('click', function () { runLedPreview(false); });
