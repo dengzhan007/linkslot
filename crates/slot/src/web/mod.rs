@@ -25,6 +25,7 @@ mod files;
 mod gbastation;
 mod http;
 mod i18n;
+mod led;
 mod link_trust;
 mod logs;
 mod masks;
@@ -105,6 +106,9 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: AtomicUsize,
     pub(crate) wallpaper_parallax: AtomicBool,
     pub(crate) wallpaper_vignette: AtomicBool,
+    pub(crate) led_generation: AtomicU64,
+    pub(crate) led_preview: Mutex<Option<crate::led::PreviewRequest>>,
+    pub(crate) led_runtime: Mutex<crate::led::LedRuntimeSnapshot>,
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
@@ -152,6 +156,9 @@ impl Shared {
             upload_limit: AtomicUsize::new(upload_limit),
             wallpaper_parallax: AtomicBool::new(wp_effects.parallax),
             wallpaper_vignette: AtomicBool::new(wp_effects.vignette),
+            led_generation: AtomicU64::new(0),
+            led_preview: Mutex::new(None),
+            led_runtime: Mutex::new(crate::led::LedRuntimeSnapshot::default()),
             library_generation: Arc::new(AtomicU64::new(1)),
             library_cache: Mutex::new(None),
             network_cache: Mutex::new(None),
@@ -333,6 +340,24 @@ impl WebServer {
     /// live `Power` and `SlotState`, then persists the offset itself.
     pub fn wallpaper_effects(&self) -> settings::WallpaperEffects {
         self.shared.wallpaper_effects()
+    }
+
+    pub fn led_generation(&self) -> u64 {
+        self.shared.led_generation.load(Ordering::Acquire)
+    }
+
+    pub fn take_led_preview(&self) -> Option<crate::led::PreviewRequest> {
+        self.shared
+            .led_preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    pub fn set_led_runtime(&self, snapshot: crate::led::LedRuntimeSnapshot) {
+        if let Ok(mut guard) = self.shared.led_runtime.lock() {
+            *guard = snapshot;
+        }
     }
 
     pub fn take_clock_request(&self) -> Option<(i64, i16)> {

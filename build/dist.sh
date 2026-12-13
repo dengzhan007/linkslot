@@ -278,7 +278,7 @@ run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
-run cp "$ROOT/card/Wallpapers/README.txt" "$OUT/Wallpapers/README.txt"
+[ -d "$ROOT/card/Wallpapers" ] && run cp -R "$ROOT/card/Wallpapers/." "$OUT/Wallpapers/"
 run cp "$ROOT/card/linkSlot/mods/README.txt" "$OUT/linkSlot/mods/README.txt"
 run cp "$ROOT/README-ZH-CN.md" "$OUT/README-ZH-CN.md"
 # 水版更新日志随卡分发，方便用户直接看这一版改了什么。
