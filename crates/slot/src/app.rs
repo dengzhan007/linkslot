@@ -12560,6 +12560,7 @@ impl App {
         ];
         rows.push(slot_i18n::t(lang, "device.app.help.turbo").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
+        rows.push(slot_i18n::t(lang, "device.app.help.fc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
