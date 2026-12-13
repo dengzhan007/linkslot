@@ -3151,3 +3151,10 @@ dialog.mod-ui-dialog {
 @media (max-width: 600px) {
   .led-preview-grid, .led-scene-slots, .led-custom-grid { grid-template-columns: 1fr; }
 }
+
+.led-unavail-banner { margin-bottom: 8px; font-size: 12px; }
+.led-unavail-banner[hidden] { display: none !important; }
+#webLedCard.is-unavailable .led-subtabs,
+#webLedCard.is-unavailable .led-panel,
+#webLedCard.is-unavailable .actions,
+#webLedCard.is-unavailable .led-enable-chk { opacity: 0.45; pointer-events: none; }

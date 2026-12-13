@@ -12396,6 +12396,7 @@
           table.appendChild(crow);
         });
       }
+      syncLedAvailability();
       return;
     }
 
@@ -12497,6 +12498,26 @@
       row.appendChild(slotsWrap);
       table.appendChild(row);
     });
+    syncLedAvailability();
+  }
+
+  function syncLedAvailability() {
+    var card = $('webLedCard');
+    if (!card) return;
+    var ok = !!ledState.available;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webLedUnavailableBanner')) $('webLedUnavailableBanner').hidden = ok;
+    if (!ok) {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        el.disabled = true;
+      });
+    } else {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        if (el.id === 'webLedDeleteProfile') return;
+        if (el.classList.contains('btn') && (el.textContent === '↑' || el.textContent === '↓')) return;
+        el.disabled = false;
+      });
+    }
   }
 
   function loadLedConfig() {
@@ -12532,6 +12553,7 @@
   }
 
   function saveLedConfig() {
+    if (!ledState.available) return;
     var cfg = collectLedTopFields();
     if (!cfg) return;
     var status = $('webLedStatus');
@@ -12550,6 +12572,7 @@
   }
 
   function switchLedMode(profileId) {
+    if (!ledState.available) return;
     if (!ledState.config) return;
     ledState.config.active_profile_id = profileId;
     renderLedCard();
@@ -12569,6 +12592,7 @@
   }
 
   function runLedPreview(stop) {
+    if (!ledState.available) return;
     var status = $('webLedStatus');
     var payload = stop ? { stop: true } : {
       stop: false,
