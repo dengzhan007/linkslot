@@ -351,7 +351,7 @@ pub fn folder_hold_fill() -> [f32; 4] {
 /// with a red rim and dark type.
 pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, slot_i18n::t(lang, "device.quick.nav.picker_title"));
+    heading(&mut face, slot_i18n::t(lang, "device.quick.nav.picker_title"), false);
     let index = (index as usize).min(available.len().saturating_sub(1));
     let grid_w = PICKER_COLS as f32 * PICKER_CELL_W + (PICKER_COLS - 1) as f32 * PICKER_GAP;
     let left = ((out_w() as f32 - grid_w) / 2.0).round();
@@ -448,7 +448,7 @@ pub fn picker(index: u8, available: [bool; 26], lang: Language) -> UndoFace {
 /// every key already did the same thing — a menu there is just a keypress tax.
 pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, title);
+    heading(&mut face, title, false);
     let height = NOTICE_CARD_H.min(ROW_TOP + 200.0);
     card_at(&mut face, SIDE, ROW_TOP, card_w(), height, false);
     let mut y = ROW_TOP + 18.0;
@@ -485,7 +485,7 @@ pub fn notice(title: &str, lines: &[String], lang: Language) -> UndoFace {
 /// saved one tagged `当前`, and 5 GHz greyed out when the radio cannot use it.
 pub fn band_menu(cursor: usize, active: usize, five_supported: bool, lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"));
+    heading(&mut face, slot_i18n::t(lang, "device.app.link_band.title"), false);
     let ink = sw::ink();
     let dim = sw::ink_dim();
     let cursor = cursor.min(1);
@@ -644,7 +644,7 @@ pub fn transfer_menu(mode: &str, selected: usize, lang: Language) -> UndoFace {
         1 => (JOIN_MODE, "device.app.transfer.join_hint"),
         _ => ([0xa6, 0xa6, 0xad], "device.app.transfer.back_hint"),
     };
-    heading(&mut face, slot_i18n::t(lang, "device.app.transfer.title"));
+    heading(&mut face, slot_i18n::t(lang, "device.app.transfer.title"), false);
     let (network, network_px) = kb::fit_line(mode, 170.0, 14.0, 12.0);
     let network_w = kb::ink_width(&network, network_px);
     let chip_w = network_w + 40.0;
@@ -835,7 +835,7 @@ pub fn transfer_content_menu(selected: usize, current: usize, lang: Language) ->
     const ROW_TOP: f32 = 96.0;
 
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, slot_i18n::t(lang, "device.app.transfer.content"));
+    heading(&mut face, slot_i18n::t(lang, "device.app.transfer.content"), false);
     let dim = sw::ink_dim();
     kb::draw_text(
         &mut face,
@@ -987,8 +987,50 @@ pub fn panel_with_limit_and_adjust(
     adjust_row: bool,
     lang: Language,
 ) -> UndoFace {
+    panel_with_limit_and_adjust_aligned(
+        title,
+        rows,
+        selected,
+        rows_per_page,
+        adjust_row,
+        false,
+        lang,
+    )
+}
+
+/// The in-game menu variant: the top 36 px are reserved for the same clock
+/// and电池 as the shelf header, so the title stays left-aligned just below
+/// them instead of moving to the centre.
+pub fn game_menu_panel_with_limit_and_adjust(
+    title: &str,
+    rows: &[String],
+    selected: usize,
+    rows_per_page: usize,
+    adjust_row: bool,
+    lang: Language,
+) -> UndoFace {
+    panel_with_limit_and_adjust_aligned(
+        title,
+        rows,
+        selected,
+        rows_per_page,
+        adjust_row,
+        true,
+        lang,
+    )
+}
+
+fn panel_with_limit_and_adjust_aligned(
+    title: &str,
+    rows: &[String],
+    selected: usize,
+    rows_per_page: usize,
+    adjust_row: bool,
+    game_menu_header: bool,
+    lang: Language,
+) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, title);
+    heading(&mut face, title, game_menu_header);
     if rows.is_empty() {
         card_at(&mut face, SIDE, ROW_TOP, card_w(), EMPTY_CARD_H, false);
         kb::draw_box(
@@ -1188,7 +1230,7 @@ pub fn panel_badged(
     };
     let page_y = ICON_TOP + icon_rows as f32 * (ICON_H + ICON_GAP) + 6.0;
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(&mut face, title);
+    heading(&mut face, title, false);
     // The game name and the unlock count ride the heading band to the right of
     // the title; at the old size they were drawn across it.
     let title_w = kb::ink_width(title, 30.0);
@@ -1483,7 +1525,24 @@ pub fn hold_card(lang: Language) -> UndoFace {
 }
 
 /// The Switch heading band: charcoal ground, red accent bar and white title.
-fn heading(face: &mut UndoFace, title: &str) {
+fn heading(face: &mut UndoFace, title: &str, game_menu_header: bool) {
+    if game_menu_header {
+        // Leave 0..36 for the clock/battery; the title stays on the left,
+        // just lower than the normal pages.
+        kb::fill(face, 28.0, 88.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
+        kb::draw_left(
+            face,
+            title,
+            30.0,
+            40.0,
+            out_w() as f32 - 64.0,
+            32.0,
+            44.0,
+            38.0,
+            sw::ink(),
+        );
+        return;
+    }
     kb::fill(face, 28.0, 40.0, out_w() as f32 - 56.0, 1.0, sw::surface_border());
     kb::draw_left(
         face,

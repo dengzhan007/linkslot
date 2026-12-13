@@ -35,6 +35,7 @@ pub(crate) enum MenuIcon {
     Home,
     Turbo,
     Wifi,
+    Bluetooth,
     Web,
     Cloud,
     Transfer,
@@ -281,13 +282,16 @@ pub enum QuickRow {
     TurboGbc,
     /// 按键 → 连发 → FC.
     TurboFc,
+    /// 网络 → 蓝牙：the single entry for every Bluetooth feature.  The first
+    /// release only has audio devices; controllers join the same page later.
+    Bluetooth,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 120] = [
+    pub const ALL: [QuickRow; 121] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -402,6 +406,7 @@ impl QuickRow {
         QuickRow::TurboGb,
         QuickRow::TurboGbc,
         QuickRow::TurboFc,
+        QuickRow::Bluetooth,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -484,8 +489,9 @@ impl QuickRow {
         QuickRow::About,
     ];
 
-    pub const NETWORK: [QuickRow; 6] = [
+    pub const NETWORK: [QuickRow; 7] = [
         QuickRow::Wifi,
+        QuickRow::Bluetooth,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
@@ -654,6 +660,7 @@ impl QuickRow {
             | QuickRow::LoadGbc
             | QuickRow::SaveGbc => &QuickRow::SAVES,
             QuickRow::Wifi
+            | QuickRow::Bluetooth
             | QuickRow::Web
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
@@ -840,6 +847,7 @@ impl QuickRow {
             QuickRow::Shortcuts => MenuIcon::Keyboard,
             QuickRow::Network => MenuIcon::Router,
             QuickRow::Wifi => MenuIcon::Wifi,
+            QuickRow::Bluetooth => MenuIcon::Bluetooth,
             QuickRow::Web => MenuIcon::Web,
             QuickRow::SyncStorage => MenuIcon::Cloud,
             QuickRow::SyncContent => MenuIcon::Content,
@@ -976,6 +984,7 @@ impl QuickRow {
             QuickRow::Shortcuts => "device.quick.label.shortcuts",
             QuickRow::Network => "device.quick.label.network",
             QuickRow::Wifi => "device.quick.label.wifi",
+            QuickRow::Bluetooth => "device.quick.label.bluetooth",
             QuickRow::Web => "device.quick.label.web",
             QuickRow::SyncStorage => "device.quick.label.sync_storage",
             QuickRow::ShelfKeys => "device.quick.label.shelf_keys",
@@ -1079,6 +1088,7 @@ impl QuickRow {
                 | QuickRow::ShortcutMap
                 | QuickRow::ButtonLayout
                 | QuickRow::Wifi
+                | QuickRow::Bluetooth
                 | QuickRow::Web
                 | QuickRow::SyncStorage
                 | QuickRow::CartTransfer
@@ -1172,6 +1182,7 @@ impl QuickRow {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => Some(QuickRow::ButtonLayout),
             QuickRow::Wifi
+            | QuickRow::Bluetooth
             | QuickRow::Web
             | QuickRow::SyncStorage
             | QuickRow::SyncContent

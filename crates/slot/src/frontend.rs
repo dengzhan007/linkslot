@@ -31,6 +31,7 @@ use crate::app::{
     App, GameIntroFaces, GameMenu, LinkRow, Phase, SyncFace, SyncFaces, SyncTexts, TransferFaces,
 };
 use crate::build_info::Build;
+use crate::bt_job::BtKind;
 use crate::cart_faces::CartFaces;
 use crate::face_builder::FaceBuilder;
 use crate::label_cache::{self, Rebuild};
@@ -160,6 +161,7 @@ pub struct Frontend {
         Vec<String>,
         usize,
         bool,
+        bool,
         Option<String>,
         Option<(usize, usize, bool)>,
         Option<(usize, usize)>,
@@ -265,6 +267,8 @@ pub struct Frontend {
     sync_texts: SyncTextCache,
     wifi_tex: Option<TexId>,
     wifi_shown: Option<String>,
+    bt_tex: Option<TexId>,
+    bt_shown: Option<String>,
     sync_tex: Option<TexId>,
     sync_shown: Option<String>,
     mods_tex: Option<TexId>,
@@ -439,9 +443,11 @@ impl Frontend {
 
     pub fn boot_with(platform: Box<dyn Platform>, sink: Box<dyn crate::audio::AudioSink>) -> Self {
         let now = Instant::now();
+        let audio_control = sink.control();
         let cart_faces = CartFaces::spawn(platform.root().to_path_buf());
         crate::boot_time::mark("cart workers");
         let mut session = Session::boot_with(platform.root().to_path_buf(), sink);
+        session.app_mut().set_audio_control(audio_control);
         crate::boot_time::mark("session");
         let stale_check =
             Self::check_labels(platform.root(), session.app().carts().cloned().collect());
@@ -529,6 +535,8 @@ impl Frontend {
             sync_texts: SyncTextCache::default(),
             wifi_tex: None,
             wifi_shown: None,
+            bt_tex: None,
+            bt_shown: None,
             sync_tex: None,
             sync_shown: None,
             mods_tex: None,
@@ -1176,14 +1184,19 @@ impl Frontend {
         self.session
             .app_mut()
             .set_favorite_star(star_id, star.w, star.h);
-        // Shelf header: Wi-Fi state icon and the bottom key legend. These are
-        // static faces uploaded once at boot.
+        // Shelf header: Wi-Fi/Bluetooth state icons and the bottom key legend.
+        // These are static faces uploaded once at boot; the Bluetooth one only
+        // gets drawn while the radio is on.
         let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, slot_ui::switch_style::ink());
         let (wifi_w, wifi_h) = (wifi.w, wifi.h);
         let wifi_id = compositor.create_texture(wifi_w, wifi_h, &wifi.rgba);
         self.session
             .app_mut()
             .set_wifi_face(wifi_id, wifi_w, wifi_h);
+        let bt = slot_ui::bt_face(slot_ui::BT_PX, slot_ui::switch_style::ink());
+        let (bt_w, bt_h) = (bt.w, bt.h);
+        let bt_id = compositor.create_texture(bt_w, bt_h, &bt.rgba);
+        self.session.app_mut().set_bt_face(bt_id, bt_w, bt_h);
         crate::boot_time::mark("boot faces: hud");
         let shelf_left = sized_legend_faces(
             compositor,
@@ -3633,6 +3646,7 @@ impl Frontend {
                 content.1.clone(),
                 content.2,
                 notice,
+                self.session.app().utility_is_game_menu(),
                 menu_mode,
                 band_state,
                 content_menu,
@@ -3670,6 +3684,15 @@ impl Frontend {
                     )
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
+                } else if self.session.app().utility_is_game_menu() {
+                    slot_ui::navigation::game_menu_panel_with_limit_and_adjust(
+                        &content.0,
+                        &content.1,
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
+                        lang,
+                    )
                 } else {
                     slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
@@ -3695,6 +3718,10 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+            }
+            if self.session.app().utility_is_game_menu() {
+                let corner = self.session.app().status_bar();
+                corner.draw_corner(&mut self.draws);
             }
         }
         self.draw_guide(compositor);
@@ -4033,6 +4060,79 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 self.wifi_shown = Some(key);
             }
             if let Some(tex) = self.wifi_tex {
+                self.draws.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
+
+        let bt = self.session.app().bt_ui.as_ref().map(|ui| {
+            let mut key = format!(
+                "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}",
+                ui.supported,
+                ui.known,
+                ui.on,
+                ui.status,
+                ui.selected,
+                ui.offset,
+                ui.error,
+                ui.busy,
+                ui.scanning,
+                ui.rows.len()
+            );
+            for row in &ui.rows {
+                key.push_str(&format!(
+                    "|{}:{}:{:?}:{}:{}",
+                    row.addr, row.name, row.kind, row.paired, row.connected
+                ));
+            }
+            let entries: Vec<slot_ui::bluetooth::BtEntry> = ui
+                .rows
+                .iter()
+                .map(|row| {
+                    let unsupported = row.kind == BtKind::Other;
+                    let detail = if unsupported {
+                        slot_i18n::t(lang, "device.quick.bluetooth.unsupported_device").to_string()
+                    } else if row.connected {
+                        slot_i18n::t(lang, "device.quick.bluetooth.connected").to_string()
+                    } else if row.paired {
+                        slot_i18n::t(lang, "device.quick.bluetooth.paired").to_string()
+                    } else {
+                        slot_i18n::t(lang, "device.quick.bluetooth.available").to_string()
+                    };
+                    slot_ui::bluetooth::BtEntry {
+                        name: row.name.clone(),
+                        detail,
+                        connected: row.connected,
+                        unsupported,
+                    }
+                })
+                .collect();
+            let view = slot_ui::bluetooth::BtPanelView {
+                supported: ui.supported,
+                known: ui.known,
+                on: ui.on,
+                status: &ui.status,
+                error: ui.error.as_deref(),
+                rows: &entries,
+                offset: ui.offset,
+                selected: ui.selected,
+                busy: ui.busy.as_deref(),
+                scanning: ui.scanning,
+            };
+            (key, slot_ui::bluetooth::bt_panel(&view, lang))
+        });
+        if let Some((key, face)) = bt {
+            if self.bt_shown.as_ref() != Some(&key) {
+                upload(compositor, &mut self.bt_tex, face);
+                self.bt_shown = Some(key);
+            }
+            if let Some(tex) = self.bt_tex {
                 self.draws.push(Draw::Tex {
                     x: 0.0,
                     y: 0.0,
@@ -4499,6 +4599,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 content.1.clone(),
                 content.2,
                 notice,
+                self.session.app().utility_is_game_menu(),
                 menu_mode,
                 band_state,
                 content_menu,
@@ -4536,6 +4637,15 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     )
                 } else if notice {
                     slot_ui::navigation::notice(&content.0, &content.1, lang)
+                } else if self.session.app().utility_is_game_menu() {
+                    slot_ui::navigation::game_menu_panel_with_limit_and_adjust(
+                        &content.0,
+                        &content.1,
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.session.app().utility_adjust_row(),
+                        lang,
+                    )
                 } else {
                     slot_ui::navigation::panel_with_limit_and_adjust(
                         &content.0,
@@ -4561,6 +4671,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     tex,
                     alpha: 1.0,
                 });
+            }
+            if self.session.app().utility_is_game_menu() {
+                let corner = self.session.app().status_bar();
+                corner.draw_corner(&mut self.draws);
             }
         }
         compositor.draw_list(&self.draws);

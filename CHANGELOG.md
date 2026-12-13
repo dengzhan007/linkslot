@@ -14,6 +14,10 @@
 - **街机界面流畅度**：街机封面网格、CRT 预览大图、页面文字与 X 筛选弹窗底图加入 LRU 纹理缓存，街机界面改用 Balanced CPU 档，翻页与筛选不再反复重传纹理。
 - **按键页可按机种设置 X/Y 连发**：「按键」页新增按机种的 X/Y 连发开关，SFC / MD 这类 X/Y 是正式按键的机器不再被全局连发设置一并吃掉。
 - **其他修复**：`dist-windows.ps1` 补 UTF-8 BOM 以在 PowerShell 5.1 下解析；Fast-Resume 关机时开机图按 `fast_resume_only=1` 切黑；修正 `mgba_color_correction` 取值。
+- **长按 Y 的同步与 mod 日志落盘**：云同步和手动 mod 的子进程输出（mod 的 `[mods:<id>/<action>]` 轨迹、结束时的 `result=… error=… detail=…` 摘要）现在写回 `Logs/linkSlot.log`。mods 运行时迁到 `linksave-ext` 后只往 stderr 写，此前导出的日志包只能看出「按过长按 Y」，看不出失败原因；现在失败的那一行就在日志里。
+- **修复：云同步后的游戏时长 / 成就合并没有跑（回归）**：12-09 的 `1ea58bc` 给 `linksave-ext` 调引擎的参数换成「全局参数在前」，而 LinkSave 把 `argv[1]` 当子命令，于是每次 `resolve` / `remote batch` / `config show` 都以 `未知命令 "--profile"` 失败——`post-sync` 的游玩时长合并与成就同步、Web 的 mod「连接测试」、以及用 `webdav.*` 的 mod（SaveDeck 电池桥）全部静默失效，设备上完全看不出来。现在全局参数跟在子命令后面（和前端 `SyncRequest::argv` 一致），并把 `post-sync` 的 stderr 与退出码写进 `Logs/linkSlot.log`。
+- **修复：长按 Y 的手动 mod 从来没跑起来（回归）**：前端拼同步命令时不分模式地追加 `--profile linkslot --data-dir linkSlot`，而 `mods run` / `mods boot` 由 `linksave-ext` 执行，它没有 `--data-dir`，于是每次都在解析参数时以 `未知参数 "--data-dir"`（config，退出码 3）结束，脚本一行都没跑——GBAStation / SaveDeck 的长按 Y 同步失败都是这个。现在只有云同步走带引擎全局参数的 `engine_command`，mods 仍走同一个 `linkslot.sh` 包装但不带这些参数。
+- **GBAStation 电池同步的失败横幅不再带 traceback**：mod 的 HTTP 调用失败时只保留 `[net] 无法连接 192.168.1.23:8080（…）` 这类原因，不再把 `runtime error: … stack traceback: …` 整段塞进卡带界面的结果横幅。
 
 ## v1.2.17（2026-12-12 构建）
 - **同步前的 Wi-Fi 预热更可靠**：预热原来只读 `[wifi]` 段，而有些卡是从「已保存网络」连上的、这一段是空的，`linkslot-net.sh` 收到空 SSID 后静默失败，长按 Y 的同步随即离线启动并以 DNS 失败告终。现在没有 `[wifi]` 时会回退到当前生效的已保存网络，并把脚本路径 / SSID / 退出状态写进 `slot.log`，预热是否真的跑过可以直接从设备日志确认。

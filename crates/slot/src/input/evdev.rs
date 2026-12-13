@@ -59,9 +59,28 @@ pub fn decode(bytes: &[u8]) -> Option<Ev> {
     })
 }
 
+/// Which key table a node uses.
+///
+/// The handheld's built-in pad has a vendor layout where 0x132/0x133 are Y/X;
+/// every standard HID pad (Xbox, DualShock, Switch Pro, 8BitDo) uses the Linux
+/// `BTN_WEST`/`BTN_NORTH` meanings, which are X/Y.  A transport-based choice
+/// keeps the built-in pad byte-identical while letting Bluetooth pads in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PadMap {
+    Vendor,
+    Standard,
+}
+
 pub fn to_raw(ev: Ev) -> Option<RawEvent> {
+    to_raw_map(ev, PadMap::Vendor)
+}
+
+pub fn to_raw_map(ev: Ev, map: PadMap) -> Option<RawEvent> {
     let btn = match ev.kind {
-        EV_KEY => code_to_btn(ev.code)?,
+        EV_KEY => match map {
+            PadMap::Vendor => code_to_btn(ev.code)?,
+            PadMap::Standard => code_to_btn_standard(ev.code)?,
+        },
         EV_SW if ev.code == SW_LID => Btn::Lid,
         _ => return None,
     };
@@ -88,6 +107,34 @@ pub fn code_to_btn(code: u16) -> Option<Btn> {
         115 => Btn::VolUp,
         114 => Btn::VolDown,
         116 => Btn::Power,
+        _ => return None,
+    })
+}
+
+/// Standard Linux gamepad codes.  D-pads on Bluetooth pads commonly arrive as
+/// `BTN_DPAD_*` rather than `ABS_HAT0*`, so both paths are covered.
+///
+/// The face buttons follow the Linux names: SOUTH=A, EAST=B, WEST=X, NORTH=Y;
+/// shoulders are TL/TR, select/start are SELECT/START, mode is MODE, and the
+/// analog triggers are TL2/TR2.  The built-in pad's vendor table above shifts
+/// several of these, which is why the two maps cannot be shared.
+pub fn code_to_btn_standard(code: u16) -> Option<Btn> {
+    Some(match code {
+        0x130 => Btn::A,
+        0x131 => Btn::B,
+        0x133 => Btn::Y,
+        0x134 => Btn::X,
+        0x136 => Btn::L1,
+        0x137 => Btn::R1,
+        0x13a => Btn::Select,
+        0x13b => Btn::Start,
+        0x13c => Btn::Menu,
+        0x138 => Btn::L2,
+        0x139 => Btn::R2,
+        0x220 => Btn::Up,
+        0x221 => Btn::Down,
+        0x222 => Btn::Left,
+        0x223 => Btn::Right,
         _ => return None,
     })
 }
@@ -129,7 +176,54 @@ fn wanted_node(device: &Path) -> bool {
     let cap = |file: &str| std::fs::read_to_string(device.join("capabilities").join(file));
     let keys = cap("key").unwrap_or_default();
     let lid = cap("sw").is_ok_and(|sw| has_bit(&sw, SW_LID));
-    lid || WANTED.iter().any(|bit| has_bit(&keys, *bit))
+    if lid {
+        return true;
+    }
+    let external_gamepad =
+        is_external_pad(device) && GAMEPAD_BITS.iter().any(|bit| has_bit(&keys, *bit));
+    // External HID pads are read with the standard mapping now; the vendor
+    // table stays for the built-in GPIO pad.
+    if external_gamepad {
+        return true;
+    }
+    WANTED.iter().any(|bit| has_bit(&keys, *bit))
+}
+
+/// Which key table the node needs, based on the transport that created it.
+pub fn node_map(sys: &Path, node: &Path) -> PadMap {
+    let external = node
+        .file_name()
+        .map(|name| is_external_pad(&sys.join(name).join("device")))
+        .unwrap_or(false);
+    if external {
+        PadMap::Standard
+    } else {
+        PadMap::Vendor
+    }
+}
+
+/// The standard Linux gamepad key codes. A node carrying them and an external
+/// transport is a controller that the built-in vendor mapping cannot read yet.
+const GAMEPAD_BITS: [u16; 16] = [
+    0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x220,
+    0x221, 0x222, 0x223,
+];
+
+/// True for input devices that belong to an external HID transport (USB or
+/// Bluetooth) rather than the handheld's built-in GPIO keys. The kernel fills
+/// `phys`/`uniq` for HID devices with the USB path or the peer MAC; the vendor
+/// key drivers leave both empty. This is a transport test, not a name list, so
+/// it keeps working across H700 models and vendors.
+pub fn is_external_pad(device: &Path) -> bool {
+    let read = |file: &str| {
+        std::fs::read_to_string(device.join(file))
+            .ok()
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    };
+    let phys = read("phys");
+    let uniq = read("uniq");
+    uniq.contains(':') || phys.contains(':') || phys.contains("usb")
 }
 
 pub fn device_name(sys: &Path, node: &Path) -> String {

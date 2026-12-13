@@ -13,6 +13,7 @@ pub mod boot_time;
 pub mod boot_intro;
 pub mod bootlogo;
 pub mod build_info;
+pub mod bt_job;
 pub mod cable;
 pub mod cheevos;
 pub mod common_achievements;

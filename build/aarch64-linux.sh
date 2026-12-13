@@ -527,6 +527,7 @@ if [ "$DRY" = 0 ]; then
 		"$OUT/System/linkSlot/shell/linkslot.sh" \
 		"$OUT/System/linkSlot/shell/linkslot-net.sh" \
 		"$OUT/System/linkSlot/shell/slot-wifi.sh" \
+		"$OUT/System/linkSlot/shell/slot-bt.sh" \
 		"$OUT/System/linkSlot/shell/linkslot-link.sh" \
 		"$OUT/System/linkSlot/cores/fceumm/fceumm_libretro.so" \
 		"$OUT/System/linkSlot/licenses/linkslot-deps.txt" \

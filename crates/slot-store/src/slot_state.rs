@@ -70,8 +70,12 @@ pub struct SlotState {
     pub blue_light: u8,
     pub volume: u8,
     pub volume_hp: u8,
+    /// Bluetooth headset level, independent of the speaker and wired-jack
+    /// levels so pairing a headset never inherits or overwrites their volume.
+    pub volume_bt: u8,
     pub muted: bool,
     pub muted_hp: bool,
+    pub muted_bt: bool,
     pub clock_set: bool,
     pub utc_offset_min: i16,
     pub rumble: bool,
@@ -279,14 +283,31 @@ pub enum ButtonLayout {
 }
 impl ButtonLayout {
     pub fn name(self) -> &'static str {
-        match self { Self::Off => "off", Self::SwapShoulders => "swap-shoulders", Self::XyShoulders => "xy-shoulders", Self::Both => "both" }
+        match self {
+            Self::Off => "off",
+            Self::SwapShoulders => "swap-shoulders",
+            Self::XyShoulders => "xy-shoulders",
+            Self::Both => "both",
+        }
     }
     pub fn parse(s: &str) -> Self {
-        match s { "swap-shoulders" => Self::SwapShoulders, "xy-shoulders" => Self::XyShoulders, "both" => Self::Both, _ => Self::Off }
+        match s {
+            "swap-shoulders" => Self::SwapShoulders,
+            "xy-shoulders" => Self::XyShoulders,
+            "both" => Self::Both,
+            _ => Self::Off,
+        }
     }
-    pub fn uses_xy(self) -> bool { matches!(self, Self::XyShoulders | Self::Both) }
+    pub fn uses_xy(self) -> bool {
+        matches!(self, Self::XyShoulders | Self::Both)
+    }
     pub fn step(self, right: bool) -> Self {
-        let all = [Self::Off, Self::SwapShoulders, Self::XyShoulders, Self::Both];
+        let all = [
+            Self::Off,
+            Self::SwapShoulders,
+            Self::XyShoulders,
+            Self::Both,
+        ];
         all[(self as usize + if right { 1 } else { all.len() - 1 }) % all.len()]
     }
 }
@@ -304,8 +325,20 @@ pub enum Shader {
 }
 
 impl Shader {
-    pub const GBA: [Shader; 6] = [Shader::Off, Shader::Lcd3x, Shader::Grid, Shader::Dot, Shader::Halftone, Shader::FourPass];
-    pub const GB: [Shader; 4] = [Shader::Off, Shader::Grid, Shader::Simpletex, Shader::FourPass];
+    pub const GBA: [Shader; 6] = [
+        Shader::Off,
+        Shader::Lcd3x,
+        Shader::Grid,
+        Shader::Dot,
+        Shader::Halftone,
+        Shader::FourPass,
+    ];
+    pub const GB: [Shader; 4] = [
+        Shader::Off,
+        Shader::Grid,
+        Shader::Simpletex,
+        Shader::FourPass,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -359,8 +392,10 @@ impl Default for SlotState {
             blue_light: 0,
             volume: 60,
             volume_hp: 60,
+            volume_bt: 60,
             muted: false,
             muted_hp: false,
+            muted_bt: false,
             clock_set: false,
             utc_offset_min: 480,
             rumble: true,
@@ -454,15 +489,17 @@ fn write_list(root: &Path, name: &str, list: &[Recent]) -> std::io::Result<()> {
 
 pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     let mut text = format!(
-        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\ntate_flip={}\n",
+        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nvolume_bt={}\nmuted={}\nmuted_hp={}\nmuted_bt={}\nclock_set={}\nutc_offset_min={}\nutc_offset_initialized=1\nrumble={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nshader_gba={}\nshader_gb={}\nrewind={}\ngb_palettes={}\ngb_palette={}\nfc_mask={}\ngb_mask={}\ngbc_mask={}\nsfc_mask={}\nbutton_layout={}\nshow_rom_title={}\nfallback_cover={}\nlid_minutes={}\nresume_load_default={}\nresume_save_default={}\ntate_flip={}\n",
         s.cart.as_deref().unwrap_or(""),
         s.cart_platform.map_or(String::new(), platform_key),
         s.brightness,
         s.blue_light,
         s.volume,
         s.volume_hp,
+        s.volume_bt,
         s.muted as u8,
         s.muted_hp as u8,
+        s.muted_bt as u8,
         s.clock_set as u8,
         s.utc_offset_min,
         s.rumble as u8,
@@ -522,10 +559,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         fc_mask_line(s.arcade_mask.as_deref()),
         fc_mask_line(s.neogeo_mask.as_deref())
     ));
-    text.push_str(&format!(
-        "shelf={}\n",
-        s.shelf.as_deref().unwrap_or("")
-    ));
+    text.push_str(&format!("shelf={}\n", s.shelf.as_deref().unwrap_or("")));
     text.push_str(&format!(
         "shelf_cart={}\n",
         s.shelf_cart.as_ref().map_or(String::new(), |r| format!(
@@ -564,8 +598,10 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut blue_light = None;
     let mut volume = None;
     let mut volume_hp = None;
+    let mut volume_bt = None;
     let mut muted = None;
     let mut muted_hp = None;
+    let mut muted_bt = None;
     let mut clock_set = None;
     let mut utc_offset_min = None;
     let mut utc_offset_initialized = false;
@@ -631,9 +667,9 @@ fn parse(text: &str) -> Option<SlotState> {
             // 表里只保留真正有 X/Y 连发键、且已打开的机种；手改文件写进
             // `sfc:1` 这种不存在的开关时直接丢掉，不影响其余设置。
             turbo_platform.retain(|id, on| {
-                *on && Platform::ALL.iter().any(|platform| {
-                    platform.xy_is_turbo() && platform.machine().id == *id
-                })
+                *on && Platform::ALL
+                    .iter()
+                    .any(|platform| platform.xy_is_turbo() && platform.machine().id == *id)
             });
             continue;
         }
@@ -662,8 +698,10 @@ fn parse(text: &str) -> Option<SlotState> {
             "blue_light" => blue_light = Some(level(value, BLUE_LIGHT_MAX)?),
             "volume" => volume = Some(level(value, VOLUME_MAX)?),
             "volume_hp" => volume_hp = Some(level(value, VOLUME_MAX)?),
+            "volume_bt" => volume_bt = Some(level(value, VOLUME_MAX)?),
             "muted" => muted = Some(level(value, 1)? == 1),
             "muted_hp" => muted_hp = Some(level(value, 1)? == 1),
+            "muted_bt" => muted_bt = Some(level(value, 1)? == 1),
             "clock_set" => clock_set = Some(level(value, 1)? == 1),
             "utc_offset_min" => utc_offset_min = Some(offset(value)?),
             "utc_offset_initialized" => utc_offset_initialized = flag(value).unwrap_or(false),
@@ -681,7 +719,13 @@ fn parse(text: &str) -> Option<SlotState> {
             // Older state files wrote `turbo=1` by default.  Do not read that
             // key any more: v0.0.7 starts with button turbo off for everyone.
             "turbo" => {}
-            "lid_minutes" => lid_minutes = value.parse::<u8>().ok().filter(|v| [0,3,10,30].contains(v)).unwrap_or(3),
+            "lid_minutes" => {
+                lid_minutes = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|v| [0, 3, 10, 30].contains(v))
+                    .unwrap_or(3)
+            }
             "show_rom_title" => show_rom_title = flag(value).unwrap_or(true),
             "fallback_cover" => fallback_cover = flag(value).unwrap_or(false),
             "tate_flip" => tate_flip = flag(value).unwrap_or(false),
@@ -772,8 +816,10 @@ fn parse(text: &str) -> Option<SlotState> {
         blue_light: blue_light?,
         volume: volume?,
         volume_hp: volume_hp.or(volume)?,
+        volume_bt: volume_bt.or(volume)?,
         muted: muted?,
         muted_hp: muted_hp.or(muted)?,
+        muted_bt: muted_bt.or(muted)?,
         clock_set: clock_set?,
         utc_offset_min,
         rumble: rumble.unwrap_or(fallback.rumble),
@@ -901,7 +947,8 @@ fn folder_path_value(value: &str) -> Option<Option<String>> {
     Some(Some(parts.join("/")))
 }
 
-fn recent_value(value: &str) -> Option<Recent> {    let (platform, stem) = value.split_once('/')?;
+fn recent_value(value: &str) -> Option<Recent> {
+    let (platform, stem) = value.split_once('/')?;
     Some(Recent {
         platform: platform_value(platform)?,
         stem: stem.to_string(),
@@ -1026,7 +1073,13 @@ mod tests {
 
     #[test]
     fn an_unsafe_folder_path_falls_back_to_all() {
-        for raw in ["../秘密", "/绝对", "C:/Windows", "动作//横版", "动作/../横版"] {
+        for raw in [
+            "../秘密",
+            "/绝对",
+            "C:/Windows",
+            "动作//横版",
+            "动作/../横版",
+        ] {
             assert_eq!(
                 folder_path_value(raw),
                 Some(None),
