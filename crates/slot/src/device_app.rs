@@ -106,12 +106,19 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    let fast_resume = slot::boot_intro::fast_resume_wanted(&root);
+    let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
+    let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
     // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
-    slot::app::App::prefetch_scan_async(root.clone());
+    // Fast-Resume 时跳过全盘目录签名与 400+ 游戏元数据刷新，直接校验目标 ROM 存在后复用缓存，
+    // 把 ~1 s 的扫描时间让给核心加载与 ROM 解压；若目标 ROM 缺失或损坏则自动回退完整扫描 / 货架。
+    if let Some((stem, platform)) = fast_resume_target {
+        slot::app::App::prefetch_scan_fast_resume_async(root.clone(), stem, platform);
+    } else {
+        slot::app::App::prefetch_scan_async(root.clone());
+    }
     slot::boot_time::mark("scan prefetch");
     if fast_resume {
         deferred = Some(root.clone());
@@ -144,8 +151,41 @@ pub fn run() {
         || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
             && (!intro_cfg.fast_resume_only || fast_resume)
             && slot::boot_intro::cache_ready(&root));
+    // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
+    // build them while EGL dlopen and BaseOS's framebuffer boot animation are
+    // still running; only surface/compositor/texture upload wait for fb0.
+    let platform = DevicePlatform::new(root.clone());
+    eprintln!("slot: {}", platform.report());
+    platform.trace_boot();
+    slot::boot_time::mark("platform");
+    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    slot::boot_time::mark("frontend");
+    let mut input = DeviceInput::open(&root);
+    slot::boot_time::mark("input");
+    // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
+    // CPU-only work while BaseOS's framebuffer boot animation is still playing:
+    // - Normal boot: pre-bake CPU boot textures (paper, HUD/shadows, backdrop,
+    //   vignette, wallpaper PNG decode).
+    // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
+    //   decompression + resume.state restore on the worker thread (pausing at
+    //   frame 0 until the main loop calls step_emulator()).
+    let pre_panel = FbdevSurface::probe_panel_size();
+    let pre_window = if pre_panel.0 < pre_panel.1 {
+        (pre_panel.1, pre_panel.0)
+    } else {
+        pre_panel
+    };
+    slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    if fast_resume {
+        frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+        frontend.drive_emulator();
+        frontend.prestart_fast_resume();
+    } else {
+        frontend.prebake_boot_faces();
+    }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
-    // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
+    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
+    // texture pre-baking already ran in parallel.
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
@@ -183,10 +223,6 @@ pub fn run() {
             return;
         }
     }
-    let platform = DevicePlatform::new(root.clone());
-    eprintln!("slot: {}", platform.report());
-    platform.trace_boot();
-    slot::boot_time::mark("platform");
     // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
@@ -205,8 +241,6 @@ pub fn run() {
         }
         trace_first_frame();
     }
-    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
-    slot::boot_time::mark("frontend");
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
         slot::boot_time::mark("faces");
@@ -214,8 +248,6 @@ pub fn run() {
     // Always upload bezel up front so frames 1..DEFER_FRAMES render cleanly.
     frontend.upload_bezel(&mut compositor, window);
     slot::boot_time::mark("bezel");
-    let mut input = DeviceInput::open(&root);
-    slot::boot_time::mark("input");
     slot::boot_time::mark("drive emulator");
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
@@ -241,6 +273,7 @@ pub fn run() {
     let mut full_font_ready = false;
     let mut pending_fast_resume_faces = fast_resume;
     let mut pending_font_changed = false;
+    let fast_resume_wait_start = Instant::now();
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -306,13 +339,29 @@ pub fn run() {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
+        // On Fast-Resume after a boot animation, keep the final BIOS frame on
+        // /dev/fb0 instead of swapping an empty black frame while the emulator
+        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        let hold_black_swap = !ui_frame
+            && fast_resume
+            && boot_intro_active
+            && !game_marked
+            && (frontend.app().is_inserting() || gameplay_unobstructed)
+            && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+        if hold_black_swap {
+            std::thread::sleep(Duration::from_millis(8));
+            continue;
+        }
         frontend.render(&mut compositor, window);
         if first_render {
             first_render = false;
             slot::boot_time::mark("first render");
         }
         frame_no += 1;
-        if frame_no >= DEFER_FRAMES {
+        // On Fast-Resume, wait until the first real game frame is rendered
+        // before spawning deferred font/bootlogo/logsync work so they never
+        // compete with ROM decompression or state restore.
+        if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
             if let Some(card) = deferred.take() {
                 spawn_fonts();
                 let logo = card;

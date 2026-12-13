@@ -63,7 +63,7 @@ pub use performance::{
 pub use slot_model::{CpuPerformanceMode, Machine, MachineId, Platform};
 pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
 pub use scan::{
-    initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_quiet,
+    initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_fast_resume, scan_quiet,
     sort_key, Cart, StoreError,
 };
 pub use slot_state::{

@@ -139,7 +139,31 @@ impl FacesLang {
     }
 }
 
+/// CPU-side rasterised/decoded RGBA buffers for the initial shelf frame.
+/// Built before the EGL surface opens (e.g. while BaseOS's boot animation is
+/// playing) so `upload_boot_faces` only pays for `glTexImage2D`.
+struct PrebakedBootFaces {
+    canvas: slot_ui::Canvas,
+    lang: Language,
+    paper: Option<(u32, Vec<u8>)>,
+    icons: Vec<CartFace>,
+    alert: CartFace,
+    hint: UndoFace,
+    cart_shadow: CartFace,
+    gb_notched: CartFace,
+    gb_rounded: CartFace,
+    platform_shadows: Vec<(slot_store::Platform, slot_store::CartModel, CartFace)>,
+    bolt: CartFace,
+    star: UndoFace,
+    wifi: CartFace,
+    bt: CartFace,
+    backdrop: UndoFace,
+    vignette: UndoFace,
+    wallpaper: Option<Vec<u8>>,
+}
+
 pub struct Frontend {
+    prebaked_boot: Option<PrebakedBootFaces>,
     utility_tex: Option<TexId>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>, Language)>,
@@ -461,6 +485,7 @@ impl Frontend {
             .set_power(Power::new(platform, DOZE_TIMEOUT));
         let lang = session.app().language();
         Frontend {
+            prebaked_boot: None,
             utility_tex: None, toast_logged: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
@@ -603,20 +628,23 @@ impl Frontend {
         }
     }
 
-    fn upload_paper(compositor: &mut Compositor) {
+    fn decode_paper() -> Option<(u32, Vec<u8>)> {
         let mut dec = png::Decoder::new(std::io::Cursor::new(PAPER));
         dec.set_transformations(png::Transformations::normalize_to_color8());
-        let Ok(mut reader) = dec.read_info() else {
-            return;
-        };
+        let mut reader = dec.read_info().ok()?;
         let mut buf = vec![0u8; reader.output_buffer_size()];
-        let Ok(info) = reader.next_frame(&mut buf) else {
-            return;
-        };
+        let info = reader.next_frame(&mut buf).ok()?;
         if info.color_type != png::ColorType::Grayscale || info.width != info.height {
-            return;
+            return None;
         }
-        compositor.set_paper(info.width, &buf[..info.buffer_size()]);
+        buf.truncate(info.buffer_size());
+        Some((info.width, buf))
+    }
+
+    fn upload_paper(compositor: &mut Compositor) {
+        if let Some((width, buf)) = Self::decode_paper() {
+            compositor.set_paper(width, &buf);
+        }
     }
 
     /// The transfer menu's generic panel is text-only; overlay the role art
@@ -1195,16 +1223,88 @@ impl Frontend {
         }
     }
 
+    /// Pre-bake the pure-CPU boot textures (paper, HUD icons/shadows, backdrop,
+    /// vignette, and wallpaper PNG decode) before an OpenGL context exists.
+    /// Requires `slot_ui::set_canvas(...)` to have been called for the target
+    /// panel; if the actual surface canvas differs later, `upload_boot_faces`
+    /// discards the cache and bakes live.
+    pub fn prebake_boot_faces(&mut self) {
+        crate::boot_time::mark("boot faces prebake start");
+        let canvas = slot_ui::canvas();
+        let lang = self.session.app().language();
+        let paper = Self::decode_paper();
+        let ink = slot_ui::switch_style::ink();
+        let icons = Icon::ALL
+            .iter()
+            .map(|i| icon_face(*i, HUD_ICON_PX, ink))
+            .collect();
+        let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
+        let hint = set_clock_hint_face(lang);
+        let cart_shadow = cart_shadow();
+        let gb_notched = gb_cart_shadow(GbShell::Notched);
+        let gb_rounded = gb_cart_shadow(GbShell::Rounded);
+        let platform_shadows = self
+            .platform_shadow_pairs()
+            .into_iter()
+            .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
+            .collect();
+        let bolt = icon_face(Icon::Charging, BOLT_PX, ink);
+        let star = slot_ui::favorite_star_face();
+        let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
+        let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
+        let backdrop = slot_ui::shelf_backdrop_face();
+        let vignette = slot_ui::wallpaper_vignette_face();
+        self.session.app_mut().reload_wallpaper_effects();
+        let app = self.session.app();
+        let seed = app.wall_secs().unsigned_abs();
+        let root = app.root().map(Path::to_path_buf);
+        let picked = root
+            .as_deref()
+            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
+            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
+        let wallpaper = picked.as_deref().and_then(wallpaper_face);
+        self.prebaked_boot = Some(PrebakedBootFaces {
+            canvas,
+            lang,
+            paper,
+            icons,
+            alert,
+            hint,
+            cart_shadow,
+            gb_notched,
+            gb_rounded,
+            platform_shadows,
+            bolt,
+            star,
+            wifi,
+            bt,
+            backdrop,
+            vignette,
+            wallpaper,
+        });
+        crate::boot_time::mark("boot faces prebake done");
+    }
+
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
-        Self::upload_paper(compositor);
+        let lang = self.session.app().language();
+        let mut pre = self
+            .prebaked_boot
+            .take()
+            .filter(|p| p.canvas == slot_ui::canvas() && p.lang == lang);
+        if let Some(p) = pre.as_mut() {
+            if let Some((width, buf)) = p.paper.take() {
+                compositor.set_paper(width, &buf);
+            }
+        } else {
+            Self::upload_paper(compositor);
+        }
         crate::boot_time::mark("paper");
         if self.rebuild.is_none() {
             crate::boot_time::mark("cart sync start");
             self.cart_faces.sync(self.session.app_mut(), compositor);
         }
         crate::boot_time::mark("cart faces");
-        let lang = self.session.app().language();
         let generation = self.faces_lang.begin(lang);
         match self.spawn_ui_faces(lang, generation) {
             Some(rx) => self.ui_faces = Some(rx),
@@ -1216,58 +1316,118 @@ impl Frontend {
             }
         }
         crate::boot_time::mark("ui face build started");
-        let icons = Icon::ALL
-            .iter()
-            .map(|i| {
-                let f = icon_face(*i, HUD_ICON_PX, slot_ui::switch_style::ink());
-                compositor.create_texture(f.w, f.h, &f.rgba)
-            })
-            .collect();
-        self.session.app_mut().set_icon_faces(icons);
-        let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
-        let alert = compositor.create_texture(alert.w, alert.h, &alert.rgba);
-        self.session.app_mut().set_alert_face(alert);
-        let legend = legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("Y", slot_i18n::t(lang, "device.app.common.delete")),
-                ("A", slot_i18n::t(lang, "device.app.common.load")),
-            ],
-        );
-        self.session.app_mut().set_legend_faces(legend);
-        let hint = set_clock_hint_face(lang);
-        self.clocks.hint = Some(compositor.create_texture(hint.w, hint.h, &hint.rgba));
-        let shadow = cart_shadow();
-        let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
-        self.session.app_mut().set_cart_shadow(id);
-        let notched = gb_cart_shadow(GbShell::Notched);
-        let notched = compositor.create_texture(notched.w, notched.h, &notched.rgba);
-        let rounded = gb_cart_shadow(GbShell::Rounded);
-        let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
-        self.session.app_mut().set_gb_cart_shadows(notched, rounded);
-        self.ensure_platform_shadows(compositor);
-        let bolt = icon_face(Icon::Charging, BOLT_PX, slot_ui::switch_style::ink());
-        let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
-        self.session.app_mut().set_bolt_face(bolt_id);
-        let star = slot_ui::favorite_star_face();
-        let star_id = compositor.create_texture(star.w, star.h, &star.rgba);
-        self.session
-            .app_mut()
-            .set_favorite_star(star_id, star.w, star.h);
-        // Shelf header: Wi-Fi/Bluetooth state icons and the bottom key legend.
-        // These are static faces uploaded once at boot; the Bluetooth one only
-        // gets drawn while the radio is on.
-        let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, slot_ui::switch_style::ink());
-        let (wifi_w, wifi_h) = (wifi.w, wifi.h);
-        let wifi_id = compositor.create_texture(wifi_w, wifi_h, &wifi.rgba);
-        self.session
-            .app_mut()
-            .set_wifi_face(wifi_id, wifi_w, wifi_h);
-        let bt = slot_ui::bt_face(slot_ui::BT_PX, slot_ui::switch_style::ink());
-        let (bt_w, bt_h) = (bt.w, bt.h);
-        let bt_id = compositor.create_texture(bt_w, bt_h, &bt.rgba);
-        self.session.app_mut().set_bt_face(bt_id, bt_w, bt_h);
+        if let Some(p) = pre.as_mut() {
+            use slot_store::Platform;
+            let icons = p
+                .icons
+                .drain(..)
+                .map(|f| compositor.create_texture(f.w, f.h, &f.rgba))
+                .collect();
+            self.session.app_mut().set_icon_faces(icons);
+            let alert = compositor.create_texture(p.alert.w, p.alert.h, &p.alert.rgba);
+            self.session.app_mut().set_alert_face(alert);
+            let legend = legend_faces(
+                compositor,
+                &[
+                    ("B", slot_i18n::t(lang, "device.app.common.back")),
+                    ("Y", slot_i18n::t(lang, "device.app.common.delete")),
+                    ("A", slot_i18n::t(lang, "device.app.common.load")),
+                ],
+            );
+            self.session.app_mut().set_legend_faces(legend);
+            self.clocks.hint = Some(compositor.create_texture(p.hint.w, p.hint.h, &p.hint.rgba));
+            let id = compositor.create_texture(
+                p.cart_shadow.w,
+                p.cart_shadow.h,
+                &p.cart_shadow.rgba,
+            );
+            self.session.app_mut().set_cart_shadow(id);
+            let notched =
+                compositor.create_texture(p.gb_notched.w, p.gb_notched.h, &p.gb_notched.rgba);
+            let rounded =
+                compositor.create_texture(p.gb_rounded.w, p.gb_rounded.h, &p.gb_rounded.rgba);
+            self.session.app_mut().set_gb_cart_shadows(notched, rounded);
+            for (platform, model, s) in p.platform_shadows.drain(..) {
+                let tex = compositor.create_texture(s.w, s.h, &s.rgba);
+                self.session
+                    .app_mut()
+                    .set_platform_cart_shadow(platform, model, tex);
+                if platform == Platform::Md {
+                    self.session
+                        .app_mut()
+                        .set_platform_cart_shadow(Platform::Arcade, model, tex);
+                    self.session
+                        .app_mut()
+                        .set_platform_cart_shadow(Platform::Neogeo, model, tex);
+                }
+            }
+            self.ensure_platform_shadows(compositor);
+            let bolt_id = compositor.create_texture(p.bolt.w, p.bolt.h, &p.bolt.rgba);
+            self.session.app_mut().set_bolt_face(bolt_id);
+            let star_id = compositor.create_texture(p.star.w, p.star.h, &p.star.rgba);
+            self.session
+                .app_mut()
+                .set_favorite_star(star_id, p.star.w, p.star.h);
+            let wifi_id = compositor.create_texture(p.wifi.w, p.wifi.h, &p.wifi.rgba);
+            self.session
+                .app_mut()
+                .set_wifi_face(wifi_id, p.wifi.w, p.wifi.h);
+            let bt_id = compositor.create_texture(p.bt.w, p.bt.h, &p.bt.rgba);
+            self.session.app_mut().set_bt_face(bt_id, p.bt.w, p.bt.h);
+        } else {
+            let icons = Icon::ALL
+                .iter()
+                .map(|i| {
+                    let f = icon_face(*i, HUD_ICON_PX, slot_ui::switch_style::ink());
+                    compositor.create_texture(f.w, f.h, &f.rgba)
+                })
+                .collect();
+            self.session.app_mut().set_icon_faces(icons);
+            let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
+            let alert = compositor.create_texture(alert.w, alert.h, &alert.rgba);
+            self.session.app_mut().set_alert_face(alert);
+            let legend = legend_faces(
+                compositor,
+                &[
+                    ("B", slot_i18n::t(lang, "device.app.common.back")),
+                    ("Y", slot_i18n::t(lang, "device.app.common.delete")),
+                    ("A", slot_i18n::t(lang, "device.app.common.load")),
+                ],
+            );
+            self.session.app_mut().set_legend_faces(legend);
+            let hint = set_clock_hint_face(lang);
+            self.clocks.hint = Some(compositor.create_texture(hint.w, hint.h, &hint.rgba));
+            let shadow = cart_shadow();
+            let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
+            self.session.app_mut().set_cart_shadow(id);
+            let notched = gb_cart_shadow(GbShell::Notched);
+            let notched = compositor.create_texture(notched.w, notched.h, &notched.rgba);
+            let rounded = gb_cart_shadow(GbShell::Rounded);
+            let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
+            self.session.app_mut().set_gb_cart_shadows(notched, rounded);
+            self.ensure_platform_shadows(compositor);
+            let bolt = icon_face(Icon::Charging, BOLT_PX, slot_ui::switch_style::ink());
+            let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
+            self.session.app_mut().set_bolt_face(bolt_id);
+            let star = slot_ui::favorite_star_face();
+            let star_id = compositor.create_texture(star.w, star.h, &star.rgba);
+            self.session
+                .app_mut()
+                .set_favorite_star(star_id, star.w, star.h);
+            // Shelf header: Wi-Fi/Bluetooth state icons and the bottom key legend.
+            // These are static faces uploaded once at boot; the Bluetooth one only
+            // gets drawn while the radio is on.
+            let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, slot_ui::switch_style::ink());
+            let (wifi_w, wifi_h) = (wifi.w, wifi.h);
+            let wifi_id = compositor.create_texture(wifi_w, wifi_h, &wifi.rgba);
+            self.session
+                .app_mut()
+                .set_wifi_face(wifi_id, wifi_w, wifi_h);
+            let bt = slot_ui::bt_face(slot_ui::BT_PX, slot_ui::switch_style::ink());
+            let (bt_w, bt_h) = (bt.w, bt.h);
+            let bt_id = compositor.create_texture(bt_w, bt_h, &bt.rgba);
+            self.session.app_mut().set_bt_face(bt_id, bt_w, bt_h);
+        }
         crate::boot_time::mark("boot faces: hud");
         let shelf_left = sized_legend_faces(
             compositor,
@@ -1360,16 +1520,32 @@ impl Frontend {
             .app_mut()
             .set_arcade_attract_legend_faces(attract_left, attract_right);
         crate::boot_time::mark("boot faces: legends");
-        let backdrop = slot_ui::shelf_backdrop_face();
-        let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
-        self.session.app_mut().set_shelf_backdrop(backdrop);
-        let vignette = slot_ui::wallpaper_vignette_face();
-        let vignette = compositor.create_texture(vignette.w, vignette.h, &vignette.rgba);
-        self.session.app_mut().set_wallpaper_vignette_face(vignette);
-        crate::boot_time::mark("boot faces: backdrop");
-        crate::boot_time::mark("wallpaper start");
-        self.upload_wallpaper(compositor);
-        crate::boot_time::mark("wallpaper");
+        if let Some(p) = pre.as_mut() {
+            let backdrop =
+                compositor.create_texture(p.backdrop.w, p.backdrop.h, &p.backdrop.rgba);
+            self.session.app_mut().set_shelf_backdrop(backdrop);
+            let vignette =
+                compositor.create_texture(p.vignette.w, p.vignette.h, &p.vignette.rgba);
+            self.session.app_mut().set_wallpaper_vignette_face(vignette);
+            crate::boot_time::mark("boot faces: backdrop");
+            crate::boot_time::mark("wallpaper start");
+            if let Some(rgba) = p.wallpaper.take() {
+                let id = compositor.create_texture(slot_ui::out_w(), slot_ui::out_h(), &rgba);
+                self.session.app_mut().set_wallpaper(id);
+            }
+            crate::boot_time::mark("wallpaper");
+        } else {
+            let backdrop = slot_ui::shelf_backdrop_face();
+            let backdrop = compositor.create_texture(backdrop.w, backdrop.h, &backdrop.rgba);
+            self.session.app_mut().set_shelf_backdrop(backdrop);
+            let vignette = slot_ui::wallpaper_vignette_face();
+            let vignette = compositor.create_texture(vignette.w, vignette.h, &vignette.rgba);
+            self.session.app_mut().set_wallpaper_vignette_face(vignette);
+            crate::boot_time::mark("boot faces: backdrop");
+            crate::boot_time::mark("wallpaper start");
+            self.upload_wallpaper(compositor);
+            crate::boot_time::mark("wallpaper");
+        }
         crate::boot_time::mark("shelf faces");
     }
 
@@ -4583,6 +4759,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn drive_emulator(&mut self) {
         self.session.set_driven(true);
+    }
+
+    pub fn prestart_fast_resume(&mut self) {
+        self.session.prestart_fast_resume();
     }
 
     /// Called once before the process leaves the main loop.
