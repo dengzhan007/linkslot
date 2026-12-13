@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use slot::input::evdev::{
-    analog_axis, analog_value, decode, has_bit, node_identity, pick_devices, to_raw, EVENT_BYTES,
+    analog_axis, analog_value, decode, has_bit, node_identity, normalize_analog, pick_devices,
+    to_raw, AbsInfo, EVENT_BYTES,
 };
 use slot_input::{Btn, RawEvent};
 
@@ -522,4 +523,34 @@ fn analog_sticks_map_to_the_four_libretro_axes() {
     assert_eq!(analog_value(-40_000), i16::MIN);
     assert_eq!(analog_value(40_000), i16::MAX);
     assert_eq!(analog_value(1234), 1234);
+}
+
+#[test]
+fn unsigned_pad_axes_are_centred_before_reaching_libretro() {
+    let unsigned = AbsInfo {
+        minimum: 0,
+        maximum: 255,
+        flat: 0,
+    };
+    assert_eq!(normalize_analog(127, unsigned), 0);
+    assert_eq!(normalize_analog(128, unsigned), 255);
+    assert_eq!(normalize_analog(129, unsigned), 511);
+    assert_eq!(normalize_analog(255, unsigned), i16::MAX);
+    assert_eq!(normalize_analog(0, unsigned), -32511);
+
+    let dead = AbsInfo {
+        flat: 2,
+        ..unsigned
+    };
+    assert_eq!(normalize_analog(129, dead), 0);
+    assert_eq!(normalize_analog(130, dead), 767);
+
+    let signed = AbsInfo {
+        minimum: -32768,
+        maximum: 32767,
+        flat: 0,
+    };
+    assert_eq!(normalize_analog(0, signed), 0);
+    assert_eq!(normalize_analog(32767, signed), i16::MAX);
+    assert_eq!(normalize_analog(-32768, signed), i16::MIN);
 }

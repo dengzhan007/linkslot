@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use slot_input::{
-    AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourcedAnalog,
-    SourcedEvent,
+    AnalogAxis, AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId,
+    SourcedAnalog, SourcedEvent,
 };
 
 use super::evdev::{
-    analog_axis, analog_value, decode, device_name, node_identity, node_map, pick_devices,
-    to_raw_map, Ev, Hat, PadMap, Triggers, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+    abs_info, analog_axis, axis_ordinal, decode, device_name, node_identity, node_map,
+    normalize_analog, pick_devices, to_raw_map, Ev, Hat, PadMap, Triggers, EVENT_BYTES,
+    EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -226,6 +227,12 @@ fn read_node(
             return;
         }
     };
+    let analog_info = [
+        abs_info(&file, AnalogAxis::LeftX).unwrap_or_default(),
+        abs_info(&file, AnalogAxis::LeftY).unwrap_or_default(),
+        abs_info(&file, AnalogAxis::RightX).unwrap_or_default(),
+        abs_info(&file, AnalogAxis::RightY).unwrap_or_default(),
+    ];
     let mut buf = [0u8; EVENT_BYTES * 16];
     loop {
         let read = match file.read(&mut buf) {
@@ -252,7 +259,10 @@ fn read_node(
                         source: source.clone(),
                         event: AnalogEvent {
                             axis,
-                            value: analog_value(ev.value),
+                            value: normalize_analog(
+                                ev.value,
+                                analog_info[axis_ordinal(axis)],
+                            ),
                         },
                     }));
                     continue;

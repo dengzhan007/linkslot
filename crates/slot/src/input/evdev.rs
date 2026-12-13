@@ -45,6 +45,110 @@ pub fn analog_value(value: i32) -> i16 {
     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
+/// The kernel's calibrated range for one analog axis.  Some pads report sticks
+/// as `0..255` with centre 127; passing 127 straight to libretro means "right/
+/// down forever".  Normalising around the real centre fixes that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbsInfo {
+    pub minimum: i32,
+    pub maximum: i32,
+    pub flat: i32,
+}
+
+impl Default for AbsInfo {
+    fn default() -> Self {
+        AbsInfo {
+            minimum: i32::from(i16::MIN),
+            maximum: i32::from(i16::MAX),
+            flat: 0,
+        }
+    }
+}
+
+impl AbsInfo {
+    pub fn centre(self) -> i32 {
+        if self.minimum < 0 && self.maximum > 0 {
+            // Signed sticks are centred at 0 even when the range is the
+            // asymmetric `-32768..32767` (integer midpoint -1 is not centre).
+            0
+        } else {
+            self.minimum + (self.maximum - self.minimum) / 2
+        }
+    }
+}
+
+/// Convert one evdev axis sample to libretro's signed 16-bit range.  The flat
+/// window is the kernel's own centre dead zone; it is deliberately small.
+pub fn normalize_analog(value: i32, info: AbsInfo) -> i16 {
+    let centre = info.centre();
+    let span = info.maximum - centre;
+    if span <= 0 {
+        return analog_value(value);
+    }
+    let delta = value - centre;
+    if delta.abs() <= info.flat.max(0) {
+        return 0;
+    }
+    let scaled = i64::from(delta) * i64::from(i16::MAX) / i64::from(span);
+    scaled.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+}
+
+pub fn axis_ordinal(axis: AnalogAxis) -> usize {
+    match axis {
+        AnalogAxis::LeftX => 0,
+        AnalogAxis::LeftY => 1,
+        AnalogAxis::RightX => 2,
+        AnalogAxis::RightY => 3,
+    }
+}
+
+/// Read `EVIOCGABS` for one axis on Linux.  On other hosts the standard signed
+/// 16-bit range is assumed (the Windows host does not use evdev in production).
+#[cfg(target_os = "linux")]
+pub fn abs_info(file: &std::fs::File, axis: AnalogAxis) -> Option<AbsInfo> {
+    use std::os::unix::io::AsRawFd;
+
+    #[repr(C)]
+    struct InputAbsInfo {
+        value: i32,
+        minimum: i32,
+        maximum: i32,
+        fuzz: i32,
+        flat: i32,
+        resolution: i32,
+    }
+
+    let code = match axis {
+        AnalogAxis::LeftX => ABS_X,
+        AnalogAxis::LeftY => ABS_Y,
+        AnalogAxis::RightX => ABS_RX,
+        AnalogAxis::RightY => ABS_RY,
+    };
+    let mut info = InputAbsInfo {
+        value: 0,
+        minimum: 0,
+        maximum: 0,
+        fuzz: 0,
+        flat: 0,
+        resolution: 0,
+    };
+    let size = std::mem::size_of::<InputAbsInfo>() as u64;
+    let request = (2u64 << 30) | (size << 16) | (u64::from(b'E') << 8) | (0x40 + u64::from(code));
+    // SAFETY: `info` is the exact input_absinfo layout and the fd is an open
+    // evdev node; ioctl only writes that structure.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut info) };
+    (rc == 0 && info.maximum > info.minimum).then_some(AbsInfo {
+        minimum: info.minimum,
+        maximum: info.maximum,
+        flat: info.flat,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn abs_info(_file: &std::fs::File, _axis: AnalogAxis) -> Option<AbsInfo> {
+    None
+}
+
 #[derive(Default)]
 pub struct Hat {
     x: i32,
