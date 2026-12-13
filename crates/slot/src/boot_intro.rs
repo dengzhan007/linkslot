@@ -496,15 +496,17 @@ pub fn save_bios(root: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Whether `slot.state` currently requests a Fast-Resume boot into an active
 /// game (matching BaseOS's `rcS` / `baseos-boot-anim` check).
-pub fn fast_resume_wanted(root: &Path) -> bool {
+pub fn fast_resume_target(root: &Path) -> Option<(String, slot_store::Platform)> {
     let state = slot_store::read_slot_state(root);
-    if state.cart.is_none() {
-        return false;
-    }
-    let Some(platform) = state.cart_platform else {
-        return false;
-    };
-    state.resume(platform, slot_store::ResumeKind::Load)
+    let stem = state.cart.clone()?;
+    let platform = state.cart_platform?;
+    state
+        .resume(platform, slot_store::ResumeKind::Load)
+        .then_some((stem, platform))
+}
+
+pub fn fast_resume_wanted(root: &Path) -> bool {
+    fast_resume_target(root).is_some()
 }
 
 pub fn is_anim_running() -> bool {

@@ -2135,6 +2135,24 @@ impl Session {
         }
     }
 
+    /// Kick off the Fast-Resume core/ROM/save-state load before the EGL surface
+    /// opens (e.g. while BaseOS's framebuffer boot animation is playing).
+    /// Call `set_driven(true)` beforehand so the worker finishes loading and
+    /// unserializing `resume.state`, then pauses at frame 0 until the main loop
+    /// calls `step_emulator()`.
+    pub fn prestart_fast_resume(&mut self) {
+        let stem = match self.app.phase() {
+            Phase::Inserting { cart, .. } => cart.clone(),
+            _ => return,
+        };
+        if self.emu.is_none() || self.emu_stem.as_deref() != Some(stem.as_str()) {
+            self.drop_core();
+            let (_, serial) = self.app.link_mode(&stem);
+            self.spawn_core(&stem, serial);
+            self.emu_stem = Some(stem);
+        }
+    }
+
     fn spawn_core(&mut self, stem: &str, serial: &'static str) {
         let Some((rom, platform)) = self
             .app

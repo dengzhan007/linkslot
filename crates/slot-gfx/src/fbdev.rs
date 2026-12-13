@@ -147,18 +147,25 @@ impl FbdevSurface {
         FbdevSurface::new_with_libs(EglLibs::load()?)
     }
 
-    /// Build the surface from libraries that were already loaded (possibly on
-    /// another thread).  The display/context are created here, on the thread
-    /// that will make them current.
-    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
+    /// Read-only probe of the framebuffer's panel dimensions without claiming
+    /// `/dev/fb0` or initializing EGL.  Safe to call while an external boot
+    /// animation is still drawing to the framebuffer.
+    pub fn probe_panel_size() -> (u32, u32) {
         let attr = |name: &str| std::fs::read_to_string(format!("{FB0}/{name}")).ok();
-        let hint = attr("mode")
+        attr("mode")
             .as_deref()
             .and_then(panel_mode)
             .or_else(|| attr("modes").as_deref().and_then(panel_mode))
             .or_else(visible_size)
             .or_else(|| attr("virtual_size").as_deref().and_then(panel_size))
-            .unwrap_or(FALLBACK_PANEL);
+            .unwrap_or(FALLBACK_PANEL)
+    }
+
+    /// Build the surface from libraries that were already loaded (possibly on
+    /// another thread).  The display/context are created here, on the thread
+    /// that will make them current.
+    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
+        let hint = Self::probe_panel_size();
         eprintln!("slot: fb0 hint {}x{}", hint.0, hint.1);
         FbdevSurface::open(hint, libs)
     }
