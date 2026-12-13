@@ -16,6 +16,7 @@ mod cart;
 mod clock;
 pub mod collection_style;
 pub mod conflict;
+pub mod controllers_page;
 mod draw;
 mod footer;
 pub mod guide;

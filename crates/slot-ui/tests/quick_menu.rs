@@ -86,7 +86,7 @@ fn the_fast_forward_row_offers_off_and_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
-        ["画面", "主界面", "游戏", "按键与快捷键", "网络", "系统"]
+        ["画面", "主界面", "游戏", "按键与快捷键", "网络", "系统", "手柄"]
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
@@ -205,6 +205,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Masks,
             QuickRow::Theme,
             QuickRow::Bluetooth,
+            QuickRow::Controllers,
         ]
     );
     let pages = [
@@ -578,6 +579,7 @@ fn the_values_read_as_the_menu_prints_them() {
             "选择",
             "中文",
             "English",
+            "P1–P4",
         ]
     );
     assert_eq!(QuickValue::flag(true), QuickValue::On);

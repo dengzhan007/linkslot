@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use slot_input::{Btn, RawEvent};
+use slot_input::{Btn, RawEvent, SourceId, SourceInfo};
+use slot_store::ControllerId;
 
 pub const EVENT_BYTES: usize = 24;
 
@@ -12,6 +13,15 @@ pub const SW_LID: u16 = 0x00;
 pub const EV_ABS: u16 = 0x03;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
+/// Analog triggers on standard HID pads.  Xbox/DualSense-class controllers
+/// usually report L2/R2 here rather than as BTN_TL2/BTN_TR2.
+pub const ABS_Z: u16 = 0x02;
+pub const ABS_RZ: u16 = 0x05;
+pub const ABS_GAS: u16 = 0x09;
+pub const ABS_BRAKE: u16 = 0x0a;
+
+const TRIGGER_PRESS: i32 = 32;
+const TRIGGER_RELEASE: i32 = 16;
 
 #[derive(Default)]
 pub struct Hat {
@@ -40,6 +50,44 @@ impl Hat {
             out.push(RawEvent::Down(btn(now)));
         }
         out
+    }
+}
+
+/// Analog triggers, edge-detected with a small dead zone.
+///
+/// Xbox and DualSense-class controllers normally expose L2/R2 as ABS_Z/ABS_RZ
+/// (0..255), not as BTN_TL2/BTN_TR2.  Without this a trigger press reaches the
+/// kernel but never becomes a linkSlot button.
+#[derive(Default)]
+pub struct Triggers {
+    left: bool,
+    right: bool,
+}
+
+impl Triggers {
+    pub fn feed(&mut self, ev: Ev) -> Vec<RawEvent> {
+        let (held, btn) = match ev.code {
+            ABS_Z | ABS_BRAKE => (&mut self.left, Btn::L2),
+            ABS_RZ | ABS_GAS => (&mut self.right, Btn::R2),
+            _ => return Vec::new(),
+        };
+        let was = *held;
+        let now = if ev.value >= TRIGGER_PRESS {
+            true
+        } else if ev.value <= TRIGGER_RELEASE {
+            false
+        } else {
+            was
+        };
+        if now == was {
+            return Vec::new();
+        }
+        *held = now;
+        if now {
+            vec![RawEvent::Down(btn)]
+        } else {
+            vec![RawEvent::Up(btn)]
+        }
     }
 }
 
@@ -231,4 +279,90 @@ pub fn device_name(sys: &Path, node: &Path) -> String {
         .and_then(|n| std::fs::read_to_string(sys.join(n).join("device/name")).ok())
         .map(|n| n.trim().to_string())
         .unwrap_or_else(|| node.display().to_string())
+}
+
+/// Stable identity and display metadata for one evdev node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeIdentity {
+    pub id: ControllerId,
+    pub name: String,
+    pub vendor: u16,
+    pub product: u16,
+    pub external: bool,
+}
+
+impl NodeIdentity {
+    /// The slot-input source this node feeds.  The built-in vendor nodes all
+    /// share the single `builtin` source; every external node carries its
+    /// stable key, so two nodes of one Bluetooth pad (or the pad reconnecting
+    /// on a different event number) merge into one source.
+    pub fn source(&self) -> SourceId {
+        if self.external {
+            SourceId::external(self.id.as_str())
+        } else {
+            SourceId::builtin()
+        }
+    }
+
+    pub fn source_info(&self) -> SourceInfo {
+        SourceInfo {
+            id: self.source(),
+            name: self.name.clone(),
+            vendor: self.vendor,
+            product: self.product,
+        }
+    }
+}
+
+/// Build a identity from the kernel's sysfs attributes, never from `eventN`.
+///
+/// Bluetooth pads expose the peer MAC in `uniq`; USB pads expose a serial or a
+/// port path.  A node without either falls back to vendor/product/name+phys,
+/// which is still better than a number that moves on reconnect.
+pub fn node_identity(sys: &Path, node: &Path) -> NodeIdentity {
+    let device = node
+        .file_name()
+        .map(|name| sys.join(name).join("device"))
+        .unwrap_or_else(|| sys.join(node).join("device"));
+    let read = |file: &str| {
+        std::fs::read_to_string(device.join(file))
+            .ok()
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    };
+    let name = device_name(sys, node);
+    let uniq = read("uniq");
+    let phys = read("phys");
+    let vendor = parse_hex(&read("id/vendor"));
+    let product = parse_hex(&read("id/product"));
+    let external = is_external_pad(&device);
+    let id = if !external {
+        ControllerId::builtin()
+    } else {
+        let key = if uniq.contains(':') {
+            format!("bt:{uniq}")
+        } else if phys.contains("usb") || !uniq.is_empty() {
+            format!("usb:{}", if uniq.is_empty() { &phys } else { &uniq })
+        } else {
+            format!(
+                "hid:{vendor:04x}:{product:04x}:{}:{}",
+                phys.replace(['/', ' '], "-"),
+                name.replace(['/', ' '], "-")
+            )
+        };
+        ControllerId::external(key)
+    };
+    NodeIdentity {
+        id,
+        name,
+        vendor,
+        product,
+        external,
+    }
+}
+
+fn parse_hex(value: &str) -> u16 {
+    let value = value.trim();
+    let value = value.strip_prefix("0x").unwrap_or(value);
+    u16::from_str_radix(value, 16).unwrap_or(0)
 }

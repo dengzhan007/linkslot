@@ -1,15 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use slot_input::{Btn, InputSource, Millis, RawEvent};
+use slot_input::{Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourcedEvent};
 
 use super::evdev::{
-    decode, device_name, node_map, pick_devices, to_raw_map, Ev, Hat, PadMap, EVENT_BYTES, EV_ABS,
-    EV_KEY, EV_SYN,
+    decode, device_name, node_identity, node_map, pick_devices, to_raw_map, Ev, Hat, PadMap,
+    Triggers, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -20,8 +20,46 @@ const PSY: &str = "/sys/class/power_supply";
 const LID_POLL_MS: Millis = 150;
 const SCAN_MS: Millis = 1_000;
 
+/// Live-node bookkeeping per source.
+///
+/// One physical pad may expose more than one evdev node (a pad plus a lid or
+/// media node), so `Connected` / `Disconnected` are emitted on the 0 -> 1 and
+/// 1 -> 0 transitions of the source's node count.  A node going away must not
+/// tear down a source another node still feeds.
+#[derive(Default)]
+struct SourceTracker {
+    active: HashMap<SourceId, usize>,
+}
+
+impl SourceTracker {
+    /// Register a node for `source`; true when it is the source's first one.
+    fn opened(&mut self, source: &SourceId) -> bool {
+        let count = self.active.entry(source.clone()).or_insert(0);
+        *count += 1;
+        *count == 1
+    }
+
+    /// Unregister a node for `source`; true when the source's last one is gone.
+    fn closed(&mut self, source: &SourceId) -> bool {
+        let Some(count) = self.active.get_mut(source) else {
+            return false;
+        };
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            return false;
+        }
+        self.active.remove(source);
+        true
+    }
+
+    #[cfg(test)]
+    fn live(&self, source: &SourceId) -> bool {
+        self.active.contains_key(source)
+    }
+}
+
 pub struct DeviceInput {
-    pending: Arc<Mutex<Vec<RawEvent>>>,
+    pending: Arc<Mutex<Vec<SourceEvent>>>,
     hall: Option<PathBuf>,
     lid_shut: Option<bool>,
     next_lid_poll: Millis,
@@ -29,6 +67,7 @@ pub struct DeviceInput {
     sys: PathBuf,
     trace: Option<Arc<Trace>>,
     known: Arc<Mutex<HashSet<PathBuf>>>,
+    sources: Arc<Mutex<SourceTracker>>,
     next_scan: Millis,
 }
 
@@ -52,6 +91,7 @@ impl DeviceInput {
             sys: sys.to_path_buf(),
             trace,
             known: Arc::new(Mutex::new(HashSet::new())),
+            sources: Arc::new(Mutex::new(SourceTracker::default())),
             next_scan: 0,
         };
         input.scan();
@@ -69,26 +109,53 @@ impl DeviceInput {
                     continue;
                 }
             }
+            let identity = node_identity(&self.sys, &node);
+            let source = identity.source();
+            let info = identity.source_info();
+            if self
+                .sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .opened(&source)
+            {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(SourceEvent::Connected(info));
+            }
             eprintln!(
-                "slot: input {} ({})",
+                "slot: input {} ({}, source {})",
                 node.display(),
-                device_name(&self.sys, &node)
+                device_name(&self.sys, &node),
+                source
             );
             quicken_poll(&self.sys, &node);
             let queue = self.pending.clone();
             let known = self.known.clone();
+            let sources = self.sources.clone();
             let trace = self.trace.clone();
             let map = node_map(&self.sys, &node);
             let name = node.display().to_string();
             let path = node.clone();
+            let thread_source = source.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("slot-input-{name}"))
                 .spawn(move || {
-                    read_node(&path, &queue, trace.as_deref(), map);
+                    read_node(&path, &thread_source, &queue, trace.as_deref(), map);
                     known
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&path);
+                    let last = sources
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .closed(&thread_source);
+                    if last {
+                        queue
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(SourceEvent::Disconnected(thread_source));
+                    }
                 });
             if let Err(e) = spawned {
                 eprintln!("slot: input {name}: {e}");
@@ -96,6 +163,17 @@ impl DeviceInput {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&node);
+                if self
+                    .sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .closed(&source)
+                {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(SourceEvent::Disconnected(source));
+                }
             }
         }
     }
@@ -125,12 +203,19 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
-fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>, map: PadMap) {
+fn read_node(
+    node: &Path,
+    source: &SourceId,
+    queue: &Mutex<Vec<SourceEvent>>,
+    trace: Option<&Trace>,
+    map: PadMap,
+) {
     let label = node
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| node.display().to_string());
     let mut hat = Hat::default();
+    let mut triggers = Triggers::default();
     let mut file = match File::open(node) {
         Ok(f) => f,
         Err(e) => {
@@ -158,17 +243,29 @@ fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>, m
                 crate::latency::read();
             }
             match ev.kind {
-                EV_ABS => events.extend(hat.feed(ev)),
+                EV_ABS => {
+                    events.extend(hat.feed(ev));
+                    if map == PadMap::Standard {
+                        events.extend(triggers.feed(ev));
+                    }
+                }
                 _ => events.extend(to_raw_map(ev, map)),
             }
         }
         if events.is_empty() {
             continue;
         }
-        queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(events);
+        let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.extend(events.into_iter().map(|event| {
+            // The lid switch belongs to the built-in chassis, whichever node
+            // happens to report it.
+            let source = if matches!(event, RawEvent::Down(Btn::Lid) | RawEvent::Up(Btn::Lid)) {
+                SourceId::builtin()
+            } else {
+                source.clone()
+            };
+            SourceEvent::Event(SourcedEvent { source, event })
+        }));
     }
 }
 
@@ -225,6 +322,16 @@ impl DeviceInput {
 
 impl InputSource for DeviceInput {
     fn poll(&mut self, now: Millis) -> Vec<RawEvent> {
+        self.poll_events(now)
+            .into_iter()
+            .filter_map(|event| match event {
+                SourceEvent::Event(sourced) => Some(sourced.event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn poll_events(&mut self, now: Millis) -> Vec<SourceEvent> {
         if now >= self.next_scan {
             self.next_scan = now + SCAN_MS;
             self.scan();
@@ -235,11 +342,14 @@ impl InputSource for DeviceInput {
             if let Some(shut) = self.read_lid() {
                 if self.lid_shut != Some(shut) {
                     self.lid_shut = Some(shut);
-                    out.push(if shut {
-                        RawEvent::Down(Btn::Lid)
-                    } else {
-                        RawEvent::Up(Btn::Lid)
-                    });
+                    out.push(SourceEvent::Event(SourcedEvent {
+                        source: SourceId::builtin(),
+                        event: if shut {
+                            RawEvent::Down(Btn::Lid)
+                        } else {
+                            RawEvent::Up(Btn::Lid)
+                        },
+                    }));
                 }
             }
         }
@@ -258,4 +368,44 @@ fn find_hall(psy: &Path) -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join("hallkey"))
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pad_with_two_nodes_connects_once_and_disconnects_once() {
+        let mut tracker = SourceTracker::default();
+        let pad = SourceId::external("bt:B1:3B:A9:BE:7B:4A");
+        assert!(tracker.opened(&pad));
+        assert!(!tracker.opened(&pad), "a second node re-announced the pad");
+        assert!(!tracker.closed(&pad), "one node leaving dropped the pad");
+        assert!(tracker.live(&pad));
+        assert!(tracker.closed(&pad));
+        assert!(!tracker.live(&pad));
+    }
+
+    #[test]
+    fn nodes_of_different_sources_do_not_touch_each_other() {
+        let mut tracker = SourceTracker::default();
+        let builtin = SourceId::builtin();
+        let pad = SourceId::external("bt:aa:bb:cc:dd:ee:ff");
+        assert!(tracker.opened(&builtin));
+        assert!(tracker.opened(&pad));
+        assert!(tracker.closed(&builtin), "the builtin node's last edge");
+        assert!(
+            tracker.live(&pad),
+            "the builtin node leaving dropped the pad"
+        );
+        assert!(tracker.closed(&pad));
+        assert!(!tracker.closed(&builtin), "already gone twice");
+        assert!(!tracker.live(&builtin));
+    }
+
+    #[test]
+    fn closing_an_unknown_node_is_not_a_disconnect() {
+        let mut tracker = SourceTracker::default();
+        assert!(!tracker.closed(&SourceId::external("bt:unknown")));
+    }
 }

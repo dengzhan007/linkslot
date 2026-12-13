@@ -285,13 +285,18 @@ pub enum QuickRow {
     /// 网络 → 蓝牙：the single entry for every Bluetooth feature.  The first
     /// release only has audio devices; controllers join the same page later.
     Bluetooth,
+    /// 设置 → 手柄: the saved-controller list and P1–P4 assignment.
+    /// Added after every existing row (and after `Bluetooth`) so no stored
+    /// value or test index moves; `SplitLink` stays the one row outside
+    /// `QuickRow::ALL`, so it remains last in the declaration order.
+    Controllers,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 121] = [
+    pub const ALL: [QuickRow; 122] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -407,15 +412,19 @@ impl QuickRow {
         QuickRow::TurboGbc,
         QuickRow::TurboFc,
         QuickRow::Bluetooth,
+        QuickRow::Controllers,
     ];
 
-    pub const MAIN: [QuickRow; 6] = [
+    pub const MAIN: [QuickRow; 7] = [
         QuickRow::Screen,
         QuickRow::Shelf,
         QuickRow::Game,
         QuickRow::ButtonSettings,
         QuickRow::Network,
         QuickRow::SystemSettings,
+        // 手柄 sits on the top settings page so a pad can be found without
+        // going through the keyboard settings first.
+        QuickRow::Controllers,
     ];
 
     pub const DISPLAY: [QuickRow; 5] = [
@@ -820,6 +829,9 @@ impl QuickRow {
             | QuickRow::ControlB
             | QuickRow::ControlSelect
             | QuickRow::ControlStart => MenuIcon::Gamepad,
+            // A d-pad, so the top page does not repeat the keyboard settings
+            // glyph; 手柄 still reads as a pad at 34 px.
+            QuickRow::Controllers => MenuIcon::DPad,
             QuickRow::SaveSettings
             | QuickRow::SaveGba
             | QuickRow::SaveGb
@@ -974,6 +986,7 @@ impl QuickRow {
             QuickRow::Rewind => "device.quick.label.rewind",
             QuickRow::GbPalettes => "device.quick.label.gb_palettes",
             QuickRow::ButtonLayout => "device.quick.label.button_layout",
+            QuickRow::Controllers => "device.quick.label.controllers",
             QuickRow::RomTitle => "device.quick.label.rom_title",
             QuickRow::FallbackCover => "device.quick.label.fallback_cover",
             QuickRow::LidTimeout => "device.quick.label.lid_timeout",
@@ -1071,6 +1084,7 @@ impl QuickRow {
                 | QuickRow::Mods
                 | QuickRow::ButtonSettings
                 | QuickRow::Turbo
+                | QuickRow::Controllers
                 | QuickRow::SystemSettings
                 | QuickRow::About
                 | QuickRow::SystemUpgrade
@@ -1394,10 +1408,13 @@ pub enum QuickValue {
     LanguageZh,
     /// 系统 → 语言 → English.
     LanguageEn,
+    /// 设置 → 手柄: a static "P1–P4" hint, so the top page keeps a value
+    /// column on that row without a second texture table.
+    Controllers,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 54] = [
+    pub const ALL: [QuickValue; 55] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1452,6 +1469,7 @@ impl QuickValue {
         QuickValue::ThemePick,
         QuickValue::LanguageZh,
         QuickValue::LanguageEn,
+        QuickValue::Controllers,
     ];
 
     pub fn index(self) -> usize {
@@ -1513,6 +1531,7 @@ impl QuickValue {
         match self {
             QuickValue::LanguageZh => slot_i18n::t(lang, "device.quick.value.language_zh"),
             QuickValue::LanguageEn => slot_i18n::t(lang, "device.quick.value.language_en"),
+            QuickValue::Controllers => slot_i18n::t(lang, "device.quick.value.controllers"),
             QuickValue::Speed2 => "2×",
             QuickValue::Speed3 => "3×",
             QuickValue::Speed4 => "4×",
@@ -2267,8 +2286,11 @@ mod tests {
     }
 
     #[test]
-    fn the_main_page_never_scrolls() {
+    fn the_main_page_keeps_six_rows_visible_and_scrolls_to_手柄() {
         assert_eq!(page_window(&QuickRow::MAIN, 5), (0, 6));
+        // 手柄 was appended as the seventh top-level row, so the window slides
+        // one row when the selection reaches it.
+        assert_eq!(page_window(&QuickRow::MAIN, 6), (1, 6));
         // 主题 and 竖屏方向 live under 画面 too, and the page must still fit.
         assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 5));
     }
@@ -2298,7 +2320,18 @@ mod tests {
 
     #[test]
     fn the_language_values_are_last_and_read_in_the_requested_language() {
-        assert_eq!(*QuickValue::ALL.last().expect("ALL is not empty"), QuickValue::LanguageEn);
+        // 手柄's static P1–P4 hint was appended after the two language names;
+        // every existing value index is unchanged.
+        assert_eq!(
+            *QuickValue::ALL.last().expect("ALL is not empty"),
+            QuickValue::Controllers
+        );
+        assert_eq!(
+            QuickValue::ALL[QuickValue::ALL.len() - 2],
+            QuickValue::LanguageEn
+        );
+        assert_eq!(QuickValue::Controllers.text(Language::ZhCn), "P1–P4");
+        assert_eq!(QuickValue::Controllers.text(Language::EnUs), "P1–P4");
         assert_eq!(QuickValue::LanguageZh.text(Language::ZhCn), "中文");
         assert_eq!(QuickValue::LanguageZh.text(Language::EnUs), "中文");
         assert_eq!(QuickValue::LanguageEn.text(Language::ZhCn), "English");

@@ -271,7 +271,7 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
     press(&mut a, Btn::Up);
     assert_eq!(
         a.quick_menu(),
-        Some(QuickRow::SystemSettings),
+        Some(QuickRow::Controllers),
         "up from the top did not wrap to the bottom"
     );
     for want in [
@@ -281,6 +281,7 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
         QuickRow::ButtonSettings,
         QuickRow::Network,
         QuickRow::SystemSettings,
+        QuickRow::Controllers,
         QuickRow::Screen,
     ] {
         press(&mut a, Btn::Down);
@@ -1624,19 +1625,18 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
         Some(QuickRow::Wifi),
         "the seven network rows should wrap"
     );
-    // The main menu now has six rows; the three button pages live under
-    // 按键设置 and 日期/关于 live under 系统设置.
+    // The main menu has seven rows; 手柄 was appended after 系统.
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Network));
     press(&mut a, Btn::B);
     a.apply(Action::QuickMenu);
     let mut labels = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..QuickRow::MAIN.len() {
         labels.push(a.quick_menu().expect("row").label(a.language()));
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::MAIN[0]));
-    assert_eq!(labels.len(), 6);
+    assert_eq!(labels.len(), QuickRow::MAIN.len());
 }
 
 #[test]

@@ -56,6 +56,13 @@ pub const FAST_STEPS: u32 = 6;
 
 pub const FAST_STEPS_MAX: u32 = 6;
 
+/// The libretro controller ports this frontend feeds every frame: P1..P4.
+///
+/// A four-player multitap core reads all of them through
+/// [`RetroCore::run_frame_pads`]; solo cores simply get zeros on the ports they
+/// do not have.
+pub const INPUT_PORTS: usize = 4;
+
 const FAST_TARGET: Duration = Duration::from_micros(14_000);
 
 const COST_BLEND: u32 = 4;
@@ -174,7 +181,9 @@ impl RoomRuntime {
 }
 
 struct Shared {
-    input: AtomicU16,
+    /// One mask per libretro controller port: P1..P4.  The worker reads all
+    /// four every present and hands them to `run_frame_pads`.
+    input: [AtomicU16; INPUT_PORTS],
     speed: AtomicU8,
     observed: AtomicU8,
     state: AtomicU8,
@@ -273,6 +282,61 @@ struct Clock {
     done: u64,
 }
 
+impl Shared {
+    fn new() -> Self {
+        Shared {
+            input: std::array::from_fn(|_| AtomicU16::new(0)),
+            speed: AtomicU8::new(Speed::Paused as u8),
+            observed: AtomicU8::new(Speed::Paused as u8),
+            state: AtomicU8::new(CoreState::Loading as u8),
+            rewind: AtomicBool::new(false),
+            rewind_fill: AtomicU8::new(0),
+            turbo: AtomicBool::new(false),
+            direct_xy: AtomicBool::new(false),
+            recording: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            volume: AtomicU8::new(100),
+            fast_steps: AtomicU32::new(FAST_STEPS),
+            ff_sound: AtomicBool::new(false),
+            published: AtomicU64::new(0),
+            resume_refused: AtomicBool::new(false),
+            sav_refused: AtomicBool::new(false),
+            link_lost: AtomicBool::new(false),
+            room_seat_lost: AtomicU8::new(0),
+            link_resync: AtomicBool::new(false),
+            linked: AtomicU64::new(0),
+            link_rx: AtomicU64::new(0),
+            link_tx: AtomicU64::new(0),
+            peer_ended: AtomicBool::new(false),
+            bios_mismatch: AtomicBool::new(false),
+            room_roster: Mutex::new(None),
+            room_names: Mutex::new(Vec::new()),
+            peer_mismatch: AtomicBool::new(false),
+            driven: AtomicBool::new(false),
+            link_probe: AtomicBool::new(false),
+            sig_frame: AtomicU64::new(0),
+            sig_value: AtomicU64::new(0),
+            locked: AtomicBool::new(false),
+            present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
+            requested: AtomicBool::new(false),
+            video_w: AtomicU32::new(0),
+            video_h: AtomicU32::new(0),
+            controls: Mutex::new(Vec::new()),
+            link_armed: AtomicBool::new(false),
+            link_state_progress: AtomicU64::new(0),
+            link_frames_in: AtomicU64::new(0),
+            peer: Mutex::new(None),
+            clock: Mutex::new(Clock::default()),
+            clocked: Condvar::new(),
+            pending_cheevos: Mutex::new(Vec::new()),
+            ach_progress: Mutex::new(Vec::new()),
+            cheevos_reset: AtomicBool::new(false),
+            dip_layout: Mutex::new(None),
+            rotation: AtomicU32::new(NO_ROTATION_ASKED),
+        }
+    }
+}
+
 impl EmuHandle {
     pub fn spawn(
         core: Box<dyn RetroCore>,
@@ -330,56 +394,7 @@ impl EmuHandle {
         let rumble = core.rumble();
         let link = core.net();
         let frames = Frames::new((MAX_FRAME_W * MAX_FRAME_H * 4) as usize);
-        let shared = Arc::new(Shared {
-            input: AtomicU16::new(0),
-            speed: AtomicU8::new(Speed::Paused as u8),
-            observed: AtomicU8::new(Speed::Paused as u8),
-            state: AtomicU8::new(CoreState::Loading as u8),
-            rewind: AtomicBool::new(false),
-            rewind_fill: AtomicU8::new(0),
-            turbo: AtomicBool::new(false),
-            direct_xy: AtomicBool::new(false),
-            recording: AtomicBool::new(true),
-            stop: AtomicBool::new(false),
-            volume: AtomicU8::new(100),
-            fast_steps: AtomicU32::new(FAST_STEPS),
-            ff_sound: AtomicBool::new(false),
-            published: AtomicU64::new(0),
-            resume_refused: AtomicBool::new(false),
-            sav_refused: AtomicBool::new(false),
-            link_lost: AtomicBool::new(false),
-            room_seat_lost: AtomicU8::new(0),
-            link_resync: AtomicBool::new(false),
-            linked: AtomicU64::new(0),
-            link_rx: AtomicU64::new(0),
-            link_tx: AtomicU64::new(0),
-            peer_ended: AtomicBool::new(false),
-            bios_mismatch: AtomicBool::new(false),
-            room_roster: Mutex::new(None),
-            room_names: Mutex::new(Vec::new()),
-            peer_mismatch: AtomicBool::new(false),
-            driven: AtomicBool::new(false),
-        link_probe: AtomicBool::new(false),
-        sig_frame: AtomicU64::new(0),
-        sig_value: AtomicU64::new(0),
-            locked: AtomicBool::new(false),
-            present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
-            requested: AtomicBool::new(false),
-            video_w: AtomicU32::new(0),
-            video_h: AtomicU32::new(0),
-            controls: Mutex::new(Vec::new()),
-            link_armed: AtomicBool::new(false),
-            link_state_progress: AtomicU64::new(0),
-            link_frames_in: AtomicU64::new(0),
-            peer: Mutex::new(None),
-            clock: Mutex::new(Clock::default()),
-            clocked: Condvar::new(),
-            pending_cheevos: Mutex::new(Vec::new()),
-            ach_progress: Mutex::new(Vec::new()),
-            cheevos_reset: AtomicBool::new(false),
-            dip_layout: Mutex::new(None),
-            rotation: AtomicU32::new(NO_ROTATION_ASKED),
-        });
+        let shared = Arc::new(Shared::new());
         let (tx, rx) = channel();
         let worker = Worker {
             frames: frames.clone(),
@@ -716,13 +731,41 @@ impl EmuHandle {
         }
     }
 
-    pub fn set_input(&self, mask: ButtonMask) {
-        let before = self.shared.input.swap(mask.0, Ordering::Relaxed);
-        crate::latency::applied(before, mask.0);
+    /// Feed the input mask of one libretro controller port: 0 = P1 .. 3 = P4.
+    ///
+    /// A port the core does not have is ignored rather than panicking: the
+    /// session may route more controllers than the core has ports to take.
+    /// The latency trace only ever follows P1, which is the player the on-screen
+    /// timing is measured for.
+    pub fn set_input_port(&self, port: usize, mask: ButtonMask) {
+        let Some(slot) = self.shared.input.get(port) else {
+            return;
+        };
+        let before = slot.swap(mask.0, Ordering::Relaxed);
+        if port == 0 {
+            crate::latency::applied(before, mask.0);
+        }
     }
 
+    /// The mask last written for one controller port.  A port the core does not
+    /// have reads as "nothing pressed".
+    pub fn input_port(&self, port: usize) -> ButtonMask {
+        ButtonMask(
+            self.shared
+                .input
+                .get(port)
+                .map_or(0, |slot| slot.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// P1 shorthand for the single-controller callers.
+    pub fn set_input(&self, mask: ButtonMask) {
+        self.set_input_port(0, mask);
+    }
+
+    /// P1 shorthand for the single-controller callers.
     pub fn input(&self) -> ButtonMask {
-        ButtonMask(self.shared.input.load(Ordering::Relaxed))
+        self.input_port(0)
     }
 
     pub fn latest_frame(&self) -> Option<FrameRef> {
@@ -961,6 +1004,11 @@ struct Worker {
 }
 
 impl Worker {
+    /// Every controller port's mask for the frame about to run.
+    fn pads(&self) -> [ButtonMask; INPUT_PORTS] {
+        std::array::from_fn(|port| ButtonMask(self.shared.input[port].load(Ordering::Relaxed)))
+    }
+
     fn for_core(&self, state: Vec<u8>) -> Vec<u8> {
         match self.player {
             Some(_) if !link_state::is_pair(&state) => link_state::pair(&state),
@@ -1391,7 +1439,10 @@ impl Worker {
                 rate.restart(deadline, self.current_tick());
                 self.shared.clocked.notify_all();
             }
-            let input = ButtonMask(self.shared.input.load(Ordering::Relaxed));
+            let pads = self.pads();
+            // P1 stays the player the latency trace measures, and the player
+            // the two-machine cable samples.
+            let input = pads[0];
             crate::latency::emu_frame(input.0);
             let mut span = 1u32;
             let ceiling = match speed {
@@ -1415,7 +1466,9 @@ impl Worker {
                         eprintln!("slot: rewind: {e}");
                     }
                     core.set_frame_skip(false);
-                    core.run_frame(ButtonMask(0));
+                    // Rewind rebuilds the picture, not the input: every port is
+                    // idle for this one frame, as P1 always was.
+                    core.run_frame_pads([ButtonMask::default(); INPUT_PORTS]);
                     self.publish(&*core, core.video_xrgb8888());
                 }
                 self.shared
@@ -1436,8 +1489,8 @@ impl Worker {
                 loop {
                     ran += 1;
                     let last = ran >= ceiling || cost.last(began.elapsed(), budget);
-                    let input = frame_input(
-                        input,
+                    let pads = frame_pads(
+                        pads,
                         self.shared.turbo.load(Ordering::Relaxed),
                         self.shared.direct_xy.load(Ordering::Relaxed),
                         turbo_frame,
@@ -1704,7 +1757,7 @@ impl Worker {
                                     }
                                 }
                             }
-                            None => core.run_frame(input),
+                            None => core.run_frame_pads(pads),
                         }
                     }
                     if let Some(cheevos) = cheevos.as_mut() {
@@ -2443,6 +2496,18 @@ fn frame_input(input: ButtonMask, turbo: bool, direct_xy: bool, frame: u32) -> B
     }
 }
 
+/// The four masks one emulated frame runs with: P1's turbo / direct-XY
+/// treatment applies to every port, so a second Famicom pad gets the same
+/// turbo keys instead of leaking X/Y through to the core.
+fn frame_pads(
+    pads: [ButtonMask; INPUT_PORTS],
+    turbo: bool,
+    direct_xy: bool,
+    frame: u32,
+) -> [ButtonMask; INPUT_PORTS] {
+    pads.map(|pad| frame_input(pad, turbo, direct_xy, frame))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2692,6 +2757,125 @@ mod tests {
         assert_eq!(link.take_inbound().as_deref(), Some(&b"one"[..]));
         assert_eq!(link.take_inbound().as_deref(), Some(&b"two"[..]));
         assert_eq!(link.take_inbound(), None);
+    }
+
+    /// A handle whose worker never started.  The input masks live in `Shared`,
+    /// so the port API can be tested without loading a core or running frames.
+    fn detached_handle() -> EmuHandle {
+        EmuHandle {
+            frames: Frames::new(16),
+            shared: Arc::new(Shared::new()),
+            cmds: channel().0,
+            join: None,
+            rumble: Rumble::default(),
+            link: Link::default(),
+        }
+    }
+
+    #[test]
+    fn every_controller_port_holds_its_own_mask() {
+        let handle = detached_handle();
+        let masks = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B),
+            ButtonMask(ButtonMask::START),
+            ButtonMask(ButtonMask::UP | ButtonMask::X),
+        ];
+        for (port, mask) in masks.iter().enumerate() {
+            handle.set_input_port(port, *mask);
+        }
+        for (port, mask) in masks.iter().enumerate() {
+            assert_eq!(handle.input_port(port), *mask, "port {port}");
+        }
+
+        // Rewriting one port must not disturb the others.
+        handle.set_input_port(2, ButtonMask(ButtonMask::SELECT));
+        assert_eq!(handle.input_port(0), masks[0]);
+        assert_eq!(handle.input_port(1), masks[1]);
+        assert_eq!(handle.input_port(2), ButtonMask(ButtonMask::SELECT));
+        assert_eq!(handle.input_port(3), masks[3]);
+    }
+
+    #[test]
+    fn the_single_pad_api_is_port_zero() {
+        let handle = detached_handle();
+        let p1 = ButtonMask(ButtonMask::LEFT | ButtonMask::A);
+        handle.set_input(p1);
+        assert_eq!(handle.input(), p1);
+        assert_eq!(handle.input_port(0), p1);
+
+        // A second player's pad must never leak into the P1 wrappers.
+        handle.set_input_port(1, ButtonMask(ButtonMask::R));
+        assert_eq!(handle.input(), p1);
+        handle.set_input_port(0, ButtonMask(ButtonMask::B));
+        assert_eq!(handle.input_port(0), ButtonMask(ButtonMask::B));
+        assert_eq!(handle.input_port(1), ButtonMask(ButtonMask::R));
+    }
+
+    #[test]
+    fn a_port_the_core_does_not_have_is_ignored() {
+        let handle = detached_handle();
+        handle.set_input_port(0, ButtonMask(ButtonMask::A));
+        handle.set_input_port(INPUT_PORTS, ButtonMask(ButtonMask::B));
+        handle.set_input_port(usize::MAX, ButtonMask(ButtonMask::START));
+
+        assert_eq!(handle.input_port(0), ButtonMask(ButtonMask::A));
+        for port in 1..INPUT_PORTS {
+            assert_eq!(
+                handle.input_port(port),
+                ButtonMask::default(),
+                "port {port}"
+            );
+        }
+        assert_eq!(handle.input_port(INPUT_PORTS), ButtonMask::default());
+        assert_eq!(handle.input_port(usize::MAX), ButtonMask::default());
+    }
+
+    #[test]
+    fn the_worker_reads_all_four_ports_each_frame() {
+        let (_tx, rx) = channel();
+        let shared = Arc::new(Shared::new());
+        let worker = Worker {
+            frames: Frames::new(16),
+            shared: shared.clone(),
+            cmds: rx,
+            player: None,
+        };
+        let masks = [
+            ButtonMask(ButtonMask::A),
+            ButtonMask(ButtonMask::B),
+            ButtonMask(ButtonMask::X),
+            ButtonMask(ButtonMask::Y),
+        ];
+        for (port, mask) in masks.iter().enumerate() {
+            shared.input[port].store(mask.0, Ordering::Relaxed);
+        }
+        assert_eq!(worker.pads(), masks);
+    }
+
+    #[test]
+    fn every_port_gets_the_same_turbo_treatment() {
+        let xy = ButtonMask(ButtonMask::X | ButtonMask::Y);
+        let no_turbo = frame_pads([xy; INPUT_PORTS], false, false, 0);
+        for (port, pad) in no_turbo.iter().enumerate() {
+            assert_eq!(
+                pad.0 & (ButtonMask::X | ButtonMask::Y),
+                0,
+                "port {port} leaked turbo keys to the core"
+            );
+        }
+        let turbo = frame_pads([xy; INPUT_PORTS], true, false, 0);
+        for (port, pad) in turbo.iter().enumerate() {
+            assert!(
+                pad.0 & ButtonMask::A != 0 && pad.0 & ButtonMask::B != 0,
+                "port {port} lost its turbo keys: {pad:?}"
+            );
+        }
+        assert_eq!(
+            frame_pads([xy; INPUT_PORTS], false, true, 0),
+            [xy; INPUT_PORTS],
+            "a direct-XY platform must keep X/Y on every port"
+        );
     }
 }
 

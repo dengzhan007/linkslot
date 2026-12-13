@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use slot::input::evdev::{decode, has_bit, pick_devices, to_raw, EVENT_BYTES};
+use slot::input::evdev::{
+    decode, has_bit, node_identity, pick_devices, to_raw, EVENT_BYTES,
+};
 use slot_input::{Btn, RawEvent};
 
 fn packet(kind: u16, code: u16, value: i32) -> [u8; EVENT_BYTES] {
@@ -409,4 +411,76 @@ fn a_hat_axis_is_traced_as_the_axis_it_is() {
     );
     assert!(line.contains("hat0y"), "{line}");
     assert!(!line.contains("ignored"), "{line}");
+}
+
+#[test]
+fn analog_triggers_become_l2_and_r2_with_hysteresis() {
+    use slot::input::evdev::{Triggers, ABS_BRAKE, ABS_GAS, ABS_RZ, ABS_Z};
+    use slot_input::{Btn, RawEvent};
+
+    let ev = |code: u16, value: i32| slot::input::evdev::Ev {
+        kind: slot::input::evdev::EV_ABS,
+        code,
+        value,
+    };
+    let mut triggers = Triggers::default();
+    assert_eq!(
+        triggers.feed(ev(ABS_Z, 200)),
+        vec![RawEvent::Down(Btn::L2)]
+    );
+    assert!(triggers.feed(ev(ABS_Z, 201)).is_empty());
+    assert!(
+        triggers.feed(ev(ABS_Z, 24)).is_empty(),
+        "release needs hysteresis"
+    );
+    assert_eq!(triggers.feed(ev(ABS_Z, 0)), vec![RawEvent::Up(Btn::L2)]);
+    assert_eq!(
+        triggers.feed(ev(ABS_RZ, 255)),
+        vec![RawEvent::Down(Btn::R2)]
+    );
+    assert_eq!(triggers.feed(ev(ABS_RZ, 0)), vec![RawEvent::Up(Btn::R2)]);
+    assert_eq!(
+        triggers.feed(ev(ABS_BRAKE, 200)),
+        vec![RawEvent::Down(Btn::L2)]
+    );
+    assert_eq!(
+        triggers.feed(ev(ABS_GAS, 200)),
+        vec![RawEvent::Down(Btn::R2)]
+    );
+}
+
+#[test]
+fn controller_identity_prefers_the_bluetooth_mac_over_event_number() {
+    let d = tempfile::tempdir().unwrap();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event9/device");
+    fs::create_dir_all(device.join("id")).unwrap();
+    fs::write(device.join("name"), "Xbox Wireless Controller\n").unwrap();
+    fs::write(device.join("uniq"), "B1:3B:A9:BE:7B:4A\n").unwrap();
+    fs::write(device.join("phys"), "cc:98:8b:11:22:33\n").unwrap();
+    fs::write(device.join("id/vendor"), "045e\n").unwrap();
+    fs::write(device.join("id/product"), "0b13\n").unwrap();
+    let alias = sys.join("event3/device");
+    fs::create_dir_all(alias.join("id")).unwrap();
+    for file in ["name", "uniq", "phys", "id/vendor", "id/product"] {
+        fs::copy(device.join(file), alias.join(file)).unwrap();
+    }
+
+    let one = node_identity(&sys, &sys.join("event9"));
+    let two = node_identity(&sys, &sys.join("event3"));
+    assert_eq!(one.id, two.id);
+    assert_eq!(one.id.as_str(), "bt:B1:3B:A9:BE:7B:4A");
+    assert!(one.external);
+}
+
+#[test]
+fn the_builtin_pad_has_one_fixed_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event1/device");
+    fs::create_dir_all(&device).unwrap();
+    fs::write(device.join("name"), "ANBERNIC-keys\n").unwrap();
+    let identity = node_identity(&sys, &sys.join("event1"));
+    assert!(identity.id.is_builtin());
+    assert!(!identity.external);
 }

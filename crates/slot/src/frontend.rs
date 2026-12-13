@@ -269,6 +269,8 @@ pub struct Frontend {
     wifi_shown: Option<String>,
     bt_tex: Option<TexId>,
     bt_shown: Option<String>,
+    controllers_tex: Option<TexId>,
+    controllers_shown: Option<String>,
     sync_tex: Option<TexId>,
     sync_shown: Option<String>,
     mods_tex: Option<TexId>,
@@ -537,6 +539,8 @@ impl Frontend {
             wifi_shown: None,
             bt_tex: None,
             bt_shown: None,
+            controllers_tex: None,
+            controllers_shown: None,
             sync_tex: None,
             sync_shown: None,
             mods_tex: None,
@@ -4190,6 +4194,37 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
             }
         }
 
+        // 手柄 is the same kind of page as Bluetooth: a full-screen overlay over
+        // the quick menu.  The app owns the registry and the selection; this
+        // block only re-rasterises when the snapshot or the language changes.
+        let controllers = self
+            .session
+            .app()
+            .controller_panel_model()
+            .map(|model| {
+                let key = format!("{lang:?}|{model:?}");
+                (
+                    key,
+                    slot_ui::controllers_page::controller_panel(&model, lang),
+                )
+            });
+        if let Some((key, face)) = controllers {
+            if self.controllers_shown.as_ref() != Some(&key) {
+                upload(compositor, &mut self.controllers_tex, face);
+                self.controllers_shown = Some(key);
+            }
+            if let Some(tex) = self.controllers_tex {
+                self.draws.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w: slot_ui::out_w() as f32,
+                    h: slot_ui::out_h() as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
+
         let sync = self.session.app().sync_ui.as_ref().map(|ui| {
             let mut key = format!(
                 "{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}",
@@ -4729,11 +4764,11 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn advance(&mut self, input: &mut dyn InputSource) {
         let now = self.now();
-        let events = input.poll(now);
+        let events = input.poll_events(now);
         if self.rebuild.is_some() {
             return;
         }
-        self.session.feed(events, now);
+        self.session.feed_source_events(events, now);
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.session.update(dt);
@@ -4780,8 +4815,8 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     }
 
     pub fn advance_at(&mut self, input: &mut dyn InputSource, now: Millis, dt: f32) {
-        let events = input.poll(now);
-        self.session.feed(events, now);
+        let events = input.poll_events(now);
+        self.session.feed_source_events(events, now);
         self.session.update(dt.clamp(0.0, 0.05));
     }
 

@@ -254,7 +254,7 @@ reset_state() {
 	: >"$TMP/state/bt/paired-list"
 	: >"$TMP/state/bt/devices"
 	: >"$TMP/state/bt/trusted"
-	rm -f "$TMP/state/hci0" "$TMP/state/dbus.socket" "$TMP/state/bluealsa.pid" "$TMP/alsa/.asoundrc"
+	rm -f "$TMP/state/hci0" "$TMP/state/dbus.socket" "$TMP/state/bluealsa.pid" "$TMP/alsa/.asoundrc" "$TMP/state/mgmt-ok"
 }
 
 bt() {
@@ -280,6 +280,7 @@ bt() {
 	AGS_KILLALL="$TMP/bin/killall" \
 	AGS_AMIXER="$TMP/bin/amixer" \
 	AGS_BT_ROOT="$TMP/root" \
+	AGS_BT_MGMT_MARK="$TMP/state/mgmt-ok" \
 	sh "$SCRIPT" "$@"
 }
 
@@ -395,6 +396,7 @@ out=$(PATH="$TMP/bin:$PATH" FAKE_BT_STATE="$TMP/state/bt" FAKE_STATE="$TMP/state
 	AGS_BT_LOG="$TMP/state/bluetooth.log" AGS_BT_ALSA_HOME="$TMP/alsa" \
 	AGS_BT_BLUEALSA_PID="$TMP/state/bluealsa.pid" AGS_BT_BLUEALSA_LOG="$TMP/state/bluealsa.log" \
 	AGS_BT_ROOT="$TMP/root" \
+	AGS_BT_MGMT_MARK="$TMP/state/mgmt-ok" \
 	sh "$SCRIPT" start 2>/dev/null)
 rc=$?
 set -e
