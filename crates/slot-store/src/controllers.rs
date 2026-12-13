@@ -403,12 +403,11 @@ impl ControllerRegistry {
     }
 
     pub fn next_free_slot(&self) -> PlayerSlot {
-        for slot in [
-            PlayerSlot::P1,
-            PlayerSlot::P2,
-            PlayerSlot::P3,
-            PlayerSlot::P4,
-        ] {
+        // P1 belongs to the built-in pad.  An external pad joins P1 only when
+        // the user assigns it explicitly; auto-assignment starts at P2 so
+        // built-in + two pads really means three players, not two pads sharing
+        // P1 and P2.
+        for slot in [PlayerSlot::P2, PlayerSlot::P3, PlayerSlot::P4] {
             if !self.external().any(|profile| profile.player == slot) {
                 return slot;
             }

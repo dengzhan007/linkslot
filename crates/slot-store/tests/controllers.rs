@@ -12,7 +12,11 @@ fn builtin_profile_is_created_and_locked_to_p1() {
     let dir = tempfile::tempdir().unwrap();
     let mut registry = ControllerRegistry::load(dir.path());
     assert_eq!(registry.builtin().player, PlayerSlot::P1);
-    assert_eq!(registry.next_free_slot(), PlayerSlot::P1);
+    assert_eq!(
+        registry.next_free_slot(),
+        PlayerSlot::P2,
+        "auto-assignment must leave P1 to the built-in pad"
+    );
 
     let builtin = ControllerId::builtin();
     assert_eq!(
@@ -38,36 +42,39 @@ fn one_external_per_slot_and_p1_is_optional() {
 
     assert_eq!(
         registry.ensure_external(a.clone(), "A", 1, 1).player,
-        PlayerSlot::P1
-    );
-    assert_eq!(
-        registry.ensure_external(b.clone(), "B", 2, 2).player,
         PlayerSlot::P2
     );
     assert_eq!(
-        registry.ensure_external(c.clone(), "C", 3, 3).player,
+        registry.ensure_external(b.clone(), "B", 2, 2).player,
         PlayerSlot::P3
     );
     assert_eq!(
-        registry.ensure_external(d.clone(), "D", 4, 4).player,
+        registry.ensure_external(c.clone(), "C", 3, 3).player,
         PlayerSlot::P4
+    );
+    assert_eq!(
+        registry.ensure_external(d.clone(), "D", 4, 4).player,
+        PlayerSlot::None
     );
     assert_eq!(
         registry.ensure_external(e.clone(), "E", 5, 5).player,
         PlayerSlot::None
     );
 
-    // P2 is reserved by B, even while disconnected.
+    // P3 is reserved by B, even while disconnected.
     assert_eq!(
-        registry.assign(&a, PlayerSlot::P2),
-        Err(AssignError::SlotTaken(PlayerSlot::P2))
+        registry.assign(&a, PlayerSlot::P3),
+        Err(AssignError::SlotTaken(PlayerSlot::P3))
     );
-    // P1 lets the built-in pad and one external share.
+    // P1 lets the built-in pad and one external share, but only manually.
     let f = id("bt:AA:00:00:00:00:06");
     registry.ensure_external(f.clone(), "F", 6, 6);
+    assert_eq!(registry.get(&f).unwrap().player, PlayerSlot::None);
+    assert_eq!(registry.assign(&a, PlayerSlot::P1), Ok(()));
     assert_eq!(
         registry.assign(&f, PlayerSlot::P1),
-        Err(AssignError::SlotTaken(PlayerSlot::P1))
+        Err(AssignError::SlotTaken(PlayerSlot::P1)),
+        "P1 already has the external A"
     );
     assert_eq!(registry.assign(&a, PlayerSlot::None), Ok(()));
     assert_eq!(registry.assign(&f, PlayerSlot::P1), Ok(()));
@@ -75,7 +82,7 @@ fn one_external_per_slot_and_p1_is_optional() {
     let reloaded = ControllerRegistry::load(dir.path());
     assert_eq!(reloaded.get(&f).unwrap().player, PlayerSlot::P1);
     assert_eq!(reloaded.get(&a).unwrap().player, PlayerSlot::None);
-    assert_eq!(reloaded.get(&b).unwrap().player, PlayerSlot::P2);
+    assert_eq!(reloaded.get(&b).unwrap().player, PlayerSlot::P3);
 }
 
 #[test]

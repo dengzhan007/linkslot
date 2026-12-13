@@ -132,6 +132,12 @@ fn a_builtin_only_session_still_navigates() {
 fn p1_merges_the_builtin_and_an_external_as_one_player() {
     let d = common::tmp_root_with_carts(&["Aaa", "Bbb", "Ccc"]);
     common::clocked(d.path());
+    let mut registry = ControllerRegistry::load(d.path());
+    registry.ensure_external(profile(PAD_A), "Pad A", 0x045e, 0x0b13);
+    registry
+        .assign(&profile(PAD_A), PlayerSlot::P1)
+        .expect("P1 is free");
+    drop(registry);
     let mut session = common::boot_session(d.path().to_path_buf());
     session.feed_source_events([connected(PAD_A)], 0);
     assert_eq!(
@@ -300,6 +306,12 @@ fn p2_is_a_game_player_and_not_the_system_player() {
 #[test]
 fn analog_sticks_reach_their_own_player_port() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut registry = ControllerRegistry::load(d.path());
+    for (pad, slot) in [(PAD_A, PlayerSlot::P1), (PAD_B, PlayerSlot::P2)] {
+        registry.ensure_external(profile(pad), pad, 0x045e, 0x0b13);
+        registry.assign(&profile(pad), slot).expect("player slot free");
+    }
+    drop(registry);
     let mut session = session_playing(d.path());
     session.feed_source_events([connected(PAD_A), connected(PAD_B)], 16);
 
@@ -356,6 +368,12 @@ fn analog_sticks_reach_their_own_player_port() {
 #[test]
 fn p1_triggers_keep_rewind_and_ff_but_p2_triggers_do_not() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut registry = ControllerRegistry::load(d.path());
+    for (pad, slot) in [(PAD_A, PlayerSlot::P1), (PAD_B, PlayerSlot::P2)] {
+        registry.ensure_external(profile(pad), pad, 0x045e, 0x0b13);
+        registry.assign(&profile(pad), slot).expect("player slot free");
+    }
+    drop(registry);
     let mut session = session_playing(d.path());
     session.feed_source_events([connected(PAD_A), connected(PAD_B)], 16);
 
@@ -528,6 +546,12 @@ fn the_same_mac_on_a_new_event_node_keeps_its_profile() {
 #[test]
 fn reloading_controllers_refreshes_a_running_profile() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut registry = ControllerRegistry::load(d.path());
+    registry.ensure_external(profile(PAD_A), "Pad A", 0x045e, 0x0b13);
+    registry
+        .assign(&profile(PAD_A), PlayerSlot::P1)
+        .expect("P1 is free");
+    drop(registry);
     let mut session = session_playing(d.path());
     session.feed_source_events([connected(PAD_A)], 16);
 
@@ -598,6 +622,12 @@ fn a_slot_change_moves_the_players_port_on_reload() {
 #[test]
 fn disconnecting_a_pad_drops_its_fast_forward_latch() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut registry = ControllerRegistry::load(d.path());
+    registry.ensure_external(profile(PAD_A), "Pad A", 0x045e, 0x0b13);
+    registry
+        .assign(&profile(PAD_A), PlayerSlot::P1)
+        .expect("P1 is free");
+    drop(registry);
     let mut session = session_playing(d.path());
     session.feed_source_events([connected(PAD_A)], 16);
 

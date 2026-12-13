@@ -32008,7 +32008,7 @@ mod controller_page_tests {
         ControllerId::external("bt:BB:BB:BB:BB:BB:BB")
     }
 
-    /// A card with two saved pads: A takes P1 and B takes P2 by the default
+    /// A card with two saved pads: A takes P2 and B takes P3 by the default
     /// strategy, which is what the slot-occupancy rows must see.
     fn app_with_two_pads() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
@@ -32104,7 +32104,7 @@ mod controller_page_tests {
     }
 
     /// The rows another external reserves are greyed and the write is refused:
-    /// P1 belongs to A and P2 to B, so neither may move.
+    /// P2 belongs to A and P3 to B, so neither may move.
     #[test]
     fn a_slot_another_external_holds_is_disabled_and_refused() {
         let (_d, mut app) = app_with_two_pads();
@@ -32113,33 +32113,33 @@ mod controller_page_tests {
         press(&mut app, Btn::A); // assignment page
 
         let slots = options(&app);
-        assert!(slots[1].current, "Pad A is not shown on P1");
-        assert!(slots[2].disabled, "P2 reserved by Pad B is selectable");
-        assert_eq!(slots[2].detail, "Pad B 已占用");
+        assert!(slots[2].current, "Pad A is not shown on P2");
+        assert!(slots[3].disabled, "P3 reserved by Pad B is selectable");
+        assert_eq!(slots[3].detail, "Pad B 已占用");
 
-        // Pressing A on the reserved P2 row leaves A on P1 and explains why.
+        // Pressing A on the reserved P3 row leaves A on P2 and explains why.
         let ui = app.controllers_ui.as_mut().unwrap();
-        ui.selected = 2;
+        ui.selected = 3;
         press(&mut app, Btn::A);
         assert_eq!(
             app.controllers_ui.as_ref().unwrap().note.as_deref(),
             Some("Pad B 已占用")
         );
         let registry = app.controllers.as_ref().unwrap();
-        assert_eq!(registry.get(&pad_a()).unwrap().player, PlayerSlot::P1);
+        assert_eq!(registry.get(&pad_a()).unwrap().player, PlayerSlot::P2);
         assert!(!app.take_controllers_reload(), "a refused assignment wrote a profile");
 
-        // P3 is free: A moves there and the change persists.
+        // P4 is free: A moves there and the change persists.
         let ui = app.controllers_ui.as_mut().unwrap();
-        ui.selected = 3;
+        ui.selected = 4;
         press(&mut app, Btn::A);
         assert_eq!(
             app.controllers_ui.as_ref().unwrap().note.as_deref(),
             Some("已保存")
         );
         let reloaded = ControllerRegistry::load(app.root.as_deref().unwrap());
-        assert_eq!(reloaded.get(&pad_a()).unwrap().player, PlayerSlot::P3);
-        assert_eq!(reloaded.get(&pad_b()).unwrap().player, PlayerSlot::P2);
+        assert_eq!(reloaded.get(&pad_a()).unwrap().player, PlayerSlot::P4);
+        assert_eq!(reloaded.get(&pad_b()).unwrap().player, PlayerSlot::P3);
         assert!(app.take_controllers_reload(), "the assignment did not signal a reload");
     }
 

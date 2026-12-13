@@ -113,6 +113,30 @@ fn devices_are_picked_by_capability_and_never_by_position() {
 }
 
 #[test]
+fn an_external_avrcp_remote_does_not_steal_a_gamepad_slot() {
+    let d = input_tree();
+    let sys = d.path().join("sys/class/input");
+    let device = sys.join("event3/device");
+    write(
+        &d.path().join("dev/input/event3"),
+        "",
+    );
+    write(&device.join("name"), "客厅电视 (AVRCP)\n");
+    write(&device.join("phys"), "cc:98:8b:11:22:33\n");
+    // KEY_VOLUMEUP (115), not one of the gamepad key bits.
+    write(&device.join("capabilities/key"), "0 8000000000000\n");
+
+    let picked = pick_devices(
+        &d.path().join("dev/input"),
+        &sys,
+    );
+    assert!(
+        !picked.iter().any(|path| path.ends_with("event3")),
+        "the AVRCP node was opened as a gamepad: {picked:?}"
+    );
+}
+
+#[test]
 fn an_input_node_with_no_sysfs_entry_is_skipped_rather_than_opened() {
     let d = tempfile::tempdir().unwrap();
     write(&d.path().join("dev/input/event0"), "");

@@ -256,6 +256,12 @@ fn wanted_node(device: &Path) -> bool {
     if external_gamepad {
         return true;
     }
+    // A Bluetooth AVRCP/media remote also exposes volume keys and a uniq/phys,
+    // but it is not a pad.  Without this an idle TV remote can steal a player
+    // slot from a real controller.
+    if is_external_pad(device) {
+        return false;
+    }
     WANTED.iter().any(|bit| has_bit(&keys, *bit))
 }
 

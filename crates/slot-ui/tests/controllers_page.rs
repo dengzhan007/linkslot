@@ -84,9 +84,9 @@ fn the_list_starts_with_the_builtin_pad_locked_to_p1() {
 
     assert_eq!(rows[1].name, "Pad A");
     assert_eq!(rows[1].identity, profile_a().as_str());
-    assert_eq!(rows[1].slot, "P1");
+    assert_eq!(rows[1].slot, "P2");
     assert_eq!(rows[1].status, "已保存");
-    assert_eq!(rows[2].slot, "P2");
+    assert_eq!(rows[2].slot, "P3");
     assert!(!rows[1].builtin && !rows[2].builtin);
 }
 
@@ -98,19 +98,19 @@ fn the_assignment_page_lists_unassigned_then_p1_to_p4() {
 
     assert_eq!(labels(&options), ["未分配", "P1", "P2", "P3", "P4"]);
     assert!(
-        options[1].current,
-        "Pad A is on P1 but the row does not say so"
+        options[2].current,
+        "Pad A is on P2 but the row does not say so"
     );
-    assert_eq!(options[1].detail, "当前");
+    assert_eq!(options[2].detail, "当前");
     assert!(
-        options[2].disabled,
-        "P2 is reserved by Pad B but the row is selectable"
+        options[3].disabled,
+        "P3 is reserved by Pad B but the row is selectable"
     );
-    assert_eq!(options[2].detail, "Pad B 已占用");
+    assert_eq!(options[3].detail, "Pad B 已占用");
     assert!(!options[0].disabled, "未分配 must always be choosable");
     assert!(
-        !options[3].disabled && !options[4].disabled,
-        "P3/P4 are free"
+        !options[1].disabled && !options[4].disabled,
+        "P1/P4 are free"
     );
 }
 
@@ -118,17 +118,18 @@ fn the_assignment_page_lists_unassigned_then_p1_to_p4() {
 fn a_controller_keeps_its_own_slot_choosable() {
     let dir = tempfile::tempdir().unwrap();
     let registry = two_pads(dir.path());
-    // B is on P2: P2 is current for B, so it must not be greyed as "occupied".
+    // B is on P3: P3 is current for B, so it must not be greyed as "occupied".
     let options = controller_slot_choices_for(&registry, &profile_b(), Language::ZhCn);
-    assert!(options[2].current);
+    assert!(options[3].current);
     assert!(
-        !options[2].disabled,
+        !options[3].disabled,
         "B cannot re-pick the slot it already owns"
     );
-    assert_eq!(options[2].detail, "当前");
-    // B can still move to P1 while A holds it? No — A reserves it.
-    assert!(options[1].disabled);
-    assert_eq!(options[1].detail, "Pad A 已占用");
+    assert_eq!(options[3].detail, "当前");
+    // B can move to P1, but P2 is held by A.
+    assert!(!options[1].disabled);
+    assert!(options[2].disabled);
+    assert_eq!(options[2].detail, "Pad A 已占用");
 }
 
 #[test]
