@@ -31,6 +31,9 @@ pub const RUMBLE_WEAK: c_uint = 1;
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;
 pub const DEVICE_JOYPAD: c_uint = 1;
+pub const DEVICE_ANALOG: c_uint = 5;
+pub const ANALOG_X: c_uint = 0;
+pub const ANALOG_Y: c_uint = 1;
 /// fceumm's own gamepad subclass: `RETRO_DEVICE_SUBCLASS(JOYPAD, 1)`.
 ///
 /// It is not the plain `RETRO_DEVICE_JOYPAD`: fceumm only enables its third

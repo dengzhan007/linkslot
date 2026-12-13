@@ -64,6 +64,11 @@ AMIXER="${AGS_AMIXER:-amixer}"
 LOG_LEVEL="${LINKSLOT_LOG_LEVEL:-info}"
 LOG_FILE="${AGS_BT_LOG:-$ROOT/linkSlot/Logs/bluetooth.log}"
 LOG_MAX=1048576
+# BaseOS' setBluetooth.sh powers hci0 with the legacy HCI_DEV_UP ioctl.
+# BlueZ must own at least one power transition or the kernel never builds the
+# BLE SMP context ("SMP security requested but not available"). Remember the
+# one forced mgmt cycle across slot-bt.sh invocations until reboot/stop.
+MGMT_MARK="${AGS_BT_MGMT_MARK:-/run/slot-bt-mgmt-ok}"
 
 SCAN_WAIT="${AGS_BT_SCAN_WAIT:-15}"
 SCAN_MAX="${AGS_BT_SCAN_MAX:-24}"
@@ -416,16 +421,34 @@ ensure_adapter() {
 	else
 		run_bounded 10 "$SYSTEMCTL" start bluetooth >/dev/null 2>&1 || true
 	fi
+	powered=0
 	i=0
 	while [ "$i" -lt 20 ]; do
 		if btctl show 2>/dev/null | grep -q 'Powered: yes'; then
-			return 0
+			powered=1
+			break
 		fi
 		btctl power on >/dev/null 2>&1 || true
 		sleep_short
 		i=$((i + 1))
 	done
-	return 1
+	[ "$powered" = 1 ] || return 1
+	if [ ! -e "$MGMT_MARK" ]; then
+		# The legacy hciconfig up in BaseOS' setBluetooth.sh leaves the SMP
+		# context uninitialised. One BlueZ-management power cycle repairs it.
+		log "adapter was powered outside BlueZ; forcing one mgmt power cycle for BLE SMP"
+		btctl power off >/dev/null 2>&1 || true
+		sleep_short
+		btctl power on >/dev/null 2>&1 || true
+		sleep 1 2>/dev/null || sleep_short
+		if ! btctl show 2>/dev/null | grep -q 'Powered: yes'; then
+			log "mgmt power cycle left the adapter off; retrying power on"
+			btctl power on >/dev/null 2>&1 || true
+			sleep_short
+		fi
+		: >"$MGMT_MARK" 2>/dev/null || true
+	fi
+	return 0
 }
 
 # --- 设备信息 ---------------------------------------------------------
@@ -615,7 +638,7 @@ do_stop() {
 		"$KILLALL" rtk_hciattach >/dev/null 2>&1 || true
 	fi
 	have "$RFKILL" && run_bounded 5 "$RFKILL" block bluetooth >/dev/null 2>&1 || true
-	rm -f /tmp/.init_bt 2>/dev/null || true
+	rm -f /tmp/.init_bt "$MGMT_MARK" 2>/dev/null || true
 	printf 'state=off\n'
 	return 0
 }

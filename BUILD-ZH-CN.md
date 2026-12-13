@@ -48,7 +48,7 @@ bash build/aarch64-linux.sh
 - 从源码构建（推荐）：`LINKSAVE_SRC=/path/LinkSave build/dist.sh h700`；脚本会以
   `--profile linkslot --features tls-rustls` 构建
   `target-brick/aarch64-unknown-linux-gnu/linkslot/linksave`。
-- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.6**：
+- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.8**：
   出包脚本会检查 `--profile` / `--data-dir`，并提示缺失的 `http-backend` / `state-format`。
 - **即时存档 lane**（0.0.6 起）：前端在卡内找到 `<核心>_libretro.so`、且引擎
   `version --json` 含 `state-format` 时，自动给 `sync` 加 `--core-build <核心指纹>`

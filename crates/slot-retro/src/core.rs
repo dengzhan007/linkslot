@@ -30,6 +30,8 @@ impl ButtonMask {
     pub const X: u16 = 1 << 9;
     pub const L: u16 = 1 << 10;
     pub const R: u16 = 1 << 11;
+    pub const L2: u16 = 1 << 12;
+    pub const R2: u16 = 1 << 13;
 
     pub fn without_turbo(self) -> ButtonMask {
         ButtonMask(self.0 & !(Self::X | Self::Y))
@@ -47,6 +49,24 @@ impl ButtonMask {
         }
         ButtonMask(mask)
     }
+}
+
+/// One libretro analog stick, in the core's -32768..32767 range.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub struct Stick {
+    pub x: i16,
+    pub y: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
+
+impl Stick {
+    pub const ZERO: Stick = Stick {
+        x: 0,
+        y: 0,
+        rx: 0,
+        ry: 0,
+    };
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -108,6 +128,14 @@ pub trait RetroCore: Send {
     /// not know about extra pads fall back to player one.
     fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
         self.run_frame(pads[0]);
+    }
+    /// One frame with both digital pads and analog sticks for four ports.
+    ///
+    /// Most cores only expose `DEVICE_JOYPAD`; they keep the default (ignore
+    /// the sticks).  Cores that read `DEVICE_ANALOG` get the real values.
+    fn run_frame_analog(&mut self, pads: [ButtonMask; 4], sticks: [Stick; 4]) {
+        let _ = sticks;
+        self.run_frame_pads(pads);
     }
     fn run_frame_linked(&mut self, p1: ButtonMask, p2: ButtonMask) {
         self.run_frame_pads([p1, p2, ButtonMask::default(), ButtonMask::default()]);

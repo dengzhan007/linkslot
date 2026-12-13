@@ -10,7 +10,7 @@ artifact = "linkslot-v{version}-{device}.zip"
 [files.default]
 # 卡内路径 = 来源
 "System/linkSlot/bin/linkslot" = "<target>/release/slot"
-"System/linkSlot/bin/linksave" = "<LINKSAVE_BIN 或 LINKSAVE_SRC 构建的 linksave，要求 LinkSave ≥ 0.0.6（protocol 1 + profile + data-dir + http-backend + state-format）；0.0.6 起即时存档按核心构建分云端 lane>"
+"System/linkSlot/bin/linksave" = "<LINKSAVE_BIN 或 LINKSAVE_SRC 构建的 linksave，要求 LinkSave ≥ 0.0.8（protocol 1 + profile + data-dir + http-backend + state-format）；0.0.6 起即时存档按核心构建分云端 lane>"
 "System/linkSlot/bin/linksave_ext" = "<target>/linkslot/linksave-ext"
 "README-ZH-CN.md" = "README-ZH-CN.md"
 "linkSlot/version.json" = "<generated>"
