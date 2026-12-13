@@ -12500,6 +12500,99 @@ impl App {
             .unwrap_or(slot_i18n::t(lang, "device.app.common.none"))
     }
 
+    /// 设置 → 按键与手柄 → 内置手柄快捷键（也叫「快捷键一览」）。
+    ///
+    /// 行序与文案来自 `slot_ui::navigation::HELP_KEYS`；凡是描述**可改绑定**的
+    /// 行（快捷键表、主界面三行）在这里换成当前生效的键，其余行是硬编码的
+    /// 手势或机种说明，原样使用。页面的行数必须与 `HELP_KEYS` 一致，翻页按它算。
+    fn quick_help_rows(&self) -> Vec<String> {
+        let lang = self.language;
+        slot_ui::navigation::HELP_KEYS
+            .iter()
+            .map(|key| self.quick_help_line(*key, lang))
+            .collect()
+    }
+
+    fn quick_help_line(&self, key: &'static str, lang: Language) -> String {
+        let keys = |shortcut: Shortcut| self.shortcut_text(shortcut);
+        let carousel = |action: CarouselAction| {
+            self.carousel_value(action)
+                .map(|value| value.text(lang))
+                .unwrap_or("—")
+        };
+        match key {
+            "device.quick.help.state_shortcuts" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("save", keys(Shortcut::SaveState)),
+                    ("load", keys(Shortcut::LoadState)),
+                ],
+            ),
+            "device.quick.help.screenshot" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Screenshot))])
+            }
+            "device.quick.help.brightness" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("up", keys(Shortcut::BrightnessUp)),
+                    ("down", keys(Shortcut::BrightnessDown)),
+                ],
+            ),
+            "device.quick.help.blue_light" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("down", keys(Shortcut::BlueLightDown)),
+                    ("up", keys(Shortcut::BlueLightUp)),
+                ],
+            ),
+            "device.quick.help.shader" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("next", keys(Shortcut::ShaderNext)),
+                    ("back", keys(Shortcut::ShaderBack)),
+                ],
+            ),
+            "device.quick.help.colour" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::ColorCorrection))])
+            }
+            "device.quick.help.palette" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("back", keys(Shortcut::PaletteBack)),
+                    ("next", keys(Shortcut::PaletteNext)),
+                ],
+            ),
+            "device.quick.help.fast_forward" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::FastForward))])
+            }
+            "device.quick.help.rewind" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Rewind))])
+            }
+            "device.quick.help.shelf_settings" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("prev", carousel(CarouselAction::PreviousShelf)),
+                    ("next", carousel(CarouselAction::NextShelf)),
+                ],
+            ),
+            "device.quick.help.shelf_favorite" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("favorite", carousel(CarouselAction::Favorite)),
+                    ("favorites", carousel(CarouselAction::Favorites)),
+                ],
+            ),
+            _ => slot_i18n::t(lang, key).to_string(),
+        }
+    }
+
     /// The in-game shortcut page.  Only controls that act on a running game
     /// are listed, and every remappable row reads the live binding instead of
     /// the factory text in `navigation::HELP`.
@@ -12974,7 +13067,7 @@ impl App {
                 .map_or(crate::achievements::ACHIEVEMENTS.len(), Vec::len)
                 .max(1),
             1 => self.cheat_rows.len().max(1),
-            2 => slot_ui::navigation::help(self.language).len(),
+            2 => slot_ui::navigation::HELP_KEYS.len(),
             3 => self.link_admin().0.len().max(1),
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
@@ -13541,10 +13634,7 @@ impl App {
             }
             2 => (
                 slot_i18n::t(lang, "device.app.menu.shortcuts").into(),
-                slot_ui::navigation::help(lang)
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                self.quick_help_rows(),
                 index,
             ),
             GAME_HELP => {
