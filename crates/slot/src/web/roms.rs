@@ -63,8 +63,11 @@ struct Entry {
     sha256: Option<String>,
 }
 
-/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"}`.
-/// Only the FC platform has two physical shell models.
+/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"|"66slot"|…}`.
+///
+/// The classic shells stay the default; every cartridge platform can opt into
+/// the 66SLOT set, and FC / SFC additionally expose their second physical model
+/// within each set (`nes` for FC, the 66SLOT-only `66slot-snes` for SFC).
 pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -74,23 +77,38 @@ pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
             .get("model")
             .and_then(Value::as_str)
             .ok_or_else(|| Response::error(400, "缺少 model 参数"))?;
-        let model = slot_store::CartModel::parse(raw)
-            .ok_or_else(|| Response::error(400, "模型必须是 famicom、nes、sfc 或 snes"))?;
+        let model = slot_store::CartModel::parse(raw).ok_or_else(|| {
+            Response::error(
+                400,
+                "模型必须是 famicom、nes、sfc、snes、66slot、66slot-nes 或 66slot-snes",
+            )
+        })?;
         let entry = find(shared, request)?;
-        match entry.cart.platform {
-            slot_store::Platform::Fc => {
-                if model == slot_store::CartModel::Snes {
-                    return Err(Response::error(400, "FC 机种只支持 famicom 或 nes 模型"));
-                }
-            }
-            slot_store::Platform::Sfc => {
-                if model == slot_store::CartModel::Nes {
-                    return Err(Response::error(400, "SFC 机种只支持 sfc 或 snes 模型"));
-                }
-            }
-            _ => {
-                return Err(Response::error(400, "只有 FC / SFC 机种可以切换卡带模型"));
-            }
+        let allowed = match entry.cart.platform {
+            slot_store::Platform::Fc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Nes
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Nes
+            ),
+            slot_store::Platform::Sfc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Snes
+            ),
+            slot_store::Platform::Gb
+            | slot_store::Platform::Gbc
+            | slot_store::Platform::Gba
+            | slot_store::Platform::Md => matches!(
+                model,
+                slot_store::CartModel::Famicom | slot_store::CartModel::Slot66
+            ),
+            slot_store::Platform::Arcade | slot_store::Platform::Neogeo => false,
+        };
+        if !allowed {
+            return Err(Response::error(400, "这个机种不支持所选卡带模型"));
         }
         slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
             if model == slot_store::CartModel::Famicom {
@@ -340,6 +358,22 @@ pub(super) fn front_template(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/rom/front/default?rom=...` — the cartridge exactly as the shelf
+/// draws it with no custom front: the default shell plus its own cover (or the
+/// generated label).  The Web front list shows it as a read-only card so the
+/// player can see what "default" actually looks like.
+pub(super) fn front_default(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let entry = find(shared, request)?;
+        let mut cart = entry.cart.clone();
+        cart.front = None;
+        let face = slot_ui::cart_face(&cart);
+        let png = encode_png(&face.rgba, face.w, face.h)?;
+        Ok(Response::new(200, "image/png", png).with_header("Cache-Control", "no-store"))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `GET /api/rom/fronts/index` — front names grouped by GBA game stem.
 ///
 /// The cover mod needs one cheap round trip to hide already-imported fronts;
@@ -530,18 +564,35 @@ pub(super) fn front_put(shared: &Shared, request: &Request) -> Response {
 }
 
 /// `PUT /api/rom/fronts/select?rom=...&id=...`
+///
+/// Without `id` (or with `id=default` / `id=none`) the selection is cleared so
+/// the cartridge falls back to its default shell — that is how the Web front
+/// list's "默认外壳" card switches back.
 pub(super) fn front_select(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
         let entry = find(shared, request)?;
         let id = http::query_param(request, "id")
             .map_err(|error| Response::error(error.status, error.message))?
-            .ok_or_else(|| Response::error(400, "缺少 id 参数"))?;
+            .unwrap_or_default();
+        if id.is_empty() || id == "default" || id == "none" {
+            clear_front(shared, &entry)?;
+            shared.touch_library_changed();
+            return Ok(Response::json(200, json!({ "ok": true, "id": Value::Null })));
+        }
         select_front(shared, &entry, &id)?;
         shared.touch_library_changed();
         Ok(Response::json(200, json!({ "ok": true, "id": id })))
     })();
     handled.unwrap_or_else(|response| response)
+}
+
+fn clear_front(shared: &Shared, entry: &Entry) -> Result<(), Response> {
+    slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
+        meta.extra.remove("front_face");
+    })
+    .map_err(|e| Response::error(500, format!("更新前盖选择失败：{e}")))?;
+    Ok(())
 }
 
 /// `DELETE /api/rom/fronts?rom=...&id=...`

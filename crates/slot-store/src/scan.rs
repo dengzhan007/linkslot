@@ -292,9 +292,9 @@ fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
         if let Some(shell) = meta.shell_choice() {
             cart.shell = Some(shell);
         }
-        if cart.platform == Platform::Fc {
-            cart.model = crate::CartModel::from_meta(&meta.extra);
-        }
+        // A cache hit still has to pick up model edits made while the device
+        // was off, for every platform (66SLOT is per game, not FC-only).
+        cart.model = crate::CartModel::from_meta(&meta.extra);
         let (front, updated) = index.selected_path(root, cart, meta);
         cart.front = front;
         changed |= updated;
@@ -584,9 +584,9 @@ fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
                 if let Some(shell) = meta.shell_choice() {
                     cart.shell = Some(shell);
                 }
-                if platform == Platform::Fc {
-                    cart.model = crate::CartModel::from_meta(&meta.extra);
-                }
+                // Every cartridge platform can carry a model now: the classic
+                // shells are the default and 66SLOT is opt-in per game.
+                cart.model = crate::CartModel::from_meta(&meta.extra);
                 cart.front = crate::fronts::selected_path(root, &cart, Some(&meta));
             }
             carts.push(cart);

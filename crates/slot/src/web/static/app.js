@@ -2106,12 +2106,50 @@
         faces = faces.filter(function (face) {
           if ((game.platform || '') !== 'FC') return face.model === 'any' || !face.model;
           if (face.model === 'any' || !face.model) return true;
-          return face.model === (game.model === 'nes' ? 'nes' : 'famicom');
+          return face.model === frontFaceModel(game);
         });
         state.frontCount = faces.length;
         state.frontCountRom = game.rom;
         frontQuickUpdateCount();
         frontQuickRefreshPreview(game);
+        // The default shell is always the first card: it is what the device
+        // draws when no custom front is selected.  It is display-only — no
+        // edit/select/more buttons, so it cannot be operated.  A face kept for
+        // another model does not count as "in use" here.
+        var selectedVisible = !!data.selected && faces.some(function (face) {
+          return face.id === data.selected;
+        });
+        var defaultCard = document.createElement('div');
+        defaultCard.className = 'front-card front-default' + (selectedVisible ? '' : ' selected');
+        var defaultImage = document.createElement('img');
+        defaultImage.src = '/api/rom/front/default?rom=' + encodePath(game.rom);
+        defaultImage.alt = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultImage);
+        var defaultName = document.createElement('strong');
+        defaultName.textContent = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultName);
+        var defaultNote = document.createElement('span');
+        defaultNote.className = 'muted small';
+        defaultNote.textContent = selectedVisible
+          ? t('web.rom.frontDefaultNote')
+          : t('web.rom.frontSelected');
+        defaultCard.appendChild(defaultNote);
+        if (selectedVisible) {
+          // Switching back to the default look is the one thing this card can
+          // do; it still has no edit/delete/more actions.
+          var defaultActions = document.createElement('div');
+          defaultActions.className = 'row-actions';
+          var useDefault = document.createElement('button');
+          useDefault.type = 'button';
+          useDefault.className = 'btn ghost small';
+          useDefault.textContent = t('web.rom.frontSelect');
+          useDefault.addEventListener('click', function () {
+            selectDefaultFront(game);
+          });
+          defaultActions.appendChild(useDefault);
+          defaultCard.appendChild(defaultActions);
+        }
+        box.appendChild(defaultCard);
         if (!faces.length) {
           var empty = document.createElement('p');
           empty.className = 'hint';
@@ -2271,6 +2309,24 @@
       });
   }
 
+  function selectDefaultFront(game) {
+    if (!isWritable()) {
+      toast(t('web.rom.frontReadonly'), 'warn');
+      return;
+    }
+    // No `id` asks the server to clear the custom front and fall back to the
+    // cartridge's own shell.
+    apiWrite('/api/rom/fronts/select?rom=' + encodePath(game.rom), {}, 'PUT')
+      .then(function () {
+        toast(t('web.rom.frontDefaultUsed'));
+        loadFronts(game);
+        loadRoms();
+      })
+      .catch(function (error) {
+        showError(error, t('web.rom.frontUploadFailed'));
+      });
+  }
+
   function deleteFront(game, id) {
     if (!isWritable()) {
       toast(t('web.rom.frontReadonly'), 'warn');
@@ -2304,8 +2360,7 @@
   function frontQuickModel(game) {
     var select = $('frontModel');
     if (select && !select.hidden && select.offsetParent !== null) return select.value;
-    if ((game.platform || '') === 'FC') return game.model === 'nes' ? 'nes' : 'famicom';
-    return 'any';
+    return frontFaceModel(game);
   }
 
   function frontQuickRoundRect(ctx, x, y, w, h, r) {
@@ -2711,9 +2766,7 @@
 
   function frontNewProject(game) {
     var size = frontCanvasSize(game);
-    var model = (game.platform || '') === 'FC'
-      ? (game.model === 'nes' ? 'nes' : 'famicom')
-      : 'any';
+    var model = frontFaceModel(game);
     return {
       schema: 1,
       revision: 0,
@@ -3021,8 +3074,13 @@
     if (platform === 'GBA') return [25, 20, 310, 160];
     if (platform === 'GB' || platform === 'GBC') return [30, 32, 180, 180];
     if (platform === 'FC') {
-      if (game.model === 'nes') return [154, 2, 121, 200];
-      return [31, 31, 296, 202];
+      // The classic and 66SLOT mouldings sit their label windows differently;
+      // the guide follows the model the game will actually render.
+      var slot66 = String(game.model || '').indexOf('66slot') === 0;
+      if (frontFaceModel(game) === 'nes') {
+        return slot66 ? [154, 0, 121, 201] : [154, 2, 121, 200];
+      }
+      return slot66 ? [28, 99, 304, 141] : [31, 31, 296, 202];
     }
     if (platform === 'SFC') return [80, 30, 200, 190];
     if (platform === 'MD') return [50, 20, 260, 200];
@@ -6128,6 +6186,43 @@
     }
   }
 
+  // The classic shells stay the default; the 66SLOT mouldings are an opt-in
+  // model per game.  `famicom` doubles as "this platform's default shell" so a
+  // record without a model still maps to the classic art.
+  function romModelOptions(platform) {
+    var p = String(platform || '').toUpperCase();
+    if (p === 'FC') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelFamicom') },
+        { value: 'nes', label: t('web.rom.modelNes') },
+        { value: '66slot', label: t('web.rom.model66slot') },
+        { value: '66slot-nes', label: t('web.rom.model66slotNes') }
+      ];
+    }
+    if (p === 'SFC') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelSfc') },
+        { value: '66slot', label: t('web.rom.model66slotSfc') },
+        { value: '66slot-snes', label: t('web.rom.model66slotSnes') }
+      ];
+    }
+    if (p === 'GBA' || p === 'GB' || p === 'GBC' || p === 'MD') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelClassic') },
+        { value: '66slot', label: t('web.rom.model66slot') }
+      ];
+    }
+    return [];
+  }
+
+  // Front faces are keyed on the physical model, not on the art style: a front
+  // drawn for a Famicom shell still fits the 66SLOT one.
+  function frontFaceModel(game) {
+    if ((game.platform || '') !== 'FC') return 'any';
+    var model = String(game.model || '');
+    return model === 'nes' || model === '66slot-nes' ? 'nes' : 'famicom';
+  }
+
   function openRomDialog(game) {
     if (!game) return;
     state.selectedRom = game;
@@ -6140,23 +6235,22 @@
     renderRomSha256(game);
     var platUpper = String(game.platform || '').toUpperCase();
     var isFc = platUpper === 'FC';
-    var isSfc = platUpper === 'SFC';
+    var modelOptions = romModelOptions(game.platform);
     var modelField = $('romModelField');
-    if (modelField) modelField.hidden = !(isFc || isSfc);
+    if (modelField) modelField.hidden = modelOptions.length === 0;
     var romModelSel = $('romModel');
-    if (romModelSel && (isFc || isSfc)) {
-      if (isFc) {
-        romModelSel.innerHTML = '<option value="famicom">' + t('web.rom.modelFamicom') + '</option><option value="nes">' + t('web.rom.modelNes') + '</option>';
-        romModelSel.value = game.model === 'nes' ? 'nes' : 'famicom';
-      } else {
-        romModelSel.innerHTML = '<option value="sfc">SFC 卡带（Super Famicom）</option><option value="snes">SNES 卡带（美版）</option>';
-        romModelSel.value = game.model === 'snes' ? 'snes' : 'sfc';
-      }
+    if (romModelSel && modelOptions.length) {
+      romModelSel.innerHTML = modelOptions.map(function (option) {
+        return '<option value="' + option.value + '">' + option.label + '</option>';
+      }).join('');
+      var wanted = String(game.model || 'famicom');
+      var known = modelOptions.some(function (option) { return option.value === wanted; });
+      romModelSel.value = known ? wanted : modelOptions[0].value;
     }
     var frontModel = $('frontModel');
     if (frontModel) {
       frontModel.hidden = !isFc;
-      frontModel.value = isFc && game.model === 'nes' ? 'nes' : 'any';
+      frontModel.value = isFc && frontFaceModel(game) === 'nes' ? 'nes' : 'any';
     }
     var frontModelRow = $('frontModelRow');
     if (frontModelRow) frontModelRow.hidden = !isFc;

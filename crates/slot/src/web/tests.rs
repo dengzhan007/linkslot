@@ -491,6 +491,64 @@ fn fc_games_can_switch_between_famicom_and_nes_models() {
 }
 
 #[test]
+fn every_cartridge_platform_can_pick_the_66slot_shell() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    // FC exposes both models inside the 66SLOT set.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-nes" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot-nes");
+
+    // Every cartridge platform can opt into the 66SLOT set; the classic
+    // shells stay the default when no model is recorded.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "66slot" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot");
+
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let game = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GB/Tetris.gb")
+        .expect("the GB game disappeared");
+    assert_eq!(game["model"], "66slot");
+
+    // A model that does not exist for the platform is refused.
+    let rejected = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-snes" }),
+    );
+    assert_eq!(rejected.status, 400, "{}", body_text(&rejected));
+
+    // Back to the classic default: the record is cleared, so the card uses
+    // the old shells again.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "famicom" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "famicom");
+}
+
+#[test]
 fn fronts_can_be_uploaded_selected_and_deleted() {
     let dir = rom_fixture();
     let root = dir.path();
@@ -574,6 +632,48 @@ fn fronts_can_be_uploaded_selected_and_deleted() {
     let list = response_json(&get(&shared, "/api/rom/fronts", &rom_query(rom)));
     assert_eq!(list["faces"].as_array().unwrap().len(), 4);
     assert!(root.join("linkSlot/Fronts/FC/Test").is_dir());
+}
+
+#[test]
+fn the_default_front_can_be_switched_back_on() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let png = png_bytes(4, 4, [90, 20, 30, 255]);
+    let rom = "Games/FC/Test.nes";
+    let uploaded = post_bytes(
+        &shared,
+        "/api/rom/fronts",
+        &format!("{}&name=One&model=any", rom_query(rom)),
+        &png,
+        true,
+    );
+    assert_eq!(uploaded.status, 200, "{}", body_text(&uploaded));
+    let id = body_json(&uploaded)["id"].as_str().unwrap().to_string();
+    let selected = put(
+        &shared,
+        "/api/rom/fronts/select",
+        &format!("{}&id={id}", rom_query(rom)),
+        b"",
+        true,
+    );
+    assert_eq!(selected.status, 200, "{}", body_text(&selected));
+
+    // No `id` (the Web "默认外壳" card) clears the selection and puts the
+    // cartridge back on its own shell.
+    let cleared = put(&shared, "/api/rom/fronts/select", &rom_query(rom), b"", true);
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert!(body_json(&cleared)["id"].is_null());
+    let list = response_json(&get(&shared, "/api/rom/fronts", &rom_query(rom)));
+    assert!(list["selected"].is_null());
+    let carts = slot_store::scan_quiet(root).unwrap();
+    assert!(
+        carts.iter().all(|cart| cart.front.is_none()),
+        "the old front is still applied after switching back to default"
+    );
+    // The front itself is not deleted by switching away.
+    assert_eq!(list["faces"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -702,6 +802,27 @@ fn front_template_exposes_the_real_cart_shape() {
     let response = get(
         &shared,
         "/api/rom/front/template",
+        &rom_query("Games/FC/Test.nes"),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response.content_type, "image/png");
+    let decoder = png::Decoder::new(response.body.as_slice());
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        slot_ui::front_size(slot_store::Platform::Fc, slot_store::CartModel::Famicom)
+    );
+}
+
+#[test]
+fn the_default_front_endpoint_draws_the_cart_as_shipped() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let response = get(
+        &shared,
+        "/api/rom/front/default",
         &rom_query("Games/FC/Test.nes"),
     );
     assert_eq!(response.status, 200, "{}", body_text(&response));

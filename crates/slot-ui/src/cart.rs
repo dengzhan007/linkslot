@@ -38,19 +38,39 @@ pub const FC_CART_W: u32 = 360;
 pub const FC_CART_H: u32 = 299;
 
 /// The NES Game Pak uses the same 360x299 display canvas as the Famicom
-/// cassette.  The embedded art is the upstream 300x334 `66SLOT_CART_NES.png`
+/// cassette.  The classic art is the upstream 300x334 `66SLOT_CART_NES.png`
 /// scaled into that canvas; its magenta label window is this rectangle.
 pub const NES_LABEL_X: u32 = 154;
-pub const NES_LABEL_Y: u32 = 0;
+pub const NES_LABEL_Y: u32 = 2;
 pub const NES_LABEL_W: u32 = 121;
-pub const NES_LABEL_H: u32 = 201;
+pub const NES_LABEL_H: u32 = 200;
+const NES_MAX_PX: f32 = NES_LABEL_H as f32 / (3.0 * 1.36);
+
+/// 66SLOT 版 NES 卡壳的标签窗口（同一张 360x299 画布）。
+pub const NES_LABEL_66_X: u32 = 154;
+pub const NES_LABEL_66_Y: u32 = 0;
+pub const NES_LABEL_66_W: u32 = 121;
+pub const NES_LABEL_66_H: u32 = 201;
+
+/// The 66SLOT Super Nintendo shell and its wide label well (360x252).  The
+/// classic set has no SNES moulding, so this window only exists for 66SLOT.
 pub const SNES_LABEL_X: u32 = 73;
 pub const SNES_LABEL_Y: u32 = 21;
 pub const SNES_LABEL_W: u32 = 214;
 pub const SNES_LABEL_H: u32 = 97;
-const NES_MAX_PX: f32 = NES_LABEL_H as f32 / (3.0 * 1.36);
-/// The Advance label window in the baked 66SLOT art: x 54..306, y 49..171.
+
+/// The classic Advance label window: x 57..303, y 46..175.
 pub const fn label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    (
+        (w * 57 + 180) / 360,
+        (h * 46 + 100) / 202,
+        (w * 303 + 180) / 360,
+        (h * 175 + 100) / 202,
+    )
+}
+
+/// The 66SLOT Advance label window: x 54..306, y 49..171.
+pub const fn label_panel_66slot(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
         (w * 54 + 180) / 360,
         (h * 49 + 100) / 202,
@@ -64,8 +84,23 @@ pub const LABEL_Y: u32 = label_panel(CART_W, CART_H).1;
 pub const LABEL_W: u32 = label_panel(CART_W, CART_H).2 - LABEL_X;
 pub const LABEL_H: u32 = label_panel(CART_W, CART_H).3 - LABEL_Y;
 
-/// The reference Game Boy label window: x 31..210, y 80..239 on 240x276.
+pub const LABEL_66_X: u32 = label_panel_66slot(CART_W, CART_H).0;
+pub const LABEL_66_Y: u32 = label_panel_66slot(CART_W, CART_H).1;
+pub const LABEL_66_W: u32 = label_panel_66slot(CART_W, CART_H).2 - LABEL_66_X;
+pub const LABEL_66_H: u32 = label_panel_66slot(CART_W, CART_H).3 - LABEL_66_Y;
+
+/// The classic Game Boy label window: x 27..213, y 77..243 on 240x276.
 pub const fn gb_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    (
+        (w * 27 + 120) / 240,
+        (h * 77 + 138) / 276,
+        (w * 213 + 120) / 240,
+        (h * 243 + 138) / 276,
+    )
+}
+
+/// The 66SLOT Game Boy label window: x 30..210, y 80..239.
+pub const fn gb_label_panel_66slot(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
         (w * 30 + 120) / 240,
         (h * 80 + 138) / 276,
@@ -74,8 +109,18 @@ pub const fn gb_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
     )
 }
 
-/// The reference Game Boy Color label window sits lower than the DMG one.
+/// The classic Game Boy Color label window sits lower than the DMG one.
 pub const fn gbc_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    (
+        (w * 27 + 120) / 240,
+        (h * 89 + 138) / 276,
+        (w * 213 + 120) / 240,
+        (h * 255 + 138) / 276,
+    )
+}
+
+/// The 66SLOT Game Boy Color label window.
+pub const fn gbc_label_panel_66slot(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
         (w * 34 + 120) / 240,
         (h * 92 + 138) / 276,
@@ -89,9 +134,35 @@ pub const GB_LABEL_Y: u32 = gb_label_panel(GB_CART_W, GB_CART_H).1;
 pub const GB_LABEL_W: u32 = gb_label_panel(GB_CART_W, GB_CART_H).2 - GB_LABEL_X;
 pub const GB_LABEL_H: u32 = gb_label_panel(GB_CART_W, GB_CART_H).3 - GB_LABEL_Y;
 
-/// The reference Famicom label window in the 360x299 bottom-aligned art:
-/// 28..332 across, 99..240 down.
+pub const GB_LABEL_66_X: u32 = gb_label_panel_66slot(GB_CART_W, GB_CART_H).0;
+pub const GB_LABEL_66_Y: u32 = gb_label_panel_66slot(GB_CART_W, GB_CART_H).1;
+pub const GB_LABEL_66_W: u32 = gb_label_panel_66slot(GB_CART_W, GB_CART_H).2 - GB_LABEL_66_X;
+pub const GB_LABEL_66_H: u32 = gb_label_panel_66slot(GB_CART_W, GB_CART_H).3 - GB_LABEL_66_Y;
+
+pub const GBC_LABEL_X: u32 = gbc_label_panel(GB_CART_W, GB_CART_H).0;
+pub const GBC_LABEL_Y: u32 = gbc_label_panel(GB_CART_W, GB_CART_H).1;
+pub const GBC_LABEL_W: u32 = gbc_label_panel(GB_CART_W, GB_CART_H).2 - GBC_LABEL_X;
+pub const GBC_LABEL_H: u32 = gbc_label_panel(GB_CART_W, GB_CART_H).3 - GBC_LABEL_Y;
+
+pub const GBC_LABEL_66_X: u32 = gbc_label_panel_66slot(GB_CART_W, GB_CART_H).0;
+pub const GBC_LABEL_66_Y: u32 = gbc_label_panel_66slot(GB_CART_W, GB_CART_H).1;
+pub const GBC_LABEL_66_W: u32 = gbc_label_panel_66slot(GB_CART_W, GB_CART_H).2 - GBC_LABEL_66_X;
+pub const GBC_LABEL_66_H: u32 = gbc_label_panel_66slot(GB_CART_W, GB_CART_H).3 - GBC_LABEL_66_Y;
+
+/// The classic Famicom label window in the 360x299 art: 31..327 across,
+/// 31..233 down (296x202 = 1.47, the shape of a real cart label).
 pub const fn fc_label_panel(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    (
+        (w * 31 + 180) / 360,
+        (h * 31 + 150) / 299,
+        (w * 327 + 180) / 360,
+        (h * 233 + 150) / 299,
+    )
+}
+
+/// The 66SLOT Famicom label window in the bottom-aligned art: 28..332 across,
+/// 99..240 down.
+pub const fn fc_label_panel_66slot(w: u32, h: u32) -> (u32, u32, u32, u32) {
     (
         (w * 28 + 180) / 360,
         (h * 99 + 150) / 299,
@@ -104,6 +175,18 @@ pub const FC_LABEL_X: u32 = fc_label_panel(FC_CART_W, FC_CART_H).0;
 pub const FC_LABEL_Y: u32 = fc_label_panel(FC_CART_W, FC_CART_H).1;
 pub const FC_LABEL_W: u32 = fc_label_panel(FC_CART_W, FC_CART_H).2 - FC_LABEL_X;
 pub const FC_LABEL_H: u32 = fc_label_panel(FC_CART_W, FC_CART_H).3 - FC_LABEL_Y;
+
+pub const FC_LABEL_66_X: u32 = fc_label_panel_66slot(FC_CART_W, FC_CART_H).0;
+pub const FC_LABEL_66_Y: u32 = fc_label_panel_66slot(FC_CART_W, FC_CART_H).1;
+pub const FC_LABEL_66_W: u32 = fc_label_panel_66slot(FC_CART_W, FC_CART_H).2 - FC_LABEL_66_X;
+pub const FC_LABEL_66_H: u32 = fc_label_panel_66slot(FC_CART_W, FC_CART_H).3 - FC_LABEL_66_Y;
+
+/// The SFC and MD label windows, measured on each art set: the classic
+/// cassettes and the 66SLOT mouldings sit their labels differently.
+pub const SFC_LABEL: (u32, u32, u32, u32) = (27, 15, 305, 106);
+pub const SFC_LABEL_66: (u32, u32, u32, u32) = (27, 16, 304, 101);
+pub const MD_LABEL: (u32, u32, u32, u32) = (52, 4, 256, 206);
+pub const MD_LABEL_66: (u32, u32, u32, u32) = (53, 2, 254, 207);
 
 const PAD: u32 = 10;
 const MAX_LINES: usize = 3;
@@ -180,7 +263,12 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
 
 fn shape_of(cart: &Cart) -> Shape {
     match gb_shell_of(cart) {
-        None if cart.platform == Platform::Fc && cart.model == CartModel::Nes => Shape::Nes,
+        None
+            if cart.platform == Platform::Fc
+                && matches!(cart.model, CartModel::Nes | CartModel::Slot66Nes) =>
+        {
+            Shape::Nes
+        }
         None if cart.platform == Platform::Fc => Shape::Fc,
         None if cart.platform == Platform::Sfc => Shape::Sfc,
         None if cart.platform == Platform::Md => Shape::Md,
@@ -569,94 +657,156 @@ struct ReferenceArt {
     label: (u32, u32, u32, u32),
 }
 
+/// One embedded cartridge PNG plus the label window measured on it.  Both art
+/// sets are compiled in: the classic shells stay the default, and a game can
+/// opt into the 66SLOT mouldings from the Web game detail.
+struct ArtSource {
+    slot: &'static OnceLock<Option<ReferenceArt>>,
+    bytes: &'static [u8],
+    label: (u32, u32, u32, u32),
+}
+
+// Classic shells (the art that shipped before the 66SLOT set).
 static REF_GBA: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_GB: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_GBC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_FC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_NES: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_SFC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
-static REF_SNES: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_MD: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+// 66SLOT shells.
+static REF_GBA_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_GB_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_GBC_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_FC_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_NES_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_SFC_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_SNES_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_MD_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 
 fn reference_art_model(platform: Platform, model: CartModel) -> Option<&'static ReferenceArt> {
-    if platform == Platform::Fc && model == CartModel::Nes {
-        return REF_NES
-            .get_or_init(|| {
-                art::decode_bytes(include_bytes!("../assets/nes_cart.png")).map(|(rgba, w, h)| {
-                    ReferenceArt {
-                        rgba,
-                        w,
-                        h,
-                        label: (NES_LABEL_X, NES_LABEL_Y, NES_LABEL_W, NES_LABEL_H),
-                    }
-                })
+    let source = art_source(platform, model);
+    source
+        .slot
+        .get_or_init(|| {
+            art::decode_bytes(source.bytes).map(|(rgba, w, h)| ReferenceArt {
+                rgba,
+                w,
+                h,
+                label: source.label,
             })
-            .as_ref();
-    }
-    if platform == Platform::Sfc && model == CartModel::Snes {
-        return REF_SNES
-            .get_or_init(|| {
-                art::decode_bytes(include_bytes!("../assets/snes_cart.png")).map(|(rgba, w, h)| {
-                    ReferenceArt {
-                        rgba,
-                        w,
-                        h,
-                        label: (SNES_LABEL_X, SNES_LABEL_Y, SNES_LABEL_W, SNES_LABEL_H),
-                    }
-                })
-            })
-            .as_ref();
-    }
-    reference_art(platform)
+        })
+        .as_ref()
 }
 
-fn reference_art(platform: Platform) -> Option<&'static ReferenceArt> {
+fn art_source(platform: Platform, model: CartModel) -> ArtSource {
+    if model.is_66slot() {
+        slot66_art_source(platform, model)
+    } else if platform == Platform::Fc && model == CartModel::Nes {
+        ArtSource {
+            slot: &REF_NES,
+            bytes: &include_bytes!("../assets/nes_cart.png")[..],
+            label: (NES_LABEL_X, NES_LABEL_Y, NES_LABEL_W, NES_LABEL_H),
+        }
+    } else {
+        classic_art_source(platform)
+    }
+}
+
+/// The default classic shell of a platform (GBA/GB/GBC/FC/SFC/MD).
+fn classic_art_source(platform: Platform) -> ArtSource {
     // TODO(phase 4): 街机与 NeoGeo 还没有自己的封面图，暂时共用 MD 的那张，
     // 这样 `OnceLock` 只会被初始化一次，两个机种不会各自解一遍同样的 PNG。
-    let slot = match platform {
-        Platform::Gba => &REF_GBA,
-        Platform::Gb => &REF_GB,
-        Platform::Gbc => &REF_GBC,
-        Platform::Fc => &REF_FC,
-        Platform::Sfc => &REF_SFC,
-        Platform::Md | Platform::Arcade | Platform::Neogeo => &REF_MD,
-    };
-    slot.get_or_init(|| {
-        let (bytes, label) = match platform {
-            Platform::Gba => (
-                &include_bytes!("../assets/gba_cart.png")[..],
-                label_panel(360, 202),
+    match platform {
+        Platform::Gba => ArtSource {
+            slot: &REF_GBA,
+            bytes: &include_bytes!("../assets/gba_cart.png")[..],
+            label: (LABEL_X, LABEL_Y, LABEL_W, LABEL_H),
+        },
+        Platform::Gb => ArtSource {
+            slot: &REF_GB,
+            bytes: &include_bytes!("../assets/gb_cart.png")[..],
+            label: (GB_LABEL_X, GB_LABEL_Y, GB_LABEL_W, GB_LABEL_H),
+        },
+        Platform::Gbc => ArtSource {
+            slot: &REF_GBC,
+            bytes: &include_bytes!("../assets/gbc_cart.png")[..],
+            label: (GBC_LABEL_X, GBC_LABEL_Y, GBC_LABEL_W, GBC_LABEL_H),
+        },
+        Platform::Fc => ArtSource {
+            slot: &REF_FC,
+            bytes: &include_bytes!("../assets/fc_cart.png")[..],
+            label: (FC_LABEL_X, FC_LABEL_Y, FC_LABEL_W, FC_LABEL_H),
+        },
+        Platform::Sfc => ArtSource {
+            slot: &REF_SFC,
+            bytes: &include_bytes!("../assets/sfc_cart.png")[..],
+            label: SFC_LABEL,
+        },
+        Platform::Md | Platform::Arcade | Platform::Neogeo => ArtSource {
+            slot: &REF_MD,
+            bytes: &include_bytes!("../assets/md_cart.png")[..],
+            label: MD_LABEL,
+        },
+    }
+}
+
+/// A 66SLOT shell.  `model` only matters where the platform has a second
+/// physical model (FC's NES pak, SFC's SNES pak).
+fn slot66_art_source(platform: Platform, model: CartModel) -> ArtSource {
+    match (platform, model) {
+        (Platform::Fc, CartModel::Slot66Nes) => ArtSource {
+            slot: &REF_NES_66,
+            bytes: &include_bytes!("../assets/nes_cart_66slot.png")[..],
+            label: (
+                NES_LABEL_66_X,
+                NES_LABEL_66_Y,
+                NES_LABEL_66_W,
+                NES_LABEL_66_H,
             ),
-            Platform::Gb => (
-                &include_bytes!("../assets/gb_cart.png")[..],
-                gb_label_panel(240, 276),
-            ),
-            Platform::Gbc => (
-                &include_bytes!("../assets/gbc_cart.png")[..],
-                gbc_label_panel(240, 276),
-            ),
-            Platform::Fc => (
-                &include_bytes!("../assets/fc_cart.png")[..],
-                fc_label_panel(FC_CART_W, FC_CART_H),
-            ),
-            // Measured from the baked 66SLOT SFC art: (27,16)-(331,117).
-            Platform::Sfc => (
-                &include_bytes!("../assets/sfc_cart.png")[..],
-                ((SFC_CART_W * 27 / 360), (SFC_CART_H * 16 / 252),
-                 (SFC_CART_W * 331 / 360), (SFC_CART_H * 117 / 252)),
-            ),
-            // Measured from the baked 66SLOT MD art: (53,2)-(307,209).
-            Platform::Md | Platform::Arcade | Platform::Neogeo => (
-                &include_bytes!("../assets/md_cart.png")[..],
-                ((MD_CART_W * 53 / 360), (MD_CART_H * 2 / 244),
-                 (MD_CART_W * 307 / 360), (MD_CART_H * 209 / 244)),
-            ),
-        };
-        let (x0, y0, x1, y1) = label;
-        let label = (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
-        art::decode_bytes(bytes).map(|(rgba, w, h)| ReferenceArt { rgba, w, h, label })
-    })
-    .as_ref()
+        },
+        (Platform::Sfc, CartModel::Slot66Snes) => ArtSource {
+            slot: &REF_SNES_66,
+            bytes: &include_bytes!("../assets/snes_cart_66slot.png")[..],
+            label: (SNES_LABEL_X, SNES_LABEL_Y, SNES_LABEL_W, SNES_LABEL_H),
+        },
+        (Platform::Gba, _) => ArtSource {
+            slot: &REF_GBA_66,
+            bytes: &include_bytes!("../assets/gba_cart_66slot.png")[..],
+            label: (LABEL_66_X, LABEL_66_Y, LABEL_66_W, LABEL_66_H),
+        },
+        (Platform::Gb, _) => ArtSource {
+            slot: &REF_GB_66,
+            bytes: &include_bytes!("../assets/gb_cart_66slot.png")[..],
+            label: (GB_LABEL_66_X, GB_LABEL_66_Y, GB_LABEL_66_W, GB_LABEL_66_H),
+        },
+        (Platform::Gbc, _) => ArtSource {
+            slot: &REF_GBC_66,
+            bytes: &include_bytes!("../assets/gbc_cart_66slot.png")[..],
+            label: (GBC_LABEL_66_X, GBC_LABEL_66_Y, GBC_LABEL_66_W, GBC_LABEL_66_H),
+        },
+        (Platform::Sfc, _) => ArtSource {
+            slot: &REF_SFC_66,
+            bytes: &include_bytes!("../assets/sfc_cart_66slot.png")[..],
+            label: SFC_LABEL_66,
+        },
+        (Platform::Md | Platform::Arcade | Platform::Neogeo, _) => ArtSource {
+            slot: &REF_MD_66,
+            bytes: &include_bytes!("../assets/md_cart_66slot.png")[..],
+            label: MD_LABEL_66,
+        },
+        (Platform::Fc, _) => ArtSource {
+            slot: &REF_FC_66,
+            bytes: &include_bytes!("../assets/fc_cart_66slot.png")[..],
+            label: (FC_LABEL_66_X, FC_LABEL_66_Y, FC_LABEL_66_W, FC_LABEL_66_H),
+        },
+    }
+}
+
+/// The classic shell of a platform, used by the fixed chooser cards and the
+/// transfer/sync art that always ship the default look.
+fn reference_art(platform: Platform) -> Option<&'static ReferenceArt> {
+    reference_art_model(platform, CartModel::Famicom)
 }
 
 fn reference_spec(s: &mut Spec, platform: Platform) {
@@ -714,7 +864,11 @@ fn reference_face(
         back_sticker_margins(s, &mut face);
     }
     paste_label(s, &mut face, label);
-    apply_label_recess_shadow(s, &mut face);
+    if model.is_66slot() {
+        // The 66SLOT mouldings cut a recessed sticker pocket; the classic
+        // shells printed the paper flush, so only the new set gets the shadow.
+        apply_label_recess_shadow(s, &mut face);
+    }
     face
 }
 
@@ -924,7 +1078,7 @@ pub fn label_rect(platform: Platform, model: CartModel) -> (u32, u32, u32, u32) 
         return art.label;
     }
     let shape = match (platform, model) {
-        (Platform::Fc, CartModel::Nes) => Shape::Nes,
+        (Platform::Fc, CartModel::Nes | CartModel::Slot66Nes) => Shape::Nes,
         (Platform::Fc, _) => Shape::Fc,
         (Platform::Sfc, _) => Shape::Sfc,
         (Platform::Md, _) => Shape::Md,
@@ -951,10 +1105,14 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
         // this same face, so a GB/GBC/FC back must not turn black when the
         // cartridge is opened.
         let shell = shell_for(cart);
-        let tint = if matches!(cart.model, CartModel::Nes | CartModel::Snes) && cart.shell.is_none() {
-            // The upstream NES Game Pak is moulded grey; do not tint it with
-            // the Famicom's default gold shell.  An explicit per-game colour
-            // still wins.
+        let tint = if matches!(
+            cart.model,
+            CartModel::Nes | CartModel::Slot66Nes | CartModel::Slot66Snes
+        ) && cart.shell.is_none()
+        {
+            // The upstream NES Game Pak and the SNES moulding are grey; do not
+            // tint them with the Famicom's default gold shell.  An explicit
+            // per-game colour still wins.
             None
         } else {
             Some(shell.colour)
