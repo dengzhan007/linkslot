@@ -12563,6 +12563,10 @@ impl App {
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
+        // 街机的按键是另一套：投币和开始都由面板直接交给核心。
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            rows.push(slot_i18n::t(lang, "device.app.help.arcade").to_string());
+        }
         rows.push(slot_i18n::t(lang, "device.app.help.chord").to_string());
         rows
     }

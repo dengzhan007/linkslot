@@ -1571,7 +1571,7 @@ fn card_at(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, selected: bool) 
 }
 
 /// Translation keys for the help page's lines, in the order it shows them.
-const HELP_KEYS: [&'static str; 36] = [
+const HELP_KEYS: [&'static str; 38] = [
     "device.quick.help.shelf_pick",
     "device.quick.help.shelf_search",
     "device.quick.help.shelf_settings",
@@ -1584,6 +1584,7 @@ const HELP_KEYS: [&'static str; 36] = [
     "device.quick.help.game_exit",
     "device.quick.help.album_open",
     "device.quick.help.state_shortcuts",
+    "device.quick.help.screenshot",
     "device.quick.help.album_browse",
     "device.quick.help.album_delete",
     "device.quick.help.rewind",
@@ -1599,6 +1600,7 @@ const HELP_KEYS: [&'static str; 36] = [
     "device.quick.help.turbo",
     "device.quick.help.gb_video",
     "device.quick.help.sfc_video",
+    "device.quick.help.arcade",
     "device.quick.help.power",
     "device.quick.help.lid",
     "device.quick.help.power_menu",
