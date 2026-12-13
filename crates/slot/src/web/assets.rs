@@ -931,11 +931,11 @@ mod tests {
             INDEX_HTML
                 .matches("class=\"search-field rom-search\"")
                 .count(),
-            5,
+            6,
             "every search box should use the shared field wrapper"
         );
-        assert_eq!(INDEX_HTML.matches("class=\"search-clear\"").count(), 5);
-        for id in ["romSearch", "achGameFilter", "savesSearch", "fileSearch", "savePickSearch"] {
+        assert_eq!(INDEX_HTML.matches("class=\"search-clear\"").count(), 6);
+        for id in ["romSearch", "achGameFilter", "savesSearch", "shotsSearch", "fileSearch", "savePickSearch"] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
                 "search input {id} is missing"

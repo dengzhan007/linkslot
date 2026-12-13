@@ -41,6 +41,7 @@ mod play;
 pub(crate) mod roms;
 mod saves;
 mod save_upload;
+mod shots;
 pub(crate) mod settings;
 mod upgrade;
 pub(crate) mod util;

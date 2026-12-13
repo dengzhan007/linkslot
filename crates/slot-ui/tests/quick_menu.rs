@@ -291,7 +291,7 @@ fn the_pages_partition_the_rows_without_overlap() {
 }
 
 #[test]
-fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
+fn the_shortcut_map_page_hangs_every_shortcut_off_the_main_menu() {
     assert_eq!(
         QuickRow::SHORTCUTS.len(),
         Shortcut::ALL.len() + 1,
@@ -313,6 +313,7 @@ fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
             "上一个着色器",
             "按住快进",
             "按住倒带",
+            "截图",
             "重置快捷键",
         ]
     );

@@ -69,6 +69,7 @@
     "device.app.help.palette_back": "上一个 GB 调色板：{keys}",
     "device.app.help.palette_next": "下一个 GB 调色板：{keys}",
     "device.app.help.rewind": "倒带（按住）：{keys}",
+    "device.app.help.screenshot": "截图（整屏）：{keys}",
     "device.app.help.sfc_video": "SFC 显示：按住 SELECT 再按 L2 铺满高度（保持比例）/ R2 原始比例；普通 L1/R1 是 SFC 的 L/R，SELECT+L1/R1 是即时读/存档；FC 仍为裸 L1/R1",
     "device.app.help.shader_back": "上一个着色器：{keys}",
     "device.app.help.shader_next": "下一个着色器：{keys}",

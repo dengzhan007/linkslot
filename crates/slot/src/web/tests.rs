@@ -5493,3 +5493,211 @@ fn clearing_logs_requires_the_header_and_a_writable_device() {
         "a file outside Logs/ was touched"
     );
 }
+
+// ------------------------------------------------------------ 截图
+
+/// 一张截图 + 它的缩略图缓存，路径对齐设备侧 `crate::shot` 的布局。
+fn shot_fixture(root: &Path, platform: &str, game: &str, stamp: &str, bytes: &[u8]) -> String {
+    let rel = format!("Screenshots/{platform}/{game}/{stamp}.png");
+    write_file(root, &rel, bytes);
+    write_file(
+        root,
+        &format!("linkSlot/Metadata/shots/{platform}/{game}/{stamp}.png"),
+        bytes,
+    );
+    rel
+}
+
+fn shot_query(rel: &str) -> String {
+    format!("path={}", util::encode_query(rel))
+}
+
+#[test]
+fn the_shot_list_groups_by_game_and_carries_urls() {
+    let dir = temp_root();
+    let root = dir.path();
+    shot_fixture(root, "GBA", "Emerald", "2026-12-13_22-31-05", b"one");
+    shot_fixture(root, "GBA", "Emerald", "2026-12-13_22-35-05", b"two");
+    shot_fixture(root, "FC", "Contra", "2026-12-12_10-00-00", b"three");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    let response = get(&shared, "/api/shots", "");
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["truncated"], false);
+    let groups = body["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 2);
+    // 最新的游戏在最前面。
+    assert_eq!(groups[0]["platform"], "GBA");
+    assert_eq!(groups[0]["game"], "Emerald");
+    assert_eq!(groups[0]["count"], 2);
+    assert_eq!(groups[0]["latest"], "2026-12-13_22-35-05");
+    let first = &groups[0]["shots"][0];
+    assert_eq!(first["stamp"], "2026-12-13_22-35-05");
+    assert_eq!(
+        first["path"],
+        "Screenshots/GBA/Emerald/2026-12-13_22-35-05.png"
+    );
+    assert!(first["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/shots/file?path=Screenshots%2FGBA%2FEmerald%2F"));
+    assert!(first["thumb"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/shots/thumb?path=Screenshots%2FGBA%2F"));
+}
+
+#[test]
+fn an_empty_card_lists_no_shots() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = get(&shared, "/api/shots", "");
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["bytes"], 0);
+    assert!(body["groups"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_shot_is_served_as_png_and_revalidates_with_an_etag() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"png-bytes");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = get(&shared, "/api/shots/file", &shot_query(&rel));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type, "image/png");
+    assert_eq!(response.body, b"png-bytes");
+    let etag = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, value)| value.clone())
+        .expect("a shot reply carries no ETag");
+
+    let mut conditional = request(Method::Get, "/api/shots/file", &shot_query(&rel));
+    conditional.headers.insert("if-none-match".to_string(), etag);
+    let revalidated = route(&shared, &conditional);
+    assert_eq!(revalidated.status, 304, "the ETag did not revalidate");
+    assert!(revalidated.body.is_empty());
+}
+
+#[test]
+fn the_shot_thumbnail_comes_from_the_private_cache() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = get(&shared, "/api/shots/thumb", &shot_query(&rel));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type, "image/png");
+
+    // 缓存删掉就是 404：页面会回退加载原图，截图本身不动。
+    std::fs::remove_file(
+        dir.path()
+            .join("linkSlot/Metadata/shots/GBA/Emerald/2026-12-13_22-31-05.png"),
+    )
+    .unwrap();
+    let missing = get(&shared, "/api/shots/thumb", &shot_query(&rel));
+    assert_eq!(missing.status, 404);
+    let original = get(&shared, "/api/shots/file", &shot_query(&rel));
+    assert_eq!(original.status, 200, "缩略图缺失不该影响原图");
+}
+
+#[test]
+fn a_shot_path_outside_the_screenshots_root_is_refused() {
+    let dir = temp_root();
+    write_file(dir.path(), "States/GBA/mgba/Emerald/resume.png", b"png");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    for raw in [
+        "States/GBA/mgba/Emerald/resume.png",
+        "Screenshots/../States/GBA/x.png",
+        "/etc/passwd",
+        "Screenshots/GBA/Emerald/note.txt",
+    ] {
+        let response = get(&shared, "/api/shots/file", &shot_query(raw));
+        assert!(
+            response.status == 400 || response.status == 403,
+            "{raw} was not refused: {}",
+            response.status
+        );
+    }
+}
+
+#[test]
+fn deleting_a_shot_needs_the_header_the_writable_card_and_cleans_up() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let no_header = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        false,
+    );
+    assert_eq!(no_header.status, 403, "the write guard was skipped");
+
+    shared
+        .writable
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let readonly = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        true,
+    );
+    assert_eq!(readonly.status, 409, "a read-only card accepted a delete");
+    shared
+        .writable
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let response = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        true,
+    );
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["deleted"], 1);
+    assert!(body["failed"].as_array().unwrap().is_empty());
+    assert!(!dir.path().join(&rel).exists(), "截图没被删掉");
+    assert!(
+        !dir.path().join("Screenshots/GBA/Emerald").exists(),
+        "删空的游戏目录没有收走"
+    );
+    assert!(
+        !dir.path()
+            .join("linkSlot/Metadata/shots/GBA/Emerald")
+            .exists(),
+        "缩略图缓存没有跟着清"
+    );
+}
+
+#[test]
+fn one_bad_path_does_not_stop_the_other_deletes() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({
+            "paths": ["Screenshots/GBA/Emerald/nope.png", rel],
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["deleted"], 1);
+    let failed = body["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["path"], "Screenshots/GBA/Emerald/nope.png");
+    assert!(!dir.path().join(&rel).exists());
+}

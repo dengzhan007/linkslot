@@ -22,6 +22,8 @@ pub enum Action {
     Polaroids,
     SaveState,
     LoadState,
+    /// Save the whole composed screen as a PNG on the card.
+    Screenshot,
     RewindStart,
     RewindStop,
     FfStart,

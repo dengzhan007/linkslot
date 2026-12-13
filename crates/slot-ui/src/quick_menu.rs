@@ -289,13 +289,15 @@ pub enum QuickRow {
     /// value or test index moves; `SplitLink` stays the one row outside
     /// `QuickRow::ALL`, so it remains last in the declaration order.
     Controllers,
+    /// 快捷键 → 截图：把整屏存成卡上的 PNG（默认 SELECT+X）。
+    ShortcutScreenshot,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 121] = [
+    pub const ALL: [QuickRow; 122] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -411,6 +413,7 @@ impl QuickRow {
         QuickRow::TurboFc,
         QuickRow::Bluetooth,
         QuickRow::Controllers,
+        QuickRow::ShortcutScreenshot,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -510,7 +513,7 @@ impl QuickRow {
         QuickRow::ShelfJump,
     ];
 
-    pub const SHORTCUTS: [QuickRow; 14] = [
+    pub const SHORTCUTS: [QuickRow; 15] = [
         QuickRow::ShortcutSaveState,
         QuickRow::ShortcutLoadState,
         QuickRow::ShortcutBrightnessUp,
@@ -524,6 +527,7 @@ impl QuickRow {
         QuickRow::ShortcutShaderBack,
         QuickRow::ShortcutFastForward,
         QuickRow::ShortcutRewind,
+        QuickRow::ShortcutScreenshot,
         QuickRow::ShortcutReset,
     ];
 
@@ -711,6 +715,7 @@ impl QuickRow {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ShortcutReset => &QuickRow::SHORTCUTS,
             QuickRow::ControlReset => &QuickRow::CONTROLS,
             QuickRow::TateFlip => &QuickRow::DISPLAY,
@@ -833,6 +838,7 @@ impl QuickRow {
             | QuickRow::SaveGbc
             | QuickRow::DefaultSave
             | QuickRow::ShortcutSaveState => MenuIcon::Save,
+            QuickRow::ShortcutScreenshot => MenuIcon::Monitor,
             QuickRow::LoadGba
             | QuickRow::LoadGb
             | QuickRow::LoadGbc
@@ -925,6 +931,7 @@ impl QuickRow {
             | QuickRow::ShortcutColorCorrection
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ShortcutReset => Badge::Keycap,
             QuickRow::ShortcutBrightnessUp => Badge::Up,
             QuickRow::ShortcutBrightnessDown => Badge::Down,
@@ -1015,6 +1022,7 @@ impl QuickRow {
             QuickRow::ShortcutShaderBack => "device.quick.label.shortcut_shader_back",
             QuickRow::ShortcutFastForward => "device.quick.label.shortcut_fast_forward",
             QuickRow::ShortcutRewind => "device.quick.label.shortcut_rewind",
+            QuickRow::ShortcutScreenshot => "device.quick.label.shortcut_screenshot",
             QuickRow::ControlUp => "device.quick.label.control_up",
             QuickRow::ControlDown => "device.quick.label.control_down",
             QuickRow::ControlLeft => "device.quick.label.control_left",
@@ -1162,6 +1170,7 @@ impl QuickRow {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ShortcutReset => Some(QuickRow::ShortcutMap),
             // The mapping rows live one level below the platform picker, so B
             // steps back to 机种 instead of skipping it.

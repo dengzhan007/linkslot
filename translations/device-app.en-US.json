@@ -69,6 +69,7 @@
     "device.app.help.palette_back": "Previous GB palette: {keys}",
     "device.app.help.palette_next": "Next GB palette: {keys}",
     "device.app.help.rewind": "Rewind (hold): {keys}",
+    "device.app.help.screenshot": "Screenshot (whole screen): {keys}",
     "device.app.help.sfc_video": "SFC video: SELECT + L2 fills the height (keeping ratio) / R2 keeps the original; plain L1/R1 are the SFC's L/R, SELECT+L1/R1 load/save states; FC keeps plain L1/R1",
     "device.app.help.shader_back": "Previous shader: {keys}",
     "device.app.help.shader_next": "Next shader: {keys}",

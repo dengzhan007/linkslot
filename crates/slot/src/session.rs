@@ -1,8 +1,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use slot_gfx::Compositor;
 use slot_input::{
     Action, Btn, Gestures, Millis, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedEvent,
 };
@@ -125,6 +127,13 @@ struct InputContext {
 
 pub struct Session {
     root: PathBuf,
+    /// 截图状态：同一时刻只允许一张在飞，成功/失败各记数。
+    shots: Arc<crate::shot::Status>,
+    /// 玩家按下截图后，落点和时间戳先算好，等这一帧渲染完再读像素。
+    shot_pending: Option<(crate::shot::Job, Instant)>,
+    /// 上一次提示过的计数，避免同一张图弹两次 toast。
+    shots_saved_seen: u64,
+    shots_failed_seen: u64,
     app: App,
     emu: Option<EmuHandle>,
     /// 当前核心跑的是哪张卡（`emu` 与它同生共死）。街机退出游戏时相位会
@@ -305,6 +314,10 @@ impl Session {
         Session {
             app,
             root,
+            shots: Arc::new(crate::shot::Status::default()),
+            shot_pending: None,
+            shots_saved_seen: 0,
+            shots_failed_seen: 0,
             emu: None,
             emu_stem: None,
             cheevos: None,
@@ -1133,6 +1146,9 @@ impl Session {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
         }
+        if action == Action::Screenshot {
+            self.request_shot();
+        }
         match action {
             Action::RewindStart => self.rewinding = true,
             Action::RewindStop => self.rewinding = false,
@@ -1169,6 +1185,64 @@ impl Session {
             self.pad.apply_for(action, self.pad_layout());
         }
         self.sync_rumble();
+    }
+
+    /// 玩家按下截图：把落点和时间戳算好，等这一帧渲染完再读像素。
+    ///
+    /// 同一时刻只允许一张在飞：整屏读回会逼 GPU 同步，连按没有意义，还会把
+    /// 两帧的读回叠在一起。
+    fn request_shot(&mut self) {
+        let Some(stem) = self.app.seated_cart().map(|cart| cart.stem.clone()) else {
+            return;
+        };
+        let stamp = slot_store::format_stamp(self.app.wall_secs());
+        let Some(job) = crate::shot::target(&self.root, self.app.platform(), &stem, &stamp) else {
+            eprintln!("slot: shot: {stem} 同一秒的截图文件名用光了");
+            return;
+        };
+        if !self.shots.begin() {
+            eprintln!("slot: shot: 上一张还在写卡，这次按键丢掉");
+            return;
+        }
+        self.shot_pending = Some((job, Instant::now()));
+    }
+
+    /// 渲染线程这一帧的最后一件事：把整屏像素读回来交给写卡线程。
+    ///
+    /// 必须在 `surface.swap()` 之前调用——此刻默认帧缓冲里就是面板上那一帧
+    /// （遮罩、边框、护眼增益全在）。
+    pub(crate) fn capture_shot(&mut self, compositor: &Compositor, window: (u32, u32)) {
+        let Some((job, _)) = self.shot_pending.take() else {
+            return;
+        };
+        let rgba = compositor.read_default_frame(window);
+        if rgba.is_empty() {
+            self.shots.finish(false);
+            return;
+        }
+        crate::shot::spawn(job, rgba, window, self.shots.clone());
+    }
+
+    /// 写卡线程完成时给玩家一句话：成功只在图真正落盘之后才说。
+    fn poll_shots(&mut self) {
+        // 按下之后一帧都没渲染就作废（关机、切换前端）：不弹失败，只把名额
+        // 放掉，免得下一局再也截不了图。
+        if let Some((_, since)) = &self.shot_pending {
+            if since.elapsed() > Duration::from_secs(1) {
+                self.shot_pending = None;
+                self.shots.cancel();
+                eprintln!("slot: shot: 这一帧没有渲染，截图请求作废");
+            }
+        }
+        let (saved, failed) = self.shots.counts();
+        if saved != self.shots_saved_seen {
+            self.shots_saved_seen = saved;
+            self.app.shot_toast(true);
+        }
+        if failed != self.shots_failed_seen {
+            self.shots_failed_seen = failed;
+            self.app.shot_toast(false);
+        }
     }
 
     /// Read the host's first mode announcement.  Pair/room is a property of the
@@ -1460,6 +1534,7 @@ impl Session {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_shots();
         // An arcade link is a two-machine lockstep with no protocol-level
         // desync check yet: at least record a video/state signature every two
         // seconds, so a divergence shows up in the two logs instead of a
@@ -4035,6 +4110,7 @@ fn custom_shortcut(
             Shortcut::ShaderBack => Action::ShaderPrev,
             Shortcut::FastForward => Action::FfStart,
             Shortcut::Rewind => Action::RewindStart,
+            Shortcut::Screenshot => Action::Screenshot,
         })
     })
 }
@@ -4146,7 +4222,12 @@ mod tests {
             custom_shortcut(&keys, Btn::X, false, false, &[]),
             Some(Action::FfStart)
         );
-        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+        // SELECT+X is the factory screenshot chord, so a MENU+X or plain X row
+        // must not steal it.
+        assert_eq!(
+            custom_shortcut(&keys, Btn::X, true, false, &[]),
+            Some(Action::Screenshot)
+        );
     }
 }
 

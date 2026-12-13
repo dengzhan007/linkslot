@@ -6699,6 +6699,7 @@ impl App {
             QuickRow::ShortcutShaderBack => Some(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => Some(Shortcut::FastForward),
             QuickRow::ShortcutRewind => Some(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => Some(Shortcut::Screenshot),
             _ => None,
         }
     }
@@ -7694,6 +7695,7 @@ impl App {
             QuickRow::ShortcutShaderBack => self.shortcut_value(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => self.shortcut_value(Shortcut::FastForward),
             QuickRow::ShortcutRewind => self.shortcut_value(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => self.shortcut_value(Shortcut::Screenshot),
             QuickRow::ControlUp => self.control_value(GameButton::Up),
             QuickRow::ControlDown => self.control_value(GameButton::Down),
             QuickRow::ControlLeft => self.control_value(GameButton::Left),
@@ -12511,6 +12513,7 @@ impl App {
             slot_i18n::t(lang, "device.app.help.cheats").to_string(),
             slot_i18n::t_args(lang, "device.app.help.state_save", &[("keys", self.shortcut_text(Shortcut::SaveState))]),
             slot_i18n::t_args(lang, "device.app.help.state_load", &[("keys", self.shortcut_text(Shortcut::LoadState))]),
+            slot_i18n::t_args(lang, "device.app.help.screenshot", &[("keys", self.shortcut_text(Shortcut::Screenshot))]),
             slot_i18n::t_args(lang, "device.app.help.rewind", &[("keys", self.shortcut_text(Shortcut::Rewind))]),
             slot_i18n::t_args(
                 lang,
@@ -15890,6 +15893,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -18568,6 +18572,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -24490,6 +24495,19 @@ impl App {
             language: self.language,
             content: transfer.mode,
         })
+    }
+
+    /// 截图写卡完成后由 session 弹的一句话。
+    ///
+    /// 成功的提示只在图真正落盘之后才出现，所以它不会比卡上的文件更早说
+    /// 「已保存」；失败也一样，卡满或读不出像素都会走到这里。
+    pub(crate) fn shot_toast(&mut self, saved: bool) {
+        let toast = if saved {
+            Toast::ShotSaved
+        } else {
+            Toast::ShotFailed
+        };
+        self.hud.toast(toast, self.now());
     }
 
     /// True while a transient HUD toast owns the top strip ("connected",

@@ -3266,6 +3266,8 @@ impl Frontend {
         compositor.fit(window);
         self.compose(compositor);
         compositor.end_frame(window);
+        // 截图读的是刚 blit 到默认帧缓冲的那一帧；必须在 present/swap 之前。
+        self.session.capture_shot(compositor, window);
     }
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
