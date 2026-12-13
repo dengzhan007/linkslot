@@ -628,6 +628,27 @@ impl Session {
                         menu_holders.remove(&id);
                     }
                 }
+                SourceEvent::Analog(sourced) => {
+                    let id = controller_id(&sourced.source);
+                    if !self.inputs.contains_key(&id) {
+                        let info = SourceInfo {
+                            id: sourced.source.clone(),
+                            name: id.to_string(),
+                            vendor: 0,
+                            product: 0,
+                        };
+                        let released = self.connect_source(info);
+                        self.release_router_edges(released, ctx.pad_layout, &mut actions);
+                    }
+                    let mut stick = self.router.source_stick(&id);
+                    match sourced.event.axis {
+                        slot_input::AnalogAxis::LeftX => stick.x = sourced.event.value,
+                        slot_input::AnalogAxis::LeftY => stick.y = sourced.event.value,
+                        slot_input::AnalogAxis::RightX => stick.rx = sourced.event.value,
+                        slot_input::AnalogAxis::RightY => stick.ry = sourced.event.value,
+                    }
+                    self.router.set_stick(&id, stick);
+                }
             }
             self.app.set_select_held(self.p1_select_held());
         }
@@ -1036,6 +1057,10 @@ impl Session {
             for (at, pad) in self.secondary_pads.iter().enumerate() {
                 emu.set_input_port(at + 1, pad.mask());
             }
+            emu.set_stick_port(0, self.router.stick(PlayerSlot::P1));
+            emu.set_stick_port(1, self.router.stick(PlayerSlot::P2));
+            emu.set_stick_port(2, self.router.stick(PlayerSlot::P3));
+            emu.set_stick_port(3, self.router.stick(PlayerSlot::P4));
         }
     }
 

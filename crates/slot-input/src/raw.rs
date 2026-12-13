@@ -117,6 +117,29 @@ pub struct SourcedEvent {
     pub event: RawEvent,
 }
 
+/// One analog stick axis.  The value is the kernel's `EV_ABS` value clamped to
+/// the libretro `-32768..=32767` range.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum AnalogAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct AnalogEvent {
+    pub axis: AnalogAxis,
+    pub value: i16,
+}
+
+/// One analog axis sample together with the controller that produced it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SourcedAnalog {
+    pub source: SourceId,
+    pub event: AnalogEvent,
+}
+
 /// What a source-aware input backend delivers: a controller appearing, one of
 /// its button edges, or it going away.  Disconnect is what releases a pad's
 /// held buttons, so it is never inferred from silence.
@@ -124,6 +147,7 @@ pub struct SourcedEvent {
 pub enum SourceEvent {
     Connected(SourceInfo),
     Event(SourcedEvent),
+    Analog(SourcedAnalog),
     Disconnected(SourceId),
 }
 

@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use slot_input::{Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourcedEvent};
+use slot_input::{
+    AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourcedAnalog,
+    SourcedEvent,
+};
 
 use super::evdev::{
-    decode, device_name, node_identity, node_map, pick_devices, to_raw_map, Ev, Hat, PadMap,
-    Triggers, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+    analog_axis, analog_value, decode, device_name, node_identity, node_map, pick_devices,
+    to_raw_map, Ev, Hat, PadMap, Triggers, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -235,12 +238,25 @@ fn read_node(
             }
         };
         let mut events = Vec::new();
+        let mut analog = Vec::new();
         for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
             if let Some(trace) = trace {
                 trace.event(&label, ev);
             }
             if (ev.kind == EV_KEY && ev.value == 1) || (ev.kind == EV_ABS && ev.value != 0) {
                 crate::latency::read();
+            }
+            if ev.kind == EV_ABS {
+                if let Some(axis) = analog_axis(ev.code) {
+                    analog.push(SourceEvent::Analog(SourcedAnalog {
+                        source: source.clone(),
+                        event: AnalogEvent {
+                            axis,
+                            value: analog_value(ev.value),
+                        },
+                    }));
+                    continue;
+                }
             }
             match ev.kind {
                 EV_ABS => {
@@ -252,7 +268,7 @@ fn read_node(
                 _ => events.extend(to_raw_map(ev, map)),
             }
         }
-        if events.is_empty() {
+        if events.is_empty() && analog.is_empty() {
             continue;
         }
         let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -266,6 +282,7 @@ fn read_node(
             };
             SourceEvent::Event(SourcedEvent { source, event })
         }));
+        queue.extend(analog);
     }
 }
 

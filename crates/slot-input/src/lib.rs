@@ -6,5 +6,6 @@ pub use gesture::{
     SELECT_CHORD_MS, SELECT_TAP_MS, VOLUME_REPEAT_DELAY_MS, VOLUME_REPEAT_MS,
 };
 pub use raw::{
-    Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedEvent,
+    AnalogAxis, AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourceInfo,
+    SourcedAnalog, SourcedEvent,
 };

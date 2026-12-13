@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 use slot::app::Phase;
 use slot::session::Session;
-use slot_input::{Btn, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedEvent};
-use slot_retro::ButtonMask;
+use slot_input::{
+    AnalogAxis, AnalogEvent, Btn, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedAnalog,
+    SourcedEvent,
+};
+use slot_retro::{ButtonMask, Stick};
 use slot_store::{
     Binding, ControllerId, ControllerRegistry, Controls, Device, GameButton, PlayerSlot, SlotState,
 };
@@ -50,6 +53,13 @@ fn up(key: &str, btn: Btn) -> SourceEvent {
     SourceEvent::Event(SourcedEvent {
         source: source(key),
         event: RawEvent::Up(btn),
+    })
+}
+
+fn analog(key: &str, axis: AnalogAxis, value: i16) -> SourceEvent {
+    SourceEvent::Analog(SourcedAnalog {
+        source: source(key),
+        event: AnalogEvent { axis, value },
     })
 }
 
@@ -284,6 +294,60 @@ fn p2_is_a_game_player_and_not_the_system_player() {
     assert!(
         session.app().utility_is_game_menu(),
         "P1's MENU stopped opening the in-game menu"
+    );
+}
+
+#[test]
+fn analog_sticks_reach_their_own_player_port() {
+    let d = common::tmp_root_with_carts(&["Emerald"]);
+    let mut session = session_playing(d.path());
+    session.feed_source_events([connected(PAD_A), connected(PAD_B)], 16);
+
+    session.feed_source_events(
+        [
+            analog(PAD_A, AnalogAxis::LeftX, 12_000),
+            analog(PAD_A, AnalogAxis::LeftY, -3_000),
+            analog(PAD_A, AnalogAxis::RightX, 4_000),
+            analog(PAD_A, AnalogAxis::RightY, -5_000),
+            analog(PAD_B, AnalogAxis::LeftX, -8_000),
+            analog(PAD_B, AnalogAxis::LeftY, 9_000),
+        ],
+        32,
+    );
+    assert_eq!(
+        session.emu().unwrap().stick_port(0),
+        Stick {
+            x: 12_000,
+            y: -3_000,
+            rx: 4_000,
+            ry: -5_000
+        }
+    );
+    assert_eq!(
+        session.emu().unwrap().stick_port(1),
+        Stick {
+            x: -8_000,
+            y: 9_000,
+            rx: 0,
+            ry: 0
+        }
+    );
+    assert_eq!(
+        session.emu().unwrap().stick_port(2),
+        Stick::ZERO,
+        "P2's stick leaked into P3"
+    );
+
+    session.feed_source_events([SourceEvent::Disconnected(source(PAD_B))], 48);
+    assert_eq!(
+        session.emu().unwrap().stick_port(1),
+        Stick::ZERO,
+        "P2's disconnect left its stick deflected"
+    );
+    assert_eq!(
+        session.emu().unwrap().stick_port(0).x,
+        12_000,
+        "P2's disconnect disturbed P1"
     );
 }
 

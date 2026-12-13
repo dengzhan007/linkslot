@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use slot_input::{Btn, RawEvent, SourceId, SourceInfo};
+use slot_input::{AnalogAxis, Btn, RawEvent, SourceId, SourceInfo};
 use slot_store::ControllerId;
 
 pub const EVENT_BYTES: usize = 24;
@@ -11,6 +11,10 @@ pub const EV_SW: u16 = 0x05;
 pub const SW_LID: u16 = 0x00;
 
 pub const EV_ABS: u16 = 0x03;
+pub const ABS_X: u16 = 0x00;
+pub const ABS_Y: u16 = 0x01;
+pub const ABS_RX: u16 = 0x03;
+pub const ABS_RY: u16 = 0x04;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
 /// Analog triggers on standard HID pads.  Xbox/DualSense-class controllers
@@ -22,6 +26,24 @@ pub const ABS_BRAKE: u16 = 0x0a;
 
 const TRIGGER_PRESS: i32 = 32;
 const TRIGGER_RELEASE: i32 = 16;
+
+/// The four analog stick axes libretro consumes.  Triggers (Z/RZ) and the
+/// d-pad hat stay on their existing button paths.
+pub fn analog_axis(code: u16) -> Option<AnalogAxis> {
+    match code {
+        ABS_X => Some(AnalogAxis::LeftX),
+        ABS_Y => Some(AnalogAxis::LeftY),
+        ABS_RX => Some(AnalogAxis::RightX),
+        ABS_RY => Some(AnalogAxis::RightY),
+        _ => None,
+    }
+}
+
+/// libretro analog values are signed 16-bit.  Most evdev gamepads already use
+/// that range; clamping keeps odd vendor ranges from wrapping.
+pub fn analog_value(value: i32) -> i16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
 
 #[derive(Default)]
 pub struct Hat {

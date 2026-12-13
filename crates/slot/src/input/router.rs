@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use slot_input::Btn;
+use slot_retro::Stick;
 use slot_store::{ControllerId, PlayerSlot};
 
 /// One player's sources and the buttons they are holding.
@@ -84,6 +85,8 @@ impl SlotState {
 pub struct PlayerRouter {
     slots: [SlotState; 4],
     assigned: BTreeMap<ControllerId, PlayerSlot>,
+    source_sticks: BTreeMap<ControllerId, Stick>,
+    slot_sticks: [Stick; 4],
 }
 
 fn index(slot: PlayerSlot) -> Option<usize> {
@@ -110,11 +113,13 @@ impl PlayerRouter {
                         released.push((old_slot, btn));
                     }
                     self.slots[i].remove_source(&source);
+                    self.recompute_stick(i);
                 }
             }
         }
         if let Some(i) = index(slot) {
             self.slots[i].add_source(&source);
+            self.recompute_stick(i);
         }
         released
     }
@@ -170,6 +175,8 @@ impl PlayerRouter {
             .map(|btn| (slot, btn))
             .collect();
         self.slots[i].remove_source(source);
+        self.source_sticks.remove(source);
+        self.recompute_stick(i);
         released
     }
 
@@ -188,8 +195,52 @@ impl PlayerRouter {
             .collect()
     }
 
+    /// Update one source's analog stick.  The player sees the strongest
+    /// magnitude on each axis, so two P1 sources cannot sum past full scale.
+    pub fn set_stick(&mut self, source: &ControllerId, stick: Stick) {
+        self.source_sticks.insert(source.clone(), stick);
+        if let Some(i) = self.assigned.get(source).copied().and_then(index) {
+            self.recompute_stick(i);
+        }
+    }
+
+    /// The analog stick currently seen by one player.  Missing/unassigned
+    /// players read as centred.
+    pub fn stick(&self, slot: PlayerSlot) -> Stick {
+        index(slot).map_or(Stick::ZERO, |i| self.slot_sticks[i])
+    }
+
+    pub fn source_stick(&self, source: &ControllerId) -> Stick {
+        self.source_sticks.get(source).copied().unwrap_or(Stick::ZERO)
+    }
+
     pub fn held(&self, slot: PlayerSlot, btn: Btn) -> bool {
         index(slot).is_some_and(|i| self.slots[i].held(btn))
+    }
+
+    fn recompute_stick(&mut self, at: usize) {
+        let mut merged = Stick::ZERO;
+        for (source, slot) in &self.assigned {
+            if index(*slot) != Some(at) {
+                continue;
+            }
+            let Some(&stick) = self.source_sticks.get(source) else {
+                continue;
+            };
+            merged.x = strongest(merged.x, stick.x);
+            merged.y = strongest(merged.y, stick.y);
+            merged.rx = strongest(merged.rx, stick.rx);
+            merged.ry = strongest(merged.ry, stick.ry);
+        }
+        self.slot_sticks[at] = merged;
+    }
+}
+
+fn strongest(one: i16, two: i16) -> i16 {
+    if i32::from(two).abs() > i32::from(one).abs() {
+        two
+    } else {
+        one
     }
 }
 
@@ -304,5 +355,72 @@ mod tests {
         assert!(!router.held(PlayerSlot::P2, Btn::A));
         assert!(router.press(&pad, Btn::A), "the moved pad cannot press");
         assert!(router.held(PlayerSlot::P2, Btn::A));
+    }
+
+    #[test]
+    fn p1_sticks_use_the_strongest_source_and_survive_the_other_disconnect() {
+        let mut router = PlayerRouter::default();
+        let pad = external("bt:stick");
+        router.assign(builtin(), PlayerSlot::P1);
+        router.assign(pad.clone(), PlayerSlot::P1);
+        router.set_stick(
+            &builtin(),
+            Stick {
+                x: 1200,
+                y: -400,
+                rx: 0,
+                ry: 0,
+            },
+        );
+        router.set_stick(
+            &pad,
+            Stick {
+                x: -2200,
+                y: 300,
+                rx: 4000,
+                ry: -5000,
+            },
+        );
+        assert_eq!(
+            router.stick(PlayerSlot::P1),
+            Stick {
+                x: -2200,
+                y: -400,
+                rx: 4000,
+                ry: -5000
+            }
+        );
+
+        router.disconnect(&pad);
+        assert_eq!(
+            router.stick(PlayerSlot::P1),
+            Stick {
+                x: 1200,
+                y: -400,
+                rx: 0,
+                ry: 0
+            },
+            "the built-in stick went with the external pad"
+        );
+    }
+
+    #[test]
+    fn a_stick_is_removed_when_its_source_moves_away() {
+        let mut router = PlayerRouter::default();
+        let pad = external("bt:move-stick");
+        router.assign(pad.clone(), PlayerSlot::P1);
+        router.set_stick(
+            &pad,
+            Stick {
+                x: 9000,
+                y: 0,
+                rx: 0,
+                ry: 0,
+            },
+        );
+        assert_eq!(router.stick(PlayerSlot::P1).x, 9000);
+        router.assign(pad.clone(), PlayerSlot::P2);
+        assert_eq!(router.stick(PlayerSlot::P1), Stick::ZERO);
+        assert_eq!(router.stick(PlayerSlot::P2).x, 9000);
     }
 }

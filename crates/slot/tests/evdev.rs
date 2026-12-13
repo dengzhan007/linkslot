@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use slot::input::evdev::{
-    decode, has_bit, node_identity, pick_devices, to_raw, EVENT_BYTES,
+    analog_axis, analog_value, decode, has_bit, node_identity, pick_devices, to_raw, EVENT_BYTES,
 };
 use slot_input::{Btn, RawEvent};
 
@@ -483,4 +483,19 @@ fn the_builtin_pad_has_one_fixed_identity() {
     let identity = node_identity(&sys, &sys.join("event1"));
     assert!(identity.id.is_builtin());
     assert!(!identity.external);
+}
+
+#[test]
+fn analog_sticks_map_to_the_four_libretro_axes() {
+    use slot_input::AnalogAxis;
+    use slot::input::evdev::{ABS_RX, ABS_RY, ABS_X, ABS_Y};
+
+    assert_eq!(analog_axis(ABS_X), Some(AnalogAxis::LeftX));
+    assert_eq!(analog_axis(ABS_Y), Some(AnalogAxis::LeftY));
+    assert_eq!(analog_axis(ABS_RX), Some(AnalogAxis::RightX));
+    assert_eq!(analog_axis(ABS_RY), Some(AnalogAxis::RightY));
+    assert_eq!(analog_axis(0x02), None, "the left trigger is not a stick");
+    assert_eq!(analog_value(-40_000), i16::MIN);
+    assert_eq!(analog_value(40_000), i16::MAX);
+    assert_eq!(analog_value(1234), 1234);
 }

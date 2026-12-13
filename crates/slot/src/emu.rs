@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -10,7 +12,8 @@ use crate::cable::{self, Cable};
 use crate::room::{ClientStep, HostStep, RoomClient, RoomHost};
 use slot_cheevos::{Event, Runtime};
 use slot_retro::{
-    ButtonMask, Link, LinkChannel, RetroCore, Rumble, MAX_FRAME_H, MAX_FRAME_W, NETPACKET_RELIABLE,
+    ButtonMask, Link, LinkChannel, RetroCore, Rumble, Stick, MAX_FRAME_H, MAX_FRAME_W,
+    NETPACKET_RELIABLE,
 };
 
 use crate::audio::Ring;
@@ -184,6 +187,9 @@ struct Shared {
     /// One mask per libretro controller port: P1..P4.  The worker reads all
     /// four every present and hands them to `run_frame_pads`.
     input: [AtomicU16; INPUT_PORTS],
+    /// One analog stick per libretro controller port.  Separated from the
+    /// button mask because libretro answers `DEVICE_ANALOG` independently.
+    stick: [[AtomicI32; 4]; INPUT_PORTS],
     speed: AtomicU8,
     observed: AtomicU8,
     state: AtomicU8,
@@ -286,6 +292,7 @@ impl Shared {
     fn new() -> Self {
         Shared {
             input: std::array::from_fn(|_| AtomicU16::new(0)),
+            stick: std::array::from_fn(|_| std::array::from_fn(|_| AtomicI32::new(0))),
             speed: AtomicU8::new(Speed::Paused as u8),
             observed: AtomicU8::new(Speed::Paused as u8),
             state: AtomicU8::new(CoreState::Loading as u8),
@@ -758,6 +765,27 @@ impl EmuHandle {
         )
     }
 
+    /// Set one controller port's analog stick.  Out-of-range ports are ignored.
+    pub fn set_stick_port(&self, port: usize, stick: Stick) {
+        let Some(axis) = self.shared.stick.get(port) else {
+            return;
+        };
+        axis[0].store(i32::from(stick.x), Ordering::Relaxed);
+        axis[1].store(i32::from(stick.y), Ordering::Relaxed);
+        axis[2].store(i32::from(stick.rx), Ordering::Relaxed);
+        axis[3].store(i32::from(stick.ry), Ordering::Relaxed);
+    }
+
+    /// The analog stick last written for one port; missing ports are centred.
+    pub fn stick_port(&self, port: usize) -> Stick {
+        self.shared.stick.get(port).map_or(Stick::ZERO, |axis| Stick {
+            x: axis[0].load(Ordering::Relaxed) as i16,
+            y: axis[1].load(Ordering::Relaxed) as i16,
+            rx: axis[2].load(Ordering::Relaxed) as i16,
+            ry: axis[3].load(Ordering::Relaxed) as i16,
+        })
+    }
+
     /// P1 shorthand for the single-controller callers.
     pub fn set_input(&self, mask: ButtonMask) {
         self.set_input_port(0, mask);
@@ -1007,6 +1035,16 @@ impl Worker {
     /// Every controller port's mask for the frame about to run.
     fn pads(&self) -> [ButtonMask; INPUT_PORTS] {
         std::array::from_fn(|port| ButtonMask(self.shared.input[port].load(Ordering::Relaxed)))
+    }
+
+    /// Every controller port's analog stick for the frame about to run.
+    fn sticks(&self) -> [Stick; INPUT_PORTS] {
+        std::array::from_fn(|port| Stick {
+            x: self.shared.stick[port][0].load(Ordering::Relaxed) as i16,
+            y: self.shared.stick[port][1].load(Ordering::Relaxed) as i16,
+            rx: self.shared.stick[port][2].load(Ordering::Relaxed) as i16,
+            ry: self.shared.stick[port][3].load(Ordering::Relaxed) as i16,
+        })
     }
 
     fn for_core(&self, state: Vec<u8>) -> Vec<u8> {
@@ -1440,6 +1478,7 @@ impl Worker {
                 self.shared.clocked.notify_all();
             }
             let pads = self.pads();
+            let sticks = self.sticks();
             // P1 stays the player the latency trace measures, and the player
             // the two-machine cable samples.
             let input = pads[0];
@@ -1757,7 +1796,7 @@ impl Worker {
                                     }
                                 }
                             }
-                            None => core.run_frame_pads(pads),
+                            None => core.run_frame_analog(pads, sticks),
                         }
                     }
                     if let Some(cheevos) = cheevos.as_mut() {
@@ -2829,6 +2868,48 @@ mod tests {
         }
         assert_eq!(handle.input_port(INPUT_PORTS), ButtonMask::default());
         assert_eq!(handle.input_port(usize::MAX), ButtonMask::default());
+    }
+
+    #[test]
+    fn every_controller_port_holds_its_own_analog_stick() {
+        let handle = detached_handle();
+        let sticks = [
+            Stick {
+                x: -1234,
+                y: 5678,
+                rx: -11,
+                ry: 12,
+            },
+            Stick {
+                x: 32000,
+                y: -32000,
+                rx: -30000,
+                ry: 29000,
+            },
+            Stick {
+                x: 1,
+                y: 2,
+                rx: 3,
+                ry: 4,
+            },
+            Stick::ZERO,
+        ];
+        for (port, stick) in sticks.iter().enumerate() {
+            handle.set_stick_port(port, *stick);
+        }
+        for (port, stick) in sticks.iter().enumerate() {
+            assert_eq!(handle.stick_port(port), *stick, "port {port}");
+        }
+        handle.set_stick_port(
+            9,
+            Stick {
+                x: 1,
+                y: 1,
+                rx: 1,
+                ry: 1,
+            },
+        );
+        assert_eq!(handle.stick_port(9), Stick::ZERO);
     }
 
     #[test]
