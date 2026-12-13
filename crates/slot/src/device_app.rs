@@ -106,12 +106,19 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    let fast_resume = slot::boot_intro::fast_resume_wanted(&root);
+    let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
+    let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
     // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
-    slot::app::App::prefetch_scan_async(root.clone());
+    // Fast-Resume 时跳过全盘目录签名与 400+ 游戏元数据刷新，直接校验目标 ROM 存在后复用缓存，
+    // 把 ~1 s 的扫描时间让给核心加载与 ROM 解压；若目标 ROM 缺失或损坏则自动回退完整扫描 / 货架。
+    if let Some((stem, platform)) = fast_resume_target {
+        slot::app::App::prefetch_scan_fast_resume_async(root.clone(), stem, platform);
+    } else {
+        slot::app::App::prefetch_scan_async(root.clone());
+    }
     slot::boot_time::mark("scan prefetch");
     if fast_resume {
         deferred = Some(root.clone());

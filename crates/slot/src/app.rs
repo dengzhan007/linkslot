@@ -10,7 +10,7 @@ use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
-    format_stamp, read_slot_state, scan_cached, write_slot_state, Binding, CarouselAction, CarouselKeys,
+    format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding, CarouselAction, CarouselKeys,
     Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
     Platform, Recent,
     ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
@@ -3854,6 +3854,31 @@ impl App {
             crate::boot_time::mark("scan spawned");
             // Ensure the worker finishes thread/TLS init before `EglLibs::load`
             // holds glibc's `_dl_load_lock` for ~400 ms.
+            let _ = started_rx.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Fast-Resume variant of `prefetch_scan_async`: trusts `library.cache`
+    /// without directory walking or full metadata refresh as long as the
+    /// resumed ROM still exists on disk; falls back to `scan_cached` otherwise.
+    pub fn prefetch_scan_fast_resume_async(root: PathBuf, stem: String, platform: Platform) {
+        let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
+        let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let key = root.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-scan".into())
+            .spawn(move || {
+                crate::boot_time::mark("scan thread start");
+                let _ = started_tx.send(());
+                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
+            });
+        if let Ok(handle) = spawned {
+            *slot = Some((key, handle));
+            crate::boot_time::mark("scan spawned");
             let _ = started_rx.recv_timeout(std::time::Duration::from_millis(20));
         }
     }
