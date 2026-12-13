@@ -2704,6 +2704,12 @@ pub struct App {
     wallpaper_vignette_face: Option<TexId>,
     wallpaper_parallax: bool,
     wallpaper_vignette: bool,
+    led_ctrl: crate::led::LedController,
+    led_loaded: bool,
+    led_web_gen: u64,
+    led_tick_at: Millis,
+    led_prev_ach: bool,
+    led_prev_state_key: u16,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -3701,6 +3707,12 @@ impl App {
             wallpaper_vignette_face: None,
             wallpaper_parallax: true,
             wallpaper_vignette: true,
+            led_ctrl: crate::led::LedController::new(None),
+            led_loaded: false,
+            led_web_gen: 0,
+            led_tick_at: 0,
+            led_prev_ach: false,
+            led_prev_state_key: 0,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -18768,6 +18780,7 @@ impl App {
             self.poll_web_clock();
             self.poll_web_wallpaper_effects();
         }
+        self.poll_led_controller();
         self.poll_wifi_power();
         self.poll_boot_mods();
         if let Some(result) = self.power.as_mut().and_then(|power| power.take_repair_result()) {
@@ -18892,8 +18905,86 @@ impl App {
             return;
         }
         self.last_led = Some(state);
+        if state == LedState::Off && self.shutting_down() {
+            self.led_ctrl.restore_auto_sync();
+        }
         if let Some(power) = self.power.as_mut() {
             power.set_led(state);
+        }
+    }
+
+    fn poll_led_controller(&mut self) {
+        if self.shutting_down() {
+            return;
+        }
+        let mut force = false;
+        if !self.led_loaded {
+            if let Some(root) = self.root.clone() {
+                self.led_ctrl.reload(&root);
+                self.led_loaded = true;
+                force = true;
+            }
+        }
+        if let Some(web) = self.web.as_ref() {
+            let gen = web.led_generation();
+            if gen != self.led_web_gen {
+                self.led_web_gen = gen;
+                if let Some(root) = self.root.clone() {
+                    self.led_ctrl.reload(&root);
+                    force = true;
+                }
+            }
+            if let Some(req) = web.take_led_preview() {
+                self.led_ctrl.set_preview(req);
+                force = true;
+            }
+        }
+        let ach_now = self.notice_kind() == Some(NoticeKind::Achievement) && self.notice_view().is_some();
+        if ach_now && !self.led_prev_ach {
+            self.led_ctrl.trigger_pulse(crate::led::PulseKind::Achievement);
+            force = true;
+        }
+        self.led_prev_ach = ach_now;
+
+        let in_game = matches!(self.phase, Phase::Playing { .. });
+        let sleeping = matches!(self.phase, Phase::Doze { .. });
+        let quick_menu = self.quick_menu().is_some() || self.game_menu.is_some();
+        let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
+        let link_active = self.link_active() || self.transfer.is_some();
+        let web_active = self.web.is_some();
+        let state_key: u16 = (in_game as u16)
+            | ((sleeping as u16) << 1)
+            | ((quick_menu as u16) << 2)
+            | ((syncing as u16) << 3)
+            | ((link_active as u16) << 4)
+            | ((web_active as u16) << 5);
+        if state_key != self.led_prev_state_key {
+            self.led_prev_state_key = state_key;
+            force = true;
+        }
+
+        let now = self.now();
+        if !force && now < self.led_tick_at {
+            return;
+        }
+        self.led_tick_at = now.saturating_add(1000);
+
+        let ctx = crate::led::LedContext {
+            in_game,
+            quick_menu,
+            sleeping,
+            battery_percent: self.battery.map(|b| b.percent),
+            charging: self.battery.is_some_and(|b| b.charge == Charge::Charging),
+            charge_full: self.battery.is_some_and(|b| b.charge == Charge::Full),
+            syncing,
+            link_active,
+            web_active,
+            utc_offset_min: self.state.utc_offset_min,
+        };
+        let root_opt = self.root.clone();
+        let snap = self.led_ctrl.tick(&ctx, root_opt.as_deref());
+        if let Some(web) = self.web.as_ref() {
+            web.set_led_runtime(snap);
         }
     }
 
@@ -28023,6 +28114,8 @@ impl App {
             ring.dir().display()
         );
         self.hud.toast(Toast::StateSaved, self.now());
+        self.led_ctrl.trigger_pulse(crate::led::PulseKind::SaveState);
+        self.led_tick_at = 0;
         self.pending = Some((PendingUndo::Save { stamp, evicted }, self.now()));
     }
 

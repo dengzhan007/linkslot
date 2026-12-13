@@ -675,6 +675,100 @@
           <p id="webBootIntroStatus" class="hint" role="status"></p>
         </form>
       </section>
+      <section class="card settings-wide" id="webLedCard">
+        <h2>指示灯（LED）控制</h2>
+        <div class="led-notice" role="note">
+          <b>资源占用与功耗说明：</b>
+          绿灯 / 红灯的<b>软件呼吸</b>（125 Hz 软件 PWM）会常驻轻量后台进程，约增加 <b>0.2%–0.5% 单核 CPU 占用</b>与少量待机唤醒功耗（不影响 60fps 游戏帧率，且游戏默认灭灯时不运行）；
+          绿灯 / 红灯<b>软件闪烁</b>每秒唤醒 1–4 次，CPU 占用 <b>&lt; 0.05%</b>；
+          常亮 / 熄灭 / 自动及<b>橙灯全部模式（含硬件呼吸）</b>由电源芯片独立驱动，<b>0% CPU 占用</b>。
+        </div>
+        <div class="led-top-bar">
+          <label class="check">
+            <input id="webLedEnabled" type="checkbox">
+            <span>启用 linkOS 指示灯接管（关闭后三灯立即交回系统自动管理）</span>
+          </label>
+          <div class="led-meta mono" id="webLedRuntime">正在读取指示灯状态…</div>
+        </div>
+
+        <div class="led-block">
+          <div class="led-block-head">
+            <h3>模式管理</h3>
+            <div class="actions">
+              <button class="btn" type="button" id="webLedNewProfile">复制为新模式</button>
+              <button class="btn" type="button" id="webLedRenameProfile">重命名</button>
+              <button class="btn danger" type="button" id="webLedDeleteProfile">删除模式</button>
+            </div>
+          </div>
+          <div class="led-profile-chips" id="webLedProfileChips"></div>
+          <p class="hint">每个模式保存一整套完整的场景规则与频率配置，点击上方模式即可实时切换；下方编辑区始终对应当前选中的模式。</p>
+        </div>
+
+        <div class="led-block">
+          <div class="led-block-head">
+            <h3>定时切换模式</h3>
+            <label class="check">
+              <input id="webLedSchedEnabled" type="checkbox">
+              <span>启用每日定时切换</span>
+            </label>
+          </div>
+          <div id="webLedSchedList" class="led-sched-list"></div>
+          <div class="actions" style="margin-top:8px">
+            <button class="btn" type="button" id="webLedAddSched">+ 添加定时规则</button>
+          </div>
+          <p class="hint">到达设定时间后自动切换模式；若中途手动切换了其他模式，将保持手动选择直到下一个定时点到来（依赖设备时间同步）。</p>
+        </div>
+
+        <div class="led-block">
+          <div class="led-block-head">
+            <h3>实时试灯预览</h3>
+            <div class="actions">
+              <button class="btn" type="button" id="webLedPreviewRun">试亮 5 秒</button>
+              <button class="btn" type="button" id="webLedPreviewStop">停止预览</button>
+            </div>
+          </div>
+          <div class="led-preview-grid">
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-green"></span><b>绿灯（电源）</b>
+              <select id="webLedPrevWork"></select>
+              <input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" placeholder="周期 ms" class="led-ms-input">
+            </div>
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-red"></span><b>红灯（低电）</b>
+              <select id="webLedPrevLowpwr"></select>
+              <input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" placeholder="周期 ms" class="led-ms-input">
+            </div>
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-orange"></span><b>橙灯（充电）</b>
+              <select id="webLedPrevChg"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="led-block">
+          <div class="led-block-head">
+            <h3>当前模式规则：<span id="webLedEditingName">—</span></h3>
+          </div>
+          <div class="led-bat-bar">
+            <label class="check">
+              <input id="webLedSuppressCharge" type="checkbox">
+              <span>充电时抑制低电量红灯（插线充电时仅显示充电灯效）</span>
+            </label>
+            <div class="led-thresholds">
+              <label>低电 1 档 ≤ <input id="webLedLow1" type="number" min="1" max="99" value="20" class="led-pct-input">%</label>
+              <label>低电 2 档 ≤ <input id="webLedLow2" type="number" min="1" max="99" value="10" class="led-pct-input">%</label>
+              <label>极低 3 档 ≤ <input id="webLedLow3" type="number" min="1" max="99" value="5" class="led-pct-input">%</label>
+            </div>
+          </div>
+          <div id="webLedSceneTable" class="led-scene-table"></div>
+        </div>
+
+        <div class="actions" style="margin-top:14px">
+          <button class="btn primary" type="button" id="webLedSave">保存并立即生效</button>
+          <button class="btn" type="button" id="webLedReset">恢复默认配置</button>
+        </div>
+        <p id="webLedStatus" class="hint" role="status"></p>
+      </section>
       </div>
     </div>
 
