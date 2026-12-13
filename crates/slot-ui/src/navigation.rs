@@ -1571,7 +1571,11 @@ fn card_at(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, selected: bool) 
 }
 
 /// Translation keys for the help page's lines, in the order it shows them.
-const HELP_KEYS: [&'static str; 36] = [
+/// 设置 → 按键与手柄 → 内置手柄快捷键 的行序。
+///
+/// 和当前绑定有关的行在 `app` 侧会被替换成实时值（`App::quick_help_rows`），
+/// 其余行原样使用这里的静态文案。
+pub const HELP_KEYS: [&'static str; 42] = [
     "device.quick.help.shelf_pick",
     "device.quick.help.shelf_search",
     "device.quick.help.shelf_settings",
@@ -1579,11 +1583,16 @@ const HELP_KEYS: [&'static str; 36] = [
     "device.quick.help.shelf_core",
     "device.quick.help.shelf_restart",
     "device.quick.help.shelf_sync",
+    "device.quick.help.shelf_intro",
+    "device.quick.help.shelf_favorite",
+    "device.quick.help.shelf_folders",
+    "device.quick.help.shelf_repair",
     "device.quick.help.sync_conflict",
     "device.quick.help.game_menu",
     "device.quick.help.game_exit",
     "device.quick.help.album_open",
     "device.quick.help.state_shortcuts",
+    "device.quick.help.screenshot",
     "device.quick.help.album_browse",
     "device.quick.help.album_delete",
     "device.quick.help.rewind",
@@ -1599,6 +1608,7 @@ const HELP_KEYS: [&'static str; 36] = [
     "device.quick.help.turbo",
     "device.quick.help.gb_video",
     "device.quick.help.sfc_video",
+    "device.quick.help.arcade",
     "device.quick.help.power",
     "device.quick.help.lid",
     "device.quick.help.power_menu",
@@ -1610,8 +1620,12 @@ const HELP_KEYS: [&'static str; 36] = [
     "device.quick.help.cheats_default",
 ];
 
-/// Actual input bindings in `lang`; shoulder combinations are stated in the
-/// default layout.
+/// The static text of every help row, in `lang`.
+///
+/// Rows that describe a remappable binding are templates (`{save}`, `{up}`, …)
+/// here; the device replaces them with the live chord (`App::quick_help_rows`).
+/// This function stays useful for the parity tests and for any caller that has
+/// no binding state to hand.
 ///
 /// Returned by value: an array of `&'static str` is `Copy`, so this costs the
 /// same as handing out a slice while letting the language pick the text.

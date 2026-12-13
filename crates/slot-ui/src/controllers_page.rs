@@ -188,17 +188,19 @@ pub fn controller_slot_choices_for(
 /// The full-screen face for one controller page.
 pub fn controller_panel(model: &ControllerPanelModel, lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
-    heading(
-        &mut face,
-        slot_i18n::t(lang, "device.quick.controllers.title"),
-    );
     match model {
         ControllerPanelModel::List {
             rows,
             selected,
             offset,
             note,
-        } => list_body(&mut face, rows, *selected, *offset, note.as_deref(), lang),
+        } => {
+            heading(
+                &mut face,
+                slot_i18n::t(lang, "device.quick.controllers.title"),
+            );
+            list_body(&mut face, rows, *selected, *offset, note.as_deref(), lang);
+        }
         ControllerPanelModel::Assign {
             title,
             identity,
@@ -241,6 +243,10 @@ fn heading(face: &mut UndoFace, title: &str) {
 }
 
 fn note_line(face: &mut UndoFace, note: Option<&str>) {
+    note_line_at(face, note, NOTE_TOP);
+}
+
+fn note_line_at(face: &mut UndoFace, note: Option<&str>, top: f32) {
     let Some(note) = note.filter(|note| !note.is_empty()) else {
         return;
     };
@@ -251,7 +257,7 @@ fn note_line(face: &mut UndoFace, note: Option<&str>) {
         10.0,
         card_w() - 40.0,
         SIDE + 12.0,
-        NOTE_TOP,
+        top,
         NOTE_H,
         sw::accent(),
     );
@@ -367,15 +373,23 @@ fn assign_body(
     note: Option<&str>,
     lang: Language,
 ) {
+    kb::fill(
+        face,
+        28.0,
+        40.0,
+        out_w() as f32 - 56.0,
+        1.0,
+        sw::surface_border(),
+    );
     kb::draw_left(
         face,
         title,
-        17.0,
-        13.0,
+        18.0,
+        16.0,
         card_w() - 30.0,
         SIDE + 10.0,
-        70.0,
-        26.0,
+        HEAD_TOP,
+        HEAD_H,
         sw::ink(),
     );
     kb::draw_left(
@@ -385,11 +399,11 @@ fn assign_body(
         9.0,
         card_w() - 30.0,
         SIDE + 10.0,
-        98.0,
+        NOTE_TOP,
         18.0,
         sw::ink_dim(),
     );
-    note_line(face, note);
+    note_line_at(face, note, 112.0);
     let map_index = options.len();
     for (at, option) in options.iter().enumerate() {
         let y = ASSIGN_TOP + at as f32 * (OPTION_H + OPTION_GAP);
