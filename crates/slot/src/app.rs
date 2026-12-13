@@ -2445,6 +2445,10 @@ pub struct App {
     gb_shadow_face: Option<TexId>,
     gbc_shadow_face: Option<TexId>,
     platform_shadow_faces: Vec<(Platform, slot_store::CartModel, TexId)>,
+    /// Set when the shelves (and so the set of cart models on screen) were
+    /// replaced; the frontend then bakes any missing backing plates before the
+    /// next frame.  Kept here because only the frontend owns the compositor.
+    platform_shadows_dirty: bool,
     carousel: CarouselKeys,
     shortcuts: ShortcutKeys,
     controls: Controls,
@@ -3524,6 +3528,7 @@ impl App {
             gb_shadow_face: None,
             gbc_shadow_face: None,
             platform_shadow_faces: Vec::new(),
+            platform_shadows_dirty: true,
             carousel,
             shortcuts: ShortcutKeys::default(),
             controls: Controls::default(),
@@ -7407,11 +7412,27 @@ impl App {
         self.apply_shelf_shadows();
     }
 
+    /// The backing plates handed to the shelves, keyed by platform and model.
+    pub fn platform_shadows(&self) -> &[(Platform, slot_store::CartModel, TexId)] {
+        &self.platform_shadow_faces
+    }
+
+    /// True when the shelf (re)build since the last frame may have introduced
+    /// a platform/model pair without a backing plate yet.
+    pub fn take_platform_shadows_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.platform_shadows_dirty)
+    }
+
     /// Re-apply the boot backing plates to every shelf.  `restock` and
     /// `reload_shelves` replace shelves wholesale, and a fresh `Shelf` starts
     /// with no shadow: without this the side cartridges lose their backing
     /// plate after a favourite, a play, a Web refresh or a delete.
     fn apply_shelf_shadows(&mut self) {
+        // A rebuilt shelf may hold models the boot pass never saw (a game
+        // switched to 66SLOT on the Web, a new card, a platform pack): let the
+        // frontend bake the missing silhouettes before the next draw.
+        self.platform_shadows_dirty = true;
+
         let (cart, notched, rounded) = (
             self.cart_shadow_face,
             self.gb_shadow_face,

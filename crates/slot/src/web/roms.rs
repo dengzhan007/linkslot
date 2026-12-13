@@ -63,8 +63,11 @@ struct Entry {
     sha256: Option<String>,
 }
 
-/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"}`.
-/// Only the FC platform has two physical shell models.
+/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"|"66slot"|…}`.
+///
+/// The classic shells stay the default; every cartridge platform can opt into
+/// the 66SLOT set, and FC / SFC additionally expose their second physical model
+/// within each set (`nes` for FC, the 66SLOT-only `66slot-snes` for SFC).
 pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -74,23 +77,38 @@ pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
             .get("model")
             .and_then(Value::as_str)
             .ok_or_else(|| Response::error(400, "缺少 model 参数"))?;
-        let model = slot_store::CartModel::parse(raw)
-            .ok_or_else(|| Response::error(400, "模型必须是 famicom、nes、sfc 或 snes"))?;
+        let model = slot_store::CartModel::parse(raw).ok_or_else(|| {
+            Response::error(
+                400,
+                "模型必须是 famicom、nes、sfc、snes、66slot、66slot-nes 或 66slot-snes",
+            )
+        })?;
         let entry = find(shared, request)?;
-        match entry.cart.platform {
-            slot_store::Platform::Fc => {
-                if model == slot_store::CartModel::Snes {
-                    return Err(Response::error(400, "FC 机种只支持 famicom 或 nes 模型"));
-                }
-            }
-            slot_store::Platform::Sfc => {
-                if model == slot_store::CartModel::Nes {
-                    return Err(Response::error(400, "SFC 机种只支持 sfc 或 snes 模型"));
-                }
-            }
-            _ => {
-                return Err(Response::error(400, "只有 FC / SFC 机种可以切换卡带模型"));
-            }
+        let allowed = match entry.cart.platform {
+            slot_store::Platform::Fc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Nes
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Nes
+            ),
+            slot_store::Platform::Sfc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Snes
+            ),
+            slot_store::Platform::Gb
+            | slot_store::Platform::Gbc
+            | slot_store::Platform::Gba
+            | slot_store::Platform::Md => matches!(
+                model,
+                slot_store::CartModel::Famicom | slot_store::CartModel::Slot66
+            ),
+            slot_store::Platform::Arcade | slot_store::Platform::Neogeo => false,
+        };
+        if !allowed {
+            return Err(Response::error(400, "这个机种不支持所选卡带模型"));
         }
         slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
             if model == slot_store::CartModel::Famicom {

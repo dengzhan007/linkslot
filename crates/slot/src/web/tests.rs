@@ -491,6 +491,64 @@ fn fc_games_can_switch_between_famicom_and_nes_models() {
 }
 
 #[test]
+fn every_cartridge_platform_can_pick_the_66slot_shell() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    // FC exposes both models inside the 66SLOT set.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-nes" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot-nes");
+
+    // Every cartridge platform can opt into the 66SLOT set; the classic
+    // shells stay the default when no model is recorded.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "66slot" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot");
+
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let game = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GB/Tetris.gb")
+        .expect("the GB game disappeared");
+    assert_eq!(game["model"], "66slot");
+
+    // A model that does not exist for the platform is refused.
+    let rejected = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-snes" }),
+    );
+    assert_eq!(rejected.status, 400, "{}", body_text(&rejected));
+
+    // Back to the classic default: the record is cleared, so the card uses
+    // the old shells again.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "famicom" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "famicom");
+}
+
+#[test]
 fn fronts_can_be_uploaded_selected_and_deleted() {
     let dir = rom_fixture();
     let root = dir.path();

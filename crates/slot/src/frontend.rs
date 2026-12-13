@@ -1107,6 +1107,66 @@ impl Frontend {
         crate::boot_time::mark("font switched");
     }
 
+    /// The backing plates the shelf needs.  The classic shells are always
+    /// uploaded; the 66SLOT mouldings are opt-in per game, so only the models
+    /// the library actually uses are baked (a card that never picked one pays
+    /// nothing at boot).
+    fn platform_shadow_pairs(&self) -> Vec<(slot_store::Platform, slot_store::CartModel)> {
+        use slot_store::{CartModel, Platform};
+        let mut pairs = Vec::from([
+            (Platform::Gba, CartModel::default()),
+            (Platform::Gb, CartModel::default()),
+            (Platform::Gbc, CartModel::default()),
+            (Platform::Fc, CartModel::default()),
+            (Platform::Fc, CartModel::Nes),
+            (Platform::Sfc, CartModel::default()),
+            (Platform::Md, CartModel::default()),
+        ]);
+        for cart in self.session.app().carts() {
+            // 街机 / NeoGeo 借 MD 的卡面，背板也只做一份。
+            let platform = match cart.platform {
+                Platform::Arcade | Platform::Neogeo => Platform::Md,
+                other => other,
+            };
+            let pair = (platform, cart.model);
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+        pairs
+    }
+
+    /// Bake the missing backing plates.  Called after boot and again whenever
+    /// the shelf is rebuilt, so a game that just switched to 66SLOT on the Web
+    /// gets its own silhouette the next time the card refreshes.
+    pub fn ensure_platform_shadows(&mut self, compositor: &mut Compositor) {
+        use slot_store::Platform;
+        for (platform, model) in self.platform_shadow_pairs() {
+            if self
+                .session
+                .app()
+                .platform_shadows()
+                .iter()
+                .any(|(p, m, _)| *p == platform && *m == model)
+            {
+                continue;
+            }
+            let s = cart_shadow_for(platform, model);
+            let tex = compositor.create_texture(s.w, s.h, &s.rgba);
+            self.session
+                .app_mut()
+                .set_platform_cart_shadow(platform, model, tex);
+            if platform == Platform::Md {
+                self.session
+                    .app_mut()
+                    .set_platform_cart_shadow(Platform::Arcade, model, tex);
+                self.session
+                    .app_mut()
+                    .set_platform_cart_shadow(Platform::Neogeo, model, tex);
+            }
+        }
+    }
+
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
         Self::upload_paper(compositor);
@@ -1158,24 +1218,7 @@ impl Frontend {
         let rounded = gb_cart_shadow(GbShell::Rounded);
         let rounded = compositor.create_texture(rounded.w, rounded.h, &rounded.rgba);
         self.session.app_mut().set_gb_cart_shadows(notched, rounded);
-        for (platform, model) in [
-            (slot_store::Platform::Gba, slot_store::CartModel::default()),
-            (slot_store::Platform::Gb, slot_store::CartModel::default()),
-            (slot_store::Platform::Gbc, slot_store::CartModel::default()),
-            (slot_store::Platform::Fc, slot_store::CartModel::default()),
-            (slot_store::Platform::Fc, slot_store::CartModel::Nes),
-            (slot_store::Platform::Sfc, slot_store::CartModel::default()),
-            (slot_store::Platform::Sfc, slot_store::CartModel::Snes),
-            (slot_store::Platform::Md, slot_store::CartModel::default()),
-        ] {
-            let s = cart_shadow_for(platform, model);
-            let tex = compositor.create_texture(s.w, s.h, &s.rgba);
-            self.session.app_mut().set_platform_cart_shadow(platform, model, tex);
-            if platform == slot_store::Platform::Md {
-                self.session.app_mut().set_platform_cart_shadow(slot_store::Platform::Arcade, model, tex);
-                self.session.app_mut().set_platform_cart_shadow(slot_store::Platform::Neogeo, model, tex);
-            }
-        }
+        self.ensure_platform_shadows(compositor);
         let bolt = icon_face(Icon::Charging, BOLT_PX, slot_ui::switch_style::ink());
         let bolt_id = compositor.create_texture(bolt.w, bolt.h, &bolt.rgba);
         self.session.app_mut().set_bolt_face(bolt_id);
@@ -3268,6 +3311,9 @@ impl Frontend {
             crate::latency::taken();
         }
         self.cart_faces.sync(self.session.app_mut(), compositor);
+        if self.session.app_mut().take_platform_shadows_dirty() {
+            self.ensure_platform_shadows(compositor);
+        }
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
         sync_about(self.session.app_mut(), compositor, &mut self.about);
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
