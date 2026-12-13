@@ -11832,8 +11832,22 @@
     if (sel.value !== wanted) sel.value = 'none';
   }
 
+  var bootIntroAvailable = true;
+
+  function syncBootIntroAvailability() {
+    var card = $('webBootIntroCard');
+    if (!card) return;
+    var ok = !!bootIntroAvailable;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webBootIntroUnavailableBanner')) $('webBootIntroUnavailableBanner').hidden = ok;
+    card.querySelectorAll('input, select, button').forEach(function (el) {
+      el.disabled = !ok;
+    });
+  }
+
   function applyBootIntroData(data) {
     if (!data) return;
+    bootIntroAvailable = data.available !== false;
     if ($('webBootIntroMode')) {
       $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
     }
@@ -11865,6 +11879,7 @@
         : '未放置（需要 16 KB gba_bios.bin）';
     }
     syncBootIntroUi();
+    syncBootIntroAvailability();
   }
 
   function loadBootIntro() {
@@ -11880,6 +11895,7 @@
   }
 
   function saveBootIntro() {
+    if (!bootIntroAvailable) return Promise.resolve();
     var status = $('webBootIntroStatus');
     if (!isWritable()) {
       toast(t('web.settings.readonly'), 'warn');
@@ -11923,6 +11939,7 @@
   }
 
   function uploadBootBios(file) {
+    if (!bootIntroAvailable) return;
     if (!file) return;
     var status = $('webBootIntroStatus');
     if (!isWritable()) {
@@ -11946,6 +11963,7 @@
   }
 
   function uploadBootMask(file) {
+    if (!bootIntroAvailable) return;
     if (!file) return;
     var status = $('webBootIntroStatus');
     if (!isWritable()) {

@@ -3090,7 +3090,7 @@ dialog.mod-ui-dialog {
 .led-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .led-subtabs .chip { font-size: 12px; padding: 4px 10px; min-height: 28px; }
 #webLedCard { display: flex; flex-direction: column; }
-.led-panel { flex: 1; display: flex; flex-direction: column; min-height: 180px; }
+.led-panel { flex: 1; display: flex; flex-direction: column; }
 .led-panel[hidden] { display: none !important; }
 .led-block { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .led-block-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
@@ -3099,14 +3099,14 @@ dialog.mod-ui-dialog {
 .led-mini-actions .btn { padding: 3px 8px; min-height: 26px; font-size: 11px; }
 .led-profile-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .led-profile-chips .chip { font-size: 12px; padding: 4px 10px; min-height: 28px; }
-.led-sched-list { display: flex; flex-direction: column; gap: 6px; flex: 1; max-height: 420px; overflow-y: auto; }
+.led-sched-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; }
 .led-sched-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); font-size: 12px; }
 .led-sched-row input[type="time"], .led-sched-row select { padding: 3px 5px !important; font-size: 12px !important; width: auto !important; }
 .led-sched-row .btn { padding: 2px 7px; min-height: 24px; font-size: 11px; }
-.led-preview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.led-preview-item { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); min-width: 0; }
-.led-preview-item b { flex: none; }
-.led-preview-item select { flex: 1; min-width: 0; width: auto !important; padding: 3px 4px !important; font-size: 11px !important; }
+.led-preview-list { display: flex; flex-direction: column; gap: 6px; }
+.led-preview-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); min-width: 0; }
+.led-preview-label { display: inline-flex; align-items: center; gap: 6px; width: 46px; flex: none; }
+.led-preview-row select { flex: 1; min-width: 0; width: auto !important; padding: 4px 6px !important; font-size: 12px !important; }
 .led-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .led-dot-green { background: #22c55e; box-shadow: 0 0 5px #22c55e; }
 .led-dot-red { background: #ef4444; box-shadow: 0 0 5px #ef4444; }
@@ -3119,7 +3119,7 @@ dialog.mod-ui-dialog {
 .led-bat-bar { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); margin-bottom: 8px; font-size: 12px; }
 .led-thresholds { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
 .led-thresholds label { display: inline-flex; align-items: center; gap: 3px; }
-.led-scene-table { display: flex; flex-direction: column; gap: 5px; flex: 1; min-height: 360px; max-height: 560px; overflow-y: auto; padding-right: 2px; }
+.led-scene-table { display: flex; flex-direction: column; gap: 5px; max-height: 250px; overflow-y: auto; padding-right: 2px; }
 .led-group-title { font-size: 11px; font-weight: 600; color: var(--muted); margin-top: 4px; }
 .led-scene-row { display: flex; flex-direction: column; gap: 5px; padding: 6px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); font-size: 12px; }
 .led-scene-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
@@ -3158,3 +3158,8 @@ dialog.mod-ui-dialog {
 #webLedCard.is-unavailable .led-panel,
 #webLedCard.is-unavailable .actions,
 #webLedCard.is-unavailable .led-enable-chk { opacity: 0.45; pointer-events: none; }
+
+#webBootIntroCard.is-unavailable .kv,
+#webBootIntroCard.is-unavailable > .actions,
+#webBootIntroCard.is-unavailable > p.hint,
+#webBootIntroCard.is-unavailable form { opacity: 0.45; pointer-events: none; }

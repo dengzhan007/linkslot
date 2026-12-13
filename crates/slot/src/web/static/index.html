@@ -593,8 +593,9 @@
           <p id="webPictureStatus" class="hint" role="status"></p>
         </form>
       </section>
-        <section class="card">
+        <section class="card" id="webBootIntroCard">
         <h2>开机画面</h2>
+        <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统未检测到 <code>baseos-boot-anim</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.1+</b> 才可启用开机动画。</div>
         <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
         <div class="actions">
           <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
@@ -690,9 +691,8 @@
         </div>
 
         <div class="led-subtabs" role="tablist">
-          <button class="chip active" type="button" data-led-tab="mode">试灯</button>
+          <button class="chip active" type="button" data-led-tab="mode">试灯与定时</button>
           <button class="chip" type="button" data-led-tab="rules">场景规则</button>
-          <button class="chip" type="button" data-led-tab="sched">定时切换</button>
         </div>
 
         <div class="led-panel" data-led-panel="mode">
@@ -703,21 +703,32 @@
               <button class="btn" type="button" id="webLedPreviewStop">停止</button>
             </div>
           </div>
-          <div class="led-preview-grid">
-            <div class="led-preview-item">
-              <span class="led-dot led-dot-green"></span><b>绿</b>
+          <div class="led-preview-list">
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-green"></span><b>绿灯</b></span>
               <select id="webLedPrevWork"></select>
               <span id="webLedPrevWorkMsWrap" class="led-ms-wrap"><input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
             </div>
-            <div class="led-preview-item">
-              <span class="led-dot led-dot-red"></span><b>红</b>
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-red"></span><b>红灯</b></span>
               <select id="webLedPrevLowpwr"></select>
               <span id="webLedPrevLowpwrMsWrap" class="led-ms-wrap" hidden><input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
             </div>
-            <div class="led-preview-item">
-              <span class="led-dot led-dot-orange"></span><b>橙</b>
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-orange"></span><b>橙灯</b></span>
               <select id="webLedPrevChg"></select>
             </div>
+          </div>
+          <div class="led-block">
+            <div class="led-block-head">
+              <label class="check">
+                <input id="webLedSchedEnabled" type="checkbox">
+                <span>启用每日定时切换</span>
+              </label>
+              <button class="btn" type="button" id="webLedAddSched">+ 添加</button>
+            </div>
+            <div id="webLedSchedList" class="led-sched-list"></div>
+            <p class="hint" style="margin-top:6px">到点自动切换模式；手动切换后将保持至下一时间点（依赖设备校时）。</p>
           </div>
         </div>
 
@@ -801,18 +812,6 @@
           </div>
           <p class="led-rule-hint" id="webLedRuleHint"></p>
           <div id="webLedSceneTable" class="led-scene-table"></div>
-        </div>
-
-        <div class="led-panel" data-led-panel="sched" hidden>
-          <div class="led-block-head">
-            <label class="check">
-              <input id="webLedSchedEnabled" type="checkbox">
-              <span>启用每日定时切换</span>
-            </label>
-            <button class="btn" type="button" id="webLedAddSched">+ 添加</button>
-          </div>
-          <div id="webLedSchedList" class="led-sched-list"></div>
-          <p class="hint">到点自动切换模式；手动切换后将保持至下一时间点（依赖设备校时）。</p>
         </div>
 
         <div class="actions" style="margin-top:10px">
