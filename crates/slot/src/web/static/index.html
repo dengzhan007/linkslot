@@ -689,50 +689,49 @@
         </div>
 
         <div class="led-subtabs" role="tablist">
-          <button class="chip active" type="button" data-led-tab="mode">模式与试灯</button>
+          <button class="chip active" type="button" data-led-tab="mode">试灯</button>
           <button class="chip" type="button" data-led-tab="rules">场景规则</button>
           <button class="chip" type="button" data-led-tab="sched">定时切换</button>
         </div>
 
         <div class="led-panel" data-led-panel="mode">
           <div class="led-block-head">
-            <h3>当前模式：<span id="webLedEditingName">—</span></h3>
+            <h3>实时试灯预览（当前模式：<span id="webLedPreviewModeName">—</span>）</h3>
             <div class="led-mini-actions">
-              <button class="btn" type="button" id="webLedNewProfile">复制</button>
-              <button class="btn" type="button" id="webLedRenameProfile">改名</button>
-              <button class="btn danger" type="button" id="webLedDeleteProfile">删除</button>
+              <button class="btn" type="button" id="webLedPreviewRun">试亮 5 秒</button>
+              <button class="btn" type="button" id="webLedPreviewStop">停止</button>
             </div>
           </div>
-          <div class="led-profile-chips" id="webLedProfileChips"></div>
-
-          <div class="led-block">
-            <div class="led-block-head">
-              <h3>实时试灯预览</h3>
-              <div class="led-mini-actions">
-                <button class="btn" type="button" id="webLedPreviewRun">试亮 5 秒</button>
-                <button class="btn" type="button" id="webLedPreviewStop">停止</button>
-              </div>
+          <div class="led-preview-grid">
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-green"></span><b>绿</b>
+              <select id="webLedPrevWork"></select>
+              <span id="webLedPrevWorkMsWrap" class="led-ms-wrap"><input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
             </div>
-            <div class="led-preview-grid">
-              <div class="led-preview-item">
-                <span class="led-dot led-dot-green"></span><b>绿</b>
-                <select id="webLedPrevWork"></select>
-                <span id="webLedPrevWorkMsWrap" class="led-ms-wrap"><input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
-              </div>
-              <div class="led-preview-item">
-                <span class="led-dot led-dot-red"></span><b>红</b>
-                <select id="webLedPrevLowpwr"></select>
-                <span id="webLedPrevLowpwrMsWrap" class="led-ms-wrap" hidden><input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
-              </div>
-              <div class="led-preview-item">
-                <span class="led-dot led-dot-orange"></span><b>橙</b>
-                <select id="webLedPrevChg"></select>
-              </div>
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-red"></span><b>红</b>
+              <select id="webLedPrevLowpwr"></select>
+              <span id="webLedPrevLowpwrMsWrap" class="led-ms-wrap" hidden><input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
+            </div>
+            <div class="led-preview-item">
+              <span class="led-dot led-dot-orange"></span><b>橙</b>
+              <select id="webLedPrevChg"></select>
             </div>
           </div>
         </div>
 
         <div class="led-panel" data-led-panel="rules" hidden>
+          <div class="led-mode-bar">
+            <div class="led-block-head">
+              <h3>模式切换：<span id="webLedEditingName">—</span></h3>
+              <div class="led-mini-actions">
+                <button class="btn" type="button" id="webLedNewProfile">复制</button>
+                <button class="btn" type="button" id="webLedRenameProfile">改名</button>
+                <button class="btn danger" type="button" id="webLedDeleteProfile">删除</button>
+              </div>
+            </div>
+            <div class="led-profile-chips" id="webLedProfileChips"></div>
+          </div>
           <div class="led-rule-toolbar">
             <div class="led-view-switch" role="tablist" aria-label="规则设置视图">
               <button class="chip active" type="button" data-led-view="by_led">常规</button>

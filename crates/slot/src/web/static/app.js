@@ -12320,6 +12320,7 @@
     var validCustom = ledEnsureOrder(rules);
 
     if ($('webLedEditingName')) $('webLedEditingName').textContent = prof.name;
+    if ($('webLedPreviewModeName')) $('webLedPreviewModeName').textContent = prof.name;
     if ($('webLedSuppressCharge')) $('webLedSuppressCharge').checked = !!rules.suppress_low_battery_while_charging;
     if ($('webLedSuppressOrangeGame')) $('webLedSuppressOrangeGame').checked = !!rules.suppress_orange_in_game;
     if ($('webLedLow1')) $('webLedLow1').value = String(rules.low_bat_1_pct);

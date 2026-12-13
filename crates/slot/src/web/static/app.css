@@ -3123,6 +3123,7 @@ dialog.mod-ui-dialog {
 .led-scene-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
 .led-scene-cell { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .led-scene-cell select { flex: 1; min-width: 0; width: auto !important; font-size: 11px !important; padding: 3px 4px !important; }
+.led-mode-bar { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--divider); }
 .led-rule-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px; }
 .led-view-switch { display: inline-flex; gap: 5px; }
 .led-view-switch .chip { font-size: 11px; padding: 3px 10px; min-height: 26px; }
