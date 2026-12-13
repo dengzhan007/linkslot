@@ -26,6 +26,9 @@
 * **内置默认展柜货架壁纸（`card/Wallpapers/default-cabinet.png` / `build/dist.sh`）**
   * 随卡内置 720×480 无缝拼接暖灰展柜货架默认壁纸 `Wallpapers/default-cabinet.png`（配合货架视差滚动与居中光晕效果），`build/dist.sh` 改为整目录打包 `card/Wallpapers/`；未启用带壁纸的主题包时开机自动作为默认壁纸生效，用户可随时在 `Wallpapers/` 增删替换。
 
+* **冷启动与开机动画并行初始化（`device_app.rs`）**
+  * 将不依赖 `/dev/fb0` 与 OpenGL 的 `DevicePlatform::new`、`Frontend::boot_with`（Session/App 初始化与贴图工作线程）及 `DeviceInput::open` 提前至 `wait_video_done()` / `open_surface()` 之前，与 EGL `dlopen` 及 GBA BIOS 开机动画并发执行，缩短动画结束或静态开机后的进货架/Fast-Resume 等待。
+
 ---
 
 ## 2026-12-12（增量更新：66SLOT 卡带外壳、货架壁纸视差与光晕开关、Web 文件批量操作）

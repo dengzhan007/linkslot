@@ -144,8 +144,20 @@ pub fn run() {
         || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
             && (!intro_cfg.fast_resume_only || fast_resume)
             && slot::boot_intro::cache_ready(&root));
+    // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
+    // build them while EGL dlopen and BaseOS's framebuffer boot animation are
+    // still running; only surface/compositor/texture upload wait for fb0.
+    let platform = DevicePlatform::new(root.clone());
+    eprintln!("slot: {}", platform.report());
+    platform.trace_boot();
+    slot::boot_time::mark("platform");
+    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    slot::boot_time::mark("frontend");
+    let mut input = DeviceInput::open(&root);
+    slot::boot_time::mark("input");
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
-    // claims /dev/fb0; scan, fonts, dlopen, and SD warm-up already ran in parallel.
+    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, and app boot already
+    // ran in parallel.
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
@@ -183,10 +195,6 @@ pub fn run() {
             return;
         }
     }
-    let platform = DevicePlatform::new(root.clone());
-    eprintln!("slot: {}", platform.report());
-    platform.trace_boot();
-    slot::boot_time::mark("platform");
     // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
@@ -205,8 +213,6 @@ pub fn run() {
         }
         trace_first_frame();
     }
-    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
-    slot::boot_time::mark("frontend");
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
         slot::boot_time::mark("faces");
@@ -214,8 +220,6 @@ pub fn run() {
     // Always upload bezel up front so frames 1..DEFER_FRAMES render cleanly.
     frontend.upload_bezel(&mut compositor, window);
     slot::boot_time::mark("bezel");
-    let mut input = DeviceInput::open(&root);
-    slot::boot_time::mark("input");
     slot::boot_time::mark("drive emulator");
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
