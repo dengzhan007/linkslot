@@ -18,7 +18,9 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -332,6 +334,16 @@ impl CustomSceneRule {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgmRhythmLedMode {
+    #[default]
+    Off,
+    Green,
+    Red,
+    Alternate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedRules {
     #[serde(default = "default_true")]
@@ -380,6 +392,8 @@ pub struct LedRules {
     pub scene_order: Vec<String>,
     #[serde(default)]
     pub custom_scenes: Vec<CustomSceneRule>,
+    #[serde(default)]
+    pub bgm_rhythm_led: BgmRhythmLedMode,
 }
 
 impl LedRules {
@@ -476,6 +490,7 @@ impl LedRules {
             },
             scene_order: default_scene_order(),
             custom_scenes: Vec::new(),
+            bgm_rhythm_led: BgmRhythmLedMode::Off,
         }
     }
 
@@ -794,6 +809,7 @@ pub struct LedContext {
     pub link_active: bool,
     pub web_active: bool,
     pub utc_offset_min: i16,
+    pub bgm_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,6 +870,8 @@ enum WorkerMsg {
         target: &'static str,
         led: AppliedLed,
     },
+    BgmPwmSet(BgmRhythmLedMode),
+    BgmPwmSetSource(Arc<AtomicU32>),
 }
 
 fn run_baseos_led_cmd(target: &str, led: AppliedLed) {
@@ -876,6 +894,435 @@ fn run_baseos_led_cmd(target: &str, led: AppliedLed) {
         .status();
 }
 
+
+// ---------------------------------------------------------------------------
+// Real-time 100 Hz Allwinner H700 GPIO software PWM for shelf BGM rhythm LED
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GpioPin {
+    phys_base: usize,
+    cfg_offset: usize,
+    shift: u32,
+}
+
+fn parse_baseos_led_status_pin(stdout: &str) -> Option<GpioPin> {
+    let mut bank: Option<u32> = None;
+    let mut pin: Option<u32> = None;
+    for tok in stdout.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("bank=") {
+            bank = v.parse::<u32>().ok();
+        } else if let Some(v) = tok.strip_prefix("pin=") {
+            pin = v.parse::<u32>().ok();
+        }
+    }
+    let bank = bank?;
+    let pin = pin?;
+    if pin > 31 {
+        return None;
+    }
+    let (phys_base, bank_offset) = if bank <= 8 {
+        // Allwinner H700/H616 main PIO controller (PA..=PI)
+        (0x0300_B000_usize, (bank as usize) * 0x24)
+    } else if (11..=13).contains(&bank) {
+        // R_PIO controller (PL..=PN)
+        (0x0702_2000_usize, ((bank - 11) as usize) * 0x24)
+    } else {
+        return None;
+    };
+    let cfg_offset = bank_offset + ((pin as usize) / 8) * 4;
+    let shift = (pin % 8) * 4;
+    Some(GpioPin {
+        phys_base,
+        cfg_offset,
+        shift,
+    })
+}
+
+fn gamma_duty_us(level: f32) -> u64 {
+    let clamped = level.clamp(0.0, 1.0);
+    if clamped <= 0.008 {
+        return 0;
+    }
+    let curved = clamped.powf(2.2);
+    let us = (curved * 10_000.0).round() as u64;
+    us.clamp(80, 10_000)
+}
+
+#[cfg(unix)]
+struct PioMap {
+    phys_base: usize,
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+#[cfg(unix)]
+unsafe impl Send for PioMap {}
+
+#[cfg(unix)]
+impl PioMap {
+    fn open(phys_base: usize) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_SYNC)
+            .open("/dev/mem")
+            .ok()?;
+        let len = 4096_usize;
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                phys_base as libc::off_t,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Self {
+            phys_base,
+            ptr,
+            len,
+        })
+    }
+
+    #[inline]
+    fn set_pin(&self, pin: GpioPin, on: bool) {
+        if pin.phys_base != self.phys_base || pin.cfg_offset + 4 > self.len {
+            return;
+        }
+        unsafe {
+            let reg = (self.ptr as *mut u8).add(pin.cfg_offset) as *mut u32;
+            let cur = std::ptr::read_volatile(reg);
+            let mode: u32 = if on { 0x1 } else { 0x7 };
+            let next = (cur & !(0xF_u32 << pin.shift)) | (mode << pin.shift);
+            std::ptr::write_volatile(reg, next);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PioMap {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr, self.len);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn probe_baseos_led_pin(target: &str) -> Option<GpioPin> {
+    let out = Command::new(BASEOS_LED_BIN)
+        .arg(target)
+        .arg("status")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_baseos_led_status_pin(&text)
+}
+
+#[cfg(unix)]
+fn prepare_pin_for_pwm(target: &str) {
+    // Calling `on` then `off` kills any baseos-led daemon and latches the board's
+    // exact active DAT polarity while leaving CFG=0x7 (IO_DISABLE).
+    run_baseos_led_cmd(
+        target,
+        AppliedLed {
+            action: LedAction::On,
+            period_ms: None,
+        },
+    );
+    run_baseos_led_cmd(
+        target,
+        AppliedLed {
+            action: LedAction::Off,
+            period_ms: None,
+        },
+    );
+}
+
+#[cfg(unix)]
+struct BgmPwmShared {
+    mode: BgmRhythmLedMode,
+    running: bool,
+    shutdown: bool,
+    source: Arc<AtomicU32>,
+}
+
+#[cfg(unix)]
+struct BgmPwmEngine {
+    shared: Arc<(Mutex<BgmPwmShared>, Condvar)>,
+    thread_started: bool,
+    active: bool,
+}
+
+#[cfg(unix)]
+impl BgmPwmEngine {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new((
+                Mutex::new(BgmPwmShared {
+                    mode: BgmRhythmLedMode::Off,
+                    running: false,
+                    shutdown: false,
+                    source: Arc::new(AtomicU32::new(0)),
+                }),
+                Condvar::new(),
+            )),
+            thread_started: false,
+            active: false,
+        }
+    }
+
+    fn set_source(&mut self, src: Arc<AtomicU32>) {
+        let (lock, _) = &*self.shared;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        s.source = src;
+    }
+
+    fn set_mode(&mut self, mode: BgmRhythmLedMode) {
+        if mode == BgmRhythmLedMode::Off {
+            self.stop_sync();
+            return;
+        }
+        if !self.active {
+            // Stop baseos-led daemons and latch DAT polarity before PWM takes over.
+            prepare_pin_for_pwm("work");
+            prepare_pin_for_pwm("lowpwr");
+            self.ensure_thread();
+            self.active = true;
+        }
+        let (lock, cv) = &*self.shared;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        s.mode = mode;
+        cv.notify_all();
+    }
+
+    fn stop_sync(&mut self) {
+        if !self.active {
+            return;
+        }
+        let (lock, cv) = &*self.shared;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        s.mode = BgmRhythmLedMode::Off;
+        cv.notify_all();
+        // Wait briefly (<= 30ms) for the PWM loop to park and release the pins
+        // so subsequent baseos-led commands never race with /dev/mem writes.
+        let deadline = Instant::now() + Duration::from_millis(40);
+        while s.running && Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let (guard, _) = cv.wait_timeout(s, rem).unwrap_or_else(|e| e.into_inner());
+            s = guard;
+        }
+        self.active = false;
+    }
+
+    fn ensure_thread(&mut self) {
+        if self.thread_started {
+            return;
+        }
+        self.thread_started = true;
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("slot-led-bgm".into())
+            .spawn(move || bgm_pwm_loop(shared));
+    }
+}
+
+#[cfg(unix)]
+impl Drop for BgmPwmEngine {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.shared;
+        if let Ok(mut s) = lock.lock() {
+            s.mode = BgmRhythmLedMode::Off;
+            s.shutdown = true;
+            cv.notify_all();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn bgm_pwm_loop(shared: Arc<(Mutex<BgmPwmShared>, Condvar)>) {
+    let mut work_pin: Option<GpioPin> = None;
+    let mut red_pin: Option<GpioPin> = None;
+    let mut pio_work: Option<PioMap> = None;
+    let mut pio_red: Option<PioMap> = None;
+    let mut probed = false;
+    let mut g_cur = 0.0_f32;
+    let mut r_cur = 0.0_f32;
+
+    loop {
+        let (mode, source) = {
+            let (lock, cv) = &*shared;
+            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if s.shutdown {
+                    s.running = false;
+                    cv.notify_all();
+                    return;
+                }
+                if s.mode != BgmRhythmLedMode::Off {
+                    s.running = true;
+                    break (s.mode, s.source.clone());
+                }
+                if s.running {
+                    s.running = false;
+                    cv.notify_all();
+                }
+                g_cur = 0.0;
+                r_cur = 0.0;
+                s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+
+        if !probed {
+            probed = true;
+            work_pin = probe_baseos_led_pin("work");
+            red_pin = probe_baseos_led_pin("lowpwr");
+            if let Some(wp) = work_pin {
+                pio_work = PioMap::open(wp.phys_base);
+            }
+            if let Some(rp) = red_pin {
+                if work_pin.is_some_and(|wp| wp.phys_base == rp.phys_base) {
+                    // Reuse pio_work via Option::or below
+                    pio_red = None;
+                } else {
+                    pio_red = PioMap::open(rp.phys_base);
+                }
+            }
+        }
+
+        let set_work = |on: bool| {
+            if let (Some(map), Some(pin)) = (pio_work.as_ref(), work_pin) {
+                map.set_pin(pin, on);
+            }
+        };
+        let set_red = |on: bool| {
+            let map = pio_red.as_ref().or(pio_work.as_ref());
+            if let (Some(map), Some(pin)) = (map, red_pin) {
+                map.set_pin(pin, on);
+            }
+        };
+
+        if pio_work.is_none() && pio_red.is_none() {
+            // /dev/mem unavailable (non-root / desktop): park quietly.
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+
+        // Run 100 Hz (10 ms) software PWM frames until mode switches to Off.
+        let mut cur_mode = mode;
+        loop {
+            let (env, alt_mix) = crate::audio::unpack_rhythm_sample(
+                source.load(Ordering::Relaxed),
+            )
+            .unwrap_or((0.0, 0.0));
+
+            let (g_target, r_target) = match cur_mode {
+                BgmRhythmLedMode::Green => (env, 0.0),
+                BgmRhythmLedMode::Red => (0.0, env),
+                BgmRhythmLedMode::Alternate => (env * (1.0 - alt_mix), env * alt_mix),
+                BgmRhythmLedMode::Off => (0.0, 0.0),
+            };
+
+            // 2nd-stage smoothing at 100 Hz removes any staircase stepping.
+            g_cur += (g_target - g_cur) * 0.35;
+            r_cur += (r_target - r_cur) * 0.35;
+
+            let g_us = gamma_duty_us(g_cur);
+            let r_us = gamma_duty_us(r_cur);
+
+            const FRAME_US: u64 = 10_000;
+            if g_us == 0 && r_us == 0 {
+                set_work(false);
+                set_red(false);
+                std::thread::sleep(Duration::from_micros(FRAME_US));
+            } else if g_us >= FRAME_US && r_us == 0 {
+                set_red(false);
+                set_work(true);
+                std::thread::sleep(Duration::from_micros(FRAME_US));
+            } else if r_us >= FRAME_US && g_us == 0 {
+                set_work(false);
+                set_red(true);
+                std::thread::sleep(Duration::from_micros(FRAME_US));
+            } else {
+                let frame_start = Instant::now();
+                set_work(g_us > 0);
+                set_red(r_us > 0);
+
+                // Schedule turn-off events in ascending time order (at most 2 sleeps).
+                if g_us > 0 && r_us > 0 {
+                    if g_us <= r_us {
+                        if g_us < FRAME_US {
+                            sleep_until_us(frame_start, g_us);
+                            set_work(false);
+                        }
+                        if r_us < FRAME_US {
+                            sleep_until_us(frame_start, r_us);
+                            set_red(false);
+                        }
+                    } else {
+                        if r_us < FRAME_US {
+                            sleep_until_us(frame_start, r_us);
+                            set_red(false);
+                        }
+                        if g_us < FRAME_US {
+                            sleep_until_us(frame_start, g_us);
+                            set_work(false);
+                        }
+                    }
+                } else if g_us > 0 && g_us < FRAME_US {
+                    sleep_until_us(frame_start, g_us);
+                    set_work(false);
+                } else if r_us > 0 && r_us < FRAME_US {
+                    sleep_until_us(frame_start, r_us);
+                    set_red(false);
+                }
+                sleep_until_us(frame_start, FRAME_US);
+            }
+
+            let (lock, _) = &*shared;
+            let s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if s.shutdown || s.mode == BgmRhythmLedMode::Off {
+                set_work(false);
+                set_red(false);
+                break;
+            }
+            cur_mode = s.mode;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[inline]
+fn sleep_until_us(start: Instant, target_us: u64) {
+    let elapsed = start.elapsed().as_micros() as u64;
+    if target_us > elapsed {
+        std::thread::sleep(Duration::from_micros(target_us - elapsed));
+    }
+}
+
+#[cfg(not(unix))]
+struct BgmPwmEngine;
+
+#[cfg(not(unix))]
+impl BgmPwmEngine {
+    fn new() -> Self {
+        Self
+    }
+    fn set_source(&mut self, _src: Arc<AtomicU32>) {}
+    fn set_mode(&mut self, _mode: BgmRhythmLedMode) {}
+    fn stop_sync(&mut self) {}
+}
+
 pub struct LedController {
     available: bool,
     config: LedConfig,
@@ -883,6 +1330,7 @@ pub struct LedController {
     preview: Option<([Option<AppliedLed>; 3], Instant)>,
     pulse: Option<(PulseKind, Instant)>,
     last_schedule_key: Option<i64>,
+    bgm_pwm_mode: BgmRhythmLedMode,
     tx: Option<Sender<WorkerMsg>>,
 }
 
@@ -895,11 +1343,15 @@ impl LedController {
             let _ = std::thread::Builder::new()
                 .name("slot-led".into())
                 .spawn(move || {
+                    let mut bgm_pwm = BgmPwmEngine::new();
                     while let Ok(msg) = rx.recv() {
                         match msg {
                             WorkerMsg::Set { target, led } => run_baseos_led_cmd(target, led),
+                            WorkerMsg::BgmPwmSet(mode) => bgm_pwm.set_mode(mode),
+                            WorkerMsg::BgmPwmSetSource(src) => bgm_pwm.set_source(src),
                         }
                     }
+                    bgm_pwm.stop_sync();
                 });
             Some(tx)
         } else {
@@ -912,6 +1364,7 @@ impl LedController {
             preview: None,
             pulse: None,
             last_schedule_key: None,
+            bgm_pwm_mode: BgmRhythmLedMode::Off,
             tx,
         }
     }
@@ -922,6 +1375,12 @@ impl LedController {
 
     pub fn config(&self) -> &LedConfig {
         &self.config
+    }
+
+    pub fn set_bgm_rhythm_source(&mut self, src: Arc<AtomicU32>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WorkerMsg::BgmPwmSetSource(src));
+        }
     }
 
     pub fn reload(&mut self, root: &Path) {
@@ -1006,7 +1465,7 @@ impl LedController {
             }
         }
 
-        let base = if !self.config.enabled {
+        let mut base = if !self.config.enabled {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         } else if let Some(profile) = self.config.active_profile() {
             let now_min = current_local_minute_of_day(ctx.utc_offset_min);
@@ -1014,6 +1473,33 @@ impl LedController {
         } else {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         };
+
+        let bgm_mode = self.active_bgm_rhythm_mode(ctx);
+        if bgm_mode != BgmRhythmLedMode::Off {
+            let breathe = AppliedLed {
+                action: LedAction::Breathe,
+                period_ms: None,
+            };
+            let off = AppliedLed {
+                action: LedAction::Off,
+                period_ms: None,
+            };
+            match bgm_mode {
+                BgmRhythmLedMode::Green => {
+                    base[0] = breathe;
+                    base[1] = off;
+                }
+                BgmRhythmLedMode::Red => {
+                    base[0] = off;
+                    base[1] = breathe;
+                }
+                BgmRhythmLedMode::Alternate => {
+                    base[0] = breathe;
+                    base[1] = breathe;
+                }
+                BgmRhythmLedMode::Off => {}
+            }
+        }
 
         if let Some((preview_slots, _)) = self.preview {
             [
@@ -1026,12 +1512,53 @@ impl LedController {
         }
     }
 
+    fn active_bgm_rhythm_mode(&self, ctx: &LedContext) -> BgmRhythmLedMode {
+        if !self.config.enabled
+            || self.preview.is_some()
+            || self.pulse.is_some()
+            || ctx.in_game
+            || ctx.sleeping
+            || !ctx.bgm_active
+        {
+            return BgmRhythmLedMode::Off;
+        }
+        let Some(profile) = self.config.active_profile() else {
+            return BgmRhythmLedMode::Off;
+        };
+        if profile.rules.bgm_rhythm_led == BgmRhythmLedMode::Off
+            || is_low_bat_active(&profile.rules, ctx)
+        {
+            return BgmRhythmLedMode::Off;
+        }
+        profile.rules.bgm_rhythm_led
+    }
+
     pub fn tick(&mut self, ctx: &LedContext, root: Option<&Path>) -> LedRuntimeSnapshot {
         self.check_schedule(ctx.utc_offset_min, root);
         let desired = self.evaluate(ctx);
         if self.available {
+            let want_bgm = self.active_bgm_rhythm_mode(ctx);
+            if want_bgm != self.bgm_pwm_mode {
+                let was_active = self.bgm_pwm_mode != BgmRhythmLedMode::Off;
+                self.bgm_pwm_mode = want_bgm;
+                if let Some(tx) = &self.tx {
+                    let _ = tx.send(WorkerMsg::BgmPwmSet(want_bgm));
+                }
+                if was_active && want_bgm == BgmRhythmLedMode::Off {
+                    // Force baseos-led to re-apply work/lowpwr now that PWM released them.
+                    self.last_applied[0] = None;
+                    self.last_applied[1] = None;
+                }
+            }
+
             const TARGETS: [&str; 3] = ["work", "lowpwr", "chg"];
-            for i in 0..3 {
+            let start_idx = if self.bgm_pwm_mode != BgmRhythmLedMode::Off {
+                // Real-time PWM owns work (0) and lowpwr (1); chg (2) still uses baseos-led.
+                2
+            } else {
+                0
+            };
+            for i in start_idx..3 {
                 if self.last_applied[i] != Some(desired[i]) {
                     self.last_applied[i] = Some(desired[i]);
                     if let Some(tx) = &self.tx {
@@ -1061,12 +1588,32 @@ impl LedController {
         if !self.available {
             return;
         }
+        if self.bgm_pwm_mode != BgmRhythmLedMode::Off {
+            self.bgm_pwm_mode = BgmRhythmLedMode::Off;
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(WorkerMsg::BgmPwmSet(BgmRhythmLedMode::Off));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let auto = AppliedLed::auto();
         for (i, target) in ["work", "lowpwr", "chg"].iter().enumerate() {
             self.last_applied[i] = Some(auto);
             run_baseos_led_cmd(target, auto);
         }
     }
+}
+
+fn is_low_bat_active(rules: &LedRules, ctx: &LedContext) -> bool {
+    let is_plugged = ctx.charging || ctx.charge_full;
+    if rules.suppress_low_battery_while_charging && is_plugged {
+        return false;
+    }
+    let Some(pct) = ctx.battery_percent else {
+        return false;
+    };
+    (rules.low_bat_3.enabled && pct <= rules.low_bat_3_pct)
+        || (rules.low_bat_2.enabled && pct <= rules.low_bat_2_pct)
+        || (rules.low_bat_1.enabled && pct <= rules.low_bat_1_pct)
 }
 
 fn current_local_minute_of_day(utc_offset_min: i16) -> Option<u16> {
@@ -1413,5 +1960,60 @@ mod tests {
         let res_noon = evaluate_rules_at(&rules, &ctx, None, Some(12 * 60));
         assert_eq!(res_noon[1].action, LedAction::Off);
         assert_eq!(res_noon[2].action, LedAction::Off);
+    }
+
+    #[test]
+    fn bgm_rhythm_led_colors_and_low_battery_yield() {
+        let mut ctrl = LedController::new(None);
+        ctrl.config.enabled = true;
+        ctrl.config.profiles[0].rules.bgm_rhythm_led = BgmRhythmLedMode::Green;
+
+        let shelf_bgm = LedContext {
+            in_game: false,
+            battery_percent: Some(80),
+            bgm_active: true,
+            ..Default::default()
+        };
+        let green = ctrl.evaluate(&shelf_bgm);
+        assert_eq!(green[0].action, LedAction::Breathe);
+        assert_eq!(green[1].action, LedAction::Off);
+
+        ctrl.config.profiles[0].rules.bgm_rhythm_led = BgmRhythmLedMode::Red;
+        let red = ctrl.evaluate(&shelf_bgm);
+        assert_eq!(red[0].action, LedAction::Off);
+        assert_eq!(red[1].action, LedAction::Breathe);
+
+        ctrl.config.profiles[0].rules.bgm_rhythm_led = BgmRhythmLedMode::Alternate;
+        let alt = ctrl.evaluate(&shelf_bgm);
+        assert_eq!(alt[0].action, LedAction::Breathe);
+        assert_eq!(alt[1].action, LedAction::Breathe);
+
+        // Low battery warning must take precedence over BGM rhythm LED.
+        let low_bat_bgm = LedContext {
+            in_game: false,
+            battery_percent: Some(10),
+            bgm_active: true,
+            ..Default::default()
+        };
+        let low = ctrl.evaluate(&low_bat_bgm);
+        assert_eq!(low[1].action, LedAction::Breathe);
+        assert_eq!(low[1].period_ms, Some(1000));
+        assert_eq!(low[0].action, LedAction::On);
+
+        // Parse real RG34XX baseos-led status output
+        let work = parse_baseos_led_status_pin(
+            "led=work bank=8 pin=12 cfg=0x1 dat=1 pull=0 daemon=none",
+        )
+        .unwrap();
+        assert_eq!(work.phys_base, 0x0300_B000);
+        assert_eq!(work.cfg_offset, 0x124);
+        assert_eq!(work.shift, 16);
+        let lowpwr = parse_baseos_led_status_pin(
+            "led=lowpwr bank=8 pin=11 cfg=0x7 dat=1 pull=0 daemon=none",
+        )
+        .unwrap();
+        assert_eq!(lowpwr.phys_base, 0x0300_B000);
+        assert_eq!(lowpwr.cfg_offset, 0x124);
+        assert_eq!(lowpwr.shift, 12);
     }
 }

@@ -1,3 +1,4 @@
+pub mod dpad_guard;
 mod device;
 pub mod evdev;
 #[cfg(feature = "host")]
