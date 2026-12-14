@@ -15,6 +15,7 @@ mod core;
 pub mod core_options;
 pub mod controllers;
 pub mod dpad_guard;
+pub mod sync_mod;
 pub mod gb;
 mod gb_palette;
 mod gba;
@@ -58,6 +59,10 @@ pub use language::{
 };
 pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
+pub use sync_mod::{
+    read_sync_mod_overrides, set_sync_mod_game_override, sync_mod_game_key, SYNC_MOD_CLOUD,
+    SYNC_MOD_FILE,
+};
 pub use dpad_guard::{
     dpad_guard_game_override, resolve_dpad_guard, set_dpad_guard_game_override, DPAD_GUARD_FILE,
 };

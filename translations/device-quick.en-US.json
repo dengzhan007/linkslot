@@ -450,6 +450,7 @@
     "device.quick.legend.reset_all": "Reset All",
     "device.quick.title.shelf_bgm": "Background Music",
     "device.quick.label.shelf_bgm": "Background Music",
+    "device.quick.label.shelf_switch_sfx": "Platform Switch SFX",
     "device.quick.label.bgm_enabled": "Background Music",
     "device.quick.label.bgm_mode": "Play Mode",
     "device.quick.label.bgm_volume": "Music Volume",

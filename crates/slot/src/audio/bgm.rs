@@ -31,6 +31,9 @@ pub struct BgmDesired {
     pub bgm_volume: Option<u8>,
     pub master_volume: u8,
     pub muted: bool,
+    /// Optional active shelf platform dir name (e.g. `"GBA"`, `"FC"`, `"SFC"`, `"ARCADE"`).
+    /// When `<root>/BGM/<platform>/` has audio files, it takes precedence over common `<root>/BGM/`.
+    pub platform: Option<String>,
 }
 
 impl Default for BgmDesired {
@@ -42,6 +45,7 @@ impl Default for BgmDesired {
             bgm_volume: None,
             master_volume: 60,
             muted: false,
+            platform: None,
         }
     }
 }
@@ -224,16 +228,89 @@ pub fn is_supported_audio(path: &Path) -> bool {
     )
 }
 
-pub fn scan_bgm_dir(root: &Path) -> Vec<PathBuf> {
-    let dir = root.join("BGM");
-    let mut out = Vec::new();
-    collect_audio(&dir, &mut out);
+const KNOWN_PLATFORM_DIRS: [&str; 8] = [
+    "gba", "gb", "gbc", "fc", "sfc", "md", "arcade", "neogeo",
+];
+
+fn sort_paths(out: &mut [PathBuf]) {
     out.sort_by(|a, b| {
         let ka = a.to_string_lossy().to_ascii_lowercase();
         let kb = b.to_string_lossy().to_ascii_lowercase();
         ka.cmp(&kb)
     });
-    out
+}
+
+fn find_platform_bgm_dir(root: &Path, platform: &str) -> Option<PathBuf> {
+    let base = root.join("BGM");
+    let direct = base.join(platform);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let want = platform.to_ascii_lowercase();
+    let entries = std::fs::read_dir(&base).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                == want
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn collect_common_bgm(base: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            // Skip dedicated per-platform subfolders so common BGM stays separate.
+            if KNOWN_PLATFORM_DIRS.contains(&name_str.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            collect_audio(&path, out);
+        } else if is_supported_audio(&path) {
+            out.push(path);
+        }
+    }
+}
+
+/// Scan the effective BGM playlist for `platform`:
+/// 1. If `<root>/BGM/<platform>/` exists and contains audio files, return `("platform:<platform>", tracks)`.
+/// 2. Otherwise fall back to common `<root>/BGM/` files (excluding known platform subfolders), returning `("common", tracks)`.
+pub fn scan_bgm_tracks_for_platform(
+    root: &Path,
+    platform: Option<&str>,
+) -> (String, Vec<PathBuf>) {
+    if let Some(plat) = platform {
+        if let Some(pdir) = find_platform_bgm_dir(root, plat) {
+            let mut out = Vec::new();
+            collect_audio(&pdir, &mut out);
+            if !out.is_empty() {
+                sort_paths(&mut out);
+                return (format!("platform:{}", plat.to_ascii_uppercase()), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect_common_bgm(&root.join("BGM"), &mut out);
+    sort_paths(&mut out);
+    ("common".to_string(), out)
+}
+
+pub fn scan_bgm_dir(root: &Path) -> Vec<PathBuf> {
+    scan_bgm_tracks_for_platform(root, None).1
 }
 
 fn collect_audio(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -691,10 +768,18 @@ impl RhythmTracker {
     }
 }
 
-fn dir_mtime(root: &Path) -> Option<SystemTime> {
-    std::fs::metadata(root.join("BGM"))
+fn dir_mtime(root: &Path, platform: Option<&str>) -> Option<SystemTime> {
+    let root_m = std::fs::metadata(root.join("BGM"))
         .ok()
-        .and_then(|m| m.modified().ok())
+        .and_then(|m| m.modified().ok());
+    let plat_m = platform
+        .and_then(|p| find_platform_bgm_dir(root, p))
+        .and_then(|d| std::fs::metadata(d).ok())
+        .and_then(|m| m.modified().ok());
+    match (root_m, plat_m) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Arc<AtomicU32>) {
@@ -706,6 +791,8 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
     let mut pcm_buf: Vec<i16> = Vec::with_capacity(CHUNK_FRAMES * 2);
     let mut consecutive_errors: usize = 0;
     let mut tracker = RhythmTracker::new();
+    let mut active_scope = String::new();
+    let mut last_platform: Option<String> = None;
 
     loop {
         let (desired, root, skip_delta, select_index) = {
@@ -745,17 +832,29 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
             continue;
         };
 
-        // Refresh track list when BGM/ directory mtime changes (or on first scan).
-        let mtime = dir_mtime(&root);
-        let need_scan = {
+        // Refresh track list when BGM/ (or active platform dir) mtime or platform changes.
+        let plat_ref = desired.platform.as_deref();
+        let mtime = dir_mtime(&root, plat_ref);
+        let plat_changed = last_platform != desired.platform;
+        let need_scan = plat_changed || {
             let (lock, _) = &*state;
             let s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.dir_mtime != mtime || (playlist.tracks.is_empty() && mtime.is_some())
         };
         if need_scan {
-            let scanned = scan_bgm_dir(&root);
-            playlist.set_tracks(scanned.clone());
-            consecutive_errors = 0;
+            last_platform = desired.platform.clone();
+            let (scope, scanned) = scan_bgm_tracks_for_platform(&root, plat_ref);
+            let scope_changed = !active_scope.is_empty() && scope != active_scope;
+            active_scope = scope;
+            if scope_changed || playlist.tracks != scanned {
+                playlist.set_tracks(scanned.clone());
+                consecutive_errors = 0;
+                if scope_changed {
+                    decoder = None;
+                    fade_gain = 0.0;
+                    fade_in_secs = SKIP_FADE_IN_SECS;
+                }
+            }
             let (lock, _) = &*state;
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.tracks_cache = scanned;
@@ -996,5 +1095,32 @@ mod tests {
         assert!((env - beat_env as f32 / 1000.0).abs() < 0.002);
         assert!((alt - 0.5).abs() < 0.002);
         assert!(unpack_rhythm_sample(0).is_none());
+    }
+
+    #[test]
+    fn per_platform_bgm_folder_and_common_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("BGM/GBA")).unwrap();
+        std::fs::create_dir_all(root.join("BGM/FC")).unwrap();
+        std::fs::write(root.join("BGM/common.ogg"), b"").unwrap();
+        std::fs::write(root.join("BGM/GBA/gba_theme.mp3"), b"").unwrap();
+
+        // GBA uses its own folder exclusively
+        let (scope_gba, tracks_gba) = scan_bgm_tracks_for_platform(root, Some("GBA"));
+        assert_eq!(scope_gba, "platform:GBA");
+        assert_eq!(tracks_gba.len(), 1);
+        assert!(tracks_gba[0].ends_with("gba_theme.mp3"));
+
+        // FC folder is empty -> falls back to common BGM (excluding GBA subfolder)
+        let (scope_fc, tracks_fc) = scan_bgm_tracks_for_platform(root, Some("FC"));
+        assert_eq!(scope_fc, "common");
+        assert_eq!(tracks_fc.len(), 1);
+        assert!(tracks_fc[0].ends_with("common.ogg"));
+
+        // Recents/Favorites (None) -> common BGM
+        let (scope_none, tracks_none) = scan_bgm_tracks_for_platform(root, None);
+        assert_eq!(scope_none, "common");
+        assert_eq!(tracks_none.len(), 1);
     }
 }

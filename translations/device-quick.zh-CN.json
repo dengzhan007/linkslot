@@ -450,6 +450,7 @@
     "device.quick.legend.reset_all": "全部默认",
     "device.quick.title.shelf_bgm": "背景音乐",
     "device.quick.label.shelf_bgm": "背景音乐",
+    "device.quick.label.shelf_switch_sfx": "平台切换音效",
     "device.quick.label.bgm_enabled": "背景音乐",
     "device.quick.label.bgm_mode": "播放模式",
     "device.quick.label.bgm_volume": "背景音量",

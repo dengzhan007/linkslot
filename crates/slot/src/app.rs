@@ -2562,6 +2562,7 @@ pub struct App {
     sync_picker_dir: f32,
     sync_mods: Vec<SyncModChoice>,
     sync_mod_index: usize,
+    sync_mod_overrides: std::collections::BTreeMap<String, String>,
     sync_picker: Option<SyncPicker>,
     core_legend_faces: Vec<(TexId, u32)>,
     game_menu: Option<GameMenu>,
@@ -2740,6 +2741,7 @@ pub struct App {
     video_mode: VideoMode,
     link: Option<LinkSession>,
     sfx: Option<Sfx>,
+    pending_switch_sfx: Option<&'static str>,
     polaroids: Option<Polaroids>,
     pending: Option<(PendingUndo, Millis)>,
     legend_faces: Vec<TexId>,
@@ -2979,6 +2981,7 @@ pub struct App {
     pending_bgm_select: Option<usize>,
     bgm_track_name: Option<String>,
     bgm_track_value: Option<[(TexId, u32, u32); 2]>,
+    switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
     bgm_list_rows: Vec<String>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
@@ -3583,6 +3586,7 @@ impl App {
             pending_bgm_select: None,
             bgm_track_name: None,
             bgm_track_value: None,
+            switch_sfx_value: None,
             bgm_list_rows: Vec::new(),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
@@ -3702,6 +3706,7 @@ impl App {
             sync_picker_dir: 1.0,
             sync_mods: Vec::new(),
             sync_mod_index: 0,
+            sync_mod_overrides: std::collections::BTreeMap::new(),
             sync_picker: None,
             core_legend_faces: Vec::new(),
             game_menu: None,
@@ -3809,6 +3814,7 @@ impl App {
             video_mode: VideoMode::default(),
             link: None,
             sfx: None,
+            pending_switch_sfx: None,
             polaroids: None,
             pending: None,
             legend_faces: Vec::new(),
@@ -4186,6 +4192,7 @@ impl App {
         let config = linkcfg::read(root);
         app.wifi_auto_off_minutes = config.wifi.auto_off_minutes;
         app.sync_mode = config.sync.mode;
+        app.sync_mod_overrides = slot_store::read_sync_mod_overrides(root);
         app.wifi_radio_poll_at = 0;
         // A fresh card does not stop at a clock picker: the first Wi-Fi
         // connection runs SNTP, and the clock remains editable from settings.
@@ -4930,12 +4937,18 @@ impl App {
     }
 
     fn show_shelf(&mut self, to: usize) {
+        let switched = to != self.shelf_at;
         self.cancel_folder_hold();
         self.abandon_folder_mode();
         self.folder_anim = None;
         self.shelf_mut().release_hold();
         self.play_held = None;
         self.shelf_at = to;
+        if switched {
+            if let Some((rack, _)) = self.shelves.get(to) {
+                self.pending_switch_sfx = Some(Self::rack_sfx_key(rack));
+            }
+        }
         self.shelves[to].1.release_hold();
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
@@ -7688,7 +7701,7 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
-            QuickRow::ShelfBgm | QuickRow::BgmNext => None,
+            QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmNext => None,
             QuickRow::BgmEnabled => Some(QuickValue::flag(self.state.bgm_enabled)),
             QuickRow::BgmMode => Some(match self.state.bgm_mode {
                 slot_store::BgmPlayMode::FolderLoop => QuickValue::BgmFolder,
@@ -10740,6 +10753,31 @@ impl App {
         self.sfx.take()
     }
 
+    fn rack_sfx_key(rack: &Rack) -> &'static str {
+        match rack {
+            Rack::Recents => "recents",
+            Rack::Favorites => "favorites",
+            Rack::Of(p) | Rack::Cabinet(p) => match p {
+                Platform::Gba => "gba",
+                Platform::Gb => "gb",
+                Platform::Gbc => "gbc",
+                Platform::Fc => "fc",
+                Platform::Sfc => "sfc",
+                Platform::Md => "md",
+                Platform::Arcade => "arcade",
+                Platform::Neogeo => "neogeo",
+            },
+        }
+    }
+
+    pub fn take_switch_sfx(&mut self) -> Option<&'static str> {
+        self.pending_switch_sfx.take()
+    }
+
+    pub fn sfx_generation(&self) -> u64 {
+        self.web.as_ref().map_or(0, |w| w.sfx_generation())
+    }
+
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
         if let Some(power) = &mut self.power {
             power.set_cpu_performance(mode);
@@ -10840,15 +10878,52 @@ impl App {
         self.bgm_track_value = value;
     }
 
+    pub fn set_switch_sfx_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
+        self.switch_sfx_value = value;
+    }
+
+    pub fn switch_sfx_display_label(&self) -> String {
+        let is_en = matches!(self.language(), Language::EnUs);
+        crate::audio::switch_sfx::active_display_name(self.root.as_deref(), is_en)
+    }
+
+    fn cycle_switch_sfx(&mut self, right: bool) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        if let Ok(saved) = crate::audio::switch_sfx::cycle_profile(root, right) {
+            if saved.enabled {
+                let target = self
+                    .shelves
+                    .get(self.shelf_at)
+                    .map(|(rack, _)| Self::rack_sfx_key(rack))
+                    .unwrap_or("gba");
+                self.pending_switch_sfx = Some(target);
+            }
+        }
+    }
+
     pub fn take_bgm_select(&mut self) -> Option<usize> {
         self.pending_bgm_select.take()
+    }
+
+    /// Current shelf/arcade platform folder name (e.g. `"GBA"`, `"FC"`, `"ARCADE"`),
+    /// or `None` on Recents / Favorites racks (which use common `BGM/`).
+    pub fn bgm_platform(&self) -> Option<&'static str> {
+        if let Phase::Arcade { screen } = &self.phase {
+            return Some(screen.platform.dir_name());
+        }
+        self.shelves
+            .get(self.shelf_at)
+            .and_then(|(rack, _)| rack.platform().or_else(|| rack.cabinet()))
+            .map(Platform::dir_name)
     }
 
     fn open_bgm_list(&mut self) {
         let Some(root) = self.root.as_deref() else {
             return;
         };
-        let tracks = crate::audio::scan_bgm_dir(root);
+        let (_, tracks) = crate::audio::scan_bgm_tracks_for_platform(root, self.bgm_platform());
         let names: Vec<String> = tracks
             .iter()
             .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
@@ -16132,6 +16207,9 @@ impl App {
             QuickRow::BgmNext => {
                 self.open_bgm_list();
             }
+            QuickRow::ShelfSwitchSfx => {
+                self.cycle_switch_sfx(true);
+            }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -18789,6 +18867,10 @@ impl App {
                 return;
             }
             QuickRow::ShelfBgm => return,
+            QuickRow::ShelfSwitchSfx => {
+                self.cycle_switch_sfx(right);
+                return;
+            }
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -20524,6 +20606,7 @@ impl App {
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
                     bgm_track_value: self.bgm_track_value,
+                    switch_sfx_value: self.switch_sfx_value,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),
@@ -21129,18 +21212,46 @@ impl App {
         )
     }
 
+    fn sync_mod_index_for_value(&self, val: &str) -> usize {
+        if val == slot_store::SYNC_MOD_CLOUD {
+            return 0;
+        }
+        self.sync_mods
+            .iter()
+            .position(|choice| !choice.cloud && choice.mod_id == val)
+            .unwrap_or(0)
+    }
+
+    fn effective_sync_mod_index(&self) -> usize {
+        if self.sync_picker.is_some() {
+            return self.sync_mod_index;
+        }
+        if let Some(cart) = self.shelf().carts.get(self.shelf().index) {
+            let key = slot_store::sync_mod_game_key(cart.platform, &cart.stem);
+            if let Some(val) = self.sync_mod_overrides.get(&key) {
+                return self.sync_mod_index_for_value(val);
+            }
+        }
+        if let Some(saved) = self.state.sync_mod.as_deref() {
+            return self.sync_mod_index_for_value(saved);
+        }
+        0
+    }
+
     /// Name shown on the GBA cloud-sync module.
     pub fn network_label(&self) -> String {
         let lang = self.language;
+        let idx = self.effective_sync_mod_index();
         self.sync_mods
-            .get(self.sync_mod_index)
+            .get(idx)
             .map(|choice| choice.name.clone())
             .unwrap_or_else(|| slot_i18n::t(lang, "device.app.shelf.cloud").to_string())
     }
 
     /// Optional chip cover shipped by the selected sync mod.
     pub fn sync_cover_path(&self) -> Option<PathBuf> {
-        let choice = self.sync_mods.get(self.sync_mod_index)?;
+        let idx = self.effective_sync_mod_index();
+        let choice = self.sync_mods.get(idx)?;
         if choice.cloud {
             return None;
         }
@@ -21153,8 +21264,10 @@ impl App {
         if self.sync_picker.is_some() || self.sync_mods.is_empty() {
             return;
         }
+        let current = self.effective_sync_mod_index();
+        self.sync_mod_index = current;
         self.sync_picker = Some(SyncPicker {
-            original: self.sync_mod_index,
+            original: current,
             since: self.now(),
         });
     }
@@ -21163,7 +21276,34 @@ impl App {
         match action {
             Action::GbaDown(Btn::Up) => self.step_sync_mod(-1),
             Action::GbaDown(Btn::Down) => self.step_sync_mod(1),
-            Action::GbaDown(Btn::A) => self.sync_picker = None,
+            Action::GbaDown(Btn::A) => {
+                self.sync_picker = None;
+                let chosen = self
+                    .sync_mods
+                    .get(self.sync_mod_index)
+                    .and_then(|choice| (!choice.cloud).then(|| choice.mod_id.clone()));
+                if let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() {
+                    let val = chosen
+                        .as_deref()
+                        .unwrap_or(slot_store::SYNC_MOD_CLOUD)
+                        .to_string();
+                    let key = slot_store::sync_mod_game_key(cart.platform, &cart.stem);
+                    if self.sync_mod_overrides.get(&key).map(String::as_str) != Some(val.as_str()) {
+                        self.sync_mod_overrides.insert(key, val.clone());
+                        if let Some(root) = self.root.as_deref() {
+                            let _ = slot_store::set_sync_mod_game_override(
+                                root,
+                                cart.platform,
+                                &cart.stem,
+                                Some(&val),
+                            );
+                        }
+                    }
+                } else if self.state.sync_mod != chosen {
+                    self.state.sync_mod = chosen;
+                    self.persist();
+                }
+            }
             Action::GbaDown(Btn::B) => {
                 if let Some(picker) = self.sync_picker.take() {
                     self.sync_mod_index = picker.original;
@@ -21174,7 +21314,8 @@ impl App {
     }
 
     fn selected_sync_pick(&self) -> Option<SyncPick> {
-        let choice = self.sync_mods.get(self.sync_mod_index)?;
+        let idx = self.effective_sync_mod_index();
+        let choice = self.sync_mods.get(idx)?;
         if choice.cloud {
             return None;
         }
@@ -23520,15 +23661,23 @@ impl App {
         }
         self.sync_mods = choices;
         if let Some(current) = current {
-            if let Some(index) = self
-                .sync_mods
-                .iter()
-                .position(|choice| choice.name == current.name)
-            {
+            if let Some(index) = self.sync_mods.iter().position(|choice| {
+                if current.cloud {
+                    choice.cloud
+                } else {
+                    !choice.cloud && choice.mod_id == current.mod_id
+                }
+            }) {
                 self.sync_mod_index = index;
             } else {
                 self.sync_mod_index = 0;
             }
+        } else if let Some(saved_id) = self.state.sync_mod.as_deref() {
+            self.sync_mod_index = self
+                .sync_mods
+                .iter()
+                .position(|choice| !choice.cloud && choice.mod_id == saved_id)
+                .unwrap_or(0);
         } else {
             self.sync_mod_index = 0;
         }
