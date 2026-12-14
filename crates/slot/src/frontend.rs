@@ -4818,7 +4818,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
         self.poll_label_check();
-        if !self.session.app().is_gameplay_unobstructed() {
+        // The menu gates the face pass, but the HUD draws inside a running game
+        // too: a toast (save/load, shader, volume) or the volume bar needs its
+        // uploaded face, so keep polling while it is up.
+        if !self.session.app().is_gameplay_unobstructed() || self.session.app().hud_needs_faces() {
             self.poll_ui_faces(compositor);
             self.poll_deferred(compositor);
         }
