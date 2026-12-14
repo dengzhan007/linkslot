@@ -237,6 +237,8 @@ pub struct SlotState {
     pub bgm_mode: BgmPlayMode,
     /// 货架背景音量：`None` = 默认（跟随当前系统音量）；`Some(1..=10)` = 独立音量（10%..=100%，不随系统音量缩放）。
     pub bgm_volume: Option<u8>,
+    /// 上次在货架云存档模块选中的同步 mod ID；`None` 表示内置云存档。
+    pub sync_mod: Option<String>,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -532,9 +534,10 @@ impl Default for SlotState {
             power_hold_off: false,
             gba_bios_intro: true,
             dpad_guard: DpadGuardMode::Off,
-            bgm_enabled: true,
+            bgm_enabled: false,
             bgm_mode: BgmPlayMode::FolderLoop,
             bgm_volume: None,
+            sync_mod: None,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -657,6 +660,11 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         None => text.push_str("bgm_volume=default\n"),
         Some(v) => text.push_str(&format!("bgm_volume={}\n", v.clamp(1, BGM_VOLUME_MAX))),
     }
+    if let Some(mod_id) = &s.sync_mod {
+        if !mod_id.is_empty() {
+            text.push_str(&format!("sync_mod={mod_id}\n"));
+        }
+    }
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -748,6 +756,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut bgm_enabled: Option<bool> = None;
     let mut bgm_mode: Option<BgmPlayMode> = None;
     let mut bgm_volume: Option<Option<u8>> = None;
+    let mut sync_mod: Option<String> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -851,6 +860,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "dpad_guard" => dpad_guard = DpadGuardMode::parse(value),
             "bgm_enabled" => bgm_enabled = flag(value),
             "bgm_mode" => bgm_mode = BgmPlayMode::parse(value),
+            "sync_mod" => sync_mod = Some(value.trim().to_string()).filter(|v| !v.is_empty()),
             "bgm_volume" => {
                 let t = value.trim().to_ascii_lowercase();
                 if t.is_empty() || t == "default" || t == "follow" || t == "auto" || t == "system" {
@@ -989,6 +999,7 @@ fn parse(text: &str) -> Option<SlotState> {
         bgm_enabled: bgm_enabled.unwrap_or(fallback.bgm_enabled),
         bgm_mode: bgm_mode.unwrap_or(fallback.bgm_mode),
         bgm_volume: bgm_volume.unwrap_or(fallback.bgm_volume),
+        sync_mod: sync_mod.or(fallback.sync_mod),
         perf_platform,
     })
 }

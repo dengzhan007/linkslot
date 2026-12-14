@@ -3304,3 +3304,71 @@ dialog.mod-ui-dialog {
 }
 .shot-viewer-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 body.shot-open { overflow: hidden; }
+
+/* Platform-switch SFX card */
+.sfx-profile-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.sfx-profile-row select {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.sfx-custom-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.08);
+}
+.sfx-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.sfx-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.06);
+}
+.sfx-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sfx-row-spec {
+  font-size: 12px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sfx-row select {
+  min-width: 0;
+  width: 100%;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.sfx-row .btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 540px) {
+  .sfx-row {
+    grid-template-columns: 78px minmax(0, 1fr) auto auto;
+  }
+}

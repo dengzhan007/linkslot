@@ -288,6 +288,8 @@ pub struct Frontend {
     neogeo_mask_value_shown: Option<String>,
     bgm_track_value_tex: Option<[(TexId, u32, u32); 2]>,
     bgm_track_value_shown: Option<String>,
+    switch_sfx_value_tex: Option<[(TexId, u32, u32); 2]>,
+    switch_sfx_value_shown: Option<String>,
     bgm_marquee_faces: Option<[slot_ui::UndoFace; 2]>,
     bgm_marquee_since: std::time::Instant,
     bgm_marquee_shift: usize,
@@ -566,6 +568,8 @@ impl Frontend {
             neogeo_mask_value_shown: None,
             bgm_track_value_tex: None,
             bgm_track_value_shown: None,
+            switch_sfx_value_tex: None,
+            switch_sfx_value_shown: None,
             bgm_marquee_faces: None,
             bgm_marquee_since: std::time::Instant::now(),
             bgm_marquee_shift: usize::MAX,
@@ -3429,6 +3433,26 @@ impl Frontend {
                     self.session.app_mut().set_bgm_track_value(Some(pair));
                 }
                 self.bgm_track_value_shown = Some(label);
+            }
+            if matches!(
+                self.session.app().phase(),
+                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF
+            ) {
+                let sfx_label = self.session.app().switch_sfx_display_label();
+                if self.switch_sfx_value_shown.as_deref() != Some(sfx_label.as_str()) {
+                    if let Some(old) = self.switch_sfx_value_tex.take() {
+                        compositor.delete_texture(old[0].0);
+                        compositor.delete_texture(old[1].0);
+                    }
+                    let f0 = quick_value_face(&sfx_label, false);
+                    let f1 = quick_value_face(&sfx_label, true);
+                    let t0 = compositor.create_texture(f0.w, f0.h, &f0.rgba);
+                    let t1 = compositor.create_texture(f1.w, f1.h, &f1.rgba);
+                    let pair = [(t0, f0.w, f0.h), (t1, f1.w, f1.h)];
+                    self.switch_sfx_value_tex = Some(pair);
+                    self.session.app_mut().set_switch_sfx_value(Some(pair));
+                    self.switch_sfx_value_shown = Some(sfx_label);
+                }
             }
             if on_bgm_page {
                 if let (Some(faces), Some(pair)) =

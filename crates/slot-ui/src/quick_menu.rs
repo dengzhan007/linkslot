@@ -276,6 +276,7 @@ pub enum QuickRow {
     DpadGuard,
     /// 货架 → 背景音乐 submenu.
     ShelfBgm,
+    ShelfSwitchSfx,
     /// 货架 → 背景音乐 → 背景音乐开关.
     BgmEnabled,
     /// 货架 → 背景音乐 → 播放模式.
@@ -308,7 +309,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 128] = [
+    pub const ALL: [QuickRow; 129] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -420,6 +421,7 @@ impl QuickRow {
         QuickRow::GbaBiosIntro,
         QuickRow::DpadGuard,
         QuickRow::ShelfBgm,
+        QuickRow::ShelfSwitchSfx,
         QuickRow::BgmEnabled,
         QuickRow::BgmMode,
         QuickRow::BgmVolume,
@@ -480,7 +482,7 @@ impl QuickRow {
     /// discriminants, but no page can select them any more.
     pub const THEMES: &[QuickRow] = &[QuickRow::ThemeWarm];
 
-    pub const SHELF: [QuickRow; 3] = [QuickRow::ShelfLook, QuickRow::ShelfKeys, QuickRow::ShelfBgm];
+    pub const SHELF: [QuickRow; 4] = [QuickRow::ShelfLook, QuickRow::ShelfKeys, QuickRow::ShelfBgm, QuickRow::ShelfSwitchSfx];
 
     pub const SHELF_BGM: [QuickRow; 4] = [
         QuickRow::BgmEnabled,
@@ -673,7 +675,7 @@ impl QuickRow {
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
             | QuickRow::GbaMask | QuickRow::MdMask | QuickRow::ArcadeMask
             | QuickRow::NeogeoMask => &QuickRow::MASKS,
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm => &QuickRow::SHELF,
+            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => &QuickRow::SHELF,
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
@@ -811,7 +813,7 @@ impl QuickRow {
     fn menu_icon(self) -> MenuIcon {
         match self {
             QuickRow::FastForward | QuickRow::ShortcutFastForward => MenuIcon::FastForward,
-            QuickRow::FastForwardSound | QuickRow::ShelfBgm | QuickRow::BgmEnabled | QuickRow::BgmVolume => MenuIcon::Speaker,
+            QuickRow::FastForwardSound | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmEnabled | QuickRow::BgmVolume => MenuIcon::Speaker,
             QuickRow::BgmMode => MenuIcon::Arrows,
             QuickRow::BgmNext => MenuIcon::Next,
             QuickRow::Screen => MenuIcon::Monitor,
@@ -1001,6 +1003,7 @@ impl QuickRow {
             QuickRow::GbaBiosIntro => "device.quick.label.gba_bios_intro",
             QuickRow::DpadGuard => "device.quick.label.dpad_guard",
             QuickRow::ShelfBgm => "device.quick.label.shelf_bgm",
+            QuickRow::ShelfSwitchSfx => "device.quick.label.shelf_switch_sfx",
             QuickRow::BgmEnabled => "device.quick.label.bgm_enabled",
             QuickRow::BgmMode => "device.quick.label.bgm_mode",
             QuickRow::BgmVolume => "device.quick.label.bgm_volume",
@@ -1165,7 +1168,7 @@ impl QuickRow {
             | QuickRow::GbPalettes => Some(QuickRow::DisplayEffects),
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
             | QuickRow::GbaMask | QuickRow::MdMask => Some(QuickRow::Masks),
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm => Some(QuickRow::Shelf),
+            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => Some(QuickRow::Shelf),
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
@@ -1368,6 +1371,7 @@ impl QuickRow {
                     | QuickRow::PowerHoldOff
                     | QuickRow::GbaBiosIntro
                     | QuickRow::DpadGuard
+                    | QuickRow::ShelfSwitchSfx
                     | QuickRow::BgmEnabled
                     | QuickRow::BgmMode
                     | QuickRow::BgmVolume
@@ -1820,6 +1824,7 @@ pub const QUICK_SPLIT: f32 = LEGEND_Y - 2.0;
 /// Face heights for the three type roles on a menu page.  A face must be at
 /// least `1.2 × px` tall or the raster clips the ascenders.
 pub(crate) const TITLE_H: u32 = 36;
+#[allow(dead_code)]
 pub(crate) const META_H: u32 = 18;
 pub(crate) const VALUE_H: u32 = 22;
 
@@ -1900,14 +1905,12 @@ pub fn quick_title_text_face(text: &str) -> UndoFace {
 /// The page name already sits on the left of the header, so the right side is
 /// just a language-neutral position marker.
 pub fn quick_page_meta_face(page: usize, total: usize) -> UndoFace {
-    let total = total.max(1);
-    quick_text_face_at(
-        &format!("{:02} / {:02}", page.min(total - 1) + 1, total),
-        [0x74, 0x74, 0x7C],
-        14.0,
-        12.0,
-        META_H,
-    )
+    let _ = (page, total);
+    UndoFace {
+        rgba: Vec::new(),
+        w: 0,
+        h: 0,
+    }
 }
 
 /// The old menu has no printed row number.
@@ -2080,6 +2083,7 @@ pub struct QuickMenu<'a> {
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     pub bgm_track_value: Option<[(TexId, u32, u32); 2]>,
+    pub switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
     /// indexed by `QuickRow::index()`.
     pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
@@ -2132,15 +2136,6 @@ impl QuickMenu<'_> {
                 chip_h,
             );
         }
-        let (meta_tex, meta_w, meta_h) = faces.page_metas[page];
-        push(
-            out,
-            meta_tex,
-            out_w() as f32 - 32.0 - meta_w as f32,
-            50.0,
-            meta_w,
-            meta_h,
-        );
         let card_x = QUICK_EDGE;
         let card_right = card_x + faces.cards[0].1 as f32;
         let page = self.row.page();
@@ -2187,6 +2182,7 @@ impl QuickMenu<'_> {
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::BgmNext => self.bgm_track_value.map(|v| v[state]),
+                QuickRow::ShelfSwitchSfx => self.switch_sfx_value.map(|v| v[state]),
                 QuickRow::ControlUp
                 | QuickRow::ControlDown
                 | QuickRow::ControlLeft
