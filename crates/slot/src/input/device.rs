@@ -207,6 +207,80 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
+const STICK_PRESS: i32 = 10_000;
+const STICK_RELEASE: i32 = 6_500;
+
+/// Many emulated games are digital-only, so the physical left stick also drives
+/// the D-pad.  A small hysteresis window avoids direction chatter at the edge.
+#[derive(Default)]
+struct StickDpad {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+}
+
+impl StickDpad {
+    fn feed(&mut self, axis: AnalogAxis, value: i16) -> Vec<RawEvent> {
+        let mut out = Vec::new();
+        match axis {
+            AnalogAxis::LeftX => {
+                if value < 0 {
+                    set_dpad(&mut out, &mut self.right, false, Btn::Right);
+                    let active = self.left;
+                    let want = i32::from(value).abs() >= threshold(active);
+                    set_dpad(&mut out, &mut self.left, want, Btn::Left);
+                } else if value > 0 {
+                    set_dpad(&mut out, &mut self.left, false, Btn::Left);
+                    let active = self.right;
+                    let want = i32::from(value) >= threshold(active);
+                    set_dpad(&mut out, &mut self.right, want, Btn::Right);
+                } else {
+                    set_dpad(&mut out, &mut self.left, false, Btn::Left);
+                    set_dpad(&mut out, &mut self.right, false, Btn::Right);
+                }
+            }
+            AnalogAxis::LeftY => {
+                if value < 0 {
+                    set_dpad(&mut out, &mut self.down, false, Btn::Down);
+                    let active = self.up;
+                    let want = i32::from(value).abs() >= threshold(active);
+                    set_dpad(&mut out, &mut self.up, want, Btn::Up);
+                } else if value > 0 {
+                    set_dpad(&mut out, &mut self.up, false, Btn::Up);
+                    let active = self.down;
+                    let want = i32::from(value) >= threshold(active);
+                    set_dpad(&mut out, &mut self.down, want, Btn::Down);
+                } else {
+                    set_dpad(&mut out, &mut self.up, false, Btn::Up);
+                    set_dpad(&mut out, &mut self.down, false, Btn::Down);
+                }
+            }
+            AnalogAxis::RightX | AnalogAxis::RightY => {}
+        }
+        out
+    }
+}
+
+fn threshold(active: bool) -> i32 {
+    if active {
+        STICK_RELEASE
+    } else {
+        STICK_PRESS
+    }
+}
+
+fn set_dpad(out: &mut Vec<RawEvent>, active: &mut bool, want: bool, btn: Btn) {
+    if *active != want {
+        *active = want;
+        out.push(if want {
+            RawEvent::Down(btn)
+        } else {
+            RawEvent::Up(btn)
+        });
+    }
+}
+
 fn read_node(
     node: &Path,
     source: &SourceId,
@@ -220,6 +294,7 @@ fn read_node(
         .unwrap_or_else(|| node.display().to_string());
     let mut hat = Hat::default();
     let mut triggers = Triggers::default();
+    let mut stick_dpad = StickDpad::default();
     let mut file = match File::open(node) {
         Ok(f) => f,
         Err(e) => {
@@ -255,15 +330,11 @@ fn read_node(
             }
             if ev.kind == EV_ABS {
                 if let Some(axis) = analog_axis(ev.code) {
+                    let value = normalize_analog(ev.value, analog_info[axis_ordinal(axis)]);
+                    events.extend(stick_dpad.feed(axis, value));
                     analog.push(SourceEvent::Analog(SourcedAnalog {
                         source: source.clone(),
-                        event: AnalogEvent {
-                            axis,
-                            value: normalize_analog(
-                                ev.value,
-                                analog_info[axis_ordinal(axis)],
-                            ),
-                        },
+                        event: AnalogEvent { axis, value },
                     }));
                     continue;
                 }
@@ -434,5 +505,35 @@ mod tests {
     fn closing_an_unknown_node_is_not_a_disconnect() {
         let mut tracker = SourceTracker::default();
         assert!(!tracker.closed(&SourceId::external("bt:unknown")));
+    }
+
+    #[test]
+    fn the_left_stick_also_drives_the_dpad_with_hysteresis() {
+        let mut stick = StickDpad::default();
+        assert_eq!(
+            stick.feed(AnalogAxis::LeftX, STICK_PRESS as i16),
+            [RawEvent::Down(Btn::Right)]
+        );
+        assert!(stick
+            .feed(AnalogAxis::LeftX, (STICK_RELEASE + 1) as i16)
+            .is_empty());
+        assert_eq!(
+            stick.feed(AnalogAxis::LeftX, -(STICK_PRESS as i16)),
+            [RawEvent::Up(Btn::Right), RawEvent::Down(Btn::Left)]
+        );
+        assert_eq!(
+            stick.feed(AnalogAxis::LeftX, 0),
+            [RawEvent::Up(Btn::Left)]
+        );
+        assert_eq!(
+            stick.feed(AnalogAxis::LeftY, -(STICK_PRESS as i16)),
+            [RawEvent::Down(Btn::Up)]
+        );
+        assert!(stick.feed(AnalogAxis::RightX, 30_000).is_empty());
+        assert!(stick.feed(AnalogAxis::RightY, -30_000).is_empty());
+        assert_eq!(
+            stick.feed(AnalogAxis::LeftY, 0),
+            [RawEvent::Up(Btn::Up)]
+        );
     }
 }
