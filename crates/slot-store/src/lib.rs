@@ -3,6 +3,7 @@ pub mod arcade_link;
 pub mod arcade_titles;
 mod atomic;
 pub mod bindings;
+pub mod box_fronts;
 pub mod cart_color;
 pub mod cart_meta;
 pub mod cart_shell;

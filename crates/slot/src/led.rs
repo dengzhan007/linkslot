@@ -18,9 +18,13 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -899,6 +903,9 @@ fn run_baseos_led_cmd(target: &str, led: AppliedLed) {
 // Real-time 100 Hz Allwinner H700 GPIO software PWM for shelf BGM rhythm LED
 // ---------------------------------------------------------------------------
 
+// The PWM driver below is Unix-only; these two helpers stay under `test` too
+// so the pin-number parsing can still be exercised on a Windows dev host.
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GpioPin {
     phys_base: usize,
@@ -906,6 +913,7 @@ struct GpioPin {
     shift: u32,
 }
 
+#[cfg(any(unix, test))]
 fn parse_baseos_led_status_pin(stdout: &str) -> Option<GpioPin> {
     let mut bank: Option<u32> = None;
     let mut pin: Option<u32> = None;
@@ -939,6 +947,7 @@ fn parse_baseos_led_status_pin(stdout: &str) -> Option<GpioPin> {
     })
 }
 
+#[cfg(unix)]
 fn gamma_duty_us(level: f32) -> u64 {
     let clamped = level.clamp(0.0, 1.0);
     if clamped <= 0.008 {

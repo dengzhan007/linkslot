@@ -409,6 +409,8 @@ fn renames_a_rom_and_moves_its_sidecars() {
     write_file(root, "Info/GBA/OldGame.txt", b"intro");
     write_file(root, "Guides/GBA/OldGame.txt", b"guide");
     write_file(root, "Cheats/GBA/mgba/OldGame.cht", b"cheat");
+    write_file(root, "BoxFronts/GBA/OldGame.png", b"box front");
+    write_file(root, "BoxFronts/GBA/OldGame.webp", b"hand-copied box front");
     let shared = test_support::test_shared(root.to_path_buf());
 
     let response = post(
@@ -428,6 +430,17 @@ fn renames_a_rom_and_moves_its_sidecars() {
     assert!(root.join("Info/GBA/New Game.txt").is_file());
     assert!(root.join("Guides/GBA/New Game.txt").is_file());
     assert!(root.join("Cheats/GBA/mgba/New Game.cht").is_file());
+    assert_eq!(
+        std::fs::read(root.join("BoxFronts/GBA/New Game.png")).unwrap(),
+        b"box front",
+        "the square box front did not follow the rename"
+    );
+    assert_eq!(
+        std::fs::read(root.join("BoxFronts/GBA/New Game.webp")).unwrap(),
+        b"hand-copied box front"
+    );
+    assert!(!root.join("BoxFronts/GBA/OldGame.png").exists());
+    assert!(!root.join("BoxFronts/GBA/OldGame.webp").exists());
 
     let body = body_json(&response);
     assert_eq!(body["stem"], "New Game");
@@ -453,6 +466,8 @@ fn renames_a_rom_and_moves_its_sidecars() {
     );
     assert_eq!(collision.status, 409, "{}", body_text(&collision));
     assert!(root.join("Games/GBA/New Game.gba").is_file());
+    assert!(root.join("BoxFronts/GBA/New Game.png").is_file());
+    assert!(!root.join("BoxFronts/GBA/Taken.png").exists());
 }
 
 #[test]
@@ -4127,6 +4142,137 @@ fn adding_a_cover_to_a_game_without_one_creates_the_label_file() {
         .find(|game| game["rom"] == "Games/GB/Tetris.gb")
         .unwrap();
     assert_eq!(tetris["has_cover"], true);
+}
+
+#[test]
+fn a_box_front_is_separate_from_the_cartridge_cover_and_served_in_its_own_format() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let art = b"hand-copied-square-jpeg".to_vec();
+    write_file(root, "BoxFronts/GBA/宝可梦.jpg", &art);
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+
+    let response = get(&shared, "/api/rom/box-front", &query);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response.content_type, "image/jpeg");
+    assert_eq!(response.body, art);
+    let missing = get(
+        &shared,
+        "/api/rom/box-front",
+        &rom_query("Games/GB/Tetris.gb"),
+    );
+    assert_eq!(missing.status, 404);
+
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let list = games["games"].as_array().unwrap();
+    let pokemon = list
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], true);
+    assert_eq!(pokemon["has_cover"], true, "the cartridge label is still present");
+    assert!(pokemon["box_front"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/rom/box-front?rom="));
+    assert!(pokemon["box_front_mtime"].as_u64().unwrap() > 0);
+    assert!(pokemon["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/rom/cover?rom="));
+    let tetris = list
+        .iter()
+        .find(|game| game["rom"] == "Games/GB/Tetris.gb")
+        .unwrap();
+    assert_eq!(tetris["has_box_front"], false);
+    assert_eq!(tetris["box_front_mtime"], 0);
+
+    // The picture is revalidated with its ETag like the cartridge cover.
+    let etag = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, value)| value.clone())
+        .expect("the box front reply carries no ETag");
+    let mut conditional = request(Method::Get, "/api/rom/box-front", &query);
+    conditional.headers.insert("if-none-match".into(), etag);
+    let not_modified = route(&shared, &conditional);
+    assert_eq!(not_modified.status, 304, "{}", body_text(&not_modified));
+    assert!(not_modified.body.is_empty());
+}
+
+#[test]
+fn uploading_a_box_front_stores_a_square_png_and_removal_keeps_the_label() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    // A hand-copied JPEG is replaced by the canonical PNG after an upload.
+    write_file(root, "BoxFronts/GBA/宝可梦.jpg", b"old hand-copied jpeg");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+    let label = std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap();
+
+    // 8x4 is deliberately not square: the server centre-crops it to 1:1.
+    let upload = png_bytes(8, 4, [10, 20, 30, 255]);
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, false);
+    assert_eq!(response.status, 403);
+    let response = put(&shared, "/api/rom/box-front", &query, b"not a png", true);
+    assert_eq!(response.status, 400);
+    assert!(root.join("BoxFronts/GBA/宝可梦.jpg").is_file());
+    shared.writable.store(false, Ordering::Relaxed);
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, true);
+    assert_eq!(response.status, 409);
+    shared.writable.store(true, Ordering::Relaxed);
+
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let value = response_json(&response);
+    assert_eq!(value["width"], 512);
+    assert_eq!(value["height"], 512);
+    let stored = root.join("BoxFronts/GBA/宝可梦.png");
+    let bytes = std::fs::read(&stored).unwrap();
+    assert_eq!(png_dimensions(&bytes), (512, 512));
+    assert!(!root.join("BoxFronts/GBA/宝可梦.jpg").exists());
+    assert!(shared.library_changed.load(Ordering::Acquire));
+    assert_eq!(
+        std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap(),
+        label,
+        "uploading a box front changed the cartridge label"
+    );
+    let served = get(&shared, "/api/rom/box-front", &query);
+    assert_eq!(served.status, 200);
+    assert_eq!(served.content_type, "image/png");
+    assert_eq!(served.body, bytes);
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let pokemon = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], true);
+
+    // Removal is guarded and leaves the cartridge label alone.
+    let response = post_query(&shared, "/api/rom/box-front/delete", &query, false);
+    assert_eq!(response.status, 403);
+    assert!(stored.is_file());
+    let response = post_query(&shared, "/api/rom/box-front/delete", &query, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["removed"], true);
+    assert!(!stored.exists());
+    assert_eq!(
+        std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap(),
+        label
+    );
+    assert_eq!(get(&shared, "/api/rom/box-front", &query).status, 404);
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let pokemon = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], false);
 }
 
 #[test]

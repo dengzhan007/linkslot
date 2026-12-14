@@ -1337,6 +1337,7 @@ fn fake_faces(a: &mut App) {
             (id(816), 160, 40),
             (id(817), 160, 40),
             (id(818), 160, 40),
+            (id(819), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),

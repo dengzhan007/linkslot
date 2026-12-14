@@ -73,9 +73,11 @@ MGMT_MARK="${AGS_BT_MGMT_MARK:-/run/slot-bt-mgmt-ok}"
 SCAN_WAIT="${AGS_BT_SCAN_WAIT:-15}"
 SCAN_MAX="${AGS_BT_SCAN_MAX:-64}"
 PAIR_WAIT="${AGS_BT_PAIR_WAIT:-8}"
+HIDRAW_SYS="${AGS_HIDRAW_SYS:-/sys/class/hidraw}"
+HIDRAW_DEV="${AGS_HIDRAW_DEV:-/dev}"
 
 case "$SCAN_WAIT" in '' | *[!0-9]*) SCAN_WAIT=15 ;; esac
-case "$SCAN_MAX" in '' | *[!0-9]*) SCAN_MAX=24 ;; esac
+case "$SCAN_MAX" in '' | *[!0-9]*) SCAN_MAX=64 ;; esac
 case "$PAIR_WAIT" in '' | *[!0-9]*) PAIR_WAIT=8 ;; esac
 
 MAC_PATTERN='^\([0-9A-Fa-f][0-9A-Fa-f]:\)\{5\}[0-9A-Fa-f][0-9A-Fa-f]$'
@@ -157,6 +159,33 @@ diag_hid() {
 			;;
 		esac
 	fi
+}
+
+switch_led_solid() {
+	for dir in "$HIDRAW_SYS"/hidraw*; do
+		[ -d "$dir" ] || continue
+		uevent="$dir/device/uevent"
+		[ -f "$uevent" ] || continue
+		grep -qiE 'HID_ID=.*057[Ee].*2009|HID_NAME=Pro Controller' "$uevent" 2>/dev/null || continue
+		raw="$HIDRAW_DEV/$(basename "$dir")"
+		[ -w "$raw" ] || continue
+		packet="/tmp/slot-bt-switch-led.$$"
+		# HID output report 0x01: subcommand 0x30, all four player LEDs solid.
+		printf '\001\000\000\001\100\100\000\001\100\100\060\017' >"$packet" 2>/dev/null || {
+			rm -f "$packet" 2>/dev/null || true
+			continue
+		}
+		dd if=/dev/zero bs=1 count=37 >>"$packet" 2>/dev/null || {
+			rm -f "$packet" 2>/dev/null || true
+			continue
+		}
+		if dd if="$packet" of="$raw" bs=49 count=1 2>/dev/null; then
+			log "switch-led: $raw solid"
+		else
+			log "switch-led: $raw write failed"
+		fi
+		rm -f "$packet" 2>/dev/null || true
+	done
 }
 
 # BLE HID 手柄必须由内核 uhid + BlueZ HOG/input 插件创建 /dev/input 节点。
@@ -795,6 +824,7 @@ do_pair() {
 	btctl trust "$mac" >/dev/null 2>&1 || true
 	log "pair: $mac paired"
 	diag_hid
+	switch_led_solid
 	debug_file "$pair_out" "pair success"
 	rm -f "$pair_out" "/tmp/slot-bt-pair-fallback.$$" 2>/dev/null || true
 	printf 'paired=1\n'
@@ -816,6 +846,8 @@ do_connect() {
 	if btctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
 		log "connect: $mac connected"
 		diag_hid
+		sleep_short
+		switch_led_solid
 		rm -f "$connect_out" 2>/dev/null || true
 		printf 'connected=1\n'
 		return 0
