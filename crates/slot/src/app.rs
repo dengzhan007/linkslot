@@ -455,13 +455,14 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
 
 /// The in-game menu, top to bottom.
 ///
-/// One flat list, eight rows — exactly what `navigation::panel` shows on a page
-/// before it starts asking the player to flip with left/right, so the whole
-/// menu is one screen. The order is the safety rule: the three that only read
-/// (save album, cheats, shortcut list) come first, then linking, then the two
-/// that end the run. Both of those flush the battery save and the resume state
-/// on their way out, so the bottom of the list never costs a lost game — but it
-/// is where a stray press lands, so they sit furthest from the row M opens on.
+/// One flat list, nine rows. A Wide panel shows eight rows per page, so the
+/// last row (退出游戏) lives on the second page there; a square canvas fits all
+/// nine at once. The order is the safety rule: the three that only read (save
+/// album, cheats, shortcut list) come first, then linking, then the rows that
+/// change a runtime setting or end the run. Restart and exit flush the battery
+/// save and the resume state on their way out, so the bottom of the list never
+/// costs a lost game — but it is where a stray press lands, so they sit
+/// furthest from the row M opens on.
 ///
 /// `返回游戏` used to hold the last slot. It is gone: B and M both return and
 /// the panel's own footer says so, so the slot was worth more to these three.
@@ -12701,8 +12702,10 @@ impl App {
         GameMenuRow::ALL.to_vec()
     }
 
-    /// The game menu lists all eight rows on one page; every other utility
-    /// page keeps the six-row paging used by the shelf and link screens.
+    /// The game menu lists nine rows: a Wide panel pages them at eight rows per
+    /// page (退出游戏 sits on the second page), a square canvas fits them on
+    /// one page. Every other utility page keeps the six-row paging used by the
+    /// shelf and link screens.
     /// The M-key in-game menu uses utility kind 0; the same overlay also
     /// carries notices and transfer dialogs, so the frontend needs this
     /// distinction before adding the clock/battery corner.
@@ -12710,7 +12713,8 @@ impl App {
         matches!(self.utility, Some((0, _)))
     }
 
-    pub fn utility_rows_per_page(&self) -> usize {        let base = match self.utility {
+    pub fn utility_rows_per_page(&self) -> usize {
+        let base = match self.utility {
             Some((0, _)) => 8,
             Some((ACHIEVEMENTS_PAGE, _)) => 5,
             _ => 6,

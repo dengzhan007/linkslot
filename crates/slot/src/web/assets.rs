@@ -221,6 +221,32 @@ mod tests {
         assert!(ICON_SVG.contains("<svg"), "icon.svg is not SVG");
     }
 
+    #[test]
+    fn the_game_detail_page_shows_a_separate_square_box_front() {
+        // Box front artwork is its own asset: it must not replace the wide
+        // cartridge-label cover in the detail dialog.
+        for needle in [
+            "id=\"romDialogBoxFront\"",
+            "id=\"romDialogNoBoxFront\"",
+            "id=\"romBoxFrontPick\"",
+            "id=\"romBoxFrontRemove\"",
+            "id=\"romBoxFrontInput\"",
+            "id=\"romDialogCover\"",
+        ] {
+            assert!(INDEX_HTML.contains(needle), "index.html is missing {needle}");
+        }
+        for needle in [
+            "/api/rom/box-front",
+            "function renderRomDialogBoxFront",
+            "function uploadBoxFront",
+            "function removeBoxFront",
+        ] {
+            assert!(APP_JS.contains(needle), "app.js is missing {needle}");
+        }
+        assert!(APP_CSS.contains(".rom-box-front-frame"));
+        assert!(APP_CSS.contains("aspect-ratio: 1 / 1"));
+    }
+
     /// Adding a game is a platform choice in the library page. Every machine
     /// the shelf scans must be selectable there, and the filter must offer it
     /// too, or a freshly uploaded SFC game would be invisible.

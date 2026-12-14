@@ -113,10 +113,12 @@ pub fn export_platform_with_limit(
     }
 
 
-    // ZIP entry name, source path.  The manifest goes first.
+    // ZIP entry name, source path.  The manifest goes first.  Each game's
+    // artwork follows its ROM, so volumes split for a huge platform export
+    // keep the square box art and front faces next to the game they belong to.
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut games = Vec::new();
-    let mut seen_labels = HashSet::new();
+    let mut seen_assets = HashSet::new();
     for rom in &roms {
         let Ok(relative) = rom.strip_prefix(&games_dir) else {
             continue;
@@ -133,39 +135,51 @@ pub fn export_platform_with_limit(
         for extension in ["png", "txt", "mp4"] {
             let dir = root.join(cart_meta::asset_dir(extension)).join(platform.dir_name());
             let asset = dir.join(format!("{stem}.{extension}"));
-            if asset.is_file() && seen_labels.insert(asset.clone()) {
-                files.push((
-                    format!(
-                        "{}/{}/{stem}.{extension}",
-                        cart_meta::asset_dir(extension),
-                        platform.dir_name()
-                    ),
-                    asset,
-                ));
+            if asset.is_file() {
+                let name = format!(
+                    "{}/{}/{stem}.{extension}",
+                    cart_meta::asset_dir(extension),
+                    platform.dir_name()
+                );
+                if seen_assets.insert(name.clone()) {
+                    files.push((name, asset));
+                }
+            }
+        }
+        // The square box front (if this game has one) belongs to the same
+        // game as its label and follows it in the archive and across volumes.
+        for asset in slot_store::box_fronts::existing(root, platform, stem) {
+            let Ok(relative) = asset.strip_prefix(root) else {
+                continue;
+            };
+            let name = relative.to_string_lossy().replace('\\', "/");
+            if seen_assets.insert(name.clone()) {
+                files.push((name, asset));
+            }
+        }
+        // Front faces are part of a game's presentation, not user progress.
+        // Carry every front variant and its editable project for this cart.
+        let fronts_dir = slot_store::fronts::face_dir(root, platform, stem);
+        let mut front_files = Vec::new();
+        walk_files(&fronts_dir, &mut front_files);
+        front_files.sort();
+        for path in front_files {
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(extension.as_str(), "png" | "json") {
+                continue;
+            }
+            if let Ok(relative) = path.strip_prefix(root) {
+                let name = relative.to_string_lossy().replace('\\', "/");
+                if seen_assets.insert(name.clone()) {
+                    files.push((name, path));
+                }
             }
         }
     }
-
-    // Front faces are part of a game's presentation, not user progress.  Carry
-    // the whole platform front folder so selected variants and their editable
-    // projects survive an export/import round trip.
-    let fronts_dir = root.join("linkSlot/Fronts").join(platform.dir_name());
-    let mut front_files = Vec::new();
-    walk_files(&fronts_dir, &mut front_files);
-    for path in front_files {
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !matches!(extension.as_str(), "png" | "json") {
-            continue;
-        }
-        if let Ok(relative) = path.strip_prefix(root) {
-            files.push((relative.to_string_lossy().replace('\\', "/"), path));
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
 
     if let Ok(mut status) = status.lock() {
         status.stage = "计算 ROM SHA-256".to_string();
@@ -369,9 +383,10 @@ fn walk(dir: &Path, platform: Platform, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Export one ROM together with its front faces, cover, intro, video, guide,
-/// cheats and metadata.  Saves and save states stay on the card: a game pack is
-/// a way to move the game, not a backup of someone's progress.
+/// Export one ROM together with its square box front, front faces, cover,
+/// intro, video, guide, cheats and metadata.  Saves and save states stay on the
+/// card: a game pack is a way to move the game, not a backup of someone's
+/// progress.
 ///
 /// The ZIP uses the same collection manifest as a platform export, so the
 /// existing import UI can accept either one.
@@ -534,6 +549,18 @@ pub fn export_game(
                 &mut seen,
                 relative.to_string_lossy().replace('\\', "/"),
                 path,
+            );
+        }
+    }
+
+    // The square box front travels with the game just like its label.
+    for asset in slot_store::box_fronts::existing(root, platform, &cart.stem) {
+        if let Ok(relative) = asset.strip_prefix(root) {
+            add_pack_file(
+                &mut files,
+                &mut seen,
+                relative.to_string_lossy().replace('\\', "/"),
+                asset,
             );
         }
     }
@@ -1092,7 +1119,15 @@ fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
     }
     if !matches!(
         parts[0],
-        "Games" | "Labels" | "Info" | "Cheats" | "Saves" | "States" | "Guides" | "Fronts"
+        "Games"
+            | "Labels"
+            | "Info"
+            | "Cheats"
+            | "Saves"
+            | "States"
+            | "Guides"
+            | "Fronts"
+            | "BoxFronts"
     ) {
         return None;
     }
@@ -1156,6 +1191,11 @@ fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
                 return None;
             }
         }
+        "BoxFronts" => {
+            if parts.len() < 3 || !slot_store::box_fronts::is_supported(&path) {
+                return None;
+            }
+        }
         _ => return None,
     }
     Some(path)
@@ -1179,6 +1219,7 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("Games/GBA/Sub")).unwrap();
         fs::create_dir_all(root.join("Labels/GBA")).unwrap();
+        fs::create_dir_all(root.join("BoxFronts/GBA")).unwrap();
         fs::create_dir_all(root.join("Cheats/GBA/mgba")).unwrap();
         fs::create_dir_all(root.join("Saves/GBA")).unwrap();
         fs::create_dir_all(root.join("States/GBA/mgba/Test")).unwrap();
@@ -1186,6 +1227,7 @@ mod tests {
         fs::create_dir_all(root.join("linkSlot/Fronts/GBA/Test")).unwrap();
         fs::write(root.join("Games/GBA/Sub/Test.gba"), b"rom bytes").unwrap();
         fs::write(root.join("Labels/GBA/Test.png"), b"png bytes").unwrap();
+        fs::write(root.join("BoxFronts/GBA/Test.png"), b"box front bytes").unwrap();
         fs::create_dir_all(root.join("Info/GBA")).unwrap();
         fs::write(root.join("Info/GBA/Test.txt"), "介绍".as_bytes()).unwrap();
         fs::write(root.join("Info/GBA/Test.mp4"), b"video").unwrap();
@@ -1245,6 +1287,17 @@ mod tests {
         assert_eq!(
             fs::read(target.join("Labels/GBA/Test.png")).unwrap(),
             b"png bytes"
+        );
+        assert_eq!(
+            fs::read(target.join("BoxFronts/GBA/Test.png")).unwrap(),
+            b"box front bytes",
+            "the game pack lost its square box front"
+        );
+        assert!(
+            zip_entries(&zip)
+                .iter()
+                .any(|name| name == "BoxFronts/GBA/Test.png"),
+            "the archive does not list the square box front"
         );
         assert_eq!(
             fs::read(target.join("Guides/GBA/Test.epub")).unwrap(),
@@ -1331,6 +1384,10 @@ mod tests {
         assert!(
             !other_root.join("Games/GBA/Sub/Test.gba").exists(),
             "same content under a different path was copied again"
+        );
+        assert!(
+            !other_root.join("BoxFronts/GBA/Test.png").exists(),
+            "a duplicate ROM brought a second copy of its box front"
         );
         assert_eq!(third.lock().unwrap().duplicates, 1);
     }
@@ -1567,10 +1624,12 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("Games/GBA")).unwrap();
         fs::create_dir_all(root.join("Labels/GBA")).unwrap();
+        fs::create_dir_all(root.join("BoxFronts/GBA")).unwrap();
         fs::create_dir_all(root.join("Info/GBA")).unwrap();
         fs::create_dir_all(root.join("linkSlot/Fronts/GBA/Test")).unwrap();
         fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
         fs::write(root.join("Labels/GBA/Test.png"), b"png bytes").unwrap();
+        fs::write(root.join("BoxFronts/GBA/Test.jpg"), b"box jpg").unwrap();
         fs::create_dir_all(root.join("Info/GBA")).unwrap();
         fs::write(root.join("Info/GBA/Test.txt"), "介绍".as_bytes()).unwrap();
         fs::write(root.join("Info/GBA/Test.mp4"), b"video").unwrap();
@@ -1594,6 +1653,11 @@ mod tests {
             b"png bytes"
         );
         assert_eq!(
+            fs::read(target.join("BoxFronts/GBA/Test.jpg")).unwrap(),
+            b"box jpg",
+            "the platform pack lost its hand-copied JPEG box front"
+        );
+        assert_eq!(
             fs::read_to_string(target.join("Info/GBA/Test.txt")).unwrap(),
             "介绍"
         );
@@ -1605,5 +1669,53 @@ mod tests {
             fs::read(target.join("linkSlot/Fronts/GBA/Test/front.png")).unwrap(),
             b"front"
         );
+    }
+
+    #[test]
+    fn a_split_platform_export_keeps_each_box_front_with_its_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::create_dir_all(root.join("BoxFronts/GBA")).unwrap();
+        for (stem, rom, art) in [
+            ("One", b"rom-one-01".as_slice(), b"box-one-1".as_slice()),
+            ("Two", b"rom-two-02".as_slice(), b"box-two-2".as_slice()),
+            ("Three", b"rom-three3".as_slice(), b"box-three".as_slice()),
+        ] {
+            fs::write(root.join(format!("Games/GBA/{stem}.gba")), rom).unwrap();
+            fs::write(root.join(format!("BoxFronts/GBA/{stem}.png")), art).unwrap();
+        }
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Each ROM (10 bytes) + its box front (9 bytes) fits one volume; the
+        // next game does not, so a correct export emits one game per volume.
+        export_platform_with_limit(root, Platform::Gba, &status, &cancel, 20).unwrap();
+        let files = status.lock().unwrap().files.clone();
+        assert_eq!(files.len(), 3, "{files:?}");
+
+        for relative in files {
+            let source = root.join(&relative);
+            let imported = tempfile::tempdir().unwrap();
+            let target = imported.path();
+            import_zip(target, &source, true, &status, &cancel).unwrap();
+            let present: Vec<&str> = ["One", "Two", "Three"]
+                .into_iter()
+                .filter(|stem| target.join(format!("Games/GBA/{stem}.gba")).is_file())
+                .collect();
+            assert_eq!(present.len(), 1, "{relative} carried {present:?}");
+            let stem = present[0];
+            assert!(
+                target.join(format!("BoxFronts/GBA/{stem}.png")).is_file(),
+                "{relative} lost the box front of {stem}"
+            );
+            for other in ["One", "Two", "Three"] {
+                if other != stem {
+                    assert!(
+                        !target.join(format!("BoxFronts/GBA/{other}.png")).exists(),
+                        "{relative} carried the box front of another game"
+                    );
+                }
+            }
+        }
     }
 }

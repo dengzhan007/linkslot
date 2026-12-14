@@ -246,7 +246,9 @@ mod tests {
     fn run_imports_into_the_dropped_folder_and_deletes_the_pack() {
         let source = tempfile::tempdir().unwrap();
         fs::create_dir_all(source.path().join("Games/GBA")).unwrap();
+        fs::create_dir_all(source.path().join("BoxFronts/GBA")).unwrap();
         fs::write(source.path().join("Games/GBA/Test.gba"), b"rom").unwrap();
+        fs::write(source.path().join("BoxFronts/GBA/Test.png"), b"box front").unwrap();
         let status = Arc::new(Mutex::new(collection::Status::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let zip = collection::export_game(
@@ -268,9 +270,15 @@ mod tests {
         let report = run(card.path(), &packs, &status, &cancel);
         assert_eq!(report.total, 1);
         assert_eq!(report.deleted, 1);
-        assert_eq!(report.imported, 1);
+        // One ROM plus its square box front.
+        assert_eq!(report.imported, 2);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         assert!(card.path().join("Games/GBA/动作游戏/Test.gba").is_file());
+        assert_eq!(
+            fs::read(card.path().join("BoxFronts/GBA/Test.png")).unwrap(),
+            b"box front",
+            "the dropped pack lost its box front"
+        );
         assert!(!pack.exists(), "the source pack was not deleted");
         assert!(!card.path().join(IMPORT_DIR).join("GBA").exists());
     }

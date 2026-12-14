@@ -70,6 +70,8 @@
     coverY: 0,
     coverPointer: null,
     coverBusy: false,
+    // ROM path whose box front is being uploaded or removed right now.
+    boxFrontBusyRom: null,
     upload: null,
     scanBusy: false,
     formFilled: false,
@@ -239,6 +241,22 @@
       (url.indexOf('?') >= 0 ? '&' : '?') +
       't=' +
       encodeURIComponent(String(game.mtime || 0))
+    );
+  }
+
+  /// The square box-front URL.  Its file mtime busts the cache after a
+  /// replacement while the endpoint's ETag still allows a cheap 304.
+  function romBoxFrontUrl(game) {
+    if (!game || !game.has_box_front) return '';
+    var url = String(
+      game.box_front || '/api/rom/box-front?rom=' + encodePath(game.rom)
+    );
+    var stamp = game.box_front_mtime || game.mtime || 0;
+    return (
+      url +
+      (url.indexOf('?') >= 0 ? '&' : '?') +
+      't=' +
+      encodeURIComponent(String(stamp))
     );
   }
 
@@ -1503,6 +1521,16 @@
     if (syncClock) syncClock.disabled = !writable;
     var romCover = $('romReplaceCover');
     if (romCover) romCover.disabled = !writable;
+    var boxFrontBusy = !!(
+      state.selectedRom && state.boxFrontBusyRom === state.selectedRom.rom
+    );
+    var boxFrontPick = $('romBoxFrontPick');
+    if (boxFrontPick) boxFrontPick.disabled = !writable || boxFrontBusy;
+    var boxFrontRemove = $('romBoxFrontRemove');
+    if (boxFrontRemove) {
+      boxFrontRemove.disabled =
+        !writable || boxFrontBusy || !(state.selectedRom && state.selectedRom.has_box_front);
+    }
     var introPick = $('romIntroPick');
     if (introPick) introPick.disabled = !writable;
     var videoPick = $('romVideoPick');
@@ -1831,6 +1859,179 @@
       empty.hidden = false;
       image.removeAttribute('src');
     }
+  }
+
+  function renderRomDialogBoxFront(game) {
+    var image = $('romDialogBoxFront');
+    var empty = $('romDialogNoBoxFront');
+    if (!image || !empty) return;
+    var has = !!(game && game.has_box_front);
+    var busy = !!(game && state.boxFrontBusyRom === game.rom);
+    var pick = $('romBoxFrontPick');
+    if (pick) {
+      pick.textContent = busy
+        ? t('web.rom.boxFrontUploading')
+        : t(has ? 'web.rom.boxFrontReplace' : 'web.rom.boxFrontUpload');
+      pick.disabled = !isWritable() || busy;
+    }
+    var remove = $('romBoxFrontRemove');
+    if (remove) {
+      remove.hidden = !has;
+      remove.disabled = !isWritable() || busy;
+    }
+    // Only the picture belonging to the currently open game may flip the
+    // placeholder; a late load from the previously viewed game is ignored.
+    image.onload = function () {
+      if (state.selectedRom !== game || !game.has_box_front) return;
+      image.hidden = false;
+      empty.hidden = true;
+    };
+    image.onerror = function () {
+      if (state.selectedRom !== game) return;
+      image.hidden = true;
+      empty.hidden = false;
+    };
+    if (has) {
+      var url = romBoxFrontUrl(game);
+      if (image.getAttribute('src') !== url) {
+        // Keep the placeholder up until the square picture has loaded.
+        image.hidden = true;
+        empty.hidden = false;
+        image.setAttribute('src', url);
+      }
+    } else {
+      image.hidden = true;
+      empty.hidden = false;
+      image.removeAttribute('src');
+    }
+  }
+
+  var BOX_FRONT_SIZE = 512;
+
+  /// Centre-crop the chosen picture to a square and encode it as PNG.  The
+  /// browser's decoder accepts PNG / JPEG / WebP (and anything else the
+  /// browser can draw); the server then stores the fixed 512x512 square PNG.
+  function boxFrontImageBlob(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var image = new Image();
+      image.onload = function () {
+        try {
+          var width = image.naturalWidth || image.width;
+          var height = image.naturalHeight || image.height;
+          if (!width || !height) throw new Error(t('web.rom.boxFrontUnreadable'));
+          var side = Math.min(width, height);
+          var canvas = document.createElement('canvas');
+          canvas.width = BOX_FRONT_SIZE;
+          canvas.height = BOX_FRONT_SIZE;
+          var ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error(t('web.rom.boxFrontUploadFailed'));
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(
+            image,
+            Math.floor((width - side) / 2),
+            Math.floor((height - side) / 2),
+            side,
+            side,
+            0,
+            0,
+            BOX_FRONT_SIZE,
+            BOX_FRONT_SIZE
+          );
+          URL.revokeObjectURL(url);
+          canvas.toBlob(function (blob) {
+            if (blob) resolve(blob);
+            else reject(new Error(t('web.rom.boxFrontUploadFailed')));
+          }, 'image/png');
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          reject(error);
+        }
+      };
+      image.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error(t('web.rom.boxFrontUnreadable')));
+      };
+      image.src = url;
+    });
+  }
+
+  function uploadBoxFront(game, file) {
+    if (!game || !file || !state.selectedRom) return;
+    if (!isWritable()) {
+      toast(t('web.rom.boxFrontReadonly'), 'warn');
+      return;
+    }
+    if (state.boxFrontBusyRom === game.rom) return;
+    if (file.size > 16 * 1024 * 1024) {
+      toast(t('web.rom.boxFrontTooLarge'), 'error', 5000);
+      return;
+    }
+    state.boxFrontBusyRom = game.rom;
+    if (state.selectedRom === game) renderRomDialogBoxFront(game);
+    applyWritable();
+    boxFrontImageBlob(file)
+      .then(function (blob) {
+        return putBinary(
+          '/api/rom/box-front?rom=' + encodePath(game.rom),
+          blob,
+          'image/png'
+        );
+      })
+      .then(function (data) {
+        game.has_box_front = true;
+        if (data && data.url) game.box_front = data.url;
+        // Date.now() also separates two replacements inside the same second.
+        game.box_front_mtime = Date.now();
+        if (state.selectedRom === game) {
+          renderRomDialogBoxFront(game);
+          toast(t('web.rom.boxFrontSaved'), 'ok');
+        }
+      })
+      .catch(function (error) {
+        if (state.selectedRom === game) {
+          showError(error, t('web.rom.boxFrontUploadFailed'));
+        }
+      })
+      .then(function () {
+        if (state.boxFrontBusyRom === game.rom) state.boxFrontBusyRom = null;
+        if (state.selectedRom === game) renderRomDialogBoxFront(game);
+        applyWritable();
+      });
+  }
+
+  function removeBoxFront() {
+    var game = state.selectedRom;
+    if (!game || !game.has_box_front) return;
+    if (!isWritable()) {
+      toast(t('web.rom.boxFrontReadonly'), 'warn');
+      return;
+    }
+    if (state.boxFrontBusyRom === game.rom) return;
+    if (!window.confirm(t('web.rom.boxFrontRemoveConfirm'))) return;
+    state.boxFrontBusyRom = game.rom;
+    renderRomDialogBoxFront(game);
+    applyWritable();
+    apiWrite('/api/rom/box-front/delete?rom=' + encodePath(game.rom), {}, 'POST')
+      .then(function () {
+        game.has_box_front = false;
+        game.box_front_mtime = 0;
+        if (state.selectedRom === game) {
+          renderRomDialogBoxFront(game);
+          toast(t('web.rom.boxFrontRemoved'), 'ok');
+        }
+      })
+      .catch(function (error) {
+        if (state.selectedRom === game) {
+          showError(error, t('web.rom.boxFrontRemoveFailed'));
+        }
+      })
+      .then(function () {
+        if (state.boxFrontBusyRom === game.rom) state.boxFrontBusyRom = null;
+        if (state.selectedRom === game) renderRomDialogBoxFront(game);
+        applyWritable();
+      });
   }
 
   function clearRomAchievements() {
@@ -6264,6 +6465,7 @@
     var guideInput = $('romGuidePath');
     if (guideInput) guideInput.value = game.guide || '';
     renderRomDialogCover(game);
+    renderRomDialogBoxFront(game);
     renderRomAssets(game);
     loadRomAchievements(game);
     applyWritable();
@@ -6892,6 +7094,34 @@
     var romGuideInput = $('romGuideInput');
     if (romGuideInput) romGuideInput.addEventListener('change', uploadRomGuide);
     $('romReplaceCover').addEventListener('click', openCoverEditor);
+    var boxFrontPick = $('romBoxFrontPick');
+    if (boxFrontPick) {
+      boxFrontPick.addEventListener('click', function () {
+        var game = state.selectedRom;
+        if (!game) return;
+        if (!isWritable()) {
+          toast(t('web.rom.boxFrontReadonly'), 'warn');
+          return;
+        }
+        if (state.boxFrontBusyRom === game.rom) return;
+        var input = $('romBoxFrontInput');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var boxFrontInput = $('romBoxFrontInput');
+    if (boxFrontInput) {
+      boxFrontInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        var game = state.selectedRom;
+        if (game && file) uploadBoxFront(game, file);
+      });
+    }
+    var boxFrontRemove = $('romBoxFrontRemove');
+    if (boxFrontRemove) boxFrontRemove.addEventListener('click', removeBoxFront);
     $('romReplaceRom').addEventListener('click', chooseRomFile);
     var rename = $('romRename');
     if (rename) rename.addEventListener('click', renameSelectedRom);
