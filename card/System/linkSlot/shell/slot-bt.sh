@@ -71,7 +71,7 @@ LOG_MAX=1048576
 MGMT_MARK="${AGS_BT_MGMT_MARK:-/run/slot-bt-mgmt-ok}"
 
 SCAN_WAIT="${AGS_BT_SCAN_WAIT:-15}"
-SCAN_MAX="${AGS_BT_SCAN_MAX:-24}"
+SCAN_MAX="${AGS_BT_SCAN_MAX:-64}"
 PAIR_WAIT="${AGS_BT_PAIR_WAIT:-8}"
 
 case "$SCAN_WAIT" in '' | *[!0-9]*) SCAN_WAIT=15 ;; esac
@@ -470,9 +470,11 @@ device_kind() {
 	input-gaming* | input-joystick* | input-gamepad*) printf 'pad'; return 0 ;;
 	esac
 	class=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*Class:[[:space:]]*//p' | head -n 1)
+	class=${class#0x}
+	class=$(printf '%s' "$class" | sed 's/^0*//')
 	case "$class" in
-	0x24* | 0x04*) printf 'audio'; return 0 ;;
-	0x25* | 0x05*) printf 'pad'; return 0 ;;
+	24* | 04*) printf 'audio'; return 0 ;;
+	25* | 05*) printf 'pad'; return 0 ;;
 	esac
 	printf 'other'
 }
@@ -679,7 +681,7 @@ do_scan() {
 	debug "scan: rc=$rc lines=$(wc -l <"$tmp" 2>/dev/null || echo 0)"
 	debug_file "$tmp" "scan raw"
 	count=0
-	grep '^Device ' "$tmp" 2>/dev/null | while IFS= read -r line; do
+	grep '^Device ' "$tmp" 2>/dev/null | awk '!seen[$2]++' | while IFS= read -r line; do
 		rest=${line#Device }
 		mac=${rest%% *}
 		name=${rest#* }
