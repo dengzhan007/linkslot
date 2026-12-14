@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.6（2026-12-14 构建）
+- **展柜壁纸编进二进制**：默认机柜壁纸改为 `include_bytes` 编进 `slot-ui`，启动时按当前画布现排——墙板格栅保比例、墙面与板面分别拉伸到板沿，720×480 与 640×480 逐像素不变，720×720 / 4:3 高画布不再靠 cover 裁切；板沿与卡带脚线共用 `shelf::cart_line(CART_H)+17`；Fast-Resume 预烘焙路径与 `upload_wallpaper` 都补了内置图回退，旧卡上残留的 `default-cabinet.png` 会被跳过，`card/Wallpapers` 目录仍留给用户放自定义图。
+- **Fast-Resume 直接进游戏后 HUD 恢复**：开机直接进游戏时 UI 贴图原本推迟到「打开菜单」才补，导致 toast（存/读档、着色器）和音量/亮度条完全不显示；现在这些贴图在快速恢复路径上正常上传并绘制。
+- **蓝牙扫描更稳**：扫描结果噪声较大时，晚到的控制器不再被丢弃。
+- **修复**：`SELECT+X` 截图补进出厂和弦表；长按 B 的简介页沿用货架底图。
+
 ## v1.3.5（2026-12-14 构建）
 - **整屏截图 + Web 截图页**：「SELECT + X」截下合成后的整屏（遮罩、边框、护眼增益都在），在 `end_frame` 之后、`swap` 之前读默认帧缓冲，编码与写卡交给独立的 `slot-shot` 线程；卡上新增公共目录 `Screenshots/<机种>/<游戏>/<时间戳>.png`，半尺寸缩略图写进 `linkSlot/Metadata/shots`；Web 新增「截图」tab（按游戏分组、大图翻页、下载、删除），接口 `/api/shots`、`/api/shots/file`、`/api/shots/thumb`、`/api/shots/delete`；快捷键表、改键页与游戏内帮助各加一行。
 - **内置模拟摇杆节点**：RG34XXSP / RG CubeXX 等机型会把内置摇杆暴露成独立 evdev 节点（只有 `ABS_X/Y` 或 `ABS_RX/RY`、没有面键位），现在会自动识别并打开该节点，同时排除触摸屏与体感传感器。
