@@ -43,17 +43,17 @@ pub const TARGET_KEYS: &[(&str, &str)] = &[
 
 /// Built-in sound specs selectable in custom schemes.
 pub const BUILTIN_SOUNDS: &[(&str, &str)] = &[
-    ("builtin:mechanical", "机械滑轨轻咔哒（方案1）"),
-    ("builtin:gba", "GBA · DirectSound 晶莹泛音"),
+    ("builtin:mechanical", "实体卡槽双段咔哒（方案1）"),
+    ("builtin:gba", "GBA · 32位晶莹竖琴流光"),
     ("builtin:gb", "GB · DMG 经典方波叮咚"),
-    ("builtin:gbc", "GBC · 双脉冲多彩短琶音"),
-    ("builtin:fc", "FC · 2A03 25%脉冲双音"),
-    ("builtin:sfc", "SFC · SPC700 温暖竖琴钟"),
-    ("builtin:md", "MD · YM2612 经典FM拨弦"),
-    ("builtin:arcade", "街机 · 微动开关+投币音"),
-    ("builtin:neogeo", "Neo Geo · YM2610 重拍FM和弦"),
-    ("builtin:recents", "最近游玩 · 轻木琴双点"),
-    ("builtin:favorites", "收藏 · 暖金铃声"),
+    ("builtin:gbc", "GBC · 灵动滑音气泡闪音"),
+    ("builtin:fc", "FC · 8位2A03极速四连跳音"),
+    ("builtin:sfc", "SFC · SPC700 温暖弦乐柔铺"),
+    ("builtin:md", "MD · YM2612 金属FM Slap重音"),
+    ("builtin:arcade", "街机 · 微动开关+金属投币声"),
+    ("builtin:neogeo", "Neo Geo · 鼓点重击+铜管和弦"),
+    ("builtin:recents", "最近游玩 · 轻质翻卡双点"),
+    ("builtin:favorites", "收藏 · 八音盒清脆星铃"),
     ("none", "静音（关闭此项音效）"),
 ];
 
@@ -666,13 +666,16 @@ fn normalize_to_i16(mut buf: Vec<f32>, target_peak: f32) -> Vec<i16> {
     if buf.is_empty() {
         return Vec::new();
     }
-    // 2 ms anti-click fade in/out.
-    let edge = (SWITCH_SFX_HZ as usize * 2 / 1000).min(buf.len() / 2);
-    for i in 0..edge {
-        let t = i as f32 / edge.max(1) as f32;
-        buf[i] *= t;
-        let tail_idx = buf.len() - 1 - i;
-        buf[tail_idx] *= t;
+    // Ultra-short 0.25 ms fade-in preserves crisp mechanical click transients;
+    // 2.5 ms tail fade-out prevents end clicks.
+    let head = (SWITCH_SFX_HZ as usize / 4000).min(buf.len() / 4);
+    for i in 0..head {
+        buf[i] *= i as f32 / head.max(1) as f32;
+    }
+    let tail = (SWITCH_SFX_HZ as usize * 25 / 10000).min(buf.len() / 2);
+    for i in 0..tail {
+        let idx = buf.len() - 1 - i;
+        buf[idx] *= i as f32 / tail.max(1) as f32;
     }
     let peak = buf.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     if peak > 1e-6 {
@@ -686,135 +689,151 @@ fn normalize_to_i16(mut buf: Vec<f32>, target_peak: f32) -> Vec<i16> {
         .collect()
 }
 
-/// Scheme 1: Damped woody cartridge-cabinet sliding rail detent (~78 ms).
+/// Scheme 1: Crisp physical ABS/cartridge-rail mechanical "ka-da" double detent (~65 ms).
+/// High-mid transient energy (~3.5-4.5 kHz) matched to `insert.pcm`/`eject.pcm`,
+/// with zero low-frequency sine sweep (so it never sounds like a cork pop).
 fn synth_mechanical() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.080) as usize;
+    let n = (sr * 0.068) as usize;
     let mut rng = Noise::new(0x5107_CA81);
 
-    // Layer 1: subtle rail brush (0..26ms) leading into detent click at 16ms.
-    let mut brush = vec![0.0f32; n];
-    for (i, s) in brush.iter_mut().enumerate() {
+    // Click 1 ("咔", t = 2 ms): crisp latch release snap
+    let mut click1 = vec![0.0f32; n];
+    // Click 2 ("哒", t = 23 ms): tighter higher-pitched seating detent
+    let mut click2 = vec![0.0f32; n];
+    for i in 0..n {
         let t = i as f32 / sr;
-        if t < 0.030 {
-            let env = (t / 0.010).min(1.0) * (-((t - 0.014).max(0.0)) / 0.008).exp();
-            *s = rng.next() * env * 0.22;
+        let t1 = t - 0.002;
+        if t1 >= 0.0 && t1 < 0.012 {
+            let env = (-t1 / 0.0014).exp();
+            click1[i] = rng.next() * env;
+        }
+        let t2 = t - 0.023;
+        if t2 >= 0.0 && t2 < 0.010 {
+            let env = (-t2 / 0.0011).exp();
+            click2[i] = rng.next() * env;
         }
     }
-    lowpass(&mut brush, 950.0);
-    highpass(&mut brush, 240.0);
+    // Band-pass clicks into crisp plastic/switch region (1.8 - 6.2 kHz).
+    highpass(&mut click1, 1800.0);
+    lowpass(&mut click1, 5800.0);
+    highpass(&mut click2, 2400.0);
+    lowpass(&mut click2, 6500.0);
 
-    // Layer 2: crisp mechanical latch click at t = 14 ms.
-    let mut click = vec![0.0f32; n];
-    for (i, s) in click.iter_mut().enumerate() {
-        let t = i as f32 / sr - 0.014;
-        if t >= 0.0 && t < 0.014 {
-            let env = (-t / 0.0024).exp();
-            *s = rng.next() * env * 0.85;
-        }
-    }
-    lowpass(&mut click, 3400.0);
-    highpass(&mut click, 900.0);
-
-    // Layer 3: warm wooden cabinet body resonance at t = 14 ms.
+    // Tight damped ABS shell modal resonances (ultra-short 1.5-3.2 ms decay, no sweep).
     let mut out = vec![0.0f32; n];
     for i in 0..n {
-        let t = i as f32 / sr - 0.014;
-        let wood = if t >= 0.0 {
-            let f1 = 215.0 + 45.0 * (-t / 0.004).exp();
-            let f2 = 490.0;
-            let e1 = (-t / 0.015).exp();
-            let e2 = (-t / 0.007).exp();
-            0.72 * (TAU * f1 * t).sin() * e1 + 0.34 * (TAU * f2 * t).sin() * e2
-        } else {
-            0.0
-        };
-        out[i] = brush[i] + click[i] + wood;
+        let t = i as f32 / sr;
+        let mut body = 0.0f32;
+        let t1 = t - 0.002;
+        if t1 >= 0.0 && t1 < 0.016 {
+            body += 0.42 * (TAU * 1550.0 * t1).sin() * (-t1 / 0.0026).exp()
+                + 0.30 * (TAU * 3250.0 * t1).sin() * (-t1 / 0.0015).exp()
+                + 0.16 * (TAU * 620.0 * t1).sin() * (-t1 / 0.0032).exp();
+        }
+        let t2 = t - 0.023;
+        if t2 >= 0.0 && t2 < 0.014 {
+            body += 0.34 * (TAU * 2050.0 * t2).sin() * (-t2 / 0.0022).exp()
+                + 0.28 * (TAU * 4150.0 * t2).sin() * (-t2 / 0.0012).exp();
+        }
+        out[i] = click1[i] * 1.45 + click2[i] * 1.05 + body;
     }
     out
 }
 
-/// FC / NES (Ricoh 2A03): crisp 25% pulse-wave rising fifth (E5 -> B5).
+/// FC / NES (Ricoh 2A03): raw nasal 12.5% pulse-wave rapid 4-step 8-bit arpeggio blip.
 fn synth_fc() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.125) as usize;
+    let step = 0.022f32; // snappy 8-bit frame-stepped cadence
+    let n = (sr * 0.120) as usize;
+    let notes = [392.00f32, 587.33, 783.99, 987.77]; // G4 -> D5 -> G5 -> B5
     let mut out = vec![0.0f32; n];
     let mut phase = 0.0f32;
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
-        let (freq, env) = if t < 0.042 {
-            let e = (t / 0.002).min(1.0) * (-t / 0.038).exp();
-            (659.25, e * 0.85) // E5
+        let idx = ((t / step) as usize).min(notes.len() - 1);
+        let dt = t - idx as f32 * step;
+        let env = if idx < 3 {
+            if dt < step * 0.85 { 0.82 } else { 0.0 }
         } else {
-            let dt = t - 0.042;
-            let e = (dt / 0.002).min(1.0) * (-dt / 0.042).exp();
-            (987.77, e) // B5
+            (-dt / 0.028).exp() * 0.95
         };
-        phase += freq / sr;
-        *s = pulse_wave(phase, 0.25) * env;
+        phase += notes[idx] / sr;
+        // 12.5% thin nasal NES pulse + slight triangle sub-octave for classic 2A03 bite
+        *s = (0.82 * pulse_wave(phase, 0.125) + 0.18 * triangle_wave(phase * 0.5)) * env;
     }
-    lowpass(&mut out, 3800.0);
+    lowpass(&mut out, 6500.0);
     out
 }
 
-/// Game Boy DMG (Sharp LR35902): classic warm 50% square-wave octave chime (C6 -> C7).
+/// Game Boy DMG (Sharp LR35902): iconic pure 50% square-wave "ba-DING!" octave chime
+/// with crisp short first note and clean glassy sustain on the high second note.
 fn synth_gb() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.145) as usize;
+    let n = (sr * 0.210) as usize;
     let mut out = vec![0.0f32; n];
     let mut phase = 0.0f32;
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
-        let (freq, env) = if t < 0.038 {
-            let e = (t / 0.002).min(1.0) * (-t / 0.035).exp();
-            (1046.50, e * 0.80) // C6
+        let (freq, env) = if t < 0.044 {
+            // Crisp B5
+            let e = if t < 0.040 { 0.78 } else { 0.0 };
+            (987.77, e)
         } else {
-            let dt = t - 0.038;
-            let e = (dt / 0.002).min(1.0) * (-dt / 0.052).exp();
-            (2093.00, e * 0.90) // C7
+            // Iconic ringing B6 octave sustain
+            let dt = t - 0.044;
+            let e = (dt / 0.001).min(1.0) * (-dt / 0.075).exp();
+            (1975.53, e * 0.95)
         };
         phase += freq / sr;
         *s = pulse_wave(phase, 0.50) * env;
     }
-    lowpass(&mut out, 3400.0);
+    lowpass(&mut out, 4800.0);
     out
 }
 
-/// Game Boy Color: bright dual-pulse rising triad (G5 -> B5 -> D6).
+/// Game Boy Color: playful bubbly upward pitch-bend chirp + crisp high sparkle.
 fn synth_gbc() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.140) as usize;
+    let n = (sr * 0.135) as usize;
     let mut out = vec![0.0f32; n];
-    let mut p1 = 0.0f32;
-    let mut p2 = 0.0f32;
+    let mut phase = 0.0f32;
+    let mut p_spark = 0.0f32;
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
-        let (freq, dt, decay) = if t < 0.034 {
-            (783.99, t, 0.030) // G5
-        } else if t < 0.068 {
-            (987.77, t - 0.034, 0.030) // B5
-        } else {
-            (1174.66, t - 0.068, 0.044) // D6
-        };
-        let env = (dt / 0.002).min(1.0) * (-dt / decay).exp();
-        p1 += freq / sr;
-        p2 += (freq * 1.5) / sr;
-        *s = (0.72 * pulse_wave(p1, 0.50) + 0.28 * pulse_wave(p2, 0.25)) * env;
+        let mut v = 0.0f32;
+        if t < 0.062 {
+            // Smooth exponential upward chirp: 460 Hz -> 1580 Hz
+            let u = t / 0.062;
+            let freq = 460.0 * (1580.0 / 460.0_f32).powf(u);
+            phase += freq / sr;
+            let env = (t / 0.003).min(1.0) * (1.0 - u * 0.35);
+            v += (0.55 * triangle_wave(phase) + 0.45 * pulse_wave(phase, 0.25)) * env * 0.82;
+        }
+        if t >= 0.054 {
+            let dt = t - 0.054;
+            p_spark += 1760.0 / sr; // A6 bright twinkle
+            let env = (dt / 0.0015).min(1.0) * (-dt / 0.032).exp();
+            v += (0.70 * (TAU * p_spark).sin() + 0.30 * pulse_wave(p_spark, 0.50)) * env * 0.90;
+        }
+        *s = v;
     }
-    lowpass(&mut out, 3600.0);
+    lowpass(&mut out, 5200.0);
     out
 }
 
-/// Game Boy Advance (DirectSound 16-bit): shimmering major-9th crystal pluck.
+/// Game Boy Advance (32-bit DirectSound): glossy 5-note crystalline harp glissando
+/// with detuned chorus shimmer.
 fn synth_gba() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.155) as usize;
+    let n = (sr * 0.210) as usize;
     let mut out = vec![0.0f32; n];
     let notes = [
-        (587.33f32, 0.000f32, 0.060f32, 0.70f32),  // D5
-        (880.00, 0.016, 0.060, 0.75),              // A5
-        (1318.51, 0.032, 0.065, 0.85),             // E6
-        (1479.98, 0.048, 0.068, 0.70),             // F#6
+        (587.33f32, 0.000f32, 0.075f32, 0.55f32), // D5
+        (739.99, 0.014, 0.075, 0.62),             // F#5
+        (880.00, 0.028, 0.080, 0.72),             // A5
+        (1174.66, 0.042, 0.090, 0.85),            // D6
+        (1760.00, 0.056, 0.095, 0.75),            // A6
     ];
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
@@ -823,168 +842,201 @@ fn synth_gba() -> Vec<f32> {
             if t >= start {
                 let dt = t - start;
                 let env = (dt / 0.003).min(1.0) * (-dt / decay).exp();
-                let body = 0.70 * (TAU * freq * dt).sin()
-                    + 0.22 * triangle_wave(freq * dt)
-                    + 0.12 * (TAU * freq * 2.0 * dt).sin() * (-dt / 0.025).exp();
-                acc += body * env * amp;
-            }
-        }
-        *s = acc;
-    }
-    lowpass(&mut out, 5200.0);
-    out
-}
-
-/// Super Famicom / SNES (Sony SPC700): warm Gaussian-filtered harp/bell triad.
-fn synth_sfc() -> Vec<f32> {
-    let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.160) as usize;
-    let mut out = vec![0.0f32; n];
-    let notes = [
-        (523.25f32, 0.000f32, 0.070f32, 0.75f32), // C5
-        (783.99, 0.022, 0.068, 0.85),             // G5
-        (1174.66, 0.044, 0.070, 0.90),            // D6
-    ];
-    for (i, s) in out.iter_mut().enumerate() {
-        let t = i as f32 / sr;
-        let mut acc = 0.0f32;
-        for &(freq, start, decay, amp) in &notes {
-            if t >= start {
-                let dt = t - start;
-                let env = (dt / 0.005).min(1.0) * (-dt / decay).exp();
-                // Warm bell-harp harmonic blend.
-                let w = 0.65 * (TAU * freq * dt).sin()
-                    + 0.25 * (TAU * freq * 2.0 * dt).sin() * (-dt / 0.032).exp()
-                    + 0.10 * (TAU * freq * 3.0 * dt).sin() * (-dt / 0.018).exp();
+                // Silky chorus-detuned crystal sine + bright bell overtone
+                let w = 0.48 * (TAU * freq * dt).sin()
+                    + 0.34 * (TAU * (freq + 3.2) * dt).sin()
+                    + 0.18 * (TAU * freq * 2.0 * dt).sin() * (-dt / 0.028).exp();
                 acc += w * env * amp;
             }
         }
         *s = acc;
     }
-    // Two-pass low-pass emulates the iconic warm SPC700 Gaussian interpolation rolloff.
-    lowpass(&mut out, 2500.0);
-    lowpass(&mut out, 2500.0);
     out
 }
 
-/// Mega Drive / Genesis (Yamaha YM2612): punchy 2-op FM metallic brass/bell pluck.
-fn synth_md() -> Vec<f32> {
+/// Super Famicom / SNES (Sony SPC700): warm velvety slow-attack orchestral pad swell
+/// with gentle vibrato and classic SPC700 Gaussian warmth.
+fn synth_sfc() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.135) as usize;
+    let n = (sr * 0.250) as usize;
     let mut out = vec![0.0f32; n];
+    // Warm Cmaj9 orchestral pad voices
+    let voices = [
+        (261.63f32, 0.70f32), // C4
+        (392.00, 0.75),       // G4
+        (493.88, 0.68),       // B4
+        (587.33, 0.72),       // D5
+        (659.25, 0.65),       // E5
+    ];
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
-        let (fc, dt, decay) = if t < 0.042 {
-            (523.25f32, t, 0.032f32) // C5
+        // Soft 28 ms swell-in + gentle warm tail
+        let attack = (t / 0.028).min(1.0);
+        let attack = attack * attack * (3.0 - 2.0 * attack);
+        let release = if t > 0.060 { (-(t - 0.060) / 0.085).exp() } else { 1.0 };
+        let vib = 1.0 + 0.004 * (TAU * 5.5 * t).sin();
+        let mut acc = 0.0f32;
+        for &(f, amp) in &voices {
+            let ft = f * vib * t;
+            // Warm bowed string / velvet pad spectrum
+            let w = 0.65 * (TAU * ft).sin()
+                + 0.25 * (TAU * 2.0 * ft).sin()
+                + 0.10 * triangle_wave(ft);
+            acc += w * amp;
+        }
+        *s = acc * attack * release;
+    }
+    // Iconic warm SPC700 Gaussian interpolation rolloff
+    lowpass(&mut out, 1900.0);
+    lowpass(&mut out, 2100.0);
+    out
+}
+
+/// Mega Drive / Genesis (Yamaha YM2612): gritty, funky 16-bit FM slap-bass/metallic hit.
+fn synth_md() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.155) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut p_c1 = 0.0f32;
+    let mut p_m1 = 0.0f32;
+    let mut p_c2 = 0.0f32;
+    let mut p_m2 = 0.0f32;
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        // Punchy Sega FM pitch-drop slap (E3 + E4 with metallic C:M = 1:3.5)
+        let bend = 1.0 + 0.35 * (-t / 0.008).exp();
+        let f1 = 164.81 * bend;
+        let f2 = 329.63 * bend;
+        p_c1 += f1 / sr;
+        p_m1 += (f1 * 3.5) / sr;
+        p_c2 += f2 / sr;
+        p_m2 += (f2 * 2.0) / sr;
+
+        let mod1 = 0.45 + 4.8 * (-t / 0.022).exp();
+        let mod2 = 0.35 + 3.6 * (-t / 0.018).exp();
+        let env = (t / 0.001).min(1.0) * (-t / 0.052).exp();
+
+        let v1 = (TAU * p_c1 + mod1 * (TAU * p_m1).sin()).sin();
+        let v2 = (TAU * p_c2 + mod2 * (TAU * p_m2).sin()).sin();
+        // Slight soft clip adds classic YM2612 grit
+        let raw = (0.58 * v1 + 0.52 * v2) * env * 1.35;
+        *s = raw.tanh();
+    }
+    lowpass(&mut out, 5200.0);
+    out
+}
+
+/// Arcade: authentic physical microswitch click + inharmonic metallic coin-drop ring!
+fn synth_arcade() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.195) as usize;
+    let mut rng = Noise::new(0xA4CA_DE99);
+    let mut click = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / sr;
+        if t < 0.006 {
+            click[i] = rng.next() * (-t / 0.0012).exp();
+        }
+    }
+    highpass(&mut click, 1600.0);
+    lowpass(&mut click, 6000.0);
+
+    // Metallic coin-in-chute inharmonic bell partials (2 hits: initial drop + bounce at 26 ms)
+    let partials = [
+        (2860.0f32, 0.062f32, 0.55f32),
+        (4390.0, 0.052, 0.48),
+        (6215.0, 0.036, 0.36),
+        (7840.0, 0.022, 0.22),
+    ];
+    let mut out = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / sr;
+        let mut metal = 0.0f32;
+        for &(delay, gain) in &[(0.006f32, 0.65f32), (0.030, 1.0)] {
+            if t >= delay {
+                let dt = t - delay;
+                for &(freq, decay, amp) in &partials {
+                    // Subtle metallic beating
+                    let beat = 1.0 + 0.18 * (TAU * 38.0 * dt).sin();
+                    metal += (TAU * freq * dt).sin() * (-dt / decay).exp() * amp * beat * gain;
+                }
+            }
+        }
+        out[i] = click[i] * 0.90 + metal;
+    }
+    out
+}
+
+/// Neo Geo (MVS): heavy ADPCM arcade drum thump + bold FM brass power-fifth stab!
+fn synth_neogeo() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.180) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut drum_phase = 0.0f32;
+    let chord = [220.0f32, 329.63, 440.0, 659.25]; // A3, E4, A4, E5 power chord
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        // Layer 1: tight arcade kick/tom punch (170 Hz -> 62 Hz in 28 ms)
+        let df = 62.0 + 115.0 * (-t / 0.012).exp();
+        drum_phase += df / sr;
+        let drum = (TAU * drum_phase).sin() * (-t / 0.030).exp() * 0.85;
+
+        // Layer 2: bold brassy FM chord stab at t = 8 ms
+        let brass = if t >= 0.008 {
+            let dt = t - 0.008;
+            let env = (dt / 0.004).min(1.0) * (-dt / 0.068).exp();
+            let mod_idx = 0.4 + 2.9 * (-dt / 0.030).exp();
+            let mut acc = 0.0f32;
+            for &fc in &chord {
+                acc += (TAU * fc * dt + mod_idx * (TAU * fc * 2.0 * dt).sin()).sin();
+            }
+            (acc / chord.len() as f32) * env * 1.15
         } else {
-            (783.99, t - 0.042, 0.048) // G5
+            0.0
         };
-        let env = (dt / 0.0015).min(1.0) * (-dt / decay).exp();
-        // FM modulator at C:M = 1:2 with fast-decaying modulation index.
-        let fm = fc * 2.0;
-        let mod_idx = 0.25 + 3.0 * (-dt / 0.016).exp();
-        let sample = (TAU * fc * dt + mod_idx * (TAU * fm * dt).sin()).sin();
-        *s = sample * env;
+        *s = (drum + brass).tanh();
     }
     lowpass(&mut out, 4600.0);
     out
 }
 
-/// Arcade: crisp microswitch snap + classic dual-tone credit chime (B5 -> E6).
-fn synth_arcade() -> Vec<f32> {
-    let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.145) as usize;
-    let mut out = vec![0.0f32; n];
-    let mut rng = Noise::new(0xA4CA_DE01);
-    let mut snap = vec![0.0f32; n];
-    for (i, s) in snap.iter_mut().enumerate() {
-        let t = i as f32 / sr;
-        if t < 0.008 {
-            *s = rng.next() * (-t / 0.0018).exp() * 0.70;
-        }
-    }
-    lowpass(&mut snap, 4200.0);
-    highpass(&mut snap, 1200.0);
-
-    let mut phase = 0.0f32;
-    for i in 0..n {
-        let t = i as f32 / sr;
-        let tone = if t < 0.008 {
-            0.0
-        } else if t < 0.048 {
-            let dt = t - 0.008;
-            phase += 987.77 / sr; // B5
-            let e = (dt / 0.0015).min(1.0) * (-dt / 0.034).exp();
-            (0.65 * (TAU * phase).sin() + 0.35 * pulse_wave(phase, 0.50)) * e * 0.85
-        } else {
-            let dt = t - 0.048;
-            phase += 1318.51 / sr; // E6
-            let e = (dt / 0.0015).min(1.0) * (-dt / 0.050).exp();
-            (0.65 * (TAU * phase).sin() + 0.35 * pulse_wave(phase, 0.50)) * e
-        };
-        out[i] = snap[i] + tone;
-    }
-    lowpass(&mut out, 4400.0);
-    out
-}
-
-/// Neo Geo (Yamaha YM2610): bold punchy FM chord stab (A4 + E5 + A5).
-fn synth_neogeo() -> Vec<f32> {
-    let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.135) as usize;
-    let mut out = vec![0.0f32; n];
-    let chord = [440.0f32, 659.25, 880.0]; // A4, E5, A5
-    for (i, s) in out.iter_mut().enumerate() {
-        let t = i as f32 / sr;
-        let env = (t / 0.002).min(1.0) * (-t / 0.045).exp();
-        let mod_idx = 0.20 + 2.6 * (-t / 0.020).exp();
-        let mut acc = 0.0f32;
-        for &fc in &chord {
-            let fm = fc * 3.0; // C:M = 1:3 bold brassy punch
-            acc += (TAU * fc * t + mod_idx * (TAU * fm * t).sin()).sin();
-        }
-        *s = (acc / 3.0) * env;
-    }
-    lowpass(&mut out, 4200.0);
-    out
-}
-
-/// Recents shelf: gentle warm wooden marimba double-tap (A4 -> E5).
+/// Recents shelf: soft dry wooden card-flip double tap (~72 ms).
 fn synth_recents() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.105) as usize;
-    let mut out = vec![0.0f32; n];
-    for (i, s) in out.iter_mut().enumerate() {
+    let n = (sr * 0.075) as usize;
+    let mut rng = Noise::new(0x7EC3_0001);
+    let mut tap = vec![0.0f32; n];
+    for i in 0..n {
         let t = i as f32 / sr;
         let mut v = 0.0f32;
-        if t < 0.055 {
-            let e = (t / 0.002).min(1.0) * (-t / 0.018).exp();
-            v += (TAU * 440.0 * t).sin() * e * 0.80;
+        if t < 0.012 {
+            v += rng.next() * (-t / 0.0025).exp() * 0.65;
         }
-        if t >= 0.032 {
-            let dt = t - 0.032;
-            let e = (dt / 0.002).min(1.0) * (-dt / 0.028).exp();
-            v += (TAU * 659.25 * dt).sin() * e * 0.90;
+        let t2 = t - 0.026;
+        if t2 >= 0.0 && t2 < 0.014 {
+            v += rng.next() * (-t2 / 0.0030).exp() * 0.85;
         }
-        *s = v;
+        tap[i] = v;
     }
-    out
+    highpass(&mut tap, 800.0);
+    lowpass(&mut tap, 2800.0);
+    tap
 }
 
-/// Favorites shelf: warm golden bell fifth (G5 -> D6).
+/// Favorites shelf: delicate music-box celesta sparkle (E6 -> B6).
 fn synth_favorites() -> Vec<f32> {
     let sr = SWITCH_SFX_HZ as f32;
-    let n = (sr * 0.125) as usize;
+    let n = (sr * 0.165) as usize;
     let mut out = vec![0.0f32; n];
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr;
         let mut v = 0.0f32;
-        let e1 = (t / 0.003).min(1.0) * (-t / 0.042).exp();
-        v += ((TAU * 783.99 * t).sin() + 0.25 * (TAU * 1567.98 * t).sin()) * e1 * 0.65;
-        if t >= 0.034 {
-            let dt = t - 0.034;
-            let e2 = (dt / 0.003).min(1.0) * (-dt / 0.048).exp();
-            v += ((TAU * 1174.66 * dt).sin() + 0.20 * (TAU * 2349.32 * dt).sin()) * e2 * 0.85;
+        let e1 = (t / 0.0015).min(1.0) * (-t / 0.048).exp();
+        v += ((TAU * 1318.51 * t).sin() + 0.18 * (TAU * 3955.53 * t).sin() * (-t / 0.015).exp()) * e1 * 0.65;
+        if t >= 0.036 {
+            let dt = t - 0.036;
+            let e2 = (dt / 0.0015).min(1.0) * (-dt / 0.058).exp();
+            v += ((TAU * 1975.53 * dt).sin() + 0.15 * (TAU * 5926.59 * dt).sin() * (-dt / 0.014).exp()) * e2 * 0.90;
         }
         *s = v;
     }
