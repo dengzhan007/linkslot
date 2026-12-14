@@ -35,11 +35,18 @@ impl FaceBuilder {
                     } else {
                         board_face(&cart)
                     };
+                    // GBA opens onto the original graphite back shell; use the matching untinted
+                    // photographed cartridge front instead of the shelf's assigned cart dye.
+                    let lid = if cart.platform == slot_store::Platform::Gba {
+                        slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
+                    } else {
+                        cart_face(&cart)
+                    };
                     let faces = BuiltFaces {
                         stem: cart.stem.clone(),
                         front: cart.front.clone(),
                         board,
-                        lid: padded(&cart_face(&cart), TURN_PAD),
+                        lid: padded(&lid, TURN_PAD),
                     };
                     if outbox.send(faces).is_err() {
                         return;

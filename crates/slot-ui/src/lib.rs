@@ -93,6 +93,7 @@ pub use cart::{
     clean_label, fc_label_panel, fit_front, front_size, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text,
     labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow, seated_box,
+    original_shell_face,
     sync_cart_face_with_sticker, CartFace, CartSticker, CART_H, CART_W, FC_BASE_H, FC_BASE_W,
     FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y, GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y, SYNC_SHELL,

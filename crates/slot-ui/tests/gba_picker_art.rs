@@ -1,6 +1,6 @@
 use slot_store::{Cart, Core};
 use slot_ui::gba_picker::{self, CHIP_INK, MARK_INK, SOCKET_INK};
-use slot_ui::{with_canvas, Canvas};
+use slot_ui::{cart_face, original_shell_face, with_canvas, Canvas};
 
 fn cart(stem: &str) -> Cart {
     Cart {
@@ -21,7 +21,7 @@ fn baked_stage_and_expansion_assets_are_the_expected_high_density_rgba_faces() {
     let stage = gba_picker::stage_face(&cart("MATCHA"));
     assert_eq!((stage.w, stage.h), (848, 520));
     assert_eq!(stage.rgba.len(), (848 * 520 * 4) as usize);
-    // top-left is transparent (outside the rounded navy frame); board centre is opaque weathered green
+    // top-left is transparent (outside the rounded cartridge shell); board centre is opaque weathered green
     assert_eq!(stage.rgba[3], 0);
     let centre = ((260 * stage.w + 424) * 4) as usize;
     assert_eq!(stage.rgba[centre + 3], 255);
@@ -55,6 +55,80 @@ fn actual_game_title_is_engraved_per_cart_without_changing_the_static_pcb() {
     );
     let same = gba_picker::stage_face(&cart("MATCHA"));
     assert_eq!(a.rgba, same.rgba, "stage rendering is deterministic");
+}
+
+#[test]
+fn opened_pcb_sits_inside_the_original_upstream_gba_shell_geometry() {
+    let face = gba_picker::stage_face(&cart("MATCHA"));
+    // Original gba_interior silhouette extends beyond the PCB at the rounded shoulder:
+    // logical screen (190,160) → stage-local (84,56) in the 2× texture.
+    let shoulder = ((56 * 848 + 84) * 4) as usize;
+    assert_eq!(
+        face.rgba[shoulder + 3],
+        255,
+        "translucent shoulder shell must be present"
+    );
+    let rgb = &face.rgba[shoulder..shoulder + 3];
+    assert!(
+        (50..120).contains(&rgb[0]) && (50..130).contains(&rgb[1]) && (50..130).contains(&rgb[2]),
+        "original shell should be smoke graphite, got {rgb:?}"
+    );
+    assert!(
+        rgb[1] as i32 - rgb[0] as i32 <= 12 && rgb[1] as i32 - rgb[0] as i32 >= 0,
+        "shell is neutral graphite, not a saturated dye: {rgb:?}"
+    );
+    // The exterior shell remains original graphite even when a cart has a different assigned dye.
+    let mut red = cart("MATCHA");
+    red.shell = Some(slot_store::ShellChoice {
+        outline: slot_store::Outline::Auto,
+        colour: [0xc2, 0x33, 0x2e],
+        finish: slot_store::ShellFinish::Solid,
+    });
+    assert_eq!(
+        &gba_picker::stage_face(&red).rgba[shoulder..shoulder + 4],
+        &face.rgba[shoulder..shoulder + 4],
+        "the restored original exterior must not be replaced by an invented coloured tray"
+    );
+    // The upstream PCB still sits on top with its opaque emerald solder mask.
+    let board = ((260 * 848 + 424) * 4) as usize;
+    assert_eq!(face.rgba[board + 3], 255);
+    assert!(face.rgba[board + 1] > face.rgba[board]);
+    // The original interior's central screw bore is transparent in the shell layer; the dark UI
+    // shows through the notch, while the PCB inside still covers the centre of the cart.
+    let bore = ((76 * 848 + 424) * 4) as usize;
+    assert!(
+        face.rgba[bore + 3] < 128,
+        "bore should remain an open, dark recess"
+    );
+}
+
+#[test]
+fn opened_gba_lid_uses_the_original_graphite_front_instead_of_the_shelf_dye() {
+    let mut colored = cart("MATCHA");
+    colored.shell = Some(slot_store::ShellChoice {
+        outline: slot_store::Outline::Auto,
+        colour: [0x24, 0x9c, 0x60],
+        finish: slot_store::ShellFinish::Solid,
+    });
+    let shelf = cart_face(&colored);
+    let opened = original_shell_face(&colored).expect("GBA reference art exists");
+    assert_eq!((opened.w, opened.h), (360, 202));
+    assert_ne!(
+        opened.rgba, shelf.rgba,
+        "shelf art keeps its assigned colour; opened lid does not"
+    );
+    let plastic = ((30 * opened.w + 20) * 4) as usize;
+    let rgb = &opened.rgba[plastic..plastic + 3];
+    assert_eq!(opened.rgba[plastic + 3], 255);
+    assert!(
+        rgb[0].abs_diff(rgb[1]) <= 2 && rgb[1].abs_diff(rgb[2]) <= 2,
+        "original GBA front should stay neutral graphite, got {rgb:?}"
+    );
+    let plain = original_shell_face(&cart("MATCHA")).unwrap();
+    assert_eq!(
+        opened.rgba, plain.rgba,
+        "open lid ignores assigned per-cart dye"
+    );
 }
 
 #[test]

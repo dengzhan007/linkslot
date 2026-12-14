@@ -6,6 +6,10 @@
 //! and `socket.png` come from BrandonKowalski/slot (now slot-cfw/slot), licensed
 //! GPL-3.0-or-later; see `licenses/slot-gba-art-NOTICE.txt`.  `stage.png` and
 //! `extension.png` are linkSlot derivatives baked from those preview sources.
+//! `gba_interior.png` is upstream's original GBA cartridge back geometry.
+//! `shell.png` is that shading mask tinted smoke graphite; `stage.png` is the
+//! remixed PCB-only layer seated inside it, so opening a cart keeps the real
+//! outer shell silhouette, screw boss, side clips and lower rails.
 //! All lettering uses the upstream neutral inks: `#F2F2F2` on chips, `#EEF5E6`
 //! on the outline socket, `#BDBDBD` for ROM engraving.  No blue/mint text tint.
 
@@ -16,6 +20,7 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
+const SHELL_PNG: &[u8] = include_bytes!("../assets/gba/shell.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
@@ -191,14 +196,24 @@ pub fn empty_bay_face(label: &str) -> CartFace {
     face
 }
 
-/// Baked main stage: navy smoked frame, weathered upstream PCB, neutral linkslot wordmark, RUN lamp.
+/// Baked expansion board: smoked navy frame around the weathered emerald companion PCB.
 pub fn extension_face() -> CartFace {
     decode_asset(EXTENSION_PNG)
 }
 
-/// Baked main board stage with the cart's actual game title engraved into its dark-navy ROM package.
+/// Opened GBA cartridge stage: the new upstream PCB sits inside the cart's own translucent shell
+/// rim (original upstream interior geometry, smoke-graphite tinted: rounded shoulders, top centre
+/// screw boss, side clips, lower rails), with the actual game title engraved in its ROM package.
 pub fn stage_face(cart: &Cart) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = decode_asset(SHELL_PNG);
+    let pcb = decode_asset(STAGE_PNG);
+    debug_assert_eq!(face.rgba.len(), pcb.rgba.len());
+    for (dst, src) in face.rgba.chunks_exact_mut(4).zip(pcb.rgba.chunks_exact(4)) {
+        let alpha = src[3] as f32 / 255.0;
+        if alpha > 0.0 {
+            over_pixel(dst, src[0], src[1], src[2], alpha);
+        }
+    }
     let mark = crate::board::rom_marking_face(&cart.stem);
     // Native ROM marking is 71×90 on the 360×212 board; stage.png is baked at 2× logical density.
     const SCALE: u32 = 2;

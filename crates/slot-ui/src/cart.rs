@@ -1144,6 +1144,34 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     face
 }
 
+/// Reference cartridge front in its original, untinted shell colours (for the opened GBA picker).
+///
+/// The shelf still uses [`cart_face`] so assigned cart colours remain visible there. When a GBA
+/// cart is flipped open, the remixed upstream PCB is seated in the original smoke-graphite GBA
+/// back shell; this matching front keeps the embossed `GAME BOY ADVANCE` charcoal lid rather than
+/// tinting it with the shelf's assigned dye. Returns `None` when no photographed reference art
+/// exists for the platform/model, so callers can fall back to the normal tinted face.
+pub fn original_shell_face(cart: &Cart) -> Option<CartFace> {
+    reference_art_model(cart.platform, cart.model)?;
+    let (lw, lh) = label_size(cart);
+    let art = cart.label.as_deref().and_then(|p| art::contain(p, lw, lh));
+    let art_sticker = art.is_some();
+    let shape = shape_of(cart);
+    let mut s = spec(shape);
+    reference_spec_model(&mut s, cart.platform, cart.model);
+    let label = match art {
+        Some(rgba) => rgba,
+        None => generated_label(&s, &label_text(cart), cart.platform),
+    };
+    let mut face = reference_face(&s, cart.platform, cart.model, &label, None, art_sticker);
+    if let Some(front) = cart.front.as_deref() {
+        if let Some((rgba, w, h)) = art::decode(front) {
+            overlay_front(&mut face, &rgba, w, h);
+        }
+    }
+    Some(face)
+}
+
 /// Composite a fixed-size custom front over the finished cartridge face.
 /// The base face's alpha is the cartridge silhouette, so only the pixels that
 /// belong to the physical cart are touched.
