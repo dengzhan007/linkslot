@@ -241,6 +241,8 @@ impl Session {
             });
         let mut app = App::boot(&root);
         app.start_rom_index();
+        let bgm = BgmPlayer::new(sink.ring());
+        app.set_bgm_rhythm_source(bgm.rhythm_handle());
         Session {
             app,
             root,
@@ -293,7 +295,7 @@ impl Session {
             ended_at: None,
             pending_wire: Vec::new(),
             attached_at: None,
-            bgm: BgmPlayer::new(sink.ring()),
+            bgm,
             bgm_hold_until: None,
             sink,
             gestures: Gestures::new(),
@@ -1342,7 +1344,7 @@ impl Session {
                 muted: self.app.muted(),
             },
         );
-        self.app.set_bgm_rhythm_ms(self.bgm.rhythm_period_ms());
+        self.app.set_bgm_rhythm_active(self.bgm.is_rhythm_active());
     }
 
     fn sync_rumble(&mut self) {

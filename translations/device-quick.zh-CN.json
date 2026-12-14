@@ -285,6 +285,7 @@
     "device.quick.value.both": "同时启用",
     "device.quick.value.dot": "点阵",
     "device.quick.value.follow": "默认",
+    "device.quick.value.follow_system": "跟随系统",
     "device.quick.value.four_pass": "四级 LCD",
     "device.quick.value.grid": "网格",
     "device.quick.value.halftone": "网点",

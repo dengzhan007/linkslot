@@ -285,6 +285,7 @@
     "device.quick.value.both": "Both",
     "device.quick.value.dot": "Dot",
     "device.quick.value.follow": "Default",
+    "device.quick.value.follow_system": "Follow system",
     "device.quick.value.four_pass": "Four-Pass LCD",
     "device.quick.value.grid": "Grid",
     "device.quick.value.halftone": "Halftone",

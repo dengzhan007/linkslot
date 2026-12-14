@@ -1442,6 +1442,7 @@ pub enum QuickValue {
     BgmFolder,
     BgmSingle,
     BgmShuffle,
+    FollowSystem,
     PerfPerformance,
     PerfMax,
     /// The palette that is already selected in the theme list.
@@ -1455,7 +1456,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 61] = [
+    pub const ALL: [QuickValue; 62] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1511,6 +1512,7 @@ impl QuickValue {
         QuickValue::BgmFolder,
         QuickValue::BgmSingle,
         QuickValue::BgmShuffle,
+        QuickValue::FollowSystem,
         QuickValue::PerfPerformance,
         QuickValue::PerfMax,
         QuickValue::ThemeCurrent,
@@ -1639,6 +1641,7 @@ impl QuickValue {
             QuickValue::BgmFolder => slot_i18n::t(lang, "device.quick.value.bgm_folder"),
             QuickValue::BgmSingle => slot_i18n::t(lang, "device.quick.value.bgm_single"),
             QuickValue::BgmShuffle => slot_i18n::t(lang, "device.quick.value.bgm_shuffle"),
+            QuickValue::FollowSystem => slot_i18n::t(lang, "device.quick.value.follow_system"),
             QuickValue::PerfPerformance => slot_i18n::t(lang, "device.quick.value.perf_performance"),
             QuickValue::PerfMax => slot_i18n::t(lang, "device.quick.value.perf_max"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),

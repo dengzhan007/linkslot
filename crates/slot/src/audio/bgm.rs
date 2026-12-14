@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -167,11 +168,15 @@ impl BgmPlayer {
             .clone()
     }
 
-    /// Current estimated breathing period (400..=2400 ms) from live BGM rhythm/energy,
-    /// or `None` when shelf BGM is stopped or fading out.
-    pub fn rhythm_period_ms(&self) -> Option<u32> {
-        let v = self.rhythm_period_ms.load(Ordering::Relaxed);
-        if v == 0 { None } else { Some(v) }
+    /// Shared lock-free handle carrying live packed `(active, env_0_1000, alt_mix_0_1000)`
+    /// updated at ~93 Hz from the decoded audio stream (speaker-latency aligned).
+    pub fn rhythm_handle(&self) -> Arc<AtomicU32> {
+        self.rhythm_period_ms.clone()
+    }
+
+    /// Whether shelf BGM is currently emitting live rhythm envelope samples.
+    pub fn is_rhythm_active(&self) -> bool {
+        (self.rhythm_period_ms.load(Ordering::Relaxed) & (1u32 << 31)) != 0
     }
 
     fn spawn_worker(&mut self) {
@@ -531,26 +536,58 @@ fn effective_volume(bgm_volume: Option<u8>, master_volume: u8, muted: bool) -> u
     }
 }
 
-/// Lightweight beat/energy tracker operating on already-decoded float PCM chunks.
-/// Costs a few dozen multiply-adds per 10ms chunk (~0.02% CPU on H700).
+/// Pack live BGM rhythm state into a single `u32` for lock-free sharing with the LED PWM thread.
+pub fn pack_rhythm_sample(active: bool, env_0_1000: u16, alt_mix_0_1000: u16) -> u32 {
+    if !active {
+        return 0;
+    }
+    (1u32 << 31)
+        | ((u32::from(env_0_1000.min(1000))) << 16)
+        | u32::from(alt_mix_0_1000.min(1000))
+}
+
+/// Unpack `(env, alt_mix)` in `0.0..=1.0`, or `None` when inactive.
+pub fn unpack_rhythm_sample(raw: u32) -> Option<(f32, f32)> {
+    if (raw & (1u32 << 31)) == 0 {
+        return None;
+    }
+    let env = ((raw >> 16) & 0x7FF).min(1000) as f32 / 1000.0;
+    let alt_mix = (raw & 0x7FF).min(1000) as f32 / 1000.0;
+    Some((env, alt_mix))
+}
+
+/// Lightweight bass-weighted real-time beat & envelope tracker on decoded float PCM.
+/// Zero FFT, ~4 multiply-adds per sample (< 0.03% CPU on H700).
 struct RhythmTracker {
-    avg_rms: f32,
-    fast_rms: f32,
+    lp_state: f32,
+    prev_bass_rms: f32,
+    slow_peak: f32,
+    slow_floor: f32,
+    env: f32,
     elapsed_ms: f32,
     last_beat_ms: f32,
-    beat_interval_ms: f32,
-    has_beat: bool,
+    last_alt_flip_ms: f32,
+    beat_count: u32,
+    alt_target: f32,
+    alt_mix: f32,
+    delay_queue: VecDeque<(u16, u16)>,
 }
 
 impl RhythmTracker {
     fn new() -> Self {
         Self {
-            avg_rms: 0.08,
-            fast_rms: 0.08,
+            lp_state: 0.0,
+            prev_bass_rms: 0.0,
+            slow_peak: 0.12,
+            slow_floor: 0.01,
+            env: 0.0,
             elapsed_ms: 0.0,
             last_beat_ms: -10_000.0,
-            beat_interval_ms: 600.0,
-            has_beat: false,
+            last_alt_flip_ms: 0.0,
+            beat_count: 0,
+            alt_target: 0.0,
+            alt_mix: 0.0,
+            delay_queue: VecDeque::with_capacity(8),
         }
     }
 
@@ -558,48 +595,99 @@ impl RhythmTracker {
         *self = Self::new();
     }
 
-    fn feed(&mut self, stereo_samples: &[f32], sample_rate: u32) -> u32 {
+    fn feed(&mut self, stereo_samples: &[f32], sample_rate: u32, fade_gain: f32) -> (u16, u16) {
         if stereo_samples.is_empty() || sample_rate == 0 {
-            return 1400;
+            return (0, 0);
         }
         let frames = stereo_samples.len() / 2;
         let dt_ms = (frames as f32 * 1000.0) / sample_rate as f32;
         self.elapsed_ms += dt_ms;
 
-        let mut sum_sq = 0.0_f32;
-        for &s in stereo_samples {
-            sum_sq += s * s;
+        // 1-pole low-pass at ~180 Hz isolates kick/bass rhythm from mid/high melody.
+        let alpha_lp = (2.0 * std::f32::consts::PI * 180.0 / sample_rate as f32).clamp(0.005, 0.25);
+        let mut bass_sq = 0.0_f32;
+        let mut high_sq = 0.0_f32;
+        for frame in stereo_samples.chunks_exact(2) {
+            let mono = (frame[0] + frame[1]) * 0.5;
+            self.lp_state += alpha_lp * (mono - self.lp_state);
+            let bass = self.lp_state;
+            let high = mono - bass;
+            bass_sq += bass * bass;
+            high_sq += high * high;
         }
-        let rms = (sum_sq / stereo_samples.len() as f32).sqrt();
+        let n = frames.max(1) as f32;
+        let bass_rms = (bass_sq / n).sqrt();
+        let high_rms = (high_sq / n).sqrt();
+        let energy = bass_rms * 0.78 + high_rms * 0.22;
 
-        // Fast (~60ms) and slow (~1500ms) exponential moving averages.
-        let alpha_fast = (dt_ms / 60.0).clamp(0.05, 0.5);
-        let alpha_slow = (dt_ms / 1500.0).clamp(0.002, 0.05);
-        self.fast_rms += (rms - self.fast_rms) * alpha_fast;
-        self.avg_rms += (rms - self.avg_rms) * alpha_slow;
+        // Adaptive AGC so quiet ambient tracks and loud compressed tracks both get full dynamic range.
+        if energy > self.slow_peak {
+            self.slow_peak += (energy - self.slow_peak) * 0.22;
+        } else {
+            let decay = (dt_ms / 2400.0).clamp(0.001, 0.05);
+            self.slow_peak = (self.slow_peak + (energy - self.slow_peak) * decay).max(0.025);
+        }
+        if energy < self.slow_floor {
+            self.slow_floor += (energy - self.slow_floor) * 0.15;
+        } else {
+            let rise = (dt_ms / 3200.0).clamp(0.001, 0.04);
+            self.slow_floor += (energy - self.slow_floor) * rise;
+        }
 
+        let span = (self.slow_peak - self.slow_floor).max(0.025);
+        let norm = ((energy - self.slow_floor) / span).clamp(0.0, 1.0);
+        let flux = (bass_rms - self.prev_bass_rms).max(0.0) / self.slow_peak.max(0.025);
+        self.prev_bass_rms = bass_rms;
+
+        // Punchy attack (~25 ms) on beats, smooth musical breathing release (~220 ms).
+        let target = if energy < 0.004 {
+            0.0
+        } else {
+            (0.05 + norm * 0.58 + flux * 1.85).clamp(0.0, 1.0)
+        };
+        let alpha_env = if target > self.env {
+            (dt_ms / 25.0).clamp(0.15, 0.75)
+        } else {
+            (dt_ms / 220.0).clamp(0.02, 0.25)
+        };
+        self.env += (target - self.env) * alpha_env;
+
+        // Beat-triggered smooth red/green crossfade for Alternate mode.
         let since_beat = self.elapsed_ms - self.last_beat_ms;
-        if self.fast_rms > self.avg_rms * 1.32 && self.fast_rms > 0.035 && since_beat >= 250.0 {
-            if self.last_beat_ms > 0.0 && since_beat <= 1500.0 {
-                if self.has_beat {
-                    self.beat_interval_ms = self.beat_interval_ms * 0.72 + since_beat * 0.28;
-                } else {
-                    self.beat_interval_ms = since_beat;
-                    self.has_beat = true;
+        if flux > 0.24 && since_beat >= 320.0 {
+            self.last_beat_ms = self.elapsed_ms;
+            self.beat_count = self.beat_count.wrapping_add(1);
+            if self.beat_count % 2 == 0 {
+                self.alt_target = if self.alt_target < 0.5 { 1.0 } else { 0.0 };
+                self.last_alt_flip_ms = self.elapsed_ms;
+            }
+        } else if (self.elapsed_ms - self.last_alt_flip_ms) >= 2200.0 {
+            self.alt_target = if self.alt_target < 0.5 { 1.0 } else { 0.0 };
+            self.last_alt_flip_ms = self.elapsed_ms;
+        }
+        let crossfade_step = (dt_ms / 280.0).clamp(0.01, 0.25);
+        if self.alt_mix < self.alt_target {
+            self.alt_mix = (self.alt_mix + crossfade_step).min(self.alt_target);
+        } else if self.alt_mix > self.alt_target {
+            self.alt_mix = (self.alt_mix - crossfade_step).max(self.alt_target);
+        }
+
+        let env_u16 = ((self.env * fade_gain.clamp(0.0, 1.0)) * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        let alt_u16 = (self.alt_mix * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        (env_u16, alt_u16)
+    }
+
+    fn push_aligned(&mut self, sample: (u16, u16), queued_frames: usize) -> (u16, u16) {
+        let target_delay = (queued_frames / CHUNK_FRAMES).clamp(1, 6);
+        self.delay_queue.push_back(sample);
+        while self.delay_queue.len() > target_delay {
+            if let Some(s) = self.delay_queue.pop_front() {
+                if self.delay_queue.len() == target_delay {
+                    return s;
                 }
             }
-            self.last_beat_ms = self.elapsed_ms;
         }
-
-        // If clear beats were detected in the last 2.5 s, breathe at ~2 beats per cycle;
-        // otherwise smoothly map sustained energy (ambient/orchestral tracks) to 600..=2200 ms.
-        let period = if self.has_beat && (self.elapsed_ms - self.last_beat_ms) <= 2500.0 {
-            (self.beat_interval_ms * 2.0).clamp(400.0, 2400.0)
-        } else {
-            let energy_norm = (self.avg_rms / 0.25).clamp(0.0, 1.0);
-            (2200.0 - energy_norm * 1600.0).clamp(600.0, 2200.0)
-        };
-        period.round() as u32
+        self.delay_queue.front().copied().unwrap_or(sample)
     }
 }
 
@@ -772,12 +860,16 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
             continue;
         }
 
-        // Update rhythm estimator on raw decoded float audio before volume scaling.
+        // Update real-time bass/envelope tracker on raw decoded float audio before volume scaling.
         let eff_vol = effective_volume(desired.bgm_volume, desired.master_volume, desired.muted);
-        if desired.active && eff_vol > 0 && fade_gain > 0.05 {
-            let period_ms = tracker.feed(&float_buf, rate);
-            rhythm.store(period_ms, Ordering::Relaxed);
-        } else if !desired.active || eff_vol == 0 {
+        if (desired.active || fade_gain > 0.01) && eff_vol > 0 {
+            let raw_sample = tracker.feed(&float_buf, rate, fade_gain);
+            let aligned = tracker.push_aligned(raw_sample, ring.queued_frames());
+            rhythm.store(
+                pack_rhythm_sample(true, aligned.0, aligned.1),
+                Ordering::Relaxed,
+            );
+        } else {
             rhythm.store(0, Ordering::Relaxed);
         }
 
@@ -876,20 +968,33 @@ mod tests {
     }
 
     #[test]
-    fn rhythm_tracker_responds_to_tempo() {
+    fn rhythm_tracker_envelope_tracks_beats_and_packs_cleanly() {
         let mut tracker = RhythmTracker::new();
         let rate = 48_000_u32;
-        let quiet = vec![0.02_f32; CHUNK_FRAMES * 2];
-        let loud = vec![0.6_f32; CHUNK_FRAMES * 2];
-        let mut period = 0;
-        // Simulate ~120 BPM (500ms per beat = ~47 chunks)
-        for i in 0..240 {
-            let buf = if i % 47 < 3 { &loud } else { &quiet };
-            period = tracker.feed(buf, rate);
+        let quiet = vec![0.01_f32; CHUNK_FRAMES * 2];
+        // Low-frequency ~90 Hz sine burst simulating a kick drum hit.
+        let mut kick = Vec::with_capacity(CHUNK_FRAMES * 2);
+        for i in 0..CHUNK_FRAMES {
+            let v = (2.0 * std::f32::consts::PI * 90.0 * i as f32 / rate as f32).sin() * 0.7;
+            kick.push(v);
+            kick.push(v);
+        }
+        let mut quiet_env = 0;
+        for _ in 0..30 {
+            quiet_env = tracker.feed(&quiet, rate, 1.0).0;
+        }
+        let mut beat_env = 0;
+        for _ in 0..4 {
+            beat_env = tracker.feed(&kick, rate, 1.0).0;
         }
         assert!(
-            (700..=1300).contains(&period),
-            "expected ~1000ms breathing period for 120 BPM, got {period}"
+            beat_env > quiet_env + 250,
+            "expected kick hit to raise envelope sharply: quiet={quiet_env}, beat={beat_env}"
         );
+        let packed = pack_rhythm_sample(true, beat_env, 500);
+        let (env, alt) = unpack_rhythm_sample(packed).unwrap();
+        assert!((env - beat_env as f32 / 1000.0).abs() < 0.002);
+        assert!((alt - 0.5).abs() < 0.002);
+        assert!(unpack_rhythm_sample(0).is_none());
     }
 }

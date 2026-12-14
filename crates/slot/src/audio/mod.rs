@@ -11,7 +11,7 @@ mod stub;
 pub mod volume;
 
 pub use alsa::AlsaSink;
-pub use bgm::{scan_bgm_dir, BgmDesired, BgmPlayer};
+pub use bgm::{unpack_rhythm_sample, scan_bgm_dir, BgmDesired, BgmPlayer};
 #[cfg(feature = "host")]
 pub use host::HostAudio;
 pub use pacer::Pacer;

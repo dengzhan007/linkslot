@@ -2714,7 +2714,7 @@ pub struct App {
     led_tick_at: Millis,
     led_prev_ach: bool,
     led_prev_state_key: u16,
-    bgm_rhythm_ms: Option<u32>,
+    bgm_rhythm_active: bool,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -3730,7 +3730,7 @@ impl App {
             led_tick_at: 0,
             led_prev_ach: false,
             led_prev_state_key: 0,
-            bgm_rhythm_ms: None,
+            bgm_rhythm_active: false,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -7183,7 +7183,7 @@ impl App {
                 slot_store::BgmPlayMode::Shuffle => QuickValue::BgmShuffle,
             }),
             QuickRow::BgmVolume => Some(match self.state.bgm_volume {
-                None => QuickValue::Follow,
+                None => QuickValue::FollowSystem,
                 Some(v) => QuickValue::level(v.clamp(1, slot_store::BGM_VOLUME_MAX)),
             }),
             QuickRow::CpuPerfAuto => None,
@@ -10273,8 +10273,12 @@ impl App {
         self.state.bgm_volume
     }
 
-    pub fn set_bgm_rhythm_ms(&mut self, period_ms: Option<u32>) {
-        self.bgm_rhythm_ms = period_ms;
+    pub fn set_bgm_rhythm_source(&mut self, src: std::sync::Arc<std::sync::atomic::AtomicU32>) {
+        self.led_ctrl.set_bgm_rhythm_source(src);
+    }
+
+    pub fn set_bgm_rhythm_active(&mut self, active: bool) {
+        self.bgm_rhythm_active = active;
     }
 
     pub fn bgm_track_name(&self) -> Option<&str> {
@@ -19217,7 +19221,7 @@ impl App {
         let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
         let link_active = self.link_active() || self.transfer.is_some();
         let web_active = self.web.is_some();
-        let bgm_active = self.bgm_rhythm_ms.is_some();
+        let bgm_active = self.bgm_rhythm_active;
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
             | ((quick_menu as u16) << 2)
@@ -19247,7 +19251,7 @@ impl App {
             link_active,
             web_active,
             utc_offset_min: self.state.utc_offset_min,
-            bgm_rhythm_ms: self.bgm_rhythm_ms,
+            bgm_active,
         };
         let root_opt = self.root.clone();
         let snap = self.led_ctrl.tick(&ctx, root_opt.as_deref());
