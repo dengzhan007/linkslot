@@ -2921,6 +2921,7 @@ pub struct App {
     game_intro: Option<GameIntro>,
     cached_perf_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::CpuPerformanceMode>)>>,
     cached_dpad_guard_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::DpadGuardMode>)>>,
+    pending_bgm_skip: Option<bool>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
     sync_art: Option<SyncArt>,
@@ -3479,6 +3480,7 @@ impl App {
             game_intro: None,
             cached_perf_override: std::cell::RefCell::new(None),
             cached_dpad_guard_override: std::cell::RefCell::new(None),
+            pending_bgm_skip: None,
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
             sync_art: None,
@@ -7162,6 +7164,17 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
+            QuickRow::ShelfBgm | QuickRow::BgmNext => None,
+            QuickRow::BgmEnabled => Some(QuickValue::flag(self.state.bgm_enabled)),
+            QuickRow::BgmMode => Some(match self.state.bgm_mode {
+                slot_store::BgmPlayMode::FolderLoop => QuickValue::BgmFolder,
+                slot_store::BgmPlayMode::SingleLoop => QuickValue::BgmSingle,
+                slot_store::BgmPlayMode::Shuffle => QuickValue::BgmShuffle,
+            }),
+            QuickRow::BgmVolume => Some(match self.state.bgm_volume {
+                None => QuickValue::Follow,
+                Some(v) => QuickValue::level(v),
+            }),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10235,6 +10248,33 @@ impl App {
 
     pub fn dpad_guard(&self) -> slot_store::DpadGuardMode {
         slot_store::resolve_dpad_guard(self.state.dpad_guard, self.game_dpad_guard_override())
+    }
+
+    pub fn bgm_enabled(&self) -> bool {
+        self.state.bgm_enabled
+    }
+
+    pub fn bgm_mode(&self) -> slot_store::BgmPlayMode {
+        self.state.bgm_mode
+    }
+
+    pub fn bgm_volume(&self) -> Option<u8> {
+        self.state.bgm_volume
+    }
+
+    /// True when the UI is on the shelf / shelf settings (and not inserting,
+    /// playing, ejecting, or powering off), so shelf BGM is allowed to play.
+    pub fn bgm_allowed(&self) -> bool {
+        self.state.bgm_enabled
+            && !self.powering_off
+            && matches!(
+                self.phase,
+                Phase::Shelf | Phase::QuickMenu { .. } | Phase::Arcade { .. }
+            )
+    }
+
+    pub fn take_bgm_skip(&mut self) -> Option<bool> {
+        self.pending_bgm_skip.take()
     }
 
     pub fn colour_correction(&self) -> bool {
@@ -15331,7 +15371,14 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::PowerHoldOff => {}
-            QuickRow::GbaBiosIntro | QuickRow::DpadGuard => {}
+            QuickRow::GbaBiosIntro
+            | QuickRow::DpadGuard
+            | QuickRow::BgmEnabled
+            | QuickRow::BgmMode
+            | QuickRow::BgmVolume => {}
+            QuickRow::BgmNext => {
+                self.pending_bgm_skip = Some(true);
+            }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -15390,6 +15437,7 @@ impl App {
             QuickRow::Screen
             | QuickRow::Shelf
             | QuickRow::ShelfLook
+            | QuickRow::ShelfBgm
             | QuickRow::Theme
             | QuickRow::DisplayPanel
             | QuickRow::DisplayEffects
@@ -17957,6 +18005,23 @@ impl App {
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
             QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
             QuickRow::DpadGuard => s.dpad_guard = s.dpad_guard.cycle(right),
+            QuickRow::BgmEnabled => s.bgm_enabled = !s.bgm_enabled,
+            QuickRow::BgmMode => s.bgm_mode = s.bgm_mode.cycle(right),
+            QuickRow::BgmVolume => {
+                // 0 -> 1 -> ... -> 10 -> 默认（与系统音量一致）
+                s.bgm_volume = match (s.bgm_volume, right) {
+                    (None, true) => None,
+                    (None, false) => Some(slot_store::BGM_VOLUME_MAX),
+                    (Some(v), true) if v >= slot_store::BGM_VOLUME_MAX => None,
+                    (Some(v), true) => Some(v + 1),
+                    (Some(v), false) => Some(v.saturating_sub(1)),
+                };
+            }
+            QuickRow::BgmNext => {
+                self.pending_bgm_skip = Some(right);
+                return;
+            }
+            QuickRow::ShelfBgm => return,
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb

@@ -23,6 +23,15 @@
   * `boot_intro::baseos_boot_anim_available()` 检测 `/usr/sbin/baseos-boot-anim` 可执行状态并通过 `/api/boot-intro` 返回 `available` 字段。
   * 未检测到受支持底座时，Web「开机画面」卡片顶部弹出升级至 `BaseOS-MultiFrontend v1.6.0.1+` 提示条，并灰置禁用 BIOS/遮罩上传、模式切换与保存按钮。
 
+* **货架背景音乐（BGM）播放器（`audio/bgm.rs` / `slot_state.rs` / `session.rs` / `quick_menu.rs` / `app.rs` / `root.rs` / `layout.rs` / `build/skeleton.txt`）**
+  * 新增 SD 卡根目录 **`BGM/`** 文件夹（开机及刷卡骨架自动创建），纯 Rust `symphonia` 后台解码 **WAV / OGG (Vorbis) / MP3** 并线性重采样至 48 kHz 立体声输出，无 C 依赖；采用惰性启动线程（Fast-Resume 直进游戏不启动、空目录零耗电），自动监听 `BGM/` 目录变更。
+  * **平滑淡入淡出与音效衔接**：进游戏插卡时 **150 ms 快速淡出**且不干扰插卡音（`Sfx::Insert` 通过 `Ring::mix` 叠加播放），核心出帧前硬停；退回货架时等待**拔卡音（`Sfx::Eject`）播放完毕后 500 ms 平滑淡入**。
+  * **设置菜单与持久化**：在 **设置 → 货架 → 背景音乐** 提供四项控制并持久化至 `slot.state`（`bgm_enabled` / `bgm_mode` / `bgm_volume`）：
+    * **背景音乐开关**（默认开，空目录静默不耗电）。
+    * **播放模式**：**文件夹循环** / **单曲循环** / **随机播放**（不重复洗牌）。
+    * **背景音量**：支持 **默认（与系统音量一致）** 以及 **`0`–`10` 独立调节**（仍然响应实体音量键、耳机/蓝牙路由与静音）。
+    * **切换曲目**：按 A 或左右键即时切歌（80 ms 淡入）。
+
 * **十字键软件防串键（`dpad_guard.rs` / `slot_state.rs` / `session.rs` / `quick_menu.rs` / `app.rs` / `translations/`）**
   * 针对 RG34XX 等短支点十字键掌机新增「**十字键防串键**」，支持**全局默认**（**设置 → 按键设置**，写入 `slot.state` 的 `dpad_guard`，默认关闭）与**游戏内单游戏独立覆盖**（游戏内 M 菜单新增「**十字键防串键**」行，左右切换并持久化至 `linkSlot/Config/dpad_guard.txt`，实时生效无需退出）：
     * **关闭（`off`）**：原生 8 向 0 延迟透传（默认，适合格斗游戏搓招）。

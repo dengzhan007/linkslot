@@ -422,6 +422,16 @@
     "device.quick.value.perf_performance": "性能",
     "device.quick.value.perf_max": "满血",
     "device.quick.legend.reset_default": "恢复默认",
-    "device.quick.legend.reset_all": "全部默认"
+    "device.quick.legend.reset_all": "全部默认",
+    "device.quick.title.shelf_bgm": "背景音乐",
+    "device.quick.label.shelf_bgm": "背景音乐",
+    "device.quick.label.bgm_enabled": "背景音乐",
+    "device.quick.label.bgm_mode": "播放模式",
+    "device.quick.label.bgm_volume": "背景音量",
+    "device.quick.label.bgm_next": "切换曲目",
+    "device.quick.value.bgm_folder": "文件夹循环",
+    "device.quick.value.bgm_single": "单曲循环",
+    "device.quick.value.bgm_shuffle": "随机播放",
+    "device.toast.bgm_empty": "BGM 文件夹没有音频"
   }
 }

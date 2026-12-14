@@ -12,7 +12,7 @@ pub const RUMBLE_MIN_MS: Millis = 100;
 pub const RUMBLE_MAX_MS: Millis = 150;
 
 use crate::app::{App, FollowAnswer, LinkCapacity, Phase};
-use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
+use crate::audio::{opened_sink, AudioSink, BgmDesired, BgmPlayer, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
 use crate::rom_id::Digest;
 use crate::core::{open_core_with_system_dir, LinkSetup};
@@ -187,6 +187,8 @@ pub struct Session {
     /// time out and retry instead of freezing both ends.
     attached_at: Option<Instant>,
     sink: Box<dyn AudioSink>,
+    bgm: BgmPlayer,
+    bgm_hold_until: Option<Instant>,
     gestures: Gestures,
     pad: Pad,
     dpad_guard: crate::input::dpad_guard::DpadGuard,
@@ -291,6 +293,8 @@ impl Session {
             ended_at: None,
             pending_wire: Vec::new(),
             attached_at: None,
+            bgm: BgmPlayer::new(sink.ring()),
+            bgm_hold_until: None,
             sink,
             gestures: Gestures::new(),
             pad: Pad::default(),
@@ -314,6 +318,11 @@ impl Session {
     }
 
     pub fn play_sfx(&mut self, sfx: Sfx) {
+        if sfx == Sfx::Eject {
+            // Wait until the eject click finishes before fading shelf BGM back in.
+            let secs = (sfx.lead() + sfx.tail() + 0.08).max(0.15);
+            self.bgm_hold_until = Some(Instant::now() + Duration::from_secs_f32(secs));
+        }
         let ring = self.sink.ring();
         let rate = ring.sample_rate();
         if rate == 0 {
@@ -1297,8 +1306,34 @@ impl Session {
         self.sync_ff_hud();
         self.sync_rumble();
         self.sync_pad();
+        self.sync_bgm();
         let now = self.app.now();
         self.prefetch.browse(self.app.browsed_rom(), now);
+    }
+
+    fn sync_bgm(&mut self) {
+        let root = self.app.root().map(std::path::Path::to_path_buf);
+        if let Some(forward) = self.app.take_bgm_skip() {
+            let _ = self.bgm.skip(root.as_deref(), forward);
+        }
+        let holding_eject = self
+            .bgm_hold_until
+            .is_some_and(|until| Instant::now() < until);
+        if !holding_eject {
+            self.bgm_hold_until = None;
+        }
+        let emu_live = self.emu.as_ref().is_some_and(EmuHandle::has_published);
+        let active = self.app.bgm_allowed() && !holding_eject && !self.has_core();
+        self.bgm.update(
+            root.as_deref(),
+            BgmDesired {
+                active,
+                hard_stop: emu_live,
+                mode: self.app.bgm_mode(),
+                bgm_volume: self.app.bgm_volume(),
+                master_volume: self.app.output_volume(),
+            },
+        );
     }
 
     fn sync_rumble(&mut self) {

@@ -1,4 +1,5 @@
 mod alsa;
+mod bgm;
 #[cfg(feature = "host")]
 mod host;
 mod pacer;
@@ -10,6 +11,7 @@ mod stub;
 pub mod volume;
 
 pub use alsa::AlsaSink;
+pub use bgm::{BgmDesired, BgmPlayer};
 #[cfg(feature = "host")]
 pub use host::HostAudio;
 pub use pacer::Pacer;

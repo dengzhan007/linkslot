@@ -422,6 +422,16 @@
     "device.quick.value.perf_performance": "Performance",
     "device.quick.value.perf_max": "Max",
     "device.quick.legend.reset_default": "Reset",
-    "device.quick.legend.reset_all": "Reset All"
+    "device.quick.legend.reset_all": "Reset All",
+    "device.quick.title.shelf_bgm": "Background Music",
+    "device.quick.label.shelf_bgm": "Background Music",
+    "device.quick.label.bgm_enabled": "Background Music",
+    "device.quick.label.bgm_mode": "Play Mode",
+    "device.quick.label.bgm_volume": "Music Volume",
+    "device.quick.label.bgm_next": "Next Track",
+    "device.quick.value.bgm_folder": "Folder Loop",
+    "device.quick.value.bgm_single": "Single Loop",
+    "device.quick.value.bgm_shuffle": "Shuffle",
+    "device.toast.bgm_empty": "No audio files in BGM"
   }
 }

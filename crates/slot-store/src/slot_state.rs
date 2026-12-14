@@ -17,6 +17,7 @@ pub const BRIGHTNESS_MAX: u8 = 19;
 pub const OLD_BRIGHTNESS_MAX: u8 = 9;
 pub const BLUE_LIGHT_MAX: u8 = 9;
 pub const VOLUME_MAX: u8 = 100;
+pub const BGM_VOLUME_MAX: u8 = 10;
 
 /// 把老状态文件的 0..=9 亮度换算到 0..=[`BRIGHTNESS_MAX`]：0 仍是 0（关背光），
 /// 其余按比例铺开，保证升级后屏幕亮度不会突然掉一半。
@@ -97,6 +98,49 @@ impl DpadGuardMode {
             DpadGuardMode::DebounceStrong,
             DpadGuardMode::FourWayFirst,
             DpadGuardMode::FourWayLast,
+        ];
+        let idx = ORDER.iter().position(|&m| m == self).unwrap_or(0);
+        let next = if right {
+            (idx + 1) % ORDER.len()
+        } else {
+            (idx + ORDER.len() - 1) % ORDER.len()
+        };
+        ORDER[next]
+    }
+}
+
+/// Playback mode for shelf background music (`<root>/BGM/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BgmPlayMode {
+    #[default]
+    FolderLoop,
+    SingleLoop,
+    Shuffle,
+}
+
+impl BgmPlayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BgmPlayMode::FolderLoop => "folder",
+            BgmPlayMode::SingleLoop => "single",
+            BgmPlayMode::Shuffle => "shuffle",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "folder" | "folder_loop" | "list" | "all" => Some(BgmPlayMode::FolderLoop),
+            "single" | "single_loop" | "one" => Some(BgmPlayMode::SingleLoop),
+            "shuffle" | "random" => Some(BgmPlayMode::Shuffle),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, right: bool) -> Self {
+        const ORDER: [BgmPlayMode; 3] = [
+            BgmPlayMode::FolderLoop,
+            BgmPlayMode::SingleLoop,
+            BgmPlayMode::Shuffle,
         ];
         let idx = ORDER.iter().position(|&m| m == self).unwrap_or(0);
         let next = if right {
@@ -189,6 +233,10 @@ pub struct SlotState {
     /// 游戏设置：打开 GBA 卡带时是否播放 GBA BIOS 开机动画（默认开）。
     pub gba_bios_intro: bool,
     pub dpad_guard: DpadGuardMode,
+    pub bgm_enabled: bool,
+    pub bgm_mode: BgmPlayMode,
+    /// `None` = 默认（与系统音量一致），`Some(0..=10)` = 相对系统音量的独立档位。
+    pub bgm_volume: Option<u8>,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -484,6 +532,9 @@ impl Default for SlotState {
             power_hold_off: false,
             gba_bios_intro: true,
             dpad_guard: DpadGuardMode::Off,
+            bgm_enabled: true,
+            bgm_mode: BgmPlayMode::FolderLoop,
+            bgm_volume: None,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -600,6 +651,12 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
     text.push_str(&format!("gba_bios_intro={}\n", s.gba_bios_intro as u8));
     text.push_str(&format!("dpad_guard={}\n", s.dpad_guard.as_str()));
+    text.push_str(&format!("bgm_enabled={}\n", s.bgm_enabled as u8));
+    text.push_str(&format!("bgm_mode={}\n", s.bgm_mode.as_str()));
+    match s.bgm_volume {
+        None => text.push_str("bgm_volume=default\n"),
+        Some(v) => text.push_str(&format!("bgm_volume={}\n", v.min(BGM_VOLUME_MAX))),
+    }
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -688,6 +745,9 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut power_hold_off: Option<bool> = None;
     let mut gba_bios_intro: Option<bool> = None;
     let mut dpad_guard: Option<DpadGuardMode> = None;
+    let mut bgm_enabled: Option<bool> = None;
+    let mut bgm_mode: Option<BgmPlayMode> = None;
+    let mut bgm_volume: Option<Option<u8>> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -789,6 +849,16 @@ fn parse(text: &str) -> Option<SlotState> {
             "power_hold_off" => power_hold_off = flag(value),
             "gba_bios_intro" => gba_bios_intro = flag(value),
             "dpad_guard" => dpad_guard = DpadGuardMode::parse(value),
+            "bgm_enabled" => bgm_enabled = flag(value),
+            "bgm_mode" => bgm_mode = BgmPlayMode::parse(value),
+            "bgm_volume" => {
+                let t = value.trim().to_ascii_lowercase();
+                if t == "default" || t == "follow" || t == "auto" {
+                    bgm_volume = Some(None);
+                } else if let Ok(v) = t.parse::<u8>() {
+                    bgm_volume = Some(Some(v.min(BGM_VOLUME_MAX)));
+                }
+            }
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
@@ -912,6 +982,9 @@ fn parse(text: &str) -> Option<SlotState> {
         power_hold_off: power_hold_off.unwrap_or(false),
         gba_bios_intro: gba_bios_intro.unwrap_or(true),
         dpad_guard: dpad_guard.unwrap_or(fallback.dpad_guard),
+        bgm_enabled: bgm_enabled.unwrap_or(fallback.bgm_enabled),
+        bgm_mode: bgm_mode.unwrap_or(fallback.bgm_mode),
+        bgm_volume: bgm_volume.unwrap_or(fallback.bgm_volume),
         perf_platform,
     })
 }

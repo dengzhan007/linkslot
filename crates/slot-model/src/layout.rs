@@ -23,7 +23,8 @@ pub const SYSTEM_CORES: &str = "System/linkSlot/cores";
 pub const SYSTEM_ASSETS: &str = "System/linkSlot/assets";
 
 /// 公共区里由本前端负责创建的目录（其余公共目录由用户自行放置）。
-pub const PUBLIC_DIRS: [&str; 12] = [
+pub const PUBLIC_DIRS: [&str; 13] = [
+    "BGM",
     "BIOS",
     "Cheats",
     "Games",

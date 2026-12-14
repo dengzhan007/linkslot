@@ -66,10 +66,10 @@ pub use scan::{
     sort_key, Cart, StoreError,
 };
 pub use slot_state::{
-    DpadGuardMode,
+    BgmPlayMode, DpadGuardMode,
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
-    BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,
-    UTC_OFFSET_MIN, VOLUME_MAX,
+    BGM_VOLUME_MAX, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS,
+    FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
 };
 pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
