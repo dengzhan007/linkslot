@@ -4,6 +4,13 @@
 # 运行 crates/slot/tests/skeleton.rs 会在它和 DIRS 不一致时失败。
 BIOS
 Bootlogos
+BoxFronts
+BoxFronts/GBA
+BoxFronts/GB
+BoxFronts/GBC
+BoxFronts/FC
+BoxFronts/SFC
+BoxFronts/MD
 Cheats
 Games
 Games/GBA
@@ -30,6 +37,7 @@ Saves/GBC
 Saves/FC
 Saves/SFC
 Saves/MD
+Screenshots
 States
 States/GBA
 States/GB

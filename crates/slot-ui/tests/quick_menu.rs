@@ -120,7 +120,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "主界面按键"]
+        ["外观与显示", "主界面按键", "背景音乐"]
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
@@ -132,7 +132,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
-        ["手柄管理", "内置手柄快捷键", "内置手柄快捷键映射", "连发按键"]
+        [
+            "手柄管理",
+            "内置手柄快捷键",
+            "内置手柄快捷键映射",
+            "连发按键",
+            "十字键防串键",
+        ]
     );
     assert_eq!(
         QuickRow::SYSTEM_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -203,6 +209,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::ShelfLook,
             QuickRow::Masks,
             QuickRow::Theme,
+            QuickRow::ShelfBgm,
             QuickRow::Bluetooth,
             QuickRow::Controllers,
         ]
@@ -227,6 +234,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
         &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -260,6 +268,7 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
         &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -573,6 +582,14 @@ fn the_values_read_as_the_menu_prints_them() {
             "无",
             "省电",
             "均衡",
+            "去抖·轻",
+            "去抖·强",
+            "4向·先按",
+            "4向·后按",
+            "文件夹循环",
+            "单曲循环",
+            "随机播放",
+            "跟随系统",
             "性能",
             "满血",
             "当前",
@@ -763,6 +780,7 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::CPU_PERF[..],
         &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {
