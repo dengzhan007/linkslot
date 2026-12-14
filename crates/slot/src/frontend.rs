@@ -258,6 +258,8 @@ pub struct Frontend {
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
     core_gba_sync_tex: Option<TexId>,
+    core_md_sync_tex: Option<TexId>,
+    core_fc_sync_tex: Option<TexId>,
     sync_picker_tex: Option<TexId>,
     sync_picker_tex_alt: Option<TexId>,
     sync_picker_tex_lit: Option<TexId>,
@@ -544,6 +546,8 @@ impl Frontend {
             core_network_tex: None,
             core_network_shown: None,
             core_gba_sync_tex: None,
+            core_md_sync_tex: None,
+            core_fc_sync_tex: None,
             sync_picker_tex: None,
             sync_picker_tex_alt: None,
             sync_picker_tex_lit: None,
@@ -1782,6 +1786,7 @@ impl Frontend {
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
         let shadow = cart(faces.chip_shadow);
         let highlight = cart(faces.core_highlight);
+        let fc_highlight = cart(faces.fc_highlight);
         let selection_glow = cart(faces.core_selection_glow);
         let selection_caret = cart(faces.core_selection_caret);
         let running_face = faces.core_running;
@@ -1789,6 +1794,9 @@ impl Frontend {
         let running = cart(running_face);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
+        let md_tray = up(faces.md_tray).0;
+        let sfc_tray = up(faces.sfc_tray).0;
+        let fc_tray = up(faces.fc_tray).0;
         let tray_label = up(faces.tray_label);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
         let quick_background = up(faces.quick_background);
@@ -1917,8 +1925,12 @@ impl Frontend {
         });
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_tray_face(tray);
+        app.set_md_tray_face(md_tray);
+        app.set_sfc_tray_face(sfc_tray);
+        app.set_fc_tray_face(fc_tray);
         app.set_core_tray_label(tray_label);
         app.set_core_highlight_face(highlight);
+        app.set_fc_highlight_face(fc_highlight);
         app.set_core_selection_glow(selection_glow);
         app.set_core_selection_caret(selection_caret);
         app.set_core_running_face((running, running_w, running_h));
@@ -3689,6 +3701,8 @@ impl Frontend {
             &mut self.core_network_tex,
             &mut self.core_network_shown,
             &mut self.core_gba_sync_tex,
+            &mut self.core_md_sync_tex,
+            &mut self.core_fc_sync_tex,
         );
         sync_sync_picker_face(
             self.session.app_mut(),
@@ -5819,8 +5833,16 @@ struct UiFaces {
     blank_chips: Vec<CartFace>,
     chip_shadow: CartFace,
     tray: UndoFace,
+    /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
+    md_tray: UndoFace,
+    /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
+    sfc_tray: UndoFace,
+    /// Independent FC companion caddy + weathered extension PCB (no cable).
+    fc_tray: UndoFace,
     tray_label: UndoFace,
     core_highlight: CartFace,
+    /// FC thin double-mint rim sized for the large active DIP.
+    fc_highlight: CartFace,
     core_selection_glow: CartFace,
     core_selection_caret: CartFace,
     core_running: CartFace,
@@ -5927,11 +5949,14 @@ impl UiFaces {
                     slot_store::Core::EVERY
                         .iter()
                         .map(|c| {
-                            if matches!(
-                                *p,
-                                slot_store::Platform::Gba | slot_store::Platform::Gb
-                            ) {
+                            if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb) {
                                 slot_ui::gb_picker::core_chip_face(*c)
+                            } else if *p == slot_store::Platform::Fc {
+                                slot_ui::fc_picker::core_label_face(*c)
+                            } else if *p == slot_store::Platform::Sfc {
+                                slot_ui::sfc_picker::core_chip_face(*c)
+                            } else if *p == slot_store::Platform::Md {
+                                slot_ui::md_picker::core_chip_face(*c)
                             } else {
                                 chip_face_for(*p, Some(*c))
                             }
@@ -5942,13 +5967,20 @@ impl UiFaces {
             blank_chips: slot_store::Platform::ALL
                 .iter()
                 .map(|p| {
-                    if matches!(
-                        *p,
-                        slot_store::Platform::Gba | slot_store::Platform::Gb
-                    ) {
+                    if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb) {
                         slot_ui::gb_picker::empty_bay_face(slot_i18n::t(
                             lang,
                             "device.app.core.empty_bay",
+                        ))
+                    } else if *p == slot_store::Platform::Sfc {
+                        slot_ui::sfc_picker::empty_bay_face(slot_i18n::t(
+                            lang,
+                            "device.app.core.empty_bay",
+                        ))
+                    } else if *p == slot_store::Platform::Md {
+                        slot_ui::md_picker::empty_bay_face(slot_i18n::t(
+                            lang,
+                            "device.app.core.reserved_bay",
                         ))
                     } else {
                         chip_face_for(*p, None)
@@ -5961,12 +5993,25 @@ impl UiFaces {
                 let ext = slot_ui::gba_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
+            md_tray: {
+                let ext = slot_ui::md_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            sfc_tray: {
+                let ext = slot_ui::sfc_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            fc_tray: {
+                let ext = slot_ui::fc_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
             tray_label: slot_ui::large_word_face(
                 slot_i18n::t(lang, "device.app.core.tray"),
                 12.0,
                 [0x7a, 0x80, 0x8f],
             ),
             core_highlight: slot_ui::chip_highlight_face(),
+            fc_highlight: slot_ui::fc_picker::highlight_face(),
             core_selection_glow: slot_ui::selection_glow_face(),
             core_selection_caret: slot_ui::selection_caret_face(),
             core_running: slot_ui::running_badge_face(slot_i18n::t(
@@ -6294,6 +6339,8 @@ fn sync_network_chip(
     tex: &mut Option<TexId>,
     shown: &mut Option<String>,
     gba_tex: &mut Option<TexId>,
+    md_tex: &mut Option<TexId>,
+    fc_tex: &mut Option<TexId>,
 ) {
     let label = app.network_label();
     let cover = app.sync_cover_path();
@@ -6337,6 +6384,34 @@ fn sync_network_chip(
         }
     };
     app.set_gba_sync_face(gba_id);
+    // MD red-box-style fixed cloud-sync seat: enlarged navy package, neutral #F2F2F2 label.
+    let md = slot_ui::md_picker::sync_chip_face(&label);
+    let md_id = match *md_tex {
+        Some(id) => {
+            compositor.update_texture(id, md.w, md.h, &md.rgba);
+            id
+        }
+        None => {
+            let id = compositor.create_texture(md.w, md.h, &md.rgba);
+            *md_tex = Some(id);
+            id
+        }
+    };
+    app.set_md_sync_face(md_id);
+    // FC upper fixed cloud-sync DIP: dynamic neutral label over the baked package and green link lamp.
+    let fc = slot_ui::fc_picker::sync_label_face(&label);
+    let fc_id = match *fc_tex {
+        Some(id) => {
+            compositor.update_texture(id, fc.w, fc.h, &fc.rgba);
+            id
+        }
+        None => {
+            let id = compositor.create_texture(fc.w, fc.h, &fc.rgba);
+            *fc_tex = Some(id);
+            id
+        }
+    };
+    app.set_fc_sync_face(fc_id);
     *tex = Some(id);
     *shown = Some(key);
 }

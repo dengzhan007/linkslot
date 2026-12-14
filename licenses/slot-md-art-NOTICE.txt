@@ -1,0 +1,30 @@
+linkSlot - MD picker artwork
+============================
+
+The MD motherboard, charcoal cartridge shell, weathering, routing, gold vias,
+copper fingers and MD-CORE EXP-2 companion board in crates/slot-ui/assets/md/
+are original linkSlot artwork generated for this project (see the ignored
+design generator .planning/md_pcb_design_mockup.py in the source checkout).
+
+The dark-navy module and outline-socket bases are resized derivatives of the
+upstream slot project's GPL-3.0-or-later raster artwork:
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+Files in crates/slot-ui/assets/md/ derived from upstream assets:
+
+  chip_base.png    assets/chip.png resized to the larger MD module footprint
+  sync_base.png    assets/chip.png resized to the fixed MD cloud-sync footprint
+  socket_base.png  assets/socket.png resized to the MD reserved-bay footprint
+
+stage.png is a linkSlot original opened-MD-cartridge composition. At runtime
+the shared Slot face paints neutral labels over chip_base/sync_base/socket_base
+(CHIP_INK #F2F2F2, SOCKET_INK #EEF5E6, MARK_INK #BDBDBD); no blue or mint
+lettering is used. extension.png is the independent MD-CORE EXP-2 PCB.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository
+LICENSE. This notice supplements, and does not replace, the upstream project's
+copyright and license terms.

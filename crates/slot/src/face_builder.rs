@@ -33,15 +33,27 @@ impl FaceBuilder {
                     let board = match cart.platform {
                         slot_store::Platform::Gba => slot_ui::gba_picker::stage_face(&cart),
                         slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
+                        slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face(&cart),
+                        slot_store::Platform::Fc => slot_ui::fc_picker::stage_face(&cart),
+                        slot_store::Platform::Sfc => slot_ui::sfc_picker::stage_face(&cart),
+                        slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
-                    // GBA opens onto the original graphite back shell; use the matching untinted
-                    // photographed cartridge front instead of the shelf's assigned cart dye.
-                    let lid = if matches!(
-                        cart.platform,
-                        slot_store::Platform::Gba | slot_store::Platform::Gb
-                    ) {
+                    // GBA / SFC open onto their original back shells; keep the matching untinted
+                    // original cartridge fronts (graphite GBA, classic warm-grey SFC) as the lid
+                    // instead of the shelf's assigned dye.
+                    let lid = if matches!(cart.platform, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Sfc) {
                         slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
+                    } else if cart.platform == slot_store::Platform::Fc {
+                        // Keep the original generated FC front face (same shape, label artwork and tilt),
+                        // rendered in canonical Famicom gold so it matches the approved golden back shell.
+                        let mut gold = cart.clone();
+                        gold.shell = Some(slot_store::ShellChoice {
+                            outline: slot_store::Outline::Auto,
+                            colour: [0xff, 0xae, 0x16],
+                            finish: slot_store::ShellFinish::Solid,
+                        });
+                        cart_face(&gold)
                     } else {
                         cart_face(&cart)
                     };

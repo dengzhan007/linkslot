@@ -6,7 +6,9 @@
 //! （mGBA / gpSP / armGBA）。SFC 复用 Famicom 板上的前两个插槽
 //! （snes9x + 可选的 supafaust）。单核心机种列表只有 1 项：板面只作信息展示。
 //!
-//! GBA 使用新的「单主核心 + 独立扩展板待机位」模型：
+//! GBA、SFC 与 MD 共用「单主核心 + 独立扩展板待机位」模型（SFC 现有 snes9x /
+//! 可选 supafaust 两颗；MD 当前仅 GPGX 一个选项，因此现状是单主核心、无待机位，
+//! 以后注册第二颗可运行 MD 核心即自动复用全部切换逻辑）：
 //! - U1 只放当前生效的运行核心（`selected_core`），不再固定 mGBA；
 //! - 其余已安装核心按可用列表顺序坐在扩展板两个待机位；
 //! - ←/→ 只在主核心与待机位之间循环移动焦点，不改变运行核心；
@@ -94,7 +96,7 @@ struct Close {
 #[derive(Clone)]
 pub struct CorePicker {
     options: Vec<Core>,
-    /// 非空 = 新版 GBA「单主核心 + 扩展板待机位」模型。
+    /// 非空 = 共享的「单主核心 + 扩展板待机位」模型（GBA / SFC / MD）。
     gba: Option<GbaState>,
     /// 2 核模式下选中的 options 下标；3 核模式下是选中核心的 options 下标。
     seat: usize,
@@ -135,8 +137,9 @@ impl CorePicker {
         picker
     }
 
-    /// 新版 GBA 选择器：当前生效核心常驻 U1，其余可用核心成为扩展板待机模块。
-    pub fn open_gba(seat: Core, options: Vec<Core>, now: Millis) -> Self {
+    /// 单主核心选择器（GBA、SFC 与 MD 共用）：当前生效核心常驻主板 U1，
+    /// 其余可用核心按 options 稳定顺序成为独立扩展板的待机模块。
+    pub fn open_single_main(seat: Core, options: Vec<Core>, now: Millis) -> Self {
         let active = if options.contains(&seat) {
             seat
         } else {
@@ -162,6 +165,11 @@ impl CorePicker {
             close: None,
             refusal: None,
         }
+    }
+
+    /// 兼容 GBA v4 既有调用名；实现与 MD 完全共用 `open_single_main`。
+    pub fn open_gba(seat: Core, options: Vec<Core>, now: Millis) -> Self {
+        Self::open_single_main(seat, options, now)
     }
 
     /// 3 核选择器：`alt` 是上次热插槽里的替代核心（gpSP / armGBA）。
@@ -243,6 +251,11 @@ impl CorePicker {
     }
 
     pub fn is_gba(&self) -> bool {
+        self.gba.is_some()
+    }
+
+    /// Whether this picker uses the shared single-main-core + independent standby-board model.
+    pub fn is_single_main(&self) -> bool {
         self.gba.is_some()
     }
 

@@ -257,6 +257,107 @@ fn gba_keep_before_the_board_is_ready_confirms_the_already_running_core() {
     assert!(waiting.finished(200 + CLOSE_MS));
 }
 
+// ── SFC: same single-main + independent expansion-board model, two real cores ──
+
+fn opened_sfc(active: Core, options: Vec<Core>, at: Millis) -> CorePicker {
+    let mut picker = CorePicker::open_single_main(active, options, at);
+    picker.start(at);
+    picker
+}
+
+#[test]
+fn sfc_opens_on_persisted_core_and_other_installed_core_waits_on_expansion_board() {
+    let options = vec![Core::Snes9x, Core::Snes]; // snes9x bundled default, supafaust optional
+    let default = opened_sfc(Core::Snes9x, options.clone(), 0);
+    assert!(default.is_single_main());
+    assert_eq!(default.active(), Core::Snes9x);
+    assert_eq!(default.seat(), Core::Snes9x);
+    assert_eq!(default.standby(), &[Core::Snes], "supafaust waits on the independent board");
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Main));
+    assert!(!default.is_three());
+
+    let remembered = opened_sfc(Core::Snes, options, 0);
+    assert_eq!(remembered.active(), Core::Snes, "supafaust remains resident when confirmed last time");
+    assert_eq!(remembered.seat(), Core::Snes);
+    assert_eq!(remembered.standby(), &[Core::Snes9x], "outgoing snes9x returns to the expansion board");
+}
+
+#[test]
+fn sfc_arrows_only_move_focus_and_a_promotes_the_standby_core() {
+    let mut p = opened_sfc(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Snes, "supafaust is only highlighted");
+    assert_eq!(p.active(), Core::Snes9x, "snes9x keeps running while browsing");
+    assert_eq!(p.press(Press::Right, 101), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main), "only two choices: focus wraps to U1");
+    assert_eq!(p.seat(), Core::Snes9x);
+    assert_eq!(p.press(Press::Left, 102), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)), "left from U1 wraps to the one standby");
+
+    assert_eq!(p.press(Press::Back, 110), Outcome::Nothing);
+    assert_eq!(p.active(), Core::Snes9x, "B never promotes the highlighted standby");
+    assert!(p.closing());
+
+    let mut q = opened_sfc(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 1000);
+    assert_eq!(q.press(Press::Right, 1100), Outcome::Nothing);
+    assert_eq!(q.press(Press::Keep, 1200), Outcome::Write(Core::Snes));
+    assert_eq!(q.active(), Core::Snes, "confirmed supafaust is now resident in U1");
+    assert_eq!(q.seat(), Core::Snes);
+    assert_eq!(q.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(q.standby(), &[Core::Snes9x], "snes9x becomes the standby module");
+    assert!(q.closing());
+    assert!(q.finished(1200 + CLOSE_MS));
+}
+
+#[test]
+fn sfc_with_only_bundled_snes9x_is_single_core_with_no_expansion_board() {
+    let mut p = opened_sfc(Core::Snes9x, vec![Core::Snes9x], 0);
+    assert!(p.is_single_main());
+    assert_eq!(p.active(), Core::Snes9x);
+    assert!(p.standby().is_empty(), "only bundled snes9x: hide the expansion board");
+    for press in [Press::Left, Press::Right] {
+        assert_eq!(p.press(press, 500), Outcome::Nothing);
+        assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+        assert_eq!(p.chip(500).shake, 0.0);
+    }
+    // A single-core board is information only: A closes it without rewriting anything.
+    assert_eq!(p.press(Press::Keep, 510), Outcome::Nothing);
+    assert_eq!(p.active(), Core::Snes9x);
+    assert!(p.closing());
+}
+
+#[test]
+fn fc_uses_one_active_dip_with_only_the_optional_nestopia_on_its_expansion_board() {
+    let mut default = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    default.start(0);
+    assert!(default.is_single_main());
+    assert_eq!(default.active(), Core::Nes, "fceumm is resident in the right large DIP");
+    assert_eq!(default.standby(), &[Core::Nestopia], "Nestopia waits on the independent FC companion");
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Main));
+
+    // Browsing only highlights the standby; it never changes which core runs.
+    assert_eq!(default.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(default.active(), Core::Nes);
+    assert_eq!(default.press(Press::Back, 120), Outcome::Nothing);
+    assert_eq!(default.active(), Core::Nes);
+
+    // A promotes the highlighted core into the one main DIP and returns fceumm to standby.
+    let mut remembered = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    remembered.start(0);
+    assert_eq!(remembered.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(remembered.press(Press::Keep, 140), Outcome::Write(Core::Nestopia));
+    assert_eq!(remembered.active(), Core::Nestopia);
+    assert_eq!(remembered.standby(), &[Core::Nes]);
+    assert_eq!(remembered.gba_focus(), Some(GbaFocus::Main));
+
+    // Only fceumm installed: no standby and therefore no expansion board on screen.
+    let single = CorePicker::open_single_main(Core::Nes, vec![Core::Nes], 0);
+    assert!(single.standby().is_empty());
+    assert_eq!(single.active(), Core::Nes);
+}
+
 #[test]
 fn presses_during_the_close_do_nothing() {
     let mut p = opened(Core::Mgba, 0);
@@ -527,4 +628,46 @@ fn the_spare_strip_arrives_after_the_board_and_leaves_first() {
 fn a_two_core_picker_has_no_spare_strip() {
     let p = opened(Core::Mgba, 0);
     assert_eq!(p.tray_reveal(0), 1.0);
+}
+
+// MD reuses the same single-main-core model; only GPGX is registered today.
+
+#[test]
+fn md_current_single_core_is_information_only_and_keeps_gpgx_in_u1() {
+    let mut p = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx], 0);
+    p.start(0);
+    assert!(p.is_single_main());
+    assert!(p.is_gba(), "shared single-main state, not the legacy two-slot vector model");
+    assert!(p.is_single());
+    assert_eq!(p.active(), Core::Gpgx);
+    assert_eq!(p.seat(), Core::Gpgx);
+    assert_eq!(p.standby(), &[] as &[Core], "no expansion board until a second MD core exists");
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.tray_reveal(0), 1.0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 120), Outcome::Nothing, "single core only closes, never rewrites");
+    assert!(p.finished(120 + CLOSE_MS));
+    let mut back = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx], 0);
+    back.start(0);
+    assert_eq!(back.press(Press::Back, 120), Outcome::Nothing);
+    assert!(back.finished(120 + CLOSE_MS));
+}
+
+#[test]
+fn md_future_two_core_options_use_standby_focus_and_persist_confirmed_core() {
+    // The second entry is only a synthetic option to exercise the shared state machine;
+    // Core::options_for(Md) stays [Gpgx] until a real second MD core is registered.
+    let mut p = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx, Core::Gpsp], 0);
+    p.start(0);
+    assert!(!p.is_single());
+    assert_eq!(p.standby(), &[Core::Gpsp]);
+    assert!(p.tray_reveal(OPEN_MS) > 0.0);
+    assert_eq!(p.press(Press::Right, 200), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Gpsp, "highlight follows focus");
+    assert_eq!(p.active(), Core::Gpgx, "running core stays in U1 until A confirms");
+    assert_eq!(p.press(Press::Keep, 240), Outcome::Write(Core::Gpsp));
+    assert_eq!(p.active(), Core::Gpsp);
+    assert_eq!(p.standby(), &[Core::Gpgx], "outgoing core returns to the independent board");
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
 }

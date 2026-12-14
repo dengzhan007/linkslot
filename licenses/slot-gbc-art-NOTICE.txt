@@ -1,0 +1,47 @@
+slot - GBC skeuomorphic artwork
+================================
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/gbc/:
+
+  upstream_board.png  verbatim copy of upstream assets/gb_board.png (312x337 RGBA,
+                      provenance/reference only; not embedded in the binary).
+  gbc_interior.png    verbatim copy of upstream assets/gbc_interior.png (312x337 RGBA,
+                      provenance/reference only; not embedded in the binary).
+  stage.png           linkSlot derivative baked at 560x603 RGBA (2x the runtime
+                      280x301.5 displayed portrait card). It is the approved fourth
+                      iteration of the GBC cartridge design:
+                        - original upstream GBC grey interior shell retained underneath;
+                        - upstream gb_board.png regraded to the weathered emerald family;
+                        - obsolete square QFP replaced by the same upstream dark-navy
+                          assets/chip.png module used by the GBA picker, carrying the
+                          neutral mGBA marking and mint active outline;
+                        - battery ring re-toned from yellow to graphite metal for the
+                          CR1616 holder;
+                        - useless top-left small SOIC8 and its MM1134A marking removed;
+                        - all 80 scattered tiny via drills and all 27 edge-row drills
+                          above the copper fingers filled back to opaque weathered green
+                          solder mask; only the three large original structural screw
+                          posts remain visible through the PCB;
+                        - neutral inscriptions Batt, CR1616, LS-GBC, MBC5-5, 64K SRAM,
+                          VCC/GND, MASK ROM and the project linkslot wordmark.
+                      The mask-ROM game title is deliberately blank in stage.png and is
+                      engraved at runtime in neutral MARK_INK #BDBDBD from the selected
+                      cart stem by crates/slot-ui/src/gbc_picker.rs.
+
+The GBC derivative also contains the upstream dark-navy chip.png pixels (the same
+GPL-3.0-or-later source copied verbatim at crates/slot-ui/assets/gba/chip.png).
+No photographic pixels from the user's reference photo are included in the shipped
+asset; the photo was used only to understand the real GBC component layout.
+
+The generated derivative and preview scripts live under the ignored .planning/
+directory (gbc_pcb_design_mockup.py and export_gbc_pcb_assets.py) and are design
+references, not part of the built binary.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
+This notice supplements, and does not replace, the upstream project's copyright and
+license terms.
