@@ -7156,6 +7156,12 @@ impl App {
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
+            QuickRow::DpadGuard => Some(match self.state.dpad_guard {
+                slot_store::DpadGuardMode::Off => QuickValue::Off,
+                slot_store::DpadGuardMode::Debounce => QuickValue::DpadDebounce,
+                slot_store::DpadGuardMode::FourWayFirst => QuickValue::DpadFourWayFirst,
+                slot_store::DpadGuardMode::FourWayLast => QuickValue::DpadFourWayLast,
+            }),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10225,6 +10231,10 @@ impl App {
             // 让它跟其它 2x 非 Advance 画面共用 Game Boy 那一桶。
             Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
         }
+    }
+
+    pub fn dpad_guard(&self) -> slot_store::DpadGuardMode {
+        self.state.dpad_guard
     }
 
     pub fn colour_correction(&self) -> bool {
@@ -15241,7 +15251,7 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::PowerHoldOff => {}
-            QuickRow::GbaBiosIntro => {}
+            QuickRow::GbaBiosIntro | QuickRow::DpadGuard => {}
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -17866,6 +17876,7 @@ impl App {
             QuickRow::Bluetooth => {}
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
             QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
+            QuickRow::DpadGuard => s.dpad_guard = s.dpad_guard.cycle(right),
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb

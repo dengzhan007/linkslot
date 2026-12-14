@@ -55,6 +55,53 @@ pub enum ResumeKind {
     Save,
 }
 
+/// Software D-pad crosstalk guard for short-pivot handheld D-pads (e.g. RG34XX).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DpadGuardMode {
+    #[default]
+    Off,
+    Debounce,
+    FourWayFirst,
+    FourWayLast,
+}
+
+impl DpadGuardMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DpadGuardMode::Off => "off",
+            DpadGuardMode::Debounce => "debounce",
+            DpadGuardMode::FourWayFirst => "4way_first",
+            DpadGuardMode::FourWayLast => "4way_last",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" => Some(DpadGuardMode::Off),
+            "debounce" | "8way_debounce" => Some(DpadGuardMode::Debounce),
+            "4way_first" | "sticky" => Some(DpadGuardMode::FourWayFirst),
+            "4way_last" | "latest" => Some(DpadGuardMode::FourWayLast),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, right: bool) -> Self {
+        const ORDER: [DpadGuardMode; 4] = [
+            DpadGuardMode::Off,
+            DpadGuardMode::Debounce,
+            DpadGuardMode::FourWayFirst,
+            DpadGuardMode::FourWayLast,
+        ];
+        let idx = ORDER.iter().position(|&m| m == self).unwrap_or(0);
+        let next = if right {
+            (idx + 1) % ORDER.len()
+        } else {
+            (idx + ORDER.len() - 1) % ORDER.len()
+        };
+        ORDER[next]
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SlotState {
     pub show_rom_title: bool,
@@ -135,6 +182,7 @@ pub struct SlotState {
     pub power_hold_off: bool,
     /// 游戏设置：打开 GBA 卡带时是否播放 GBA BIOS 开机动画（默认开）。
     pub gba_bios_intro: bool,
+    pub dpad_guard: DpadGuardMode,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -429,6 +477,7 @@ impl Default for SlotState {
             transfer_content: 0,
             power_hold_off: false,
             gba_bios_intro: true,
+            dpad_guard: DpadGuardMode::Off,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -544,6 +593,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
     text.push_str(&format!("gba_bios_intro={}\n", s.gba_bios_intro as u8));
+    text.push_str(&format!("dpad_guard={}\n", s.dpad_guard.as_str()));
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -631,6 +681,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut transfer_content = 0u8;
     let mut power_hold_off: Option<bool> = None;
     let mut gba_bios_intro: Option<bool> = None;
+    let mut dpad_guard: Option<DpadGuardMode> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -731,6 +782,7 @@ fn parse(text: &str) -> Option<SlotState> {
             "tate_flip" => tate_flip = flag(value).unwrap_or(false),
             "power_hold_off" => power_hold_off = flag(value),
             "gba_bios_intro" => gba_bios_intro = flag(value),
+            "dpad_guard" => dpad_guard = DpadGuardMode::parse(value),
             "show_recents" => show_recents = flag(value),
             "shelf" => shelf = Some(value.to_string()).filter(|v| !v.is_empty()),
             "shelf_cart" => shelf_cart = recent_value(value),
@@ -853,6 +905,7 @@ fn parse(text: &str) -> Option<SlotState> {
         transfer_content,
         power_hold_off: power_hold_off.unwrap_or(false),
         gba_bios_intro: gba_bios_intro.unwrap_or(true),
+        dpad_guard: dpad_guard.unwrap_or(fallback.dpad_guard),
         perf_platform,
     })
 }

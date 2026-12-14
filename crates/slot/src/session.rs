@@ -189,6 +189,7 @@ pub struct Session {
     sink: Box<dyn AudioSink>,
     gestures: Gestures,
     pad: Pad,
+    dpad_guard: crate::input::dpad_guard::DpadGuard,
     remap: crate::input::remap::Remap,
     controls: Controls,
     shortcuts: Option<ShortcutKeys>,
@@ -293,6 +294,7 @@ impl Session {
             sink,
             gestures: Gestures::new(),
             pad: Pad::default(),
+            dpad_guard: crate::input::dpad_guard::DpadGuard::default(),
             remap: crate::input::remap::Remap::default(),
             controls,
             shortcuts,
@@ -593,7 +595,11 @@ impl Session {
             self.pad.apply(Action::GbaUp(*btn));
         }
         if let Some(emu) = &self.emu {
-            emu.set_input(pad_mask(self.pad.mask(), self.app.arcade_coin_down()));
+            let now_ms = crate::boot_time::ms().max(0.0) as u64;
+            let filtered = self
+                .dpad_guard
+                .filter(self.pad.mask(), self.app.dpad_guard(), now_ms);
+            emu.set_input(pad_mask(filtered, self.app.arcade_coin_down()));
         }
     }
 
@@ -694,6 +700,7 @@ impl Session {
         }
         if menu || self.overlaid() {
             self.pad.clear();
+        self.dpad_guard.reset();
         } else if self.app.takes_from_the_game(action) {
             if let Action::GbaDown(btn) | Action::GbaUp(btn) = action {
                 self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());

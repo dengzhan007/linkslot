@@ -274,6 +274,7 @@ pub enum QuickRow {
     PowerHoldOff,
     /// 游戏 → GBA BIOS 动画：打开 GBA 卡带时是否播放 BIOS 开机动画（默认开）。
     GbaBiosIntro,
+    DpadGuard,
     /// 按键 → 连发 → GBA.
     TurboGba,
     /// 按键 → 连发 → GB.
@@ -291,7 +292,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 121] = [
+    pub const ALL: [QuickRow; 122] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -402,6 +403,7 @@ impl QuickRow {
         QuickRow::CpuPerfMd, QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
         QuickRow::PowerHoldOff,
         QuickRow::GbaBiosIntro,
+        QuickRow::DpadGuard,
         QuickRow::TurboGba,
         QuickRow::TurboGb,
         QuickRow::TurboGbc,
@@ -460,12 +462,13 @@ impl QuickRow {
 
     pub const SHELF_LOOK: [QuickRow; 2] = [QuickRow::RomTitle, QuickRow::Recents];
 
-    pub const BUTTON_SETTINGS: [QuickRow; 4] = [
+    pub const BUTTON_SETTINGS: [QuickRow; 5] = [
         QuickRow::Shortcuts,
         QuickRow::ShortcutMap,
         QuickRow::ButtonLayout,
         // Turbo is a pad mapping switch, so it lives with the pad remap.
         QuickRow::Turbo,
+        QuickRow::DpadGuard,
     ];
 
     /// Order matters: 系统升级 sits right above 关于 at the bottom.
@@ -671,7 +674,8 @@ impl QuickRow {
             QuickRow::Shortcuts
             | QuickRow::ShortcutMap
             | QuickRow::ButtonLayout
-            | QuickRow::Turbo => &QuickRow::BUTTON_SETTINGS,
+            | QuickRow::Turbo
+            | QuickRow::DpadGuard => &QuickRow::BUTTON_SETTINGS,
             QuickRow::DateTime
             | QuickRow::Language
             | QuickRow::LidTimeout
@@ -837,7 +841,7 @@ impl QuickRow {
             | QuickRow::TurboGbc
             | QuickRow::TurboFc => MenuIcon::Turbo,
             QuickRow::Rewind | QuickRow::ShortcutRewind => MenuIcon::Rewind,
-            QuickRow::ButtonLayout | QuickRow::ControlPreset => MenuIcon::Layout,
+            QuickRow::ButtonLayout | QuickRow::ControlPreset | QuickRow::DpadGuard => MenuIcon::Layout,
             QuickRow::RomTitle => MenuIcon::Text,
             QuickRow::FallbackCover | QuickRow::ShelfLook => MenuIcon::Cover,
             QuickRow::LidTimeout => MenuIcon::Calendar,
@@ -951,6 +955,7 @@ impl QuickRow {
             QuickRow::CpuPerfNeogeo => "device.quick.label.cpu_perf_neogeo",
             QuickRow::PowerHoldOff => "device.quick.label.power_hold_off",
             QuickRow::GbaBiosIntro => "device.quick.label.gba_bios_intro",
+            QuickRow::DpadGuard => "device.quick.label.dpad_guard",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
@@ -1137,7 +1142,8 @@ impl QuickRow {
             QuickRow::Shortcuts
             | QuickRow::ShortcutMap
             | QuickRow::ButtonLayout
-            | QuickRow::Turbo => Some(QuickRow::ButtonSettings),
+            | QuickRow::Turbo
+            | QuickRow::DpadGuard => Some(QuickRow::ButtonSettings),
             QuickRow::TurboGba
             | QuickRow::TurboGb
             | QuickRow::TurboGbc
@@ -1305,6 +1311,7 @@ impl QuickRow {
                     | QuickRow::LidTimeout
                     | QuickRow::PowerHoldOff
                     | QuickRow::GbaBiosIntro
+                    | QuickRow::DpadGuard
                     | QuickRow::SyncContent
                     | QuickRow::CpuPerfGba
                     | QuickRow::CpuPerfGb
@@ -1384,6 +1391,9 @@ pub enum QuickValue {
     Unbound,
     PerfEco,
     PerfBalanced,
+    DpadDebounce,
+    DpadFourWayFirst,
+    DpadFourWayLast,
     PerfPerformance,
     PerfMax,
     /// The palette that is already selected in the theme list.
@@ -1397,7 +1407,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 54] = [
+    pub const ALL: [QuickValue; 57] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1446,6 +1456,9 @@ impl QuickValue {
         QuickValue::Unbound,
         QuickValue::PerfEco,
         QuickValue::PerfBalanced,
+        QuickValue::DpadDebounce,
+        QuickValue::DpadFourWayFirst,
+        QuickValue::DpadFourWayLast,
         QuickValue::PerfPerformance,
         QuickValue::PerfMax,
         QuickValue::ThemeCurrent,
@@ -1567,6 +1580,9 @@ impl QuickValue {
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
             QuickValue::PerfEco => slot_i18n::t(lang, "device.quick.value.perf_eco"),
             QuickValue::PerfBalanced => slot_i18n::t(lang, "device.quick.value.perf_balanced"),
+            QuickValue::DpadDebounce => slot_i18n::t(lang, "device.quick.value.dpad_debounce"),
+            QuickValue::DpadFourWayFirst => slot_i18n::t(lang, "device.quick.value.dpad_4way_first"),
+            QuickValue::DpadFourWayLast => slot_i18n::t(lang, "device.quick.value.dpad_4way_last"),
             QuickValue::PerfPerformance => slot_i18n::t(lang, "device.quick.value.perf_performance"),
             QuickValue::PerfMax => slot_i18n::t(lang, "device.quick.value.perf_max"),
             QuickValue::ThemeCurrent => slot_i18n::t(lang, "device.quick.value.theme_current"),
