@@ -12806,9 +12806,376 @@
     if ($('webLedPreviewStop')) $('webLedPreviewStop').addEventListener('click', function () { runLedPreview(true); });
   }
 
+
+  // --- Platform-switch SFX settings ---
+  var switchSfxState = {
+    config: null,
+    targets: [],
+    builtinSounds: [],
+    customFiles: [],
+    uploadTargetKey: null,
+    audioEl: null
+  };
+
+  function sfxLabelForSpec(spec) {
+    if (!spec) return '默认';
+    for (var i = 0; i < switchSfxState.builtinSounds.length; i++) {
+      if (switchSfxState.builtinSounds[i].spec === spec) {
+        return switchSfxState.builtinSounds[i].label;
+      }
+    }
+    if (spec.indexOf('file:') === 0) {
+      return '自定义 · ' + spec.slice(5);
+    }
+    return spec;
+  }
+
+  function sfxActiveProfile() {
+    var cfg = switchSfxState.config;
+    if (!cfg || !Array.isArray(cfg.profiles)) return null;
+    for (var i = 0; i < cfg.profiles.length; i++) {
+      if (cfg.profiles[i].id === cfg.active_profile_id) return cfg.profiles[i];
+    }
+    return cfg.profiles[0] || null;
+  }
+
+  function sfxPlayPreview(spec) {
+    if (!spec || spec === 'none') return;
+    try {
+      if (!switchSfxState.audioEl) {
+        switchSfxState.audioEl = new Audio();
+      }
+      var el = switchSfxState.audioEl;
+      el.pause();
+      el.src = '/api/sfx/preview?spec=' + encodeURIComponent(spec) + '&t=' + Date.now();
+      var vol = switchSfxState.config ? Number(switchSfxState.config.volume || 75) : 75;
+      el.volume = Math.max(0.1, Math.min(1.0, vol / 100));
+      el.play().catch(function () {});
+    } catch (_) {}
+  }
+
+  function renderSwitchSfx() {
+    var cfg = switchSfxState.config;
+    if (!cfg || !$('webSwitchSfxCard')) return;
+
+    if ($('webSfxEnabled')) $('webSfxEnabled').checked = !!cfg.enabled;
+    var vol = Number(cfg.volume || 75);
+    if ($('webSfxVolume')) $('webSfxVolume').value = String(vol);
+    if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = vol + '%';
+
+    var sel = $('webSfxProfile');
+    if (sel) {
+      sel.innerHTML = '';
+      (cfg.profiles || []).forEach(function (p) {
+        var opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.builtin ? p.name : ('自定义 · ' + p.name);
+        if (p.id === cfg.active_profile_id) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
+    var active = sfxActiveProfile();
+    if (!active) return;
+    if ($('webSfxProfileDesc')) {
+      $('webSfxProfileDesc').textContent = active.description || '';
+    }
+    if ($('webSfxDelBtn')) {
+      $('webSfxDelBtn').hidden = !!active.builtin;
+    }
+    if ($('webSfxCustomMeta')) {
+      $('webSfxCustomMeta').hidden = !!active.builtin;
+    }
+    if (!active.builtin) {
+      if ($('webSfxCustomName')) $('webSfxCustomName').value = active.name || '';
+      if ($('webSfxCustomDesc')) $('webSfxCustomDesc').value = active.description || '';
+    }
+    if ($('webSfxListTitle')) {
+      $('webSfxListTitle').textContent = active.builtin
+        ? '当前方案音效试听（内置方案不可直接修改，可点「复制方案」自定义）'
+        : '自定义各平台音效（支持混搭内置音效或上传 WAV/OGG/MP3）';
+    }
+
+    var rowsEl = $('webSfxRows');
+    if (!rowsEl) return;
+    rowsEl.innerHTML = '';
+
+    var targets = switchSfxState.targets || [];
+    // For mechanical built-in scheme, show one concise row; for platform/custom, show all targets.
+    var displayTargets = (active.builtin && active.kind === 'mechanical')
+      ? targets.filter(function (item) { return item.key === 'default'; })
+      : targets;
+
+    displayTargets.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'sfx-row';
+
+      var label = document.createElement('span');
+      label.className = 'sfx-row-label';
+      label.textContent = item.label;
+      row.appendChild(label);
+
+      var sounds = active.sounds || {};
+      var currentSpec = sounds[item.key] || sounds['default'] || 'builtin:mechanical';
+      var explicitSpec = sounds[item.key] || '';
+
+      if (active.builtin) {
+        var specText = document.createElement('span');
+        specText.className = 'sfx-row-spec';
+        specText.textContent = sfxLabelForSpec(currentSpec);
+        row.appendChild(specText);
+
+        var playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'btn';
+        playBtn.textContent = '▶ 试听';
+        playBtn.addEventListener('click', function () {
+          sfxPlayPreview(currentSpec);
+        });
+        row.appendChild(playBtn);
+
+        var spacer = document.createElement('span');
+        row.appendChild(spacer);
+      } else {
+        var select = document.createElement('select');
+        if (item.key !== 'default') {
+          var inheritOpt = document.createElement('option');
+          inheritOpt.value = '';
+          inheritOpt.textContent = '跟随通用兜底';
+          select.appendChild(inheritOpt);
+        }
+        var builtGroup = document.createElement('optgroup');
+        builtGroup.label = '内置音效';
+        (switchSfxState.builtinSounds || []).forEach(function (b) {
+          var o = document.createElement('option');
+          o.value = b.spec;
+          o.textContent = b.label;
+          builtGroup.appendChild(o);
+        });
+        select.appendChild(builtGroup);
+
+        if (switchSfxState.customFiles && switchSfxState.customFiles.length) {
+          var customGroup = document.createElement('optgroup');
+          customGroup.label = '已上传音频';
+          switchSfxState.customFiles.forEach(function (fname) {
+            var o = document.createElement('option');
+            o.value = 'file:' + fname;
+            o.textContent = '自定义 · ' + fname;
+            customGroup.appendChild(o);
+          });
+          select.appendChild(customGroup);
+        }
+
+        select.value = item.key === 'default' ? (explicitSpec || 'builtin:mechanical') : explicitSpec;
+        select.addEventListener('change', function () {
+          if (!active.sounds) active.sounds = {};
+          if (!select.value && item.key !== 'default') {
+            delete active.sounds[item.key];
+          } else {
+            active.sounds[item.key] = select.value || 'builtin:mechanical';
+          }
+        });
+        row.appendChild(select);
+
+        var playBtn2 = document.createElement('button');
+        playBtn2.type = 'button';
+        playBtn2.className = 'btn';
+        playBtn2.textContent = '▶';
+        playBtn2.title = '试听当前音效';
+        playBtn2.addEventListener('click', function () {
+          var s = (active.sounds && active.sounds[item.key])
+            || (active.sounds && active.sounds['default'])
+            || 'builtin:mechanical';
+          sfxPlayPreview(s);
+        });
+        row.appendChild(playBtn2);
+
+        var upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'btn';
+        upBtn.textContent = '上传';
+        upBtn.title = '上传自定义 WAV/OGG/MP3';
+        upBtn.addEventListener('click', function () {
+          switchSfxState.uploadTargetKey = item.key;
+          var fi = $('webSfxFileInput');
+          if (fi) {
+            fi.value = '';
+            fi.click();
+          }
+        });
+        row.appendChild(upBtn);
+      }
+
+      rowsEl.appendChild(row);
+    });
+  }
+
+  function loadSwitchSfx() {
+    if (!$('webSwitchSfxCard')) return Promise.resolve();
+    return api('/api/sfx')
+      .then(function (data) {
+        if (!data || !data.config) return;
+        switchSfxState.config = data.config;
+        switchSfxState.targets = data.targets || [];
+        switchSfxState.builtinSounds = data.builtin_sounds || [];
+        switchSfxState.customFiles = data.custom_files || [];
+        renderSwitchSfx();
+      })
+      .catch(function (err) {
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '读取切换音效配置失败：' + (err.message || err);
+      });
+  }
+
+  function saveSwitchSfx(statusMsg) {
+    if (!switchSfxState.config) return Promise.resolve();
+    var active = sfxActiveProfile();
+    if (active && !active.builtin) {
+      if ($('webSfxCustomName')) {
+        var nm = $('webSfxCustomName').value.trim();
+        if (nm) active.name = nm;
+      }
+      if ($('webSfxCustomDesc')) {
+        active.description = $('webSfxCustomDesc').value.trim();
+      }
+    }
+    if ($('webSfxStatus')) $('webSfxStatus').textContent = '正在保存…';
+    return apiWrite('/api/sfx', switchSfxState.config)
+      .then(function (res) {
+        if (res && res.config) switchSfxState.config = res.config;
+        if (res && res.custom_files) switchSfxState.customFiles = res.custom_files;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = statusMsg || '已保存并即时生效';
+      })
+      .catch(function (err) {
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '保存失败：' + (err.message || err);
+      });
+  }
+
+  function bindSwitchSfxEvents() {
+    if (!$('webSwitchSfxCard')) return;
+    if ($('webSfxEnabled')) {
+      $('webSfxEnabled').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.enabled = !!$('webSfxEnabled').checked;
+      });
+    }
+    if ($('webSfxVolume')) {
+      $('webSfxVolume').addEventListener('input', function () {
+        var v = Number($('webSfxVolume').value || 75);
+        if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = v + '%';
+        if (switchSfxState.config) switchSfxState.config.volume = v;
+      });
+    }
+    if ($('webSfxProfile')) {
+      $('webSfxProfile').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.active_profile_id = $('webSfxProfile').value;
+        renderSwitchSfx();
+      });
+    }
+    if ($('webSfxNewBtn')) {
+      $('webSfxNewBtn').addEventListener('click', function () {
+        if (!switchSfxState.config) return;
+        var id = 'custom_' + Date.now().toString(36);
+        var p = {
+          id: id,
+          name: '我的音效方案 ' + (switchSfxState.config.profiles.length - 1),
+          builtin: false,
+          kind: 'custom',
+          description: '自定义混搭或上传音效方案',
+          sounds: { default: 'builtin:mechanical' }
+        };
+        switchSfxState.config.profiles.push(p);
+        switchSfxState.config.active_profile_id = id;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已新建自定义方案，配置后请点击「保存音效设置」';
+      });
+    }
+    if ($('webSfxDupBtn')) {
+      $('webSfxDupBtn').addEventListener('click', function () {
+        var active = sfxActiveProfile();
+        if (!switchSfxState.config || !active) return;
+        var id = 'custom_' + Date.now().toString(36);
+        var clonedSounds = {};
+        Object.keys(active.sounds || {}).forEach(function (k) {
+          clonedSounds[k] = active.sounds[k];
+        });
+        var p = {
+          id: id,
+          name: (active.name || '方案') + ' (副本)',
+          builtin: false,
+          kind: 'custom',
+          description: active.description || '',
+          sounds: clonedSounds
+        };
+        switchSfxState.config.profiles.push(p);
+        switchSfxState.config.active_profile_id = id;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已复制为自定义方案，修改后请点击「保存音效设置」';
+      });
+    }
+    if ($('webSfxDelBtn')) {
+      $('webSfxDelBtn').addEventListener('click', function () {
+        var active = sfxActiveProfile();
+        if (!switchSfxState.config || !active || active.builtin) return;
+        if (!confirm('确定删除自定义方案「' + active.name + '」吗？')) return;
+        switchSfxState.config.profiles = switchSfxState.config.profiles.filter(function (p) {
+          return p.id !== active.id;
+        });
+        switchSfxState.config.active_profile_id = 'mechanical';
+        saveSwitchSfx('已删除方案并切回默认方案 1');
+      });
+    }
+    if ($('webSfxFileInput')) {
+      $('webSfxFileInput').addEventListener('change', function () {
+        var file = $('webSfxFileInput').files && $('webSfxFileInput').files[0];
+        var targetKey = switchSfxState.uploadTargetKey;
+        if (!file || !targetKey) return;
+        if (file.size > 1024 * 1024) {
+          if ($('webSfxStatus')) $('webSfxStatus').textContent = '文件超过 1 MB，请选择更短的提示音';
+          return;
+        }
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '正在上传 ' + file.name + '…';
+        var url = '/api/sfx/upload?name=' + encodeURIComponent(file.name);
+        fetch(url, {
+          method: 'PUT',
+          headers: {
+            'X-Slot-Web': '1',
+            'Content-Type': file.type || 'application/octet-stream'
+          },
+          body: file
+        })
+          .then(function (resp) { return resp.json().then(function (j) { return { ok: resp.ok, json: j }; }); })
+          .then(function (r) {
+            if (!r.ok || !r.json || !r.json.ok) {
+              throw new Error((r.json && r.json.error) || '上传失败');
+            }
+            if (r.json.custom_files) switchSfxState.customFiles = r.json.custom_files;
+            var active = sfxActiveProfile();
+            if (active && !active.builtin) {
+              if (!active.sounds) active.sounds = {};
+              active.sounds[targetKey] = r.json.spec;
+            }
+            renderSwitchSfx();
+            sfxPlayPreview(r.json.spec);
+            if ($('webSfxStatus')) $('webSfxStatus').textContent = '已上传 ' + r.json.filename + '，点击「保存音效设置」生效';
+          })
+          .catch(function (err) {
+            if ($('webSfxStatus')) $('webSfxStatus').textContent = '上传失败：' + (err.message || err);
+          });
+      });
+    }
+    if ($('webSfxSaveBtn')) {
+      $('webSfxSaveBtn').addEventListener('click', function () {
+        saveSwitchSfx('音效设置已保存并在掌机即时生效');
+      });
+    }
+  }
+
   function loadWebSettings() {
     loadBootIntro();
     loadLedConfig();
+    loadSwitchSfx();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -13225,6 +13592,7 @@
       });
     }
     bindLedEvents();
+    bindSwitchSfxEvents();
     var bootIntroForm = $('webBootIntroForm');
     if (bootIntroForm) {
       bootIntroForm.addEventListener('submit', function (event) {

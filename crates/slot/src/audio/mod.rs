@@ -8,6 +8,7 @@ mod sfx;
 mod silence;
 mod sink;
 mod stub;
+pub mod switch_sfx;
 pub mod volume;
 
 pub use alsa::AlsaSink;

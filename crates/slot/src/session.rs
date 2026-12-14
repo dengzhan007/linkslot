@@ -258,6 +258,9 @@ pub struct Session {
     sink: Box<dyn AudioSink>,
     bgm: BgmPlayer,
     bgm_hold_until: Option<Instant>,
+    switch_sfx_cfg: crate::audio::switch_sfx::SwitchSfxConfig,
+    switch_sfx_gen: u64,
+    switch_sfx_cache: std::collections::HashMap<String, Vec<i16>>,
     /// P1's merged input mask, fed to controller port 0 and to the app.
     pad: Pad,
     dpad_guard: crate::input::dpad_guard::DpadGuard,
@@ -305,6 +308,7 @@ impl Session {
         // shortcuts.txt into the built-in profile exactly once.
         let registry = ControllerRegistry::load(&root);
         log_custom_shortcuts(&registry.builtin().shortcuts);
+        let switch_sfx_cfg = crate::audio::switch_sfx::read_config(&root);
         let mut app = App::boot(&root);
         app.start_rom_index();
         let bgm = BgmPlayer::new(sink.ring());
@@ -374,6 +378,9 @@ impl Session {
             attached_at: None,
             bgm,
             bgm_hold_until: None,
+            switch_sfx_cfg,
+            switch_sfx_gen: 0,
+            switch_sfx_cache: std::collections::HashMap::new(),
             sink,
             pad: Pad::default(),
             dpad_guard: crate::input::dpad_guard::DpadGuard::default(),
@@ -404,6 +411,55 @@ impl Session {
             return;
         }
         let mut samples = sfx.render(rate);
+        crate::audio::volume::apply(&mut samples, self.app.output_volume());
+        ring.mix(&samples);
+    }
+
+    fn reload_switch_sfx_if_needed(&mut self) {
+        let gen = self.app.sfx_generation();
+        if gen == self.switch_sfx_gen {
+            return;
+        }
+        self.switch_sfx_gen = gen;
+        if let Some(root) = self.app.root() {
+            self.switch_sfx_cfg = crate::audio::switch_sfx::read_config(root);
+        }
+        self.switch_sfx_cache.clear();
+    }
+
+    pub fn play_switch_sfx(&mut self, target: &str) {
+        self.reload_switch_sfx_if_needed();
+        if !self.switch_sfx_cfg.enabled {
+            return;
+        }
+        let ring = self.sink.ring();
+        let rate = ring.sample_rate();
+        if rate == 0 {
+            return;
+        }
+        let spec = crate::audio::switch_sfx::resolve_spec(&self.switch_sfx_cfg, None, target);
+        if spec == "none" {
+            return;
+        }
+        let cache_key = format!("{spec}@{rate}");
+        let base = self.switch_sfx_cache.entry(cache_key).or_insert_with(|| {
+            crate::audio::switch_sfx::render_spec_stereo(
+                self.app.root(),
+                &spec,
+                rate,
+                1.0,
+            )
+        });
+        if base.is_empty() {
+            return;
+        }
+        let mut samples = base.clone();
+        let gain = (self.switch_sfx_cfg.volume as f32 / 100.0).clamp(0.0, 1.0);
+        if (gain - 1.0).abs() > 0.001 {
+            for s in &mut samples {
+                *s = (*s as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+            }
+        }
         crate::audio::volume::apply(&mut samples, self.app.output_volume());
         ring.mix(&samples);
     }
@@ -1814,6 +1870,9 @@ impl Session {
         }
         if let Some(sfx) = self.app.take_sfx() {
             self.play_sfx(sfx);
+        }
+        if let Some(target) = self.app.take_switch_sfx() {
+            self.play_switch_sfx(target);
         }
         self.sync_link();
         self.sync_core();

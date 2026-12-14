@@ -875,6 +875,50 @@
         </div>
         <p id="webLedStatus" class="hint" role="status"></p>
       </section>
+      <section class="card" id="webSwitchSfxCard">
+        <h2>平台切换音效</h2>
+        <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
+        <div class="field">
+          <label class="check">
+            <input id="webSfxEnabled" type="checkbox" checked>
+            <span>启用平台切换音效</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="webSfxVolume">切换音效音量（<span id="webSfxVolumeVal" class="mono">75%</span>）</label>
+          <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
+        </div>
+        <div class="field">
+          <label for="webSfxProfile">当前音效方案</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxProfile"></select>
+            <button class="btn" type="button" id="webSfxNewBtn">+ 新建方案</button>
+            <button class="btn" type="button" id="webSfxDupBtn">复制方案</button>
+            <button class="btn danger" type="button" id="webSfxDelBtn" hidden>删除</button>
+          </div>
+          <p class="hint" id="webSfxProfileDesc"></p>
+        </div>
+        <div id="webSfxCustomMeta" class="sfx-custom-meta" hidden>
+          <div class="field">
+            <label for="webSfxCustomName">方案名称</label>
+            <input id="webSfxCustomName" type="text" maxlength="40" placeholder="例如：我的复古混搭">
+          </div>
+          <div class="field">
+            <label for="webSfxCustomDesc">方案说明（可选）</label>
+            <input id="webSfxCustomDesc" type="text" maxlength="120" placeholder="简单备注本方案特点">
+          </div>
+        </div>
+        <div class="field">
+          <label id="webSfxListTitle">各平台音效预览</label>
+          <div id="webSfxRows" class="sfx-rows"></div>
+          <input id="webSfxFileInput" type="file" accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg" hidden>
+          <p class="hint">自定义方案可为每个平台分别挑选内置音效、静音或上传自定义短音效（WAV / OGG / MP3，≤ 1 MB，自动裁剪至 2 秒内）。</p>
+        </div>
+        <div class="actions">
+          <button class="btn primary" type="button" id="webSfxSaveBtn">保存音效设置</button>
+        </div>
+        <p id="webSfxStatus" class="hint" role="status"></p>
+      </section>
       </div>
     </div>
 

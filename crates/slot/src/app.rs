@@ -2740,6 +2740,7 @@ pub struct App {
     video_mode: VideoMode,
     link: Option<LinkSession>,
     sfx: Option<Sfx>,
+    pending_switch_sfx: Option<&'static str>,
     polaroids: Option<Polaroids>,
     pending: Option<(PendingUndo, Millis)>,
     legend_faces: Vec<TexId>,
@@ -3810,6 +3811,7 @@ impl App {
             video_mode: VideoMode::default(),
             link: None,
             sfx: None,
+            pending_switch_sfx: None,
             polaroids: None,
             pending: None,
             legend_faces: Vec::new(),
@@ -4932,12 +4934,18 @@ impl App {
     }
 
     fn show_shelf(&mut self, to: usize) {
+        let switched = to != self.shelf_at;
         self.cancel_folder_hold();
         self.abandon_folder_mode();
         self.folder_anim = None;
         self.shelf_mut().release_hold();
         self.play_held = None;
         self.shelf_at = to;
+        if switched {
+            if let Some((rack, _)) = self.shelves.get(to) {
+                self.pending_switch_sfx = Some(Self::rack_sfx_key(rack));
+            }
+        }
         self.shelves[to].1.release_hold();
         self.shelf_platform = slot_ui::Printed::default();
         self.slot_letter = None;
@@ -10740,6 +10748,31 @@ impl App {
 
     pub fn take_sfx(&mut self) -> Option<Sfx> {
         self.sfx.take()
+    }
+
+    fn rack_sfx_key(rack: &Rack) -> &'static str {
+        match rack {
+            Rack::Recents => "recents",
+            Rack::Favorites => "favorites",
+            Rack::Of(p) | Rack::Cabinet(p) => match p {
+                Platform::Gba => "gba",
+                Platform::Gb => "gb",
+                Platform::Gbc => "gbc",
+                Platform::Fc => "fc",
+                Platform::Sfc => "sfc",
+                Platform::Md => "md",
+                Platform::Arcade => "arcade",
+                Platform::Neogeo => "neogeo",
+            },
+        }
+    }
+
+    pub fn take_switch_sfx(&mut self) -> Option<&'static str> {
+        self.pending_switch_sfx.take()
+    }
+
+    pub fn sfx_generation(&self) -> u64 {
+        self.web.as_ref().map_or(0, |w| w.sfx_generation())
     }
 
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {

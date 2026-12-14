@@ -32,6 +32,7 @@ mod masks;
 mod backdrops;
 mod bezels;
 mod boot_intro;
+mod sfx;
 mod mod_docs;
 mod mods;
 mod modui;
@@ -108,6 +109,7 @@ pub(crate) struct Shared {
     pub(crate) wallpaper_parallax: AtomicBool,
     pub(crate) wallpaper_vignette: AtomicBool,
     pub(crate) led_generation: AtomicU64,
+    pub(crate) sfx_generation: AtomicU64,
     pub(crate) led_preview: Mutex<Option<crate::led::PreviewRequest>>,
     pub(crate) led_runtime: Mutex<crate::led::LedRuntimeSnapshot>,
     /// Bumped whenever the Web page changes the library, so the browser's
@@ -158,6 +160,7 @@ impl Shared {
             wallpaper_parallax: AtomicBool::new(wp_effects.parallax),
             wallpaper_vignette: AtomicBool::new(wp_effects.vignette),
             led_generation: AtomicU64::new(0),
+            sfx_generation: AtomicU64::new(0),
             led_preview: Mutex::new(None),
             led_runtime: Mutex::new(crate::led::LedRuntimeSnapshot::default()),
             library_generation: Arc::new(AtomicU64::new(1)),
@@ -345,6 +348,10 @@ impl WebServer {
 
     pub fn led_generation(&self) -> u64 {
         self.shared.led_generation.load(Ordering::Acquire)
+    }
+
+    pub fn sfx_generation(&self) -> u64 {
+        self.shared.sfx_generation.load(Ordering::Acquire)
     }
 
     pub fn take_led_preview(&self) -> Option<crate::led::PreviewRequest> {
