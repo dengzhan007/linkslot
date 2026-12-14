@@ -21119,7 +21119,22 @@ impl App {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
-        self.draw_flat_shelf_ground(out);
+        // The rack stays on screen underneath the intro, so it must keep the
+        // shelf's own backdrop: with a wallpaper, drawing the flat ground here
+        // made the wall blink out to charcoal for the whole hold.
+        match self.collection_backdrop(kind) {
+            Some(tex) => draw_backdrop_parallax(
+                Some(tex),
+                None,
+                accent,
+                kind,
+                self.collection_overlay(kind),
+                self.shelf_backdrop_parallax(),
+                self.active_wallpaper_vignette(),
+                out,
+            ),
+            None => self.draw_flat_shelf_ground(out),
+        }
         let Some(intro) = &self.game_intro else {
             return;
         };
