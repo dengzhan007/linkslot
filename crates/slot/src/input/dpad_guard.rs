@@ -1,10 +1,18 @@
 use slot_retro::ButtonMask;
 use slot_store::DpadGuardMode;
 
-/// Orthogonal diagonal debounce window for [`DpadGuardMode::Debounce`].
-/// Short enough to keep deliberate diagonals responsive (~2 frames at 60 Hz),
-/// long enough to drop transient crosstalk glitches on short-pivot D-pads.
-pub const DEBOUNCE_MS: u64 = 30;
+/// Light orthogonal debounce window (~1.5 frames at 60 Hz): drops single-poll
+/// (20 ms at 50 Hz) crosstalk spikes while keeping cross-axis latency minimal.
+pub const DEBOUNCE_LIGHT_MS: u64 = 25;
+
+/// Strong orthogonal debounce window (~2.7 frames at 60 Hz): drops 1–2 poll
+/// (20–40 ms at 50 Hz) crosstalk spikes observed during rapid L/R rocking.
+pub const DEBOUNCE_STRONG_MS: u64 = 45;
+
+/// Transition-gap memory window: if an axis was active within this many ms and
+/// released (even with a brief neutral gap of 0–20 ms), a sudden pure-orthogonal
+/// pulse is still treated as a potential rocking glitch and held for confirmation.
+pub const TRANSITION_GAP_MS: u64 = 40;
 
 const X_BITS: u16 = ButtonMask::LEFT | ButtonMask::RIGHT;
 const Y_BITS: u16 = ButtonMask::UP | ButtonMask::DOWN;
@@ -22,6 +30,8 @@ enum Axis {
 pub struct DpadGuard {
     primary_axis: Option<Axis>,
     active_axis: Option<Axis>,
+    last_axis: Option<Axis>,
+    last_axis_ms: u64,
     ortho_pending_since: Option<u64>,
     prev_x: u16,
     prev_y: u16,
@@ -30,6 +40,86 @@ pub struct DpadGuard {
 impl DpadGuard {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    fn filter_debounce(&mut self, x: u16, y: u16, now_ms: u64, window_ms: u64) -> u16 {
+        let has_x = x != 0;
+        let has_y = y != 0;
+        let recent_axis = self.last_axis.filter(|_| {
+            self.ortho_pending_since.is_some()
+                || now_ms.saturating_sub(self.last_axis_ms) <= TRANSITION_GAP_MS
+        });
+
+        match (has_x, has_y) {
+            (false, false) => {
+                // Keep `last_axis` / `last_axis_ms` so a pure orthogonal glitch
+                // arriving 20 ms after release is still caught.
+                self.primary_axis = None;
+                self.ortho_pending_since = None;
+                0
+            }
+            (true, false) => {
+                if recent_axis == Some(Axis::Y) {
+                    let start = *self.ortho_pending_since.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(start) >= window_ms {
+                        self.primary_axis = Some(Axis::X);
+                        self.last_axis = Some(Axis::X);
+                        self.last_axis_ms = now_ms;
+                        self.ortho_pending_since = None;
+                        x
+                    } else {
+                        0
+                    }
+                } else {
+                    self.primary_axis = Some(Axis::X);
+                    self.last_axis = Some(Axis::X);
+                    self.last_axis_ms = now_ms;
+                    self.ortho_pending_since = None;
+                    x
+                }
+            }
+            (false, true) => {
+                if recent_axis == Some(Axis::X) {
+                    let start = *self.ortho_pending_since.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(start) >= window_ms {
+                        self.primary_axis = Some(Axis::Y);
+                        self.last_axis = Some(Axis::Y);
+                        self.last_axis_ms = now_ms;
+                        self.ortho_pending_since = None;
+                        y
+                    } else {
+                        0
+                    }
+                } else {
+                    self.primary_axis = Some(Axis::Y);
+                    self.last_axis = Some(Axis::Y);
+                    self.last_axis_ms = now_ms;
+                    self.ortho_pending_since = None;
+                    y
+                }
+            }
+            (true, true) => match self.primary_axis.or(recent_axis) {
+                // Both axes appeared from idle (> TRANSITION_GAP_MS): treat as
+                // a deliberate simultaneous diagonal with zero added delay.
+                None => {
+                    self.ortho_pending_since = None;
+                    x | y
+                }
+                Some(primary) => {
+                    self.primary_axis = Some(primary);
+                    self.last_axis = Some(primary);
+                    self.last_axis_ms = now_ms;
+                    let start = *self.ortho_pending_since.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(start) >= window_ms {
+                        x | y
+                    } else if primary == Axis::X {
+                        x
+                    } else {
+                        y
+                    }
+                }
+            },
+        }
     }
 
     pub fn filter(&mut self, raw: ButtonMask, mode: DpadGuardMode, now_ms: u64) -> ButtonMask {
@@ -48,41 +138,12 @@ impl DpadGuard {
 
         let out_dpad = match mode {
             DpadGuardMode::Off => unreachable!(),
-            DpadGuardMode::Debounce => match (has_x, has_y) {
-                (false, false) => {
-                    self.primary_axis = None;
-                    self.ortho_pending_since = None;
-                    0
-                }
-                (true, false) => {
-                    self.primary_axis = Some(Axis::X);
-                    self.ortho_pending_since = None;
-                    x
-                }
-                (false, true) => {
-                    self.primary_axis = Some(Axis::Y);
-                    self.ortho_pending_since = None;
-                    y
-                }
-                (true, true) => match self.primary_axis {
-                    // Both axes appeared on the exact same poll: treat as a
-                    // deliberate simultaneous diagonal.
-                    None => {
-                        self.ortho_pending_since = None;
-                        x | y
-                    }
-                    Some(primary) => {
-                        let start = *self.ortho_pending_since.get_or_insert(now_ms);
-                        if now_ms.saturating_sub(start) >= DEBOUNCE_MS {
-                            x | y
-                        } else if primary == Axis::X {
-                            x
-                        } else {
-                            y
-                        }
-                    }
-                },
-            },
+            DpadGuardMode::DebounceLight => {
+                self.filter_debounce(x, y, now_ms, DEBOUNCE_LIGHT_MS)
+            }
+            DpadGuardMode::DebounceStrong => {
+                self.filter_debounce(x, y, now_ms, DEBOUNCE_STRONG_MS)
+            }
             DpadGuardMode::FourWayFirst => match (has_x, has_y) {
                 (false, false) => {
                     self.primary_axis = None;
@@ -161,35 +222,117 @@ mod tests {
     }
 
     #[test]
-    fn debounce_drops_short_crosstalk_and_allows_deliberate_diagonal() {
+    fn debounce_light_drops_20ms_diagonal_and_allows_deliberate() {
         let mut g = DpadGuard::default();
-        // Holding Right cleanly.
         assert_eq!(
-            g.filter(m(ButtonMask::RIGHT), DpadGuardMode::Debounce, 0),
+            g.filter(m(ButtonMask::RIGHT), DpadGuardMode::DebounceLight, 0),
             m(ButtonMask::RIGHT)
         );
-        // Transient Down glitch for 20 ms -> suppressed.
+        // 20 ms transient Down glitch -> suppressed.
         assert_eq!(
-            g.filter(m(ButtonMask::RIGHT | ButtonMask::DOWN), DpadGuardMode::Debounce, 10),
-            m(ButtonMask::RIGHT)
-        );
-        assert_eq!(
-            g.filter(m(ButtonMask::RIGHT | ButtonMask::DOWN), DpadGuardMode::Debounce, 25),
-            m(ButtonMask::RIGHT)
-        );
-        // Glitch releases before 30 ms -> back to Right cleanly.
-        assert_eq!(
-            g.filter(m(ButtonMask::RIGHT), DpadGuardMode::Debounce, 30),
-            m(ButtonMask::RIGHT)
-        );
-        // Deliberate Down held for >= 30 ms -> passes through as diagonal.
-        assert_eq!(
-            g.filter(m(ButtonMask::RIGHT | ButtonMask::DOWN), DpadGuardMode::Debounce, 100),
+            g.filter(
+                m(ButtonMask::RIGHT | ButtonMask::DOWN),
+                DpadGuardMode::DebounceLight,
+                10
+            ),
             m(ButtonMask::RIGHT)
         );
         assert_eq!(
-            g.filter(m(ButtonMask::RIGHT | ButtonMask::DOWN), DpadGuardMode::Debounce, 130),
+            g.filter(
+                m(ButtonMask::RIGHT | ButtonMask::DOWN),
+                DpadGuardMode::DebounceLight,
+                25
+            ),
+            m(ButtonMask::RIGHT)
+        );
+        assert_eq!(
+            g.filter(m(ButtonMask::RIGHT), DpadGuardMode::DebounceLight, 30),
+            m(ButtonMask::RIGHT)
+        );
+        // Deliberate diagonal held >= 25 ms -> passes through.
+        assert_eq!(
+            g.filter(
+                m(ButtonMask::RIGHT | ButtonMask::DOWN),
+                DpadGuardMode::DebounceLight,
+                100
+            ),
+            m(ButtonMask::RIGHT)
+        );
+        assert_eq!(
+            g.filter(
+                m(ButtonMask::RIGHT | ButtonMask::DOWN),
+                DpadGuardMode::DebounceLight,
+                125
+            ),
             m(ButtonMask::RIGHT | ButtonMask::DOWN)
+        );
+    }
+
+    #[test]
+    fn rg34xx_evtest_replay_transition_gap_glitches() {
+        // Replay of real RG34XX evtest capture:
+        // Event 1: Right -> same-frame pure Up for 40 ms -> Left.
+        // Event 2: Right -> neutral 20 ms -> pure Down for 20 ms -> Left.
+        let mut strong = DpadGuard::default();
+        let mut light = DpadGuard::default();
+
+        // Holding Right up to t=280.
+        assert_eq!(
+            strong.filter(m(ButtonMask::RIGHT), DpadGuardMode::DebounceStrong, 280),
+            m(ButtonMask::RIGHT)
+        );
+        // t=280..320 (40 ms): pure Up glitch during Right->Left rock.
+        for t in [280, 296, 312] {
+            assert_eq!(
+                strong.filter(m(ButtonMask::UP), DpadGuardMode::DebounceStrong, t),
+                m(0),
+                "strong should drop 40 ms pure-Up glitch at t={t}"
+            );
+        }
+        // t=320: Left arrives immediately with zero delay.
+        assert_eq!(
+            strong.filter(m(ButtonMask::LEFT), DpadGuardMode::DebounceStrong, 320),
+            m(ButtonMask::LEFT)
+        );
+
+        // Event 2: Right at t=600 -> neutral at t=600..620 -> pure Down 20 ms (620..640) -> Left at 640.
+        assert_eq!(
+            light.filter(m(ButtonMask::RIGHT), DpadGuardMode::DebounceLight, 584),
+            m(ButtonMask::RIGHT)
+        );
+        assert_eq!(
+            light.filter(m(0), DpadGuardMode::DebounceLight, 600),
+            m(0)
+        );
+        assert_eq!(
+            light.filter(m(ButtonMask::DOWN), DpadGuardMode::DebounceLight, 620),
+            m(0)
+        );
+        assert_eq!(
+            light.filter(m(ButtonMask::DOWN), DpadGuardMode::DebounceLight, 636),
+            m(0)
+        );
+        assert_eq!(
+            light.filter(m(ButtonMask::LEFT), DpadGuardMode::DebounceLight, 640),
+            m(ButtonMask::LEFT)
+        );
+    }
+
+    #[test]
+    fn stationary_orthogonal_press_has_zero_delay() {
+        let mut g = DpadGuard::default();
+        assert_eq!(
+            g.filter(m(ButtonMask::RIGHT), DpadGuardMode::DebounceStrong, 100),
+            m(ButtonMask::RIGHT)
+        );
+        assert_eq!(
+            g.filter(m(0), DpadGuardMode::DebounceStrong, 116),
+            m(0)
+        );
+        // After > 40 ms idle, pressing Down responds immediately.
+        assert_eq!(
+            g.filter(m(ButtonMask::DOWN), DpadGuardMode::DebounceStrong, 160),
+            m(ButtonMask::DOWN)
         );
     }
 
@@ -200,7 +343,6 @@ mod tests {
             g.filter(m(ButtonMask::UP | ButtonMask::B), DpadGuardMode::FourWayFirst, 0),
             m(ButtonMask::UP | ButtonMask::B)
         );
-        // Crosstalk Left while Up is held -> suppressed, B preserved.
         assert_eq!(
             g.filter(
                 m(ButtonMask::UP | ButtonMask::LEFT | ButtonMask::B),
@@ -209,7 +351,6 @@ mod tests {
             ),
             m(ButtonMask::UP | ButtonMask::B)
         );
-        // Once Up is released, Left takes over.
         assert_eq!(
             g.filter(m(ButtonMask::LEFT), DpadGuardMode::FourWayFirst, 120),
             m(ButtonMask::LEFT)
@@ -223,17 +364,14 @@ mod tests {
             g.filter(m(ButtonMask::RIGHT), DpadGuardMode::FourWayLast, 0),
             m(ButtonMask::RIGHT)
         );
-        // Roll thumb onto Up without lifting Right -> switches to Up only.
         assert_eq!(
             g.filter(m(ButtonMask::RIGHT | ButtonMask::UP), DpadGuardMode::FourWayLast, 16),
             m(ButtonMask::UP)
         );
-        // Stays on Up while both held.
         assert_eq!(
             g.filter(m(ButtonMask::RIGHT | ButtonMask::UP), DpadGuardMode::FourWayLast, 32),
             m(ButtonMask::UP)
         );
-        // Lift Up -> falls back to Right.
         assert_eq!(
             g.filter(m(ButtonMask::RIGHT), DpadGuardMode::FourWayLast, 48),
             m(ButtonMask::RIGHT)

@@ -60,7 +60,8 @@ pub enum ResumeKind {
 pub enum DpadGuardMode {
     #[default]
     Off,
-    Debounce,
+    DebounceLight,
+    DebounceStrong,
     FourWayFirst,
     FourWayLast,
 }
@@ -69,7 +70,8 @@ impl DpadGuardMode {
     pub fn as_str(self) -> &'static str {
         match self {
             DpadGuardMode::Off => "off",
-            DpadGuardMode::Debounce => "debounce",
+            DpadGuardMode::DebounceLight => "debounce_light",
+            DpadGuardMode::DebounceStrong => "debounce_strong",
             DpadGuardMode::FourWayFirst => "4way_first",
             DpadGuardMode::FourWayLast => "4way_last",
         }
@@ -78,7 +80,10 @@ impl DpadGuardMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "0" | "false" => Some(DpadGuardMode::Off),
-            "debounce" | "8way_debounce" => Some(DpadGuardMode::Debounce),
+            "debounce_light" | "debounce" | "8way_debounce" | "light" => {
+                Some(DpadGuardMode::DebounceLight)
+            }
+            "debounce_strong" | "strong" => Some(DpadGuardMode::DebounceStrong),
             "4way_first" | "sticky" => Some(DpadGuardMode::FourWayFirst),
             "4way_last" | "latest" => Some(DpadGuardMode::FourWayLast),
             _ => None,
@@ -86,9 +91,10 @@ impl DpadGuardMode {
     }
 
     pub fn cycle(self, right: bool) -> Self {
-        const ORDER: [DpadGuardMode; 4] = [
+        const ORDER: [DpadGuardMode; 5] = [
             DpadGuardMode::Off,
-            DpadGuardMode::Debounce,
+            DpadGuardMode::DebounceLight,
+            DpadGuardMode::DebounceStrong,
             DpadGuardMode::FourWayFirst,
             DpadGuardMode::FourWayLast,
         ];

@@ -12,6 +12,7 @@ pub mod fronts;
 mod config;
 mod core;
 pub mod core_options;
+pub mod dpad_guard;
 pub mod gb;
 mod gb_palette;
 mod gba;
@@ -51,6 +52,9 @@ pub use language::{
 };
 pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
+pub use dpad_guard::{
+    dpad_guard_game_override, resolve_dpad_guard, set_dpad_guard_game_override, DPAD_GUARD_FILE,
+};
 pub use performance::{
     effective_performance, game_key, game_override, parse_perf_csv, perf_csv, resolve_performance,
     set_game_override, PERFORMANCE_FILE,

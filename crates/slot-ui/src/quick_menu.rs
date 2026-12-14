@@ -1391,7 +1391,8 @@ pub enum QuickValue {
     Unbound,
     PerfEco,
     PerfBalanced,
-    DpadDebounce,
+    DpadDebounceLight,
+    DpadDebounceStrong,
     DpadFourWayFirst,
     DpadFourWayLast,
     PerfPerformance,
@@ -1407,7 +1408,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 57] = [
+    pub const ALL: [QuickValue; 58] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1456,7 +1457,8 @@ impl QuickValue {
         QuickValue::Unbound,
         QuickValue::PerfEco,
         QuickValue::PerfBalanced,
-        QuickValue::DpadDebounce,
+        QuickValue::DpadDebounceLight,
+        QuickValue::DpadDebounceStrong,
         QuickValue::DpadFourWayFirst,
         QuickValue::DpadFourWayLast,
         QuickValue::PerfPerformance,
@@ -1580,7 +1582,8 @@ impl QuickValue {
             QuickValue::Unbound => slot_i18n::t(lang, "device.quick.value.unbound"),
             QuickValue::PerfEco => slot_i18n::t(lang, "device.quick.value.perf_eco"),
             QuickValue::PerfBalanced => slot_i18n::t(lang, "device.quick.value.perf_balanced"),
-            QuickValue::DpadDebounce => slot_i18n::t(lang, "device.quick.value.dpad_debounce"),
+            QuickValue::DpadDebounceLight => slot_i18n::t(lang, "device.quick.value.dpad_debounce_light"),
+            QuickValue::DpadDebounceStrong => slot_i18n::t(lang, "device.quick.value.dpad_debounce_strong"),
             QuickValue::DpadFourWayFirst => slot_i18n::t(lang, "device.quick.value.dpad_4way_first"),
             QuickValue::DpadFourWayLast => slot_i18n::t(lang, "device.quick.value.dpad_4way_last"),
             QuickValue::PerfPerformance => slot_i18n::t(lang, "device.quick.value.perf_performance"),
