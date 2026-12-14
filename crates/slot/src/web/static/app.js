@@ -13122,8 +13122,8 @@
         switchSfxState.config.profiles = switchSfxState.config.profiles.filter(function (p) {
           return p.id !== active.id;
         });
-        switchSfxState.config.active_profile_id = 'mechanical';
-        saveSwitchSfx('已删除方案并切回默认方案 1');
+        switchSfxState.config.active_profile_id = 'platform';
+        saveSwitchSfx('已删除方案并切回默认方案 2');
       });
     }
     if ($('webSfxFileInput')) {

@@ -108,7 +108,7 @@ impl Default for SwitchSfxConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            active_profile_id: PROFILE_MECHANICAL.to_string(),
+            active_profile_id: PROFILE_PLATFORM.to_string(),
             volume: 75,
             profiles: builtin_profiles(),
         }
@@ -201,7 +201,7 @@ pub fn sanitize_config(mut cfg: SwitchSfxConfig) -> SwitchSfxConfig {
     }
 
     if !cleaned.iter().any(|p| p.id == cfg.active_profile_id) {
-        cfg.active_profile_id = PROFILE_MECHANICAL.to_string();
+        cfg.active_profile_id = PROFILE_PLATFORM.to_string();
     }
     cfg.profiles = cleaned;
     cfg
@@ -276,6 +276,55 @@ pub fn write_config(root: &Path, cfg: &SwitchSfxConfig) -> Result<SwitchSfxConfi
     fs::write(&tmp, body).map_err(|e| format!("写入临时文件失败：{e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("保存配置失败：{e}"))?;
     Ok(clean)
+}
+
+/// Short display label for the handheld QuickMenu row (`关闭` / profile name).
+pub fn active_display_name(root: Option<&Path>, is_en: bool) -> String {
+    let cfg = root.map(read_config).unwrap_or_default();
+    if !cfg.enabled {
+        return if is_en { "Off".to_string() } else { "关闭".to_string() };
+    }
+    if let Some(p) = cfg.profiles.iter().find(|p| p.id == cfg.active_profile_id) {
+        return match p.id.as_str() {
+            PROFILE_MECHANICAL => {
+                if is_en { "Mechanical".to_string() } else { "机械滑轨".to_string() }
+            }
+            PROFILE_PLATFORM => {
+                if is_en { "Retro Console".to_string() } else { "机种复古".to_string() }
+            }
+            _ => p.name.clone(),
+        };
+    }
+    if is_en { "Retro Console".to_string() } else { "机种复古".to_string() }
+}
+
+/// Cycles between Off (`enabled = false`) and every available profile in order,
+/// persisting the updated `switch_sfx.json` immediately.
+pub fn cycle_profile(root: &Path, right: bool) -> Result<SwitchSfxConfig, String> {
+    let mut cfg = read_config(root);
+    // Slots: 0 = Off, 1..=profiles.len() = profiles[idx - 1]
+    let total = 1 + cfg.profiles.len();
+    let cur = if !cfg.enabled {
+        0
+    } else {
+        cfg.profiles
+            .iter()
+            .position(|p| p.id == cfg.active_profile_id)
+            .map(|i| i + 1)
+            .unwrap_or(1)
+    };
+    let next = if right {
+        (cur + 1) % total
+    } else {
+        (cur + total - 1) % total
+    };
+    if next == 0 {
+        cfg.enabled = false;
+    } else {
+        cfg.enabled = true;
+        cfg.active_profile_id = cfg.profiles[next - 1].id.clone();
+    }
+    write_config(root, &cfg)
 }
 
 pub fn list_custom_files(root: &Path) -> Vec<String> {
@@ -1048,15 +1097,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_uses_mechanical_profile() {
+    fn default_config_uses_platform_profile() {
         let cfg = SwitchSfxConfig::default();
         assert!(cfg.enabled);
-        assert_eq!(cfg.active_profile_id, PROFILE_MECHANICAL);
+        assert_eq!(cfg.active_profile_id, PROFILE_PLATFORM);
         assert_eq!(cfg.profiles.len(), 2);
-        assert_eq!(resolve_spec(&cfg, None, "gba"), "builtin:mechanical");
-        assert_eq!(resolve_spec(&cfg, Some(PROFILE_PLATFORM), "gba"), "builtin:gba");
-        assert_eq!(resolve_spec(&cfg, Some(PROFILE_PLATFORM), "md"), "builtin:md");
-        assert_eq!(resolve_spec(&cfg, Some(PROFILE_PLATFORM), "fc"), "builtin:fc");
+        assert_eq!(resolve_spec(&cfg, None, "gba"), "builtin:gba");
+        assert_eq!(resolve_spec(&cfg, Some(PROFILE_MECHANICAL), "gba"), "builtin:mechanical");
+        assert_eq!(resolve_spec(&cfg, None, "md"), "builtin:md");
+        assert_eq!(resolve_spec(&cfg, None, "fc"), "builtin:fc");
+    }
+
+    #[test]
+    fn cycle_profile_wraps_off_and_all_profiles() {
+        let dir = std::env::temp_dir().join(format!("slot_switch_sfx_cycle_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Default is enabled + platform (index 2 of [Off, mechanical, platform])
+        let c1 = cycle_profile(&dir, true).unwrap();
+        assert!(!c1.enabled); // wrapped to Off
+        let c2 = cycle_profile(&dir, true).unwrap();
+        assert!(c2.enabled);
+        assert_eq!(c2.active_profile_id, PROFILE_MECHANICAL);
+        let c3 = cycle_profile(&dir, true).unwrap();
+        assert!(c3.enabled);
+        assert_eq!(c3.active_profile_id, PROFILE_PLATFORM);
+        let c4 = cycle_profile(&dir, false).unwrap();
+        assert!(c4.enabled);
+        assert_eq!(c4.active_profile_id, PROFILE_MECHANICAL);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

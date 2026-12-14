@@ -2980,6 +2980,7 @@ pub struct App {
     pending_bgm_select: Option<usize>,
     bgm_track_name: Option<String>,
     bgm_track_value: Option<[(TexId, u32, u32); 2]>,
+    switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
     bgm_list_rows: Vec<String>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
@@ -3584,6 +3585,7 @@ impl App {
             pending_bgm_select: None,
             bgm_track_name: None,
             bgm_track_value: None,
+            switch_sfx_value: None,
             bgm_list_rows: Vec::new(),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
@@ -7698,7 +7700,7 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
-            QuickRow::ShelfBgm | QuickRow::BgmNext => None,
+            QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmNext => None,
             QuickRow::BgmEnabled => Some(QuickValue::flag(self.state.bgm_enabled)),
             QuickRow::BgmMode => Some(match self.state.bgm_mode {
                 slot_store::BgmPlayMode::FolderLoop => QuickValue::BgmFolder,
@@ -10873,6 +10875,31 @@ impl App {
 
     pub fn set_bgm_track_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
         self.bgm_track_value = value;
+    }
+
+    pub fn set_switch_sfx_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
+        self.switch_sfx_value = value;
+    }
+
+    pub fn switch_sfx_display_label(&self) -> String {
+        let is_en = matches!(self.language(), Language::EnUs);
+        crate::audio::switch_sfx::active_display_name(self.root.as_deref(), is_en)
+    }
+
+    fn cycle_switch_sfx(&mut self, right: bool) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        if let Ok(saved) = crate::audio::switch_sfx::cycle_profile(root, right) {
+            if saved.enabled {
+                let target = self
+                    .shelves
+                    .get(self.shelf_at)
+                    .map(|(rack, _)| Self::rack_sfx_key(rack))
+                    .unwrap_or("gba");
+                self.pending_switch_sfx = Some(target);
+            }
+        }
     }
 
     pub fn take_bgm_select(&mut self) -> Option<usize> {
@@ -16176,6 +16203,9 @@ impl App {
             QuickRow::BgmNext => {
                 self.open_bgm_list();
             }
+            QuickRow::ShelfSwitchSfx => {
+                self.cycle_switch_sfx(true);
+            }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -18833,6 +18863,10 @@ impl App {
                 return;
             }
             QuickRow::ShelfBgm => return,
+            QuickRow::ShelfSwitchSfx => {
+                self.cycle_switch_sfx(right);
+                return;
+            }
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -20568,6 +20602,7 @@ impl App {
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
                     bgm_track_value: self.bgm_track_value,
+                    switch_sfx_value: self.switch_sfx_value,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),
