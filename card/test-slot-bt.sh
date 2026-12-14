@@ -284,6 +284,8 @@ bt() {
 	AGS_AMIXER="$TMP/bin/amixer" \
 	AGS_BT_ROOT="$TMP/root" \
 	AGS_BT_MGMT_MARK="$TMP/state/mgmt-ok" \
+	AGS_HIDRAW_SYS="$TMP/hidraw" \
+	AGS_HIDRAW_DEV="$TMP/dev" \
 	sh "$SCRIPT" "$@"
 }
 
@@ -367,6 +369,22 @@ bt start >/dev/null 2>&1 || true
 out=$(bt scan 1 2>/dev/null || true)
 expect_contains "scan finds a pad after noisy BLE devices" \
 	"AA:BB:CC:DD:EE:03${TAB}Pro Controller${TAB}pad" "$out"
+
+# 7b. Connecting a Switch Pro sends the solid player-LED HID report.
+reset_state
+mkdir -p "$TMP/hidraw/hidraw0/device" "$TMP/dev"
+printf 'HID_ID=0005:0000057E:00002009\nHID_NAME=Pro Controller\n' \
+	>"$TMP/hidraw/hidraw0/device/uevent"
+: >"$TMP/dev/hidraw0"
+bt start >/dev/null 2>&1 || true
+out=$(bt connect "AA:BB:CC:DD:EE:03" 2>/dev/null || true)
+expect_contains "connect succeeds for the Switch pad" "connected=1" "$out"
+size=$(wc -c <"$TMP/dev/hidraw0" 2>/dev/null | tr -d ' ')
+[ "$size" = 49 ] && pass "Switch LED report is 49 bytes" || fail "Switch LED report size is ${size:-missing}"
+got=$(od -An -tx1 -N12 "$TMP/dev/hidraw0" 2>/dev/null | tr -d ' \n\r')
+[ "$got" = "01000001404000014040300f" ] \
+	&& pass "Switch LED report sets all four LEDs solid" \
+	|| fail "unexpected Switch LED report: $got"
 
 # 8. Route writes the ALSA override; unroute removes it.
 reset_state

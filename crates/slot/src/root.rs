@@ -8,10 +8,17 @@ pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHE
 ///
 /// 公共区（Games/Saves/States/Labels/...）按机种建子目录；本前端私有区统一
 /// 放在 `linkSlot/` 下；运行文件放在 `System/linkSlot/` 下。
-pub const DIRS: [&str; 54] = [
+pub const DIRS: [&str; 61] = [
     // 公共区
     "BIOS",
     "Bootlogos",
+    "BoxFronts",
+    "BoxFronts/GBA",
+    "BoxFronts/GB",
+    "BoxFronts/GBC",
+    "BoxFronts/FC",
+    "BoxFronts/SFC",
+    "BoxFronts/MD",
     "Cheats",
     "Games",
     "Games/GBA",

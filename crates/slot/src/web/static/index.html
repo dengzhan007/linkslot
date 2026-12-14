@@ -1199,11 +1199,32 @@
   </div>
   <div class="rom-detail">
     <div class="rom-cover-pane">
-      <div class="rom-dialog-cover-wrap">
-        <img id="romDialogCover" class="rom-dialog-cover" alt="游戏封面" data-i18n-alt="web.rom.coverAlt" hidden>
-        <div id="romDialogNoCover" class="rom-cover-empty" data-i18n="web.rom.noCover">暂无封面</div>
-      </div>
-      <button class="btn primary" type="button" id="romReplaceCover" data-i18n="web.rom.replaceCover">替换封面</button>
+      <section class="rom-box-front" aria-labelledby="romBoxFrontTitle">
+        <div class="rom-asset-head">
+          <strong id="romBoxFrontTitle" data-i18n="web.rom.boxFront">盒子封面</strong>
+          <span class="rom-box-front-ratio" data-i18n="web.rom.boxFrontRatio">1 : 1</span>
+        </div>
+        <div class="rom-box-front-frame">
+          <img id="romDialogBoxFront" class="rom-box-front-image" alt="盒子封面" data-i18n-alt="web.rom.boxFrontAlt" hidden>
+          <div id="romDialogNoBoxFront" class="rom-cover-empty" data-i18n="web.rom.boxFrontEmpty">暂无盒子封面</div>
+        </div>
+        <p class="hint rom-box-front-hint" data-i18n="web.rom.boxFrontHint">1:1 方图；上传后居中裁切并保存为 512 × 512 PNG。</p>
+        <div class="rom-box-front-actions">
+          <button class="btn secondary" type="button" id="romBoxFrontPick" data-i18n="web.rom.boxFrontUpload">上传盒子封面</button>
+          <button class="btn ghost" type="button" id="romBoxFrontRemove" data-i18n="web.rom.boxFrontRemove" hidden>移除</button>
+        </div>
+        <input id="romBoxFrontInput" type="file" accept="image/*" hidden>
+      </section>
+      <section class="rom-label-cover">
+        <div class="rom-asset-head">
+          <strong data-i18n="web.rom.labelCover">卡带封面</strong>
+        </div>
+        <div class="rom-dialog-cover-wrap">
+          <img id="romDialogCover" class="rom-dialog-cover" alt="游戏封面" data-i18n-alt="web.rom.coverAlt" hidden>
+          <div id="romDialogNoCover" class="rom-cover-empty" data-i18n="web.rom.noCover">暂无封面</div>
+        </div>
+        <button class="btn primary" type="button" id="romReplaceCover" data-i18n="web.rom.replaceCover">替换封面</button>
+      </section>
       <div id="romAchievements" class="rom-achievements" hidden>
         <div class="rom-ach-head">
           <span class="rom-ach-title" data-i18n="web.rom.achievementsTitle">已解锁成就</span>
