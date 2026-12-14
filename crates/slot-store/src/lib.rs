@@ -48,7 +48,7 @@ pub use controllers::{
     CONTROLLERS_DIR,
 };
 pub use core::{
-    available_options, core_for, core_for_platform, read_selected_cores, tray_alt,
+    available_options, board_options, core_for, core_for_platform, read_selected_cores, tray_alt,
     write_selected_core, write_tray_alt, Core, SELECTED_CORE_FILE, TRAY_ALT_FILE,
 };
 pub use folders::{relative_folder, FolderCatalog, FolderGroup};

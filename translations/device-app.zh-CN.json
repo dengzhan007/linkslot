@@ -588,6 +588,8 @@
     "device.app.front_deck.empty": "请先在网页端添加前盖",
     "device.app.core.front_cover": "切换前盖",
     "device.app.core.tray": "备用芯片",
+    "device.app.core.empty_bay": "空位",
+    "device.app.core.reserved_bay": "预留",
     "device.app.core.running": "运行",
     "device.app.core.select": "选择",
     "device.app.core.swap": "换芯",

@@ -76,6 +76,33 @@ void main() {
     vec3 c = texture2D(u_game, uv).rgb;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
+    } else if (u_mode > 6.5) {
+        // 反射：先由 REFLECT_FRAG 把慢响应残影叠进 u_game，这里再轻微柔化、
+        // 压出细像素栅格，并在画面上下各留一条柔和的玻璃反光带。
+        vec2 texel = 1.0 / u_src;
+        vec2 lo = u_pic.xy + 0.5 * texel;
+        vec2 hi = u_pic.zw - 0.5 * texel;
+        vec2 at = clamp(uv, lo, hi);
+        vec2 soft = texel * 0.85;
+        vec3 blurred = texture2D(u_game, at).rgb * 0.40;
+        blurred += texture2D(u_game, clamp(at + vec2(soft.x, 0.0), lo, hi)).rgb * 0.15;
+        blurred += texture2D(u_game, clamp(at - vec2(soft.x, 0.0), lo, hi)).rgb * 0.15;
+        blurred += texture2D(u_game, clamp(at + vec2(0.0, soft.y), lo, hi)).rgb * 0.15;
+        blurred += texture2D(u_game, clamp(at - vec2(0.0, soft.y), lo, hi)).rgb * 0.15;
+        vec3 tone = pow(clamp(blurred, 0.0, 1.0), vec3(0.93));
+        float luma = dot(tone, luma_coeff);
+        tone = mix(vec3(luma), tone, 1.06);
+        vec2 edge = min(f, 1.0 - f);
+        vec2 gap = 1.0 - smoothstep(vec2(0.035), vec2(0.14), edge);
+        tone *= 1.0 - gap.x * 0.15 - gap.y * 0.09 + gap.x * gap.y * 0.0135;
+        float top_d = (v_uv.y - 0.065) / 0.042;
+        float bottom_d = (v_uv.y - 0.935) / 0.045;
+        float top = exp(-top_d * top_d);
+        float bottom = exp(-bottom_d * bottom_d);
+        float across = 0.72 + 0.28 * smoothstep(0.0, 1.0, v_uv.x);
+        vec3 gloss = (top * vec3(0.10, 0.12, 0.145) + bottom * vec3(0.10, 0.105, 0.115)) * across;
+        tone += (1.0 - tone) * gloss;
+        c = clamp(tone, 0.0, 1.0);
     } else if (u_mode > 5.5) {
         // dot.glsl（Themaister，public domain）的忠实版：gamma 2.4、blend 0.65、
         // shine 0.05，不再混回原图。数值与 lcd3x.rs 的 halftone_* 常量一致。
@@ -175,6 +202,25 @@ void main() {
 }
 "#;
 
+/// 反射式 LCD 的慢响应：像素由亮转暗比由暗转亮快，每帧只向当前帧靠近一部分；
+/// 差值落到 8 位精度以内时直接收尾，避免残影永远拖着一档。与 `reflective.rs`
+/// 的 `response()` / `settle()` 保持同一套数值。
+pub const REFLECT_FRAG: &str = r#"
+precision mediump float;
+uniform sampler2D u_tex;
+uniform sampler2D u_prev;
+uniform vec2 u_keep;
+varying vec2 v_uv;
+void main() {
+    vec3 now = texture2D(u_tex, v_uv).rgb;
+    vec3 was = texture2D(u_prev, v_uv).rgb;
+    vec3 keep = mix(vec3(u_keep.y), vec3(u_keep.x), step(was, now));
+    vec3 c = mix(now, was, keep);
+    c = mix(c, now, step(abs(now - was), vec3(1.5 / 255.0)));
+    FRAG_COLOR = vec4(c, 1.0);
+}
+"#;
+
 pub const BEZEL_FRAG: &str = r#"
 precision mediump float;
 uniform sampler2D u_tex;
@@ -196,5 +242,18 @@ mod tests {
         assert!(super::GAME_FRAG.contains("u_mode > 5.5"), "网点分支不在了");
         assert!(super::GAME_FRAG.contains("-2.4 *"), "gamma 2.4 不在了");
         assert!(super::GAME_FRAG.contains("0.65"), "blend 0.65 不在了");
+    }
+
+    #[test]
+    fn the_reflection_branch_keeps_its_blur_mesh_and_two_glass_bands() {
+        let frag = super::GAME_FRAG;
+        assert!(frag.contains("u_mode > 6.5"), "反射分支必须排在网点之前");
+        assert!(frag.contains("vec2 soft = texel * 0.85;"), "柔化偏移不在了");
+        assert!(frag.contains("vec2 gap = 1.0 - smoothstep"), "像素栅格不在了");
+        assert!(frag.contains("v_uv.y - 0.065"), "上反光带不在了");
+        assert!(frag.contains("v_uv.y - 0.935"), "下反光带不在了");
+        assert!(super::REFLECT_FRAG.contains("u_keep.x"), "转亮保留系数不在了");
+        assert!(super::REFLECT_FRAG.contains("u_keep.y"), "转暗保留系数不在了");
+        assert!(super::REFLECT_FRAG.contains("1.5 / 255.0"), "收尾阈值不在了");
     }
 }

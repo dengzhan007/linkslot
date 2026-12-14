@@ -1,0 +1,29 @@
+slot — GB skeuomorphic artwork
+================================
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+File derived from upstream raster artwork and shipped in crates/slot-ui/assets/gb/:
+
+  stage.png   linkSlot derivative for the approved GB v5 opened-cartridge picker.
+              It starts from upstream assets/gb_board.png, removes the old silver
+              top-left part, small 8-pin IC, middle-left square IC and old lower-left
+              tall core package, fills nearly all tiny drilled vias with rebuilt
+              weathered emerald solder mask, and places the result inside a layered
+              warm-smoke translucent casing built from upstream assets/gb_interior.png.
+              The static neutral subtitle, RUN lamp and linkslot wordmark are baked;
+              active core, cloud-sync chip and the real game title are drawn at runtime.
+
+At runtime slot-ui also reuses the GBA v4 picker's GPL-3.0-or-later artwork functions
+for the GBA-style horizontal active-core and cloud-sync chip faces (derived from
+upstream assets/chip.png) and for the independent expansion board. The GB opened-lid
+face keeps upstream's original warm-grey Game Boy cartridge front and pastes the
+game's generated label. The original reference copies and design scripts under
+.planning/ are not part of the built binary.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
+This notice supplements, and does not replace, the upstream project's copyright and
+license terms.

@@ -18,3 +18,19 @@ maintained by the linkSlot project.
 
 Third-party components keep their own licences; see licenses/ and the
 System/licenses/ tree that ships with the SD card package.
+
+GBA picker artwork includes remixed skeuomorphic art from slot by Markus
+(https://github.com/MarkusMaribu), licensed GPL-3.0-or-later.  See
+licenses/slot-gba-art-NOTICE.txt for the files and modifications.
+
+GBC picker artwork is a linkSlot derivative of upstream slot artwork by Markus
+(https://github.com/MarkusMaribu), licensed GPL-3.0-or-later.  See
+licenses/slot-gbc-art-NOTICE.txt for the files and modifications.
+
+MD picker artwork is original linkSlot PCB/shell art that reuses resized
+upstream chip and socket modules by Markus under GPL-3.0-or-later.  See
+licenses/slot-md-art-NOTICE.txt for the derived files and modifications.
+
+GB picker artwork is a linkSlot derivative of upstream slot artwork by Markus
+(https://github.com/MarkusMaribu), licensed GPL-3.0-or-later.  See
+licenses/slot-gb-art-NOTICE.txt for the derived files and modifications.

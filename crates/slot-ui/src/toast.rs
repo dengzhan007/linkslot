@@ -35,6 +35,7 @@ pub enum Toast {
     ShaderHalftone,
     ShaderSimpletex,
     ShaderFourPass,
+    ShaderReflective,
     FavoriteOn,
     FavoriteOff,
     RepairClean,
@@ -98,7 +99,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 56] = [
+    const FIXED: [Toast; 57] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -155,6 +156,7 @@ impl Toast {
         Toast::CheatsNoAchievements,
         Toast::ShotSaved,
         Toast::ShotFailed,
+        Toast::ShaderReflective,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -256,6 +258,7 @@ impl Toast {
             Toast::ShaderHalftone => slot_i18n::t(lang, "device.toast.shader_halftone"),
             Toast::ShaderSimpletex => slot_i18n::t(lang, "device.toast.shader_simpletex"),
             Toast::ShaderFourPass => slot_i18n::t(lang, "device.toast.shader_four_pass"),
+            Toast::ShaderReflective => slot_i18n::t(lang, "device.toast.shader_reflective"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),
             Toast::FavoriteOff => slot_i18n::t(lang, "device.toast.favorite_off"),
             Toast::RepairClean => slot_i18n::t(lang, "device.toast.repair_clean"),

@@ -1124,6 +1124,8 @@ fn each_platform_keeps_its_own_shader_wraps_and_starts_on_grid_and_simpletex() {
         (Btn::Right, Shader::Dot, QuickValue::Dot),
         (Btn::Right, Shader::Halftone, QuickValue::Halftone),
         (Btn::Right, Shader::FourPass, QuickValue::FourPass),
+        (Btn::Right, Shader::Reflective, QuickValue::Reflective),
+        (Btn::Left, Shader::FourPass, QuickValue::FourPass),
         (Btn::Left, Shader::Halftone, QuickValue::Halftone),
         (Btn::Left, Shader::Dot, QuickValue::Dot),
         (Btn::Left, Shader::Grid, QuickValue::Grid),

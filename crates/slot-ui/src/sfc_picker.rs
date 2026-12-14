@@ -1,0 +1,192 @@
+//! SFC cartridge picker art — new weathered-emerald SFC PCB seated inside the
+//! original warm-grey Super Famicom shell, opened to expose its moulded interior.
+//!
+//! `stage.png` is baked at 2× logical density from the approved linkSlot artwork:
+//! original `sfc_cart.png` exterior walls, a deep rear well, four hollow screw
+//! bosses, internal guide ribs, top/bottom gussets and foreground retaining
+//! latches that overlap the PCB edges. The PCB itself is original linkSlot art in
+//! the same hardware language as the GBA upstream remix: weathered dark emerald
+//! mask, gold ring vias, large navy mask ROM, CR2032 coin-cell holder, 46 copper
+//! fingers and the neutral `linkslot` wordmark.
+//!
+//! Runtime layers (using the embedded Slot face and upstream neutral inks):
+//! - U1: the one active/running core (`snes9x` or optional `supafaust`), raw
+//!   upstream dark-navy `chip.png` styling provided by [`crate::gba_picker`];
+//! - U2: fixed soldered cloud-sync module, neutral `CHIP_INK #F2F2F2`;
+//! - ROM engraving: the real selected cart stem in neutral `MARK_INK #BDBDBD`;
+//! - on-demand SFC companion board: graphite frame + weathered emerald PCB,
+//!   titled `EXT-CORE · SFC-2`, with installed standby core(s) and reserved
+//!   outline `socket.png` bays, never connected to the cartridge.
+
+use slot_store::{Cart, Core};
+
+use crate::art;
+use crate::cart::CartFace;
+use crate::text;
+
+const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
+const EXTENSION_PNG: &[u8] = include_bytes!("../assets/sfc/extension.png");
+
+/// Baked static SFC scene rectangle on the baseline 720×480 canvas (2× texture).
+pub const STAGE_X: f32 = 112.0;
+pub const STAGE_Y: f32 = 112.0;
+pub const STAGE_W: f32 = 456.0;
+pub const STAGE_H: f32 = 276.0;
+
+/// Independent SFC companion board (graphite frame included, not connected).
+pub const EXTENSION_X: f32 = 540.0;
+pub const EXTENSION_Y: f32 = 136.0;
+pub const EXTENSION_W: f32 = 170.0;
+pub const EXTENSION_H: f32 = 236.0;
+
+/// Raw upstream module/socket sprites shared with the GBA picker family.
+pub const CHIP_W: f32 = crate::gba_picker::CHIP_W;
+pub const CHIP_H: f32 = crate::gba_picker::CHIP_H;
+pub const SOCKET_W: f32 = crate::gba_picker::SOCKET_W;
+pub const SOCKET_H: f32 = crate::gba_picker::SOCKET_H;
+
+/// Logical screen-space centres of U1 / U2 / independent SFC companion bays.
+pub const U1_CENTER_X: f32 = 342.5;
+pub const U1_CENTER_Y: f32 = 244.5;
+pub const U2_CENTER_X: f32 = 457.0;
+pub const U2_CENTER_Y: f32 = 244.5;
+pub const EXPANSION_CENTER_X: f32 = 625.0;
+pub const BAY_CENTERS_Y: [f32; 2] = [218.0, 276.0];
+pub const STANDBY_LIFT: f32 = 2.4;
+pub const STANDBY_REST_ALPHA: f32 = 0.86;
+
+/// Exact upstream neutral inks, shared with GBA v4.
+pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
+pub const SOCKET_INK: [u8; 3] = crate::gba_picker::SOCKET_INK;
+pub const MARK_INK: [u8; 3] = crate::gba_picker::MARK_INK;
+
+/// Centre the whole opened cartridge + optional companion composition on narrow
+/// 640-wide canvases, and centre vertically on taller square panels.
+pub fn offset() -> (f32, f32) {
+    let w = crate::out_w() as f32;
+    let h = crate::out_h() as f32;
+    let dx = if w >= 720.0 {
+        (w - 720.0) * 0.5
+    } else {
+        // visible composition spans x=132..693.5 on the baseline
+        (w - (693.5 - 132.0)) * 0.5 - 132.0
+    };
+    let dy = if h > 480.0 { (h - 480.0) * 0.5 } else { 0.0 };
+    (dx, dy)
+}
+
+fn decode_asset(bytes: &[u8]) -> CartFace {
+    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded SFC picker asset must decode");
+    CartFace { rgba, w, h }
+}
+
+fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
+    let a = sa.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let d_a = dst[3] as f32 / 255.0;
+    let out_a = a + d_a * (1.0 - a);
+    if out_a <= 0.0 {
+        return;
+    }
+    let src = [sr as f32 / 255.0, sg as f32 / 255.0, sb as f32 / 255.0];
+    for k in 0..3 {
+        let d = dst[k] as f32 / 255.0;
+        let out = (src[k] * a + d * d_a * (1.0 - a)) / out_a;
+        dst[k] = (out.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+}
+
+/// Opened-cartridge SFC companion PCB with static neutral inscriptions baked in.
+pub fn extension_face() -> CartFace {
+    decode_asset(EXTENSION_PNG)
+}
+
+/// Dynamic ROM engraving: the selected SFC cart stem in neutral MARK_INK grey.
+///
+/// Coordinates are texture pixels at 2× logical density. The face is centred on
+/// the big navy mask ROM's title area, above the baked `SFC GAME ROM · 48M` caption.
+pub fn rom_title_face(stem: &str) -> CartFace {
+    const W: u32 = 180;
+    const H: u32 = 52;
+    const MAX_PX: f32 = 31.6; // 15.8 logical, matching the approved STARFALL engraving
+    const MIN_PX: f32 = 14.0;
+    const MAX_W: f32 = 174.0;
+    let mut face = CartFace {
+        rgba: vec![0; (W * H * 4) as usize],
+        w: W,
+        h: H,
+    };
+    let title = stem.replace(['_', '-'], " ").trim().to_uppercase();
+    if title.is_empty() {
+        return face;
+    }
+    let Some(font) = text::label_font() else {
+        return face;
+    };
+    let layout = text::fit(font, &title, MAX_W, 1, MAX_PX, MIN_PX);
+    let cov = text::coverage(W, H, &layout);
+    for (i, a) in cov.into_iter().enumerate() {
+        if a > 0 {
+            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[
+                MARK_INK[0],
+                MARK_INK[1],
+                MARK_INK[2],
+                a,
+            ]);
+        }
+    }
+    face
+}
+
+/// Final runtime face for the SFC picker background: opened original grey shell,
+/// interior moulding and new PCB with the actual game title engraved on the ROM.
+pub fn stage_face(cart: &Cart) -> CartFace {
+    let mut face = decode_asset(STAGE_PNG);
+    let mark = rom_title_face(&cart.stem);
+    // Texture-local top-left of the title area at 2× density. Stage crop origin
+    // is screen (112,112); ROM centre is screen (233,229).
+    const OX: u32 = 152; // 242 - 180/2
+    const OY: u32 = 203; // 229 - 52/2
+    for y in 0..mark.h {
+        for x in 0..mark.w {
+            let si = ((y * mark.w + x) * 4) as usize;
+            let sa = mark.rgba[si + 3];
+            if sa == 0 {
+                continue;
+            }
+            let px = OX + x;
+            let py = OY + y;
+            if px >= face.w || py >= face.h {
+                continue;
+            }
+            let di = ((py * face.w + px) * 4) as usize;
+            over_pixel(
+                &mut face.rgba[di..di + 4],
+                mark.rgba[si],
+                mark.rgba[si + 1],
+                mark.rgba[si + 2],
+                sa as f32 / 255.0,
+            );
+        }
+    }
+    face
+}
+
+/// SFC's currently available cores (for tests/documentation): snes9x default and
+/// optional supafaust. Both use the same raw upstream chip face as GBA modules.
+pub fn core_chip_face(core: Core) -> CartFace {
+    crate::gba_picker::core_chip_face(core)
+}
+
+/// Fixed cloud-sync module using the raw upstream chip face and neutral ink.
+pub fn sync_chip_face(label: &str) -> CartFace {
+    crate::gba_picker::sync_chip_face(label)
+}
+
+/// Reserved empty bay using the real upstream outline socket and warm-white ink.
+pub fn empty_bay_face(label: &str) -> CartFace {
+    crate::gba_picker::empty_bay_face(label)
+}

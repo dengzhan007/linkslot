@@ -6,9 +6,16 @@
 //! （mGBA / gpSP / armGBA）。SFC 复用 Famicom 板上的前两个插槽
 //! （snes9x + 可选的 supafaust）。单核心机种列表只有 1 项：板面只作信息展示。
 //!
-//! 2 核及以下沿用旧版“一颗芯片在两个插槽之间 hop”；3 核改用“槽 1 + 槽 2 +
-//! 备用竖条”的高亮选择：槽 1 固定 mGBA，槽 2 是热插槽，竖条只放备用芯片；
-//! A 在竖条上时与槽 2 对调，运行核心始终在板载插槽。
+//! GBA、SFC 与 MD 共用「单主核心 + 独立扩展板待机位」模型（SFC 现有 snes9x /
+//! 可选 supafaust 两颗；MD 当前仅 GPGX 一个选项，因此现状是单主核心、无待机位，
+//! 以后注册第二颗可运行 MD 核心即自动复用全部切换逻辑）：
+//! - U1 只放当前生效的运行核心（`selected_core`），不再固定 mGBA；
+//! - 其余已安装核心按可用列表顺序坐在扩展板两个待机位；
+//! - ←/→ 只在主核心与待机位之间循环移动焦点，不改变运行核心；
+//! - A 确认待机核心后两者对调，新核心常驻 U1 并写入 `selected_core`；B 取消。
+//!
+//! 其它机种（以及旧单元测试直接调用的 `open`/`open_three`）保留原来的
+//! 两槽 hop / 三槽热插拔模型，互不影响。
 
 use slot_store::Core;
 use slot_ui::{ease, Millis, Refusal, CHIP_TIP};
@@ -32,6 +39,20 @@ pub enum Outcome {
     Nothing,
     Refused,
     Write(Core),
+}
+
+/// 焦点在 GBA 的哪个物理位置：U1 主核心座，或扩展板第 `i` 个待机位。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum GbaFocus {
+    Main,
+    Standby(usize),
+}
+
+#[derive(Clone)]
+struct GbaState {
+    active: Core,
+    standby: Vec<Core>,
+    focus: GbaFocus,
 }
 
 /// 3 核选择器的固定三座位布局。
@@ -75,6 +96,8 @@ struct Close {
 #[derive(Clone)]
 pub struct CorePicker {
     options: Vec<Core>,
+    /// 非空 = 共享的「单主核心 + 扩展板待机位」模型（GBA / SFC / MD）。
+    gba: Option<GbaState>,
     /// 2 核模式下选中的 options 下标；3 核模式下是选中核心的 options 下标。
     seat: usize,
     /// 正在/将要运行的核心 index（3 核模式下贴“运行”标签）。
@@ -96,6 +119,7 @@ impl CorePicker {
         let seat = options.iter().position(|core| *core == seat).unwrap_or(0);
         let mut picker = CorePicker {
             options,
+            gba: None,
             seat,
             active: seat,
             three: None,
@@ -111,6 +135,41 @@ impl CorePicker {
             picker.configure_three(None);
         }
         picker
+    }
+
+    /// 单主核心选择器（GBA、SFC 与 MD 共用）：当前生效核心常驻主板 U1，
+    /// 其余可用核心按 options 稳定顺序成为独立扩展板的待机模块。
+    pub fn open_single_main(seat: Core, options: Vec<Core>, now: Millis) -> Self {
+        let active = if options.contains(&seat) {
+            seat
+        } else {
+            options.first().copied().unwrap_or(seat)
+        };
+        let standby: Vec<Core> = options.iter().copied().filter(|core| *core != active).collect();
+        let seat_index = options.iter().position(|core| *core == active).unwrap_or(0);
+        CorePicker {
+            options,
+            gba: Some(GbaState {
+                active,
+                standby,
+                focus: GbaFocus::Main,
+            }),
+            seat: seat_index,
+            active: seat_index,
+            three: None,
+            selected_pos: 0,
+            opened: now,
+            started: None,
+            hop: None,
+            swap: None,
+            close: None,
+            refusal: None,
+        }
+    }
+
+    /// 兼容 GBA v4 既有调用名；实现与 MD 完全共用 `open_single_main`。
+    pub fn open_gba(seat: Core, options: Vec<Core>, now: Millis) -> Self {
+        Self::open_single_main(seat, options, now)
     }
 
     /// 3 核选择器：`alt` 是上次热插槽里的替代核心（gpSP / armGBA）。
@@ -167,6 +226,12 @@ impl CorePicker {
 
     /// 选中的核心（3 核模式下是高亮的那颗）。
     pub fn seat(&self) -> Core {
+        if let Some(gba) = &self.gba {
+            return match gba.focus {
+                GbaFocus::Main => gba.active,
+                GbaFocus::Standby(i) => gba.standby.get(i).copied().unwrap_or(gba.active),
+            };
+        }
         match self.three {
             Some(layout) => match self.selected_pos {
                 0 => layout.slot1,
@@ -179,7 +244,29 @@ impl CorePicker {
 
     /// 当前实际运行的核心（3 核模式的“运行”标签）。
     pub fn active(&self) -> Core {
+        if let Some(gba) = &self.gba {
+            return gba.active;
+        }
         self.options[self.active]
+    }
+
+    pub fn is_gba(&self) -> bool {
+        self.gba.is_some()
+    }
+
+    /// Whether this picker uses the shared single-main-core + independent standby-board model.
+    pub fn is_single_main(&self) -> bool {
+        self.gba.is_some()
+    }
+
+    /// 正在扩展板上待机的已安装核心（按可用列表顺序，最多两个）。
+    pub fn standby(&self) -> &[Core] {
+        self.gba.as_ref().map(|g| g.standby.as_slice()).unwrap_or(&[])
+    }
+
+    /// GBA 模式下当前焦点；旧模型/其它机种返回 None。
+    pub fn gba_focus(&self) -> Option<GbaFocus> {
+        self.gba.as_ref().map(|g| g.focus)
     }
 
     pub fn is_three(&self) -> bool {
@@ -225,6 +312,12 @@ impl CorePicker {
     /// has lifted, and leaves before the board drops, so it reads as a tray
     /// brought over (and taken away) rather than something printed on the page.
     pub fn tray_reveal(&self, now: Millis) -> f32 {
+        if let Some(gba) = &self.gba {
+            if gba.standby.is_empty() {
+                return 1.0;
+            }
+            return ease(((self.openness(now) - 0.35) / 0.65).clamp(0.0, 1.0));
+        }
         if self.three.is_none() {
             return 1.0;
         }
@@ -259,6 +352,9 @@ impl CorePicker {
                 }
                 Press::Left | Press::Right => Outcome::Nothing,
             };
+        }
+        if self.gba.is_some() {
+            return self.press_gba(press, now);
         }
         if self.three.is_some() {
             return self.press_three(press, now);
@@ -319,6 +415,85 @@ impl CorePicker {
         self.active = target;
         self.refusal = None;
         Outcome::Nothing
+    }
+
+    fn press_gba(&mut self, press: Press, now: Millis) -> Outcome {
+        // B always backs out, even while the face is still being prepared.
+        if press == Press::Back {
+            self.begin_close(now);
+            return Outcome::Nothing;
+        }
+        if self.waiting() {
+            // A still confirms the core already sitting in U1 while the board
+            // faces are being prepared; focus arrows remain ignored until ready.
+            if press == Press::Keep {
+                if let Some(gba) = &self.gba {
+                    let chosen = gba.active;
+                    self.begin_close(now);
+                    return Outcome::Write(chosen);
+                }
+            }
+            return Outcome::Nothing;
+        }
+        let ordered = self.options.clone();
+        let Some(gba) = &mut self.gba else {
+            return Outcome::Nothing;
+        };
+        match press {
+            Press::Left | Press::Right => {
+                let count = 1 + gba.standby.len();
+                if count <= 1 {
+                    return Outcome::Nothing;
+                }
+                let current = match gba.focus {
+                    GbaFocus::Main => 0,
+                    GbaFocus::Standby(i) => i + 1,
+                };
+                let next = if press == Press::Right {
+                    (current + 1) % count
+                } else {
+                    (current + count - 1) % count
+                };
+                gba.focus = if next == 0 {
+                    GbaFocus::Main
+                } else {
+                    GbaFocus::Standby(next - 1)
+                };
+                self.refusal = None;
+                Outcome::Nothing
+            }
+            Press::Keep => match gba.focus {
+                GbaFocus::Main => {
+                    let chosen = gba.active;
+                    self.begin_close(now);
+                    Outcome::Write(chosen)
+                }
+                GbaFocus::Standby(i) => {
+                    let Some(chosen) = gba.standby.get(i).copied() else {
+                        return Outcome::Nothing;
+                    };
+                    gba.active = chosen;
+                    // Keep the expansion board in the stable installed order (U3, U4),
+                    // regardless of which standby slot was confirmed; the outgoing
+                    // running core returns there as a standby module.
+                    gba.standby = ordered
+                        .iter()
+                        .copied()
+                        .filter(|core| *core != chosen)
+                        .collect();
+                    gba.focus = GbaFocus::Main;
+                    self.active = self
+                        .options
+                        .iter()
+                        .position(|core| *core == chosen)
+                        .unwrap_or(self.seat);
+                    self.seat = self.active;
+                    self.begin_close(now);
+                    Outcome::Write(chosen)
+                }
+            },
+            Press::Back => Outcome::Nothing,
+        }
     }
 
     fn press_three(&mut self, press: Press, now: Millis) -> Outcome {
@@ -402,6 +577,19 @@ impl CorePicker {
 
     pub fn chip(&self, now: Millis) -> Chip {
         let shake = self.refusal.map_or(0.0, |r| r.offset(now));
+        if let Some(gba) = &self.gba {
+            let across = match gba.focus {
+                GbaFocus::Main => 0.0,
+                GbaFocus::Standby(i) => (i + 1) as f32 / (1 + gba.standby.len()) as f32,
+            };
+            return Chip {
+                across,
+                lift: 0.0,
+                tip: 0.0,
+                seated: Some(self.seat()),
+                shake,
+            };
+        }
         if self.three.is_some() {
             return Chip {
                 across: self.selected_pos as f32 / 2.0,

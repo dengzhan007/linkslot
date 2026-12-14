@@ -1431,6 +1431,7 @@ pub enum QuickValue {
     Halftone,
     Simpletex,
     FourPass,
+    Reflective,
     SwapShoulders,
     XyShoulders,
     Both,
@@ -1478,7 +1479,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 63] = [
+    pub const ALL: [QuickValue; 65] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1508,8 +1509,10 @@ impl QuickValue {
         QuickValue::Lcd3x,
         QuickValue::Grid,
         QuickValue::Dot,
+        QuickValue::Halftone,
         QuickValue::Simpletex,
         QuickValue::FourPass,
+        QuickValue::Reflective,
         QuickValue::SwapShoulders,
         QuickValue::XyShoulders,
         QuickValue::Both,
@@ -1641,6 +1644,7 @@ impl QuickValue {
             QuickValue::Halftone => slot_i18n::t(lang, "device.quick.value.halftone"),
             QuickValue::Simpletex => slot_i18n::t(lang, "device.quick.value.simpletex"),
             QuickValue::FourPass => slot_i18n::t(lang, "device.quick.value.four_pass"),
+            QuickValue::Reflective => slot_i18n::t(lang, "device.quick.value.reflective"),
             QuickValue::SwapShoulders => slot_i18n::t(lang, "device.quick.value.swap_shoulders"),
             QuickValue::XyShoulders => slot_i18n::t(lang, "device.quick.value.xy_shoulders"),
             QuickValue::Both => slot_i18n::t(lang, "device.quick.value.both"),

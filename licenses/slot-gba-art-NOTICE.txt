@@ -1,0 +1,36 @@
+slot — GBA skeuomorphic artwork
+================================
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/gba/:
+
+  upstream_board.png   verbatim copy of upstream assets/board.png
+  chip.png             verbatim copy of upstream assets/chip.png
+  socket.png           verbatim copy of upstream assets/socket.png
+  gba_interior.png     verbatim copy of upstream assets/gba_interior.png
+  stage.png            linkSlot derivative: weathered upstream board with its baked
+                       "2026 Slot." wordmark repaired away and replaced by the
+                       project's neutral "linkslot" wordmark, with the neutral RUN
+                       lamp; transparent PCB-only layer composited over shell.png.
+  shell.png            linkSlot derivative of upstream gba_interior.png: the original
+                       GBA cartridge back geometry and shading mask tinted smoke
+                       graphite, providing the outer shell rim, rounded shoulders,
+                       side clips, lower rails and top-centre screw boss around
+                       the remixed PCB.
+  extension.png        linkSlot original companion PCB in the upstream weathered
+                       emerald/gold style (not an upstream file); carries the neutral
+                       "linkslot EXP-2" footer and linkslot's "扩展板" heading.
+
+At runtime slot-ui also derives the following from the upstream chip/socket/front art:
+neutral-ink core labels (mGBA, gpSP, armGBA), the fixed cloud-sync "云存档" chip and
+the empty-bay outline label. The GBA picker's untinted graphite cartridge front keeps the
+original upstream `GAME BOY ADVANCE` moulding while pasting the game's generated label art.
+The original files under .planning/ are design references and are not part of the built binary.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
+This notice supplements, and does not replace, the upstream project's copyright and
+license terms.
