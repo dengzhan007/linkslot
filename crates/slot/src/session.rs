@@ -18,7 +18,7 @@ pub const RUMBLE_MIN_MS: Millis = 100;
 pub const RUMBLE_MAX_MS: Millis = 150;
 
 use crate::app::{App, FollowAnswer, LinkCapacity, Phase};
-use crate::audio::{opened_sink, AudioSink, Ring, Sfx};
+use crate::audio::{opened_sink, AudioSink, BgmDesired, BgmPlayer, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
 use crate::core::{open_core_with_system_dir, LinkSetup};
 use crate::emu::{CoreState, EmuHandle, Speed};
@@ -256,8 +256,11 @@ pub struct Session {
     /// time out and retry instead of freezing both ends.
     attached_at: Option<Instant>,
     sink: Box<dyn AudioSink>,
+    bgm: BgmPlayer,
+    bgm_hold_until: Option<Instant>,
     /// P1's merged input mask, fed to controller port 0 and to the app.
     pad: Pad,
+    dpad_guard: crate::input::dpad_guard::DpadGuard,
     /// P2–P4 core input masks, indexed by port - 1.
     secondary_pads: [Pad; 3],
     /// Per-source input state, one entry per live controller.
@@ -304,6 +307,8 @@ impl Session {
         log_custom_shortcuts(&registry.builtin().shortcuts);
         let mut app = App::boot(&root);
         app.start_rom_index();
+        let bgm = BgmPlayer::new(sink.ring());
+        app.set_bgm_rhythm_source(bgm.rhythm_handle());
         let mut inputs = HashMap::new();
         inputs.insert(
             ControllerId::builtin(),
@@ -367,8 +372,11 @@ impl Session {
             ended_at: None,
             pending_wire: Vec::new(),
             attached_at: None,
+            bgm,
+            bgm_hold_until: None,
             sink,
             pad: Pad::default(),
+            dpad_guard: crate::input::dpad_guard::DpadGuard::default(),
             secondary_pads: std::array::from_fn(|_| Pad::default()),
             inputs,
             registry,
@@ -385,6 +393,11 @@ impl Session {
     }
 
     pub fn play_sfx(&mut self, sfx: Sfx) {
+        if sfx == Sfx::Eject {
+            // Wait until the eject click finishes before fading shelf BGM back in.
+            let secs = (sfx.lead() + sfx.tail() + 0.08).max(0.15);
+            self.bgm_hold_until = Some(Instant::now() + Duration::from_secs_f32(secs));
+        }
         let ring = self.sink.ring();
         let rate = ring.sample_rate();
         if rate == 0 {
@@ -1066,7 +1079,11 @@ impl Session {
             }
         }
         if let Some(emu) = &self.emu {
-            emu.set_input_port(0, pad_mask(self.pad.mask(), self.app.arcade_coin_down()));
+            let now_ms = crate::boot_time::ms().max(0.0) as u64;
+            let filtered = self
+                .dpad_guard
+                .filter(self.pad.mask(), self.app.dpad_guard(), now_ms);
+            emu.set_input_port(0, pad_mask(filtered, self.app.arcade_coin_down()));
             for (at, pad) in self.secondary_pads.iter().enumerate() {
                 emu.set_input_port(at + 1, pad.mask());
             }
@@ -1177,6 +1194,7 @@ impl Session {
         }
         if menu || self.overlaid() {
             self.pad.clear();
+        self.dpad_guard.reset();
         } else if self.app.takes_from_the_game(action) {
             if let Action::GbaDown(btn) | Action::GbaUp(btn) = action {
                 self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
@@ -1829,8 +1847,43 @@ impl Session {
         self.sync_rumble();
         self.sync_input_reload();
         self.sync_pad();
+        self.sync_bgm();
         let now = self.app.now();
         self.prefetch.browse(self.app.browsed_rom(), now);
+    }
+
+    fn sync_bgm(&mut self) {
+        let root = self.app.root().map(std::path::Path::to_path_buf);
+        if let Some(idx) = self.app.take_bgm_select() {
+            self.bgm.select_track(root.as_deref(), idx);
+        } else if let Some(forward) = self.app.take_bgm_skip() {
+            let _ = self.bgm.skip(root.as_deref(), forward);
+        }
+        if let Some(cur) = self.bgm.current_track() {
+            if self.app.bgm_track_name() != Some(cur.as_str()) {
+                self.app.set_bgm_track_name(Some(cur));
+            }
+        }
+        let holding_eject = self
+            .bgm_hold_until
+            .is_some_and(|until| Instant::now() < until);
+        if !holding_eject {
+            self.bgm_hold_until = None;
+        }
+        let emu_live = self.emu.as_ref().is_some_and(EmuHandle::has_published);
+        let active = self.app.bgm_allowed() && !holding_eject && !self.has_core();
+        self.bgm.update(
+            root.as_deref(),
+            BgmDesired {
+                active,
+                hard_stop: emu_live,
+                mode: self.app.bgm_mode(),
+                bgm_volume: self.app.bgm_volume(),
+                master_volume: self.app.output_volume(),
+                muted: self.app.muted(),
+            },
+        );
+        self.app.set_bgm_rhythm_active(self.bgm.is_rhythm_active());
     }
 
     fn sync_rumble(&mut self) {
