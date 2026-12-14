@@ -588,6 +588,7 @@
     "device.app.front_deck.empty": "Add a front on the web page first",
     "device.app.core.front_cover": "Front",
     "device.app.core.tray": "Spare chip",
+    "device.app.core.empty_bay": "Empty",
     "device.app.core.running": "Running",
     "device.app.core.select": "Select",
     "device.app.core.swap": "Swap",

@@ -5,8 +5,9 @@ use slot_model::{core as model_core, CoreSpec, Platform};
 
 pub const SELECTED_CORE_FILE: &str = "linkSlot/Config/selected_core.txt";
 
-/// Which alternative core (gpSP or armGBA) was last in the GBA hot socket.
-/// The picker uses it so returning to mGBA does not need to swap the spare.
+/// Legacy record of the alternative core last placed in the old GBA hot socket.
+/// Since the v4 single-main-core picker there is no hot socket to remember;
+/// the file read/write API is kept only for compatibility with older cards.
 pub const TRAY_ALT_FILE: &str = "linkSlot/Config/core_tray.txt";
 
 /// 前端可以直接选择/加载的核心。
@@ -80,8 +81,9 @@ impl Core {
 
     /// The cores offered by the manual core picker for a platform.
     ///
-    /// 这是**选择器策略**（GBA 两个板载插槽 + 一个扩展托盘位；SFC/FC 各有两个
-    /// 插槽），不是核心能力；能力见 [`Core::spec().machines`](slot_model::CoreSpec::machines)。
+    /// 这是**选择器策略**（GBA 一个常驻运行主核心 U1 + 独立扩展板两个待机位；
+    /// SFC/FC 各有两个旧式插槽），不是核心能力；能力见
+    /// [`Core::spec().machines`](slot_model::CoreSpec::machines)。
     pub fn options_for(platform: Platform) -> &'static [Core] {
         const GBA: [Core; 3] = [Core::Mgba, Core::Gpsp, Core::Armgba];
         const MGBA: [Core; 1] = [Core::Mgba];
@@ -225,7 +227,7 @@ pub fn write_selected_core(root: &Path, stem: &str, core: Core) -> std::io::Resu
     crate::ini::write(root, SELECTED_CORE_FILE, stem, core.as_str())
 }
 
-/// The remembered alternative core for a platform's hot socket.
+/// Legacy remembered alternative for the removed GBA hot socket (no longer used by the picker).
 pub fn tray_alt(root: &Path, platform: Platform) -> Option<Core> {
     crate::ini::value(root, TRAY_ALT_FILE, platform.dir_name())
         .as_deref()
@@ -233,6 +235,7 @@ pub fn tray_alt(root: &Path, platform: Platform) -> Option<Core> {
         .filter(|core| *core != Core::Mgba && core.runs(platform))
 }
 
+/// Legacy write API for `core_tray.txt`; the v4 GBA picker persists only `selected_core.txt`.
 pub fn write_tray_alt(root: &Path, platform: Platform, core: Core) -> std::io::Result<()> {
     crate::ini::write(root, TRAY_ALT_FILE, platform.dir_name(), core.as_str())
 }

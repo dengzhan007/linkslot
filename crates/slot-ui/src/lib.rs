@@ -19,6 +19,7 @@ pub mod conflict;
 pub mod controllers_page;
 mod draw;
 mod footer;
+pub mod gba_picker;
 pub mod guide;
 mod hud;
 mod icon;

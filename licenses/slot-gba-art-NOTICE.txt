@@ -1,0 +1,29 @@
+slot — GBA skeuomorphic artwork
+================================
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/gba/:
+
+  upstream_board.png   verbatim copy of upstream assets/board.png
+  chip.png             verbatim copy of upstream assets/chip.png
+  socket.png           verbatim copy of upstream assets/socket.png
+  stage.png            linkSlot derivative: weathered upstream board with its baked
+                       "2026 Slot." wordmark repaired away and replaced by the
+                       project's neutral "linkslot" wordmark, mounted in linkSlot's
+                       smoked navy picker stage with the neutral RUN lamp.
+  extension.png        linkSlot original companion PCB in the upstream weathered
+                       emerald/gold style (not an upstream file); carries the neutral
+                       "linkslot EXP-2" footer and linkslot's "扩展板" heading.
+
+At runtime slot-ui also derives the following from the upstream chip/socket sprites:
+neutral-ink core labels (mGBA, gpSP, armGBA), the fixed cloud-sync "云存档" chip and
+the empty-bay outline label. The original files under .planning/ are design references
+and are not part of the built binary.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
+This notice supplements, and does not replace, the upstream project's copyright and
+license terms.

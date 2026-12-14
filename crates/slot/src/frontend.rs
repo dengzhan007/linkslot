@@ -257,6 +257,7 @@ pub struct Frontend {
     front_deck_lang: Option<Language>,
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
+    core_gba_sync_tex: Option<TexId>,
     sync_picker_tex: Option<TexId>,
     sync_picker_tex_alt: Option<TexId>,
     sync_picker_tex_lit: Option<TexId>,
@@ -542,6 +543,7 @@ impl Frontend {
             front_deck_lang: None,
             core_network_tex: None,
             core_network_shown: None,
+            core_gba_sync_tex: None,
             sync_picker_tex: None,
             sync_picker_tex_alt: None,
             sync_picker_tex_lit: None,
@@ -3686,6 +3688,7 @@ impl Frontend {
             compositor,
             &mut self.core_network_tex,
             &mut self.core_network_shown,
+            &mut self.core_gba_sync_tex,
         );
         sync_sync_picker_face(
             self.session.app_mut(),
@@ -5920,18 +5923,38 @@ impl UiFaces {
                 .collect(),
             chips: slot_store::Platform::ALL
                 .iter()
-                .map(|p| slot_store::Core::EVERY.iter().map(|c| chip_face_for(*p, Some(*c))).collect())
+                .map(|p| {
+                    slot_store::Core::EVERY
+                        .iter()
+                        .map(|c| {
+                            if *p == slot_store::Platform::Gba {
+                                slot_ui::gba_picker::core_chip_face(*c)
+                            } else {
+                                chip_face_for(*p, Some(*c))
+                            }
+                        })
+                        .collect()
+                })
                 .collect(),
             blank_chips: slot_store::Platform::ALL
                 .iter()
-                .map(|p| chip_face_for(*p, None))
+                .map(|p| {
+                    if *p == slot_store::Platform::Gba {
+                        slot_ui::gba_picker::empty_bay_face(slot_i18n::t(
+                            lang,
+                            "device.app.core.empty_bay",
+                        ))
+                    } else {
+                        chip_face_for(*p, None)
+                    }
+                })
                 .collect(),
             chip_shadow: chip_shadow_face(),
-            tray: slot_ui::switch_style::card_face(
-                slot_ui::TRAY_PLATE_W as u32,
-                slot_ui::TRAY_PLATE_H as u32,
-                false,
-            ),
+            // GBA's old spare strip is replaced by the independent weathered expansion board.
+            tray: {
+                let ext = slot_ui::gba_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
             tray_label: slot_ui::large_word_face(
                 slot_i18n::t(lang, "device.app.core.tray"),
                 12.0,
@@ -6264,6 +6287,7 @@ fn sync_network_chip(
     compositor: &mut Compositor,
     tex: &mut Option<TexId>,
     shown: &mut Option<String>,
+    gba_tex: &mut Option<TexId>,
 ) {
     let label = app.network_label();
     let cover = app.sync_cover_path();
@@ -6293,6 +6317,20 @@ fn sync_network_chip(
         cover.as_deref(),
     );
     app.set_network_face_off(compositor.create_texture(off.w, off.h, &off.rgba));
+    // GBA red-box-2 fixed cloud-sync module: upstream dark-navy chip + neutral #F2F2F2 label.
+    let gba = slot_ui::gba_picker::sync_chip_face(&label);
+    let gba_id = match *gba_tex {
+        Some(id) => {
+            compositor.update_texture(id, gba.w, gba.h, &gba.rgba);
+            id
+        }
+        None => {
+            let id = compositor.create_texture(gba.w, gba.h, &gba.rgba);
+            *gba_tex = Some(id);
+            id
+        }
+    };
+    app.set_gba_sync_face(gba_id);
     *tex = Some(id);
     *shown = Some(key);
 }

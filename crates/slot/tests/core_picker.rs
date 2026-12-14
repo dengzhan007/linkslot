@@ -1,5 +1,5 @@
 use slot::core_picker::{
-    CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS, HOP_MS, LIFT_MS, OPEN_MS, SLIDE_MS,
+    CorePicker, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, HOP_MS, LIFT_MS, OPEN_MS, SLIDE_MS,
 };
 use slot_store::Core;
 use slot_ui::Millis;
@@ -124,6 +124,137 @@ fn a_hop_started_soon_after_a_refusal_does_not_carry_its_shake() {
     assert_eq!(p.press(Press::Left, 100), Outcome::Nothing);
     assert_eq!(p.chip(100).shake, 0.0, "the refusal rode along on the hop");
     assert_eq!(p.chip(150).shake, 0.0, "the refusal rode along on the hop");
+}
+
+// ── v4 GBA model: one running core in U1 + independent expansion-board standbys ──
+
+fn gba_three() -> Vec<Core> {
+    vec![Core::Mgba, Core::Gpsp, Core::Armgba]
+}
+
+fn opened_gba(active: Core, options: Vec<Core>, at: Millis) -> CorePicker {
+    let mut picker = CorePicker::open_gba(active, options, at);
+    picker.start(at);
+    picker
+}
+
+#[test]
+fn gba_opens_on_the_persisted_active_core_and_parks_the_rest_in_installed_order() {
+    let p = opened_gba(Core::Gpsp, gba_three(), 0);
+    assert!(p.is_gba());
+    assert_eq!(p.active(), Core::Gpsp, "U1 must not be hard-wired to mGBA");
+    assert_eq!(p.seat(), Core::Gpsp);
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert!(!p.is_three(), "the old three-slot hot-swap layout is gone");
+
+    let two = opened_gba(Core::Gpsp, gba_options(), 0);
+    assert_eq!(two.active(), Core::Gpsp);
+    assert_eq!(two.standby(), &[Core::Mgba], "outgoing mGBA is now a numbered standby chip, not a fixed tray");
+}
+
+#[test]
+fn gba_arrows_only_move_focus_and_wrap_around_u1_and_both_standbys() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    let at = 500;
+    assert_eq!(p.press(Press::Right, at), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Gpsp, "the focused chip is the tentative choice");
+    assert_eq!(p.active(), Core::Mgba, "merely looking at gpSP does not stop mGBA");
+
+    assert_eq!(p.press(Press::Right, at + 1), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)));
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.active(), Core::Mgba);
+
+    assert_eq!(p.press(Press::Right, at + 2), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main), "right from the last bay returns to U1");
+    assert_eq!(p.seat(), Core::Mgba);
+
+    assert_eq!(p.press(Press::Left, at + 3), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)), "left from U1 wraps to the bottom standby");
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.active(), Core::Mgba);
+    assert_eq!(p.chip(at + 3).shake, 0.0, "cyclic focus never refuses at an edge");
+    assert!(!p.closing());
+}
+
+#[test]
+fn gba_with_only_mgba_never_offers_a_standby_or_a_hop() {
+    let mut p = opened_gba(Core::Mgba, vec![Core::Mgba], 0);
+    assert_eq!(p.active(), Core::Mgba);
+    assert!(p.standby().is_empty());
+    for press in [Press::Left, Press::Right] {
+        assert_eq!(p.press(press, 500), Outcome::Nothing);
+        assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+        assert_eq!(p.chip(500).shake, 0.0);
+    }
+    assert_eq!(p.press(Press::Back, 500), Outcome::Nothing);
+    assert!(p.closing());
+}
+
+#[test]
+fn gba_keep_on_u1_confirms_the_current_core_without_changing_the_standby_order() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Keep, 500), Outcome::Write(Core::Mgba));
+    assert!(p.closing());
+    assert!(p.finished(500 + CLOSE_MS));
+    assert_eq!(p.active(), Core::Mgba);
+    assert_eq!(p.standby(), &[Core::Gpsp, Core::Armgba]);
+}
+
+#[test]
+fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stable_board_order() {
+    // Confirming the first standby reproduces the approved "gpSP active; mGBA, armGBA standby" state.
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    assert_eq!(p.active(), Core::Gpsp);
+    assert_eq!(p.seat(), Core::Gpsp);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert!(p.closing());
+    assert!(p.finished(200 + CLOSE_MS));
+
+    // Confirming the second standby is the same single-seat model, not the old tray hot-swap.
+    let mut p = opened_gba(Core::Mgba, gba_three(), 1000);
+    p.press(Press::Right, 1001);
+    p.press(Press::Right, 1002);
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.press(Press::Keep, 1003), Outcome::Write(Core::Armgba));
+    assert_eq!(p.active(), Core::Armgba);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Gpsp]);
+    assert!(p.closing());
+}
+
+#[test]
+fn gba_back_cancels_even_with_focus_on_a_standby_or_before_the_board_is_ready() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    p.press(Press::Right, 100);
+    assert_eq!(p.press(Press::Back, 200), Outcome::Nothing);
+    assert!(p.closing());
+    assert_eq!(p.active(), Core::Mgba, "back must not promote the highlighted standby");
+    assert!(p.finished(200 + CLOSE_MS));
+
+    let mut waiting = CorePicker::open_gba(Core::Mgba, gba_three(), 0);
+    assert!(waiting.waiting());
+    assert_eq!(waiting.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(waiting.seat(), Core::Mgba);
+    assert_eq!(waiting.press(Press::Back, 200), Outcome::Nothing);
+    assert!(waiting.closing());
+    assert!(waiting.finished(200 + CLOSE_MS), "B during the face wait closes at once");
+}
+
+#[test]
+fn gba_keep_before_the_board_is_ready_confirms_the_already_running_core() {
+    let mut waiting = CorePicker::open_gba(Core::Gpsp, gba_options(), 0);
+    assert!(waiting.waiting());
+    assert_eq!(waiting.press(Press::Left, 100), Outcome::Nothing);
+    assert_eq!(waiting.seat(), Core::Gpsp, "arrows stay ignored until faces are ready");
+    assert_eq!(waiting.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    assert!(waiting.closing());
+    assert!(waiting.finished(200 + CLOSE_MS));
 }
 
 #[test]

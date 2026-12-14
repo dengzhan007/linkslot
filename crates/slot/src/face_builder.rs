@@ -30,10 +30,15 @@ impl FaceBuilder {
                     while let Ok(newer) = inbox.try_recv() {
                         cart = newer;
                     }
+                    let board = if cart.platform == slot_store::Platform::Gba {
+                        slot_ui::gba_picker::stage_face(&cart)
+                    } else {
+                        board_face(&cart)
+                    };
                     let faces = BuiltFaces {
                         stem: cart.stem.clone(),
                         front: cart.front.clone(),
-                        board: board_face(&cart),
+                        board,
                         lid: padded(&cart_face(&cart), TURN_PAD),
                     };
                     if outbox.send(faces).is_err() {
