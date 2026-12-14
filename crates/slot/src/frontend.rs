@@ -1262,7 +1262,13 @@ impl Frontend {
             .as_deref()
             .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
             .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
-        let wallpaper = picked.as_deref().and_then(wallpaper_face);
+        // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
+        // baked here too, otherwise the pre-baked boot path would boot to the
+        // flat ground and never reach `upload_wallpaper`'s fallback.
+        let wallpaper = picked
+            .as_deref()
+            .and_then(wallpaper_face)
+            .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
         self.prebaked_boot = Some(PrebakedBootFaces {
             canvas,
             lang,
@@ -2104,6 +2110,13 @@ impl Frontend {
             .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
         crate::boot_time::mark("wallpaper picked");
         let Some(rgba) = picked.as_deref().and_then(wallpaper_face) else {
+            // No theme-pack wallpaper and nothing in `Wallpapers/`: fall back to
+            // the built-in cabinet scene, composed to this canvas's anchors. It
+            // lives in the binary, so a binary-only update still gets it.
+            let face = slot_ui::cabinet_wallpaper_face();
+            let id = compositor.create_texture(face.w, face.h, &face.rgba);
+            self.session.app_mut().set_wallpaper(id);
+            crate::boot_time::mark("wallpaper builtin");
             return;
         };
         crate::boot_time::mark("wallpaper decoded");

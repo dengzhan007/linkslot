@@ -61,13 +61,17 @@ pub fn panel_middle_y() -> f32 {
     out_h() as f32 / 2.0 + raise()
 }
 
-pub fn rest_y(h: f32) -> f32 {
-    // 脚线来自锚点表：Wide 上就是旧公式（h<=202 → 341；更高的卡带居中在
-    // 插槽带上方 → (422+h)/2），1:1 画布上空间够，所有卡带都直接踩脚线，
-    // 这样卡带始终"坐"在插槽上（设计 S2），不会被吊在半空。
+/// 卡带脚线（不含货架浮升 [`raise`]）。
+///
+/// 脚线来自锚点表：Wide 上就是旧公式（h<=202 → 341；更高的卡带居中在
+/// 插槽带上方 → (422+h)/2），1:1 画布上空间够，所有卡带都直接踩脚线，
+/// 这样卡带始终"坐"在插槽上（设计 S2），不会被吊在半空。
+///
+/// 内置展柜壁纸的板沿也挂在这条线上（`cabinet_wallpaper_face`），所以它必须
+/// 和卡带行用同一个函数，否则方屏会把卡带画在板子上方一大截。
+pub fn cart_line(h: f32) -> f32 {
     let chrome = crate::layout::chrome();
-    let square = crate::canvas::canvas().class() == crate::canvas::Class::Square;
-    let foot = if square {
+    if crate::canvas::canvas().class() == crate::canvas::Class::Square {
         // 方屏：卡带在标题与插槽带之间居中，上方不再空出一大块。
         let centre = (chrome.stage_top + chrome.mouth_top) / 2.0;
         centre + h / 2.0
@@ -75,8 +79,11 @@ pub fn rest_y(h: f32) -> f32 {
         (chrome.mouth_top + h) / 2.0
     } else {
         chrome.cart_foot
-    };
-    foot - h - raise()
+    }
+}
+
+pub fn rest_y(h: f32) -> f32 {
+    cart_line(h) - h - raise()
 }
 
 pub fn foot_y(h: f32) -> f32 {
