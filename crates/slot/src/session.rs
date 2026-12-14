@@ -1313,8 +1313,15 @@ impl Session {
 
     fn sync_bgm(&mut self) {
         let root = self.app.root().map(std::path::Path::to_path_buf);
-        if let Some(forward) = self.app.take_bgm_skip() {
+        if let Some(idx) = self.app.take_bgm_select() {
+            self.bgm.select_track(root.as_deref(), idx);
+        } else if let Some(forward) = self.app.take_bgm_skip() {
             let _ = self.bgm.skip(root.as_deref(), forward);
+        }
+        if let Some(cur) = self.bgm.current_track() {
+            if self.app.bgm_track_name() != Some(cur.as_str()) {
+                self.app.set_bgm_track_name(Some(cur));
+            }
         }
         let holding_eject = self
             .bgm_hold_until

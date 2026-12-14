@@ -538,6 +538,7 @@ const LINK_ASK_MS: Millis = 10_000;
 
 /// The utility page id for the cross-version questions (follow uses 4).
 const LINK_ASK: u8 = 20;
+const BGM_LIST: u8 = 21;
 
 /// How long a cross-version attempt must last before the device asks "did it
 /// work?" instead of treating it as a quick test press.
@@ -2922,6 +2923,10 @@ pub struct App {
     cached_perf_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::CpuPerformanceMode>)>>,
     cached_dpad_guard_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::DpadGuardMode>)>>,
     pending_bgm_skip: Option<bool>,
+    pending_bgm_select: Option<usize>,
+    bgm_track_name: Option<String>,
+    bgm_track_value: Option<[(TexId, u32, u32); 2]>,
+    bgm_list_rows: Vec<String>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
     sync_art: Option<SyncArt>,
@@ -3481,6 +3486,10 @@ impl App {
             cached_perf_override: std::cell::RefCell::new(None),
             cached_dpad_guard_override: std::cell::RefCell::new(None),
             pending_bgm_skip: None,
+            pending_bgm_select: None,
+            bgm_track_name: None,
+            bgm_track_value: None,
+            bgm_list_rows: Vec::new(),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
             sync_art: None,
@@ -7171,10 +7180,7 @@ impl App {
                 slot_store::BgmPlayMode::SingleLoop => QuickValue::BgmSingle,
                 slot_store::BgmPlayMode::Shuffle => QuickValue::BgmShuffle,
             }),
-            QuickRow::BgmVolume => Some(match self.state.bgm_volume {
-                None => QuickValue::Follow,
-                Some(v) => QuickValue::level(v),
-            }),
+            QuickRow::BgmVolume => Some(QuickValue::level(self.state.bgm_volume)),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10258,8 +10264,45 @@ impl App {
         self.state.bgm_mode
     }
 
-    pub fn bgm_volume(&self) -> Option<u8> {
+    pub fn bgm_volume(&self) -> u8 {
         self.state.bgm_volume
+    }
+
+    pub fn bgm_track_name(&self) -> Option<&str> {
+        self.bgm_track_name.as_deref()
+    }
+
+    pub fn set_bgm_track_name(&mut self, name: Option<String>) {
+        self.bgm_track_name = name;
+    }
+
+    pub fn set_bgm_track_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
+        self.bgm_track_value = value;
+    }
+
+    pub fn take_bgm_select(&mut self) -> Option<usize> {
+        self.pending_bgm_select.take()
+    }
+
+    fn open_bgm_list(&mut self) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let tracks = crate::audio::scan_bgm_dir(root);
+        let names: Vec<String> = tracks
+            .iter()
+            .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let current = self
+            .bgm_track_name
+            .as_deref()
+            .and_then(|cur| names.iter().position(|n| n == cur))
+            .unwrap_or(0);
+        self.bgm_list_rows = names;
+        self.utility = Some((BGM_LIST, current));
     }
 
     /// True when the UI is on the shelf / shelf settings (and not inserting,
@@ -12541,9 +12584,10 @@ impl App {
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
             14 => 2,
+            BGM_LIST => self.bgm_list_rows.len().max(1),
             _ => return,
         };
-        if kind == 14
+        if matches!(kind, 14 | BGM_LIST)
             && matches!(
                 action,
                 Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
@@ -12676,6 +12720,13 @@ impl App {
                     linkcfg::LinkBand::TwoPointFourGhz
                 };
                 self.set_link_band(band);
+            }
+            BGM_LIST => {
+                if let Some(name) = self.bgm_list_rows.get(index).cloned() {
+                    self.pending_bgm_select = Some(index);
+                    self.bgm_track_name = Some(name);
+                }
+                self.utility = None;
             }
             ACHIEVEMENTS_PAGE => {
                 if let Some(rule) = self
@@ -12902,6 +12953,26 @@ impl App {
                 ],
                 index.min(1),
             ),
+            BGM_LIST => {
+                let cur = self.bgm_track_name.as_deref();
+                let rows: Vec<String> = self
+                    .bgm_list_rows
+                    .iter()
+                    .map(|name| {
+                        if cur == Some(name.as_str()) {
+                            format!("▶ {name}")
+                        } else {
+                            name.clone()
+                        }
+                    })
+                    .collect();
+                let selected = index.min(rows.len().saturating_sub(1));
+                (
+                    slot_i18n::t(lang, "device.quick.title.shelf_bgm").into(),
+                    rows,
+                    selected,
+                )
+            }
             5 => {
                 let (title, rows, _) = self.transfer_rows();
                 let selected = index.min(rows.len().saturating_sub(1));
@@ -15377,7 +15448,7 @@ impl App {
             | QuickRow::BgmMode
             | QuickRow::BgmVolume => {}
             QuickRow::BgmNext => {
-                self.pending_bgm_skip = Some(true);
+                self.open_bgm_list();
             }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
@@ -18008,14 +18079,11 @@ impl App {
             QuickRow::BgmEnabled => s.bgm_enabled = !s.bgm_enabled,
             QuickRow::BgmMode => s.bgm_mode = s.bgm_mode.cycle(right),
             QuickRow::BgmVolume => {
-                // 0 -> 1 -> ... -> 10 -> 默认（与系统音量一致）
-                s.bgm_volume = match (s.bgm_volume, right) {
-                    (None, true) => None,
-                    (None, false) => Some(slot_store::BGM_VOLUME_MAX),
-                    (Some(v), true) if v >= slot_store::BGM_VOLUME_MAX => None,
-                    (Some(v), true) => Some(v + 1),
-                    (Some(v), false) => Some(v.saturating_sub(1)),
-                };
+                if right {
+                    s.bgm_volume = s.bgm_volume.saturating_add(1).min(slot_store::BGM_VOLUME_MAX);
+                } else {
+                    s.bgm_volume = s.bgm_volume.saturating_sub(1);
+                }
             }
             QuickRow::BgmNext => {
                 self.pending_bgm_skip = Some(right);
@@ -19754,6 +19822,7 @@ impl App {
                     neogeo_mask_value: self.neogeo_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
+                    bgm_track_value: self.bgm_track_value,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),

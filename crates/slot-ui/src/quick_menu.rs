@@ -2047,6 +2047,7 @@ pub struct QuickMenu<'a> {
     pub neogeo_mask_value: Option<(TexId, u32, u32)>,
     pub mods_value: Option<[(TexId, u32, u32); 2]>,
     pub version_value: Option<[(TexId, u32, u32); 2]>,
+    pub bgm_track_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
     /// indexed by `QuickRow::index()`.
     pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
@@ -2148,6 +2149,7 @@ impl QuickMenu<'_> {
                 QuickRow::NeogeoMask => self.neogeo_mask_value,
                 QuickRow::Mods => self.mods_value.map(|v| v[state]),
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
+                QuickRow::BgmNext => self.bgm_track_value.map(|v| v[state]),
                 QuickRow::ControlUp
                 | QuickRow::ControlDown
                 | QuickRow::ControlLeft

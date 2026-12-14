@@ -25,7 +25,7 @@ pub struct BgmDesired {
     pub active: bool,
     pub hard_stop: bool,
     pub mode: BgmPlayMode,
-    pub bgm_volume: Option<u8>,
+    pub bgm_volume: u8,
     pub master_volume: u8,
 }
 
@@ -35,7 +35,7 @@ impl Default for BgmDesired {
             active: false,
             hard_stop: false,
             mode: BgmPlayMode::FolderLoop,
-            bgm_volume: None,
+            bgm_volume: BGM_VOLUME_MAX,
             master_volume: 60,
         }
     }
@@ -45,6 +45,7 @@ struct Shared {
     desired: BgmDesired,
     root: Option<PathBuf>,
     skip_delta: i32,
+    select_index: Option<usize>,
     shutdown: bool,
     current_track: Option<String>,
     tracks_cache: Vec<PathBuf>,
@@ -70,6 +71,7 @@ impl BgmPlayer {
                     desired: BgmDesired::default(),
                     root: None,
                     skip_delta: 0,
+                    select_index: None,
                     shutdown: false,
                     current_track: None,
                     tracks_cache: Vec::new(),
@@ -129,6 +131,26 @@ impl BgmPlayer {
             return None;
         }
         s.current_track.clone().or_else(|| track_stem(&s.tracks_cache[0]))
+    }
+
+    /// Jump directly to track `index` in the sorted `<root>/BGM/` playlist.
+    pub fn select_track(&mut self, root: Option<&Path>, index: usize) {
+        if self.worker.is_none() && root.is_some() {
+            {
+                let (lock, _) = &*self.state;
+                let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if s.root.as_deref() != root {
+                    s.root = root.map(Path::to_path_buf);
+                    s.dir_mtime = None;
+                }
+            }
+            self.spawn_worker();
+        }
+        let (lock, cv) = &*self.state;
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+        s.select_index = Some(index);
+        s.skip_delta = 0;
+        cv.notify_all();
     }
 
     pub fn current_track(&self) -> Option<String> {
@@ -485,14 +507,13 @@ impl TrackDecoder {
     }
 }
 
-fn bgm_volume_gain(vol: Option<u8>) -> f32 {
-    let Some(v) = vol else {
-        // 默认：与系统音量完全一致（1.0x）。
-        return 1.0;
-    };
-    let clamped = v.min(BGM_VOLUME_MAX);
+fn bgm_volume_gain(vol: u8) -> f32 {
+    let clamped = vol.min(BGM_VOLUME_MAX);
     if clamped == 0 {
         return 0.0;
+    }
+    if clamped == BGM_VOLUME_MAX {
+        return 1.0;
     }
     (clamped as f32 / BGM_VOLUME_MAX as f32).powf(1.4)
 }
@@ -513,7 +534,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
     let mut consecutive_errors: usize = 0;
 
     loop {
-        let (desired, root, skip_delta) = {
+        let (desired, root, skip_delta, select_index) = {
             let (lock, cv) = &*state;
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
@@ -531,7 +552,8 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
                 s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
             }
             let skip = std::mem::take(&mut s.skip_delta);
-            (s.desired.clone(), s.root.clone(), skip)
+            let sel = s.select_index.take();
+            (s.desired.clone(), s.root.clone(), skip, sel)
         };
 
         if desired.hard_stop {
@@ -575,7 +597,18 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
             continue;
         }
 
-        if skip_delta != 0 {
+        if let Some(idx) = select_index {
+            if idx < playlist.tracks.len() {
+                playlist.index = idx;
+                let next_path = playlist.tracks[idx].clone();
+                decoder = TrackDecoder::open(&next_path).ok();
+                fade_gain = 0.0;
+                fade_in_secs = SKIP_FADE_IN_SECS;
+                let (lock, _) = &*state;
+                let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+                s.current_track = track_stem(&next_path);
+            }
+        } else if skip_delta != 0 {
             if let Some(next_path) = playlist.advance(desired.mode, skip_delta) {
                 let next_path = next_path.clone();
                 decoder = TrackDecoder::open(&next_path).ok();
