@@ -601,6 +601,12 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
             if let Some(path) = playlist.current().cloned() {
                 match TrackDecoder::open(&path) {
                     Ok(dec) => {
+                        eprintln!(
+                            "slot: bgm: playing {} ({} Hz, {} ch)",
+                            path.display(),
+                            dec.src_rate,
+                            dec.channels
+                        );
                         decoder = Some(dec);
                         consecutive_errors = 0;
                         let (lock, _) = &*state;
@@ -670,6 +676,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
         }
 
         crate::audio::volume::apply(&mut pcm_buf, desired.master_volume);
+        ring.clear_priming();
         ring.push(&pcm_buf);
     }
 }
