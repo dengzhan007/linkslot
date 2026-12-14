@@ -260,6 +260,7 @@ pub struct Session {
     bgm_hold_until: Option<Instant>,
     switch_sfx_cfg: crate::audio::switch_sfx::SwitchSfxConfig,
     switch_sfx_gen: u64,
+    switch_sfx_stamp: Option<(std::time::SystemTime, u64)>,
     switch_sfx_cache: std::collections::HashMap<String, Vec<i16>>,
     /// P1's merged input mask, fed to controller port 0 and to the app.
     pad: Pad,
@@ -309,6 +310,9 @@ impl Session {
         let registry = ControllerRegistry::load(&root);
         log_custom_shortcuts(&registry.builtin().shortcuts);
         let switch_sfx_cfg = crate::audio::switch_sfx::read_config(&root);
+        let switch_sfx_stamp = std::fs::metadata(crate::audio::switch_sfx::config_path(&root))
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
         let mut app = App::boot(&root);
         app.start_rom_index();
         let bgm = BgmPlayer::new(sink.ring());
@@ -380,6 +384,7 @@ impl Session {
             bgm_hold_until: None,
             switch_sfx_cfg,
             switch_sfx_gen: 0,
+            switch_sfx_stamp,
             switch_sfx_cache: std::collections::HashMap::new(),
             sink,
             pad: Pad::default(),
@@ -417,10 +422,18 @@ impl Session {
 
     fn reload_switch_sfx_if_needed(&mut self) {
         let gen = self.app.sfx_generation();
-        if gen == self.switch_sfx_gen {
+        let stamp = self.app.root().and_then(|root| {
+            std::fs::metadata(crate::audio::switch_sfx::config_path(root))
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+        });
+        let gen_changed = gen != 0 && gen != self.switch_sfx_gen;
+        let file_changed = stamp != self.switch_sfx_stamp;
+        if !gen_changed && !file_changed {
             return;
         }
         self.switch_sfx_gen = gen;
+        self.switch_sfx_stamp = stamp;
         if let Some(root) = self.app.root() {
             self.switch_sfx_cfg = crate::audio::switch_sfx::read_config(root);
         }
