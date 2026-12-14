@@ -5927,8 +5927,11 @@ impl UiFaces {
                     slot_store::Core::EVERY
                         .iter()
                         .map(|c| {
-                            if *p == slot_store::Platform::Gba {
-                                slot_ui::gba_picker::core_chip_face(*c)
+                            if matches!(
+                                *p,
+                                slot_store::Platform::Gba | slot_store::Platform::Gb
+                            ) {
+                                slot_ui::gb_picker::core_chip_face(*c)
                             } else {
                                 chip_face_for(*p, Some(*c))
                             }
@@ -5939,8 +5942,11 @@ impl UiFaces {
             blank_chips: slot_store::Platform::ALL
                 .iter()
                 .map(|p| {
-                    if *p == slot_store::Platform::Gba {
-                        slot_ui::gba_picker::empty_bay_face(slot_i18n::t(
+                    if matches!(
+                        *p,
+                        slot_store::Platform::Gba | slot_store::Platform::Gb
+                    ) {
+                        slot_ui::gb_picker::empty_bay_face(slot_i18n::t(
                             lang,
                             "device.app.core.empty_bay",
                         ))

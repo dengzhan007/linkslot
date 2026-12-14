@@ -30,14 +30,17 @@ impl FaceBuilder {
                     while let Ok(newer) = inbox.try_recv() {
                         cart = newer;
                     }
-                    let board = if cart.platform == slot_store::Platform::Gba {
-                        slot_ui::gba_picker::stage_face(&cart)
-                    } else {
-                        board_face(&cart)
+                    let board = match cart.platform {
+                        slot_store::Platform::Gba => slot_ui::gba_picker::stage_face(&cart),
+                        slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
+                        _ => board_face(&cart),
                     };
                     // GBA opens onto the original graphite back shell; use the matching untinted
                     // photographed cartridge front instead of the shelf's assigned cart dye.
-                    let lid = if cart.platform == slot_store::Platform::Gba {
+                    let lid = if matches!(
+                        cart.platform,
+                        slot_store::Platform::Gba | slot_store::Platform::Gb
+                    ) {
                         slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
                     } else {
                         cart_face(&cart)

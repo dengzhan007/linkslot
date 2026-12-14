@@ -19470,7 +19470,7 @@ impl App {
             let Some(cart) = self.shelf().carts.get(self.shelf().index) else {
                 return false;
             };
-            slot_store::available_options(root, cart.platform).as_slice() != picker.options()
+            slot_store::board_options(root, cart.platform).as_slice() != picker.options()
         });
         if packs_changed {
             self.core_picker = None;
@@ -22803,6 +22803,305 @@ impl App {
         }
     }
 
+    /// GB-only rendering (approved v5): warm smoky translucent opened cartridge with the cleaned,
+    /// calmed PCB deep inside. The active core, cloud-sync chip and independent companion board
+    /// reuse the exact GBA v4 faces; only the active chip / selection chrome is scaled to the
+    /// portrait card so the focus ring is the same double-mint rim + caret + soft glow as GBA.
+    fn draw_gb_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
+        use slot_ui::gb_picker as gp;
+        let now = self.now();
+        let progress = picker.openness(now);
+        let lift = lift_of(progress);
+        let ready = self.core_faces_ready();
+        let (dx, dy) = gp::offset();
+        let stage_x = gp::STAGE_X + dx;
+        let stage_y = gp::STAGE_Y + dy;
+        let ext_x = gp::EXTENSION_X + dx;
+        let ext_y = gp::EXTENSION_Y + dy;
+        let core_x = gp::CORE_CENTER_X + dx;
+        let core_y = gp::CORE_CENTER_Y + dy;
+        let sync_x = gp::SYNC_CENTER_X + dx;
+        let sync_y = gp::SYNC_CENTER_Y + dy;
+        let ex_cx = gp::EXPANSION_CENTER_X + dx;
+        let standby = picker.standby();
+        let single = picker.options().len() <= 1;
+        let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
+        let k = gp::CORE_CHROME_SCALE;
+        let (rest, scale) = self.shelf().selected_at();
+        let shelf = self
+            .selected_cart_rect()
+            .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
+            .unwrap_or_else(|| shelf_cart_at(rest, scale));
+
+        if ready {
+            // Baked warm-smoke opened GB casing + inner tray + cleaned PCB, with the real game
+            // title already engraved on the lower-right GB ROM package by face_builder.
+            if let Some(tex) = self.core_board_face {
+                out.push(Draw::Tex {
+                    x: stage_x.round(),
+                    y: stage_y.round(),
+                    w: gp::STAGE_W,
+                    h: gp::STAGE_H,
+                    tex,
+                    alpha: lift,
+                });
+            }
+            // The companion board is literally GBA v4's independent expansion board.
+            if !standby.is_empty() && reveal > 0.001 {
+                if let Some(tex) = self.core_tray_face {
+                    out.push(Draw::Tex {
+                        x: (ext_x + (1.0 - reveal) * 8.0).round(),
+                        y: ext_y.round(),
+                        w: gp::EXTENSION_W,
+                        h: gp::EXTENSION_H,
+                        tex,
+                        alpha: lift * reveal,
+                    });
+                }
+            }
+
+            // Soft mint underglow: same textures/alpha as GBA, scaled uniformly around the
+            // portrait-card active chip; standby bays keep GBA's native geometry.
+            if let Some(glow) = self.core_selection_glow {
+                match picker.gba_focus() {
+                    Some(GbaFocus::Main) => {
+                        let gw = 100.0 * k;
+                        let gh = 76.0 * k;
+                        out.push(Draw::Tex {
+                            x: (core_x - gw / 2.0).round(),
+                            y: (core_y - gh / 2.0).round(),
+                            w: gw,
+                            h: gh,
+                            tex: glow,
+                            alpha: lift * 0.54,
+                        });
+                    }
+                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        let gw = 100.0;
+                        let gh = 76.0;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - gw / 2.0).round(),
+                            y: (cy - gh / 2.0).round(),
+                            w: gw,
+                            h: gh,
+                            tex: glow,
+                            alpha: lift * reveal * 0.58,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some(row) = self.core_chip_faces.get(Platform::Gb.index()) {
+                // Active core: the exact GBA raw chip face, scaled to the portrait card's GBA-style
+                // horizontal seat (same silhouette, neutral CHIP_INK label and silver pins as GBA).
+                if let Some(tex) = row.get(picker.active().index()).copied() {
+                    out.push(Draw::Tex {
+                        x: (core_x - gp::CORE_W / 2.0).round(),
+                        y: (core_y - gp::CORE_H / 2.0).round(),
+                        w: gp::CORE_W,
+                        h: gp::CORE_H,
+                        tex,
+                        alpha: lift,
+                    });
+                }
+                // Fixed soldered cloud-sync chip, same neutral GBA chip face + tiny green lamp.
+                if let Some(tex) = self.gba_sync_face.or(self.network_face) {
+                    out.push(Draw::Tex {
+                        x: (sync_x - gp::SYNC_W / 2.0).round(),
+                        y: (sync_y - gp::SYNC_H / 2.0).round(),
+                        w: gp::SYNC_W,
+                        h: gp::SYNC_H,
+                        tex,
+                        alpha: lift,
+                    });
+                }
+                // Standby modules / empty bays on the reused GBA v4 expansion board.
+                for (i, core) in standby.iter().enumerate() {
+                    if i >= gp::BAY_CENTERS_Y.len() {
+                        break;
+                    }
+                    let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
+                    let cy = gp::BAY_CENTERS_Y[i] + dy - if focused { gp::STANDBY_LIFT } else { 0.0 };
+                    let Some(tex) = row.get(core.index()).copied() else {
+                        continue;
+                    };
+                    out.push(Draw::Tex {
+                        x: (ex_cx - gp::CHIP_W / 2.0).round(),
+                        y: (cy - gp::CHIP_H / 2.0).round(),
+                        w: gp::CHIP_W,
+                        h: gp::CHIP_H,
+                        tex,
+                        alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
+                    });
+                }
+            }
+            if !standby.is_empty() && standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
+                if let Some(tex) = self.core_blank_chip_faces.get(Platform::Gb.index()).copied() {
+                    for i in standby.len()..gp::BAY_CENTERS_Y.len() {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - 32.0).round(),
+                            y: (cy - 23.0).round(),
+                            w: 64.0,
+                            h: 46.0,
+                            tex,
+                            alpha: lift * reveal * 0.92,
+                        });
+                    }
+                }
+            }
+
+            // Selection chrome: exactly GBA v4's `chip_highlight_face`, `selection_glow_face`
+            // (above) and `selection_caret_face`, with one uniform scale on the card's active core.
+            if let Some(highlight) = self.core_highlight_face {
+                match picker.gba_focus() {
+                    Some(GbaFocus::Main) => {
+                        let hw = 75.0 * k;
+                        let hh = 57.0 * k;
+                        out.push(Draw::Tex {
+                            x: (core_x - hw / 2.0).round(),
+                            y: (core_y - hh / 2.0).round(),
+                            w: hw,
+                            h: hh,
+                            tex: highlight,
+                            alpha: lift * 0.96,
+                        });
+                        if let Some(caret) = self.core_selection_caret {
+                            let cw = 14.0 * k;
+                            let ch = 8.75 * k;
+                            out.push(Draw::Tex {
+                                x: (core_x - cw / 2.0).round(),
+                                y: (core_y - 30.2 * k).round(),
+                                w: cw,
+                                h: ch,
+                                tex: caret,
+                                alpha: lift,
+                            });
+                        }
+                    }
+                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0).round(),
+                            y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
+                            w: 75.0,
+                            h: 57.0,
+                            tex: highlight,
+                            alpha: lift * reveal * 0.96,
+                        });
+                        if let Some(caret) = self.core_selection_caret {
+                            let cw = 14.0;
+                            let ch = 8.75;
+                            let centre_x = ex_cx - 36.1;
+                            out.push(Draw::Turned {
+                                x: (centre_x - cw / 2.0).round(),
+                                y: (cy - ch / 2.0).round(),
+                                w: cw,
+                                h: ch,
+                                tex: caret,
+                                alpha: lift * reveal,
+                                turn: -std::f32::consts::FRAC_PI_2,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Existing portrait GB front lid animation (original warm-grey shell).
+        if let Some(tex) = self.core_chip_shadow_face {
+            let (lid, _) = lid_from_for(Platform::Gb, shelf, progress);
+            let kw = lid.w / lid_at(1.0).0.w;
+            let (w, h) = (LID_SHADOW_W * kw, LID_SHADOW_H * kw);
+            out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + LID_SHADOW_DROP * kw - h / 2.0,
+                w,
+                h,
+                tex,
+                alpha: LID_SHADOW_ALPHA * lift,
+            });
+        }
+        if ready {
+            if let Some(tex) = self.core_lid_face {
+                let (lid, turn) = lid_from_for(Platform::Gb, shelf, progress);
+                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
+                out.push(Draw::Turned {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                    tex,
+                    alpha: lift,
+                    turn,
+                });
+            }
+        } else if let Some((_, Some(tex))) = self
+            .selected_stem()
+            .and_then(|stem| self.shelf().find(stem))
+        {
+            let (lid, turn) = lid_from_for(Platform::Gb, shelf, progress);
+            out.push(Draw::Turned {
+                x: lid.x,
+                y: lid.y,
+                w: lid.w,
+                h: lid.h,
+                tex,
+                alpha: lift,
+                turn,
+            });
+        }
+
+        // Two-row GBA-family legend below the opened portrait card.
+        let faces = &self.core_legend_faces;
+        let legend_y = gp::LEGEND_Y + dy;
+        if faces.len() >= 3 {
+            let cancel = faces[0];
+            let swap = faces.get(6).copied().unwrap_or(faces[1]);
+            let choose = faces[2];
+            let right = BOARD_X + BOARD_W as f32;
+            let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
+            let mut hints = vec![(cancel.0, cancel.1, BOARD_X)];
+            if !single {
+                hints.push((swap.0, swap.1, (slot_ui::out_w() as f32 - seen(swap.1)) / 2.0));
+                hints.push((choose.0, choose.1, right - seen(choose.1)));
+            }
+            for (tex, w, x) in hints {
+                out.push(Draw::Tex {
+                    x: x.round(),
+                    y: legend_y.round(),
+                    w: w as f32,
+                    h: HINT_H as f32,
+                    tex,
+                    alpha: lift,
+                });
+            }
+            let extras: Vec<(TexId, u32)> = faces.get(3..=4).unwrap_or(&[]).to_vec();
+            if !extras.is_empty() {
+                let total: f32 = extras.iter().map(|(_, w)| seen(*w)).sum::<f32>()
+                    + 18.0 * extras.len().saturating_sub(1) as f32;
+                let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
+                for (tex, w) in extras {
+                    out.push(Draw::Tex {
+                        x,
+                        y: legend_y.round() - 26.0,
+                        w: w as f32,
+                        h: HINT_H as f32,
+                        tex,
+                        alpha: lift,
+                    });
+                    x += seen(w) + 18.0;
+                }
+            }
+        }
+        if let Some(picker) = self.sync_picker {
+            self.draw_sync_picker(picker, out);
+        }
+    }
+
     fn draw_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         out.push(Draw::Rect {
             x: 0.0,
@@ -22836,6 +23135,10 @@ impl App {
             .unwrap_or(Platform::Gba);
         if platform == Platform::Gba && picker.is_gba() {
             self.draw_gba_core_picker(picker, out);
+            return;
+        }
+        if platform == Platform::Gb && picker.is_gba() {
+            self.draw_gb_core_picker(picker, out);
             return;
         }
         let options = picker.options();
@@ -24215,13 +24518,14 @@ impl App {
         // Opening the PCB is the one moment where a disabled/uninstalled mod
         // is removed from the chip and the default cloud route is restored.
         self.refresh_sync_mods();
-        let options = slot_store::available_options(&root, cart.platform);
+        let options = slot_store::board_options(&root, cart.platform);
         let now = self.now();
         let seat = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
-        let mut picker = if cart.platform == Platform::Gba {
-            CorePicker::open_gba(seat, options, now)
-        } else {
-            CorePicker::open(seat, options, now)
+        let mut picker = match cart.platform {
+            Platform::Gba => CorePicker::open_gba(seat, options, now),
+            // GB v5: same single-main-core + independent companion-board model as GBA v4.
+            Platform::Gb => CorePicker::open_gba(seat, options, now),
+            _ => CorePicker::open(seat, options, now),
         };
         if self.core_faces_ready() {
             picker.start(now);

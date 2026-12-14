@@ -1152,6 +1152,173 @@ fn choosing_a_core_writes_it_and_closes() {
     );
 }
 
+#[test]
+fn gb_uses_the_single_main_model_with_gba_family_standbys_and_persists_swap() {
+    use slot::core_picker::GbaFocus;
+    // The standard fixture installs mGBA and gpSP; GB's shared companion board shows gpSP.
+    let (d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp), "focus moved to the standby chip");
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba), "arrow keys do not live-switch");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba], "outgoing core returns to standby");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
+    assert_eq!(slot_store::core_for(d.path(), "Tetris"), Core::Gpsp);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp), "GB reopens on the persisted choice");
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+}
+
+#[test]
+fn gb_shared_companion_board_lists_gpsp_and_optional_armgba_and_focus_wraps() {
+    use slot::core_picker::GbaFocus;
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba), "focus wraps back to the main core");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    app.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(app.core_picker(), Some(Core::Armgba), "left wraps to the bottom standby");
+}
+
+#[test]
+fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gb_picker as gp;
+    let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    let highlight = TexId::from_raw(940);
+    let glow = TexId::from_raw(941);
+    let caret = TexId::from_raw(942);
+    let tray = TexId::from_raw(943);
+    let sync = TexId::from_raw(944);
+    app.set_core_highlight_face(highlight);
+    app.set_core_selection_glow(glow);
+    app.set_core_selection_caret(caret);
+    app.set_core_tray_face(tray);
+    app.set_gba_sync_face(sync);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (_, stage) = tex_at(&out, f.board).expect("GB stage texture drawn");
+    assert!(near(stage, [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]));
+    let (_, ext) = tex_at(&out, tray).expect("reused GBA extension board drawn");
+    assert!(near(
+        ext,
+        [gp::EXTENSION_X, gp::EXTENSION_Y, gp::EXTENSION_W, gp::EXTENSION_H]
+    ));
+    let (_, active) = tex_at(&out, f.chips[0]).expect("active mGBA face drawn");
+    assert!(near(
+        active,
+        [
+            (gp::CORE_CENTER_X - gp::CORE_W / 2.0).round(),
+            (gp::CORE_CENTER_Y - gp::CORE_H / 2.0).round(),
+            gp::CORE_W,
+            gp::CORE_H
+        ]
+    ));
+    let (_, cloud) = tex_at(&out, sync).expect("fixed cloud-sync face drawn");
+    assert!(near(
+        cloud,
+        [
+            (gp::SYNC_CENTER_X - gp::SYNC_W / 2.0).round(),
+            (gp::SYNC_CENTER_Y - gp::SYNC_H / 2.0).round(),
+            gp::SYNC_W,
+            gp::SYNC_H
+        ]
+    ));
+    // Standby gpSP keeps GBA's native 59×41 face on the reused extension board.
+    let (_, standby) = tex_at(&out, f.chips[1]).expect("standby gpSP face drawn");
+    assert!(near(
+        standby,
+        [
+            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0).round(),
+            (gp::BAY_CENTERS_Y[0] - gp::CHIP_H / 2.0).round(),
+            gp::CHIP_W,
+            gp::CHIP_H
+        ]
+    ));
+    // The active core's focus ring / glow / caret are GBA's own chrome, scaled by one factor.
+    let k = gp::CORE_CHROME_SCALE;
+    let (_, ring) = tex_at(&out, highlight).expect("GBA highlight face drawn for active core");
+    assert!(near(
+        ring,
+        [
+            (gp::CORE_CENTER_X - 37.5 * k).round(),
+            (gp::CORE_CENTER_Y - 28.5 * k).round(),
+            75.0 * k,
+            57.0 * k
+        ]
+    ));
+    let (_, halo) = tex_at(&out, glow).expect("GBA selection glow drawn for active core");
+    assert!(near(
+        halo,
+        [
+            (gp::CORE_CENTER_X - 50.0 * k).round(),
+            (gp::CORE_CENTER_Y - 38.0 * k).round(),
+            100.0 * k,
+            76.0 * k
+        ]
+    ));
+    let (_, arrow) = tex_at(&out, caret).expect("GBA caret drawn above active core");
+    assert!(near(
+        arrow,
+        [
+            (gp::CORE_CENTER_X - 7.0 * k).round(),
+            (gp::CORE_CENTER_Y - 30.2 * k).round(),
+            14.0 * k,
+            8.75 * k
+        ]
+    ));
+
+    // Move focus to gpSP: its highlight is exactly GBA's unscaled 75×57 box at the first bay,
+    // and the caret is the same turned GBA caret pointing right.
+    app.apply(Action::GbaDown(Btn::Right));
+    let out = frame(&app);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let (_, ring) = tex_at(&out, highlight).expect("GBA standby highlight drawn");
+    let bay_y = gp::BAY_CENTERS_Y[0] - gp::STANDBY_LIFT;
+    assert!(near(
+        ring,
+        [
+            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0 - 8.0).round(),
+            (bay_y - gp::CHIP_H / 2.0 - 8.0).round(),
+            75.0,
+            57.0
+        ]
+    ));
+    let (_, _, turn) = turned_at(&out, caret).expect("turned GBA caret drawn by standby");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+}
+
 fn install_armgba(root: &Path) {
     let core_dir = root.join(slot::root::SYSTEM_CORES).join("armgba");
     std::fs::create_dir_all(&core_dir).unwrap();
