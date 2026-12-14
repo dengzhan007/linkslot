@@ -120,7 +120,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "主界面按键", "背景音乐"]
+        ["外观与显示", "主界面按键", "背景音乐", "平台切换音效"]
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
@@ -467,6 +467,11 @@ fn the_values_read_in_both_languages() {
     assert_eq!(QuickValue::Off.text(Language::EnUs), "Off");
     assert_eq!(QuickValue::Never.text(Language::EnUs), "Never");
     assert_eq!(QuickValue::SyncState.text(Language::EnUs), "States only");
+    assert_eq!(QuickValue::Reflective.text(Language::ZhCn), "反射");
+    assert_eq!(QuickValue::Reflective.text(Language::EnUs), "Reflective");
+    for value in [QuickValue::Halftone, QuickValue::Reflective] {
+        assert_eq!(QuickValue::ALL[value.index()], value, "{value:?} 缺少贴图槽");
+    }
     assert_ne!(
         QuickValue::On.text(Language::ZhCn),
         QuickValue::On.text(Language::EnUs)
@@ -563,8 +568,10 @@ fn the_values_read_as_the_menu_prints_them() {
             "LCD3x",
             "网格",
             "点阵",
+            "网点",
             "纸感",
             "四级 LCD",
+            "反射",
             "交换R1L1和R2L2",
             "XY替代LR",
             "同时启用",

@@ -10829,9 +10829,9 @@ impl App {
         match self.platform {
             Platform::Gba => self.state.shader_gba,
             // The Famicom shares the Game Boy's preset bucket: both are
-            // non-Advance pictures, and the four presets that bucket carries
-            // (off/grid/simpletex/four-pass) are the ones a 2x console frame
-            // can actually take. A separate `shader_fc` field would be a second
+            // non-Advance pictures, and the presets that bucket carries are
+            // the ones a 2x console frame can take. A separate `shader_fc`
+            // field would be a second
             // place to drift for no visible gain — see `Shader::GB`.
             Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
                 self.state.shader_gb
@@ -19084,6 +19084,7 @@ impl App {
             Shader::Halftone => Toast::ShaderHalftone,
             Shader::Simpletex => Toast::ShaderSimpletex,
             Shader::FourPass => Toast::ShaderFourPass,
+            Shader::Reflective => Toast::ShaderReflective,
         };
         self.persist();
         self.hud.toast(said, self.now());
@@ -29825,6 +29826,7 @@ fn shader_value(shader: Shader) -> QuickValue {    match shader {
         Shader::Halftone => QuickValue::Halftone,
         Shader::Simpletex => QuickValue::Simpletex,
         Shader::FourPass => QuickValue::FourPass,
+        Shader::Reflective => QuickValue::Reflective,
     }
 }
 

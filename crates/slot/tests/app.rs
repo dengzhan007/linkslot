@@ -2906,6 +2906,16 @@ fn the_shader_shortcut_steps_the_seated_carts_shader_both_ways_and_names_it() {
             slot_ui::Toast::ShaderFourPass,
         ),
         (
+            slot_input::Action::ShaderNext,
+            Shader::Reflective,
+            slot_ui::Toast::ShaderReflective,
+        ),
+        (
+            slot_input::Action::ShaderPrev,
+            Shader::FourPass,
+            slot_ui::Toast::ShaderFourPass,
+        ),
+        (
             slot_input::Action::ShaderPrev,
             Shader::Halftone,
             slot_ui::Toast::ShaderHalftone,

@@ -18,6 +18,7 @@ mod pipeline;
 mod power;
 mod program_cache;
 mod quad;
+mod reflective;
 mod shaders;
 mod surface;
 mod system;

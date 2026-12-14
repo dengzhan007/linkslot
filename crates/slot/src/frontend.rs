@@ -3623,6 +3623,7 @@ impl Frontend {
             slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
+            slot_store::Shader::Reflective => ScreenEffect::Reflective,
         });
         compositor.set_shake(self.session.app().screen_shake());
         compositor.set_screen_power(self.session.app().screen_power());
