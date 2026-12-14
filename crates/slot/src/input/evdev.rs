@@ -318,6 +318,9 @@ const WANTED: [u16; 15] = [
     116,
 ];
 
+const STICK_ABS: [u16; 4] = [ABS_X, ABS_Y, ABS_RX, ABS_RY];
+const BTN_TOUCH: u16 = 0x14a;
+
 /// A capability bitmask is read as a hex string and indexed from the last
 /// word, which is how the kernel writes it. The parsing is the same on every
 /// host, so it is not behind a platform gate: only picking a real node needs
@@ -349,12 +352,13 @@ pub fn pick_devices(dev: &Path, sys: &Path) -> Vec<PathBuf> {
 fn wanted_node(device: &Path) -> bool {
     let cap = |file: &str| std::fs::read_to_string(device.join("capabilities").join(file));
     let keys = cap("key").unwrap_or_default();
+    let abs = cap("abs").unwrap_or_default();
     let lid = cap("sw").is_ok_and(|sw| has_bit(&sw, SW_LID));
     if lid {
         return true;
     }
-    let external_gamepad =
-        is_external_pad(device) && GAMEPAD_BITS.iter().any(|bit| has_bit(&keys, *bit));
+    let external = is_external_pad(device);
+    let external_gamepad = external && GAMEPAD_BITS.iter().any(|bit| has_bit(&keys, *bit));
     // External HID pads are read with the standard mapping now; the vendor
     // table stays for the built-in GPIO pad.
     if external_gamepad {
@@ -363,8 +367,24 @@ fn wanted_node(device: &Path) -> bool {
     // A Bluetooth AVRCP/media remote also exposes volume keys and a uniq/phys,
     // but it is not a pad.  Without this an idle TV remote can steal a player
     // slot from a real controller.
-    if is_external_pad(device) {
+    if external {
         return false;
+    }
+    // Some H700 variants (RG34XXSP, RG CubeXX) expose their built-in sticks as
+    // a separate node with ABS axes and no face-button bits.  Accept a node
+    // only when it has a real X/Y (or RX/RY) pair, so touchscreens and motion
+    // sensors are not mistaken for a pad.
+    let axis_count = STICK_ABS.iter().filter(|bit| has_bit(&abs, **bit)).count();
+    if axis_count >= 2 && !has_bit(&keys, BTN_TOUCH) {
+        let name = std::fs::read_to_string(device.join("name"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let sensor = ["accel", "gyro", "magn", "compass", "sensor", "touch"]
+            .iter()
+            .any(|word| name.contains(word));
+        if !sensor {
+            return true;
+        }
     }
     WANTED.iter().any(|bit| has_bit(&keys, *bit))
 }

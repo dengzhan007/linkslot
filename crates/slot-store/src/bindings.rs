@@ -376,10 +376,12 @@ pub enum Shortcut {
     ShaderBack,
     FastForward,
     Rewind,
+    /// 整屏截图（`SELECT+X`）。
+    Screenshot,
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 13] = [
+    pub const ALL: [Shortcut; 14] = [
         Shortcut::SaveState,
         Shortcut::LoadState,
         Shortcut::BrightnessUp,
@@ -393,6 +395,7 @@ impl Shortcut {
         Shortcut::ShaderBack,
         Shortcut::FastForward,
         Shortcut::Rewind,
+        Shortcut::Screenshot,
     ];
 
     pub fn label(self) -> &'static str {
@@ -410,6 +413,7 @@ impl Shortcut {
             Shortcut::ShaderBack => "Shader Back",
             Shortcut::FastForward => "Fast Forward",
             Shortcut::Rewind => "Rewind",
+            Shortcut::Screenshot => "Screenshot",
         }
     }
 
@@ -428,6 +432,7 @@ impl Shortcut {
             Shortcut::ShaderBack => "shader_back",
             Shortcut::FastForward => "fast_forward",
             Shortcut::Rewind => "rewind",
+            Shortcut::Screenshot => "screenshot",
         }
     }
 
@@ -447,6 +452,8 @@ impl Shortcut {
             Shortcut::ShaderBack => select(Device::B),
             Shortcut::FastForward => Binding::plain(Device::R2),
             Shortcut::Rewind => Binding::plain(Device::L2),
+            // SELECT+X is the one chord the thirteen existing shortcuts leave free.
+            Shortcut::Screenshot => select(Device::X),
         }
     }
 
@@ -736,7 +743,7 @@ mod per_platform_tests {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ShortcutKeys {
-    keys: [Option<Binding>; 13],
+    keys: [Option<Binding>; 14],
 }
 
 impl Default for ShortcutKeys {

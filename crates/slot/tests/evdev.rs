@@ -114,6 +114,36 @@ fn devices_are_picked_by_capability_and_never_by_position() {
 }
 
 #[test]
+fn an_internal_analog_stick_without_face_buttons_is_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let dev = d.path().join("dev/input");
+    let sys = d.path().join("sys/class/input");
+    write(&dev.join("event0"), "");
+    write(&sys.join("event0/device/name"), "adc-joystick\n");
+    write(&sys.join("event0/device/capabilities/key"), "0\n");
+    write(&sys.join("event0/device/capabilities/abs"), "3\n");
+
+    assert_eq!(
+        pick_devices(&dev, &sys),
+        [dev.join("event0")],
+        "the built-in stick node was skipped"
+    );
+}
+
+#[test]
+fn motion_sensors_are_not_mistaken_for_a_built_in_stick() {
+    let d = tempfile::tempdir().unwrap();
+    let dev = d.path().join("dev/input");
+    let sys = d.path().join("sys/class/input");
+    write(&dev.join("event0"), "");
+    write(&sys.join("event0/device/name"), "accel_3d\n");
+    write(&sys.join("event0/device/capabilities/key"), "0\n");
+    write(&sys.join("event0/device/capabilities/abs"), "3\n");
+
+    assert!(pick_devices(&dev, &sys).is_empty());
+}
+
+#[test]
 fn an_external_avrcp_remote_does_not_steal_a_gamepad_slot() {
     let d = input_tree();
     let sys = d.path().join("sys/class/input");

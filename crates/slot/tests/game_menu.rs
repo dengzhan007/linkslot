@@ -308,6 +308,10 @@ fn game_shortcuts_show_only_in_game_actions() {
         "the fast-forward binding was not shown: {rows:?}"
     );
     assert!(
+        rows.iter().any(|row| row == "截图（整屏）：SEL+X"),
+        "the screenshot shortcut was not shown: {rows:?}"
+    );
+    assert!(
         rows.iter().all(|row| !row.starts_with("主界面")),
         "shelf-only help leaked into the in-game page: {rows:?}"
     );

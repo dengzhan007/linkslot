@@ -3487,6 +3487,47 @@ pub struct ServiceFaces {
     pub page: Option<(TexId, u32, u32)>,
 }
 
+/// Controller names like "Xbox Wireless Controller" are wider than the mapping
+/// page header can hold.  Keep the distinctive part, not a blind truncation.
+fn short_controller_title_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "xbox wireless controller" | "xbox controller" => "Xbox",
+        "dualsense wireless controller" | "dualsense" => "DualSense",
+        "dualshock 4" | "dualshock4" => "DualShock 4",
+        "switch pro controller" | "nintendo switch pro controller" => "Switch Pro",
+        "pro controller" => "Pro",
+        "wireless controller" => "Wireless",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+
+    let suffixes = [
+        " wireless controller",
+        " wireless gamepad",
+        " controller",
+        " gamepad",
+    ];
+    let mut base = trimmed;
+    for suffix in suffixes {
+        if lower.ends_with(suffix) {
+            base = trimmed[..trimmed.len() - suffix.len()].trim_end();
+            break;
+        }
+    }
+    if base.is_empty() {
+        base = trimmed;
+    }
+    let mut short: String = base.chars().take(16).collect();
+    if base.chars().count() > 16 {
+        short.push('…');
+    }
+    short
+}
+
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
@@ -6683,6 +6724,7 @@ impl App {
             QuickRow::ShortcutShaderBack => Some(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => Some(Shortcut::FastForward),
             QuickRow::ShortcutRewind => Some(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => Some(Shortcut::Screenshot),
             _ => None,
         }
     }
@@ -7678,6 +7720,7 @@ impl App {
             QuickRow::ShortcutShaderBack => self.shortcut_value(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => self.shortcut_value(Shortcut::FastForward),
             QuickRow::ShortcutRewind => self.shortcut_value(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => self.shortcut_value(Shortcut::Screenshot),
             QuickRow::ControlUp => self.control_value(GameButton::Up),
             QuickRow::ControlDown => self.control_value(GameButton::Down),
             QuickRow::ControlLeft => self.control_value(GameButton::Left),
@@ -7796,13 +7839,9 @@ impl App {
             return None;
         }
         let profile = self.controllers.as_ref()?.get(id)?;
-        let mut name: String = profile.name.chars().take(28).collect();
-        if profile.name.chars().count() > 28 {
-            name.push('…');
-        }
         Some(format!(
             "{} · {} · {}",
-            name,
+            short_controller_title_name(&profile.name),
             profile.player.label(),
             slot_i18n::t(self.language, "device.quick.controllers.mapping")
         ))
@@ -12486,6 +12525,99 @@ impl App {
             .unwrap_or(slot_i18n::t(lang, "device.app.common.none"))
     }
 
+    /// 设置 → 按键与手柄 → 内置手柄快捷键（也叫「快捷键一览」）。
+    ///
+    /// 行序与文案来自 `slot_ui::navigation::HELP_KEYS`；凡是描述**可改绑定**的
+    /// 行（快捷键表、主界面三行）在这里换成当前生效的键，其余行是硬编码的
+    /// 手势或机种说明，原样使用。页面的行数必须与 `HELP_KEYS` 一致，翻页按它算。
+    fn quick_help_rows(&self) -> Vec<String> {
+        let lang = self.language;
+        slot_ui::navigation::HELP_KEYS
+            .iter()
+            .map(|key| self.quick_help_line(*key, lang))
+            .collect()
+    }
+
+    fn quick_help_line(&self, key: &'static str, lang: Language) -> String {
+        let keys = |shortcut: Shortcut| self.shortcut_text(shortcut);
+        let carousel = |action: CarouselAction| {
+            self.carousel_value(action)
+                .map(|value| value.text(lang))
+                .unwrap_or("—")
+        };
+        match key {
+            "device.quick.help.state_shortcuts" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("save", keys(Shortcut::SaveState)),
+                    ("load", keys(Shortcut::LoadState)),
+                ],
+            ),
+            "device.quick.help.screenshot" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Screenshot))])
+            }
+            "device.quick.help.brightness" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("up", keys(Shortcut::BrightnessUp)),
+                    ("down", keys(Shortcut::BrightnessDown)),
+                ],
+            ),
+            "device.quick.help.blue_light" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("down", keys(Shortcut::BlueLightDown)),
+                    ("up", keys(Shortcut::BlueLightUp)),
+                ],
+            ),
+            "device.quick.help.shader" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("next", keys(Shortcut::ShaderNext)),
+                    ("back", keys(Shortcut::ShaderBack)),
+                ],
+            ),
+            "device.quick.help.colour" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::ColorCorrection))])
+            }
+            "device.quick.help.palette" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("back", keys(Shortcut::PaletteBack)),
+                    ("next", keys(Shortcut::PaletteNext)),
+                ],
+            ),
+            "device.quick.help.fast_forward" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::FastForward))])
+            }
+            "device.quick.help.rewind" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Rewind))])
+            }
+            "device.quick.help.shelf_settings" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("prev", carousel(CarouselAction::PreviousShelf)),
+                    ("next", carousel(CarouselAction::NextShelf)),
+                ],
+            ),
+            "device.quick.help.shelf_favorite" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("favorite", carousel(CarouselAction::Favorite)),
+                    ("favorites", carousel(CarouselAction::Favorites)),
+                ],
+            ),
+            _ => slot_i18n::t(lang, key).to_string(),
+        }
+    }
+
     /// The in-game shortcut page.  Only controls that act on a running game
     /// are listed, and every remappable row reads the live binding instead of
     /// the factory text in `navigation::HELP`.
@@ -12499,6 +12631,7 @@ impl App {
             slot_i18n::t(lang, "device.app.help.cheats").to_string(),
             slot_i18n::t_args(lang, "device.app.help.state_save", &[("keys", self.shortcut_text(Shortcut::SaveState))]),
             slot_i18n::t_args(lang, "device.app.help.state_load", &[("keys", self.shortcut_text(Shortcut::LoadState))]),
+            slot_i18n::t_args(lang, "device.app.help.screenshot", &[("keys", self.shortcut_text(Shortcut::Screenshot))]),
             slot_i18n::t_args(lang, "device.app.help.rewind", &[("keys", self.shortcut_text(Shortcut::Rewind))]),
             slot_i18n::t_args(
                 lang,
@@ -12545,9 +12678,14 @@ impl App {
         ];
         rows.push(slot_i18n::t(lang, "device.app.help.turbo").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
+        rows.push(slot_i18n::t(lang, "device.app.help.fc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
+        // 街机的按键是另一套：投币和开始都由面板直接交给核心。
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            rows.push(slot_i18n::t(lang, "device.app.help.arcade").to_string());
+        }
         rows.push(slot_i18n::t(lang, "device.app.help.chord").to_string());
         rows
     }
@@ -12954,7 +13092,7 @@ impl App {
                 .map_or(crate::achievements::ACHIEVEMENTS.len(), Vec::len)
                 .max(1),
             1 => self.cheat_rows.len().max(1),
-            2 => slot_ui::navigation::help(self.language).len(),
+            2 => slot_ui::navigation::HELP_KEYS.len(),
             3 => self.link_admin().0.len().max(1),
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
@@ -13521,10 +13659,7 @@ impl App {
             }
             2 => (
                 slot_i18n::t(lang, "device.app.menu.shortcuts").into(),
-                slot_ui::navigation::help(lang)
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                self.quick_help_rows(),
                 index,
             ),
             GAME_HELP => {
@@ -15878,6 +16013,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -18556,6 +18692,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -24478,6 +24615,19 @@ impl App {
             language: self.language,
             content: transfer.mode,
         })
+    }
+
+    /// 截图写卡完成后由 session 弹的一句话。
+    ///
+    /// 成功的提示只在图真正落盘之后才出现，所以它不会比卡上的文件更早说
+    /// 「已保存」；失败也一样，卡满或读不出像素都会走到这里。
+    pub(crate) fn shot_toast(&mut self, saved: bool) {
+        let toast = if saved {
+            Toast::ShotSaved
+        } else {
+            Toast::ShotFailed
+        };
+        self.hud.toast(toast, self.now());
     }
 
     /// True while a transient HUD toast owns the top strip ("connected",
@@ -32274,6 +32424,31 @@ mod controller_page_tests {
         press(&mut app, Btn::A);
         assert_eq!(app.control_target, Some(ControllerId::builtin()));
         assert!(app.controller_mapping_title().is_none());
+    }
+
+    #[test]
+    fn mapping_titles_use_short_controller_names() {
+        assert_eq!(
+            short_controller_title_name("Xbox Wireless Controller"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("XBOX WIRELESS CONTROLLER"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("DualSense Wireless Controller"),
+            "DualSense"
+        );
+        assert_eq!(
+            short_controller_title_name("8BitDo Ultimate Wireless Controller"),
+            "8BitDo Ultimate"
+        );
+        assert_eq!(short_controller_title_name("Pad A"), "Pad A");
+        assert_eq!(
+            short_controller_title_name("ABCDEFGHIJKLMNOPQRST"),
+            "ABCDEFGHIJKLMNOP…"
+        );
     }
 
     /// The rows another external reserves are greyed and the write is refused:
