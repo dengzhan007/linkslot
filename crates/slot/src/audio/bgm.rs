@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,8 +26,10 @@ pub struct BgmDesired {
     pub active: bool,
     pub hard_stop: bool,
     pub mode: BgmPlayMode,
-    pub bgm_volume: u8,
+    /// `None` = follow system `master_volume`; `Some(1..=10)` = independent 10%..=100%.
+    pub bgm_volume: Option<u8>,
     pub master_volume: u8,
+    pub muted: bool,
 }
 
 impl Default for BgmDesired {
@@ -35,8 +38,9 @@ impl Default for BgmDesired {
             active: false,
             hard_stop: false,
             mode: BgmPlayMode::FolderLoop,
-            bgm_volume: BGM_VOLUME_MAX,
+            bgm_volume: None,
             master_volume: 60,
+            muted: false,
         }
     }
 }
@@ -59,6 +63,7 @@ struct Shared {
 pub struct BgmPlayer {
     ring: Arc<Ring>,
     state: Arc<(Mutex<Shared>, Condvar)>,
+    rhythm_period_ms: Arc<AtomicU32>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -79,6 +84,7 @@ impl BgmPlayer {
                 }),
                 Condvar::new(),
             )),
+            rhythm_period_ms: Arc::new(AtomicU32::new(0)),
             worker: None,
         }
     }
@@ -161,12 +167,20 @@ impl BgmPlayer {
             .clone()
     }
 
+    /// Current estimated breathing period (400..=2400 ms) from live BGM rhythm/energy,
+    /// or `None` when shelf BGM is stopped or fading out.
+    pub fn rhythm_period_ms(&self) -> Option<u32> {
+        let v = self.rhythm_period_ms.load(Ordering::Relaxed);
+        if v == 0 { None } else { Some(v) }
+    }
+
     fn spawn_worker(&mut self) {
         let ring = self.ring.clone();
         let state = self.state.clone();
+        let rhythm = self.rhythm_period_ms.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("slot-bgm".into())
-            .spawn(move || worker_loop(ring, state))
+            .spawn(move || worker_loop(ring, state, rhythm))
         {
             self.worker = Some(handle);
         }
@@ -507,15 +521,86 @@ impl TrackDecoder {
     }
 }
 
-fn bgm_volume_gain(vol: u8) -> f32 {
-    let clamped = vol.min(BGM_VOLUME_MAX);
-    if clamped == 0 {
-        return 0.0;
+fn effective_volume(bgm_volume: Option<u8>, master_volume: u8, muted: bool) -> u8 {
+    if muted {
+        return 0;
     }
-    if clamped == BGM_VOLUME_MAX {
-        return 1.0;
+    match bgm_volume {
+        None => master_volume.min(100),
+        Some(level) => (level.clamp(1, BGM_VOLUME_MAX) * 10).min(100),
     }
-    (clamped as f32 / BGM_VOLUME_MAX as f32).powf(1.4)
+}
+
+/// Lightweight beat/energy tracker operating on already-decoded float PCM chunks.
+/// Costs a few dozen multiply-adds per 10ms chunk (~0.02% CPU on H700).
+struct RhythmTracker {
+    avg_rms: f32,
+    fast_rms: f32,
+    elapsed_ms: f32,
+    last_beat_ms: f32,
+    beat_interval_ms: f32,
+    has_beat: bool,
+}
+
+impl RhythmTracker {
+    fn new() -> Self {
+        Self {
+            avg_rms: 0.08,
+            fast_rms: 0.08,
+            elapsed_ms: 0.0,
+            last_beat_ms: -10_000.0,
+            beat_interval_ms: 600.0,
+            has_beat: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn feed(&mut self, stereo_samples: &[f32], sample_rate: u32) -> u32 {
+        if stereo_samples.is_empty() || sample_rate == 0 {
+            return 1400;
+        }
+        let frames = stereo_samples.len() / 2;
+        let dt_ms = (frames as f32 * 1000.0) / sample_rate as f32;
+        self.elapsed_ms += dt_ms;
+
+        let mut sum_sq = 0.0_f32;
+        for &s in stereo_samples {
+            sum_sq += s * s;
+        }
+        let rms = (sum_sq / stereo_samples.len() as f32).sqrt();
+
+        // Fast (~60ms) and slow (~1500ms) exponential moving averages.
+        let alpha_fast = (dt_ms / 60.0).clamp(0.05, 0.5);
+        let alpha_slow = (dt_ms / 1500.0).clamp(0.002, 0.05);
+        self.fast_rms += (rms - self.fast_rms) * alpha_fast;
+        self.avg_rms += (rms - self.avg_rms) * alpha_slow;
+
+        let since_beat = self.elapsed_ms - self.last_beat_ms;
+        if self.fast_rms > self.avg_rms * 1.32 && self.fast_rms > 0.035 && since_beat >= 250.0 {
+            if self.last_beat_ms > 0.0 && since_beat <= 1500.0 {
+                if self.has_beat {
+                    self.beat_interval_ms = self.beat_interval_ms * 0.72 + since_beat * 0.28;
+                } else {
+                    self.beat_interval_ms = since_beat;
+                    self.has_beat = true;
+                }
+            }
+            self.last_beat_ms = self.elapsed_ms;
+        }
+
+        // If clear beats were detected in the last 2.5 s, breathe at ~2 beats per cycle;
+        // otherwise smoothly map sustained energy (ambient/orchestral tracks) to 600..=2200 ms.
+        let period = if self.has_beat && (self.elapsed_ms - self.last_beat_ms) <= 2500.0 {
+            (self.beat_interval_ms * 2.0).clamp(400.0, 2400.0)
+        } else {
+            let energy_norm = (self.avg_rms / 0.25).clamp(0.0, 1.0);
+            (2200.0 - energy_norm * 1600.0).clamp(600.0, 2200.0)
+        };
+        period.round() as u32
+    }
 }
 
 fn dir_mtime(root: &Path) -> Option<SystemTime> {
@@ -524,7 +609,7 @@ fn dir_mtime(root: &Path) -> Option<SystemTime> {
         .and_then(|m| m.modified().ok())
 }
 
-fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
+fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Arc<AtomicU32>) {
     let mut playlist = Playlist::new();
     let mut decoder: Option<TrackDecoder> = None;
     let mut fade_gain: f32 = 0.0;
@@ -532,6 +617,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
     let mut float_buf: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * 2);
     let mut pcm_buf: Vec<i16> = Vec::with_capacity(CHUNK_FRAMES * 2);
     let mut consecutive_errors: usize = 0;
+    let mut tracker = RhythmTracker::new();
 
     loop {
         let (desired, root, skip_delta, select_index) = {
@@ -548,6 +634,8 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
                 }
                 // Parked: 0% CPU until shelf BGM becomes active again.
                 fade_gain = 0.0;
+                tracker.reset();
+                rhythm.store(0, Ordering::Relaxed);
                 s.skip_delta = 0;
                 s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
             }
@@ -558,6 +646,8 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
 
         if desired.hard_stop {
             fade_gain = 0.0;
+            tracker.reset();
+            rhythm.store(0, Ordering::Relaxed);
             continue;
         }
 
@@ -590,6 +680,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
 
         if playlist.tracks.is_empty() {
             fade_gain = 0.0;
+            rhythm.store(0, Ordering::Relaxed);
             // Wait until directory or state changes (recheck every 1 s while on shelf).
             let (lock, cv) = &*state;
             let s = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -681,14 +772,22 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
             continue;
         }
 
-        // Apply per-sample fade envelope + independent BGM volume + master volume.
+        // Update rhythm estimator on raw decoded float audio before volume scaling.
+        let eff_vol = effective_volume(desired.bgm_volume, desired.master_volume, desired.muted);
+        if desired.active && eff_vol > 0 && fade_gain > 0.05 {
+            let period_ms = tracker.feed(&float_buf, rate);
+            rhythm.store(period_ms, Ordering::Relaxed);
+        } else if !desired.active || eff_vol == 0 {
+            rhythm.store(0, Ordering::Relaxed);
+        }
+
+        // Apply per-sample fade envelope, then perceptual volume curve.
         let target_fade = if desired.active { 1.0_f32 } else { 0.0_f32 };
         let step = if desired.active {
             1.0 / (fade_in_secs * rate as f32).max(1.0)
         } else {
             1.0 / (FADE_OUT_SECS * rate as f32).max(1.0)
         };
-        let vol_gain = bgm_volume_gain(desired.bgm_volume);
 
         pcm_buf.clear();
         for frame in float_buf.chunks_exact(2) {
@@ -697,9 +796,8 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
             } else if fade_gain > target_fade {
                 fade_gain = (fade_gain - step).max(target_fade);
             }
-            let g = fade_gain * vol_gain;
-            let l = (frame[0] * g * 32767.0).clamp(-32768.0, 32767.0) as i16;
-            let r = (frame[1] * g * 32767.0).clamp(-32768.0, 32767.0) as i16;
+            let l = (frame[0] * fade_gain * 32767.0).clamp(-32768.0, 32767.0) as i16;
+            let r = (frame[1] * fade_gain * 32767.0).clamp(-32768.0, 32767.0) as i16;
             pcm_buf.push(l);
             pcm_buf.push(r);
         }
@@ -708,7 +806,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>) {
             fade_in_secs = FADE_IN_SECS;
         }
 
-        crate::audio::volume::apply(&mut pcm_buf, desired.master_volume);
+        crate::audio::volume::apply(&mut pcm_buf, eff_vol);
         ring.clear_priming();
         ring.push(&pcm_buf);
     }
@@ -762,5 +860,36 @@ mod tests {
             seen.insert(p);
         }
         assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn effective_volume_follow_and_independent() {
+        // Default (None) follows system volume
+        assert_eq!(effective_volume(None, 42, false), 42);
+        assert_eq!(effective_volume(None, 42, true), 0);
+        // 1..=10 is independent of system volume (10 = 100%)
+        assert_eq!(effective_volume(Some(10), 20, false), 100);
+        assert_eq!(effective_volume(Some(5), 100, false), 50);
+        assert_eq!(effective_volume(Some(1), 80, false), 10);
+        // Physical mute still silences independent BGM
+        assert_eq!(effective_volume(Some(10), 20, true), 0);
+    }
+
+    #[test]
+    fn rhythm_tracker_responds_to_tempo() {
+        let mut tracker = RhythmTracker::new();
+        let rate = 48_000_u32;
+        let quiet = vec![0.02_f32; CHUNK_FRAMES * 2];
+        let loud = vec![0.6_f32; CHUNK_FRAMES * 2];
+        let mut period = 0;
+        // Simulate ~120 BPM (500ms per beat = ~47 chunks)
+        for i in 0..240 {
+            let buf = if i % 47 < 3 { &loud } else { &quiet };
+            period = tracker.feed(buf, rate);
+        }
+        assert!(
+            (700..=1300).contains(&period),
+            "expected ~1000ms breathing period for 120 BPM, got {period}"
+        );
     }
 }

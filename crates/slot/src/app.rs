@@ -2714,6 +2714,7 @@ pub struct App {
     led_tick_at: Millis,
     led_prev_ach: bool,
     led_prev_state_key: u16,
+    bgm_rhythm_ms: Option<u32>,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -3729,6 +3730,7 @@ impl App {
             led_tick_at: 0,
             led_prev_ach: false,
             led_prev_state_key: 0,
+            bgm_rhythm_ms: None,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -7180,7 +7182,10 @@ impl App {
                 slot_store::BgmPlayMode::SingleLoop => QuickValue::BgmSingle,
                 slot_store::BgmPlayMode::Shuffle => QuickValue::BgmShuffle,
             }),
-            QuickRow::BgmVolume => Some(QuickValue::level(self.state.bgm_volume)),
+            QuickRow::BgmVolume => Some(match self.state.bgm_volume {
+                None => QuickValue::Follow,
+                Some(v) => QuickValue::level(v.clamp(1, slot_store::BGM_VOLUME_MAX)),
+            }),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10264,8 +10269,12 @@ impl App {
         self.state.bgm_mode
     }
 
-    pub fn bgm_volume(&self) -> u8 {
+    pub fn bgm_volume(&self) -> Option<u8> {
         self.state.bgm_volume
+    }
+
+    pub fn set_bgm_rhythm_ms(&mut self, period_ms: Option<u32>) {
+        self.bgm_rhythm_ms = period_ms;
     }
 
     pub fn bgm_track_name(&self) -> Option<&str> {
@@ -18079,11 +18088,18 @@ impl App {
             QuickRow::BgmEnabled => s.bgm_enabled = !s.bgm_enabled,
             QuickRow::BgmMode => s.bgm_mode = s.bgm_mode.cycle(right),
             QuickRow::BgmVolume => {
-                if right {
-                    s.bgm_volume = s.bgm_volume.saturating_add(1).min(slot_store::BGM_VOLUME_MAX);
+                s.bgm_volume = if right {
+                    match s.bgm_volume {
+                        None => Some(1),
+                        Some(v) => Some(v.saturating_add(1).min(slot_store::BGM_VOLUME_MAX)),
+                    }
                 } else {
-                    s.bgm_volume = s.bgm_volume.saturating_sub(1);
-                }
+                    match s.bgm_volume {
+                        None => None,
+                        Some(v) if v <= 1 => None,
+                        Some(v) => Some(v - 1),
+                    }
+                };
             }
             QuickRow::BgmNext => {
                 self.pending_bgm_skip = Some(right);
@@ -19201,12 +19217,14 @@ impl App {
         let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
         let link_active = self.link_active() || self.transfer.is_some();
         let web_active = self.web.is_some();
+        let bgm_active = self.bgm_rhythm_ms.is_some();
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
             | ((quick_menu as u16) << 2)
             | ((syncing as u16) << 3)
             | ((link_active as u16) << 4)
-            | ((web_active as u16) << 5);
+            | ((web_active as u16) << 5)
+            | ((bgm_active as u16) << 6);
         if state_key != self.led_prev_state_key {
             self.led_prev_state_key = state_key;
             force = true;
@@ -19229,6 +19247,7 @@ impl App {
             link_active,
             web_active,
             utc_offset_min: self.state.utc_offset_min,
+            bgm_rhythm_ms: self.bgm_rhythm_ms,
         };
         let root_opt = self.root.clone();
         let snap = self.led_ctrl.tick(&ctx, root_opt.as_deref());

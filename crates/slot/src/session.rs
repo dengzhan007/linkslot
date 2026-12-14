@@ -1339,8 +1339,10 @@ impl Session {
                 mode: self.app.bgm_mode(),
                 bgm_volume: self.app.bgm_volume(),
                 master_volume: self.app.output_volume(),
+                muted: self.app.muted(),
             },
         );
+        self.app.set_bgm_rhythm_ms(self.bgm.rhythm_period_ms());
     }
 
     fn sync_rumble(&mut self) {

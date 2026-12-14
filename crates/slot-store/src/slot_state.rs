@@ -235,8 +235,8 @@ pub struct SlotState {
     pub dpad_guard: DpadGuardMode,
     pub bgm_enabled: bool,
     pub bgm_mode: BgmPlayMode,
-    /// 货架背景音量：`0..=10`（10 = 与当前系统音量一致，上限即系统音量）。
-    pub bgm_volume: u8,
+    /// 货架背景音量：`None` = 默认（跟随当前系统音量）；`Some(1..=10)` = 独立音量（10%..=100%，不随系统音量缩放）。
+    pub bgm_volume: Option<u8>,
     /// Per-platform CPU performance defaults; absent keys follow the core.
     pub perf_platform: BTreeMap<MachineId, CpuPerformanceMode>,
 }
@@ -534,7 +534,7 @@ impl Default for SlotState {
             dpad_guard: DpadGuardMode::Off,
             bgm_enabled: true,
             bgm_mode: BgmPlayMode::FolderLoop,
-            bgm_volume: BGM_VOLUME_MAX,
+            bgm_volume: None,
             perf_platform: BTreeMap::new(),
         }
     }
@@ -653,7 +653,10 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     text.push_str(&format!("dpad_guard={}\n", s.dpad_guard.as_str()));
     text.push_str(&format!("bgm_enabled={}\n", s.bgm_enabled as u8));
     text.push_str(&format!("bgm_mode={}\n", s.bgm_mode.as_str()));
-    text.push_str(&format!("bgm_volume={}\n", s.bgm_volume.min(BGM_VOLUME_MAX)));
+    match s.bgm_volume {
+        None => text.push_str("bgm_volume=default\n"),
+        Some(v) => text.push_str(&format!("bgm_volume={}\n", v.clamp(1, BGM_VOLUME_MAX))),
+    }
     // The Advance and Mega Drive masks joined the four older ones when the Web
     // page started uploading masks per machine. Appended rather than put in
     // the main format so a card written by an older build keeps its exact
@@ -744,7 +747,7 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut dpad_guard: Option<DpadGuardMode> = None;
     let mut bgm_enabled: Option<bool> = None;
     let mut bgm_mode: Option<BgmPlayMode> = None;
-    let mut bgm_volume: Option<u8> = None;
+    let mut bgm_volume: Option<Option<u8>> = None;
     let mut lid_minutes = 3;
     let mut rewind = None;
     let mut gb_palettes = None;
@@ -850,10 +853,14 @@ fn parse(text: &str) -> Option<SlotState> {
             "bgm_mode" => bgm_mode = BgmPlayMode::parse(value),
             "bgm_volume" => {
                 let t = value.trim().to_ascii_lowercase();
-                if t == "default" || t == "follow" || t == "auto" {
-                    bgm_volume = Some(BGM_VOLUME_MAX);
+                if t.is_empty() || t == "default" || t == "follow" || t == "auto" || t == "system" {
+                    bgm_volume = Some(None);
                 } else if let Ok(v) = t.parse::<u8>() {
-                    bgm_volume = Some(v.min(BGM_VOLUME_MAX));
+                    if v == 0 {
+                        bgm_volume = Some(None);
+                    } else {
+                        bgm_volume = Some(Some(v.min(BGM_VOLUME_MAX)));
+                    }
                 }
             }
             "show_recents" => show_recents = flag(value),

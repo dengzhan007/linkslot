@@ -332,6 +332,16 @@ impl CustomSceneRule {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgmRhythmLedMode {
+    #[default]
+    Off,
+    Green,
+    Red,
+    Alternate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedRules {
     #[serde(default = "default_true")]
@@ -380,6 +390,8 @@ pub struct LedRules {
     pub scene_order: Vec<String>,
     #[serde(default)]
     pub custom_scenes: Vec<CustomSceneRule>,
+    #[serde(default)]
+    pub bgm_rhythm_led: BgmRhythmLedMode,
 }
 
 impl LedRules {
@@ -476,6 +488,7 @@ impl LedRules {
             },
             scene_order: default_scene_order(),
             custom_scenes: Vec::new(),
+            bgm_rhythm_led: BgmRhythmLedMode::Off,
         }
     }
 
@@ -794,6 +807,7 @@ pub struct LedContext {
     pub link_active: bool,
     pub web_active: bool,
     pub utc_offset_min: i16,
+    pub bgm_rhythm_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -883,6 +897,10 @@ pub struct LedController {
     preview: Option<([Option<AppliedLed>; 3], Instant)>,
     pulse: Option<(PulseKind, Instant)>,
     last_schedule_key: Option<i64>,
+    bgm_applied_period_ms: Option<u32>,
+    bgm_last_update: Instant,
+    bgm_alt_phase: bool,
+    bgm_alt_last_flip: Instant,
     tx: Option<Sender<WorkerMsg>>,
 }
 
@@ -912,6 +930,10 @@ impl LedController {
             preview: None,
             pulse: None,
             last_schedule_key: None,
+            bgm_applied_period_ms: None,
+            bgm_last_update: Instant::now(),
+            bgm_alt_phase: false,
+            bgm_alt_last_flip: Instant::now(),
             tx,
         }
     }
@@ -1006,7 +1028,7 @@ impl LedController {
             }
         }
 
-        let base = if !self.config.enabled {
+        let mut base = if !self.config.enabled {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         } else if let Some(profile) = self.config.active_profile() {
             let now_min = current_local_minute_of_day(ctx.utc_offset_min);
@@ -1014,6 +1036,90 @@ impl LedController {
         } else {
             [AppliedLed::auto(), AppliedLed::auto(), AppliedLed::auto()]
         };
+
+        // Shelf BGM rhythm breathing override (rate-limited so baseos-led stays low-CPU,
+        // and yields to low-battery warnings, active pulses, sleep, and in-game).
+        let bgm_mode = if self.config.enabled {
+            self.config
+                .active_profile()
+                .map(|p| p.rules.bgm_rhythm_led)
+                .unwrap_or(BgmRhythmLedMode::Off)
+        } else {
+            BgmRhythmLedMode::Off
+        };
+        let low_bat_active = self
+            .config
+            .active_profile()
+            .is_some_and(|p| is_low_bat_active(&p.rules, ctx));
+        if bgm_mode != BgmRhythmLedMode::Off
+            && !ctx.in_game
+            && !ctx.sleeping
+            && self.pulse.is_none()
+            && !low_bat_active
+        {
+            if let Some(raw_ms) = ctx.bgm_rhythm_ms {
+                let quantized = quantize_bgm_period(raw_ms);
+                let period = match self.bgm_applied_period_ms {
+                    None => {
+                        self.bgm_applied_period_ms = Some(quantized);
+                        self.bgm_last_update = now;
+                        self.bgm_alt_last_flip = now;
+                        quantized
+                    }
+                    Some(prev) => {
+                        if prev != quantized
+                            && now.duration_since(self.bgm_last_update)
+                                >= Duration::from_millis(1600)
+                        {
+                            self.bgm_applied_period_ms = Some(quantized);
+                            self.bgm_last_update = now;
+                            quantized
+                        } else {
+                            prev
+                        }
+                    }
+                };
+                let breathe = AppliedLed {
+                    action: LedAction::Breathe,
+                    period_ms: Some(period),
+                };
+                let off = AppliedLed {
+                    action: LedAction::Off,
+                    period_ms: None,
+                };
+                match bgm_mode {
+                    BgmRhythmLedMode::Green => {
+                        base[0] = breathe;
+                        base[1] = off;
+                    }
+                    BgmRhythmLedMode::Red => {
+                        base[0] = off;
+                        base[1] = breathe;
+                    }
+                    BgmRhythmLedMode::Alternate => {
+                        let flip_ms = (u64::from(period) * 2).max(2000);
+                        if now.duration_since(self.bgm_alt_last_flip)
+                            >= Duration::from_millis(flip_ms)
+                        {
+                            self.bgm_alt_phase = !self.bgm_alt_phase;
+                            self.bgm_alt_last_flip = now;
+                        }
+                        if self.bgm_alt_phase {
+                            base[0] = off;
+                            base[1] = breathe;
+                        } else {
+                            base[0] = breathe;
+                            base[1] = off;
+                        }
+                    }
+                    BgmRhythmLedMode::Off => {}
+                }
+            } else {
+                self.bgm_applied_period_ms = None;
+            }
+        } else {
+            self.bgm_applied_period_ms = None;
+        }
 
         if let Some((preview_slots, _)) = self.preview {
             [
@@ -1067,6 +1173,24 @@ impl LedController {
             run_baseos_led_cmd(target, auto);
         }
     }
+}
+
+fn quantize_bgm_period(raw_ms: u32) -> u32 {
+    let clamped = raw_ms.clamp(400, 2400);
+    (((clamped + 100) / 200) * 200).clamp(400, 2400)
+}
+
+fn is_low_bat_active(rules: &LedRules, ctx: &LedContext) -> bool {
+    let is_plugged = ctx.charging || ctx.charge_full;
+    if rules.suppress_low_battery_while_charging && is_plugged {
+        return false;
+    }
+    let Some(pct) = ctx.battery_percent else {
+        return false;
+    };
+    (rules.low_bat_3.enabled && pct <= rules.low_bat_3_pct)
+        || (rules.low_bat_2.enabled && pct <= rules.low_bat_2_pct)
+        || (rules.low_bat_1.enabled && pct <= rules.low_bat_1_pct)
 }
 
 fn current_local_minute_of_day(utc_offset_min: i16) -> Option<u16> {
@@ -1413,5 +1537,41 @@ mod tests {
         let res_noon = evaluate_rules_at(&rules, &ctx, None, Some(12 * 60));
         assert_eq!(res_noon[1].action, LedAction::Off);
         assert_eq!(res_noon[2].action, LedAction::Off);
+    }
+
+    #[test]
+    fn bgm_rhythm_led_colors_and_low_battery_yield() {
+        let mut ctrl = LedController::new(None);
+        ctrl.config.enabled = true;
+        ctrl.config.profiles[0].rules.bgm_rhythm_led = BgmRhythmLedMode::Green;
+
+        let shelf_bgm = LedContext {
+            in_game: false,
+            battery_percent: Some(80),
+            bgm_rhythm_ms: Some(980),
+            ..Default::default()
+        };
+        let green = ctrl.evaluate(&shelf_bgm);
+        assert_eq!(green[0].action, LedAction::Breathe);
+        assert_eq!(green[0].period_ms, Some(1000));
+        assert_eq!(green[1].action, LedAction::Off);
+
+        ctrl.config.profiles[0].rules.bgm_rhythm_led = BgmRhythmLedMode::Red;
+        let red = ctrl.evaluate(&shelf_bgm);
+        assert_eq!(red[0].action, LedAction::Off);
+        assert_eq!(red[1].action, LedAction::Breathe);
+        assert_eq!(red[1].period_ms, Some(1000));
+
+        // Low battery warning must take precedence over BGM rhythm LED.
+        let low_bat_bgm = LedContext {
+            in_game: false,
+            battery_percent: Some(10),
+            bgm_rhythm_ms: Some(980),
+            ..Default::default()
+        };
+        let low = ctrl.evaluate(&low_bat_bgm);
+        assert_eq!(low[1].action, LedAction::Breathe);
+        assert_eq!(low[1].period_ms, Some(1000));
+        assert_eq!(low[0].action, LedAction::On);
     }
 }

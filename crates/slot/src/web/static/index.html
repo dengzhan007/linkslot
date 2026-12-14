@@ -768,6 +768,20 @@
               <label>3档≤<input id="webLedLow3" type="number" min="1" max="99" value="5" class="led-pct-input">%</label>
             </div>
           </div>
+          <div id="webLedBgmRhythmBar" class="led-bat-bar" hidden>
+            <div class="led-toggle-row" style="justify-content:space-between;align-items:center;width:100%">
+              <label for="webLedBgmRhythm" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span>BGM 律动呼吸灯</span>
+                <select id="webLedBgmRhythm">
+                  <option value="off">关闭</option>
+                  <option value="green">绿灯呼吸</option>
+                  <option value="red">红灯呼吸</option>
+                  <option value="alternate">红绿交替呼吸</option>
+                </select>
+              </label>
+              <span class="hint" style="margin:0">货架播放背景音乐时随节奏动态调节呼吸频率（低电量告警优先）</span>
+            </div>
+          </div>
           <div id="webLedCustomForm" class="led-custom-form" hidden>
             <div class="led-custom-row">
               <input id="webLedCustomName" type="text" maxlength="32" placeholder="场景名称（如：游戏中充电、深夜静默）">

@@ -12235,6 +12235,7 @@
       b.classList.toggle('active', b.getAttribute('data-led-view') === viewMode);
     });
     if ($('webLedOpenCustom')) $('webLedOpenCustom').hidden = (viewMode !== 'by_scene');
+    if ($('webLedBgmRhythmBar')) $('webLedBgmRhythmBar').hidden = (viewMode !== 'by_scene');
     if (viewMode !== 'by_scene' && $('webLedCustomForm')) $('webLedCustomForm').hidden = true;
 
     var rt = ledState.runtime || {};
@@ -12344,6 +12345,7 @@
     if ($('webLedLow1')) $('webLedLow1').value = String(rules.low_bat_1_pct);
     if ($('webLedLow2')) $('webLedLow2').value = String(rules.low_bat_2_pct);
     if ($('webLedLow3')) $('webLedLow3').value = String(rules.low_bat_3_pct);
+    if ($('webLedBgmRhythm')) $('webLedBgmRhythm').value = rules.bgm_rhythm_led || 'off';
     if ($('webLedDeleteProfile')) $('webLedDeleteProfile').disabled = (cfg.profiles.length <= 1);
 
     var ruleHint = $('webLedRuleHint');
@@ -12566,6 +12568,7 @@
       if ($('webLedLow1')) prof.rules.low_bat_1_pct = parseInt($('webLedLow1').value, 10) || 20;
       if ($('webLedLow2')) prof.rules.low_bat_2_pct = parseInt($('webLedLow2').value, 10) || 10;
       if ($('webLedLow3')) prof.rules.low_bat_3_pct = parseInt($('webLedLow3').value, 10) || 5;
+      if ($('webLedBgmRhythm')) prof.rules.bgm_rhythm_led = $('webLedBgmRhythm').value || 'off';
     }
     return cfg;
   }
@@ -12713,6 +12716,12 @@
         if ($('webLedCustomTimeEnd')) $('webLedCustomTimeEnd').value = '';
         if ($('webLedCustomForm')) $('webLedCustomForm').hidden = true;
         renderLedCard();
+      });
+    }
+    if ($('webLedBgmRhythm')) {
+      $('webLedBgmRhythm').addEventListener('change', function () {
+        var prof = ledActiveProfile();
+        if (prof && prof.rules) prof.rules.bgm_rhythm_led = $('webLedBgmRhythm').value || 'off';
       });
     }
     if ($('webLedSave')) $('webLedSave').addEventListener('click', saveLedConfig);
