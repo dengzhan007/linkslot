@@ -11,7 +11,7 @@
   var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
   var MAX_UPLOAD_MB = 512;
   var STATUS_POLL_MS = 30000;
-  var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
+  var TABS = ['overview', 'roms', 'saves', 'shots', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
@@ -771,6 +771,7 @@
       closeMoveDialog();
       closeFileAction();
     }
+    if (tab !== 'shots') closeShot();
     var tabs = document.querySelectorAll('.tab');
     for (var index = 0; index < tabs.length; index += 1) {
       tabs[index].classList.toggle('active', tabs[index].getAttribute('data-tab') === tab);
@@ -785,6 +786,8 @@
       showRomsView(currentRomsView());
     } else if (tab === 'saves') {
       loadSaves();
+    } else if (tab === 'shots') {
+      loadShots();
     } else if (tab === 'sync') {
       loadSync();
     } else if (tab === 'mods') {
@@ -14077,6 +14080,263 @@
     });
   }
 
+  // ------------------------------------------------------------------ 截图
+  // 掌机端把整屏存进 `Screenshots/<机种>/<游戏>/`；这里只负责看：分组缩略图、
+  // 大图翻页、下载、删除。缩略图是设备侧的私有缓存，接口缺失时回退加载原图。
+
+  function shotState() {
+    if (!state.shotsView) {
+      state.shotsView = { query: '', sort: 'recent', flat: [], at: -1 };
+    }
+    return state.shotsView;
+  }
+
+  function loadShots() {
+    return api('/api/shots')
+      .then(function (data) {
+        state.shots = data || { total: 0, bytes: 0, groups: [] };
+        renderShots();
+      })
+      .catch(function (error) {
+        showError(error, t('web.shots.loadError'));
+      });
+  }
+
+  // `2026-12-13_22-31-05` → `2026-12-13 22:31`；文件名本身就是设备本地时间。
+  function fmtShotStamp(stamp) {
+    var text = String(stamp || '');
+    var at = text.indexOf('_');
+    if (at < 0) return text;
+    return text.slice(0, at) + ' ' + text.slice(at + 1, at + 6);
+  }
+
+  function shotGroups() {
+    var view = shotState();
+    var source = (state.shots && state.shots.groups) || [];
+    var query = view.query.trim().toLowerCase();
+    var groups = [];
+    for (var index = 0; index < source.length; index += 1) {
+      var group = source[index];
+      if (query) {
+        var haystack = String(group.platform + ' ' + group.game).toLowerCase();
+        if (haystack.indexOf(query) < 0) continue;
+      }
+      groups.push(group);
+    }
+    if (view.sort === 'game') {
+      groups.sort(function (left, right) {
+        return String(left.game).localeCompare(String(right.game)) ||
+          String(left.platform).localeCompare(String(right.platform));
+      });
+    } else if (view.sort === 'platform') {
+      groups.sort(function (left, right) {
+        return String(left.platform).localeCompare(String(right.platform)) ||
+          String(left.game).localeCompare(String(right.game));
+      });
+    }
+    return groups;
+  }
+
+  function renderShots() {
+    var container = $('shotsList');
+    if (!container) return;
+    var summary = $('shotsSummary');
+    var all = (state.shots && state.shots.groups) || [];
+    var total = (state.shots && state.shots.total) || 0;
+    var bytes = (state.shots && state.shots.bytes) || 0;
+    if (summary) {
+      summary.textContent = total
+        ? t('web.shots.summary', { total: total, size: fmtBytes(bytes) })
+        : t('web.shots.empty');
+    }
+    if (!all.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.shots.empty')) + '</div>';
+      shotState().flat = [];
+      return;
+    }
+    var groups = shotGroups();
+    if (!groups.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.shots.noneMatch')) + '</div>';
+      shotState().flat = [];
+      return;
+    }
+    var flat = [];
+    var html = '';
+    if (state.shots && state.shots.truncated) {
+      html += '<p class="hint">' + esc(t('web.shots.truncated')) + '</p>';
+    }
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      var group = groups[groupIndex];
+      html +=
+        '<section class="shot-group">' +
+        '<header class="shot-group-head">' +
+        '<span class="pill">' + esc(group.platform) + '</span>' +
+        '<b class="shot-group-title">' + esc(group.game) + '</b>' +
+        '<span class="muted small">' +
+        esc(t('web.shots.groupCount', { count: group.count, size: fmtBytes(group.bytes) })) +
+        '</span>' +
+        '</header><div class="shot-grid">';
+      for (var shotIndex = 0; shotIndex < group.shots.length; shotIndex += 1) {
+        var shot = group.shots[shotIndex];
+        flat.push({ shot: shot, platform: group.platform, game: group.game });
+        var stamp = fmtShotStamp(shot.stamp);
+        html +=
+          '<button class="shot-tile" type="button" data-shot="' + (flat.length - 1) +
+          '" title="' + esc(stamp) + '">' +
+          '<img loading="lazy" decoding="async" src="' + esc(shot.thumb) +
+          '" data-full="' + esc(shot.url) + '" alt="">' +
+          '<span class="shot-stamp">' + esc(stamp) + '</span>' +
+          '</button>';
+      }
+      html += '</div></section>';
+    }
+    container.innerHTML = html;
+    shotState().flat = flat;
+  }
+
+  function openShot(index) {
+    var view = shotState();
+    if (index < 0 || index >= view.flat.length) return;
+    var entry = view.flat[index];
+    var viewer = $('shotViewer');
+    var image = $('shotViewerImage');
+    if (!viewer || !image) return;
+    view.at = index;
+    image.src = entry.shot.url;
+    image.alt = entry.game + ' ' + entry.shot.stamp;
+    var meta = $('shotViewerMeta');
+    if (meta) {
+      meta.textContent =
+        entry.platform + ' · ' + entry.game + ' · ' + fmtShotStamp(entry.shot.stamp) +
+        ' · ' + fmtBytes(entry.shot.size);
+    }
+    var download = $('shotDownload');
+    if (download) {
+      download.href = entry.shot.url;
+      download.setAttribute('download', entry.shot.name);
+    }
+    var remove = $('shotDelete');
+    if (remove) remove.disabled = !isWritable();
+    viewer.classList.remove('hidden');
+    document.body.classList.add('shot-open');
+  }
+
+  function closeShot() {
+    var viewer = $('shotViewer');
+    if (!viewer || viewer.classList.contains('hidden')) return;
+    viewer.classList.add('hidden');
+    document.body.classList.remove('shot-open');
+    shotState().at = -1;
+  }
+
+  function stepShot(delta) {
+    var view = shotState();
+    if (view.at < 0) return;
+    var next = view.at + delta;
+    if (next < 0 || next >= view.flat.length) return;
+    openShot(next);
+  }
+
+  function deleteShot() {
+    var view = shotState();
+    var entry = view.flat[view.at];
+    if (!entry || !isWritable()) return;
+    if (!window.confirm(t('web.shots.deleteConfirm'))) return;
+    apiWrite('/api/shots/delete', { paths: [entry.shot.path] })
+      .then(function (body) {
+        if (body && body.deleted) {
+          toast(t('web.shots.deleteDone'), 'ok');
+          closeShot();
+          loadShots();
+          return;
+        }
+        var reason = body && body.failed && body.failed[0] ? body.failed[0].error : '';
+        toast(reason || t('web.shots.loadError'), 'error', 6000);
+      })
+      .catch(function (error) {
+        showError(error, t('web.shots.loadError'));
+      });
+  }
+
+  function bindShots() {
+    var refresh = $('refreshShots');
+    if (refresh) {
+      refresh.addEventListener('click', function () {
+        loadShots();
+      });
+    }
+    var search = $('shotsSearch');
+    if (search) {
+      search.addEventListener('input', function () {
+        shotState().query = this.value;
+        renderShots();
+      });
+    }
+    var sort = $('shotsSort');
+    if (sort) {
+      sort.addEventListener('change', function () {
+        shotState().sort = this.value;
+        renderShots();
+      });
+    }
+    var list = $('shotsList');
+    if (list) {
+      list.addEventListener('click', function (event) {
+        var tile = event.target.closest ? event.target.closest('[data-shot]') : null;
+        if (!tile) return;
+        openShot(Number(tile.getAttribute('data-shot')));
+      });
+      // 缩略图只是缓存：404 的时候回退加载原图。error 事件不冒泡，用捕获。
+      list.addEventListener(
+        'error',
+        function (event) {
+          var image = event.target;
+          if (!image || image.tagName !== 'IMG') return;
+          var full = image.getAttribute('data-full');
+          if (!full || image.getAttribute('src') === full) return;
+          image.src = full;
+        },
+        true
+      );
+    }
+    var viewer = $('shotViewer');
+    if (viewer) {
+      viewer.addEventListener('click', function (event) {
+        if (event.target && event.target.getAttribute && event.target.getAttribute('data-shot-close')) {
+          closeShot();
+        }
+      });
+    }
+    var previous = $('shotPrev');
+    if (previous) {
+      previous.addEventListener('click', function () {
+        stepShot(-1);
+      });
+    }
+    var next = $('shotNext');
+    if (next) {
+      next.addEventListener('click', function () {
+        stepShot(1);
+      });
+    }
+    var remove = $('shotDelete');
+    if (remove) remove.addEventListener('click', deleteShot);
+    document.addEventListener('keydown', function (event) {
+      var panel = $('shotViewer');
+      if (!panel || panel.classList.contains('hidden')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeShot();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepShot(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepShot(1);
+      }
+    });
+  }
+
   function bindRefreshButtons() {
     $('refreshSaves').addEventListener('click', function () {
       $('savesSummary').textContent = t('web.common.reading');
@@ -14787,6 +15047,7 @@
     bindLinkTrust();
     bindLogLevel();
     bindRefreshButtons();
+    bindShots();
     bindScan();
     bindUpgrade();
     bindLogExport();

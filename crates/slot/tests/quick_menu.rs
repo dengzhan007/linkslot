@@ -51,6 +51,10 @@ fn bind_key(a: &mut App, key: Btn) {
 }
 
 fn open_at(a: &mut App, row: QuickRow) {
+    if QuickRow::CONTROL_PLATFORMS.contains(&row) || QuickRow::CONTROLS.contains(&row) {
+        open_builtin_mapping(a, row);
+        return;
+    }
     let mut path = Vec::new();
     let mut current = row;
     while let Some(parent) = current.parent() {
@@ -70,6 +74,35 @@ fn open_at(a: &mut App, row: QuickRow) {
         }
         press(a, Btn::A);
     }
+    for _ in 0..row.position() {
+        press(a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(row), "the bar never reached {row:?}");
+}
+
+/// 设置 → 按键与手柄 → 手柄管理 → 内置手柄 → 按键映射.
+///
+/// The mapping rows no longer hang directly off `按键与手柄`; they are one
+/// controller selection deeper now.
+fn open_builtin_mapping(a: &mut App, row: QuickRow) {
+    while a.quick_menu().is_some() {
+        a.apply(Action::GbaDown(Btn::B));
+    }
+    a.apply(Action::QuickMenu);
+    for _ in 0..QuickRow::ButtonSettings.position() {
+        press(a, Btn::Down);
+    }
+    press(a, Btn::A); // enter 按键与手柄
+    press(a, Btn::A); // open 手柄管理
+    press(a, Btn::A); // built-in controller -> platform list
+    if QuickRow::CONTROL_PLATFORMS.contains(&row) {
+        for _ in 0..row.position() {
+            press(a, Btn::Down);
+        }
+        assert_eq!(a.quick_menu(), Some(row), "the bar never reached {row:?}");
+        return;
+    }
+    press(a, Btn::A); // default platform -> mapping rows
     for _ in 0..row.position() {
         press(a, Btn::Down);
     }
@@ -610,6 +643,43 @@ fn a_shortcut_capture_waits_for_the_confirm_panel() {
     );
 }
 
+/// 「快捷键一览」读的是当前映射，不是出厂表：把保存状态改成 START 之后，
+/// 这一页必须跟着换，旧组合不能再出现。
+#[test]
+fn the_help_page_follows_a_remapped_shortcut() {
+    let (_d, mut a, _) = on_carousel();
+
+    open_at(&mut a, QuickRow::Shortcuts);
+    press(&mut a, Btn::A);
+    let (title, rows, _) = a.utility_text().expect("the help page did not open");
+    assert_eq!(title, "快捷键一览");
+    assert!(
+        rows.iter().any(|row| row.contains("即时存档：SEL+R1")),
+        "the default save-state chord is missing: {rows:?}"
+    );
+    // 主界面那两行也是实时值（默认 L1/R1 切架）。
+    assert!(
+        rows.iter().any(|row| row.contains("L1 / R1 切换卡带架")),
+        "the default shelf keys are missing: {rows:?}"
+    );
+    a.apply(Action::GbaDown(Btn::B));
+
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    bind_key(&mut a, Btn::Start);
+
+    open_at(&mut a, QuickRow::Shortcuts);
+    press(&mut a, Btn::A);
+    let (_, rows, _) = a.utility_text().expect("the help page did not open");
+    assert!(
+        rows.iter().any(|row| row.contains("即时存档：START")),
+        "the help page still shows the factory chord: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("SEL+R1")),
+        "the old chord is still on the page: {rows:?}"
+    );
+}
+
 /// 恢复默认按键: the machine page drops its own map and follows the fallback
 /// again, and the machine list says so before and after.
 #[test]
@@ -711,12 +781,9 @@ fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
 #[test]
 fn game_button_rows_remap_the_in_game_controls() {
     let (d, mut a, _) = on_carousel();
-    open_at(&mut a, QuickRow::ButtonLayout);
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
     press(&mut a, Btn::A);
-    // 按键映射 opens the 机种 list; the fallback entry is the global map the
-    // old single-page editor used to show.
-    assert_eq!(a.quick_menu(), Some(QuickRow::ControlPlatformDefault));
-    press(&mut a, Btn::A);
+    // 机种 → the fallback mapping page.
     assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
     assert_eq!(
         a.quick_value(QuickRow::ControlUp),
@@ -1624,19 +1691,18 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
         Some(QuickRow::Wifi),
         "the seven network rows should wrap"
     );
-    // The main menu now has six rows; the three button pages live under
-    // 按键设置 and 日期/关于 live under 系统设置.
+    // The main menu has seven rows; 手柄 was appended after 系统.
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Network));
     press(&mut a, Btn::B);
     a.apply(Action::QuickMenu);
     let mut labels = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..QuickRow::MAIN.len() {
         labels.push(a.quick_menu().expect("row").label(a.language()));
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::MAIN[0]));
-    assert_eq!(labels.len(), 6);
+    assert_eq!(labels.len(), QuickRow::MAIN.len());
 }
 
 #[test]

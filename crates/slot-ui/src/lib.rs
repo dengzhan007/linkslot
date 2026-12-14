@@ -16,6 +16,7 @@ mod cart;
 mod clock;
 pub mod collection_style;
 pub mod conflict;
+pub mod controllers_page;
 mod draw;
 mod footer;
 pub mod guide;
@@ -65,9 +66,10 @@ mod toast;
 pub mod transfer_docket;
 
 pub use backdrop::{
-    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, draw_backdrop_parallax, favorite_star_face,
-    favorite_stars_face, shelf_backdrop_face, wallpaper_vignette_face, slot_plate_from_art, slot_plate_from_art_inset,
-    wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO, SLOT_PLATE_H, SLOT_PLATE_W,
+    bezel_face, cabinet_wallpaper_face, collection_overlay_face, collection_plate_face, draw_backdrop,
+    draw_backdrop_parallax, favorite_star_face, favorite_stars_face, shelf_backdrop_face, wallpaper_vignette_face,
+    slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO,
+    SLOT_PLATE_H, SLOT_PLATE_W,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{draw_gauge, gauge_width, BOLT_PX, GAUGE_H, GAUGE_W, WALL};
@@ -128,6 +130,7 @@ pub use quick_menu::{
     quick_background_face, quick_card_face, quick_caret_face, quick_caret_face_state,
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
+    quick_title_text_face,
     quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
     quick_card_h, quick_card_w, quick_pitch, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
@@ -135,8 +138,8 @@ pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
 pub use shelf::{
-    display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, shelf_cart_foot,
-    Shelf,
+    cart_line, display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack,
+    shelf_cart_foot, Shelf,
 };
 pub use shelf_header::{
     design_plate_face, game_title as shelf_game_title_face,

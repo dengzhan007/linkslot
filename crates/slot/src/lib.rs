@@ -75,6 +75,7 @@ pub mod rom_id;
 pub mod screen;
 pub mod session;
 pub mod rom_warm;
+pub mod shot;
 pub mod state_writer;
 pub mod storage_test;
 pub mod sync_engine;

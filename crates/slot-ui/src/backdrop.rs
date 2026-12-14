@@ -225,6 +225,76 @@ fn lerp(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)).round() as u8
 }
 
+/// The built-in cabinet scene: a panelled wall above a warm shelf board.
+///
+/// It is compiled into the binary instead of shipping as a card-side file, so
+/// an incremental update that only replaces `bin/linkslot` cannot lose it.
+const CABINET_WALLPAPER: &[u8] = include_bytes!("../assets/cabinet_wallpaper.png");
+
+/// First row of the shelf board in [`CABINET_WALLPAPER`] (a 720×480 frame).
+const CABINET_BOARD_TOP: f32 = 358.0;
+
+/// The board edge sits this far below the cartridge foot line on the baseline.
+/// The foot line comes from [`crate::shelf::cart_line`] — *not* from
+/// `chrome().cart_foot`, which the square canvas overrides (it centres the row
+/// between the title and the slot band).  Keeping the gap rather than a fixed
+/// fraction of the height is what makes the cartridges read as standing on the
+/// board on every canvas.
+const CABINET_BOARD_GAP: f32 = 17.0;
+
+/// Rasterise the built-in cabinet wallpaper for the current canvas.
+///
+/// The picture is remapped band by band instead of cover-cropped: the anchor
+/// lines move differently per class (341 px foot line on 640×480 and 720×480,
+/// 560 on the square canvas), and a plain `cover()` would leave the board edge
+/// 40 px away from the cartridges on a square panel and further still on 4:3
+/// panels taller than 480.
+///
+/// - the width is scaled to fill the canvas, so the 90 px wall grid keeps its
+///   proportions and nothing is cropped;
+/// - the wall band `0..CABINET_BOARD_TOP` is stretched onto `0..board_top`;
+/// - the board band `CABINET_BOARD_TOP..src_h` is stretched onto `board_top..h`.
+///
+/// On 720×480 both bands map 1:1, so the shipped frame comes out pixel for
+/// pixel unchanged.
+pub fn cabinet_wallpaper_face() -> UndoFace {
+    let (w, h) = (out_w(), out_h());
+    let Some((src, sw, sh)) = art::decode_bytes(CABINET_WALLPAPER) else {
+        // Compiled-in art cannot be corrupt; still, never panic on the boot path.
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..w * h {
+            rgba.extend_from_slice(&[0x1b, 0x1b, 0x1e, 0xff]);
+        }
+        return UndoFace { rgba, w, h };
+    };
+    let (sw_f, sh_f) = (sw as f32, sh as f32);
+    let h_f = h as f32;
+    let foot = crate::shelf::cart_line(crate::cart::CART_H as f32);
+    let board_top = (foot + CABINET_BOARD_GAP).clamp(1.0, (h_f - 1.0).max(1.0));
+    // Target row back onto the source frame, hinged at the board edge.
+    let source_y = |y: f32| {
+        if y <= board_top {
+            y * CABINET_BOARD_TOP / board_top
+        } else {
+            CABINET_BOARD_TOP + (y - board_top) * (sh_f - CABINET_BOARD_TOP) / (h_f - board_top)
+        }
+    };
+    let x_scale = w as f32 / sw_f;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let y0 = source_y(y as f32);
+        let y1 = source_y((y + 1) as f32).max(y0 + 0.001);
+        for x in 0..w {
+            let x0 = x as f32 / x_scale;
+            let x1 = (x + 1) as f32 / x_scale;
+            let px = art::box_average(&src, sw, sh, x0, y0, x1, y1);
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&px);
+        }
+    }
+    UndoFace { rgba, w, h }
+}
+
 /// The gold star's diameter as a fraction of the badge face side.  The shelf
 /// uses this to anchor the visible star (not its transparent rim padding) to
 /// the cartridge label's corner.

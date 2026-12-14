@@ -8,7 +8,7 @@ pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHE
 ///
 /// 公共区（Games/Saves/States/Labels/...）按机种建子目录；本前端私有区统一
 /// 放在 `linkSlot/` 下；运行文件放在 `System/linkSlot/` 下。
-pub const DIRS: [&str; 53] = [
+pub const DIRS: [&str; 54] = [
     // 公共区
     "BIOS",
     "Bootlogos",
@@ -38,6 +38,8 @@ pub const DIRS: [&str; 53] = [
     "Saves/FC",
     "Saves/SFC",
     "Saves/MD",
+    // 截图是用户资产：通用 PNG，换一个前端也还想留着（规范 §0）。
+    "Screenshots",
     "States",
     "States/GBA",
     "States/GB",

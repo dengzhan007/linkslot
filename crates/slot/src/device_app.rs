@@ -284,8 +284,11 @@ pub fn run() {
         }
         // Fast-Resume 纯游戏画面期间不阻塞主线程做 UI 贴图上传 / 字体重建；
         // 一旦打开游戏菜单、电源菜单、联机弹窗或退回书架，在当帧渲染前立刻补齐。
+        // HUD 也算：toast（存/读档、着色器…）和音量/亮度条在游戏里就要画，
+        // 它们等不到"打开菜单"那一步。
+        let hud_needs_faces = frontend.app().hud_needs_faces();
         let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
-        if pending_fast_resume_faces && !gameplay_unobstructed {
+        if pending_fast_resume_faces && (!gameplay_unobstructed || hud_needs_faces) {
             pending_fast_resume_faces = false;
             frontend.upload_boot_faces(&mut compositor);
             frontend.upload_deferred_faces(&mut compositor);

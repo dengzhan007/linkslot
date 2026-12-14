@@ -1,11 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use slot_input::{Action, Btn, Gestures, Millis, RawEvent};
+use slot_gfx::Compositor;
+use slot_input::{
+    Action, Btn, Gestures, Millis, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedEvent,
+};
 use slot_retro::{LinkChannel, Rumble, NETPACKET_RELIABLE};
-use slot_store::{Controls, Core, Platform, Shortcut, ShortcutKeys};
+use slot_store::{
+    ControllerId, ControllerRegistry, Controls, Core, Platform, PlayerSlot, Shortcut, ShortcutKeys,
+};
 use slot_ui::FfState;
 
 pub const RUMBLE_MIN_MS: Millis = 100;
@@ -14,14 +20,14 @@ pub const RUMBLE_MAX_MS: Millis = 150;
 use crate::app::{App, FollowAnswer, LinkCapacity, Phase};
 use crate::audio::{opened_sink, AudioSink, BgmDesired, BgmPlayer, Ring, Sfx};
 use crate::cable::{Hello, Pairing, HELLO_VERSION};
-use crate::rom_id::Digest;
 use crate::core::{open_core_with_system_dir, LinkSetup};
-use crate::link_kind::LinkKind;
 use crate::emu::{CoreState, EmuHandle, Speed};
 use crate::frames::FrameRef;
-use crate::input::{Pad, PadLayout};
+use crate::input::{Pad, PadLayout, PlayerRouter};
+use crate::link_kind::LinkKind;
 use crate::persist;
 use crate::prefetch::Prefetch;
+use crate::rom_id::Digest;
 
 /// A re-attach of the same cart within this window is a host restart.
 const RESTART_NOTE: Duration = Duration::from_secs(20);
@@ -63,8 +69,71 @@ struct PendingJoin {
     since: Instant,
 }
 
+/// Everything a single controller keeps between events.
+///
+/// The remap, gesture timer and held-button bookkeeping are per source, so a
+/// release or a remap on one pad can never clear or re-map another pad.
+struct InputState {
+    slot: PlayerSlot,
+    remap: crate::input::remap::Remap,
+    gestures: Gestures,
+    pressed: Vec<Btn>,
+    custom_held: Vec<(Btn, Action)>,
+    select_down: bool,
+    menu_down: bool,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        InputState {
+            slot: PlayerSlot::None,
+            remap: crate::input::remap::Remap::default(),
+            gestures: Gestures::new(),
+            pressed: Vec::new(),
+            custom_held: Vec::new(),
+            select_down: false,
+            menu_down: false,
+        }
+    }
+}
+
+impl InputState {
+    fn for_slot(slot: PlayerSlot) -> Self {
+        InputState {
+            slot,
+            ..Default::default()
+        }
+    }
+}
+
+/// Session state that may be read once for a whole source-event batch.
+///
+/// Actions are still queued and only applied after the batch, so the app's
+/// phase/platform cannot change while the events are being decoded.  Only the
+/// per-button P1 OR gate runs while the batch is read.
+#[derive(Clone, Copy)]
+struct InputContext {
+    now: Millis,
+    platform: Platform,
+    in_game: bool,
+    /// P1's effective button layout (from the app's global setting).
+    button_layout: slot_store::ButtonLayout,
+    pad_layout: PadLayout,
+    /// Whether the app currently accepts a non-Off button layout at all.
+    layouts_active: bool,
+    /// SELECT+L2/R2 is the picture chord on the MD/SFC inside a game.
+    display_chord_phase: bool,
+}
+
 pub struct Session {
     root: PathBuf,
+    /// 截图状态：同一时刻只允许一张在飞，成功/失败各记数。
+    shots: Arc<crate::shot::Status>,
+    /// 玩家按下截图后，落点和时间戳先算好，等这一帧渲染完再读像素。
+    shot_pending: Option<(crate::shot::Job, Instant)>,
+    /// 上一次提示过的计数，避免同一张图弹两次 toast。
+    shots_saved_seen: u64,
+    shots_failed_seen: u64,
     app: App,
     emu: Option<EmuHandle>,
     /// 当前核心跑的是哪张卡（`emu` 与它同生共死）。街机退出游戏时相位会
@@ -189,16 +258,17 @@ pub struct Session {
     sink: Box<dyn AudioSink>,
     bgm: BgmPlayer,
     bgm_hold_until: Option<Instant>,
-    gestures: Gestures,
+    /// P1's merged input mask, fed to controller port 0 and to the app.
     pad: Pad,
     dpad_guard: crate::input::dpad_guard::DpadGuard,
-    remap: crate::input::remap::Remap,
-    controls: Controls,
-    shortcuts: Option<ShortcutKeys>,
-    select_down: bool,
-    menu_down: bool,
-    pressed: Vec<Btn>,
-    custom_held: Vec<(Btn, Action)>,
+    /// P2–P4 core input masks, indexed by port - 1.
+    secondary_pads: [Pad; 3],
+    /// Per-source input state, one entry per live controller.
+    inputs: HashMap<ControllerId, InputState>,
+    /// Per-controller profiles; the built-in pad migrated into it at boot.
+    registry: ControllerRegistry,
+    /// Player-slot assignments and the per-player OR merge.
+    router: PlayerRouter,
     rewinding: bool,
     fast: bool,
     motor: u16,
@@ -226,26 +296,33 @@ struct CrossAttempt {
 }
 
 impl Session {
-    pub fn boot(root: PathBuf) -> Self {        Self::boot_with(root, opened_sink())
+    pub fn boot(root: PathBuf) -> Self {
+        Self::boot_with(root, opened_sink())
     }
 
     pub fn boot_with(root: PathBuf, sink: Box<dyn AudioSink>) -> Self {
-        let controls = slot_store::read_controls(&root);
-        let shortcuts = root
-            .join("linkSlot/Config/shortcuts.txt")
-            .is_file()
-            .then(|| {
-                let keys = slot_store::read_shortcuts(&root);
-                log_custom_shortcuts(&keys);
-                keys
-            });
+        // Loading the registry also migrates the old global controls.txt /
+        // shortcuts.txt into the built-in profile exactly once.
+        let registry = ControllerRegistry::load(&root);
+        log_custom_shortcuts(&registry.builtin().shortcuts);
         let mut app = App::boot(&root);
         app.start_rom_index();
         let bgm = BgmPlayer::new(sink.ring());
         app.set_bgm_rhythm_source(bgm.rhythm_handle());
+        let mut inputs = HashMap::new();
+        inputs.insert(
+            ControllerId::builtin(),
+            InputState::for_slot(PlayerSlot::P1),
+        );
+        let mut router = PlayerRouter::default();
+        router.assign(ControllerId::builtin(), PlayerSlot::P1);
         Session {
             app,
             root,
+            shots: Arc::new(crate::shot::Status::default()),
+            shot_pending: None,
+            shots_saved_seen: 0,
+            shots_failed_seen: 0,
             emu: None,
             emu_stem: None,
             cheevos: None,
@@ -298,16 +375,12 @@ impl Session {
             bgm,
             bgm_hold_until: None,
             sink,
-            gestures: Gestures::new(),
             pad: Pad::default(),
             dpad_guard: crate::input::dpad_guard::DpadGuard::default(),
-            remap: crate::input::remap::Remap::default(),
-            controls,
-            shortcuts,
-            select_down: false,
-            menu_down: false,
-            pressed: Vec::new(),
-            custom_held: Vec::new(),
+            secondary_pads: std::array::from_fn(|_| Pad::default()),
+            inputs,
+            registry,
+            router,
             rewinding: false,
             fast: false,
             motor: 0,
@@ -369,6 +442,18 @@ impl Session {
 
     pub fn emu(&self) -> Option<&EmuHandle> {
         self.emu.as_ref()
+    }
+
+    /// The controller profiles the running session is using (tests, settings
+    /// UI diagnostics).
+    pub fn controller_registry(&self) -> &ControllerRegistry {
+        &self.registry
+    }
+
+    /// Whether one player currently holds a logical button after the
+    /// player-wide OR merge (used by the input routing tests and diagnostics).
+    pub fn player_held(&self, slot: PlayerSlot, btn: Btn) -> bool {
+        self.router.held(slot, btn)
     }
 
     /// Publish the core's rotation request to the app, which owns the picture
@@ -455,136 +540,519 @@ impl Session {
         self.app.game_visible()
     }
 
+    /// Feed raw built-in-pad events.
+    ///
+    /// Existing callers and tests keep this entry point: it is the built-in
+    /// source wrapper around [`Session::feed_source_events`], so all the old
+    /// single-controller behavior is unchanged.
     pub fn feed(&mut self, events: impl IntoIterator<Item = RawEvent>, now: Millis) {
-        self.app.set_select_held(self.select_down);
+        self.feed_source_events(
+            events.into_iter().map(|event| {
+                SourceEvent::Event(SourcedEvent {
+                    source: SourceId::builtin(),
+                    event,
+                })
+            }),
+            now,
+        );
+    }
+
+    /// Feed a source-aware batch: controllers appearing, their button edges,
+    /// and disconnects, in the order the backend produced them.
+    ///
+    /// A source's `Up` only clears that source's state.  P1's logical game
+    /// buttons are then merged with the player-wide OR before they reach the
+    /// app/pad; P2–P4 go straight to their own core input port.
+    pub fn feed_source_events(
+        &mut self,
+        events: impl IntoIterator<Item = SourceEvent>,
+        now: Millis,
+    ) {
+        let ctx = InputContext {
+            now,
+            platform: self.app.platform(),
+            in_game: self.app.in_game(),
+            button_layout: self.app.button_layout_for(self.app.platform()),
+            pad_layout: self.pad_layout(),
+            layouts_active: self.playing() && !self.showing_polaroids(),
+            display_chord_phase: matches!(self.app.platform(), Platform::Md | Platform::Sfc)
+                && matches!(self.app.phase(), Phase::Playing { .. }),
+        };
+        self.ensure_builtin_source();
+        self.app.set_select_held(self.p1_select_held());
+
+        // Which P1 sources are holding MENU.  The first press opens the menu;
+        // a second P1 pad pressing MENU while it is already held must not open
+        // it again (the plan's OR rule for system actions).
+        let mut menu_holders: BTreeSet<ControllerId> = self
+            .inputs
+            .iter()
+            .filter(|(_, state)| state.slot == PlayerSlot::P1 && state.menu_down)
+            .map(|(id, _)| id.clone())
+            .collect();
+
         let mut actions = Vec::new();
-        for ev in events {
-            if let RawEvent::Down(Btn::Select) = ev {
-                self.app.set_select_held(true);
-            }
-            if let RawEvent::Up(Btn::Select) = ev {
-                self.app.set_select_held(false);
-            }
-            // The MD six-button C/Z and the SFC's own L/R reach the game as
-            // plain shoulders; SELECT+L2/R2 is the picture chord on both. Claim
-            // it before the shortcut table: SELECT+L2/R2 are the GB palette
-            // shortcuts, and SELECT+L1/R1 must stay the load/save-state pair.
-            let display_chord = matches!(self.app.platform(), Platform::Md | Platform::Sfc)
-                && matches!(self.app.phase(), Phase::Playing { .. })
-                && self.select_down;
-            if display_chord {
-                match ev {
-                    RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
-                        self.app.set_select_held(true);
-                        self.app.apply(Action::GbaDown(btn));
-                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
-                        continue;
+        for event in events {
+            match event {
+                SourceEvent::Connected(info) => {
+                    let released = self.connect_source(info);
+                    self.release_router_edges(released, ctx.pad_layout, &mut actions);
+                }
+                SourceEvent::Disconnected(source) => {
+                    let id = controller_id(&source);
+                    self.app.set_controller_connected(&id, false);
+                    let released = self.release_source_actions(&id, &ctx, &menu_holders);
+                    for action in released {
+                        self.queue_source_action(&id, action, ctx.pad_layout, &mut actions);
                     }
-                    RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
-                        // Do not swallow the release.  A shoulder that was
-                        // already held (rewind / fast-forward) before SELECT
-                        // armed the chord never came through this branch on
-                        // its press, so the gesture layer still needs the
-                        // release to stop it.  Falling through (no `continue`)
-                        // lets the generic release path stop the gesture.
-                        self.app.apply(Action::GbaUp(btn));
-                        self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());
+                    self.inputs.remove(&id);
+                    let dangling = self.router.disconnect(&id);
+                    self.release_router_edges(dangling, ctx.pad_layout, &mut actions);
+                    menu_holders.remove(&id);
+                }
+                SourceEvent::Event(sourced) => {
+                    let id = controller_id(&sourced.source);
+                    if !self.inputs.contains_key(&id) {
+                        // Normally Connected comes first; accept an event that
+                        // raced ahead of it as a fresh connection.
+                        let info = SourceInfo {
+                            id: sourced.source.clone(),
+                            name: id.to_string(),
+                            vendor: 0,
+                            product: 0,
+                        };
+                        let released = self.connect_source(info);
+                        self.release_router_edges(released, ctx.pad_layout, &mut actions);
                     }
-                    _ => {}
-                }
-            }
-            if let RawEvent::Up(btn) = ev {
-                let mut consumed = false;
-                if let Some(at) = self.custom_held.iter().position(|(held, _)| *held == btn) {
-                    let (_, action) = self.custom_held.remove(at);
-                    consumed = true;
-                    if let Some(release) = custom_release(action) {
-                        actions.push(release);
+                    let select_held = self.p1_select_held();
+                    let mut per = self.feed_one(&id, sourced.event, &ctx, select_held);
+                    // The P1 system layer is OR-merged too: while one P1 pad
+                    // already holds MENU, a second one pressing it must not
+                    // open a second menu (or cancel the first one's hold).
+                    let other_menu = menu_holders.iter().any(|other| other != &id);
+                    if other_menu {
+                        per.retain(|action| {
+                            !matches!(
+                                action,
+                                Action::QuickMenu
+                                    | Action::GameMenu
+                                    | Action::MenuUp
+                                    | Action::Eject
+                            )
+                        });
                     }
-                }
-                self.pressed.retain(|held| *held != btn);
-                if btn == Btn::Select {
-                    self.select_down = false;
-                }
-                if btn == Btn::Menu {
-                    self.menu_down = false;
-                }
-                if consumed {
-                    continue;
-                }
-            }
-            if let RawEvent::Down(btn) = ev {
-                let was_held = self.pressed.contains(&btn);
-                if !was_held {
-                    self.pressed.push(btn);
-                }
-                if btn == Btn::Select {
-                    self.select_down = true;
-                } else if btn == Btn::Menu {
-                    self.menu_down = true;
-                } else if !was_held {
-                    if let Some(action) = self.shortcuts.as_ref().and_then(|keys| {
-                        custom_shortcut(
-                            keys,
-                            btn,
-                            self.select_down,
-                            self.menu_down,
-                            &self.pressed,
-                        )
-                    }) {
-                        if self.menu_down {
-                            // MENU opens the game menu on the press. A
-                            // MENU+key custom shortcut owns that press: drop
-                            // the still-queued QuickMenu and dismiss a menu
-                            // that was already opened a frame earlier.
-                            actions.retain(|queued| !matches!(queued, Action::QuickMenu));
-                            self.app.dismiss_in_game_menu();
-                        }
-                        // One line per custom shortcut press: when a stray
-                        // binding makes START save a state, the log says so.
-                        eprintln!(
-                            "slot: shortcut: {action:?} from {btn:?} (select={} menu={})",
-                            self.select_down, self.menu_down
-                        );
-                        self.custom_held.push((btn, action));
-                        actions.push(action);
-                        continue;
+                    for action in per {
+                        self.queue_source_action(&id, action, ctx.pad_layout, &mut actions);
+                    }
+                    let held = self
+                        .inputs
+                        .get(&id)
+                        .is_some_and(|state| state.slot == PlayerSlot::P1 && state.menu_down);
+                    if held {
+                        menu_holders.insert(id.clone());
+                    } else {
+                        menu_holders.remove(&id);
                     }
                 }
+                SourceEvent::Analog(sourced) => {
+                    let id = controller_id(&sourced.source);
+                    if !self.inputs.contains_key(&id) {
+                        let info = SourceInfo {
+                            id: sourced.source.clone(),
+                            name: id.to_string(),
+                            vendor: 0,
+                            product: 0,
+                        };
+                        let released = self.connect_source(info);
+                        self.release_router_edges(released, ctx.pad_layout, &mut actions);
+                    }
+                    let mut stick = self.router.source_stick(&id);
+                    match sourced.event.axis {
+                        slot_input::AnalogAxis::LeftX => stick.x = sourced.event.value,
+                        slot_input::AnalogAxis::LeftY => stick.y = sourced.event.value,
+                        slot_input::AnalogAxis::RightX => stick.rx = sourced.event.value,
+                        slot_input::AnalogAxis::RightY => stick.ry = sourced.event.value,
+                    }
+                    self.router.set_stick(&id, stick);
+                }
             }
-            let layout = if self.playing() && !self.showing_polaroids() {
-                self.app.button_layout_for(self.app.platform())
-            } else { slot_store::ButtonLayout::Off };
-            // The map is per cartridge platform: a GBA-only remap must leave
-            // the Famicom games on their own buttons.
-            // A machine's own map only counts inside a running game: the shelf
-            // and the menus keep using the fallback map.
-            let controls = if self.app.in_game() {
-                self.controls.effective(self.app.platform())
-            } else {
-                self.controls.fallback_only()
+            self.app.set_select_held(self.p1_select_held());
+        }
+
+        // Timer-driven gestures belong to the P1 system player only.  With
+        // two P1 sources only the first menu holder owns the hold-to-eject.
+        let p1_sources: Vec<ControllerId> = self
+            .inputs
+            .iter()
+            .filter(|(_, state)| state.slot == PlayerSlot::P1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &p1_sources {
+            let Some(state) = self.inputs.get_mut(id) else {
+                continue;
             };
-            if let Some(ev) = self.remap.feed_with(ev, layout, &controls) {
-                actions.extend(self.gestures.feed(ev, now));
+            let mut ticked = state.gestures.tick(now);
+            if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
+                ticked.retain(|action| !matches!(action, Action::Eject));
+            }
+            for action in ticked {
+                self.queue_source_action(id, action, ctx.pad_layout, &mut actions);
             }
         }
-        actions.extend(self.gestures.tick(now));
+
         for action in actions {
             self.act(action);
         }
         // Gesture actions can be emitted one feed late (a SELECT hold becomes a
         // chord): re-align the app with the physical key before the pad is
         // rebuilt, or a stale synthetic SELECT-down keeps splitting L/R.
-        self.app.set_select_held(self.select_down);
-        if self.app.take_shortcut_reload() {
-            let keys = slot_store::read_shortcuts(&self.root);
-            log_custom_shortcuts(&keys);
-            self.shortcuts = Some(keys);
-        }
-        if self.app.take_controls_reload() {
-            self.controls = slot_store::read_controls(&self.root);
-        }
+        self.app.set_select_held(self.p1_select_held());
+        self.sync_input_reload();
         self.sync_pad();
+    }
+
+    /// Create/enforce the built-in source.  It is always P1 and cannot be
+    /// reassigned, but a node disconnect may have removed its runtime state.
+    fn ensure_builtin_source(&mut self) {
+        let builtin = ControllerId::builtin();
+        if !self.inputs.contains_key(&builtin) {
+            self.inputs
+                .insert(builtin.clone(), InputState::for_slot(PlayerSlot::P1));
+        }
+        if let Some(state) = self.inputs.get_mut(&builtin) {
+            state.slot = PlayerSlot::P1;
+        }
+        if self.router.slot_of(&builtin) != PlayerSlot::P1 {
+            let pad_layout = self.pad_layout();
+            let released = self.router.assign(builtin, PlayerSlot::P1);
+            let mut actions = Vec::new();
+            self.release_router_edges(released, pad_layout, &mut actions);
+            for action in actions {
+                self.act(action);
+            }
+        }
+    }
+
+    /// Register a controller.  An external pad gets its profile created on the
+    /// first connection and keeps the player slot assigned to it afterwards.
+    fn connect_source(&mut self, info: SourceInfo) -> Vec<(PlayerSlot, Btn)> {
+        let id = controller_id(&info.id);
+        if id.is_builtin() {
+            self.ensure_builtin_source();
+            return Vec::new();
+        }
+        let slot = self
+            .registry
+            .ensure_external(id.clone(), info.name.clone(), info.vendor, info.product)
+            .player;
+        let state = self.inputs.entry(id.clone()).or_default();
+        state.slot = slot;
+        self.app.set_controller_connected(&id, true);
+        eprintln!(
+            "slot: controller {id} (\"{}\") -> {}",
+            info.name,
+            slot.label()
+        );
+        self.router.assign(id, slot)
+    }
+
+    /// The slot a live source currently plays in.
+    fn source_slot(&self, id: &ControllerId) -> PlayerSlot {
+        self.router.slot_of(id)
+    }
+
+    fn p1_select_held(&self) -> bool {
+        self.inputs
+            .values()
+            .any(|state| state.slot == PlayerSlot::P1 && state.select_down)
+    }
+
+    fn queue_source_action(
+        &mut self,
+        source: &ControllerId,
+        action: Action,
+        pad_layout: PadLayout,
+        out: &mut Vec<Action>,
+    ) {
+        let slot = self.source_slot(source);
+        if slot == PlayerSlot::P1 {
+            match action {
+                Action::GbaDown(btn) => {
+                    if self.router.press(source, btn) {
+                        out.push(action);
+                    }
+                }
+                Action::GbaUp(btn) => {
+                    if self.router.release(source, btn) {
+                        out.push(action);
+                    }
+                }
+                _ => out.push(action),
+            }
+            return;
+        }
+        let Some(port) = slot.port() else {
+            return;
+        };
+        let Some(pad) = self.secondary_pads.get_mut(port - 1) else {
+            return;
+        };
+        pad.apply_for(action, pad_layout);
+    }
+
+    /// Route an `Up` the router already decided on (a slot change or a
+    /// disconnect released it directly).  P1's edges join the caller's action
+    /// queue so they stay ordered with the source's own synthetic releases;
+    /// P2–P4 only own a pad mask, which can be cleared at once.
+    fn release_router_edges(
+        &mut self,
+        released: Vec<(PlayerSlot, Btn)>,
+        pad_layout: PadLayout,
+        out: &mut Vec<Action>,
+    ) {
+        for (slot, btn) in released {
+            if slot == PlayerSlot::P1 {
+                out.push(Action::GbaUp(btn));
+            } else if let Some(port) = slot.port() {
+                if let Some(pad) = self.secondary_pads.get_mut(port - 1) {
+                    pad.apply_for(Action::GbaUp(btn), pad_layout);
+                }
+            }
+        }
+    }
+
+    /// A pad went away: feed synthetic releases through its own pipeline so its
+    /// rewind/fast-forward latch and game buttons stop, then drop all remaining
+    /// contributions.  No other source's state is touched.
+    fn release_source_actions(
+        &mut self,
+        id: &ControllerId,
+        ctx: &InputContext,
+        menu_holders: &BTreeSet<ControllerId>,
+    ) -> Vec<Action> {
+        let pressed = match self.inputs.get(id) {
+            Some(state) => state.pressed.clone(),
+            None => Vec::new(),
+        };
+        let mut actions = Vec::new();
+        for btn in pressed {
+            if !self.inputs.contains_key(id) {
+                break;
+            }
+            let select_held = self.p1_select_held();
+            actions.extend(self.feed_one(id, RawEvent::Up(btn), ctx, select_held));
+        }
+        if let Some(state) = self.inputs.get_mut(id) {
+            actions.extend(state.gestures.tick(ctx.now));
+            // A latched fast-forward must not outlive the pad that armed it.
+            actions.extend(state.gestures.drop_ff_latch());
+            state.pressed.clear();
+            state.custom_held.clear();
+            state.select_down = false;
+            state.menu_down = false;
+        }
+        let other_menu =
+            self.inputs.iter().any(|(other, state)| {
+                other != id && state.slot == PlayerSlot::P1 && state.menu_down
+            }) || menu_holders.iter().any(|other| other != id);
+        if other_menu {
+            // Another P1 pad still holds MENU: this disconnect must not fire
+            // the hold-to-eject or cancel the menu hold.
+            actions.retain(|action| {
+                !matches!(
+                    action,
+                    Action::QuickMenu | Action::MenuUp | Action::GameMenu | Action::Eject
+                )
+            });
+        }
+        actions
+    }
+
+    /// Reload every saved profile and apply assignment changes to the running
+    /// session.  The settings UI's "controllers changed" flag calls this; it is
+    /// also a public manual trigger for hosts that have no App flag.
+    pub fn reload_controllers(&mut self) {
+        self.registry.reload();
+        log_custom_shortcuts(&self.registry.builtin().shortcuts);
+        self.sync_controller_slots();
+    }
+
+    /// Re-read the App's reload flags once per frame.
+    fn sync_input_reload(&mut self) {
+        let mut reload = self.app.take_controllers_reload();
+        reload |= self.app.take_controls_reload();
+        reload |= self.app.take_shortcut_reload();
+        if reload {
+            self.reload_controllers();
+        }
+    }
+
+    fn sync_controller_slots(&mut self) {
+        let pad_layout = self.pad_layout();
+        let ids: Vec<ControllerId> = self.inputs.keys().cloned().collect();
+        let mut released = Vec::new();
+        for id in ids {
+            let slot = if id.is_builtin() {
+                PlayerSlot::P1
+            } else {
+                self.registry
+                    .get(&id)
+                    .map_or(PlayerSlot::None, |profile| profile.player)
+            };
+            if let Some(state) = self.inputs.get_mut(&id) {
+                state.slot = slot;
+            }
+            released.extend(self.router.assign(id, slot));
+        }
+        let mut actions = Vec::new();
+        self.release_router_edges(released, pad_layout, &mut actions);
+        for action in actions {
+            self.act(action);
+        }
+    }
+
+    /// Decode one raw event for its own source and return the actions the
+    /// player should see.  Per-source state means a release or remap on one
+    /// pad cannot clear or remap another pad.
+    fn feed_one(
+        &mut self,
+        source: &ControllerId,
+        ev: RawEvent,
+        ctx: &InputContext,
+        select_held: bool,
+    ) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let (controls, shortcuts) = match self.registry.get(source) {
+            Some(profile) => (profile.controls, profile.shortcuts),
+            None => (Controls::default(), ShortcutKeys::default()),
+        };
+        // The factory shortcut table is the gesture layer itself: SELECT+Up,
+        // SELECT+R1, MENU+key ... are handled there with chord bookkeeping.
+        // Only a table the user actually changed is consulted first.  This
+        // keeps the old "no shortcuts.txt" behavior now that the built-in
+        // profile always carries a migrated copy of the factory defaults.
+        let shortcuts = (shortcuts != ShortcutKeys::default()).then_some(shortcuts);
+        let profile_layout = if source.is_builtin() {
+            ctx.button_layout
+        } else {
+            self.registry
+                .get(source)
+                .map_or(slot_store::ButtonLayout::Off, |profile| profile.layout)
+        };
+        let layout = if ctx.layouts_active {
+            profile_layout
+        } else {
+            slot_store::ButtonLayout::Off
+        };
+        // The map is per cartridge platform: a GBA-only remap must leave the
+        // Famicom games on their own buttons.  A machine's own map only counts
+        // inside a running game: the shelf and menus keep the fallback map.
+        let controls = if ctx.in_game {
+            controls.effective(ctx.platform)
+        } else {
+            controls.fallback_only()
+        };
+        let Some(state) = self.inputs.get_mut(source) else {
+            return actions;
+        };
+        let slot = state.slot;
+
+        // The MD six-button C/Z and the SFC's own L/R reach the game as plain
+        // shoulders; SELECT+L2/R2 is the picture chord on both.  Claim it before
+        // the shortcut table, and only for the P1 system player.  It is claimed
+        // per source: a SELECT on another pad must not arm this pad's chord.
+        if slot == PlayerSlot::P1 && ctx.display_chord_phase && select_held {
+            match ev {
+                RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
+                    self.app.set_select_held(true);
+                    self.app.apply(Action::GbaDown(btn));
+                    self.pad.apply_for(Action::GbaUp(btn), ctx.pad_layout);
+                    return actions;
+                }
+                RawEvent::Up(btn @ (Btn::L2 | Btn::R2)) => {
+                    // Do not swallow the release.  A shoulder that was already
+                    // held (rewind / fast-forward) before SELECT armed the chord
+                    // never came through this branch on its press, so the
+                    // gesture layer still needs the release to stop it.
+                    self.app.apply(Action::GbaUp(btn));
+                    self.pad.apply_for(Action::GbaUp(btn), ctx.pad_layout);
+                }
+                _ => {}
+            }
+        }
+        if let RawEvent::Up(btn) = ev {
+            let mut consumed = false;
+            if let Some(at) = state.custom_held.iter().position(|(held, _)| *held == btn) {
+                let (_, action) = state.custom_held.remove(at);
+                consumed = true;
+                if let Some(release) = custom_release(action) {
+                    actions.push(release);
+                }
+            }
+            state.pressed.retain(|held| *held != btn);
+            if btn == Btn::Select {
+                state.select_down = false;
+            }
+            if btn == Btn::Menu {
+                state.menu_down = false;
+            }
+            if consumed {
+                return actions;
+            }
+        }
+        if let RawEvent::Down(btn) = ev {
+            let was_held = state.pressed.contains(&btn);
+            if !was_held {
+                state.pressed.push(btn);
+            }
+            if btn == Btn::Select {
+                state.select_down = true;
+            } else if btn == Btn::Menu {
+                state.menu_down = true;
+            } else if !was_held && slot == PlayerSlot::P1 {
+                if let Some(action) = shortcuts.and_then(|keys| {
+                    custom_shortcut(
+                        &keys,
+                        btn,
+                        state.select_down,
+                        state.menu_down,
+                        &state.pressed,
+                    )
+                }) {
+                    if state.menu_down {
+                        // MENU opens the game menu on the press.  A MENU+key
+                        // custom shortcut owns that press: drop the still-queued
+                        // QuickMenu and dismiss a menu opened a frame earlier.
+                        actions.retain(|queued| !matches!(queued, Action::QuickMenu));
+                        self.app.dismiss_in_game_menu();
+                    }
+                    // One line per custom shortcut press: when a stray binding
+                    // makes START save a state, the log says so.
+                    eprintln!(
+                        "slot: shortcut: {action:?} from {btn:?} (source {source}, select={} menu={})",
+                        state.select_down, state.menu_down
+                    );
+                    state.custom_held.push((btn, action));
+                    actions.push(action);
+                    return actions;
+                }
+            }
+        }
+
+        if slot == PlayerSlot::P1 {
+            if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
+                actions.extend(state.gestures.feed(ev, ctx.now));
+            }
+        } else if slot != PlayerSlot::None {
+            // P2–P4 are pure game players: no gestures, no shortcuts, no menu.
+            if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
+                match ev {
+                    RawEvent::Down(btn) => actions.push(Action::GbaDown(btn)),
+                    RawEvent::Up(btn) => actions.push(Action::GbaUp(btn)),
+                }
+            }
+        }
+        actions
     }
 
     /// 当前核心用哪张按键表：只有 FBNeo（街机 / NeoGeo）走六键布局，
@@ -605,12 +1073,24 @@ impl Session {
         for btn in self.app.taken_buttons() {
             self.pad.apply(Action::GbaUp(*btn));
         }
+        if self.emu.is_none() {
+            for pad in &mut self.secondary_pads {
+                pad.clear();
+            }
+        }
         if let Some(emu) = &self.emu {
             let now_ms = crate::boot_time::ms().max(0.0) as u64;
             let filtered = self
                 .dpad_guard
                 .filter(self.pad.mask(), self.app.dpad_guard(), now_ms);
-            emu.set_input(pad_mask(filtered, self.app.arcade_coin_down()));
+            emu.set_input_port(0, pad_mask(filtered, self.app.arcade_coin_down()));
+            for (at, pad) in self.secondary_pads.iter().enumerate() {
+                emu.set_input_port(at + 1, pad.mask());
+            }
+            emu.set_stick_port(0, self.router.stick(PlayerSlot::P1));
+            emu.set_stick_port(1, self.router.stick(PlayerSlot::P2));
+            emu.set_stick_port(2, self.router.stick(PlayerSlot::P3));
+            emu.set_stick_port(3, self.router.stick(PlayerSlot::P4));
         }
     }
 
@@ -683,6 +1163,9 @@ impl Session {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
         }
+        if action == Action::Screenshot {
+            self.request_shot();
+        }
         match action {
             Action::RewindStart => self.rewinding = true,
             Action::RewindStop => self.rewinding = false,
@@ -691,7 +1174,7 @@ impl Session {
             _ => {}
         }
         let menu = self.overlaid();
-        let select_held = self.select_down;
+        let select_held = self.p1_select_held();
         self.bridge_link(|app| {
             // The gesture layer may emit a synthetic SELECT-up when it turns
             // the hold into a chord. The physical key is still down: keep the
@@ -720,6 +1203,64 @@ impl Session {
             self.pad.apply_for(action, self.pad_layout());
         }
         self.sync_rumble();
+    }
+
+    /// 玩家按下截图：把落点和时间戳算好，等这一帧渲染完再读像素。
+    ///
+    /// 同一时刻只允许一张在飞：整屏读回会逼 GPU 同步，连按没有意义，还会把
+    /// 两帧的读回叠在一起。
+    fn request_shot(&mut self) {
+        let Some(stem) = self.app.seated_cart().map(|cart| cart.stem.clone()) else {
+            return;
+        };
+        let stamp = slot_store::format_stamp(self.app.wall_secs());
+        let Some(job) = crate::shot::target(&self.root, self.app.platform(), &stem, &stamp) else {
+            eprintln!("slot: shot: {stem} 同一秒的截图文件名用光了");
+            return;
+        };
+        if !self.shots.begin() {
+            eprintln!("slot: shot: 上一张还在写卡，这次按键丢掉");
+            return;
+        }
+        self.shot_pending = Some((job, Instant::now()));
+    }
+
+    /// 渲染线程这一帧的最后一件事：把整屏像素读回来交给写卡线程。
+    ///
+    /// 必须在 `surface.swap()` 之前调用——此刻默认帧缓冲里就是面板上那一帧
+    /// （遮罩、边框、护眼增益全在）。
+    pub(crate) fn capture_shot(&mut self, compositor: &Compositor, window: (u32, u32)) {
+        let Some((job, _)) = self.shot_pending.take() else {
+            return;
+        };
+        let rgba = compositor.read_default_frame(window);
+        if rgba.is_empty() {
+            self.shots.finish(false);
+            return;
+        }
+        crate::shot::spawn(job, rgba, window, self.shots.clone());
+    }
+
+    /// 写卡线程完成时给玩家一句话：成功只在图真正落盘之后才说。
+    fn poll_shots(&mut self) {
+        // 按下之后一帧都没渲染就作废（关机、切换前端）：不弹失败，只把名额
+        // 放掉，免得下一局再也截不了图。
+        if let Some((_, since)) = &self.shot_pending {
+            if since.elapsed() > Duration::from_secs(1) {
+                self.shot_pending = None;
+                self.shots.cancel();
+                eprintln!("slot: shot: 这一帧没有渲染，截图请求作废");
+            }
+        }
+        let (saved, failed) = self.shots.counts();
+        if saved != self.shots_saved_seen {
+            self.shots_saved_seen = saved;
+            self.app.shot_toast(true);
+        }
+        if failed != self.shots_failed_seen {
+            self.shots_failed_seen = failed;
+            self.app.shot_toast(false);
+        }
     }
 
     /// Read the host's first mode announcement.  Pair/room is a property of the
@@ -780,9 +1321,7 @@ impl Session {
                     self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
                 }
                 crate::cable::LinkMode::Room => {
-                    if capacity < LinkCapacity::Four.count()
-                        || !self.app.four_pad_capable()
-                    {
+                    if capacity < LinkCapacity::Four.count() || !self.app.four_pad_capable() {
                         crate::link_log::warn(format!(
                             "link: host mode=room capacity={capacity}, but this machine/game cannot join it"
                         ));
@@ -822,10 +1361,7 @@ impl Session {
             self.app.release_room_seat(seat);
             return;
         };
-        wire.send(
-            NETPACKET_RELIABLE,
-            &crate::cable::game_start_packet(&game),
-        );
+        wire.send(NETPACKET_RELIABLE, &crate::cable::game_start_packet(&game));
         wire.send(NETPACKET_RELIABLE, &crate::cable::room_start_packet());
         // The host's own name, so a late joiner's page names the host instead of
         // falling back to "对方": the normal name packet only goes out while the
@@ -861,18 +1397,14 @@ impl Session {
         }
         match emu.add_room_seat(seat, wire) {
             Some(Ok(frame)) => {
-                crate::link_log::debug(format!(
-                    "room: late seat {seat} added at frame {frame}"
-                ));
+                crate::link_log::debug(format!("room: late seat {seat} added at frame {frame}"));
                 self.app.room_peer_joined(seat, None);
                 self.room_roster_sent = None;
                 self.app.close_room_panel();
                 self.app.room_late_joined(seat);
             }
             Some(Err(error)) => {
-                crate::link_log::warn(format!(
-                    "room: could not add late seat {seat}: {error}"
-                ));
+                crate::link_log::warn(format!("room: could not add late seat {seat}: {error}"));
                 self.app.room_late_join_failed(seat);
                 self.app.release_room_seat(seat);
                 self.app.close_room_panel();
@@ -951,13 +1483,9 @@ impl Session {
                             self.app.room_incompatible(seat, false);
                             continue;
                         }
-                        self.room_wires.push((
-                            seat,
-                            Box::new(ReplayLink::new(join.first, join.transport)),
-                        ));
-                        crate::link_log::debug(format!(
-                            "room: seat {seat} protocol verified"
-                        ));
+                        self.room_wires
+                            .push((seat, Box::new(ReplayLink::new(join.first, join.transport))));
+                        crate::link_log::debug(format!("room: seat {seat} protocol verified"));
                     } else {
                         self.begin_pair_wire(join.client_id, join.first, join.transport);
                     }
@@ -1024,6 +1552,7 @@ impl Session {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_shots();
         // An arcade link is a two-machine lockstep with no protocol-level
         // desync check yet: at least record a video/state signature every two
         // seconds, so a divergence shows up in the two logs instead of a
@@ -1060,8 +1589,7 @@ impl Session {
         if self.poll_pending_mode() {
             return;
         }
-        if self.app.link_client_id() == Some(0)
-            && (self.room_attached || self.app.room_solo_open())
+        if self.app.link_client_id() == Some(0) && (self.room_attached || self.app.room_solo_open())
         {
             self.poll_late_room_joiner();
         }
@@ -1163,10 +1691,7 @@ impl Session {
         {
             let wires = self.app.take_link_transports();
             if !wires.is_empty() {
-                crate::link_log::debug(format!(
-                    "room: session accepted {} wire(s)",
-                    wires.len()
-                ));
+                crate::link_log::debug(format!("room: session accepted {} wire(s)", wires.len()));
                 for (seat, transport) in wires {
                     self.pending_joins.push(PendingJoin {
                         seat: Some(seat as u8),
@@ -1194,10 +1719,9 @@ impl Session {
                 // it before assigning a room seat.  Our game rides along so the
                 // pair host can refuse a different cart before its cable opens.
                 let join = match self.current_game() {
-                    Some(game) => crate::cable::link_join_packet_with_game(
-                        self.app.four_pad_capable(),
-                        &game,
-                    ),
+                    Some(game) => {
+                        crate::cable::link_join_packet_with_game(self.app.four_pad_capable(), &game)
+                    }
                     None => crate::cable::link_join_packet(self.app.four_pad_capable()).to_vec(),
                 };
                 transport.send(NETPACKET_RELIABLE, &join);
@@ -1212,7 +1736,11 @@ impl Session {
                 crate::link_log::debug("link: waiting for the host's LINK_MODE");
             }
         }
-        if let Some(codes)=self.app.cheat_pending.take() { if let Some(emu)=&self.emu { emu.set_cheats(codes); } }
+        if let Some(codes) = self.app.cheat_pending.take() {
+            if let Some(emu) = &self.emu {
+                emu.set_cheats(codes);
+            }
+        }
         if let Some(p) = self.app.take_gb_palette() {
             if let Some(emu) = &self.emu {
                 emu.set_option("mgba_gb_colors", p.core_name());
@@ -1277,9 +1805,7 @@ impl Session {
                     // other end may be loading, paused or between carts. Drop
                     // the cable and keep the session; keepalive (five seconds
                     // of silence) is what ends a session.
-                    crate::link_log::warn(
-                        "link: the cable stalled; detaching, the session stays",
-                    );
+                    crate::link_log::warn("link: the cable stalled; detaching, the session stays");
                     self.detach_link(true);
                 } else {
                     self.app.peer_lost();
@@ -1294,8 +1820,20 @@ impl Session {
         self.sync_reload();
         self.sync_run_marker();
         if !self.has_core() {
-            for action in self.gestures.drop_ff_latch() {
-                self.act(action);
+            let p1_sources: Vec<ControllerId> = self
+                .inputs
+                .iter()
+                .filter(|(_, state)| state.slot == PlayerSlot::P1)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in p1_sources {
+                let dropped = match self.inputs.get_mut(&id) {
+                    Some(state) => state.gestures.drop_ff_latch(),
+                    None => Vec::new(),
+                };
+                for action in dropped {
+                    self.act(action);
+                }
             }
         }
         let ready = self.emu.as_ref().is_some_and(EmuHandle::has_published);
@@ -1307,6 +1845,7 @@ impl Session {
         self.sync_rewind_hud();
         self.sync_ff_hud();
         self.sync_rumble();
+        self.sync_input_reload();
         self.sync_pad();
         self.sync_bgm();
         let now = self.app.now();
@@ -1379,7 +1918,11 @@ impl Session {
     }
 
     fn sync_ff_hud(&mut self) {
-        let ff = match (self.actually_fast_forwarding(), self.gestures.ff_latched()) {
+        let latched = self
+            .inputs
+            .values()
+            .any(|state| state.slot == PlayerSlot::P1 && state.gestures.ff_latched());
+        let ff = match (self.actually_fast_forwarding(), latched) {
             (false, _) => FfState::Off,
             (true, false) => FfState::Held,
             (true, true) => FfState::Latched,
@@ -1427,7 +1970,11 @@ impl Session {
     }
 
     fn held(&self) -> bool {
-        self.app.utility.is_some() || self.app.guide_open() || self.app.power_menu().is_some() || self.app.game_menu_open() || self.app.shutting_down()
+        self.app.utility.is_some()
+            || self.app.guide_open()
+            || self.app.power_menu().is_some()
+            || self.app.game_menu_open()
+            || self.app.shutting_down()
     }
 
     fn dozing(&self) -> bool {
@@ -1502,16 +2049,16 @@ impl Session {
         self.emu_stem = None;
     }
 
-/// The `last-run.txt` body for this state; `None` means no marker at all (the
-/// shelf with no link is the only fully clean state).
-fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
-    match (cart, linked) {
-        (Some(stem), true) => Some(format!("cart={stem}\nlinked=1\n")),
-        (Some(stem), false) => Some(format!("cart={stem}\nlinked=0\n")),
-        (None, true) => Some("linked=1\n".to_string()),
-        (None, false) => None,
+    /// The `last-run.txt` body for this state; `None` means no marker at all (the
+    /// shelf with no link is the only fully clean state).
+    fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
+        match (cart, linked) {
+            (Some(stem), true) => Some(format!("cart={stem}\nlinked=1\n")),
+            (Some(stem), false) => Some(format!("cart={stem}\nlinked=0\n")),
+            (None, true) => Some("linked=1\n".to_string()),
+            (None, false) => None,
+        }
     }
-}
     /// Keep linkSlot/Config/last-run.txt in step with the game and the link.
     /// The file exists only while a game runs or a link is open, so one left
     /// behind at the next boot means this run died instead of exiting.
@@ -1699,9 +2246,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch(&format!("opening {stem} on {}", core.as_str()));
         self.app.set_core(core);
         self.app.set_platform(platform);
-        self.app.set_video_mode(
-            crate::video_mode::video_mode_for_on(&self.root, stem, slot_ui::canvas()),
-        );
+        self.app
+            .set_video_mode(crate::video_mode::video_mode_for_on(
+                &self.root,
+                stem,
+                slot_ui::canvas(),
+            ));
         // 色板只对纯 DMG 卡有效：CGB 增强卡会按 CGB 模式跑，DMG 调色板无效。
         // 这里按卡带头记下来，快捷菜单里（phase 已不是 Playing）也能给出正确答案。
         self.app.set_palette_capable(
@@ -1772,8 +2322,12 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         launch("save read");
         let ring = self.sink.ring();
         crate::boot_time::mark("load rom");
-        let emu = match player.filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba) {
-            Some(p) => EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules),
+        let emu = match player
+            .filter(|_| platform == Platform::Gba && core == slot_store::Core::Mgba)
+        {
+            Some(p) => {
+                EmuHandle::spawn_linked_with_cheevos(opened.core, rom, ring, sav, resume, p, rules)
+            }
             None => EmuHandle::spawn_with_cheevos(opened.core, rom, ring, sav, resume, rules),
         };
         emu.set_volume(self.app.output_volume());
@@ -2007,8 +2561,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     if candidate && self.sync_cross(&game) {
                         return;
                     }
-                    if self.app.link_client_id() == Some(0)
-                        && self.waiting_noted != Some(game.rom)
+                    if self.app.link_client_id() == Some(0) && self.waiting_noted != Some(game.rom)
                     {
                         // The host started a game; say once that it is waiting
                         // rather than looking stuck.
@@ -2133,21 +2686,15 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
     }
 
-    fn attach_cross(
-        &mut self,
-        own: &crate::cable::GameStart,
-        peer: &crate::cable::GameStart,
-    ) {
+    fn attach_cross(&mut self, own: &crate::cable::GameStart, peer: &crate::cable::GameStart) {
         let pair = Self::cross_pair(own, peer);
         self.attach_link(own);
         if !self.link_attached {
             return;
         }
-        let verified =
-            self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Allowed);
+        let verified = self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Allowed);
         self.app.set_link_cross(true, verified);
-        self.app
-            .set_link_data(crate::app::LinkDataState::Waiting);
+        self.app.set_link_data(crate::app::LinkDataState::Waiting);
         self.app.note_cross_attempt(&pair, &own.name, &peer.name);
         self.cross = Some(CrossAttempt {
             pair,
@@ -2320,9 +2867,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     self.app.room_peer_lost(seat);
                     self.app.release_room_seat(seat);
                 }
-                if emu.peer_ended()
-                    && self.app.link_capacity().is_four()
-                    && self.app.link_active()
+                if emu.peer_ended() && self.app.link_capacity().is_four() && self.app.link_active()
                 {
                     crate::link_log::warn("room: host changed cart; reconnecting the joiner");
                     self.stop_room_runtime();
@@ -2330,8 +2875,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     return;
                 }
                 if (emu.link_lost() || emu.peer_ended())
-                    && !(self.app.link_client_id() == Some(0)
-                        && self.app.room_peers().is_empty())
+                    && !(self.app.link_client_id() == Some(0) && self.app.room_peers().is_empty())
                 {
                     crate::link_log::warn("room: the shared cable ended");
                     self.end_room();
@@ -2633,11 +3177,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                     .iter()
                     .find(|peer| peer.seat == seat)
                     .is_some_and(|peer| {
-                        peer.ready
-                            && peer
-                                .game
-                                .as_ref()
-                                .is_some_and(|game| own.agrees(game))
+                        peer.ready && peer.game.as_ref().is_some_and(|game| own.agrees(game))
                     });
                 if agrees {
                     ready.push((seat, wire));
@@ -2802,10 +3342,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         }
         let packet = crate::cable::roster_packet(&roster);
         emu.broadcast_room(&packet);
-        crate::link_log::debug(format!(
-            "room: roster broadcast entries={}",
-            roster.len()
-        ));
+        crate::link_log::debug(format!("room: roster broadcast entries={}", roster.len()));
         self.room_roster_sent = Some(roster);
     }
 
@@ -2977,7 +3514,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
     }
 
     /// Answer the peer's invitation with one of the refusals.
-    fn refuse_follow(&mut self, reason: crate::cable::FollowRefusal) {        self.app.clear_follow();
+    fn refuse_follow(&mut self, reason: crate::cable::FollowRefusal) {
+        self.app.clear_follow();
         if let Some(wire) = self.link_wire.as_mut() {
             wire.send(NETPACKET_RELIABLE, &crate::cable::refuse_packet(reason));
         }
@@ -3093,7 +3631,8 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
                 // this side cannot follow, instead of stalling the session.
                 crate::link_log::warn(format!(
                     "link: no local cart for {:?} (rom={})",
-                    peer.name, crate::rom_id::digest_hex(&peer.rom)
+                    peer.name,
+                    crate::rom_id::digest_hex(&peer.rom)
                 ));
                 self.refused_rom = Some(peer.rom);
                 self.refuse_follow(crate::cable::FollowRefusal::MissingRom);
@@ -3146,7 +3685,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         self.announced = Some((game.rom, game.core));
         crate::link_log::debug(format!(
             "link: announced game {:?} platform={} core={} rom={}",
-            game.name, game.platform, game.core, crate::rom_id::digest_hex(&game.rom)
+            game.name,
+            game.platform,
+            game.core,
+            crate::rom_id::digest_hex(&game.rom)
         ));
     }
 
@@ -3204,9 +3746,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         // restart, and the joiner's screen is about to jump back to the start.
         if client_id != 0
             && self.ended_rom == Some(game.rom)
-            && self
-                .ended_at
-                .is_some_and(|at| at.elapsed() < RESTART_NOTE)
+            && self.ended_at.is_some_and(|at| at.elapsed() < RESTART_NOTE)
         {
             crate::link_log::debug("link: the host restarted the cart; telling the player");
             self.app.link_restarted();
@@ -3217,7 +3757,11 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
         crate::link_log::debug(format!(
             "link: attached to {:?} ({} player={client_id} rom={})",
             game.name,
-            if self.cable_link() { "cable" } else { "netpacket" },
+            if self.cable_link() {
+                "cable"
+            } else {
+                "netpacket"
+            },
             crate::rom_id::digest_hex(&game.rom)
         ));
     }
@@ -3341,9 +3885,7 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             if self.cross_noted != Some(start.rom) {
                 self.cross_noted = None;
             }
-            let agrees = self
-                .current_game()
-                .is_some_and(|own| own.agrees(&start));
+            let agrees = self.current_game().is_some_and(|own| own.agrees(&start));
             self.peer_game = Some(start.clone());
             self.app.set_peer_game(Some(start.clone()));
             // Answer with our own cart: the other side may have joined after
@@ -3356,7 +3898,10 @@ fn run_marker_text(cart: Option<&str>, linked: bool) -> Option<String> {
             }
             crate::link_log::debug(format!(
                 "link: peer plays {:?} platform={} core={} rom={} agrees={agrees}",
-                start.name, start.platform, start.core, crate::rom_id::digest_hex(&start.rom)
+                start.name,
+                start.platform,
+                start.core,
+                crate::rom_id::digest_hex(&start.rom)
             ));
         } else if crate::cable::is_ping(frame) {
             if let Some(wire) = self.link_wire.as_mut() {
@@ -3586,6 +4131,14 @@ fn device_btn(device: slot_store::Device) -> Btn {
     }
 }
 
+/// Map a backend source onto the stable controller identity stored in profiles.
+fn controller_id(source: &SourceId) -> ControllerId {
+    match source {
+        SourceId::Builtin => ControllerId::builtin(),
+        SourceId::External(key) => ControllerId::external(key.clone()),
+    }
+}
+
 /// Match a custom shortcut binding for a freshly pressed physical button.  The
 /// caller suppresses MENU's quick menu when the binding owns that press.
 fn custom_shortcut(
@@ -3628,6 +4181,7 @@ fn custom_shortcut(
             Shortcut::ShaderBack => Action::ShaderPrev,
             Shortcut::FastForward => Action::FfStart,
             Shortcut::Rewind => Action::RewindStart,
+            Shortcut::Screenshot => Action::Screenshot,
         })
     })
 }
@@ -3720,10 +4274,7 @@ mod tests {
             custom_shortcut(&keys, Btn::R1, false, false, &[Btn::L1]),
             Some(Action::SaveState)
         );
-        assert_eq!(
-            custom_shortcut(&keys, Btn::R1, false, false, &[]),
-            None
-        );
+        assert_eq!(custom_shortcut(&keys, Btn::R1, false, false, &[]), None);
     }
 
     #[test]
@@ -3733,10 +4284,7 @@ mod tests {
             Shortcut::SaveState,
             Binding::with(Modifier::Menu, Device::X),
         );
-        keys.set(
-            Shortcut::FastForward,
-            Binding::plain(Device::X),
-        );
+        keys.set(Shortcut::FastForward, Binding::plain(Device::X));
         assert_eq!(
             custom_shortcut(&keys, Btn::X, false, true, &[]),
             Some(Action::SaveState)
@@ -3745,7 +4293,12 @@ mod tests {
             custom_shortcut(&keys, Btn::X, false, false, &[]),
             Some(Action::FfStart)
         );
-        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+        // SELECT+X is the factory screenshot chord, so a MENU+X or plain X row
+        // must not steal it.
+        assert_eq!(
+            custom_shortcut(&keys, Btn::X, true, false, &[]),
+            Some(Action::Screenshot)
+        );
     }
 }
 
@@ -3809,8 +4362,7 @@ mod replay_tests {
         let mut inner = LoopbackLink::default();
         inner.send(NETPACKET_RELIABLE, b"live-1");
         inner.send(NETPACKET_RELIABLE, b"live-2");
-        let mut link =
-            ReplayLink::new(vec![b"hello".to_vec(), b"ready".to_vec()], Box::new(inner));
+        let mut link = ReplayLink::new(vec![b"hello".to_vec(), b"ready".to_vec()], Box::new(inner));
         assert_eq!(link.try_recv().as_deref(), Some(&b"hello"[..]));
         assert_eq!(link.try_recv().as_deref(), Some(&b"ready"[..]));
         assert_eq!(link.try_recv().as_deref(), Some(&b"live-1"[..]));

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use libloading::Library;
 
 use crate::core::{
-    AvInfo, ButtonMask, CoreError, MemoryRegion, RetroCore, GBA_H, GBA_W, MAX_FRAME_H,
+    AvInfo, ButtonMask, CoreError, MemoryRegion, RetroCore, Stick, GBA_H, GBA_W, MAX_FRAME_H,
     MAX_FRAME_W,
 };
 use crate::ffi::*;
@@ -38,6 +38,8 @@ struct Host {
     /// One mask per libretro controller port.  The Famicom can be four pads
     /// (Four Score / Famicom 4-player adapter), so ports 2 and 3 are real.
     inputs: [u16; 4],
+    /// One analog stick per libretro port, in `-32768..=32767` units.
+    sticks: [Stick; 4],
     /// Bit `n` is set once the core has asked for port `n`; a diagnostic for
     /// "did the Four Score ports actually get polled?".
     polled_ports: u8,
@@ -514,13 +516,25 @@ unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn input_poll() {}
 
-unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
-    if device != DEVICE_JOYPAD {
-        return 0;
-    }
+unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
     with_host(|h| {
         if (port as usize) < 4 {
             h.polled_ports |= 1 << port;
+        }
+        if device == DEVICE_ANALOG {
+            let Some(stick) = h.sticks.get(port as usize) else {
+                return 0;
+            };
+            return match (index, id) {
+                (0, ANALOG_X) => stick.x,
+                (0, ANALOG_Y) => stick.y,
+                (1, ANALOG_X) => stick.rx,
+                (1, ANALOG_Y) => stick.ry,
+                _ => 0,
+            };
+        }
+        if device != DEVICE_JOYPAD {
+            return 0;
         }
         let Some(&input) = h.inputs.get(port as usize) else {
             return 0;
@@ -717,6 +731,7 @@ impl LibretroCore {
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
             inputs: [0; 4],
+            sticks: [Stick::ZERO; 4],
             polled_ports: 0,
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
@@ -940,10 +955,15 @@ impl RetroCore for LibretroCore {
     }
 
     fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
+        self.run_frame_analog(pads, [Stick::ZERO; 4]);
+    }
+
+    fn run_frame_analog(&mut self, pads: [ButtonMask; 4], sticks: [Stick; 4]) {
         if !self.loaded {
             return;
         }
         self.host.inputs = pads.map(|pad| pad.0);
+        self.host.sticks = sticks;
         let _a = Active::bind(&mut self.host);
         unsafe { (self.api.run)() };
     }
@@ -1156,6 +1176,7 @@ mod tests {
             format: PixelFormat::Xrgb8888,
             audio: Vec::new(),
             inputs: [0; 4],
+            sticks: [Stick::ZERO; 4],
             polled_ports: 0,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -2048,6 +2069,38 @@ mod tests {
             0,
             "a fifth pad must stay silent"
         );
+    }
+
+    #[test]
+    fn input_state_answers_analog_sticks_on_their_own_port() {
+        let mut host = host_with(HashMap::new(), false);
+        host.sticks = [
+            Stick {
+                x: -1200,
+                y: 1400,
+                rx: 500,
+                ry: -600,
+            },
+            Stick {
+                x: 30000,
+                y: -30000,
+                rx: -20000,
+                ry: 21000,
+            },
+            Stick::ZERO,
+            Stick::ZERO,
+        ];
+        let _active = Active::bind(&mut host);
+
+        let axis = |port, index, id| unsafe { input_state(port, DEVICE_ANALOG, index, id) };
+        assert_eq!(axis(0, 0, ANALOG_X), -1200);
+        assert_eq!(axis(0, 0, ANALOG_Y), 1400);
+        assert_eq!(axis(0, 1, ANALOG_X), 500);
+        assert_eq!(axis(0, 1, ANALOG_Y), -600);
+        assert_eq!(axis(1, 0, ANALOG_X), 30000);
+        assert_eq!(axis(1, 1, ANALOG_Y), 21000);
+        assert_eq!(axis(2, 0, ANALOG_X), 0);
+        assert_eq!(axis(4, 0, ANALOG_X), 0, "a fifth analog port stays silent");
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod fronts;
 mod config;
 mod core;
 pub mod core_options;
+pub mod controllers;
 pub mod dpad_guard;
 pub mod gb;
 mod gb_palette;
@@ -39,6 +40,10 @@ pub use cart_model::CartModel;
 pub use config::{move_config, CONFIG_DIR};
 pub use core_options::{
     fc_no_sprite_limit, set_fc_no_sprite_limit, FC_NO_SPRITE_LIMIT_KEY, FILE_REL as CORE_OPTIONS_FILE,
+};
+pub use controllers::{
+    AssignError, ControllerId, ControllerProfile, ControllerRegistry, PlayerSlot, BUILTIN_ID,
+    CONTROLLERS_DIR,
 };
 pub use core::{
     available_options, core_for, core_for_platform, read_selected_cores, tray_alt,

@@ -1,8 +1,10 @@
-//! Path safety for the save-file endpoints.
+//! Path safety for the file-serving endpoints.
 //!
-//! Only relative paths below `States/` or `Saves/` are accepted.  Absolute
-//! paths, `.`/`..` segments, backslashes, NUL bytes and anything that escapes
-//! the card root through a symlink are rejected before a file is opened.
+//! Only relative paths below an allow-listed root are accepted: save states and
+//! battery saves for the save endpoints, `Screenshots/` for the picture
+//! endpoints.  Absolute paths, `.`/`..` segments, backslashes, NUL bytes and
+//! anything that escapes the card root through a symlink are rejected before a
+//! file is opened.
 
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -10,6 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const EXTENSIONS: [&str; 4] = ["state", "png", "sav", "srm"];
 const ROOTS: [&str; 2] = ["States", "Saves"];
+/// Screenshot endpoints have their own root: keeping them out of [`ROOTS`] is
+/// what stops `/api/saves` and `/api/file` from quietly accepting pictures.
+const SHOT_ROOTS: [&str; 1] = [crate::shot::DIR];
+const SHOT_EXTENSIONS: [&str; 1] = ["png"];
 const MAX_PATH_BYTES: usize = 1024;
 
 #[derive(Debug, Clone)]
@@ -84,6 +90,15 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 /// Validate a raw `path` query value and return its segments.
 pub fn validate(raw: &str) -> Result<SafePath, PathReject> {
+    validate_under(raw, &ROOTS, &EXTENSIONS)
+}
+
+/// Validate a screenshot path: `Screenshots/**/*.png` only.
+pub fn validate_shot(raw: &str) -> Result<SafePath, PathReject> {
+    validate_under(raw, &SHOT_ROOTS, &SHOT_EXTENSIONS)
+}
+
+fn validate_under(raw: &str, roots: &[&str], extensions: &[&str]) -> Result<SafePath, PathReject> {
     if raw.is_empty() {
         return Err(PathReject::new(400, "缺少 path 参数"));
     }
@@ -113,17 +128,20 @@ pub fn validate(raw: &str) -> Result<SafePath, PathReject> {
         segments.push(segment.to_string());
     }
     let first = segments.first().map(String::as_str).unwrap_or("");
-    if !ROOTS.contains(&first) {
-        return Err(PathReject::new(403, "只允许访问 States/ 与 Saves/ 下的存档文件"));
+    if !roots.contains(&first) {
+        return Err(PathReject::new(
+            403,
+            format!("只允许访问 {} 下的文件", roots.join(" / ")),
+        ));
     }
     if segments.len() < 2 {
         return Err(PathReject::new(400, "路径缺少文件名"));
     }
     let extension = extension_of(segments.last().map(String::as_str).unwrap_or(""));
-    if !EXTENSIONS.contains(&extension.as_str()) {
+    if !extensions.contains(&extension.as_str()) {
         return Err(PathReject::new(
             400,
-            format!("不允许的文件类型（仅支持 {}）", EXTENSIONS.join(" / ")),
+            format!("不允许的文件类型（仅支持 {}）", extensions.join(" / ")),
         ));
     }
     let rel = segments.join("/");

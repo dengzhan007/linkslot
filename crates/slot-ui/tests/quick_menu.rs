@@ -86,7 +86,7 @@ fn the_fast_forward_row_offers_off_and_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
-        ["画面", "主界面", "游戏", "按键与快捷键", "网络", "系统"]
+        ["画面", "主界面", "游戏", "按键与手柄", "网络", "系统"]
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
@@ -132,7 +132,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
-        ["快捷键一览", "快捷键映射", "按键映射", "连发按键"]
+        ["手柄管理", "内置手柄快捷键", "内置手柄快捷键映射", "连发按键"]
     );
     assert_eq!(
         QuickRow::SYSTEM_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -187,7 +187,6 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Game,
             QuickRow::SaveSettings,
             QuickRow::Turbo,
-            QuickRow::ButtonLayout,
             QuickRow::ButtonSettings,
             QuickRow::SystemSettings,
             QuickRow::Shortcuts,
@@ -205,6 +204,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Masks,
             QuickRow::Theme,
             QuickRow::Bluetooth,
+            QuickRow::Controllers,
         ]
     );
     let pages = [
@@ -291,7 +291,7 @@ fn the_pages_partition_the_rows_without_overlap() {
 }
 
 #[test]
-fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
+fn the_shortcut_map_page_hangs_every_shortcut_off_the_main_menu() {
     assert_eq!(
         QuickRow::SHORTCUTS.len(),
         Shortcut::ALL.len() + 1,
@@ -313,6 +313,7 @@ fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
             "上一个着色器",
             "按住快进",
             "按住倒带",
+            "截图",
             "重置快捷键",
         ]
     );
@@ -578,6 +579,7 @@ fn the_values_read_as_the_menu_prints_them() {
             "选择",
             "中文",
             "English",
+            "P1–P4",
         ]
     );
     assert_eq!(QuickValue::flag(true), QuickValue::On);

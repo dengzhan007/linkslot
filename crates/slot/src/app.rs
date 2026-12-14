@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -10,9 +10,9 @@ use slot_input::{Action, Btn, MUTE_CHORD_MS};
 use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
-    format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding, CarouselAction, CarouselKeys,
-    Cart, CartModel, Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier,
-    Platform, Recent,
+    format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding,
+    CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry, Controls,
+    Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot, Recent,
     ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
@@ -2203,6 +2203,34 @@ pub struct BtUi {
     pub route_failed_for: Option<String>,
 }
 
+/// Which 手柄 page is on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControllerPage {
+    /// 内置手柄 plus every saved external profile.
+    List,
+    /// 未分配 / P1–P4 / 按键映射 for one saved external controller.
+    Assign(ControllerId),
+}
+
+/// The full-screen 手柄 settings page, shown as an overlay while the quick menu
+/// stays underneath (the same pattern as the Bluetooth and Wi-Fi pages, so the
+/// game stays paused and B returns to 设置).
+pub struct ControllersUi {
+    pub page: ControllerPage,
+    pub selected: usize,
+    pub offset: usize,
+    /// A result line ("已保存") or the reason a slot refused the assignment.
+    pub note: Option<String>,
+}
+
+/// Where a per-controller mapping page was opened from: the normal
+/// `按键与快捷键` stack, or the 手柄 overlay.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ControlOrigin {
+    Settings,
+    Controllers,
+}
+
 /// 对一条已保存网络的三种操作，和面板上的弹窗一一对应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WifiManage {
@@ -2393,6 +2421,28 @@ pub struct App {
     phase: Phase,
     pub wifi_ui: Option<WifiUi>,
     pub bt_ui: Option<BtUi>,
+    pub controllers_ui: Option<ControllersUi>,
+    /// The settings UI's own copy of the saved controller profiles.  Loaded
+    /// lazily from the card; the session keeps its own registry so the two
+    /// cannot fight over a hot-plug profile.
+    controllers: Option<ControllerRegistry>,
+    /// Set whenever this UI writes a profile or an assignment; the session
+    /// takes it once and reloads its ControllerRegistry.
+    controllers_reload: bool,
+    /// External pads the input layer reports as live.  Used only for the
+    /// settings list badge; the session remains the routing authority.
+    connected_controllers: BTreeSet<ControllerId>,
+    /// Which profile the 按键映射 pages edit.  `None` is the pre-controller
+    /// path, which still lands on the built-in profile before saving.
+    control_target: Option<ControllerId>,
+    /// The profile's 肩键布局 while its mapping pages are open.  `None` keeps
+    /// the old single global `state.button_layout` path.
+    control_layout: Option<slot_store::ButtonLayout>,
+    /// Where the mapping stack was opened from, so B stops at the right page.
+    control_origin: ControlOrigin,
+    /// The 手柄 overlay a mapping page was opened from, restored on the way
+    /// back (the overlay is removed from screen while the quick menu maps).
+    controllers_return: Option<ControllersUi>,
     /// Reopen handle for the deferred ALSA sink; used after a Bluetooth route
     /// change has rewritten `.asoundrc`.
     audio_control: Option<crate::audio::AudioControl>,
@@ -2695,6 +2745,7 @@ pub struct App {
     undo_face: Option<TexId>,
     clock_faces: Option<(TexId, TexId)>,
     quick_menu_faces: Option<QuickMenuFaces>,
+    quick_title_override: Option<(TexId, u32, u32)>,
     /// Faces for the chords drawn on the mapping rows.
     quick_chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
     /// 机种 names for the 按键映射 page's chip: default first, then
@@ -3447,6 +3498,47 @@ pub struct ServiceFaces {
     pub page: Option<(TexId, u32, u32)>,
 }
 
+/// Controller names like "Xbox Wireless Controller" are wider than the mapping
+/// page header can hold.  Keep the distinctive part, not a blind truncation.
+fn short_controller_title_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "xbox wireless controller" | "xbox controller" => "Xbox",
+        "dualsense wireless controller" | "dualsense" => "DualSense",
+        "dualshock 4" | "dualshock4" => "DualShock 4",
+        "switch pro controller" | "nintendo switch pro controller" => "Switch Pro",
+        "pro controller" => "Pro",
+        "wireless controller" => "Wireless",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+
+    let suffixes = [
+        " wireless controller",
+        " wireless gamepad",
+        " controller",
+        " gamepad",
+    ];
+    let mut base = trimmed;
+    for suffix in suffixes {
+        if lower.ends_with(suffix) {
+            base = trimmed[..trimmed.len() - suffix.len()].trim_end();
+            break;
+        }
+    }
+    if base.is_empty() {
+        base = trimmed;
+    }
+    let mut short: String = base.chars().take(16).collect();
+    if base.chars().count() > 16 {
+        short.push('…');
+    }
+    short
+}
+
 impl App {
     pub fn new(carts: Vec<Cart>) -> Self {
         let folder_catalog = FolderCatalog::build_from_paths(&carts);
@@ -3508,6 +3600,14 @@ impl App {
             phase: Phase::Shelf,
             wifi_ui: None,
             bt_ui: None,
+            controllers_ui: None,
+            controllers: None,
+            controllers_reload: false,
+            connected_controllers: BTreeSet::new(),
+            control_target: None,
+            control_layout: None,
+            control_origin: ControlOrigin::Settings,
+            controllers_return: None,
             audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
@@ -3714,6 +3814,7 @@ impl App {
             undo_face: None,
             clock_faces: None,
             quick_menu_faces: None,
+            quick_title_override: None,
             quick_chord_values: Vec::new(),
             quick_platform_faces: Vec::new(),
             quick_clock_faces: None,
@@ -4069,12 +4170,15 @@ impl App {
         if root.join("linkSlot/Config/carousel.txt").is_file() {
             app.carousel = slot_store::read_carousel(root);
         }
-        if root.join("linkSlot/Config/shortcuts.txt").is_file() {
-            app.shortcuts = slot_store::read_shortcuts(root);
-        }
-        if root.join("linkSlot/Config/controls.txt").is_file() {
-            app.controls = slot_store::read_controls(root);
-        }
+        // The per-controller profiles are the live source now; loading the
+        // registry here also migrates the old global controls/shortcuts into
+        // the built-in profile on first boot of this version.  The settings UI
+        // edits the built-in profile's copy, and the legacy global files are
+        // still kept in step as a downgrade fallback.
+        let controllers = ControllerRegistry::load(root);
+        app.controls = controllers.builtin().controls;
+        app.shortcuts = controllers.builtin().shortcuts;
+        app.controllers = Some(controllers);
         app.restock_recents();
         app.restock_favorites();
         crate::boot_time::mark("restock");
@@ -6547,6 +6651,27 @@ impl App {
         std::mem::take(&mut self.controls_reload)
     }
 
+    /// True on exactly one frame after the settings UI wrote a controller
+    /// profile or an assignment.  The session should reload its
+    /// ControllerRegistry (controls, shortcuts, layout and player slots) when
+    /// this returns true, then forget it until the next write.
+    pub fn take_controllers_reload(&mut self) -> bool {
+        std::mem::take(&mut self.controllers_reload)
+    }
+
+    /// The input layer reports a hot-plug transition.  The controller list uses
+    /// this only for its 已连接 / 已保存 badge.
+    pub fn set_controller_connected(&mut self, id: &ControllerId, connected: bool) {
+        if id.is_builtin() {
+            return;
+        }
+        if connected {
+            self.connected_controllers.insert(id.clone());
+        } else {
+            self.connected_controllers.remove(id);
+        }
+    }
+
     fn control_row(row: QuickRow) -> Option<GameButton> {
         match row {
             QuickRow::ControlUp => Some(GameButton::Up),
@@ -6617,6 +6742,7 @@ impl App {
             QuickRow::ShortcutShaderBack => Some(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => Some(Shortcut::FastForward),
             QuickRow::ShortcutRewind => Some(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => Some(Shortcut::Screenshot),
             _ => None,
         }
     }
@@ -6683,14 +6809,9 @@ impl App {
             .into_iter()
             .any(|other| other != shortcut && self.shortcuts.get(other) == binding);
         self.shortcuts.set(shortcut, binding);
-        self.shortcut_reload = true;
+        self.save_builtin_shortcuts();
         if duplicate {
             self.hud.toast(Toast::Duplicate, self.now());
-        }
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_shortcuts(root, &self.shortcuts) {
-                eprintln!("slot: shortcut keys: {error}");
-            }
         }
     }
 
@@ -6820,12 +6941,7 @@ impl App {
             self.controls.seed_platform(platform);
         }
         self.controls.set_game_for(platform, button, Some(binding));
-        self.controls_reload = true;
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_controls(root, &self.controls) {
-                eprintln!("slot: control bindings: {error}");
-            }
-        }
+        self.save_target_controls();
         if duplicate {
             self.hud.toast(Toast::Duplicate, self.now());
         }
@@ -6953,12 +7069,7 @@ impl App {
 
     fn set_shortcut(&mut self, shortcut: Shortcut, binding: Option<Binding>) {
         self.shortcuts.set(shortcut, binding);
-        self.shortcut_reload = true;
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_shortcuts(root, &self.shortcuts) {
-                eprintln!("slot: shortcut keys: {error}");
-            }
-        }
+        self.save_builtin_shortcuts();
     }
 
     /// 「恢复默认按键」: the machine page drops its override and follows the
@@ -6974,25 +7085,426 @@ impl App {
                 }
             }
         }
-        self.controls_reload = true;
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_controls(root, &self.controls) {
-                eprintln!("slot: control bindings: {error}");
-            }
-        }
+        self.save_target_controls();
         self.hud.toast(Toast::ControlsReset, self.now());
     }
 
     /// 「重置快捷键」: every shortcut back to the factory chord.
     fn reset_shortcuts(&mut self) {
         self.shortcuts = slot_store::ShortcutKeys::default();
-        self.shortcut_reload = true;
-        if let Some(root) = &self.root {
-            if let Err(error) = slot_store::write_shortcuts(root, &self.shortcuts) {
+        self.save_builtin_shortcuts();
+        self.hud.toast(Toast::ShortcutsReset, self.now());
+    }
+
+    /// The profile the 按键映射 pages write to.  The old single-profile path
+    /// still exists in tests and callers: it lands on the built-in profile.
+    fn control_profile_id(&self) -> ControllerId {
+        self.control_target
+            .clone()
+            .unwrap_or_else(ControllerId::builtin)
+    }
+
+    /// Load the settings UI's registry on first use.  Returns false when there
+    /// is no card (unit tests build an App without a root), in which case the
+    /// UI still works on its in-memory buffer but nothing reaches a file.
+    fn ensure_controllers(&mut self) -> bool {
+        if self.controllers.is_none() {
+            if let Some(root) = self.root.clone() {
+                self.controllers = Some(ControllerRegistry::load(&root));
+            }
+        }
+        self.controllers.is_some()
+    }
+
+    /// Write the edited Controls to the selected profile (and, for the built-in
+    /// pad only, also to the legacy global file so a downgrade still finds it).
+    fn save_target_controls(&mut self) {
+        let id = self.control_profile_id();
+        let controls = self.controls;
+        let mut profile_saved = false;
+        if self.root.is_some() && self.ensure_controllers() {
+            if let Some(registry) = self.controllers.as_mut() {
+                if registry.get(&id).is_some() {
+                    match registry.save_controls(&id, controls) {
+                        Ok(()) => profile_saved = true,
+                        Err(error) => eprintln!("slot: controller controls ({id}): {error}"),
+                    }
+                }
+            }
+        }
+        if id.is_builtin() {
+            if let Some(root) = self.root.as_deref() {
+                if let Err(error) = slot_store::write_controls(root, &controls) {
+                    eprintln!("slot: control bindings: {error}");
+                }
+            }
+            // Kept for the session's old reload path; the registry signal below
+            // is what the controller-aware input layer consumes.
+            self.controls_reload = true;
+        }
+        if profile_saved {
+            self.controllers_reload = true;
+        }
+    }
+
+    /// Write one profile's 肩键布局.  The built-in pad also keeps the old
+    /// `state.button_layout` (the 连发 page reads it), external pads never
+    /// touch the built-in state.
+    fn save_target_layout(&mut self, layout: slot_store::ButtonLayout) {
+        let id = self.control_profile_id();
+        if self.control_layout.is_some() {
+            self.control_layout = Some(layout);
+        }
+        let mut profile_saved = false;
+        if self.root.is_some() && self.ensure_controllers() {
+            if let Some(registry) = self.controllers.as_mut() {
+                if registry.get(&id).is_some() {
+                    match registry.save_layout(&id, layout) {
+                        Ok(()) => profile_saved = true,
+                        Err(error) => eprintln!("slot: controller layout ({id}): {error}"),
+                    }
+                }
+            }
+        }
+        if id.is_builtin() {
+            self.state.button_layout = layout;
+            if layout.uses_xy() {
+                self.state.turbo_platform.clear();
+            }
+            self.persist();
+            self.controls_reload = true;
+        }
+        if profile_saved {
+            self.controllers_reload = true;
+        }
+    }
+
+    /// The global 快捷键映射 page edits the built-in pad's profile; the legacy
+    /// global file stays in step as the downgrade fallback.
+    fn save_builtin_shortcuts(&mut self) {
+        let keys = self.shortcuts;
+        let id = ControllerId::builtin();
+        let mut profile_saved = false;
+        if self.root.is_some() && self.ensure_controllers() {
+            if let Some(registry) = self.controllers.as_mut() {
+                if registry.get(&id).is_some() {
+                    match registry.save_shortcuts(&id, keys) {
+                        Ok(()) => profile_saved = true,
+                        Err(error) => eprintln!("slot: controller shortcuts ({id}): {error}"),
+                    }
+                }
+            }
+        }
+        if let Some(root) = self.root.as_deref() {
+            if let Err(error) = slot_store::write_shortcuts(root, &keys) {
                 eprintln!("slot: shortcut keys: {error}");
             }
         }
-        self.hud.toast(Toast::ShortcutsReset, self.now());
+        self.shortcut_reload = true;
+        if profile_saved {
+            self.controllers_reload = true;
+        }
+    }
+
+    /// 设置 → 手柄: open the controller list as an overlay over the
+    /// current quick-menu page.
+    fn open_controllers(&mut self) {
+        // Re-read the profiles on every visit: the input layer may have created
+        // a profile for a pad that was plugged in while the menu was closed.
+        if let Some(root) = self.root.clone() {
+            self.controllers = Some(ControllerRegistry::load(&root));
+        } else {
+            self.ensure_controllers();
+        }
+        self.control_origin = ControlOrigin::Settings;
+        self.controllers_return = None;
+        self.controllers_ui = Some(ControllersUi {
+            page: ControllerPage::List,
+            selected: 0,
+            offset: 0,
+            note: Some(
+                slot_i18n::t(self.language, "device.quick.controllers.hint").to_string(),
+            ),
+        });
+    }
+
+    /// The list order: 内置手柄 first, then every saved external profile in
+    /// registry order.  Kept in step with
+    /// [`slot_ui::controllers_page::controller_list_rows_for`].
+    fn controller_ids(&self) -> Vec<ControllerId> {
+        let mut ids = vec![ControllerId::builtin()];
+        if let Some(registry) = &self.controllers {
+            ids.extend(registry.external().map(|profile| profile.id.clone()));
+        }
+        ids
+    }
+
+    /// The face model the frontend rasterises.  `None` when the page is not up.
+    pub fn controller_panel_model(
+        &self,
+    ) -> Option<slot_ui::controllers_page::ControllerPanelModel> {
+        use slot_ui::controllers_page::{
+            controller_list_rows_for, controller_slot_choices_for, ControllerPanelModel,
+            ControllerRow,
+        };
+        let ui = self.controllers_ui.as_ref()?;
+        let lang = self.language;
+        match &ui.page {
+            ControllerPage::List => {
+                let mut rows = match &self.controllers {
+                    Some(registry) => controller_list_rows_for(registry, lang),
+                    None => vec![ControllerRow {
+                        name: slot_i18n::t(lang, "device.quick.controllers.builtin_name")
+                            .to_string(),
+                        identity: ControllerId::builtin().as_str().to_string(),
+                        slot: slot_i18n::t(lang, "device.quick.controllers.slot_fixed_p1")
+                            .to_string(),
+                        status: slot_i18n::t(lang, "device.quick.controllers.connected")
+                            .to_string(),
+                        builtin: true,
+                    }],
+                };
+                let connected = slot_i18n::t(lang, "device.quick.controllers.connected");
+                let saved = slot_i18n::t(lang, "device.quick.controllers.saved");
+                for row in rows.iter_mut().skip(1) {
+                    let id = ControllerId::external(row.identity.clone());
+                    row.status = if self.connected_controllers.contains(&id) {
+                        connected.to_string()
+                    } else {
+                        saved.to_string()
+                    };
+                }
+                let selected = ui.selected.min(rows.len().saturating_sub(1));
+                let offset = ui.offset.min(rows.len().saturating_sub(1));
+                Some(ControllerPanelModel::List {
+                    rows,
+                    selected,
+                    offset,
+                    note: ui.note.clone(),
+                })
+            }
+            ControllerPage::Assign(id) => {
+                let registry = self.controllers.as_ref()?;
+                let profile = registry.get(id)?;
+                let title = if id.is_builtin() {
+                    slot_i18n::t(lang, "device.quick.controllers.builtin_name").to_string()
+                } else {
+                    profile.name.clone()
+                };
+                Some(ControllerPanelModel::Assign {
+                    title,
+                    identity: id.as_str().to_string(),
+                    options: controller_slot_choices_for(registry, id, lang),
+                    selected: ui.selected,
+                    note: ui.note.clone(),
+                })
+            }
+        }
+    }
+
+    fn controllers_input(&mut self, action: Action) {
+        match self.controllers_ui.as_ref().map(|ui| ui.page.clone()) {
+            Some(ControllerPage::List) => self.controllers_list_input(action),
+            Some(ControllerPage::Assign(id)) => self.controllers_assign_input(&id, action),
+            None => {}
+        }
+    }
+
+    fn controllers_list_input(&mut self, action: Action) {
+        let ids = self.controller_ids();
+        let count = ids.len();
+        match action {
+            Action::GbaDown(Btn::Up) if count > 0 => {
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.selected = (ui.selected + count - 1) % count;
+                    ui.note = None;
+                }
+                self.controllers_list_scroll();
+            }
+            Action::GbaDown(Btn::Down) if count > 0 => {
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.selected = (ui.selected + 1) % count;
+                    ui.note = None;
+                }
+                self.controllers_list_scroll();
+            }
+            Action::GbaDown(Btn::A) => {
+                let Some(ui) = self.controllers_ui.as_ref() else {
+                    return;
+                };
+                let Some(id) = ids.get(ui.selected.min(count.saturating_sub(1))).cloned() else {
+                    return;
+                };
+                if id.is_builtin() {
+                    // The built-in pad's P1 is fixed; the only thing to change
+                    // is its own button map.
+                    self.begin_controller_mapping(id, ControlOrigin::Controllers);
+                } else if let Some(ui) = &mut self.controllers_ui {
+                    ui.page = ControllerPage::Assign(id);
+                    ui.selected = 0;
+                    ui.offset = 0;
+                    ui.note = None;
+                }
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.controllers_ui = None;
+                self.controllers_return = None;
+                self.control_origin = ControlOrigin::Settings;
+            }
+            _ => {}
+        }
+    }
+
+    fn controllers_list_scroll(&mut self) {
+        let visible = slot_ui::controllers_page::controller_list_rows();
+        if let Some(ui) = &mut self.controllers_ui {
+            if ui.selected < ui.offset {
+                ui.offset = ui.selected;
+            } else if ui.selected >= ui.offset + visible {
+                ui.offset = ui.selected + 1 - visible;
+            }
+        }
+    }
+
+    fn controllers_assign_input(&mut self, id: &ControllerId, action: Action) {
+        let Some(registry) = self.controllers.as_ref() else {
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                self.controllers_back_to_list(id);
+            }
+            return;
+        };
+        let option_count =
+            slot_ui::controllers_page::controller_slot_choices_for(registry, id, self.language)
+                .len();
+        let count = option_count + 1;
+        match action {
+            Action::GbaDown(Btn::Up) if count > 0 => {
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.selected = (ui.selected + count - 1) % count;
+                    ui.note = None;
+                }
+            }
+            Action::GbaDown(Btn::Down) if count > 0 => {
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.selected = (ui.selected + 1) % count;
+                    ui.note = None;
+                }
+            }
+            Action::GbaDown(Btn::A) => {
+                let selected = self.controllers_ui.as_ref().map_or(0, |ui| ui.selected);
+                if selected >= option_count {
+                    // 按键映射: step into the shared mapping pages, scoped to
+                    // this profile.
+                    self.begin_controller_mapping(id.clone(), ControlOrigin::Controllers);
+                } else {
+                    self.assign_controller_slot(id, selected);
+                }
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu => self.controllers_back_to_list(id),
+            _ => {}
+        }
+    }
+
+    /// Apply one of the 未分配/P1–P4 rows.  A slot another external reserves is
+    /// refused with the occupant's name; the model already greys those rows,
+    /// so this is the belt-and-braces path.
+    fn assign_controller_slot(&mut self, id: &ControllerId, option: usize) {
+        const SLOTS: [PlayerSlot; 5] = [
+            PlayerSlot::None,
+            PlayerSlot::P1,
+            PlayerSlot::P2,
+            PlayerSlot::P3,
+            PlayerSlot::P4,
+        ];
+        let Some(slot) = SLOTS.get(option).copied() else {
+            return;
+        };
+        let lang = self.language;
+        let Some(registry) = self.controllers.as_mut() else {
+            return;
+        };
+        if registry.can_assign(id, slot).is_err() {
+            let choices =
+                slot_ui::controllers_page::controller_slot_choices_for(registry, id, lang);
+            let detail = choices
+                .get(option)
+                .map(|choice| choice.detail.clone())
+                .unwrap_or_default();
+            if let Some(ui) = &mut self.controllers_ui {
+                ui.note = Some(detail);
+            }
+            return;
+        }
+        match registry.assign(id, slot) {
+            Ok(()) => {
+                self.controllers_reload = true;
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.note = Some(
+                        slot_i18n::t(lang, "device.quick.controllers.saved").to_string(),
+                    );
+                }
+            }
+            Err(error) => {
+                if let Some(ui) = &mut self.controllers_ui {
+                    ui.note = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn controllers_back_to_list(&mut self, id: &ControllerId) {
+        let selected = self
+            .controller_ids()
+            .iter()
+            .position(|other| other == id)
+            .unwrap_or(0);
+        self.controllers_ui = Some(ControllersUi {
+            page: ControllerPage::List,
+            selected,
+            offset: selected.saturating_sub(1),
+            note: None,
+        });
+        self.controllers_list_scroll();
+    }
+
+    /// Open the shared 机种 → mapping pages for one profile.  The overlay (if
+    /// any) steps aside; B puts it back.
+    fn begin_controller_mapping(&mut self, id: ControllerId, origin: ControlOrigin) {
+        self.ensure_controllers();
+        if let Some(registry) = &self.controllers {
+            if let Some(profile) = registry.get(&id) {
+                self.controls = profile.controls;
+                self.control_layout = Some(profile.layout);
+            }
+        }
+        if origin == ControlOrigin::Controllers {
+            self.controllers_return = self.controllers_ui.take();
+        }
+        self.control_target = Some(id);
+        self.control_origin = origin;
+        self.controls_platform = None;
+        self.phase = Phase::QuickMenu {
+            row: QuickRow::ControlPlatformDefault,
+        };
+    }
+
+    /// B/M from the mapping pages opened by the 手柄 overlay.
+    fn return_from_controller_mapping(&mut self) {
+        self.control_target = None;
+        self.control_layout = None;
+        self.controls_platform = None;
+        self.control_origin = ControlOrigin::Settings;
+        self.controllers_ui = self.controllers_return.take().or_else(|| {
+            Some(ControllersUi {
+                page: ControllerPage::List,
+                selected: 0,
+                offset: 0,
+                note: None,
+            })
+        });
+        self.phase = Phase::QuickMenu {
+            row: QuickRow::Controllers,
+        };
     }
 
     fn toggle_favorite(&mut self) {        let Some((platform, stem)) = self
@@ -7238,6 +7750,7 @@ impl App {
             QuickRow::ShortcutShaderBack => self.shortcut_value(Shortcut::ShaderBack),
             QuickRow::ShortcutFastForward => self.shortcut_value(Shortcut::FastForward),
             QuickRow::ShortcutRewind => self.shortcut_value(Shortcut::Rewind),
+            QuickRow::ShortcutScreenshot => self.shortcut_value(Shortcut::Screenshot),
             QuickRow::ControlUp => self.control_value(GameButton::Up),
             QuickRow::ControlDown => self.control_value(GameButton::Down),
             QuickRow::ControlLeft => self.control_value(GameButton::Left),
@@ -7250,7 +7763,10 @@ impl App {
             QuickRow::ControlR => self.control_value(GameButton::R),
             QuickRow::ControlTurboA => self.control_value(GameButton::TurboA),
             QuickRow::ControlTurboB => self.control_value(GameButton::TurboB),
-            QuickRow::ControlPreset => Some(match self.state.button_layout {
+            QuickRow::ControlPreset => Some(match self
+                .control_layout
+                .unwrap_or(self.state.button_layout)
+            {
                 slot_store::ButtonLayout::Off => QuickValue::Off,
                 slot_store::ButtonLayout::SwapShoulders => QuickValue::SwapShoulders,
                 slot_store::ButtonLayout::XyShoulders => QuickValue::XyShoulders,
@@ -7291,7 +7807,8 @@ impl App {
                 Language::ZhCn => QuickValue::LanguageZh,
                 Language::EnUs => QuickValue::LanguageEn,
             }),
-            QuickRow::ButtonLayout => None,
+            // 手柄: the page opens P1–P4 assignment and per-pad maps.
+            QuickRow::Controllers => Some(QuickValue::Controllers),
             QuickRow::Turbo => Some(QuickValue::flag(
                 !self.state.button_layout.uses_xy() && self.state.any_turbo(),
             )),
@@ -7319,7 +7836,9 @@ impl App {
             | QuickRow::Game | QuickRow::Network | QuickRow::ShelfKeys | QuickRow::ShortcutMap
             | QuickRow::Wifi | QuickRow::Bluetooth | QuickRow::Web | QuickRow::SyncStorage | QuickRow::Shelf
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
-            | QuickRow::Masks | QuickRow::ImportPacks | QuickRow::LibraryRescan => None,
+            | QuickRow::Masks
+            | QuickRow::ImportPacks
+            | QuickRow::LibraryRescan => None,
         }
     }
 
@@ -7329,6 +7848,33 @@ impl App {
 
     pub fn set_quick_menu_faces(&mut self, faces: QuickMenuFaces) {
         self.quick_menu_faces = Some(faces);
+    }
+
+    pub fn set_quick_title_override(&mut self, title: Option<(TexId, u32, u32)>) {
+        self.quick_title_override = title;
+    }
+
+    /// The runtime title for a mapping page scoped to one external controller.
+    /// The built-in mapping page keeps its static title.
+    pub fn controller_mapping_title(&self) -> Option<String> {
+        if let Phase::QuickMenu { row } = self.phase {
+            if !QuickRow::CONTROLS.contains(&row) && !QuickRow::CONTROL_PLATFORMS.contains(&row) {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        let id = self.control_target.as_ref()?;
+        if id.is_builtin() {
+            return None;
+        }
+        let profile = self.controllers.as_ref()?.get(id)?;
+        Some(format!(
+            "{} · {} · {}",
+            short_controller_title_name(&profile.name),
+            profile.player.label(),
+            slot_i18n::t(self.language, "device.quick.controllers.mapping")
+        ))
     }
 
     pub fn set_quick_special_values(
@@ -12123,6 +12669,99 @@ impl App {
             .unwrap_or(slot_i18n::t(lang, "device.app.common.none"))
     }
 
+    /// 设置 → 按键与手柄 → 内置手柄快捷键（也叫「快捷键一览」）。
+    ///
+    /// 行序与文案来自 `slot_ui::navigation::HELP_KEYS`；凡是描述**可改绑定**的
+    /// 行（快捷键表、主界面三行）在这里换成当前生效的键，其余行是硬编码的
+    /// 手势或机种说明，原样使用。页面的行数必须与 `HELP_KEYS` 一致，翻页按它算。
+    fn quick_help_rows(&self) -> Vec<String> {
+        let lang = self.language;
+        slot_ui::navigation::HELP_KEYS
+            .iter()
+            .map(|key| self.quick_help_line(*key, lang))
+            .collect()
+    }
+
+    fn quick_help_line(&self, key: &'static str, lang: Language) -> String {
+        let keys = |shortcut: Shortcut| self.shortcut_text(shortcut);
+        let carousel = |action: CarouselAction| {
+            self.carousel_value(action)
+                .map(|value| value.text(lang))
+                .unwrap_or("—")
+        };
+        match key {
+            "device.quick.help.state_shortcuts" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("save", keys(Shortcut::SaveState)),
+                    ("load", keys(Shortcut::LoadState)),
+                ],
+            ),
+            "device.quick.help.screenshot" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Screenshot))])
+            }
+            "device.quick.help.brightness" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("up", keys(Shortcut::BrightnessUp)),
+                    ("down", keys(Shortcut::BrightnessDown)),
+                ],
+            ),
+            "device.quick.help.blue_light" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("down", keys(Shortcut::BlueLightDown)),
+                    ("up", keys(Shortcut::BlueLightUp)),
+                ],
+            ),
+            "device.quick.help.shader" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("next", keys(Shortcut::ShaderNext)),
+                    ("back", keys(Shortcut::ShaderBack)),
+                ],
+            ),
+            "device.quick.help.colour" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::ColorCorrection))])
+            }
+            "device.quick.help.palette" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("back", keys(Shortcut::PaletteBack)),
+                    ("next", keys(Shortcut::PaletteNext)),
+                ],
+            ),
+            "device.quick.help.fast_forward" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::FastForward))])
+            }
+            "device.quick.help.rewind" => {
+                slot_i18n::t_args(lang, key, &[("keys", keys(Shortcut::Rewind))])
+            }
+            "device.quick.help.shelf_settings" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("prev", carousel(CarouselAction::PreviousShelf)),
+                    ("next", carousel(CarouselAction::NextShelf)),
+                ],
+            ),
+            "device.quick.help.shelf_favorite" => slot_i18n::t_args(
+                lang,
+                key,
+                &[
+                    ("favorite", carousel(CarouselAction::Favorite)),
+                    ("favorites", carousel(CarouselAction::Favorites)),
+                ],
+            ),
+            _ => slot_i18n::t(lang, key).to_string(),
+        }
+    }
+
     /// The in-game shortcut page.  Only controls that act on a running game
     /// are listed, and every remappable row reads the live binding instead of
     /// the factory text in `navigation::HELP`.
@@ -12136,6 +12775,7 @@ impl App {
             slot_i18n::t(lang, "device.app.help.cheats").to_string(),
             slot_i18n::t_args(lang, "device.app.help.state_save", &[("keys", self.shortcut_text(Shortcut::SaveState))]),
             slot_i18n::t_args(lang, "device.app.help.state_load", &[("keys", self.shortcut_text(Shortcut::LoadState))]),
+            slot_i18n::t_args(lang, "device.app.help.screenshot", &[("keys", self.shortcut_text(Shortcut::Screenshot))]),
             slot_i18n::t_args(lang, "device.app.help.rewind", &[("keys", self.shortcut_text(Shortcut::Rewind))]),
             slot_i18n::t_args(
                 lang,
@@ -12182,9 +12822,14 @@ impl App {
         ];
         rows.push(slot_i18n::t(lang, "device.app.help.turbo").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.gb_video").to_string());
+        rows.push(slot_i18n::t(lang, "device.app.help.fc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.sfc_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.md_video").to_string());
         rows.push(slot_i18n::t(lang, "device.app.help.volume").to_string());
+        // 街机的按键是另一套：投币和开始都由面板直接交给核心。
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+            rows.push(slot_i18n::t(lang, "device.app.help.arcade").to_string());
+        }
         rows.push(slot_i18n::t(lang, "device.app.help.chord").to_string());
         rows
     }
@@ -12591,7 +13236,7 @@ impl App {
                 .map_or(crate::achievements::ACHIEVEMENTS.len(), Vec::len)
                 .max(1),
             1 => self.cheat_rows.len().max(1),
-            2 => slot_ui::navigation::help(self.language).len(),
+            2 => slot_ui::navigation::HELP_KEYS.len(),
             3 => self.link_admin().0.len().max(1),
             4 => 2,
             GAME_HELP => self.game_help_rows().len().max(1),
@@ -13205,10 +13850,7 @@ impl App {
             }
             2 => (
                 slot_i18n::t(lang, "device.app.menu.shortcuts").into(),
-                slot_ui::navigation::help(lang)
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                self.quick_help_rows(),
                 index,
             ),
             GAME_HELP => {
@@ -13602,6 +14244,9 @@ impl App {
         if self.bt_ui.is_some() {
             return self.bt_input(action);
         }
+        if self.controllers_ui.is_some() {
+            return self.controllers_input(action);
+        }
         if self.sync_ui.is_some() {
             return self.sync_storage_input(action);
         }
@@ -13973,6 +14618,25 @@ impl App {
                 return;
             }
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                // The 手柄 overlay owns its own mapping stack: B steps back to
+                // the controller page instead of the global 按键与快捷键 parent.
+                if self.control_origin == ControlOrigin::Controllers
+                    && self.controllers_return.is_some()
+                    && (QuickRow::CONTROLS.contains(&row)
+                        || QuickRow::CONTROL_PLATFORMS.contains(&row))
+                {
+                    self.return_from_controller_mapping();
+                    return;
+                }
+                // B out of the 机种 list finishes the controller-scoped mapping
+                // stack opened from 按键与快捷键.
+                if self.control_origin == ControlOrigin::Settings
+                    && QuickRow::CONTROL_PLATFORMS.contains(&row)
+                {
+                    self.control_target = None;
+                    self.control_layout = None;
+                    self.controls_platform = None;
+                }
                 let mut resumed_cabinet = false;
                 self.phase = match row.parent() {
                     Some(row) => Phase::QuickMenu { row },
@@ -15444,6 +16108,7 @@ impl App {
             return;
         }
         match row {
+            QuickRow::Controllers => self.open_controllers(),
             // Handled above: they open the mapping page for their platform.
             QuickRow::ControlPlatformDefault
             | QuickRow::ControlPlatformGba
@@ -15529,7 +16194,6 @@ impl App {
             | QuickRow::Game
             | QuickRow::ShelfKeys
             | QuickRow::ShortcutMap
-            | QuickRow::ButtonLayout
             | QuickRow::ButtonSettings
             | QuickRow::Turbo
             | QuickRow::SystemSettings
@@ -15571,6 +16235,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -18069,6 +18734,16 @@ impl App {
             // state screenshots as covers.
             return;
         }
+        // 肩键布局 belongs to the controller profile being mapped; the built-in
+        // pad also keeps the old global `state.button_layout` for the 连发 page.
+        if row == QuickRow::ControlPreset {
+            let current = self
+                .control_layout
+                .unwrap_or(self.state.button_layout);
+            let next = current.step(right);
+            self.save_target_layout(next);
+            return;
+        }
         let s = &mut self.state;
         match row {
             // The platform rows only open a page; left/right has nothing to
@@ -18198,13 +18873,8 @@ impl App {
             }
             QuickRow::RomTitle => s.show_rom_title = !s.show_rom_title,
             QuickRow::LidTimeout => { let choices=[3,10,30,0]; let i=choices.iter().position(|v|*v==s.lid_minutes).unwrap_or(0); s.lid_minutes=choices[(i+if right {1}else{3})%4]; },
-            QuickRow::ButtonLayout => {}
-            QuickRow::ControlPreset => {
-                s.button_layout = s.button_layout.step(right);
-                if s.button_layout.uses_xy() {
-                    s.turbo_platform.clear();
-                }
-            }
+            // Handled before the state borrow: the layout is per-profile now.
+            QuickRow::ControlPreset => {}
             // 连发现在是子页面里的逐机种开关；这一行只负责打开页面。
             QuickRow::Turbo => return,
             QuickRow::TurboGba
@@ -18266,6 +18936,7 @@ impl App {
             | QuickRow::ShortcutShaderBack
             | QuickRow::ShortcutFastForward
             | QuickRow::ShortcutRewind
+            | QuickRow::ShortcutScreenshot
             | QuickRow::ControlUp
             | QuickRow::ControlDown
             | QuickRow::ControlLeft
@@ -18292,7 +18963,9 @@ impl App {
             | QuickRow::ThemeWeb
             | QuickRow::ThemeWarm
             // Handled above: it writes `linkSlot/Config/language.txt`, not `slot.state`.
-            | QuickRow::Language => return,
+            | QuickRow::Language
+            // 手柄 opens its own overlay; left/right has nothing to change.
+            | QuickRow::Controllers => return,
         }
         self.persist();
     }
@@ -19833,6 +20506,7 @@ impl App {
             Phase::QuickMenu { row } => {
                 QuickMenu {
                     row: *row,
+                    title_override: self.quick_title_override,
                     values: QuickRow::ALL.map(|r| self.quick_value(r)),
                     clock: self.quick_clock_faces,
                     fc_mask_value: self.fc_mask_value,
@@ -20693,7 +21367,22 @@ impl App {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
-        self.draw_flat_shelf_ground(out);
+        // The rack stays on screen underneath the intro, so it must keep the
+        // shelf's own backdrop: with a wallpaper, drawing the flat ground here
+        // made the wall blink out to charcoal for the whole hold.
+        match self.collection_backdrop(kind) {
+            Some(tex) => draw_backdrop_parallax(
+                Some(tex),
+                None,
+                accent,
+                kind,
+                self.collection_overlay(kind),
+                self.shelf_backdrop_parallax(),
+                self.active_wallpaper_vignette(),
+                out,
+            ),
+            None => self.draw_flat_shelf_ground(out),
+        }
         let Some(intro) = &self.game_intro else {
             return;
         };
@@ -24191,6 +24880,19 @@ impl App {
         })
     }
 
+    /// 截图写卡完成后由 session 弹的一句话。
+    ///
+    /// 成功的提示只在图真正落盘之后才出现，所以它不会比卡上的文件更早说
+    /// 「已保存」；失败也一样，卡满或读不出像素都会走到这里。
+    pub(crate) fn shot_toast(&mut self, saved: bool) {
+        let toast = if saved {
+            Toast::ShotSaved
+        } else {
+            Toast::ShotFailed
+        };
+        self.hud.toast(toast, self.now());
+    }
+
     /// True while a transient HUD toast owns the top strip ("connected",
     /// "they already own this cart", …).  The transfer header yields to it so
     /// those messages are never painted over.
@@ -24207,6 +24909,17 @@ impl App {
     /// The uploaded face for a toast, if the boot face pass supplied it.
     pub fn hud_toast_face(&self, toast: Toast) -> Option<TexId> {
         self.hud.toast_face(toast)
+    }
+
+    /// Whether the HUD is about to draw something that needs an uploaded face:
+    /// a toast, or the volume / brightness / rewind bar.
+    ///
+    /// Fast-Resume defers the whole UI face pass until a menu opens; without
+    /// this the first save/load or shader change in a game resumed at boot had
+    /// no toast at all (and the volume bar drew nothing).
+    pub fn hud_needs_faces(&self) -> bool {
+        let now = self.now();
+        self.hud.toast_visible(now) || self.hud.visible(now)
     }
 
     /// Layout of the top notification stack.  Every notification/HUD row shares
@@ -30830,6 +31543,26 @@ mod transfer_header_tests {
         assert!(!app.hud_toast_visible(), "the toast outlived its window");
     }
 
+    /// Fast-Resume 只在"打开菜单"时补 UI 贴图，HUD 的 toast 与音量条也要算进去，
+    /// 否则开机直接进游戏后第一次存档/换着色器什么都不弹。
+    #[test]
+    fn the_slow_boot_hud_also_asks_for_its_faces() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        assert!(!app.hud_needs_faces(), "an idle HUD asked for faces");
+
+        let now = app.now();
+        app.hud.toast(Toast::StateSaved, now);
+        assert!(app.hud_needs_faces(), "a toast did not ask for its face");
+
+        app.tick_ms(now.saturating_add(5_000));
+        assert!(!app.hud_needs_faces(), "the toast outlived its window");
+
+        let now = app.now();
+        app.hud.show(HudKind::Volume, 5, false, now);
+        assert!(app.hud_needs_faces(), "the volume bar did not ask for its face");
+    }
+
     #[test]
     fn the_room_header_drops_in_and_lifts_out() {
         let mut app = App::new(Vec::new());
@@ -31850,6 +32583,349 @@ mod transfer_nav_tests {
 }
 
 #[cfg(test)]
+mod controller_page_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn pad_a() -> ControllerId {
+        ControllerId::external("bt:AA:AA:AA:AA:AA:AA")
+    }
+
+    fn pad_b() -> ControllerId {
+        ControllerId::external("bt:BB:BB:BB:BB:BB:BB")
+    }
+
+    /// A card with two saved pads: A takes P2 and B takes P3 by the default
+    /// strategy, which is what the slot-occupancy rows must see.
+    fn app_with_two_pads() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut registry = ControllerRegistry::load(dir.path());
+            registry.ensure_external(pad_a(), "Pad A", 0x045e, 0x0b13);
+            registry.ensure_external(pad_b(), "Pad B", 0x045e, 0x0b13);
+        }
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::Controllers,
+        };
+        (dir, app)
+    }
+
+    fn press(app: &mut App, btn: Btn) {
+        app.apply(Action::GbaDown(btn));
+    }
+
+    fn profile_file(root: &Path, id: &ControllerId, name: &str) -> String {
+        std::fs::read_to_string(
+            root.join("linkSlot/Config/controllers")
+                .join(id.slug())
+                .join(name),
+        )
+        .unwrap_or_default()
+    }
+
+    fn options(app: &App) -> Vec<slot_ui::controllers_page::SlotChoice> {
+        match app.controller_panel_model().expect("no controller page") {
+            slot_ui::controllers_page::ControllerPanelModel::Assign { options, .. } => options,
+            other => panic!("not on an assignment page: {other:?}"),
+        }
+    }
+
+    /// Settings → 按键与快捷键 → 手柄: the list opens with 内置手柄 first, even
+    /// though the registry's own map orders `bt:` before `builtin`.
+    #[test]
+    fn the_settings_page_lists_the_builtin_pad_first() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_row(QuickRow::Controllers);
+        let ui = app.controllers_ui.as_ref().expect("the 手柄 page did not open");
+        assert_eq!(ui.page, ControllerPage::List);
+        let model = app.controller_panel_model().expect("no panel model");
+        let slot_ui::controllers_page::ControllerPanelModel::List { rows, .. } = model else {
+            panic!("the list page did not produce a list model");
+        };
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].builtin);
+        assert_eq!(rows[0].slot, "P1（固定）");
+        assert_eq!(rows[1].name, "Pad A");
+        assert_eq!(rows[2].name, "Pad B");
+        assert!(!app.take_controllers_reload(), "opening the page wrote a profile");
+    }
+
+    /// 设置 → 按键与手柄 → 手柄管理: the row lives inside the input page now,
+    /// and B closes the overlay back onto that page.
+    #[test]
+    fn the_main_settings_page_opens_the_controller_page() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_menu();
+        for _ in 0..QuickRow::ButtonSettings.position() {
+            press(&mut app, Btn::Down);
+        }
+        press(&mut app, Btn::A);
+        assert_eq!(app.quick_menu(), Some(QuickRow::Controllers));
+        press(&mut app, Btn::A);
+        assert!(app.controllers_ui.is_some(), "A did not open 手柄");
+        press(&mut app, Btn::B);
+        assert!(app.controllers_ui.is_none(), "B left the overlay open");
+        assert_eq!(
+            app.quick_menu(),
+            Some(QuickRow::Controllers),
+            "B did not close back onto 按键与手柄"
+        );
+    }
+
+    #[test]
+    fn selecting_an_external_pad_opens_its_assignment_page() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_row(QuickRow::Controllers);
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A);
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::Assign(pad_a()))
+        );
+        let labels: Vec<String> = options(&app)
+            .into_iter()
+            .map(|option| option.label)
+            .collect();
+        assert_eq!(labels, ["未分配", "P1", "P2", "P3", "P4"]);
+    }
+
+    #[test]
+    fn the_mapping_title_names_the_selected_controller_and_slot() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_controllers();
+        assert!(
+            app.controllers_ui
+                .as_ref()
+                .and_then(|ui| ui.note.as_deref())
+                .is_some_and(|note| note.contains("P1")),
+            "the controller list lost its mapping hint"
+        );
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A); // assignment page
+        app.controllers_ui.as_mut().unwrap().selected = 5;
+        press(&mut app, Btn::A); // 按键映射
+        assert_eq!(app.control_target, Some(pad_a()));
+        assert_eq!(
+            app.controller_mapping_title().as_deref(),
+            Some("Pad A · P2 · 按键映射")
+        );
+
+        // The built-in page keeps its static title.
+        app.controllers_ui = None;
+        app.open_controllers();
+        press(&mut app, Btn::A);
+        assert_eq!(app.control_target, Some(ControllerId::builtin()));
+        assert!(app.controller_mapping_title().is_none());
+    }
+
+    #[test]
+    fn mapping_titles_use_short_controller_names() {
+        assert_eq!(
+            short_controller_title_name("Xbox Wireless Controller"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("XBOX WIRELESS CONTROLLER"),
+            "Xbox"
+        );
+        assert_eq!(
+            short_controller_title_name("DualSense Wireless Controller"),
+            "DualSense"
+        );
+        assert_eq!(
+            short_controller_title_name("8BitDo Ultimate Wireless Controller"),
+            "8BitDo Ultimate"
+        );
+        assert_eq!(short_controller_title_name("Pad A"), "Pad A");
+        assert_eq!(
+            short_controller_title_name("ABCDEFGHIJKLMNOPQRST"),
+            "ABCDEFGHIJKLMNOP…"
+        );
+    }
+
+    /// The rows another external reserves are greyed and the write is refused:
+    /// P2 belongs to A and P3 to B, so neither may move.
+    #[test]
+    fn a_slot_another_external_holds_is_disabled_and_refused() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_row(QuickRow::Controllers);
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A); // assignment page
+
+        let slots = options(&app);
+        assert!(slots[2].current, "Pad A is not shown on P2");
+        assert!(slots[3].disabled, "P3 reserved by Pad B is selectable");
+        assert_eq!(slots[3].detail, "Pad B 已占用");
+
+        // Pressing A on the reserved P3 row leaves A on P2 and explains why.
+        let ui = app.controllers_ui.as_mut().unwrap();
+        ui.selected = 3;
+        press(&mut app, Btn::A);
+        assert_eq!(
+            app.controllers_ui.as_ref().unwrap().note.as_deref(),
+            Some("Pad B 已占用")
+        );
+        let registry = app.controllers.as_ref().unwrap();
+        assert_eq!(registry.get(&pad_a()).unwrap().player, PlayerSlot::P2);
+        assert!(!app.take_controllers_reload(), "a refused assignment wrote a profile");
+
+        // P4 is free: A moves there and the change persists.
+        let ui = app.controllers_ui.as_mut().unwrap();
+        ui.selected = 4;
+        press(&mut app, Btn::A);
+        assert_eq!(
+            app.controllers_ui.as_ref().unwrap().note.as_deref(),
+            Some("已保存")
+        );
+        let reloaded = ControllerRegistry::load(app.root.as_deref().unwrap());
+        assert_eq!(reloaded.get(&pad_a()).unwrap().player, PlayerSlot::P4);
+        assert_eq!(reloaded.get(&pad_b()).unwrap().player, PlayerSlot::P3);
+        assert!(app.take_controllers_reload(), "the assignment did not signal a reload");
+    }
+
+    /// 内置手柄 is fixed at P1: A opens its map and it never gets an
+    /// assignment page.
+    #[test]
+    fn the_builtin_pad_is_locked_to_p1_and_opens_only_its_map() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_row(QuickRow::Controllers);
+        press(&mut app, Btn::A); // built-in row
+        assert!(
+            !matches!(
+                app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+                Some(ControllerPage::Assign(_))
+            ),
+            "the built-in pad opened an assignment page"
+        );
+        assert_eq!(app.control_target, Some(ControllerId::builtin()));
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROL_PLATFORMS.contains(&row)),
+            "the built-in pad did not open its mapping page: {:?}",
+            app.phase
+        );
+        // B walks all the way back to the controller list.
+        press(&mut app, Btn::B);
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::List),
+            "B did not restore the controller overlay"
+        );
+        assert_eq!(app.quick_menu(), Some(QuickRow::Controllers));
+    }
+
+    #[test]
+    fn editing_one_pads_map_leaves_the_others_and_the_global_file_alone() {
+        let (dir, mut app) = app_with_two_pads();
+        let builtin_before = profile_file(dir.path(), &ControllerId::builtin(), "controls.txt");
+        let b_before = profile_file(dir.path(), &pad_b(), "controls.txt");
+        let global_path = dir.path().join("linkSlot/Config/controls.txt");
+        let global_before = std::fs::read(&global_path).ok();
+
+        app.open_quick_row(QuickRow::Controllers);
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A); // assignment page
+        // The 按键映射 row is the last one: five slot rows before it.
+        app.controllers_ui.as_mut().unwrap().selected = 5;
+        press(&mut app, Btn::A);
+        assert_eq!(app.control_target, Some(pad_a()));
+        press(&mut app, Btn::A); // fallback platform → mapping page
+        assert!(matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROLS.contains(&row)));
+
+        app.begin_control_capture(QuickRow::ControlUp, GameButton::Up);
+        app.capture_control_input(Action::GbaDown(Btn::Y));
+        app.capture_control_input(Action::QuickMenu);
+        app.confirm_control_input(Action::GbaDown(Btn::A));
+
+        let a_text = profile_file(dir.path(), &pad_a(), "controls.txt");
+        assert!(
+            a_text.contains("up=y\n"),
+            "Pad A's own map was not written: {a_text}"
+        );
+        assert_eq!(
+            profile_file(dir.path(), &pad_b(), "controls.txt"),
+            b_before,
+            "editing Pad A changed Pad B"
+        );
+        assert_eq!(
+            profile_file(dir.path(), &ControllerId::builtin(), "controls.txt"),
+            builtin_before,
+            "editing Pad A changed the built-in pad"
+        );
+        assert_eq!(
+            std::fs::read(&global_path).ok(),
+            global_before,
+            "editing an external pad wrote the global controls.txt"
+        );
+        assert!(app.take_controllers_reload(), "the mapping write did not signal a reload");
+    }
+
+    #[test]
+    fn the_builtin_mapping_page_writes_the_builtin_profile() {
+        let (dir, mut app) = app_with_two_pads();
+        let a_before = profile_file(dir.path(), &pad_a(), "controls.txt");
+        let b_before = profile_file(dir.path(), &pad_b(), "controls.txt");
+        let builtin_before = profile_file(dir.path(), &ControllerId::builtin(), "controls.txt");
+
+        // 按键与手柄 → 手柄管理 → 内置手柄 edits the built-in profile.
+        app.open_controllers();
+        press(&mut app, Btn::A);
+        assert_eq!(app.control_target, Some(ControllerId::builtin()));
+        press(&mut app, Btn::A); // fallback platform → mapping page
+        app.begin_control_capture(QuickRow::ControlA, GameButton::A);
+        app.capture_control_input(Action::GbaDown(Btn::X));
+        app.capture_control_input(Action::QuickMenu);
+        app.confirm_control_input(Action::GbaDown(Btn::A));
+
+        let builtin_after = profile_file(dir.path(), &ControllerId::builtin(), "controls.txt");
+        assert_ne!(builtin_after, builtin_before, "the built-in profile was not written");
+        assert!(builtin_after.contains("a=x\n"), "{builtin_after}");
+        assert_eq!(
+            profile_file(dir.path(), &pad_a(), "controls.txt"),
+            a_before,
+            "editing the built-in pad changed Pad A"
+        );
+        assert_eq!(
+            profile_file(dir.path(), &pad_b(), "controls.txt"),
+            b_before,
+            "editing the built-in pad changed Pad B"
+        );
+        // The legacy global file stays in step for a downgrade.
+        let global = std::fs::read_to_string(dir.path().join("linkSlot/Config/controls.txt"))
+            .expect("the built-in edit did not write the legacy global controls");
+        assert!(global.contains("a=x\n"), "{global}");
+        // The old reload flag still fires for the built-in pad; the new
+        // controller signal fires for every profile write.
+        assert!(
+            app.take_controls_reload(),
+            "the built-in edit did not raise the legacy reload flag"
+        );
+        assert!(
+            app.take_controllers_reload(),
+            "the built-in edit did not raise the controller reload flag"
+        );
+    }
+
+    #[test]
+    fn b_on_the_assignment_page_returns_to_the_list_row_that_opened_it() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_quick_row(QuickRow::Controllers);
+        press(&mut app, Btn::Down);
+        press(&mut app, Btn::Down); // Pad B
+        press(&mut app, Btn::A);
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::Assign(pad_b()))
+        );
+        press(&mut app, Btn::B);
+        let ui = app.controllers_ui.as_ref().expect("B closed the page");
+        assert_eq!(ui.page, ControllerPage::List);
+        assert_eq!(ui.selected, 2, "B did not land on Pad B's list row");
+    }
+}
+
+#[cfg(test)]
 mod control_platform_tests {
     use super::*;
 
@@ -31857,7 +32933,7 @@ mod control_platform_tests {
     fn a_platform_row_opens_the_mapping_page_for_that_platform() {
         let mut app = App::new(Vec::new());
         app.phase = Phase::QuickMenu {
-            row: QuickRow::ButtonLayout,
+            row: QuickRow::Controllers,
         };
         app.open_quick_row(QuickRow::ControlPlatformGba);
         assert_eq!(app.controls_platform, Some(Platform::Gba));

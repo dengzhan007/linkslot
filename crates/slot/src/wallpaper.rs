@@ -8,6 +8,10 @@ pub fn pick(root: &Path, seed: u64) -> Option<PathBuf> {
         .map(|e| e.path())
         .filter(|p| !slot_store::is_hidden(p))
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        // 展柜壁纸已经编进二进制（`slot_ui::cabinet_wallpaper_face`）并按画幅
+        // 重新排过板沿；卡上残留的旧内置图不能再盖住它，否则方屏拿到的还是
+        // 那张 1.5 倍裁切的老构图。
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some("default-cabinet.png"))
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
         .collect();
     if files.is_empty() {

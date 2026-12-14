@@ -37,6 +37,16 @@ fn a_card_with_no_wallpapers_picks_nothing() {
     assert!(pick(d.path(), 7).is_none(), "an empty folder picked a file");
 }
 
+/// 内置展柜壁纸已经编进二进制，卡上残留的旧副本必须让位。
+#[test]
+fn the_old_bundled_cabinet_file_never_shadows_the_builtin() {
+    let (d, _) = papers(&["default-cabinet.png"]);
+    assert!(
+        pick(d.path(), 0).is_none(),
+        "旧的内置图文件挡住了编进二进制的那张"
+    );
+}
+
 #[test]
 fn every_wallpaper_shows_once_before_any_repeats() {
     let (d, _) = papers(&["a.png", "b.png", "c.png", "d.png", "e.png"]);

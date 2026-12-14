@@ -22,6 +22,8 @@ pub enum Action {
     Polaroids,
     SaveState,
     LoadState,
+    /// Save the whole composed screen as a PNG on the card.
+    Screenshot,
     RewindStart,
     RewindStop,
     FfStart,
@@ -464,6 +466,8 @@ fn chord(b: Btn) -> Option<(u16, Action)> {
         Btn::R2 => (256, Action::PaletteNext),
         Btn::A => (512, Action::ShaderNext),
         Btn::B => (1024, Action::ShaderPrev),
+        // 整屏截图：出厂表里 SELECT+X 是最后一格空位（其余十二个和弦见上）。
+        Btn::X => (8192, Action::Screenshot),
         Btn::VolUp => (2048, Action::BrightnessUp),
         Btn::VolDown => (4096, Action::BrightnessDown),
         _ => return None,
