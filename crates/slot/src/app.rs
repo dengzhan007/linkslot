@@ -476,18 +476,20 @@ enum GameMenuRow {
     Shortcuts,
     Link,
     CpuPerf,
+    DpadGuard,
     Restart,
     Exit,
 }
 
 impl GameMenuRow {
-    const ALL: [GameMenuRow; 8] = [
+    const ALL: [GameMenuRow; 9] = [
         GameMenuRow::Album,
         GameMenuRow::Cheats,
         GameMenuRow::Guide,
         GameMenuRow::Link,
         GameMenuRow::Shortcuts,
         GameMenuRow::CpuPerf,
+        GameMenuRow::DpadGuard,
         GameMenuRow::Restart,
         GameMenuRow::Exit,
     ];
@@ -500,6 +502,7 @@ impl GameMenuRow {
             GameMenuRow::Shortcuts => slot_i18n::t(lang, "device.app.menu.shortcuts"),
             GameMenuRow::Link => slot_i18n::t(lang, "device.app.menu.link"),
             GameMenuRow::CpuPerf => slot_i18n::t(lang, "device.app.menu.cpu_perf"),
+            GameMenuRow::DpadGuard => slot_i18n::t(lang, "device.app.menu.dpad_guard"),
             GameMenuRow::Restart => slot_i18n::t(lang, "device.app.menu.restart"),
             GameMenuRow::Exit => slot_i18n::t(lang, "device.app.menu.exit"),
         }
@@ -535,6 +538,7 @@ const LINK_ASK_MS: Millis = 10_000;
 
 /// The utility page id for the cross-version questions (follow uses 4).
 const LINK_ASK: u8 = 20;
+const BGM_LIST: u8 = 21;
 
 /// How long a cross-version attempt must last before the device asks "did it
 /// work?" instead of treating it as a quick test press.
@@ -2761,6 +2765,7 @@ pub struct App {
     led_tick_at: Millis,
     led_prev_ach: bool,
     led_prev_state_key: u16,
+    bgm_rhythm_active: bool,
     /// The active machine's screen overlay, once the frontend has uploaded
     /// it. Drawn over the game, under the menus.
     fc_mask_face: Option<TexId>,
@@ -2968,6 +2973,12 @@ pub struct App {
     sync_card: Option<(TexId, u32, u32)>,
     game_intro: Option<GameIntro>,
     cached_perf_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::CpuPerformanceMode>)>>,
+    cached_dpad_guard_override: std::cell::RefCell<Option<(Platform, String, Option<slot_store::DpadGuardMode>)>>,
+    pending_bgm_skip: Option<bool>,
+    pending_bgm_select: Option<usize>,
+    bgm_track_name: Option<String>,
+    bgm_track_value: Option<[(TexId, u32, u32); 2]>,
+    bgm_list_rows: Vec<String>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
     sync_art: Option<SyncArt>,
@@ -3566,6 +3577,12 @@ impl App {
             sync_card: None,
             game_intro: None,
             cached_perf_override: std::cell::RefCell::new(None),
+            cached_dpad_guard_override: std::cell::RefCell::new(None),
+            pending_bgm_skip: None,
+            pending_bgm_select: None,
+            bgm_track_name: None,
+            bgm_track_value: None,
+            bgm_list_rows: Vec::new(),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
             sync_art: None,
@@ -3814,6 +3831,7 @@ impl App {
             led_tick_at: 0,
             led_prev_ach: false,
             led_prev_state_key: 0,
+            bgm_rhythm_active: false,
             fc_mask_face: None,
             fc_masks: Vec::new(),
             fc_mask_index: 0,
@@ -7668,6 +7686,18 @@ impl App {
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
+            QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
+            QuickRow::ShelfBgm | QuickRow::BgmNext => None,
+            QuickRow::BgmEnabled => Some(QuickValue::flag(self.state.bgm_enabled)),
+            QuickRow::BgmMode => Some(match self.state.bgm_mode {
+                slot_store::BgmPlayMode::FolderLoop => QuickValue::BgmFolder,
+                slot_store::BgmPlayMode::SingleLoop => QuickValue::BgmSingle,
+                slot_store::BgmPlayMode::Shuffle => QuickValue::BgmShuffle,
+            }),
+            QuickRow::BgmVolume => Some(match self.state.bgm_volume {
+                None => QuickValue::FollowSystem,
+                Some(v) => QuickValue::level(v.clamp(1, slot_store::BGM_VOLUME_MAX)),
+            }),
             QuickRow::CpuPerfAuto => None,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -10773,6 +10803,82 @@ impl App {
         }
     }
 
+    pub fn dpad_guard(&self) -> slot_store::DpadGuardMode {
+        slot_store::resolve_dpad_guard(self.state.dpad_guard, self.game_dpad_guard_override())
+    }
+
+    pub fn bgm_enabled(&self) -> bool {
+        self.state.bgm_enabled
+    }
+
+    pub fn bgm_mode(&self) -> slot_store::BgmPlayMode {
+        self.state.bgm_mode
+    }
+
+    pub fn bgm_volume(&self) -> Option<u8> {
+        self.state.bgm_volume
+    }
+
+    pub fn set_bgm_rhythm_source(&mut self, src: std::sync::Arc<std::sync::atomic::AtomicU32>) {
+        self.led_ctrl.set_bgm_rhythm_source(src);
+    }
+
+    pub fn set_bgm_rhythm_active(&mut self, active: bool) {
+        self.bgm_rhythm_active = active;
+    }
+
+    pub fn bgm_track_name(&self) -> Option<&str> {
+        self.bgm_track_name.as_deref()
+    }
+
+    pub fn set_bgm_track_name(&mut self, name: Option<String>) {
+        self.bgm_track_name = name;
+    }
+
+    pub fn set_bgm_track_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
+        self.bgm_track_value = value;
+    }
+
+    pub fn take_bgm_select(&mut self) -> Option<usize> {
+        self.pending_bgm_select.take()
+    }
+
+    fn open_bgm_list(&mut self) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let tracks = crate::audio::scan_bgm_dir(root);
+        let names: Vec<String> = tracks
+            .iter()
+            .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let current = self
+            .bgm_track_name
+            .as_deref()
+            .and_then(|cur| names.iter().position(|n| n == cur))
+            .unwrap_or(0);
+        self.bgm_list_rows = names;
+        self.utility = Some((BGM_LIST, current));
+    }
+
+    /// True when the UI is on the shelf / shelf settings (and not inserting,
+    /// playing, ejecting, or powering off), so shelf BGM is allowed to play.
+    pub fn bgm_allowed(&self) -> bool {
+        self.state.bgm_enabled
+            && !self.powering_off
+            && matches!(
+                self.phase,
+                Phase::Shelf | Phase::QuickMenu { .. } | Phase::Arcade { .. }
+            )
+    }
+
+    pub fn take_bgm_skip(&mut self) -> Option<bool> {
+        self.pending_bgm_skip.take()
+    }
+
     pub fn colour_correction(&self) -> bool {
         self.state.colour_correction
     }
@@ -12309,6 +12415,23 @@ impl App {
         }
     }
 
+    fn dpad_guard_quick_value(mode: slot_store::DpadGuardMode) -> QuickValue {
+        match mode {
+            slot_store::DpadGuardMode::Off => QuickValue::Off,
+            slot_store::DpadGuardMode::DebounceLight => QuickValue::DpadDebounceLight,
+            slot_store::DpadGuardMode::DebounceStrong => QuickValue::DpadDebounceStrong,
+            slot_store::DpadGuardMode::FourWayFirst => QuickValue::DpadFourWayFirst,
+            slot_store::DpadGuardMode::FourWayLast => QuickValue::DpadFourWayLast,
+        }
+    }
+
+    fn dpad_guard_label(mode: Option<slot_store::DpadGuardMode>, lang: Language) -> &'static str {
+        match mode {
+            None => slot_i18n::t(lang, "device.quick.value.follow"),
+            Some(m) => Self::dpad_guard_quick_value(m).text(lang),
+        }
+    }
+
     fn active_cart_stem(&self) -> Option<&str> {
         match &self.phase {
             Phase::Playing { cart } | Phase::Inserting { cart, .. } => Some(cart.as_str()),
@@ -12353,6 +12476,23 @@ impl App {
             .as_ref()
             .and_then(|root| slot_store::game_override(root, self.platform, cart));
         *self.cached_perf_override.borrow_mut() = Some((self.platform, cart.to_string(), val));
+        val
+    }
+
+    /// 单游戏是否显式覆盖了十字键防串键（带内存缓存，避免 60fps 反复读卡）。
+    pub fn game_dpad_guard_override(&self) -> Option<slot_store::DpadGuardMode> {
+        let cart = self.active_cart_stem()?;
+        if let Some((p, s, cached)) = self.cached_dpad_guard_override.borrow().as_ref() {
+            if *p == self.platform && s == cart {
+                return *cached;
+            }
+        }
+        let val = self
+            .root
+            .as_ref()
+            .and_then(|root| slot_store::dpad_guard_game_override(root, self.platform, cart));
+        *self.cached_dpad_guard_override.borrow_mut() =
+            Some((self.platform, cart.to_string(), val));
         val
     }
 
@@ -12513,7 +12653,11 @@ impl App {
     pub fn utility_adjust_row(&self) -> bool {
         matches!(
             self.utility,
-            Some((0, idx)) if self.game_menu_rows().get(idx) == Some(&GameMenuRow::CpuPerf)
+            Some((0, idx))
+                if matches!(
+                    self.game_menu_rows().get(idx),
+                    Some(&GameMenuRow::CpuPerf | &GameMenuRow::DpadGuard)
+                )
         )
     }
 
@@ -13098,9 +13242,10 @@ impl App {
             GAME_HELP => self.game_help_rows().len().max(1),
             GUIDE_MISSING => 4,
             14 => 2,
+            BGM_LIST => self.bgm_list_rows.len().max(1),
             _ => return,
         };
-        if kind == 14
+        if matches!(kind, 14 | BGM_LIST)
             && matches!(
                 action,
                 Action::GbaDown(Btn::B) | Action::GameMenu | Action::QuickMenu
@@ -13124,6 +13269,22 @@ impl App {
                 *self.cached_perf_override.borrow_mut() = Some((self.platform, stem, next_mode));
                 let applied = next_mode.unwrap_or_else(|| self.platform_performance_mode());
                 self.set_cpu_performance(applied);
+            }
+            return;
+        }
+        if kind == 0
+            && matches!(action, Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right))
+            && self.game_menu_rows().get(index) == Some(&GameMenuRow::DpadGuard)
+        {
+            let right = matches!(action, Action::GbaDown(Btn::Right));
+            let current = self.game_dpad_guard_override();
+            let next_mode = Self::cycle_dpad_guard_override(current, right);
+            if let (Some(root), Some(stem)) = (self.root.clone(), self.active_cart_stem().map(str::to_string)) {
+                if let Err(e) = slot_store::set_dpad_guard_game_override(&root, self.platform, &stem, next_mode) {
+                    eprintln!("slot: dpad guard override: {e}");
+                    return;
+                }
+                *self.cached_dpad_guard_override.borrow_mut() = Some((self.platform, stem, next_mode));
             }
             return;
         }
@@ -13157,7 +13318,7 @@ impl App {
                 Some(GameMenuRow::Guide) => self.open_guide(),
                 Some(GameMenuRow::Shortcuts) => self.utility = Some((GAME_HELP, 0)),
                 Some(GameMenuRow::Link) => self.open_link_from_menu(),
-                Some(GameMenuRow::CpuPerf) => {}
+                Some(GameMenuRow::CpuPerf | GameMenuRow::DpadGuard) => {}
                 Some(GameMenuRow::Restart) => {
                     self.utility = None;
                     self.restart_game();
@@ -13217,6 +13378,13 @@ impl App {
                     linkcfg::LinkBand::TwoPointFourGhz
                 };
                 self.set_link_band(band);
+            }
+            BGM_LIST => {
+                if let Some(name) = self.bgm_list_rows.get(index).cloned() {
+                    self.pending_bgm_select = Some(index);
+                    self.bgm_track_name = Some(name);
+                }
+                self.utility = None;
             }
             ACHIEVEMENTS_PAGE => {
                 if let Some(rule) = self
@@ -13443,6 +13611,26 @@ impl App {
                 ],
                 index.min(1),
             ),
+            BGM_LIST => {
+                let cur = self.bgm_track_name.as_deref();
+                let rows: Vec<String> = self
+                    .bgm_list_rows
+                    .iter()
+                    .map(|name| {
+                        if cur == Some(name.as_str()) {
+                            format!("▶ {name}")
+                        } else {
+                            name.clone()
+                        }
+                    })
+                    .collect();
+                let selected = index.min(rows.len().saturating_sub(1));
+                (
+                    slot_i18n::t(lang, "device.quick.title.shelf_bgm").into(),
+                    rows,
+                    selected,
+                )
+            }
             5 => {
                 let (title, rows, _) = self.transfer_rows();
                 let selected = index.min(rows.len().saturating_sub(1));
@@ -13493,6 +13681,9 @@ impl App {
                                 slot_i18n::t(lang, "device.app.menu.link_off").to_string()
                             } else if *row == GameMenuRow::CpuPerf {
                                 let val = Self::perf_label(self.game_performance_override(), lang);
+                                format!("{}\t{}", row.label(lang), val)
+                            } else if *row == GameMenuRow::DpadGuard {
+                                let val = Self::dpad_guard_label(self.game_dpad_guard_override(), lang);
                                 format!("{}\t{}", row.label(lang), val)
                             } else {
                                 row.label(lang).to_string()
@@ -15826,6 +16017,29 @@ impl App {
         }
     }
 
+    /// 游戏内 6 档循环轮播：默认 -> 关闭 -> 去抖·轻 -> 去抖·强 -> 4向·先按 -> 4向·后按 -> 默认。
+    fn cycle_dpad_guard_override(
+        mode: Option<slot_store::DpadGuardMode>,
+        right: bool,
+    ) -> Option<slot_store::DpadGuardMode> {
+        use slot_store::DpadGuardMode as M;
+        let steps: [Option<M>; 6] = [
+            None,
+            Some(M::Off),
+            Some(M::DebounceLight),
+            Some(M::DebounceStrong),
+            Some(M::FourWayFirst),
+            Some(M::FourWayLast),
+        ];
+        let i = steps.iter().position(|m| *m == mode).unwrap_or(0);
+        let j = if right {
+            (i + 1) % steps.len()
+        } else {
+            (i + steps.len() - 1) % steps.len()
+        };
+        steps[j]
+    }
+
     /// 游戏内 5 档循环轮播：默认 -> 省电 -> 均衡 -> 性能 -> 满血 -> 默认。
     fn cycle_perf(mode: Option<slot_store::CpuPerformanceMode>, right: bool) -> Option<slot_store::CpuPerformanceMode> {
         use slot_store::CpuPerformanceMode as M;
@@ -15906,7 +16120,14 @@ impl App {
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
             QuickRow::PowerHoldOff => {}
-            QuickRow::GbaBiosIntro => {}
+            QuickRow::GbaBiosIntro
+            | QuickRow::DpadGuard
+            | QuickRow::BgmEnabled
+            | QuickRow::BgmMode
+            | QuickRow::BgmVolume => {}
+            QuickRow::BgmNext => {
+                self.open_bgm_list();
+            }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -15965,6 +16186,7 @@ impl App {
             QuickRow::Screen
             | QuickRow::Shelf
             | QuickRow::ShelfLook
+            | QuickRow::ShelfBgm
             | QuickRow::Theme
             | QuickRow::DisplayPanel
             | QuickRow::DisplayEffects
@@ -18541,6 +18763,28 @@ impl App {
             QuickRow::Bluetooth => {}
             QuickRow::PowerHoldOff => s.power_hold_off = !s.power_hold_off,
             QuickRow::GbaBiosIntro => s.gba_bios_intro = !s.gba_bios_intro,
+            QuickRow::DpadGuard => s.dpad_guard = s.dpad_guard.cycle(right),
+            QuickRow::BgmEnabled => s.bgm_enabled = !s.bgm_enabled,
+            QuickRow::BgmMode => s.bgm_mode = s.bgm_mode.cycle(right),
+            QuickRow::BgmVolume => {
+                s.bgm_volume = if right {
+                    match s.bgm_volume {
+                        None => Some(1),
+                        Some(v) => Some(v.saturating_add(1).min(slot_store::BGM_VOLUME_MAX)),
+                    }
+                } else {
+                    match s.bgm_volume {
+                        None => None,
+                        Some(v) if v <= 1 => None,
+                        Some(v) => Some(v - 1),
+                    }
+                };
+            }
+            QuickRow::BgmNext => {
+                self.pending_bgm_skip = Some(right);
+                return;
+            }
+            QuickRow::ShelfBgm => return,
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -19650,12 +19894,14 @@ impl App {
         let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
         let link_active = self.link_active() || self.transfer.is_some();
         let web_active = self.web.is_some();
+        let bgm_active = self.bgm_rhythm_active;
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
             | ((quick_menu as u16) << 2)
             | ((syncing as u16) << 3)
             | ((link_active as u16) << 4)
-            | ((web_active as u16) << 5);
+            | ((web_active as u16) << 5)
+            | ((bgm_active as u16) << 6);
         if state_key != self.led_prev_state_key {
             self.led_prev_state_key = state_key;
             force = true;
@@ -19678,6 +19924,7 @@ impl App {
             link_active,
             web_active,
             utc_offset_min: self.state.utc_offset_min,
+            bgm_active,
         };
         let root_opt = self.root.clone();
         let snap = self.led_ctrl.tick(&ctx, root_opt.as_deref());
@@ -20272,6 +20519,7 @@ impl App {
                     neogeo_mask_value: self.neogeo_mask_value,
                     mods_value: self.quick_mods_faces,
                     version_value: self.quick_version_faces,
+                    bgm_track_value: self.bgm_track_value,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),

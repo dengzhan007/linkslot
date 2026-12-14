@@ -13,6 +13,7 @@ mod config;
 mod core;
 pub mod core_options;
 pub mod controllers;
+pub mod dpad_guard;
 pub mod gb;
 mod gb_palette;
 mod gba;
@@ -56,6 +57,9 @@ pub use language::{
 };
 pub use arcade_dat::{Catalog, Entry, Orientation};
 pub use platform_packs::{active_platforms, available_platforms, PackRecord, RECORD_REL};
+pub use dpad_guard::{
+    dpad_guard_game_override, resolve_dpad_guard, set_dpad_guard_game_override, DPAD_GUARD_FILE,
+};
 pub use performance::{
     effective_performance, game_key, game_override, parse_perf_csv, perf_csv, resolve_performance,
     set_game_override, PERFORMANCE_FILE,
@@ -67,9 +71,10 @@ pub use scan::{
     sort_key, Cart, StoreError,
 };
 pub use slot_state::{
+    BgmPlayMode, DpadGuardMode,
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
-    BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS, FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX,
-    UTC_OFFSET_MIN, VOLUME_MAX,
+    BGM_VOLUME_MAX, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS,
+    FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,
 };
 pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,

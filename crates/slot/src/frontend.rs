@@ -286,6 +286,12 @@ pub struct Frontend {
     arcade_mask_value_shown: Option<String>,
     neogeo_mask_value_tex: Option<TexId>,
     neogeo_mask_value_shown: Option<String>,
+    bgm_track_value_tex: Option<[(TexId, u32, u32); 2]>,
+    bgm_track_value_shown: Option<String>,
+    bgm_marquee_faces: Option<[slot_ui::UndoFace; 2]>,
+    bgm_marquee_since: std::time::Instant,
+    bgm_marquee_shift: usize,
+    bgm_marquee_scratch: Vec<u8>,
     undo_tex: Option<TexId>,
     switcher: Switcher,
     clocks: Clocks,
@@ -558,6 +564,12 @@ impl Frontend {
             arcade_mask_value_shown: None,
             neogeo_mask_value_tex: None,
             neogeo_mask_value_shown: None,
+            bgm_track_value_tex: None,
+            bgm_track_value_shown: None,
+            bgm_marquee_faces: None,
+            bgm_marquee_since: std::time::Instant::now(),
+            bgm_marquee_shift: usize::MAX,
+            bgm_marquee_scratch: Vec::new(),
             undo_tex: None,
             switcher: Switcher::default(),
             clocks: Clocks::default(),
@@ -3369,6 +3381,102 @@ impl Frontend {
 
         // Each mask row prints its chosen file name, so its value is a dynamic
         // face rather than one of the fixed QuickValues.
+        // Shelf BGM current track filename on QuickRow::BgmNext with smooth
+        // marquee scrolling when the filename exceeds the right-hand slot width.
+        {
+            const BGM_MAX_W: u32 = 280;
+            let on_bgm_page = self
+                .session
+                .app()
+                .quick_menu()
+                .is_some_and(|r| slot_ui::QuickRow::SHELF_BGM.contains(&r));
+            let label = self
+                .session
+                .app()
+                .bgm_track_name()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    slot_i18n::t(self.session.app().language(), "device.app.common.none")
+                        .to_string()
+                });
+            if self.bgm_track_value_shown.as_deref() != Some(label.as_str()) {
+                if let Some(old) = self.bgm_track_value_tex.take() {
+                    compositor.delete_texture(old[0].0);
+                    compositor.delete_texture(old[1].0);
+                }
+                let f0 = quick_value_face(&label, false);
+                let f1 = quick_value_face(&label, true);
+                let wide = f0.w > BGM_MAX_W || f1.w > BGM_MAX_W;
+                if wide {
+                    let h0 = f0.h.max(1);
+                    let h1 = f1.h.max(1);
+                    let zero0 = vec![0u8; (BGM_MAX_W * h0 * 4) as usize];
+                    let zero1 = vec![0u8; (BGM_MAX_W * h1 * 4) as usize];
+                    let t0 = compositor.create_texture(BGM_MAX_W, h0, &zero0);
+                    let t1 = compositor.create_texture(BGM_MAX_W, h1, &zero1);
+                    let pair = [(t0, BGM_MAX_W, h0), (t1, BGM_MAX_W, h1)];
+                    self.bgm_track_value_tex = Some(pair);
+                    self.bgm_marquee_faces = Some([f0, f1]);
+                    self.bgm_marquee_since = std::time::Instant::now();
+                    self.bgm_marquee_shift = usize::MAX;
+                    self.session.app_mut().set_bgm_track_value(Some(pair));
+                } else {
+                    let t0 = compositor.create_texture(f0.w, f0.h, &f0.rgba);
+                    let t1 = compositor.create_texture(f1.w, f1.h, &f1.rgba);
+                    let pair = [(t0, f0.w, f0.h), (t1, f1.w, f1.h)];
+                    self.bgm_track_value_tex = Some(pair);
+                    self.bgm_marquee_faces = None;
+                    self.session.app_mut().set_bgm_track_value(Some(pair));
+                }
+                self.bgm_track_value_shown = Some(label);
+            }
+            if on_bgm_page {
+                if let (Some(faces), Some(pair)) =
+                    (self.bgm_marquee_faces.as_ref(), self.bgm_track_value_tex)
+                {
+                    let max_w = faces[0].w.max(faces[1].w);
+                    let max_shift = max_w.saturating_sub(BGM_MAX_W) as f32;
+                    let hold_start = 1.2_f32;
+                    let scroll_secs = (max_shift / 48.0).max(0.5);
+                    let hold_end = 1.0_f32;
+                    let cycle = hold_start + scroll_secs + hold_end;
+                    let t = self.bgm_marquee_since.elapsed().as_secs_f32() % cycle;
+                    let shift = if t < hold_start {
+                        0usize
+                    } else if t < hold_start + scroll_secs {
+                        (((t - hold_start) / scroll_secs) * max_shift).round() as usize
+                    } else {
+                        max_shift as usize
+                    };
+                    if shift != self.bgm_marquee_shift {
+                        self.bgm_marquee_shift = shift;
+                        for (idx, face) in faces.iter().enumerate() {
+                            let h = face.h as usize;
+                            let src_w = face.w as usize;
+                            let dst_w = BGM_MAX_W as usize;
+                            let need = dst_w * h * 4;
+                            self.bgm_marquee_scratch.resize(need, 0);
+                            self.bgm_marquee_scratch.fill(0);
+                            let x0 = shift.min(src_w.saturating_sub(dst_w));
+                            let copy_w = dst_w.min(src_w.saturating_sub(x0));
+                            for row in 0..h {
+                                let src_off = (row * src_w + x0) * 4;
+                                let dst_off = row * dst_w * 4;
+                                self.bgm_marquee_scratch[dst_off..dst_off + copy_w * 4]
+                                    .copy_from_slice(&face.rgba[src_off..src_off + copy_w * 4]);
+                            }
+                            compositor.update_texture(
+                                pair[idx].0,
+                                BGM_MAX_W,
+                                face.h,
+                                &self.bgm_marquee_scratch,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         let label = self.session.app().mask_label_for(CartPlatform::Fc);
         if self.fc_mask_value_shown.as_deref() != Some(label.as_str()) {
             let face = quick_value_face(&label, false);

@@ -46,6 +46,7 @@ encoding_rs = "0.8"
 # Windows host (the source feature compiles the BSD-licensed C library).
 openh264 = { version = "0.9.9", features = ["source"] }
 mp4 = "0.14.0"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"] }
 
 [dev-dependencies]
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
