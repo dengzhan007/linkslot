@@ -1820,6 +1820,7 @@ pub const QUICK_SPLIT: f32 = LEGEND_Y - 2.0;
 /// Face heights for the three type roles on a menu page.  A face must be at
 /// least `1.2 × px` tall or the raster clips the ascenders.
 pub(crate) const TITLE_H: u32 = 36;
+#[allow(dead_code)]
 pub(crate) const META_H: u32 = 18;
 pub(crate) const VALUE_H: u32 = 22;
 
@@ -1900,14 +1901,12 @@ pub fn quick_title_text_face(text: &str) -> UndoFace {
 /// The page name already sits on the left of the header, so the right side is
 /// just a language-neutral position marker.
 pub fn quick_page_meta_face(page: usize, total: usize) -> UndoFace {
-    let total = total.max(1);
-    quick_text_face_at(
-        &format!("{:02} / {:02}", page.min(total - 1) + 1, total),
-        [0x74, 0x74, 0x7C],
-        14.0,
-        12.0,
-        META_H,
-    )
+    let _ = (page, total);
+    UndoFace {
+        rgba: Vec::new(),
+        w: 0,
+        h: 0,
+    }
 }
 
 /// The old menu has no printed row number.
@@ -2132,15 +2131,6 @@ impl QuickMenu<'_> {
                 chip_h,
             );
         }
-        let (meta_tex, meta_w, meta_h) = faces.page_metas[page];
-        push(
-            out,
-            meta_tex,
-            out_w() as f32 - 32.0 - meta_w as f32,
-            50.0,
-            meta_w,
-            meta_h,
-        );
         let card_x = QUICK_EDGE;
         let card_right = card_x + faces.cards[0].1 as f32;
         let page = self.row.page();

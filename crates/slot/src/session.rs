@@ -1881,6 +1881,7 @@ impl Session {
                 bgm_volume: self.app.bgm_volume(),
                 master_volume: self.app.output_volume(),
                 muted: self.app.muted(),
+                platform: self.app.bgm_platform().map(str::to_string),
             },
         );
         self.app.set_bgm_rhythm_active(self.bgm.is_rhythm_active());
