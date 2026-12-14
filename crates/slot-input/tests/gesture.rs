@@ -548,11 +548,26 @@ fn a_and_b_on_their_own_are_untouched_by_the_shader_chord() {
     assert_eq!(g.feed(Up(B), 90), vec![GbaUp(B)]);
 }
 
+/// SELECT+X 是出厂截图和弦（`Shortcut::Screenshot` 的默认绑定），
+/// 所以 X 在 SELECT 按住时不再落到游戏里。
 #[test]
-fn x_under_select_reaches_the_game() {
+fn select_x_takes_a_screenshot_and_swallows_the_x() {
     let mut g = Gestures::new();
     assert!(g.feed(Down(Select), 0).is_empty());
-    assert_eq!(g.feed(Down(X), 10), vec![GbaDown(Select), GbaDown(X)]);
+    assert_eq!(g.feed(Down(X), 10), vec![Screenshot]);
+    assert!(
+        g.feed(Up(X), 40).is_empty(),
+        "the shot chord's X reached the game"
+    );
+    assert!(g.feed(Up(Select), 60).is_empty());
+}
+
+/// 不按 SELECT 时 X 还是普通游戏键。
+#[test]
+fn x_alone_still_reaches_the_game() {
+    let mut g = Gestures::new();
+    assert_eq!(g.feed(Down(X), 0), vec![GbaDown(X)]);
+    assert_eq!(g.feed(Up(X), 40), vec![GbaUp(X)]);
 }
 
 #[test]

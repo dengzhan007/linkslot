@@ -21119,7 +21119,22 @@ impl App {
         let accent = self.shelves[self.shelf_at].0.accent();
         let kind = self.shelves[self.shelf_at].0.collection_kind();
         let plate = self.collection_slot_back(kind);
-        self.draw_flat_shelf_ground(out);
+        // The rack stays on screen underneath the intro, so it must keep the
+        // shelf's own backdrop: with a wallpaper, drawing the flat ground here
+        // made the wall blink out to charcoal for the whole hold.
+        match self.collection_backdrop(kind) {
+            Some(tex) => draw_backdrop_parallax(
+                Some(tex),
+                None,
+                accent,
+                kind,
+                self.collection_overlay(kind),
+                self.shelf_backdrop_parallax(),
+                self.active_wallpaper_vignette(),
+                out,
+            ),
+            None => self.draw_flat_shelf_ground(out),
+        }
         let Some(intro) = &self.game_intro else {
             return;
         };
@@ -24646,6 +24661,17 @@ impl App {
     /// The uploaded face for a toast, if the boot face pass supplied it.
     pub fn hud_toast_face(&self, toast: Toast) -> Option<TexId> {
         self.hud.toast_face(toast)
+    }
+
+    /// Whether the HUD is about to draw something that needs an uploaded face:
+    /// a toast, or the volume / brightness / rewind bar.
+    ///
+    /// Fast-Resume defers the whole UI face pass until a menu opens; without
+    /// this the first save/load or shader change in a game resumed at boot had
+    /// no toast at all (and the volume bar drew nothing).
+    pub fn hud_needs_faces(&self) -> bool {
+        let now = self.now();
+        self.hud.toast_visible(now) || self.hud.visible(now)
     }
 
     /// Layout of the top notification stack.  Every notification/HUD row shares
@@ -31267,6 +31293,26 @@ mod transfer_header_tests {
 
         app.tick_ms(now.saturating_add(2_000));
         assert!(!app.hud_toast_visible(), "the toast outlived its window");
+    }
+
+    /// Fast-Resume 只在"打开菜单"时补 UI 贴图，HUD 的 toast 与音量条也要算进去，
+    /// 否则开机直接进游戏后第一次存档/换着色器什么都不弹。
+    #[test]
+    fn the_slow_boot_hud_also_asks_for_its_faces() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Shelf;
+        assert!(!app.hud_needs_faces(), "an idle HUD asked for faces");
+
+        let now = app.now();
+        app.hud.toast(Toast::StateSaved, now);
+        assert!(app.hud_needs_faces(), "a toast did not ask for its face");
+
+        app.tick_ms(now.saturating_add(5_000));
+        assert!(!app.hud_needs_faces(), "the toast outlived its window");
+
+        let now = app.now();
+        app.hud.show(HudKind::Volume, 5, false, now);
+        assert!(app.hud_needs_faces(), "the volume bar did not ask for its face");
     }
 
     #[test]

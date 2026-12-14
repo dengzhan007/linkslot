@@ -41,6 +41,7 @@ name_of() {
 	case "$1" in
 	AA:BB:CC:DD:EE:01) printf 'Test Headset' ;;
 	AA:BB:CC:DD:EE:02) printf 'Test Pad' ;;
+	AA:BB:CC:DD:EE:03) printf 'Pro Controller' ;;
 	*) printf 'Unknown Device' ;;
 	esac
 }
@@ -48,6 +49,7 @@ class_of() {
 	case "$1" in
 	AA:BB:CC:DD:EE:01) printf '0x240404' ;;
 	AA:BB:CC:DD:EE:02) printf '0x2508' ;;
+	AA:BB:CC:DD:EE:03) printf '0x00002508' ;;
 	*) printf '0x000000' ;;
 	esac
 }
@@ -55,6 +57,7 @@ icon_of() {
 	case "$1" in
 	AA:BB:CC:DD:EE:01) printf 'audio-card' ;;
 	AA:BB:CC:DD:EE:02) printf 'input-gaming' ;;
+	AA:BB:CC:DD:EE:03) printf 'unknown' ;;
 	*) printf 'unknown' ;;
 	esac
 }
@@ -351,6 +354,19 @@ out=$(bt scan 1 2>/dev/null || true)
 TAB=$(printf '\t')
 expect_contains "scan finds the headset" "$headset${TAB}Test Headset${TAB}audio" "$out"
 expect_contains "scan finds the pad" "AA:BB:CC:DD:EE:02${TAB}Test Pad${TAB}pad" "$out"
+
+# A noisy BLE room must not hide a controller that appears late in the scan.
+reset_state
+{
+	for n in $(seq 1 30); do
+		printf 'Device AA:BB:CC:DD:EF:%02X Unknown %s\n' "$n" "$n"
+	done
+	printf 'Device AA:BB:CC:DD:EE:03 Pro Controller\n'
+} >"$TMP/state/bt/devices"
+bt start >/dev/null 2>&1 || true
+out=$(bt scan 1 2>/dev/null || true)
+expect_contains "scan finds a pad after noisy BLE devices" \
+	"AA:BB:CC:DD:EE:03${TAB}Pro Controller${TAB}pad" "$out"
 
 # 8. Route writes the ALSA override; unroute removes it.
 reset_state
