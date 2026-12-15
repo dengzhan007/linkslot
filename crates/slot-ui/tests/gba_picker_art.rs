@@ -187,6 +187,33 @@ fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
 }
 
 #[test]
+fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
+    let face = gba_picker::stage_face(&cart("MATCHA"));
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 190..225 {
+        for x in 450..545 {
+            let p = &face.rgba[((y * 744 + x) * 4) as usize..][..4];
+            // Opaque shallow-green lens core of the runtime-lit cloud-save LED.
+            if p[3] == 255
+                && p[1] > 235
+                && (90..=150).contains(&p[0])
+                && (150..=205).contains(&p[2])
+            {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    assert_eq!(
+        (x0, y0, x1, y1),
+        (469, 200, 528, 216),
+        "restyling the mounted QFP must not move or resize the cloud-save LED lens"
+    );
+}
+
+#[test]
 fn opened_gba_lid_still_uses_the_carts_assigned_colour() {
     let mut colored = cart("MATCHA");
     colored.shell = Some(slot_store::ShellChoice {
