@@ -29916,6 +29916,10 @@ impl App {
         };
         let open = open.clamp(0.0, 1.0);
         let shelf = Placed { x, y, w, h };
+        if self.platform == Platform::Gba && self.gba_tray_face.is_some() {
+            self.draw_gba_photo_sync_pcb(index, shelf, open, out);
+            return;
+        }
         let board = slot_ui::board_from_for(platform, shelf, open);
         let (lid, turn) = slot_ui::lid_from_for(platform, shelf, open);
         out.push(Draw::Rect {
@@ -30020,6 +30024,85 @@ impl App {
         }
     }
 
+    /// Bright-emerald GBA cloud-sync opening: reuse the real picker opening on the photographic
+    /// main board (opaque tinted shell/lid, no legacy navy chip sprite or weathered-vector board).
+    fn draw_gba_photo_sync_pcb(&self, index: usize, shelf: Placed, open: f32, out: &mut Vec<Draw>) {
+        use slot_ui::gba_picker as gp;
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.52],
+        });
+        let lift = lift_of(open);
+        let [sx, sy, sw, sh] = Self::morphed_stage_rect(
+            Placed {
+                x: gp::BRIGHT_STAGE_X,
+                y: gp::BRIGHT_STAGE_Y,
+                w: gp::BRIGHT_STAGE_W,
+                h: gp::BRIGHT_STAGE_H,
+            },
+            Placed {
+                x: gp::BRIGHT_SHELL_REST_X,
+                y: gp::BRIGHT_SHELL_REST_Y,
+                w: gp::BRIGHT_SHELL_REST_W,
+                h: gp::BRIGHT_SHELL_REST_H,
+            },
+            shelf,
+            lift,
+        );
+        if self.core_faces_ready() {
+            if let Some(tex) = self.core_board_face {
+                out.push(Draw::Tex {
+                    x: sx,
+                    y: sy,
+                    w: sw,
+                    h: sh,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        } else if let Some(tex) = self.shelf().face(index) {
+            out.push(Draw::Tex {
+                x: shelf.x,
+                y: shelf.y,
+                w: shelf.w,
+                h: shelf.h,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if let Some(tex) = self.core_chip_shadow_face {
+            let (lid, _) = lid_from_for(Platform::Gba, shelf, open);
+            let k = lid.w / lid_at(1.0).0.w;
+            let (w, h) = (LID_SHADOW_W * k, LID_SHADOW_H * k);
+            out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + LID_SHADOW_DROP * k - h / 2.0,
+                w,
+                h,
+                tex,
+                alpha: LID_SHADOW_ALPHA * lift,
+            });
+        }
+        if self.core_faces_ready() {
+            if let Some(tex) = self.core_lid_face {
+                let (lid, turn) = lid_from_for(Platform::Gba, shelf, open);
+                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
+                out.push(Draw::Turned {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                    tex,
+                    alpha: 1.0,
+                    turn,
+                });
+            }
+        }
+    }
+
     /// Draw the enlarged sync chip. `led` is 0 when unlit; it flashes once
     /// while the preview is opening and stays lit while the chip is shown.
     fn draw_sync_highlight(
@@ -30034,6 +30117,10 @@ impl App {
             return;
         };
         if zoom <= 0.01 {
+            return;
+        }
+        if self.platform == Platform::Gba && self.gba_tray_face.is_some() {
+            self.draw_gba_photo_sync_highlight(zoom, led, pulse, strength, out);
             return;
         }
         let shelf = Placed { x, y, w, h };
@@ -30117,6 +30204,99 @@ impl App {
 
         self.draw_signal_rings(chip_x, chip_y, chip_w, pulse, strength * zoom, out);
 
+    }
+
+    /// Bright-emerald GBA hold preview: as Y is held, camera-push from the open photographic PCB
+    /// onto its real fixed cloud-save QFP. A breathing mint reticle locks around the chip, its
+    /// shallow-green LED stays lit, and the selected sync module's info tag unfolds into the
+    /// right margin. `zoom` runs 0→1 during the hold and 1→0 after acceptance/cancel, so the
+    /// reverse is the exact same continuous shot.
+    fn draw_gba_photo_sync_highlight(
+        &self,
+        zoom: f32,
+        led: f32,
+        pulse_time: f32,
+        strength: f32,
+        out: &mut Vec<Draw>,
+    ) {
+        use slot_ui::gba_picker as gp;
+        let zoom = zoom.clamp(0.0, 1.0);
+        if zoom <= 0.01 {
+            return;
+        }
+        // Wipe the rest-position board and redraw the same texture under the camera transform;
+        // coordinates are fractional throughout so the push-in never steps.
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.992 * zoom],
+        });
+        let target_zoom = 1.17_f32;
+        let focus_cx = 345.0_f32;
+        let focus_cy = 178.0_f32;
+        let focus_x = focus_cx - (gp::BRIGHT_U2_CENTER_X - gp::BRIGHT_STAGE_X) * target_zoom;
+        let focus_y = focus_cy - (gp::BRIGHT_U2_CENTER_Y - gp::BRIGHT_STAGE_Y) * target_zoom;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let sx = lerp(gp::BRIGHT_STAGE_X, focus_x, zoom);
+        let sy = lerp(gp::BRIGHT_STAGE_Y, focus_y, zoom);
+        let z = lerp(1.0, target_zoom, zoom);
+        let sw = gp::BRIGHT_STAGE_W * z;
+        let sh = gp::BRIGHT_STAGE_H * z;
+        if let Some(tex) = self.core_board_face {
+            out.push(Draw::Tex {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: sh,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        let chip_cx = sx + (gp::BRIGHT_U2_CENTER_X - gp::BRIGHT_STAGE_X) * z;
+        let chip_cy = sy + (gp::BRIGHT_U2_CENTER_Y - gp::BRIGHT_STAGE_Y) * z;
+
+        let breath = 0.5 + 0.5 * (pulse_time * 6.4).sin();
+        if let Some(ring) = self.core_highlight_face {
+            let ring_w = lerp(106.0, 126.0, zoom) + 3.0 * breath * zoom;
+            let ring_h = ring_w * 0.76;
+            let power = if led > 0.01 || strength > 0.01 { 1.0 } else { 0.35 };
+            out.push(Draw::Tex {
+                x: chip_cx - ring_w / 2.0,
+                y: chip_cy - ring_h / 2.0,
+                w: ring_w,
+                h: ring_h,
+                tex: ring,
+                alpha: zoom * power * (0.72 + 0.20 * breath),
+            });
+        }
+
+        // The sync-module tag unfolds from the physical chip into the right margin. During
+        // cancellation or acceptance it folds back along the same path as the camera retreats.
+        let tag_w = 184.0_f32;
+        let tag_h = tag_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+        let final_cx = 618.0_f32;
+        let final_cy = 198.0_f32;
+        let unfold = ease(zoom);
+        let cx = lerp(chip_cx, final_cx, unfold);
+        let cy = lerp(chip_cy, final_cy, unfold);
+        let tw = tag_w * lerp(0.12, 1.0, unfold);
+        let th = tag_h * lerp(0.12, 1.0, unfold);
+        if let Some(tex) = self
+            .sync_picker_face_lit
+            .or(self.sync_picker_face)
+            .or(self.network_face)
+        {
+            out.push(Draw::Tex {
+                x: cx - tw / 2.0,
+                y: cy - th / 2.0,
+                w: tw,
+                h: th,
+                tex,
+                alpha: zoom,
+            });
+        }
     }
 
     /// After the long press is accepted: the chip preview is already open.
