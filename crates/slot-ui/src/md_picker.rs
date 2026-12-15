@@ -258,6 +258,16 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 /// with the actual game's name engraved in the horizontal ROM bay.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    crate::picker_shell::tint_plastic(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        Some((136, 124, 1398, 1002)),
+    );
+    crate::picker_shell::tint_charcoal_well(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        (136, 124, 1398, 1002),
+    );
     let mark = rom_title_face(&cart.stem);
     // stage.png is 3× density; blank ROM bay local centre is native (137,165).
     const OX: u32 = 225; // (137-62)*3: left edge of the enlarged ROM bay in stage texture

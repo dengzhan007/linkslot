@@ -141,10 +141,16 @@ pub fn rom_title_face(stem: &str) -> CartFace {
     face
 }
 
-/// Final runtime face for the SFC picker background: opened original grey shell,
-/// interior moulding and new PCB with the actual game title engraved on the ROM.
+/// Final runtime face for the SFC picker background: the original shell and outer interior
+/// moulding recoloured from `shell_for(cart)`, with the new PCB, its neutral lettering and the
+/// actual game title untouched. Inner PCB rectangle: 83..829 × 75..480 of the 912×552 texture.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    crate::picker_shell::tint_plastic(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        Some((83, 75, 829, 480)),
+    );
     let mark = rom_title_face(&cart.stem);
     // Texture-local top-left of the title area at 2× density. Stage crop origin
     // is screen (112,112); ROM centre is screen (233,229).

@@ -12,14 +12,17 @@ Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/
                       provenance/reference only; not embedded in the binary).
   gbc_interior.png    verbatim copy of upstream assets/gbc_interior.png (312x337 RGBA,
                       provenance/reference only; not embedded in the binary).
-  stage.png           linkSlot derivative baked at 560x603 RGBA (2x the runtime
-                      280x301.5 displayed portrait card). It is the approved fourth
-                      iteration of the GBC cartridge design:
+  stage.png           linkSlot derivative baked at 560x603 RGBA (drawn at half
+                      density as the 260x279.96 portrait card on the 720x480 target).
+                      It is based on the approved fourth iteration of the GBC design:
                         - original upstream GBC grey interior shell retained underneath;
                         - upstream gb_board.png regraded to the weathered emerald family;
-                        - obsolete square QFP replaced by the same upstream dark-navy
-                          assets/chip.png module used by the GBA picker, carrying the
-                          neutral mGBA marking and mint active outline;
+                        - obsolete square QFP removed and its seat cleaned to solder
+                          mask. The active GBA-style module is deliberately NOT baked:
+                          gbc_picker draws the shared gba_picker::core_chip_face texture
+                          at runtime (mGBA, or an installed GBA-family standby promoted
+                          by the picker) so every active chip uses the same approved
+                          upstream dark-navy package and neutral CHIP_INK label;
                         - battery ring re-toned from yellow to graphite metal for the
                           CR1616 holder;
                         - useless top-left small SOIC8 and its MM1134A marking removed;
@@ -33,8 +36,15 @@ Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/
                       engraved at runtime in neutral MARK_INK #BDBDBD from the selected
                       cart stem by crates/slot-ui/src/gbc_picker.rs.
 
-The GBC derivative also contains the upstream dark-navy chip.png pixels (the same
-GPL-3.0-or-later source copied verbatim at crates/slot-ui/assets/gba/chip.png).
+At runtime the GBC picker overlays the shared upstream chip.png texture (verbatim at
+crates/slot-ui/assets/gba/chip.png, GPL-3.0-or-later) on the card's active seat and
+on the installed gpSP / armGBA standby bays. It also composites the exact GBA v4
+expansion board texture (crates/slot-ui/assets/gba/extension.png, linkSlot's own
+derivative in the same upstream-inspired style) to the right of the GBC card. The
+board is independent and never wired to the GBC cartridge; its baked labels and
+dynamic standbys use the same neutral inks. The GBC picker keeps this companion
+board visible even when no optional standby core is installed (both bays then show
+the upstream neutral outline socket).
 No photographic pixels from the user's reference photo are included in the shipped
 asset; the photo was used only to understand the real GBC component layout.
 

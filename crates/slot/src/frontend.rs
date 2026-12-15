@@ -5949,7 +5949,7 @@ impl UiFaces {
                     slot_store::Core::EVERY
                         .iter()
                         .map(|c| {
-                            if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb) {
+                            if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
                                 slot_ui::gb_picker::core_chip_face(*c)
                             } else if *p == slot_store::Platform::Fc {
                                 slot_ui::fc_picker::core_label_face(*c)
@@ -5967,7 +5967,7 @@ impl UiFaces {
             blank_chips: slot_store::Platform::ALL
                 .iter()
                 .map(|p| {
-                    if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb) {
+                    if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
                         slot_ui::gb_picker::empty_bay_face(slot_i18n::t(
                             lang,
                             "device.app.core.empty_bay",

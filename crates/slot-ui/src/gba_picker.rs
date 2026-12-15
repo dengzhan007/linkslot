@@ -7,9 +7,10 @@
 //! GPL-3.0-or-later; see `licenses/slot-gba-art-NOTICE.txt`.  `stage.png` and
 //! `extension.png` are linkSlot derivatives baked from those preview sources.
 //! `gba_interior.png` is upstream's original GBA cartridge back geometry.
-//! `shell.png` is that shading mask tinted smoke graphite; `stage.png` is the
-//! remixed PCB-only layer seated inside it, so opening a cart keeps the real
-//! outer shell silhouette, screw boss, side clips and lower rails.
+//! `shell.png` is that original neutral shading layer; `stage.png` is the remixed PCB-only layer
+//! seated inside it. At runtime the shell is tinted with `shell_for(cart)` so a custom-coloured
+//! cartridge keeps the same plastic colour when opened, including the real outer silhouette,
+//! screw boss, side clips and lower rails.
 //! All lettering uses the upstream neutral inks: `#F2F2F2` on chips, `#EEF5E6`
 //! on the outline socket, `#BDBDBD` for ROM engraving.  No blue/mint text tint.
 
@@ -30,6 +31,13 @@ pub const STAGE_X: f32 = 148.0;
 pub const STAGE_Y: f32 = 132.0;
 pub const STAGE_W: f32 = 424.0;
 pub const STAGE_H: f32 = 260.0;
+/// Visible original-shell silhouette inside the baked stage at its 720×480 rest placement.
+/// During the opening/closing flip the whole stage is scaled so this rectangle starts over the
+/// shelf cart and morphs smoothly into rest, instead of popping or fading in over a blank screen.
+pub const SHELL_REST_X: f32 = 180.0;
+pub const SHELL_REST_Y: f32 = 150.0;
+pub const SHELL_REST_W: f32 = 360.0;
+pub const SHELL_REST_H: f32 = 212.0;
 /// Logical screen rectangle of the independent expansion board (frame included).
 pub const EXTENSION_X: f32 = 540.0;
 pub const EXTENSION_Y: f32 = 136.0;
@@ -202,10 +210,11 @@ pub fn extension_face() -> CartFace {
 }
 
 /// Opened GBA cartridge stage: the new upstream PCB sits inside the cart's own translucent shell
-/// rim (original upstream interior geometry, smoke-graphite tinted: rounded shoulders, top centre
-/// screw boss, side clips, lower rails), with the actual game title engraved in its ROM package.
+/// rim (original upstream interior geometry recoloured from `shell_for(cart)`: rounded shoulders,
+/// top centre screw boss, side clips, lower rails), with the actual game title engraved in ROM.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(SHELL_PNG);
+    crate::picker_shell::tint_plastic(&mut face, crate::shell::shell_for(cart).colour, None);
     let pcb = decode_asset(STAGE_PNG);
     debug_assert_eq!(face.rgba.len(), pcb.rgba.len());
     for (dst, src) in face.rgba.chunks_exact_mut(4).zip(pcb.rgba.chunks_exact(4)) {

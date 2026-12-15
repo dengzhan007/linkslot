@@ -14,10 +14,8 @@ use slot_input::{Action, Btn, RawEvent};
 use slot_retro::ButtonMask;
 use slot_store::{write_slot_state, Cart, Core, Platform, SlotState};
 use slot_ui::{
-    board_at, display_box, grown, lid_at, lid_from, on_board, opening, shelf_cart_at, Draw, Icon,
-    Placed, TexId, BOARD_W, CART_H, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HINT_H,
-    LID_TURN, SLIDE_UP,
-    SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
+    display_box, grown, lid_at, lid_from, opening, shelf_cart_at, Draw, Icon, Placed, TexId, CART_H,
+    CART_W, HINT_EDGE, HINT_H, LID_TURN, SLIDE_UP, TURN_PAD,
 };
 
 fn play(a: &mut App) {
@@ -1045,6 +1043,15 @@ fn on_shelf_gb(stems: &[&str]) -> (tempfile::TempDir, App) {
     booted_on_shelf(common::tmp_root_with_gb_carts(stems))
 }
 
+fn on_shelf_gbc(stems: &[&str]) -> (tempfile::TempDir, App) {
+    let d = common::tmp_root_with_gb_carts(stems);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    booted_on_shelf(d)
+}
+
 fn booted_on_shelf(d: tempfile::TempDir) -> (tempfile::TempDir, App) {
     write_slot_state(
         d.path(),
@@ -1317,6 +1324,170 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     ));
     let (_, _, turn) = turned_at(&out, caret).expect("turned GBA caret drawn by standby");
     assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+}
+
+#[test]
+fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_swap() {
+    use slot::core_picker::GbaFocus;
+    // Standard fixture: mGBA + gpSP installed; armGBA is the optional third chip.
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba), "arrows do not live-switch");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    app.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
+    assert_eq!(slot_store::core_for(_d.path(), "Tetris"), Core::Gpsp);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp), "GBC reopens on the persisted chip");
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+}
+
+#[test]
+fn gbc_picker_always_draws_the_independent_extension_and_dynamic_gba_style_core() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gbc_picker as gp;
+    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    let highlight = TexId::from_raw(950);
+    let glow = TexId::from_raw(951);
+    let caret = TexId::from_raw(952);
+    let tray = TexId::from_raw(953);
+    app.set_core_highlight_face(highlight);
+    app.set_core_selection_glow(glow);
+    app.set_core_selection_caret(caret);
+    app.set_core_tray_face(tray);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (_, stage) = tex_at(&out, f.board).expect("GBC stage drawn");
+    assert!(near(stage, [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]));
+    let (_, ext) = tex_at(&out, tray).expect("shared GBA extension board drawn on GBC");
+    assert!(near(ext, [gp::EXTENSION_X, gp::EXTENSION_Y, gp::EXTENSION_W, gp::EXTENSION_H]));
+    // Active mGBA is a runtime-drawn GBA-style chip on the GBC seat, with scaled GBA chrome.
+    let (_, active) = tex_at(&out, f.chips[0]).expect("active mGBA face drawn");
+    assert!(near(
+        active,
+        [
+            (gp::CORE_CENTER_X - gp::CORE_W / 2.0).round(),
+            (gp::CORE_CENTER_Y - gp::CORE_H / 2.0).round(),
+            gp::CORE_W,
+            gp::CORE_H
+        ]
+    ));
+    // Installed gpSP sits at the first standby bay; armGBA is absent so bay two is an outline socket.
+    let (_, standby) = tex_at(&out, f.chips[1]).expect("standby gpSP face drawn");
+    assert!(near(
+        standby,
+        [
+            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0).round(),
+            (gp::BAY_CENTERS_Y[0] - gp::CHIP_H / 2.0).round(),
+            gp::CHIP_W,
+            gp::CHIP_H
+        ]
+    ));
+    let (_, empty) = tex_at(&out, f.blank).expect("unused second bay drawn as outline socket");
+    assert!(near(
+        empty,
+        [
+            (gp::EXPANSION_CENTER_X - 32.0).round(),
+            (gp::BAY_CENTERS_Y[1] - 23.0).round(),
+            64.0,
+            46.0
+        ]
+    ));
+    let k = gp::CORE_CHROME_SCALE;
+    let (_, ring) = tex_at(&out, highlight).expect("active highlight drawn");
+    assert!(near(
+        ring,
+        [
+            (gp::CORE_CENTER_X - 37.5 * k).round(),
+            (gp::CORE_CENTER_Y - 28.5 * k).round(),
+            75.0 * k,
+            57.0 * k
+        ]
+    ));
+    let (_, halo) = tex_at(&out, glow).expect("active glow drawn");
+    assert!(near(
+        halo,
+        [
+            (gp::CORE_CENTER_X - 50.0 * k).round(),
+            (gp::CORE_CENTER_Y - 38.0 * k).round(),
+            100.0 * k,
+            76.0 * k
+        ]
+    ));
+    let (_, arrow) = tex_at(&out, caret).expect("active caret drawn");
+    assert!(near(
+        arrow,
+        [
+            (gp::CORE_CENTER_X - 7.0 * k).round(),
+            (gp::CORE_CENTER_Y - 30.2 * k).round(),
+            14.0 * k,
+            8.75 * k
+        ]
+    ));
+
+    // Focus a standby: the shared board gets unscaled GBA chrome and the caret turns right.
+    app.apply(Action::GbaDown(Btn::Right));
+    let out = frame(&app);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let (_, ring) = tex_at(&out, highlight).expect("standby highlight drawn");
+    let bay_y = gp::BAY_CENTERS_Y[0] - gp::STANDBY_LIFT;
+    assert!(near(
+        ring,
+        [
+            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0 - 8.0).round(),
+            (bay_y - gp::CHIP_H / 2.0 - 8.0).round(),
+            75.0,
+            57.0
+        ]
+    ));
+    let (_, _, turn) = turned_at(&out, caret).expect("turned standby caret drawn");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+}
+
+#[test]
+fn gbc_extension_board_stays_visible_when_only_mgba_is_installed() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gbc_picker as gp;
+    let (d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("gpsp")).unwrap();
+    let f = fake_picker_faces(&mut app);
+    let tray = TexId::from_raw(954);
+    app.set_core_tray_face(tray);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_standby(), Vec::<Core>::new());
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (_, ext) = tex_at(&out, tray).expect("GBC never hides its expansion board");
+    assert!(near(ext, [gp::EXTENSION_X, gp::EXTENSION_Y, gp::EXTENSION_W, gp::EXTENSION_H]));
+    assert!(tex_at(&out, f.chips[0]).is_some(), "mGBA is still the active runtime face");
+    assert_eq!(tex_all(&out, f.blank).len(), 2, "both unused bays show the outline socket");
 }
 
 fn install_armgba(root: &Path) {
@@ -1825,48 +1996,11 @@ fn alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
     })
 }
 
-fn assert_parts_on_board(out: &[Draw], f: &PickerFaces, board: Placed, when: &str) {
-    let zoom = board.w / BOARD_W as f32;
-    for (i, socket) in f.sockets.iter().take(2).enumerate() {
-        let (x, y) = on_board(board, SOCKET_U[i], SOCKET_V);
-        let (_, at) = tex_at(out, *socket).unwrap_or_else(|| panic!("a socket is missing {when}"));
-        assert!(
-            near(
-                at,
-                [
-                    x.round(),
-                    y.round(),
-                    SOCKET_W as f32 * zoom,
-                    SOCKET_H as f32 * zoom
-                ]
-            ),
-            "socket {i} at {at:?} {when}"
-        );
-    }
-    let (cx, cy) = on_board(board, CHIP_U[0], CHIP_V);
-    let want_chip = grown(
-        Placed {
-            x: cx,
-            y: cy,
-            w: CHIP_W as f32 * zoom,
-            h: CHIP_H as f32 * zoom,
-        },
-        TURN_PAD as f32 * zoom,
-    );
-    let (_, chip, _) =
-        turned_at(out, f.chips[0]).unwrap_or_else(|| panic!("no seated chip {when}"));
-    assert!(
-        near(
-            chip,
-            [
-                want_chip.x.round(),
-                want_chip.y.round(),
-                want_chip.w,
-                want_chip.h
-            ]
-        ),
-        "the chip is not riding the board {when}: {chip:?}"
-    );
+fn turned_alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
+    out.iter().find_map(|d| match *d {
+        Draw::Turned { tex, alpha, .. } if tex == want => Some(alpha),
+        _ => None,
+    })
 }
 
 fn carts_standing(out: &[Draw], board: TexId) -> usize {
@@ -2083,6 +2217,19 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let rest = resting_cart(&frame(&app));
     app.apply(Action::GbaDown(Btn::Start));
     let out = frame(&app);
+    let shelf = shelf_cart_at(rest, 1.0);
+    let start_sx = shelf.w / slot_ui::gba_picker::SHELL_REST_W;
+    let start_sy = shelf.h / slot_ui::gba_picker::SHELL_REST_H;
+    let start_stage = [
+        shelf.x - (slot_ui::gba_picker::SHELL_REST_X - slot_ui::gba_picker::STAGE_X) * start_sx,
+        shelf.y - (slot_ui::gba_picker::SHELL_REST_Y - slot_ui::gba_picker::STAGE_Y) * start_sy,
+        slot_ui::gba_picker::STAGE_W * start_sx,
+        slot_ui::gba_picker::STAGE_H * start_sy,
+    ];
+    let (_, stage_start) = tex_at(&out, f.board).expect("the opened shell stage is missing on frame zero");
+    assert!(near(stage_start, start_stage), "stage should start exactly over the shelf cart: {stage_start:?} vs {start_stage:?}");
+    assert_eq!(alpha_of(&out, f.board), Some(1.0), "the back shell is opaque from the first frame");
+    assert_eq!(turned_alpha_of(&out, f.lid), Some(1.0), "the lid must not start transparent");
 
     let standing = out
         .iter()
@@ -2109,7 +2256,6 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let slid = frame(&app);
     let (_, lid, turn) = turned_at(&slid, f.lid).expect("the lid vanished mid-slide");
     assert_eq!(turn, 0.0, "the lid turned while it slid");
-    let shelf = shelf_cart_at(rest, 1.0);
     let want = grown(
         Placed {
             y: shelf.y - SLIDE_UP * 0.5,
@@ -2121,12 +2267,13 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         near_px(lid, [want.x, want.y, want.w, want.h]),
         "the lid is not half way up its slide: {lid:?}"
     );
-    let (_, board) = tex_at(&slid, f.board).expect("no PCB stage texture mid-slide");
-    assert_eq!(board, [148.0, 132.0, 424.0, 260.0], "the new navy-framed PCB stage stays at its final rest rect");
+    let (_, stage_slid) = tex_at(&slid, f.board).expect("no shell/PCB stage mid-slide");
     assert!(
-        alpha_of(&slid, f.board).unwrap() <= 1.0,
-        "the baked stage should only fade in, never exceed opaque"
+        near(stage_slid, start_stage),
+        "during the slide the opaque back shell should stay seated under its moving lid: {stage_slid:?} vs {start_stage:?}"
     );
+    assert_eq!(alpha_of(&slid, f.board), Some(1.0), "the first slide must never fade to a blank screen");
+    assert_eq!(turned_alpha_of(&slid, f.lid), Some(1.0), "the lid faded while sliding");
 
     app.update(0.21);
     let lifting = frame(&app);
@@ -2139,10 +2286,17 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         lid[1] < lid_at(0.0).0.y && lid[1] > lid_at(1.0).0.y,
         "the lid is not on its way up: {lid:?}"
     );
-    let (_, board) = tex_at(&lifting, f.board).expect("no PCB stage mid-lift");
-    assert_eq!(board, [148.0, 132.0, 424.0, 260.0], "the PCB stage must not morph size while the lid lifts");
-    let a = alpha_of(&lifting, f.board).unwrap();
-    assert!(a > 0.0 && a <= 1.0, "the baked stage should fade in smoothly, got alpha {a}");
+    let (_, stage_lift) = tex_at(&lifting, f.board).expect("no shell/PCB stage mid-lift");
+    assert_eq!(alpha_of(&lifting, f.board), Some(1.0), "the stage must stay opaque while morphing");
+    assert_eq!(turned_alpha_of(&lifting, f.lid), Some(1.0), "the lid faded mid-lift");
+    assert!(
+        stage_lift[1] > start_stage[1] && stage_lift[1] < 132.0,
+        "stage is not travelling smoothly toward its enlarged rest y: {stage_lift:?}"
+    );
+    assert!(
+        stage_lift[3] > start_stage[3] && stage_lift[3] < 260.0,
+        "stage is not growing smoothly toward its rest height: {stage_lift:?}"
+    );
 }
 
 #[test]
@@ -2203,13 +2357,17 @@ fn closing_puts_the_cart_back_on_the_shelf() {
         "the lid is not turning level: {turn}"
     );
     assert!(lid[1] > lid_at(1.0).0.y, "the lid is not coming back down");
+    assert_eq!(turned_alpha_of(&partway, f.lid), Some(1.0), "the lid faded during close");
     let (_, board_mid) = tex_at(&partway, f.board).expect("the board vanished mid-close");
-    let mid_alpha = alpha_of(&partway, f.board).expect("the board lost its alpha mid-close");
+    assert_eq!(alpha_of(&partway, f.board), Some(1.0), "the closing stage must stay opaque");
     assert!(
-        mid_alpha > 0.0 && mid_alpha < 1.0,
-        "the new baked PCB stage should fade during close, got alpha {mid_alpha}"
+        board_mid[1] < 132.0 && board_mid[1] > 121.0,
+        "the back shell should be travelling smoothly back toward the shelf: {board_mid:?}"
     );
-    assert_eq!(board_mid, [148.0, 132.0, 424.0, 260.0]);
+    assert!(
+        board_mid[3] < 260.0 && board_mid[3] > 247.0,
+        "the back shell should be shrinking smoothly back into the closed cart: {board_mid:?}"
+    );
 
     let_it_close(&mut app);
     let out = frame(&app);

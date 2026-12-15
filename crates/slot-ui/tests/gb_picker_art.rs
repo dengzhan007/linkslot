@@ -126,8 +126,27 @@ fn the_shared_gba_runtime_faces_and_geometry_keep_the_gba_selection_style() {
     // The companion is the exact GBA v4 extension, not a GB-specific sidecar.
     let ext = gb_picker::extension_face();
     assert_eq!(ext.rgba, slot_ui::gba_picker::extension_face().rgba);
-    assert_eq!(gb_picker::EXTENSION_X, slot_ui::gba_picker::EXTENSION_X);
+    // Same baked board and size, but the GB composition tucks it closer to the portrait card.
+    assert_eq!(
+        slot_ui::gba_picker::EXTENSION_X,
+        540.0,
+        "GBA's own layout is unchanged"
+    );
     assert_eq!(gb_picker::EXTENSION_W, slot_ui::gba_picker::EXTENSION_W);
+    let gap = gb_picker::EXTENSION_X - (gb_picker::STAGE_X + gb_picker::STAGE_W);
+    assert_eq!(
+        gap, 24.0,
+        "GB card and expansion should read as one compact pair"
+    );
+    assert_eq!(
+        gb_picker::EXPANSION_CENTER_X,
+        gb_picker::EXTENSION_X + gb_picker::EXTENSION_W / 2.0
+    );
+    let centre = (gb_picker::STAGE_X + gb_picker::EXTENSION_X + gb_picker::EXTENSION_W) / 2.0;
+    assert!(
+        (centre - 425.0).abs() <= 2.0,
+        "tightened GB pair should stay centred: {centre}"
+    );
     // Active chip is a uniformly scaled GBA chip, and selection chrome uses the same scale.
     let k = gb_picker::CORE_CHROME_SCALE;
     assert!((k - gb_picker::CORE_W / 59.0).abs() < 1e-6);
@@ -135,6 +154,32 @@ fn the_shared_gba_runtime_faces_and_geometry_keep_the_gba_selection_style() {
         k > 0.7 && k < 0.9,
         "portrait card active chip stays near mock proportions: {k}"
     );
+}
+
+#[test]
+fn gb_opened_front_lid_is_smaller_while_gbc_keeps_its_original_lid() {
+    let shelf = slot_ui::Placed {
+        x: 180.0,
+        y: 139.0,
+        w: 240.0,
+        h: 276.0,
+    };
+    let (gb, _) = slot_ui::lid_from_for(Platform::Gb, shelf, 1.0);
+    let (gbc, _) = slot_ui::lid_from_for(Platform::Gbc, shelf, 1.0);
+    assert!(
+        gb.w < gbc.w && gb.h < gbc.h,
+        "GB lid should be visibly smaller than before"
+    );
+    assert!((gb.w - 88.0).abs() < 0.01 && (gb.h - 101.2).abs() < 0.01);
+    assert_eq!((gbc.w, gbc.h), (104.0, 120.0), "GBC artwork is untouched");
+    assert!(
+        ((gb.w / gb.h) - (240.0 / 276.0)).abs() < 0.01,
+        "GB lid keeps its portrait aspect"
+    );
+    // The smaller lid clears the PCB top and the companion board top.
+    assert!(gb.y + gb.h < gb_picker::STAGE_Y);
+    assert!(gb.y + gb.h < gb_picker::EXTENSION_Y);
+    assert!(gb.x + gb.w < gb_picker::EXTENSION_X);
 }
 
 #[test]

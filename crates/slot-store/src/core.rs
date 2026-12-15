@@ -185,11 +185,13 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
     let recorded = crate::ini::value(root, SELECTED_CORE_FILE, stem)
         .as_deref()
         .and_then(Core::parse)
-        // The GB board's companion slots reuse the installed GBA-family core packs
-        // (gpSP / armGBA) in the approved v5 artwork, so a recorded board choice is valid there.
+        // The GB / GBC boards' companion slots reuse the installed GBA-family core packs
+        // (gpSP / armGBA) in the approved shared expansion-board artwork, so a recorded
+        // board choice is valid there too.
         .filter(|core| {
             core.runs(platform)
-                || (platform == Platform::Gb && matches!(core, Core::Gpsp | Core::Armgba))
+                || (matches!(platform, Platform::Gb | Platform::Gbc)
+                    && matches!(core, Core::Gpsp | Core::Armgba))
         });
     // 记录的核心可能已不在卡上（例如老游戏记录着 supafaust，而包只带 snes9x）：
     // 这时回退到机种默认核心，避免"一启动就报缺核心"。
@@ -230,11 +232,11 @@ pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
 
 /// Cores offered by the physical picker board for `platform`.
 ///
-/// For GB this is the installed mGBA core plus any installed GBA-family standby cores
+/// For GB and GBC this is the installed mGBA core plus any installed GBA-family standby cores
 /// (gpSP / armGBA) shown on the shared companion board. Other platforms are unchanged.
 pub fn board_options(root: &Path, platform: Platform) -> Vec<Core> {
     let mut out = available_options(root, platform);
-    if platform == Platform::Gb {
+    if matches!(platform, Platform::Gb | Platform::Gbc) {
         for core in [Core::Gpsp, Core::Armgba] {
             if core.is_available(root) && !out.contains(&core) {
                 out.push(core);

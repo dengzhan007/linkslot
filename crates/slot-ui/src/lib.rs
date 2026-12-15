@@ -46,6 +46,7 @@ pub use net_slot::{
     net_slot_face_with_sticker, NetSlotSticker,
 };
 mod plate;
+mod picker_shell;
 mod polaroids;
 mod power_menu;
 mod quick_menu;

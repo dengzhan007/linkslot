@@ -22550,6 +22550,29 @@ impl App {
     /// GBA-only picker rendering (v4 upstream art): one active module in U1,
     /// fixed cloud-sync module in U2, independent expansion board with standby
     /// modules / upstream outline socket. Other platforms keep the legacy path.
+    /// Rect for a baked picker stage while it is travelling from the selected shelf cart to its
+    /// opened rest rect. `rest` is the full stage texture rectangle at rest and `visible` is the
+    /// opaque cartridge silhouette inside that texture. At `t == 0` the visible silhouette maps
+    /// exactly onto `shelf`; at `t == 1` the texture lands pixel-exact on `rest`. No rounding:
+    /// the GPU samples the 2×/4× art with sub-pixel positions, so quintic motion stays silky.
+    fn morphed_stage_rect(rest: Placed, visible: Placed, shelf: Placed, t: f32) -> [f32; 4] {
+        let t = t.clamp(0.0, 1.0);
+        let u0 = (visible.x - rest.x) / rest.w.max(1.0);
+        let v0 = (visible.y - rest.y) / rest.h.max(1.0);
+        let target_x = shelf.x + (visible.x - shelf.x) * t;
+        let target_y = shelf.y + (visible.y - shelf.y) * t;
+        let target_w = shelf.w + (visible.w - shelf.w) * t;
+        let target_h = shelf.h + (visible.h - shelf.h) * t;
+        let sx = target_w / visible.w.max(1.0);
+        let sy = target_h / visible.h.max(1.0);
+        [
+            target_x - u0 * rest.w * sx,
+            target_y - v0 * rest.h * sy,
+            rest.w * sx,
+            rest.h * sy,
+        ]
+    }
+
     fn draw_gba_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();
@@ -22557,7 +22580,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
         let stage_y = gp::STAGE_Y + dy;
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
@@ -22574,17 +22596,35 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // The new art is one baked stage rather than the old morphing vector board. Keep the old
+        // continuous motion: the translucent back shell starts exactly over the closed cart on
+        // the shelf (hidden beneath its lid), then travels/resizes to its enlarged rest rect with
+        // the same lift curve. It is opaque for the whole open and close, so there is no blank
+        // hold, fade-from-black or pop while the lid is in motion.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed {
+                x: gp::SHELL_REST_X + dx,
+                y: gp::SHELL_REST_Y + dy,
+                w: gp::SHELL_REST_W,
+                h: gp::SHELL_REST_H,
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
-            // main weathered PCB + navy smoked frame (also contains the neutral linkslot wordmark + RUN lamp)
+            // Full original smoke-graphite shell + remixed PCB (also carries linkslot + RUN lamp).
+            // Keep it opaque and on sub-pixel coordinates: integer-rounding per frame would make
+            // the morph visibly step, and alpha=lift made the first 160 ms completely blank.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // expansion board is independent: no wire, connector or flex tail to the main board
@@ -22771,7 +22811,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -22786,7 +22826,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -22856,8 +22896,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
-        let stage_y = gp::STAGE_Y + dy;
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
         let core_x = gp::CORE_CENTER_X + dx;
@@ -22874,18 +22912,31 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // GB's warm-smoke portrait casing fills almost the whole texture. Map its visible bounds
+        // over the shelf cart during the slide, then let the opaque opened card grow into place.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed {
+                x: gp::STAGE_X + dx + gp::STAGE_W * (40.0 / gp::TEX_W),
+                y: gp::STAGE_Y + dy,
+                w: gp::STAGE_W * ((1348.0 - 40.0) / gp::TEX_W),
+                h: gp::STAGE_H,
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Baked warm-smoke opened GB casing + inner tray + cleaned PCB, with the real game
             // title already engraved on the lower-right GB ROM package by face_builder.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // The companion board is literally GBA v4's independent expansion board.
@@ -23075,10 +23126,10 @@ impl App {
                     x: at.x,
                     y: at.y,
                     w: at.w,
-                    h: at.h,
-                    tex,
-                    alpha: lift,
-                    turn,
+                h: at.h,
+                tex,
+                alpha: 1.0,
+                turn,
                 });
             }
         } else if let Some((_, Some(tex))) = self
@@ -23092,7 +23143,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -23144,11 +23195,13 @@ impl App {
         }
     }
 
-    /// GBC-only rendering (approved fourth iteration): the opened cartridge is the project's
-    /// one static portrait card. Its baked face already contains the original grey GBC interior
-    /// shell, the cleaned weathered PCB, the GBA-style navy mGBA core with mint active rim,
-    /// neutral inscriptions / linkslot wordmark and the actual cart stem engraved at runtime.
-    /// GBC is a single-core information card, so there are no sockets, swaps or companion board.
+    /// GBC-only rendering (approved fourth iteration + shared companion board): the opened
+    /// portrait cartridge shows the original grey GBC interior, cleaned weathered PCB, neutral
+    /// inscriptions / linkslot wordmark and the real cart stem engraved at runtime. The active
+    /// GBA-style navy core is drawn with the shared `core_chip_face` (mGBA by default), while
+    /// installed GBA-family cores gpSP / armGBA wait on the exact GBA v4 expansion board to the
+    /// right. That board is independent (never wired to the cartridge); unused bays use the
+    /// upstream neutral outline socket. Arrow keys move focus, A promotes the focused standby.
     fn draw_gbc_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gbc_picker as gp;
         let now = self.now();
@@ -23156,28 +23209,201 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
-        let stage_y = gp::STAGE_Y + dy;
+        let ext_x = gp::EXTENSION_X + dx;
+        let ext_y = gp::EXTENSION_Y + dy;
+        let core_x = gp::CORE_CENTER_X + dx;
+        let core_y = gp::CORE_CENTER_Y + dy;
+        let ex_cx = gp::EXPANSION_CENTER_X + dx;
+        let standby = picker.standby();
+        let single = picker.options().len() <= 1;
+        let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
+        let k = gp::CORE_CHROME_SCALE;
         let (rest, scale) = self.shelf().selected_at();
         let shelf = self
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // GBC uses the original grey interior shell filling nearly the whole portrait texture.
+        // Keep it opaque from frame zero and carry the opened card from the shelf to its rest slot.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed {
+                x: gp::STAGE_X + dx + gp::STAGE_W * (6.0 / gp::TEX_W),
+                y: gp::STAGE_Y + dy + gp::STAGE_H * (8.0 / gp::TEX_H),
+                w: gp::STAGE_W * ((554.0 - 6.0) / gp::TEX_W),
+                h: gp::STAGE_H * ((598.0 - 8.0) / gp::TEX_H),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
+            }
+            // Shared GBA v4 companion board. GBC keeps it visible as part of its hardware
+            // identity even when no standby core pack is installed (then both bays are empty).
+            if reveal > 0.001 {
+                if let Some(tex) = self.core_tray_face {
+                    out.push(Draw::Tex {
+                        x: (ext_x + (1.0 - reveal) * 8.0).round(),
+                        y: ext_y.round(),
+                        w: gp::EXTENSION_W,
+                        h: gp::EXTENSION_H,
+                        tex,
+                        alpha: lift * reveal,
+                    });
+                }
+            }
+
+            // Soft mint underglow behind the focused module only: active chip uses GBC scale,
+            // standby chips on the shared board keep GBA's native geometry.
+            if let Some(glow) = self.core_selection_glow {
+                match picker.gba_focus() {
+                    Some(GbaFocus::Main) => {
+                        let gw = 100.0 * k;
+                        let gh = 76.0 * k;
+                        out.push(Draw::Tex {
+                            x: (core_x - gw / 2.0).round(),
+                            y: (core_y - gh / 2.0).round(),
+                            w: gw,
+                            h: gh,
+                            tex: glow,
+                            alpha: lift * 0.54,
+                        });
+                    }
+                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        let gw = 100.0;
+                        let gh = 76.0;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - gw / 2.0).round(),
+                            y: (cy - gh / 2.0).round(),
+                            w: gw,
+                            h: gh,
+                            tex: glow,
+                            alpha: lift * reveal * 0.58,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
+                // Active/running core in the GBC card's GBA-style seat (raw shared chip face).
+                if let Some(tex) = row.get(picker.active().index()).copied() {
+                    out.push(Draw::Tex {
+                        x: (core_x - gp::CORE_W / 2.0).round(),
+                        y: (core_y - gp::CORE_H / 2.0).round(),
+                        w: gp::CORE_W,
+                        h: gp::CORE_H,
+                        tex,
+                        alpha: lift,
+                    });
+                }
+                // Standby modules on the independent expansion board (GBA native size/texture).
+                for (i, core) in standby.iter().enumerate() {
+                    if i >= gp::BAY_CENTERS_Y.len() {
+                        break;
+                    }
+                    let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
+                    let cy = gp::BAY_CENTERS_Y[i] + dy - if focused { gp::STANDBY_LIFT } else { 0.0 };
+                    let Some(tex) = row.get(core.index()).copied() else {
+                        continue;
+                    };
+                    out.push(Draw::Tex {
+                        x: (ex_cx - gp::CHIP_W / 2.0).round(),
+                        y: (cy - gp::CHIP_H / 2.0).round(),
+                        w: gp::CHIP_W,
+                        h: gp::CHIP_H,
+                        tex,
+                        alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
+                    });
+                }
+            }
+            // Unused bays stay visible on the companion board as upstream outline sockets.
+            if standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
+                if let Some(row) = self.core_blank_chip_faces.get(Platform::Gbc.index()).copied() {
+                    for i in standby.len()..gp::BAY_CENTERS_Y.len() {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - 32.0).round(),
+                            y: (cy - 23.0).round(),
+                            w: 64.0,
+                            h: 46.0,
+                            tex: row,
+                            alpha: lift * reveal * 0.92,
+                        });
+                    }
+                }
+            }
+
+            // GBA v4 selection chrome, uniformly scaled on the card's active core and native
+            // size on the shared board's standby bays.
+            if let Some(highlight) = self.core_highlight_face {
+                match picker.gba_focus() {
+                    Some(GbaFocus::Main) => {
+                        let hw = 75.0 * k;
+                        let hh = 57.0 * k;
+                        out.push(Draw::Tex {
+                            x: (core_x - hw / 2.0).round(),
+                            y: (core_y - hh / 2.0).round(),
+                            w: hw,
+                            h: hh,
+                            tex: highlight,
+                            alpha: lift * 0.96,
+                        });
+                        if let Some(caret) = self.core_selection_caret {
+                            let cw = 14.0 * k;
+                            let ch = 8.75 * k;
+                            out.push(Draw::Tex {
+                                x: (core_x - cw / 2.0).round(),
+                                y: (core_y - 30.2 * k).round(),
+                                w: cw,
+                                h: ch,
+                                tex: caret,
+                                alpha: lift,
+                            });
+                        }
+                    }
+                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        out.push(Draw::Tex {
+                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0).round(),
+                            y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
+                            w: 75.0,
+                            h: 57.0,
+                            tex: highlight,
+                            alpha: lift * reveal * 0.96,
+                        });
+                        if let Some(caret) = self.core_selection_caret {
+                            let cw = 14.0;
+                            let ch = 8.75;
+                            let centre_x = ex_cx - 36.1;
+                            out.push(Draw::Turned {
+                                x: (centre_x - cw / 2.0).round(),
+                                y: (cy - ch / 2.0).round(),
+                                w: cw,
+                                h: ch,
+                                tex: caret,
+                                alpha: lift * reveal,
+                                turn: -std::f32::consts::FRAC_PI_2,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
 
-        // Original front lid stays the app's existing cart face, lifted above the opened interior.
+        // Original front lid stays the app's existing cart face, opaque from the first slide frame.
         if let Some(tex) = self.core_chip_shadow_face {
             let (lid, _) = lid_from_for(Platform::Gbc, shelf, progress);
             let k = lid.w / lid_at(1.0).0.w;
@@ -23201,7 +23427,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -23216,22 +23442,57 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
 
-        // Single-core information card: only B 取消 applies, centred just below the copper fingers.
-        if let Some(&(tex, w)) = self.core_legend_faces.first() {
-            let seen = w.saturating_sub(HINT_EDGE) as f32;
-            out.push(Draw::Tex {
-                x: ((slot_ui::out_w() as f32 - seen) / 2.0).round(),
-                y: gp::legend_y(stage_y).round(),
-                w: w as f32,
-                h: HINT_H as f32,
-                tex,
-                alpha: lift,
-            });
+        // Shared-board legend: arrows select the standby / A confirms; when only mGBA is installed
+        // only B 取消 is shown. Y/X and the other hints keep the same faces as the GBA picker.
+        // GBA-family two-row legend below the opened portrait card.
+        let faces = &self.core_legend_faces;
+        let legend_y = gp::LEGEND_Y + dy;
+        if faces.len() >= 3 {
+            let cancel = faces[0];
+            let swap = faces.get(6).copied().unwrap_or(faces[1]);
+            let choose = faces[2];
+            let right = BOARD_X + BOARD_W as f32;
+            let seen = |w: u32| w.saturating_sub(HINT_EDGE) as f32;
+            let mut hints = vec![(cancel.0, cancel.1, BOARD_X)];
+            if !single {
+                hints.push((swap.0, swap.1, (slot_ui::out_w() as f32 - seen(swap.1)) / 2.0));
+                hints.push((choose.0, choose.1, right - seen(choose.1)));
+            }
+            for (tex, w, x) in hints {
+                out.push(Draw::Tex {
+                    x: x.round(),
+                    y: legend_y.round(),
+                    w: w as f32,
+                    h: HINT_H as f32,
+                    tex,
+                    alpha: lift,
+                });
+            }
+            let extras: Vec<(TexId, u32)> = faces.get(3..=4).unwrap_or(&[]).to_vec();
+            if !extras.is_empty() {
+                let total: f32 = extras.iter().map(|(_, w)| seen(*w)).sum::<f32>()
+                    + 18.0 * extras.len().saturating_sub(1) as f32;
+                let mut x = ((slot_ui::out_w() as f32 - total) / 2.0).round();
+                for (tex, w) in extras {
+                    out.push(Draw::Tex {
+                        x,
+                        y: legend_y.round() - 26.0,
+                        w: w as f32,
+                        h: HINT_H as f32,
+                        tex,
+                        alpha: lift,
+                    });
+                    x += seen(w) + 18.0;
+                }
+            }
+        }
+        if let Some(picker) = self.sync_picker {
+            self.draw_sync_picker(picker, out);
         }
     }
 
@@ -23247,7 +23508,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = sp::offset();
-        let stage_x = sp::STAGE_X + dx;
         let stage_y = sp::STAGE_Y + dy;
         let ext_x = sp::EXTENSION_X + dx;
         let ext_y = sp::EXTENSION_Y + dy;
@@ -23264,17 +23524,30 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // SFC's warm-grey opened shell occupies 37..876 × 50..507 of its 912×552 stage.
+        // Keep it opaque, seated under the sliding lid, then morph it into the rest rect.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: sp::STAGE_X + dx, y: sp::STAGE_Y + dy, w: sp::STAGE_W, h: sp::STAGE_H },
+            Placed {
+                x: sp::STAGE_X + dx + sp::STAGE_W * (37.0 / 912.0),
+                y: sp::STAGE_Y + dy + sp::STAGE_H * (50.0 / 552.0),
+                w: sp::STAGE_W * ((876.0 - 37.0) / 912.0),
+                h: sp::STAGE_H * ((507.0 - 50.0) / 552.0),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Original warm-grey shell + opened-back mouldings + new SFC PCB + neutral linkslot + RUN lamp.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: sp::STAGE_W,
-                    h: sp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent SFC companion board; never connected to the cartridge.
@@ -23428,7 +23701,7 @@ impl App {
             }
         }
 
-        // Original SFC cartridge front remains the opened lid above the PCB.
+        // Original SFC cartridge front remains the opaque opened lid above the PCB.
         if let Some(tex) = self.core_chip_shadow_face {
             let (lid, _) = lid_from_for(Platform::Sfc, shelf, progress);
             let k = lid.w / lid_at(1.0).0.w;
@@ -23452,7 +23725,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -23467,7 +23740,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -23550,16 +23823,35 @@ impl App {
         let u2y = mp::U2_CENTER_Y + dy;
         let ex_cx = mp::EXPANSION_CENTER_X + dx;
         let focus = picker.gba_focus();
+        // MD now uses the same physical flip as the other cartridges: its tinted front lid slides
+        // up first while the opened charcoal shell stays opaque underneath, then both travel to
+        // their rest positions. The stage stays opaque for the whole open/close.
+        let (rest, scale) = self.shelf().selected_at();
+        let shelf = self
+            .selected_cart_rect()
+            .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
+            .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: stage_x, y: stage_y, w: mp::STAGE_W, h: mp::STAGE_H },
+            Placed {
+                x: stage_x + mp::STAGE_W * (24.0 / 1536.0),
+                y: stage_y + mp::STAGE_H * (24.0 / 1137.0),
+                w: mp::STAGE_W * ((1512.0 - 24.0) / 1536.0),
+                h: mp::STAGE_H * ((1104.0 - 24.0) / 1137.0),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: mp::STAGE_W,
-                    h: mp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent MD companion: never connected to the cartridge.
@@ -23718,6 +24010,52 @@ impl App {
             }
         }
 
+        // MD's detached front lid: the same cartridge-coloured front shown on the shelf lifts
+        // away and turns above the opened shell, just like GBA/GB/GBC/SFC/FC. It is opaque for
+        // the complete animation; only its cast shadow grows in with the lift.
+        if let Some(tex) = self.core_chip_shadow_face {
+            let (lid, _) = lid_from_for(Platform::Md, shelf, progress);
+            let k = lid.w / lid_at(1.0).0.w;
+            let (w, h) = (LID_SHADOW_W * k, LID_SHADOW_H * k);
+            out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + LID_SHADOW_DROP * k - h / 2.0,
+                w,
+                h,
+                tex,
+                alpha: LID_SHADOW_ALPHA * lift,
+            });
+        }
+        if ready {
+            if let Some(tex) = self.core_lid_face {
+                let (lid, turn) = lid_from_for(Platform::Md, shelf, progress);
+                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
+                out.push(Draw::Turned {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                    tex,
+                    alpha: 1.0,
+                    turn,
+                });
+            }
+        } else if let Some((_, Some(tex))) = self
+            .selected_stem()
+            .and_then(|stem| self.shelf().find(stem))
+        {
+            let (lid, turn) = lid_from_for(Platform::Md, shelf, progress);
+            out.push(Draw::Turned {
+                x: lid.x,
+                y: lid.y,
+                w: lid.w,
+                h: lid.h,
+                tex,
+                alpha: 1.0,
+                turn,
+            });
+        }
+
         // Command hints below the cartridge. With only GPGX installed the arrows/A
         // row is unnecessary (there is no alternative core); Y/X hardware hints sit
         // on the same bottom line instead of covering the charcoal shell.
@@ -23789,17 +24127,40 @@ impl App {
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let focus = picker.gba_focus();
+        // FC's golden opened shell occupies 348..1092 × 298..884 of its full-screen 1440×960
+        // transparent stage. Keep it opaque and morph those bounds from the sliding shelf cart.
+        let (rest, scale) = self.shelf().selected_at();
+        let shelf = self
+            .selected_cart_rect()
+            .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
+            .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed {
+                x: fp::STAGE_X + dx,
+                y: fp::STAGE_Y + dy,
+                w: fp::STAGE_W,
+                h: fp::STAGE_H,
+            },
+            Placed {
+                x: fp::STAGE_X + dx + fp::STAGE_W * (348.0 / 1440.0),
+                y: fp::STAGE_Y + dy + fp::STAGE_H * (298.0 / 960.0),
+                w: fp::STAGE_W * ((1092.0 - 348.0) / 1440.0),
+                h: fp::STAGE_H * ((884.0 - 298.0) / 960.0),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Baked original back shell + interior moulding + new PCB (dynamic ROM title already in texture).
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: (fp::STAGE_X + dx).round(),
-                    y: (fp::STAGE_Y + dy).round(),
-                    w: fp::STAGE_W,
-                    h: fp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent golden companion caddy; never connected, only shown when a standby core exists.
@@ -23995,7 +24356,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -24010,7 +24371,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
