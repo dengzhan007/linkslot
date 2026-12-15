@@ -279,6 +279,8 @@ const SYNC_PREVIEW_MS: u64 = 1_100;
 const SYNC_ZOOM_SHARE: f32 = 0.75;
 /// Power-on fade for the pin-1 lamp once the chip is in front.
 const SYNC_MARK_FADE_S: f32 = 0.08;
+/// One relaxed left → right → left cloud-save LED round trip during the Y hold preview.
+const GBA_CLOUD_LED_ROUND_TRIP_S: f32 = 1.10;
 
 /// Preview progress after the initial cartridge-opening beat.
 fn sync_preview_at(elapsed: Millis) -> f32 {
@@ -30243,8 +30245,9 @@ impl App {
             let q = q.clamp(0.0, 1.0);
             let entry = (q / 0.04).clamp(0.0, 1.0);
             let finish = ease(((q - 0.72) / 0.28).clamp(0.0, 1.0));
-            // One round trip lasts 0.56 s: smooth cosine turns at both ends of the lens.
-            let cycles = q * SYNC_PREVIEW_MS as f32 / 1000.0 / 0.56;
+            // Smooth cosine turns at both ends of the lens; one full round trip is deliberately
+            // unhurried (1.10 s) so the moving band reads as breathing rather than a fast scan.
+            let cycles = q * SYNC_PREVIEW_MS as f32 / 1000.0 / GBA_CLOUD_LED_ROUND_TRIP_S;
             (cycles, entry * (1.0 - finish), entry * finish)
         };
         let (mut cycles, mut sweep_alpha, mut solid_alpha) = (0.0_f32, 0.0_f32, 0.0_f32);
