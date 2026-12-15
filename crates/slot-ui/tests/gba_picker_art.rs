@@ -121,8 +121,22 @@ fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colou
             }
         }
         let c = ((ys.start + 7) * 744 + (xs.start + xs.end) / 2) * 4;
-        // Centre sample is inside both lens masks.
-        assert_eq!(unlit.rgba[c + 3], 0, "unlit LED area must be transparent");
+        // Centre sample is inside both lens masks. The active core has a clear transparent
+        // window while off; the ordinary cloud-save lens is frosted translucent glass, not black.
+        if is_cloud {
+            let lens = &unlit.rgba[c..c + 4];
+            assert!(
+                (120..=220).contains(&lens[3]),
+                "unlit cloud lens should be translucent, got alpha {}",
+                lens[3]
+            );
+            assert!(
+                lens[0] > 70 && lens[1] > 100 && lens[2] > 90,
+                "unlit cloud lens should read as pale frosted glass, not black: {lens:?}"
+            );
+        } else {
+            assert_eq!(unlit.rgba[c + 3], 0, "active-core lens mask stays clear");
+        }
     }
     assert_eq!(
         magenta, 0,
@@ -196,10 +210,14 @@ fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
 #[test]
 fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
     let off = gba_picker::stage_face(&cart("MATCHA"));
-    assert_eq!(
-        off.rgba[((208 * 744 + 498) * 4) as usize + 3],
-        0,
-        "mounted cloud-save lens is transparent/off at rest"
+    let off_lens = &off.rgba[((208 * 744 + 498) * 4) as usize..][..4];
+    assert!(
+        (120..=220).contains(&off_lens[3]),
+        "mounted cloud-save lens is semi-transparent frosted clear glass at rest: {off_lens:?}"
+    );
+    assert!(
+        off_lens[1] > 100 && off_lens[0] > 70,
+        "unlit lens is a transparent colour, not a black void: {off_lens:?}"
     );
     let face = gba_picker::cloud_led_solid_face();
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
