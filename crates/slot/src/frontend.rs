@@ -258,8 +258,8 @@ pub struct Frontend {
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
     core_gba_sync_tex: Option<TexId>,
-    core_md_sync_tex: Option<TexId>,
     core_fc_sync_tex: Option<TexId>,
+    core_md_sync_tex: Option<TexId>,
     sync_picker_tex: Option<TexId>,
     sync_picker_tex_alt: Option<TexId>,
     sync_picker_tex_lit: Option<TexId>,
@@ -548,8 +548,8 @@ impl Frontend {
             core_network_tex: None,
             core_network_shown: None,
             core_gba_sync_tex: None,
-            core_md_sync_tex: None,
             core_fc_sync_tex: None,
+            core_md_sync_tex: None,
             sync_picker_tex: None,
             sync_picker_tex_alt: None,
             sync_picker_tex_lit: None,
@@ -1830,6 +1830,7 @@ impl Frontend {
             .collect();
         let md_tray = up(faces.md_tray).0;
         let sfc_tray = up(faces.sfc_tray).0;
+        let sfc_tray_snes9x = up(faces.sfc_tray_snes9x).0;
         let fc_tray = up(faces.fc_tray).0;
         let tray_label = up(faces.tray_label);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
@@ -1972,6 +1973,7 @@ impl Frontend {
         app.set_gb_cloud_led_frames(gb_cloud_led_sweep);
         app.set_md_tray_face(md_tray);
         app.set_sfc_tray_face(sfc_tray);
+        app.set_sfc_tray_snes9x_face(sfc_tray_snes9x);
         app.set_fc_tray_face(fc_tray);
         app.set_core_tray_label(tray_label);
         app.set_core_highlight_face(highlight);
@@ -3761,8 +3763,8 @@ impl Frontend {
             &mut self.core_network_tex,
             &mut self.core_network_shown,
             &mut self.core_gba_sync_tex,
-            &mut self.core_md_sync_tex,
             &mut self.core_fc_sync_tex,
+            &mut self.core_md_sync_tex,
         );
         sync_sync_picker_face(
             self.session.app_mut(),
@@ -5922,6 +5924,7 @@ struct UiFaces {
     md_tray: UndoFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
     sfc_tray: UndoFace,
+    sfc_tray_snes9x: UndoFace,
     /// Independent FC companion caddy + weathered extension PCB (no cable).
     fc_tray: UndoFace,
     tray_label: UndoFace,
@@ -6132,6 +6135,10 @@ impl UiFaces {
             },
             sfc_tray: {
                 let ext = slot_ui::sfc_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            sfc_tray_snes9x: {
+                let ext = slot_ui::sfc_picker::extension_face_for_snes9x();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
             fc_tray: {
@@ -6524,8 +6531,8 @@ fn sync_network_chip(
     tex: &mut Option<TexId>,
     shown: &mut Option<String>,
     gba_tex: &mut Option<TexId>,
-    md_tex: &mut Option<TexId>,
     fc_tex: &mut Option<TexId>,
+    md_tex: &mut Option<TexId>,
 ) {
     let label = app.network_label();
     let cover = app.sync_cover_path();
@@ -6574,8 +6581,8 @@ fn sync_network_chip(
         }
     };
     app.set_gba_sync_face(gba_id);
-    // MD red-box-style fixed cloud-sync seat: enlarged navy package, neutral #F2F2F2 label.
-    let md = slot_ui::md_picker::sync_chip_face(&label);
+    // MD directly reuses the photographed cloud-save QFP from GBA's bright-emerald stage.
+    let md = slot_ui::md_picker::cloud_sync_face();
     let md_id = match *md_tex {
         Some(id) => {
             compositor.update_texture(id, md.w, md.h, &md.rgba);

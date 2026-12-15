@@ -34,7 +34,7 @@ fn md_stage_is_high_density_charcoal_shell_around_weathered_emerald_pcb() {
             && shell[0] < 110,
         "opened cart keeps neutral charcoal plastic, got {shell:?}"
     );
-    let board = px(768, 456);
+    let board = px(768, 440);
     assert_eq!(board[3], 255);
     assert!(
         board[1] > board[0] * 2 + 10,
@@ -54,7 +54,7 @@ fn actual_md_game_title_is_engraved_in_neutral_mark_ink_and_static_pcb_stays_ide
     for y in 0..a.h {
         for x in 0..a.w {
             let at = ((y * a.w + x) * 4) as usize;
-            let inside_rom = (225..597).contains(&x) && (366..614).contains(&y);
+            let inside_rom = (330..714).contains(&x) && (252..480).contains(&y);
             if inside_rom {
                 let p = &a.rgba[at..at + 4];
                 if p[0] == MARK_INK[0] && p[1] == MARK_INK[1] && p[2] == MARK_INK[2] && p[3] == 255 {
@@ -72,40 +72,43 @@ fn actual_md_game_title_is_engraved_in_neutral_mark_ink_and_static_pcb_stays_ide
 #[test]
 fn md_core_module_is_large_navy_package_with_exact_neutral_f2_ink() {
     let face = md_picker::core_chip_face(Core::Gpgx);
-    assert_eq!((face.w, face.h), (312, 216), "104×72 at 3× density");
+    assert_eq!((face.w, face.h), (324, 264), "108×88 at 3× density");
     let neutral = face
         .rgba
         .chunks_exact(4)
         .filter(|p| p[0] == CHIP_INK[0] && p[1] == CHIP_INK[1] && p[2] == CHIP_INK[2] && p[3] == 255)
         .count();
     assert!(neutral > 500, "GPGX label should be solid neutral #F2F2F2, found {neutral}");
-    let body = &face.rgba[((108 * face.w + 20) * 4) as usize..((108 * face.w + 22) * 4) as usize];
+    let body = &face.rgba[((132 * face.w + 162) * 4) as usize..((132 * face.w + 162) * 4 + 3) as usize];
     assert!(body[2] > body[0], "navy package body preserved, got {body:?}");
+    // Square QFP footprint: silver gull-wing leads extend on the left AND right as well as top/bottom.
+    let left_lead = &face.rgba[((126 * face.w + 8) * 4) as usize..((126 * face.w + 8) * 4 + 3) as usize];
+    let right_lead = &face.rgba[((126 * face.w + face.w - 9) * 4) as usize..((126 * face.w + face.w - 9) * 4 + 3) as usize];
+    assert!(left_lead[0] > 110 && right_lead[0] > 110, "expected silver side leads: {left_lead:?} {right_lead:?}");
     assert_eq!(md_picker::core_chip_face(Core::Gpgx).rgba, face.rgba);
 }
 
 #[test]
-fn md_sync_chip_is_neutral_ink_with_only_its_hardware_link_lamp_green() {
-    let face = md_picker::sync_chip_face("云存档");
-    assert_eq!((face.w, face.h), (240, 168), "80×56 at 3× density");
-    let neutral = face
-        .rgba
-        .chunks_exact(4)
-        .filter(|p| p[0] == CHIP_INK[0] && p[1] == CHIP_INK[1] && p[2] == CHIP_INK[2])
-        .count();
-    assert!(neutral > 500, "cloud label must be neutral #F2F2F2, found {neutral}");
-    assert_ne!(face.rgba, md_picker::sync_chip_face("4G").rgba, "Y sync label stays dynamic");
-    let lamp = &face.rgba[((33 * face.w + 210) * 4) as usize..((33 * face.w + 210) * 4 + 3) as usize];
-    assert!(
-        lamp[1] as i32 > lamp[0] as i32 + 30 && lamp[1] as i32 > lamp[2] as i32 + 20,
-        "green link LED expected at top-right, got {lamp:?}"
-    );
+fn md_cloud_sync_uses_the_actual_photographed_gba_qfp_pixels() {
+    let face = md_picker::cloud_sync_face();
+    assert_eq!((face.w, face.h), (168, 158), "GBA stage crop (412,93)..(580,251), no redraw");
+    let px = |x: u32, y: u32| {
+        let at = ((y * face.w + x) * 4) as usize;
+        [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2], face.rgba[at + 3]]
+    };
+    assert_eq!(px(0, 0)[3], 0, "GBA green solder-mask corner is keyed transparent");
+    // Exact pixels read from crates/slot-ui/assets/gba/stage.png at (450,150) and (460,160):
+    // navy epoxy (37,44,56) and the pale photographically lit 云 glyph (190,199,211).
+    assert_eq!(px(450 - 412, 150 - 93), [37, 44, 56, 255]);
+    assert_eq!(px(460 - 412, 160 - 93), [190, 199, 211, 255]);
+    // Lower bezel / LS-SYNC marking stays opaque, including the teal cloud icon area.
+    assert_eq!(px(496 - 412, 170 - 93)[3], 255);
 }
 
 #[test]
 fn md_reserved_bay_uses_upstream_scaled_outline_and_warm_ee_f5_e6_text() {
     let face = md_picker::empty_bay_face("预留");
-    assert_eq!((face.w, face.h), (258, 179), "86×59.8 at 3× density");
+    assert_eq!((face.w, face.h), (252, 183), "84×61 at 3× density");
     let warm = face
         .rgba
         .chunks_exact(4)

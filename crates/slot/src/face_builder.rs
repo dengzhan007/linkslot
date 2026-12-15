@@ -92,6 +92,16 @@ impl FaceBuilder {
                         && slot_ui::gbc_picker::uses_native_clear_shell(&cart)
                     {
                         slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
+                    } else if cart.platform == slot_store::Platform::Fc {
+                        // FC v3.4: keep the original generated front-cover artwork and silhouette,
+                        // fixed to canonical Famicom gold so it matches the golden opened back shell.
+                        let mut gold = cart.clone();
+                        gold.shell = Some(slot_store::ShellChoice {
+                            outline: slot_store::Outline::Auto,
+                            colour: [0xff, 0xae, 0x16],
+                            finish: slot_store::ShellFinish::Solid,
+                        });
+                        cart_face(&gold)
                     } else {
                         cart_face(&cart)
                     };

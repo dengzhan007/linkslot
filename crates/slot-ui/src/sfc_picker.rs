@@ -26,6 +26,9 @@ use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/sfc/extension.png");
+const EXTENSION_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/extension_snes9x.png");
+const CHIP_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/chip_snes9x.png");
+const CHIP_SUPAFAUST_PNG: &[u8] = include_bytes!("../assets/sfc/chip_supafaust.png");
 
 /// Baked static SFC scene rectangle on the baseline 720×480 canvas (2× texture).
 pub const STAGE_X: f32 = 112.0;
@@ -40,18 +43,18 @@ pub const EXTENSION_W: f32 = 170.0;
 pub const EXTENSION_H: f32 = 236.0;
 
 /// Raw upstream module/socket sprites shared with the GBA picker family.
-pub const CHIP_W: f32 = crate::gba_picker::CHIP_W;
-pub const CHIP_H: f32 = crate::gba_picker::CHIP_H;
+pub const CHIP_W: f32 = 97.0;
+pub const CHIP_H: f32 = 78.4;
 pub const SOCKET_W: f32 = crate::gba_picker::SOCKET_W;
 pub const SOCKET_H: f32 = crate::gba_picker::SOCKET_H;
 
 /// Logical screen-space centres of U1 / U2 / independent SFC companion bays.
-pub const U1_CENTER_X: f32 = 342.5;
-pub const U1_CENTER_Y: f32 = 244.5;
-pub const U2_CENTER_X: f32 = 457.0;
-pub const U2_CENTER_Y: f32 = 244.5;
-pub const EXPANSION_CENTER_X: f32 = 625.0;
-pub const BAY_CENTERS_Y: [f32; 2] = [218.0, 276.0];
+pub const U1_CENTER_X: f32 = 270.0;
+pub const U1_CENTER_Y: f32 = 242.0;
+pub const U2_CENTER_X: f32 = 403.0;
+pub const U2_CENTER_Y: f32 = 247.0;
+pub const EXPANSION_CENTER_X: f32 = 623.4;
+pub const BAY_CENTERS_Y: [f32; 2] = [206.3, 275.0];
 pub const STANDBY_LIFT: f32 = 2.4;
 pub const STANDBY_REST_ALPHA: f32 = 0.86;
 
@@ -104,16 +107,21 @@ pub fn extension_face() -> CartFace {
     decode_asset(EXTENSION_PNG)
 }
 
+/// Companion plate carrying the outgoing bundled `snes9x` module after supafaust is promoted.
+pub fn extension_face_for_snes9x() -> CartFace {
+    decode_asset(EXTENSION_SNES9X_PNG)
+}
+
 /// Dynamic ROM engraving: the selected SFC cart stem in neutral MARK_INK grey.
 ///
 /// Coordinates are texture pixels at 2× logical density. The face is centred on
 /// the big navy mask ROM's title area, above the baked `SFC GAME ROM · 48M` caption.
 pub fn rom_title_face(stem: &str) -> CartFace {
-    const W: u32 = 180;
-    const H: u32 = 52;
-    const MAX_PX: f32 = 31.6; // 15.8 logical, matching the approved STARFALL engraving
-    const MIN_PX: f32 = 14.0;
-    const MAX_W: f32 = 174.0;
+    const W: u32 = 148;
+    const H: u32 = 36;
+    const MAX_PX: f32 = 19.0;
+    const MIN_PX: f32 = 10.0;
+    const MAX_W: f32 = 138.0;
     let mut face = CartFace {
         rgba: vec![0; (W * H * 4) as usize],
         w: W,
@@ -130,12 +138,8 @@ pub fn rom_title_face(stem: &str) -> CartFace {
     let cov = text::coverage(W, H, &layout);
     for (i, a) in cov.into_iter().enumerate() {
         if a > 0 {
-            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[
-                MARK_INK[0],
-                MARK_INK[1],
-                MARK_INK[2],
-                a,
-            ]);
+            // warm photographic silkscreen used by the approved SFC capsule
+            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[242, 234, 209, a]);
         }
     }
     face
@@ -146,16 +150,11 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 /// actual game title untouched. Inner PCB rectangle: 83..829 × 75..480 of the 912×552 texture.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    crate::picker_shell::tint_plastic(
-        &mut face,
-        crate::shell::shell_for(cart).colour,
-        Some((83, 75, 829, 480)),
-    );
     let mark = rom_title_face(&cart.stem);
-    // Texture-local top-left of the title area at 2× density. Stage crop origin
-    // is screen (112,112); ROM centre is screen (233,229).
-    const OX: u32 = 152; // 242 - 180/2
-    const OY: u32 = 203; // 229 - 52/2
+    // Texture-local top-left of the warm SFC capsule title, at 2× logical density.
+    // Capsule centre is screen (341,314) → stage-local (458,404).
+    const OX: u32 = 384;
+    const OY: u32 = 386;
     for y in 0..mark.h {
         for x in 0..mark.w {
             let si = ((y * mark.w + x) * 4) as usize;
@@ -184,7 +183,11 @@ pub fn stage_face(cart: &Cart) -> CartFace {
 /// SFC's currently available cores (for tests/documentation): snes9x default and
 /// optional supafaust. Both use the same raw upstream chip face as GBA modules.
 pub fn core_chip_face(core: Core) -> CartFace {
-    crate::gba_picker::core_chip_face(core)
+    match core {
+        Core::Snes9x => decode_asset(CHIP_SNES9X_PNG),
+        Core::Snes => decode_asset(CHIP_SUPAFAUST_PNG),
+        _ => decode_asset(CHIP_SNES9X_PNG),
+    }
 }
 
 /// Fixed cloud-sync module using the raw upstream chip face and neutral ink.

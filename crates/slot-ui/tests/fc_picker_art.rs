@@ -22,24 +22,24 @@ fn cold_assets_are_high_density_rgba_and_keep_gold_shell_and_emerald_pcb() {
     assert_eq!(stage.rgba.len(), (1440 * 960 * 4) as usize);
     // outside the original rounded cartridge shell is transparent
     assert_eq!(stage.rgba[3], 0);
-    // screen (400,200) → texture (800,400): emerald PCB with bright green solder mask
-    let pcb = ((400 * stage.w + 800) * 4) as usize;
+    // photographed original FC PCB: bright emerald solder mask at texture (500,450)
+    let pcb = ((450 * stage.w + 500) * 4) as usize;
     assert_eq!(stage.rgba[pcb + 3], 255);
-    assert!(stage.rgba[pcb + 1] > stage.rgba[pcb], "PCB must read as emerald green");
-    // screen (430,325) → texture (860,650): deep navy active-core DIP
-    let dip = ((650 * stage.w + 860) * 4) as usize;
+    assert!(stage.rgba[pcb + 1] > stage.rgba[pcb] && stage.rgba[pcb + 1] > stage.rgba[pcb + 2], "PCB must keep the photographic emerald solder mask");
+    // texture (600,560): the real photographed original large DIP is neutral charcoal epoxy (not the old drawn navy package)
+    let dip = ((560 * stage.w + 600) * 4) as usize;
     assert_eq!(stage.rgba[dip + 3], 255);
-    assert!(stage.rgba[dip + 2] > stage.rgba[dip], "large DIP must be navy, not legacy bright green");
-    // screen (400,425) → texture (800,850): golden/amber lower cartridge shell lip
+    assert!(stage.rgba[dip] < 90 && stage.rgba[dip + 1] < 90 && stage.rgba[dip + 2] < 95, "large original DIP must remain dark photographed epoxy");
+    // texture (800,850): golden/amber lower cartridge shell lip
     let shell = ((850 * stage.w + 800) * 4) as usize;
     assert_eq!(stage.rgba[shell + 3], 255);
     assert!(stage.rgba[shell] > stage.rgba[shell + 1] && stage.rgba[shell + 1] > stage.rgba[shell + 2]);
 
     let ext = fc_picker::extension_face();
-    assert_eq!((ext.w, ext.h), (300, 408));
-    assert_eq!(ext.rgba.len(), (300 * 408 * 4) as usize);
+    assert_eq!((ext.w, ext.h), (420, 664));
+    assert_eq!(ext.rgba.len(), (420 * 664 * 4) as usize);
     assert_eq!(ext.rgba[3], 0);
-    let center = ((200 * ext.w + 150) * 4) as usize;
+    let center = ((300 * ext.w + 200) * 4) as usize;
     assert_eq!(ext.rgba[center + 3], 255);
     assert!(ext.rgba[center + 1] > ext.rgba[center], "companion board is weathered emerald");
 }

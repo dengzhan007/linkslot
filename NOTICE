@@ -27,9 +27,10 @@ GBC picker artwork is linkSlot's photographic-style cartridge, shell-tint mask
 and companion-board artwork created for the multicore GBC redesign.  See
 licenses/slot-gbc-art-NOTICE.txt for the shipped files and provenance.
 
-MD picker artwork is original linkSlot PCB/shell art that reuses resized
-upstream chip and socket modules by Markus under GPL-3.0-or-later.  See
-licenses/slot-md-art-NOTICE.txt for the derived files and modifications.
+MD picker artwork is original linkSlot PCB/shell art in a Mega Drive cartridge
+layout. Its fixed cloud-sync module is cut directly from the photographed
+cloud-save QFP on linkSlot's GBA stage, and its reserved socket outline is a
+resized upstream socket (Markus, GPL-3.0-or-later). See licenses/slot-md-art-NOTICE.txt.
 
 GB picker artwork is a linkSlot redesign whose warm-smoke casing derives from
 upstream slot artwork by Markus (https://github.com/MarkusMaribu), licensed

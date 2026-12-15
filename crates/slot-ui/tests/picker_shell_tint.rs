@@ -42,17 +42,15 @@ fn blue_dominant(p: [u8; 4]) -> bool {
 }
 
 #[test]
-fn gb_gbc_fc_sfc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_stay_original() {
+fn gb_gbc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_stay_original() {
     let red = [0xc2, 0x33, 0x2e];
     let blue = [0x2f, 0x5c, 0xc0];
     type FaceFn = fn(&Cart) -> CartFace;
     // (name, stage_face, outer-shell texture pixel, inner-PCB texture pixel)
-    let cases: [(&str, FaceFn, (u32, u32), (u32, u32)); 5] = [
+    let cases: [(&str, FaceFn, (u32, u32), (u32, u32)); 3] = [
         ("GB", gb_picker::stage_face, (83, 750), (500, 500)),
         ("GBC", gbc_picker::stage_face, (700, 250), (700, 500)),
-        ("FC", fc_picker::stage_face, (720, 873), (500, 500)),
-        ("SFC", sfc_picker::stage_face, (54, 276), (400, 300)),
-        ("MD", md_picker::stage_face, (46, 568), (500, 500)),
+        ("MD", md_picker::stage_face, (46, 568), (768, 440)),
     ];
     for (name, art, (sx, sy), (bx, by)) in cases {
         let rf = art(&cart(platform(name), red));
@@ -82,6 +80,57 @@ fn gb_gbc_fc_sfc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_s
             "{name}: fixture should sample an opaque PCB pixel"
         );
     }
+}
+
+#[test]
+fn fc_opened_picker_keeps_the_canonical_gold_shell_for_every_cart_colour() {
+    let red = fc_picker::stage_face(&cart(Platform::Fc, [0xc2, 0x33, 0x2e]));
+    let blue = fc_picker::stage_face(&cart(Platform::Fc, [0x2f, 0x5c, 0xc0]));
+    let shell_r = px(&red, 720, 873);
+    let shell_b = px(&blue, 720, 873);
+    assert_eq!(shell_r[3], 255);
+    assert!(
+        shell_r[0] > shell_r[1] && shell_r[1] > shell_r[2],
+        "FC v3.4 keeps the approved golden opened shell, got {shell_r:?}"
+    );
+    assert_eq!(
+        shell_r, shell_b,
+        "FC v3.4 no longer dyes its photographed opened shell by cart colour"
+    );
+    assert_eq!(
+        red.rgba, blue.rgba,
+        "the whole FC picker stage stays canonical regardless of the cart's plastic colour"
+    );
+    let pcb = px(&red, 500, 500);
+    assert_eq!(pcb[3], 255);
+    assert!(pcb[1] > pcb[0] && pcb[1] > pcb[2], "PCB stays the original emerald photo");
+}
+
+#[test]
+fn sfc_opened_picker_keeps_the_canonical_warm_grey_shell_for_every_cart_colour() {
+    let red = sfc_picker::stage_face(&cart(Platform::Sfc, [0xc2, 0x33, 0x2e]));
+    let blue = sfc_picker::stage_face(&cart(Platform::Sfc, [0x2f, 0x5c, 0xc0]));
+    let shell_r = px(&red, 125, 350);
+    let shell_b = px(&blue, 125, 350);
+    assert_eq!(shell_r[3], 255);
+    assert!(
+        shell_r[0].abs_diff(shell_r[1]) <= 12 && shell_r[1].abs_diff(shell_r[2]) <= 12,
+        "SFC keeps the approved warm-grey photographic shell, got {shell_r:?}"
+    );
+    assert_eq!(
+        shell_r, shell_b,
+        "SFC photographic shell is not dyed by the cart's plastic colour"
+    );
+    assert_eq!(
+        red.rgba, blue.rgba,
+        "the whole SFC picker stage stays canonical regardless of the cart's plastic colour"
+    );
+    let pcb = px(&red, 450, 350);
+    assert_eq!(pcb[3], 255);
+    assert!(
+        pcb[1] > pcb[0] && pcb[1] > pcb[2],
+        "SFC PCB stays the original pale-sage photo, got {pcb:?}"
+    );
 }
 
 #[test]
@@ -155,8 +204,8 @@ fn md_dark_charcoal_well_inside_the_board_outline_also_takes_the_user_colour() {
         "blue shell left the charcoal well unpainted: {:?}",
         px(&bf, x, y)
     );
-    // A pixel in the ROM package (here neutral engraved title ink over the navy body) is not dyed.
-    let rom = (310, 500);
+    // Neutral baked linkslot wordmark ink on the v2 PCB is a real hardware legend and is not dyed.
+    let rom = (760, 780);
     let rom_r = px(&rf, rom.0, rom.1);
     assert_eq!(rom_r, px(&bf, rom.0, rom.1));
     assert!(!red_dominant(rom_r) && !blue_dominant(rom_r));
