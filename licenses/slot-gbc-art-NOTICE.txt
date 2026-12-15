@@ -1,57 +1,38 @@
-slot - GBC skeuomorphic artwork
-================================
+GBC cartridge picker artwork
+============================
 
-Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
-Source repository: https://github.com/slot-cfw/slot
-Artist: Markus (https://github.com/MarkusMaribu)
-Upstream license: GPL-3.0-or-later
+Copyright (C) 2026 the linkSlot project contributors.
 
-Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/gbc/:
+The photographic-style GBC picker artwork shipped in crates/slot-ui/assets/gbc/
+was created for linkSlot's multicore GBC cartridge redesign. It is based on the
+project's supplied GBC reference and approved editorial layout; it is not a copy
+of the upstream slot `gb_board.png`, `gbc_interior.png`, `board.png` or
+`extension.png` files. The earlier upstream-derived GBC proof assets were
+retired and removed from the product tree.
 
-  upstream_board.png  verbatim copy of upstream assets/gb_board.png (312x337 RGBA,
-                      provenance/reference only; not embedded in the binary).
-  gbc_interior.png    verbatim copy of upstream assets/gbc_interior.png (312x337 RGBA,
-                      provenance/reference only; not embedded in the binary).
-  stage.png           linkSlot derivative baked at 560x603 RGBA (drawn at half
-                      density as the 260x279.96 portrait card on the 720x480 target).
-                      It is based on the approved fourth iteration of the GBC design:
-                        - original upstream GBC grey interior shell retained underneath;
-                        - upstream gb_board.png regraded to the weathered emerald family;
-                        - obsolete square QFP removed and its seat cleaned to solder
-                          mask. The active GBA-style module is deliberately NOT baked:
-                          gbc_picker draws the shared gba_picker::core_chip_face texture
-                          at runtime (mGBA, or an installed GBA-family standby promoted
-                          by the picker) so every active chip uses the same approved
-                          upstream dark-navy package and neutral CHIP_INK label;
-                        - battery ring re-toned from yellow to graphite metal for the
-                          CR1616 holder;
-                        - useless top-left small SOIC8 and its MM1134A marking removed;
-                        - all 80 scattered tiny via drills and all 27 edge-row drills
-                          above the copper fingers filled back to opaque weathered green
-                          solder mask; only the three large original structural screw
-                          posts remain visible through the PCB;
-                        - neutral inscriptions Batt, CR1616, LS-GBC, MBC5-5, 64K SRAM,
-                          VCC/GND, MASK ROM and the project linkslot wordmark.
-                      The mask-ROM game title is deliberately blank in stage.png and is
-                      engraved at runtime in neutral MARK_INK #BDBDBD from the selected
-                      cart stem by crates/slot-ui/src/gbc_picker.rs.
+Shipped files:
 
-At runtime the GBC picker overlays the shared upstream chip.png texture (verbatim at
-crates/slot-ui/assets/gba/chip.png, GPL-3.0-or-later) on the card's active seat and
-on the installed gpSP / armGBA standby bays. It also composites the exact GBA v4
-expansion board texture (crates/slot-ui/assets/gba/extension.png, linkSlot's own
-derivative in the same upstream-inspired style) to the right of the GBC card. The
-board is independent and never wired to the GBC cartridge; its baked labels and
-dynamic standbys use the same neutral inks. The GBC picker keeps this companion
-board visible even when no optional standby core is installed (both bays then show
-the upstream neutral outline socket).
-No photographic pixels from the user's reference photo are included in the shipped
-asset; the photo was used only to understand the real GBC component layout.
+  stage.png             1443x1634 RGBA photographic opened transparent-shell GBC
+                        cartridge. White studio matte removed; anti-aliased
+                        silhouette edges decontaminated; baked game-title ink
+                        cleaned out of the bottom silkscreen capsule so runtime
+                        can engrave the real selected cart stem.
+  stage_shell_mask.png  1443x1634 alpha mask identifying the clear polycarbonate
+                        shell pixels for per-cart tinting; PCB pixels excluded.
+  extension.png         392x856 RGBA sage-olive companion PCB with two bare QFP
+                        footprints.
+  ext_armgba.png        292x280 RGBA populated armGBA module crop (upper bay).
+  ext_gpsp.png          284x280 RGBA populated gpSP module crop (lower bay).
+  ext_gpsp_blank.png    284x280 RGBA cleaned lower module for rare stamped labels.
+  chip_label_mgba.png   248x112 RGBA photographed mGBA label patch.
+  chip_label_blank.png  248x112 RGBA cleaned epoxy patch for alternate active
+                        core labels (gpSP / armGBA) stamped at runtime.
 
-The generated derivative and preview scripts live under the ignored .planning/
-directory (gbc_pcb_design_mockup.py and export_gbc_pcb_assets.py) and are design
-references, not part of the built binary.
+At runtime `crates/slot-ui/src/gbc_picker.rs` composites these textures, dyes the
+masked clear shell for custom coloured cartridges while keeping Clear shells
+photographic grey-white, stamps neutral core labels and engraves the selected
+game title in warm silkscreen MARK_INK. `crates/slot/src/frontend.rs` uploads the
+GBC extension/module/selection textures; `crates/slot/src/app.rs` draws them.
 
-The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
-This notice supplements, and does not replace, the upstream project's copyright and
-license terms.
+The artwork is part of the linkSlot project and is distributed under the same
+GPL-3.0-or-later terms as the combined work; see the repository LICENSE.

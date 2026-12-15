@@ -5,7 +5,7 @@ ctx.mod        -- {id, dir, config, config_error}
 ctx.action     -- {id, name, dir}
 ctx.choices / ctx.webdav / ctx.transfer
 
--- Local files: States/, Saves/ and the current mod only
+-- Local files: States/, Saves/ and the current plugin only
 files.read(rel) / files.write(rel, data) / files.list(rel)
 files.stat(rel) / files.exists(rel) / files.mkdir(rel)
 
@@ -17,7 +17,7 @@ webdav.get([profile,] path) / webdav.put([profile,] path, data)
 webdav.put_atomic([profile,] path, data) / webdav.list([profile,] path)
 webdav.stat([profile,] path) / webdav.mkdir([profile,] path)
 
--- Restricted HTTP: only the base_url from this mod's config.json
+-- Restricted HTTP: only the base_url from this plugin's config.json
 http.get(segments [, query]) / http.post(segments, body, content_type [, query])
 http.request(method, segments, opts)   -- GET/POST/PUT
 

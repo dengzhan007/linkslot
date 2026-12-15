@@ -258,8 +258,8 @@ pub struct Frontend {
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
     core_gba_sync_tex: Option<TexId>,
-    core_md_sync_tex: Option<TexId>,
     core_fc_sync_tex: Option<TexId>,
+    core_md_sync_tex: Option<TexId>,
     sync_picker_tex: Option<TexId>,
     sync_picker_tex_alt: Option<TexId>,
     sync_picker_tex_lit: Option<TexId>,
@@ -548,8 +548,8 @@ impl Frontend {
             core_network_tex: None,
             core_network_shown: None,
             core_gba_sync_tex: None,
-            core_md_sync_tex: None,
             core_fc_sync_tex: None,
+            core_md_sync_tex: None,
             sync_picker_tex: None,
             sync_picker_tex_alt: None,
             sync_picker_tex_lit: None,
@@ -1788,6 +1788,14 @@ impl Frontend {
             .map(|row| row.into_iter().map(&mut cart).collect())
             .collect();
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
+        let gbc_extension = cart(faces.gbc_extension);
+        let gbc_standby_chips: Vec<TexId> = faces
+            .gbc_standby_chips
+            .into_iter()
+            .map(&mut cart)
+            .collect();
+        let gbc_highlight = cart(faces.gbc_highlight);
+        let gbc_caret = cart(faces.gbc_caret);
         let shadow = cart(faces.chip_shadow);
         let highlight = cart(faces.core_highlight);
         let fc_highlight = cart(faces.fc_highlight);
@@ -1796,10 +1804,34 @@ impl Frontend {
         let running_face = faces.core_running;
         let (running_w, running_h) = (running_face.w, running_face.h);
         let running = cart(running_face);
+        let md_highlight = cart(faces.md_highlight);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
+        let gba_tray = up(faces.gba_tray).0;
+        let gba_tray_variants: Vec<TexId> = faces
+            .gba_tray_variants
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
+        let gba_cloud_led_sweep: Vec<TexId> = faces
+            .gba_cloud_led_sweep
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
+        let gba_cloud_led_solid = up(faces.gba_cloud_led_solid).0;
+        let gbc_cloud_led_sweep: Vec<TexId> = faces
+            .gbc_cloud_led_sweep
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
+        let gb_cloud_led_sweep: Vec<TexId> = faces
+            .gb_cloud_led_sweep
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
         let md_tray = up(faces.md_tray).0;
         let sfc_tray = up(faces.sfc_tray).0;
+        let sfc_tray_snes9x = up(faces.sfc_tray_snes9x).0;
         let fc_tray = up(faces.fc_tray).0;
         let tray_label = up(faces.tray_label);
         let lines = faces.shutdown.into_iter().map(&mut up).collect();
@@ -1928,9 +1960,22 @@ impl Frontend {
             legend,
         });
         app.set_core_part_faces(sockets, chips, blanks, shadow);
+        app.set_gbc_art_faces(
+            gbc_extension,
+            gbc_standby_chips,
+            gbc_highlight,
+            gbc_caret,
+        );
         app.set_core_tray_face(tray);
+        app.set_gba_tray_face(gba_tray);
+        app.set_gba_tray_variants(gba_tray_variants);
+        app.set_gba_cloud_led_faces(gba_cloud_led_sweep, gba_cloud_led_solid);
+        app.set_gbc_cloud_led_frames(gbc_cloud_led_sweep);
+        app.set_gb_cloud_led_frames(gb_cloud_led_sweep);
         app.set_md_tray_face(md_tray);
+        app.set_md_highlight_face(md_highlight);
         app.set_sfc_tray_face(sfc_tray);
+        app.set_sfc_tray_snes9x_face(sfc_tray_snes9x);
         app.set_fc_tray_face(fc_tray);
         app.set_core_tray_label(tray_label);
         app.set_core_highlight_face(highlight);
@@ -2591,7 +2636,7 @@ impl Frontend {
         }
         faces.rack = self.arcade_text_cached(
             compositor,
-            slot_i18n::t(lang, "device.app.arcade.rack"),
+            slot_i18n::t(lang, arcade_rack_label_key(view.platform)),
             200,
             14,
             12.0,
@@ -3720,8 +3765,8 @@ impl Frontend {
             &mut self.core_network_tex,
             &mut self.core_network_shown,
             &mut self.core_gba_sync_tex,
-            &mut self.core_md_sync_tex,
             &mut self.core_fc_sync_tex,
+            &mut self.core_md_sync_tex,
         );
         sync_sync_picker_face(
             self.session.app_mut(),
@@ -5311,6 +5356,15 @@ fn chip_width(label: &str) -> u32 {
     (ink.ceil() as u32 + 4).clamp(20, 150)
 }
 
+/// 机台界面右上角的栏目标题：NeoGeo 柜显示「NEOGEO游戏」，街机柜保持「街机游戏」。
+fn arcade_rack_label_key(platform: CartPlatform) -> &'static str {
+    if platform == CartPlatform::Neogeo {
+        "device.app.arcade.neogeo_rack"
+    } else {
+        "device.app.arcade.rack"
+    }
+}
+
 fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
     if text.trim().is_empty() {
         return None;
@@ -5850,17 +5904,36 @@ struct UiFaces {
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,
+    /// GBC photographic companion board (clean base) and its per-core standby module sprites.
+    gbc_extension: CartFace,
+    gbc_standby_chips: Vec<CartFace>,
+    /// GBC approved selection chrome: white rounded corner brackets + caret.
+    gbc_highlight: CartFace,
+    gbc_caret: CartFace,
     chip_shadow: CartFace,
     tray: UndoFace,
+    gba_tray: UndoFace,
+    /// Bright GBA companion board for each reachable standby-bay layout.
+    gba_tray_variants: Vec<UndoFace>,
+    /// Cloud-save LED animation: ice-blue moving packet frames + shallow-green solid lens.
+    gba_cloud_led_sweep: Vec<UndoFace>,
+    gba_cloud_led_solid: UndoFace,
+    /// GBC photographic cloud-save lens activity: ice-blue packet frames matching its right QFP.
+    gbc_cloud_led_sweep: Vec<UndoFace>,
+    /// GB photographic cloud-save lens activity: same ice-blue packets at the lower-right QFP.
+    gb_cloud_led_sweep: Vec<UndoFace>,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
     md_tray: UndoFace,
+    /// MD GBC-style white rounded brackets proportioned to its QFP.
+    md_highlight: CartFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
     sfc_tray: UndoFace,
+    sfc_tray_snes9x: UndoFace,
     /// Independent FC companion caddy + weathered extension PCB (no cable).
     fc_tray: UndoFace,
     tray_label: UndoFace,
     core_highlight: CartFace,
-    /// FC thin double-mint rim sized for the large active DIP.
+    /// FC wide GBC-style white bracket frame sized for the large active DIP.
     fc_highlight: CartFace,
     core_selection_glow: CartFace,
     core_selection_caret: CartFace,
@@ -5968,8 +6041,19 @@ impl UiFaces {
                     slot_store::Core::EVERY
                         .iter()
                         .map(|c| {
-                            if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
+                            if *p == slot_store::Platform::Gba {
+                                // Bright-emerald GBA photographic boards bake their module names;
+                                // legacy overlay sprites stay allocated as transparent compatibility
+                                // slots for the shared GBA/GB/GBC picker draw list.
+                                slot_ui::CartFace {
+                                    rgba: vec![0; (59 * 41 * 4) as usize],
+                                    w: 59,
+                                    h: 41,
+                                }
+                            } else if *p == slot_store::Platform::Gb {
                                 slot_ui::gb_picker::core_chip_face(*c)
+                            } else if *p == slot_store::Platform::Gbc {
+                                slot_ui::gbc_picker::core_chip_face(*c)
                             } else if *p == slot_store::Platform::Fc {
                                 slot_ui::fc_picker::core_label_face(*c)
                             } else if *p == slot_store::Platform::Sfc {
@@ -5986,7 +6070,13 @@ impl UiFaces {
             blank_chips: slot_store::Platform::ALL
                 .iter()
                 .map(|p| {
-                    if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
+                    if *p == slot_store::Platform::Gba {
+                        slot_ui::CartFace {
+                            rgba: vec![0; (64 * 46 * 4) as usize],
+                            w: 64,
+                            h: 46,
+                        }
+                    } else if matches!(*p, slot_store::Platform::Gb | slot_store::Platform::Gbc) {
                         slot_ui::gb_picker::empty_bay_face(slot_i18n::t(
                             lang,
                             "device.app.core.empty_bay",
@@ -6006,18 +6096,54 @@ impl UiFaces {
                     }
                 })
                 .collect(),
+            gbc_extension: slot_ui::gbc_picker::extension_face(),
+            gbc_standby_chips: slot_store::Core::EVERY
+                .iter()
+                .map(|c| slot_ui::gbc_picker::extension_chip_face(*c))
+                .collect(),
+            gbc_highlight: slot_ui::gbc_picker::selection_frame_face(),
+            gbc_caret: slot_ui::gbc_picker::selection_caret_face(),
             chip_shadow: chip_shadow_face(),
             // GBA's old spare strip is replaced by the independent weathered expansion board.
             tray: {
                 let ext = slot_ui::gba_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
+            gba_tray: {
+                let ext = slot_ui::gba_picker::bright_extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            gba_tray_variants: slot_ui::gba_picker::bright_extension_face_variants()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
+            gba_cloud_led_sweep: slot_ui::gba_picker::cloud_led_sweep_frames()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
+            gba_cloud_led_solid: {
+                let f = slot_ui::gba_picker::cloud_led_solid_face();
+                slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h }
+            },
+            gbc_cloud_led_sweep: slot_ui::gbc_picker::cloud_led_sweep_frames()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
+            gb_cloud_led_sweep: slot_ui::gb_picker::cloud_led_sweep_frames()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
             md_tray: {
                 let ext = slot_ui::md_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
+            md_highlight: slot_ui::md_picker::highlight_face(),
             sfc_tray: {
                 let ext = slot_ui::sfc_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            sfc_tray_snes9x: {
+                let ext = slot_ui::sfc_picker::extension_face_for_snes9x();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
             fc_tray: {
@@ -6298,17 +6424,50 @@ fn sync_core_picker(
         *title_tex = Some(tex);
         *title_lang = Some(lang);
     }
-    let current = app
-        .selected_stem()
-        .and_then(|stem| app.carts().find(|cart| cart.stem == stem).cloned());
+    // Use the cart under the shelf cursor, not the first cart with the same display name:
+    // a GBA and a GBC release can share a stem (e.g. a translated multi-platform title), and the
+    // platform is what selects the photographic PCB family.
+    let current = app.selected_cart().cloned();
     let Some(current) = current else {
         *asked = None;
         return;
     };
-    let key = core_face_key(&current.stem, current.front.as_deref());
+    let active = app.core_picker_active().unwrap_or_else(|| app.core());
+    let photo_sync_stage = matches!(
+        current.platform,
+        slot_store::Platform::Gba
+            | slot_store::Platform::Gb
+            | slot_store::Platform::Gbc
+            | slot_store::Platform::Fc
+            | slot_store::Platform::Sfc
+    );
+    let sync_skin_path = photo_sync_stage
+        .then(|| app.sync_pcb_skin_path())
+        .flatten();
+    let sync_skin_revision = sync_pcb_skin_revision(sync_skin_path.as_deref());
+    let sync_fallback_label = photo_sync_stage
+        .then(|| app.sync_pcb_fallback_label())
+        .flatten();
+    let key = format!(
+        "{}|{}|{}|{}",
+        core_face_key(
+            current.platform,
+            &current.stem,
+            current.front.as_deref(),
+        ),
+        active.index(),
+        sync_skin_revision.as_deref().unwrap_or("builtin"),
+        sync_fallback_label.as_deref().unwrap_or("")
+    );
     let ready = app.core_faces_ready();
     if *asked != Some(key.clone()) || !ready {
-        builder.request(current.clone());
+        builder.request_for_sync_chip(
+            current.clone(),
+            Some(active),
+            sync_skin_path.clone(),
+            sync_skin_revision.clone(),
+            sync_fallback_label.clone(),
+        );
         *asked = Some(key.clone());
         if !ready {
             *built = None;
@@ -6317,10 +6476,22 @@ fn sync_core_picker(
     let Some(faces) = builder.take() else {
         return;
     };
-    if faces.stem != current.stem || faces.front != current.front {
+    if faces.platform != current.platform
+        || faces.stem != current.stem
+        || faces.front != current.front
+        || (current.platform == slot_store::Platform::Gba && faces.core != active)
+        || faces.sync_skin_revision != sync_skin_revision
+        || faces.sync_fallback_label != sync_fallback_label
+    {
         // A stale build for the previous front finished after the selection
         // changed.  Ask for the current one again rather than painting it.
-        builder.request(current.clone());
+        builder.request_for_sync_chip(
+            current.clone(),
+            Some(active),
+            sync_skin_path.clone(),
+            sync_skin_revision.clone(),
+            sync_fallback_label.clone(),
+        );
         *asked = Some(key);
         *built = None;
         return;
@@ -6337,14 +6508,38 @@ fn sync_core_picker(
     );
     let lid_id = upload_rgba(compositor, lid, faces.lid.w, faces.lid.h, &faces.lid.rgba);
     app.set_core_board_faces(board_id, lid_id);
+    app.set_sync_qfp_custom(
+        faces.sync_skin_revision.is_some() || faces.sync_fallback_label.is_some(),
+    );
     *built = Some(key);
 }
 
-/// Core/cart faces are keyed by the selected front as well as the ROM stem:
-/// the async builder may return the previous front after a selection change.
-fn core_face_key(stem: &str, front: Option<&std::path::Path>) -> String {
+/// Version token for optional mod-owned PCB artwork. It includes the path, byte length and
+/// modification timestamp so replacing the file (including editing the mod in place) triggers a
+/// fresh board build; no mod id or artwork is compiled into the core.
+fn sync_pcb_skin_revision(path: Option<&Path>) -> Option<String> {
+    let path = path?;
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{}|{}|{modified}", path.display(), meta.len()))
+}
+
+/// Core/cart faces are keyed by platform, ROM stem and selected front: different platform
+/// releases can share a stem, and the async builder may return the previous front or the
+/// previous platform after a selection change.
+fn core_face_key(
+    platform: slot_store::Platform,
+    stem: &str,
+    front: Option<&std::path::Path>,
+) -> String {
     format!(
-        "{}|{}",
+        "{}|{}|{}",
+        platform.dir_name(),
         stem,
         front
             .map(|front| front.to_string_lossy().into_owned())
@@ -6358,18 +6553,23 @@ fn sync_network_chip(
     tex: &mut Option<TexId>,
     shown: &mut Option<String>,
     gba_tex: &mut Option<TexId>,
-    md_tex: &mut Option<TexId>,
     fc_tex: &mut Option<TexId>,
+    md_tex: &mut Option<TexId>,
 ) {
     let label = app.network_label();
     let cover = app.sync_cover_path();
+    let qfp_skin = app.sync_pcb_skin_path();
+    let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
+    let qfp_fallback = app.sync_pcb_fallback_label();
     let key = format!(
-        "{}|{}",
+        "{}|{}|{}|{}",
         label,
         cover
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        qfp_revision.as_deref().unwrap_or("builtin"),
+        qfp_fallback.as_deref().unwrap_or("")
     );
     if shown.as_deref() == Some(key.as_str()) {
         return;
@@ -6389,8 +6589,13 @@ fn sync_network_chip(
         cover.as_deref(),
     );
     app.set_network_face_off(compositor.create_texture(off.w, off.h, &off.rgba));
-    // GBA red-box-2 fixed cloud-sync module: upstream dark-navy chip + neutral #F2F2F2 label.
-    let gba = slot_ui::gba_picker::sync_chip_face(&label);
+    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit magenta indicator into
+    // the stage. Keep the shared overlay slot transparent so no legacy navy chip covers it.
+    let gba = slot_ui::CartFace {
+        rgba: vec![0; (59 * 41 * 4) as usize],
+        w: 59,
+        h: 41,
+    };
     let gba_id = match *gba_tex {
         Some(id) => {
             compositor.update_texture(id, gba.w, gba.h, &gba.rgba);
@@ -6403,8 +6608,22 @@ fn sync_network_chip(
         }
     };
     app.set_gba_sync_face(gba_id);
-    // MD red-box-style fixed cloud-sync seat: enlarged navy package, neutral #F2F2F2 label.
-    let md = slot_ui::md_picker::sync_chip_face(&label);
+    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected mod ships a
+    // QFP replacement, composite it onto that cut-out, or stamp the plugin name when it has none.
+    let skin_bytes = qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            eprintln!(
+                "slot: faces: cannot read sync PCB artwork {}: {error}",
+                path.display()
+            );
+            None
+        }
+    });
+    let md = slot_ui::md_picker::cloud_sync_face_with_fallback(
+        skin_bytes.as_deref(),
+        qfp_fallback.as_deref(),
+    );
     let md_id = match *md_tex {
         Some(id) => {
             compositor.update_texture(id, md.w, md.h, &md.rgba);
@@ -7010,16 +7229,46 @@ mod tests {
         let stem = "Emerald";
         let custom = std::path::Path::new("linkSlot/Fronts/GBA/Emerald/custom.png");
         assert_ne!(
-            core_face_key(stem, None),
-            core_face_key(stem, Some(custom)),
+            core_face_key(slot_store::Platform::Gba, stem, None),
+            core_face_key(slot_store::Platform::Gba, stem, Some(custom)),
             "the default shell and a custom front shared a core-face cache key"
         );
         assert_ne!(
-            core_face_key(stem, Some(custom)),
-            core_face_key(stem, Some(std::path::Path::new("linkSlot/Fronts/GBA/Emerald/other.png"))),
+            core_face_key(slot_store::Platform::Gba, stem, Some(custom)),
+            core_face_key(
+                slot_store::Platform::Gba,
+                stem,
+                Some(std::path::Path::new("linkSlot/Fronts/GBA/Emerald/other.png"))
+            ),
             "two custom fronts shared a core-face cache key"
         );
+        assert_ne!(
+            core_face_key(slot_store::Platform::Gba, "Racer", None),
+            core_face_key(slot_store::Platform::Gbc, "Racer", None),
+            "same-named GBA and GBC cartridges shared a core-face cache key"
+        );
     }
+
+    #[test]
+    fn the_arcade_rack_label_names_neogeo_on_its_own_cabinet() {
+        assert_eq!(
+            slot_i18n::t(Language::ZhCn, arcade_rack_label_key(CartPlatform::Arcade)),
+            "街机游戏"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::ZhCn, arcade_rack_label_key(CartPlatform::Neogeo)),
+            "NEOGEO游戏"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::EnUs, arcade_rack_label_key(CartPlatform::Arcade)),
+            "ARCADE GAMES"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::EnUs, arcade_rack_label_key(CartPlatform::Neogeo)),
+            "NEOGEO GAMES"
+        );
+    }
+
     #[test]
     fn the_deferred_face_set_is_fully_rasterised() {
         // The deferred worker only builds raw faces; the main thread uploads

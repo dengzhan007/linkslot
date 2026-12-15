@@ -49,36 +49,26 @@ pub(crate) fn tint_plastic(
     }
 }
 
-/// MD's opened rail has a broad dark-charcoal inset well between the green PCB and the outer
-/// charcoal frame. It lies inside the PCB's bounding rectangle, so [`tint_plastic`] preserves it
-/// as if it were board; leaving it black next to a custom dyed frame looks like an unpainted hole.
-/// Re-tint only pixels in that well that are cool/neutral dark graphite (not the blue-black ROM
-/// packages, green solder mask or bright silver cans), using the same lighting curve.
-pub(crate) fn tint_charcoal_well(
-    face: &mut CartFace,
-    colour: [u8; 3],
-    inner: (u32, u32, u32, u32),
-) {
-    let (x0, y0, x1, y1) = inner;
-    for y in y0..y1.min(face.h) {
-        for x in x0..x1.min(face.w) {
-            let at = ((y * face.w + x) * 4) as usize;
-            let px = &mut face.rgba[at..at + 4];
-            if px[3] == 0 {
-                continue;
-            }
-            let (r, g, b) = (px[0], px[1], px[2]);
-            let hi = r.max(g).max(b);
-            let lo = r.min(g).min(b);
-            let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
-            // Cool graphite plastic: low chroma, blue not below red, dark but not pure shadow.
-            if hi > 148 || hi.saturating_sub(lo) > 18 || b + 1 < r || luma < 0.025 {
-                continue;
-            }
-            let shade = 0.34 + 0.88 * luma;
-            for (channel, dye) in px[..3].iter_mut().zip(colour) {
-                *channel = (dye as f32 * shade).clamp(0.0, 255.0) as u8;
-            }
+/// Dye the opened photographic plastic shell described by a binary mask.
+///
+/// The original photo's luminance drives the same corner-to-highlight curve as
+/// [`tint_plastic`], so the opened interior, clips and bosses share the cart's assigned
+/// plastic colour while every masked-out PCB, chip and metal pixel stays byte-identical.
+pub(crate) fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+    let (mask, mask_w, mask_h) =
+        crate::art::decode_bytes(mask_png).expect("embedded picker shell mask must decode");
+    debug_assert_eq!((face.w, face.h), (mask_w, mask_h));
+    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+        let coverage = m[3] as f32 / 255.0;
+        if coverage <= 0.0 || dst[3] == 0 {
+            continue;
+        }
+        let luma =
+            (0.2126 * dst[0] as f32 + 0.7152 * dst[1] as f32 + 0.0722 * dst[2] as f32) / 255.0;
+        let shade = 0.34 + 0.88 * luma;
+        for (channel, dye) in dst[..3].iter_mut().zip(colour) {
+            let tinted = (dye as f32 * shade).clamp(0.0, 255.0);
+            *channel = (*channel as f32 * (1.0 - coverage) + tinted * coverage).round() as u8;
         }
     }
 }

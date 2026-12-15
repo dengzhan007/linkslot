@@ -37,8 +37,9 @@ fn a_request_comes_back_as_the_open_carts_faces() {
     let got = collect(&builder, 1);
     assert_eq!(got.len(), 1, "the worker never answered");
     assert_eq!(got[0].stem, "Metroid Fusion");
-    // GBA now opens to the baked upstream-PCB picker stage (2× logical 424×260 density).
-    assert_eq!((got[0].board.w, got[0].board.h), (848, 520));
+    // GBA now opens to the bright-emerald photographic stage (744×418 native texture).
+    assert_eq!((got[0].board.w, got[0].board.h), (744, 418));
+    assert_eq!(got[0].core, slot_store::Core::Mgba);
     assert_eq!(
         (got[0].lid.w, got[0].lid.h),
         (CART_W + 2 * TURN_PAD, CART_H + 2 * TURN_PAD)
@@ -117,5 +118,124 @@ fn every_picker_lid_keeps_the_carts_assigned_colour_to_match_its_opened_shell() 
                 "{platform:?}: fixture colour should differ from the canonical untinted lid"
             );
         }
+    }
+}
+
+#[test]
+fn every_photographic_picker_builds_with_the_selected_sync_mods_qfp_artwork() {
+    let skin_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../mods/gbastation-battery-sync/sync-pcb-gba.png");
+    let skin = std::fs::read(&skin_path).expect("bundled sync mod QFP artwork");
+    for platform in [
+        Platform::Gba,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Fc,
+        Platform::Sfc,
+    ] {
+        let c = Cart {
+            platform,
+            ..cart("Color Test")
+        };
+        let baseline = match platform {
+            Platform::Gba => slot_ui::gba_picker::stage_face(&c),
+            Platform::Gb => slot_ui::gb_picker::stage_face(&c),
+            Platform::Gbc => slot_ui::gbc_picker::stage_face(&c),
+            Platform::Fc => slot_ui::fc_picker::stage_face(&c),
+            Platform::Sfc => slot_ui::sfc_picker::stage_face(&c),
+            _ => unreachable!(),
+        };
+        let expected = match platform {
+            Platform::Gba => {
+                slot_ui::gba_picker::stage_face_for_mod(&c, slot_store::Core::Mgba, Some(&skin))
+            }
+            Platform::Gb => slot_ui::gb_picker::stage_face_for_mod(&c, Some(&skin)),
+            Platform::Gbc => slot_ui::gbc_picker::stage_face_for_mod(&c, Some(&skin)),
+            Platform::Fc => slot_ui::fc_picker::stage_face_for_mod(&c, Some(&skin)),
+            Platform::Sfc => slot_ui::sfc_picker::stage_face_for_mod(&c, Some(&skin)),
+            _ => unreachable!(),
+        };
+        assert_ne!(
+            baseline.rgba, expected.rgba,
+            "{platform:?}: fixture asset should visibly replace the baked 云存档 QFP"
+        );
+
+        let builder = FaceBuilder::spawn();
+        builder.request_for_sync(
+            c,
+            Some(slot_store::Core::Mgba),
+            Some(skin_path.clone()),
+            Some("mod:gbastation-battery-sync".into()),
+        );
+        let got = collect(&builder, 1);
+        assert_eq!(got.len(), 1, "{platform:?}: builder did not answer");
+        assert_eq!(
+            got[0].sync_skin_revision.as_deref(),
+            Some("mod:gbastation-battery-sync"),
+            "{platform:?}: revision token was not carried through"
+        );
+        assert_eq!(
+            got[0].board.rgba, expected.rgba,
+            "{platform:?}: FaceBuilder ignored the selected sync mod artwork"
+        );
+    }
+}
+
+#[test]
+fn photographic_pickers_fall_back_to_the_plugin_name_when_it_ships_no_qfp_artwork() {
+    let label = "My Custom Sync";
+    for platform in [
+        Platform::Gba,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Fc,
+        Platform::Sfc,
+    ] {
+        let c = Cart {
+            platform,
+            ..cart("Color Test")
+        };
+        let baseline = match platform {
+            Platform::Gba => slot_ui::gba_picker::stage_face(&c),
+            Platform::Gb => slot_ui::gb_picker::stage_face(&c),
+            Platform::Gbc => slot_ui::gbc_picker::stage_face(&c),
+            Platform::Fc => slot_ui::fc_picker::stage_face(&c),
+            Platform::Sfc => slot_ui::sfc_picker::stage_face(&c),
+            _ => unreachable!(),
+        };
+        let expected = match platform {
+            Platform::Gba => slot_ui::gba_picker::stage_face_for_sync(
+                &c,
+                slot_store::Core::Mgba,
+                None,
+                Some(label),
+            ),
+            Platform::Gb => slot_ui::gb_picker::stage_face_for_sync(&c, None, Some(label)),
+            Platform::Gbc => slot_ui::gbc_picker::stage_face_for_sync(&c, None, Some(label)),
+            Platform::Fc => slot_ui::fc_picker::stage_face_for_sync(&c, None, Some(label)),
+            Platform::Sfc => slot_ui::sfc_picker::stage_face_for_sync(&c, None, Some(label)),
+            _ => unreachable!(),
+        };
+        assert_ne!(
+            baseline.rgba, expected.rgba,
+            "{platform:?}: a plugin without artwork must not leave the generic 云存档 face"
+        );
+
+        let builder = FaceBuilder::spawn();
+        builder.request_for_sync_chip(
+            c,
+            Some(slot_store::Core::Mgba),
+            None,
+            None,
+            Some(label.into()),
+        );
+        let got = collect(&builder, 1);
+        assert_eq!(got.len(), 1, "{platform:?}: builder did not answer");
+        assert_eq!(got[0].sync_skin_revision, None);
+        assert_eq!(got[0].sync_fallback_label.as_deref(), Some(label));
+        assert_eq!(
+            got[0].board.rgba, expected.rgba,
+            "{platform:?}: FaceBuilder did not stamp the plugin-name fallback"
+        );
     }
 }

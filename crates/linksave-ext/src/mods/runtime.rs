@@ -224,7 +224,7 @@ fn build_http(
     let Some(config) = config else {
         return (
             None,
-            Some("[config] 未找到 config.json，请先在 mod 管理页配置 GBAStation 地址".to_string()),
+            Some("[config] 未找到 config.json，请先在插件管理里配置 GBAStation 地址".to_string()),
         );
     };
     let Some(base_url) = config
@@ -235,7 +235,7 @@ fn build_http(
     else {
         return (
             None,
-            Some("[config] 未配置 base_url，请先在 mod 管理页填写 GBAStation 地址".to_string()),
+            Some("[config] 未配置 base_url，请先在插件管理里填写 GBAStation 地址".to_string()),
         );
     };
     let endpoint = match Endpoint::parse(base_url) {

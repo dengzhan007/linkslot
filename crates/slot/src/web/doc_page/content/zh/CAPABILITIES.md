@@ -1,6 +1,6 @@
 # 能力、授权与 Web API bridge
 
-Web 管理页不能直接 fetch 外部 URL。mod 在 `mod.json` 的 `permissions` 或 `action.json` 的 `capabilities` 中声明能力，用户在 mod 详情页授权后，才可通过 `LinkSlotMod.request('api', ...)` 调用宿主接口。授权记录在 `linkSlot/Config/mod_permissions.toml`，位于 mod 目录之外。
+Web 管理页不能直接 fetch 外部 URL。插件在 `mod.json` 的 `permissions` 或 `action.json` 的 `capabilities` 中声明能力，用户在插件详情页授权后，才可通过 `LinkSlotMod.request('api', ...)` 调用宿主接口。授权记录在 `linkSlot/Config/mod_permissions.toml`，位于插件目录之外。
 
 ```text
 context:read     /api/status /api/roms /api/saves /api/achievements* /api/i18n /api/rom/* GET

@@ -156,7 +156,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "游戏内长按电源关机",
             "导入整合包",
             "重新扫描游戏库",
-            "mod 管理",
+            "插件管理",
             "安装更新",
             "关于",
         ],

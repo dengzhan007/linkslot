@@ -46,7 +46,7 @@
     "web_api.error.save_changed": "The save on the device changed (perhaps it was played on the handheld); reload before writing back",
     "web_api.error.save_backup": "Could not back up the old save",
     "web_api.error.save_write": "Could not write back the save: {message}",
-    "web_api.error.mod_ui_missing": "Mod UI not found",
+    "web_api.error.mod_ui_missing": "Plugin UI not found",
     "web_api.error.generic": "Request failed; try again",
     "web_api.error.invalid_force_time": "force_network_time must be a boolean",
     "web_api.error.invalid_fc_sprite": "fc_no_sprite_limit must be a boolean",

@@ -39,6 +39,139 @@ pub fn analog_axis(code: u16) -> Option<AnalogAxis> {
     }
 }
 
+const AXIS_NONE: u16 = u16::MAX;
+
+/// How one evdev node's raw `ABS_*` codes map onto libretro's four stick axes.
+///
+/// Most H700 boards and every external HID pad use `ABS_X/Y` for the left
+/// stick and `ABS_RX/RY` for the right one.  Some built-in H700 ADC sticks
+/// instead expose the two sticks in a rotated order (`Z/RX` and `RY/RZ`), or
+/// only one `RX/RY` pair.  The layout is chosen from the node's capability
+/// bits: external pads always keep the standard layout so `ABS_Z/RZ` remain
+/// analog triggers, while a built-in node without `ABS_X` can be rearranged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisMap {
+    /// Raw `ABS_*` code 0..=5 -> normalized stick code (`ABS_X/Y/RX/RY`) or
+    /// `AXIS_NONE`.
+    code: [u16; 6],
+}
+
+impl AxisMap {
+    /// Standard gamepad layout: X/Y = left stick, RX/RY = right stick.
+    pub const STANDARD: Self = Self {
+        code: [ABS_X, ABS_Y, AXIS_NONE, ABS_RX, ABS_RY, AXIS_NONE],
+    };
+
+    /// No stick axes on this node.
+    pub const NONE: Self = Self {
+        code: [AXIS_NONE; 6],
+    };
+
+    /// Resolve a node's raw axis layout from its transport and `abs`
+    /// capability bitmap.  Never remaps an external HID controller.
+    pub fn for_node(pad_map: PadMap, abs_caps: &str) -> Self {
+        let has = |code: u16| has_bit(abs_caps, code);
+        if pad_map == PadMap::Standard || has(ABS_X) {
+            return Self::STANDARD;
+        }
+        let mut map = Self::NONE;
+        // H700 variant A: raw Z/RX = left stick, raw RY/RZ = right stick.
+        // RG34XXSP reports this order, and CubeXX variants have also been
+        // seen using the same four ADC channels without ABS_X/Y.
+        if has(ABS_Z) && has(ABS_RX) {
+            map.code[ABS_Z as usize] = ABS_X;
+            map.code[ABS_RX as usize] = ABS_Y;
+            if has(ABS_RY) {
+                map.code[ABS_RY as usize] = ABS_RX;
+            }
+            if has(ABS_RZ) {
+                map.code[ABS_RZ as usize] = ABS_RY;
+            }
+            return map;
+        }
+        // H700 variant B: raw Y/Z = left stick, raw RY/RZ = right stick.
+        // Some vendor kernels renumber the same four ADC channels this way.
+        if has(ABS_Y) && has(ABS_Z) {
+            map.code[ABS_Y as usize] = ABS_X;
+            map.code[ABS_Z as usize] = ABS_Y;
+            if has(ABS_RY) {
+                map.code[ABS_RY as usize] = ABS_RX;
+            }
+            if has(ABS_RZ) {
+                map.code[ABS_RZ as usize] = ABS_RY;
+            }
+            return map;
+        }
+        // A single built-in stick exposed as an RX/RY (or RY/RZ) pair is
+        // still the primary stick for menus and digital games.
+        if has(ABS_RX) && has(ABS_RY) {
+            map.code[ABS_RX as usize] = ABS_X;
+            map.code[ABS_RY as usize] = ABS_Y;
+            return map;
+        }
+        if has(ABS_RY) && has(ABS_RZ) {
+            map.code[ABS_RY as usize] = ABS_X;
+            map.code[ABS_RZ as usize] = ABS_Y;
+            return map;
+        }
+        Self::NONE
+    }
+
+    /// Logical stick axis for one raw `EV_ABS` code, if this node uses it as a stick.
+    pub fn analog(&self, raw: u16) -> Option<AnalogAxis> {
+        let mapped = *self.code.get(raw as usize)?;
+        if mapped == AXIS_NONE {
+            None
+        } else {
+            analog_axis(mapped)
+        }
+    }
+
+    /// Raw evdev axis code carrying one logical stick axis, if present.
+    pub fn raw_for(&self, axis: AnalogAxis) -> Option<u16> {
+        let wanted = match axis {
+            AnalogAxis::LeftX => ABS_X,
+            AnalogAxis::LeftY => ABS_Y,
+            AnalogAxis::RightX => ABS_RX,
+            AnalogAxis::RightY => ABS_RY,
+        };
+        self.code
+            .iter()
+            .position(|&code| code == wanted)
+            .map(|i| i as u16)
+    }
+
+    /// Number of stick axes this layout maps that the node actually advertises.
+    pub fn available_axes(&self, abs_caps: &str) -> usize {
+        self.code
+            .iter()
+            .enumerate()
+            .filter(|(raw, &mapped)| mapped != AXIS_NONE && has_bit(abs_caps, *raw as u16))
+            .count()
+    }
+}
+
+/// Axis names used by the input trace and diagnostics.
+pub fn abs_axis_name(code: u16) -> Option<&'static str> {
+    Some(match code {
+        ABS_X => "abs_x",
+        ABS_Y => "abs_y",
+        ABS_Z => "abs_z",
+        ABS_RX => "abs_rx",
+        ABS_RY => "abs_ry",
+        ABS_RZ => "abs_rz",
+        0x10 => "hat0x",
+        0x11 => "hat0y",
+        0x12 => "hat1x",
+        0x13 => "hat1y",
+        0x14 => "hat2x",
+        0x15 => "hat2y",
+        0x16 => "hat3x",
+        0x17 => "hat3y",
+        _ => return None,
+    })
+}
+
 /// libretro analog values are signed 16-bit.  Most evdev gamepads already use
 /// that range; clamping keeps odd vendor ranges from wrapping.
 pub fn analog_value(value: i32) -> i16 {
@@ -67,21 +200,25 @@ impl Default for AbsInfo {
 
 impl AbsInfo {
     pub fn centre(self) -> i32 {
-        if self.minimum < 0 && self.maximum > 0 {
+        let low = self.minimum.min(self.maximum);
+        let high = self.minimum.max(self.maximum);
+        if low < 0 && high > 0 {
             // Signed sticks are centred at 0 even when the range is the
             // asymmetric `-32768..32767` (integer midpoint -1 is not centre).
             0
         } else {
-            self.minimum + (self.maximum - self.minimum) / 2
+            low + (high - low) / 2
         }
     }
 }
 
 /// Convert one evdev axis sample to libretro's signed 16-bit range.  The flat
 /// window is the kernel's own centre dead zone; it is deliberately small.
+/// `minimum > maximum` is legal in evdev and means the axis is inverted;
+/// those axes are flipped here while keeping their centre at zero.
 pub fn normalize_analog(value: i32, info: AbsInfo) -> i16 {
     let centre = info.centre();
-    let span = info.maximum - centre;
+    let span = (info.maximum - centre).abs();
     if span <= 0 {
         return analog_value(value);
     }
@@ -89,7 +226,12 @@ pub fn normalize_analog(value: i32, info: AbsInfo) -> i16 {
     if delta.abs() <= info.flat.max(0) {
         return 0;
     }
-    let scaled = i64::from(delta) * i64::from(i16::MAX) / i64::from(span);
+    let oriented = if info.maximum >= info.minimum {
+        delta
+    } else {
+        -delta
+    };
+    let scaled = i64::from(oriented) * i64::from(i16::MAX) / i64::from(span);
     scaled.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 
@@ -105,7 +247,7 @@ pub fn axis_ordinal(axis: AnalogAxis) -> usize {
 /// Read `EVIOCGABS` for one axis on Linux.  On other hosts the standard signed
 /// 16-bit range is assumed (the Windows host does not use evdev in production).
 #[cfg(target_os = "linux")]
-pub fn abs_info(file: &std::fs::File, axis: AnalogAxis) -> Option<AbsInfo> {
+pub fn abs_info_raw(file: &std::fs::File, code: u16) -> Option<AbsInfo> {
     use std::os::unix::io::AsRawFd;
 
     #[repr(C)]
@@ -118,12 +260,6 @@ pub fn abs_info(file: &std::fs::File, axis: AnalogAxis) -> Option<AbsInfo> {
         resolution: i32,
     }
 
-    let code = match axis {
-        AnalogAxis::LeftX => ABS_X,
-        AnalogAxis::LeftY => ABS_Y,
-        AnalogAxis::RightX => ABS_RX,
-        AnalogAxis::RightY => ABS_RY,
-    };
     let mut info = InputAbsInfo {
         value: 0,
         minimum: 0,
@@ -137,11 +273,29 @@ pub fn abs_info(file: &std::fs::File, axis: AnalogAxis) -> Option<AbsInfo> {
     // SAFETY: `info` is the exact input_absinfo layout and the fd is an open
     // evdev node; ioctl only writes that structure.
     let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut info) };
-    (rc == 0 && info.maximum > info.minimum).then_some(AbsInfo {
+    // Reversed ranges (`minimum > maximum`) are how the kernel describes an
+    // inverted axis, so only a zero-width range is unusable.
+    (rc == 0 && info.minimum != info.maximum).then_some(AbsInfo {
         minimum: info.minimum,
         maximum: info.maximum,
         flat: info.flat,
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn abs_info_raw(_file: &std::fs::File, _code: u16) -> Option<AbsInfo> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn abs_info(file: &std::fs::File, axis: AnalogAxis) -> Option<AbsInfo> {
+    let code = match axis {
+        AnalogAxis::LeftX => ABS_X,
+        AnalogAxis::LeftY => ABS_Y,
+        AnalogAxis::RightX => ABS_RX,
+        AnalogAxis::RightY => ABS_RY,
+    };
+    abs_info_raw(file, code)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -318,7 +472,6 @@ const WANTED: [u16; 15] = [
     116,
 ];
 
-const STICK_ABS: [u16; 4] = [ABS_X, ABS_Y, ABS_RX, ABS_RY];
 const BTN_TOUCH: u16 = 0x14a;
 
 /// A capability bitmask is read as a hex string and indexed from the last
@@ -371,10 +524,11 @@ fn wanted_node(device: &Path) -> bool {
         return false;
     }
     // Some H700 variants (RG34XXSP, RG CubeXX) expose their built-in sticks as
-    // a separate node with ABS axes and no face-button bits.  Accept a node
-    // only when it has a real X/Y (or RX/RY) pair, so touchscreens and motion
-    // sensors are not mistaken for a pad.
-    let axis_count = STICK_ABS.iter().filter(|bit| has_bit(&abs, **bit)).count();
+    // a separate node with ABS axes and no face-button bits.  Resolve the
+    // node's layout from its capability bits and accept it when at least one
+    // real stick pair is present; touchscreens and motion sensors are still
+    // rejected by the name/touch checks below.
+    let axis_count = AxisMap::for_node(PadMap::Vendor, &abs).available_axes(&abs);
     if axis_count >= 2 && !has_bit(&keys, BTN_TOUCH) {
         let name = std::fs::read_to_string(device.join("name"))
             .unwrap_or_default()
@@ -400,6 +554,17 @@ pub fn node_map(sys: &Path, node: &Path) -> PadMap {
     } else {
         PadMap::Vendor
     }
+}
+
+/// Pick the stick-axis layout for one node from its sysfs capabilities.
+pub fn node_axis_map(sys: &Path, node: &Path, pad_map: PadMap) -> AxisMap {
+    let caps = node
+        .file_name()
+        .and_then(|name| {
+            std::fs::read_to_string(sys.join(name).join("device/capabilities/abs")).ok()
+        })
+        .unwrap_or_default();
+    AxisMap::for_node(pad_map, &caps)
 }
 
 /// The standard Linux gamepad key codes. A node carrying them and an external

@@ -1,13 +1,14 @@
 linkSlot - MD picker artwork
 ============================
 
-The MD motherboard, charcoal cartridge shell, weathering, routing, gold vias,
-copper fingers and MD-CORE EXP-2 companion board in crates/slot-ui/assets/md/
-are original linkSlot artwork generated for this project (see the ignored
-design generator .planning/md_pcb_design_mockup.py in the source checkout).
+The MD motherboard, square QFP core package, charcoal cartridge shell,
+weathering, routing, gold vias, copper fingers and MD-CORE EXP-2 companion
+board in crates/slot-ui/assets/md/ are original linkSlot artwork generated
+for this project (see the ignored design generator
+.planning/md_pcb_design_mockup.py in the source checkout).
 
-The dark-navy module and outline-socket bases are resized derivatives of the
-upstream slot project's GPL-3.0-or-later raster artwork:
+The empty reserved-bay outline base is a resized derivative of the upstream
+slot project's GPL-3.0-or-later raster artwork:
 
 Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
 Source repository: https://github.com/slot-cfw/slot
@@ -16,14 +17,22 @@ Upstream license: GPL-3.0-or-later
 
 Files in crates/slot-ui/assets/md/ derived from upstream assets:
 
-  chip_base.png    assets/chip.png resized to the larger MD module footprint
-  sync_base.png    assets/chip.png resized to the fixed MD cloud-sync footprint
   socket_base.png  assets/socket.png resized to the MD reserved-bay footprint
 
-stage.png is a linkSlot original opened-MD-cartridge composition. At runtime
-the shared Slot face paints neutral labels over chip_base/sync_base/socket_base
-(CHIP_INK #F2F2F2, SOCKET_INK #EEF5E6, MARK_INK #BDBDBD); no blue or mint
-lettering is used. extension.png is the independent MD-CORE EXP-2 PCB.
+stage.png is a linkSlot original opened-MD-cartridge composition on the new
+Mega Drive-style PCB (large DIP mask ROM, square QFP core seat, radial
+electrolytic capacitors, matte SOIC logic, crystal can, wide edge fingers).
+chip_base.png is linkSlot's original navy QFP package. At runtime the shared
+Slot face paints neutral labels over chip_base/socket_base (CHIP_INK #F2F2F2,
+SOCKET_INK #EEF5E6, MARK_INK #BDBDBD); no blue or mint lettering is used.
+extension.png is the independent MD-CORE EXP-2 PCB.
+
+The fixed MD cloud-sync module is not redrawn: cloud_gba.png is a chroma-keyed
+cutout of the actual photographed cloud-save QFP (LS-SYNC / Yun Cun Dang / teal
+cloud mark / silver leads) from linkSlot's GBA bright-emerald stage.png, itself
+a derivative of the upstream raster artwork covered by
+licenses/slot-gba-art-NOTICE.txt. Only the GBA cloud-save chip pixels are reused;
+the MD board does not reuse the GBA PCB layout or its other artwork.
 
 The combined work is distributed under GPL-3.0-or-later; see the repository
 LICENSE. This notice supplements, and does not replace, the upstream project's

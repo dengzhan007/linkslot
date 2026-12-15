@@ -1012,11 +1012,11 @@ fn manual_mods_show_their_own_stage_and_error_detail() {
     fake.finish(SyncOutcome {
         result: SyncResult::Error,
         error: Some("config".to_string()),
-        detail: Some("请先在 mod 管理页填写 GBAStation 地址".to_string()),
+        detail: Some("请先在插件管理里填写 GBAStation 地址".to_string()),
         ..outcome(SyncResult::Error)
     });
     a.update(0.1);
-    assert_eq!(failure_notice(&a), "请先在 mod 管理页填写 GBAStation 地址");
+    assert_eq!(failure_notice(&a), "请先在插件管理里填写 GBAStation 地址");
 }
 
 #[test]
@@ -2302,6 +2302,127 @@ fn a_manual_mod_can_ship_a_cover_for_its_network_chip() {
         "wrong cover path: {}",
         found.display()
     );
+}
+
+#[test]
+fn pcb_skin_path_is_loaded_from_whichever_mod_is_highlighted() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let root = d.path();
+    for (id, name) in [
+        ("gbastation-battery-sync", "GBAStation"),
+        ("savedeck-battery-bridge", "SaveDeck"),
+        ("z-custom-sync", "Custom"),
+    ] {
+        install_manual_mod_as(root, id, name, 100);
+        std::fs::write(
+            root.join("linkSlot/mods").join(id).join("sync-pcb-gba.png"),
+            format!("art from {id}"),
+        )
+        .expect("mod-owned skin");
+    }
+    let (mut a, _fake) = rig(root);
+    a.apply(Action::GbaDown(Btn::Start));
+    a.update(0.5);
+    a.apply(Action::GbaDown(Btn::Y));
+    assert!(
+        a.sync_pcb_skin_path().is_none(),
+        "built-in cloud route has no mod artwork"
+    );
+    let mut cycled = Vec::new();
+    for _ in 0..3 {
+        a.apply(Action::GbaDown(Btn::Down));
+        a.update(0.05);
+        let found = a.sync_pcb_skin_path().expect("highlighted mod has no skin path");
+        let id = found
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .expect("skin path names its mod directory")
+            .to_string();
+        cycled.push(id.clone());
+        assert!(
+            found.ends_with(format!("linkSlot/mods/{id}/sync-pcb-gba.png")),
+            "wrong mod-owned artwork location for {id}: {}",
+            found.display()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&found).unwrap(),
+            format!("art from {id}"),
+            "the selected mod's own file bytes must be used"
+        );
+    }
+    cycled.sort();
+    assert_eq!(
+        cycled,
+        [
+            "gbastation-battery-sync",
+            "savedeck-battery-bridge",
+            "z-custom-sync"
+        ],
+        "cycling must visit every installed mod, including an arbitrary third-party id"
+    );
+    // Confirm on an arbitrary mod id: no built-in catalogue is consulted.
+    let chosen = a.sync_pcb_skin_path().expect("highlighted mod skin disappeared");
+    a.apply(Action::GbaDown(Btn::A));
+    a.update(0.1);
+    assert_eq!(
+        a.sync_pcb_skin_path().as_deref(),
+        Some(chosen.as_path()),
+        "confirming keeps the artwork of the highlighted mod"
+    );
+    std::fs::remove_file(&chosen).unwrap();
+    assert!(
+        a.sync_pcb_skin_path().is_none(),
+        "a mod without its optional artwork falls back to the built-in finish"
+    );
+}
+
+#[test]
+fn artless_sync_plugins_offer_their_display_name_for_the_qfp_fallback() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let root = d.path();
+    install_manual_mod_as(root, "gbastation-battery-sync", "GBAStation 电池存档同步", 100);
+    install_manual_mod_as(root, "zeta-custom-sync", "My Custom Sync", 100);
+    let (mut a, _fake) = rig(root);
+
+    // Built-in cloud is not a plugin and keeps the photographed default 云存档 face.
+    assert_eq!(a.sync_pcb_fallback_label(), None);
+
+    a.apply(Action::GbaDown(Btn::Start));
+    a.update(0.5);
+    a.apply(Action::GbaDown(Btn::Y));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        a.apply(Action::GbaDown(Btn::Down));
+        a.update(0.05);
+        seen.push(
+            a.sync_pcb_fallback_label()
+                .expect("an artless plugin must offer its name to the QFP fallback"),
+        );
+        assert!(a.sync_pcb_skin_path().is_none());
+    }
+    assert_eq!(seen, ["GBAStation 电池存档同步", "My Custom Sync"]);
+
+    let chosen = a.sync_pcb_fallback_label().unwrap();
+    a.apply(Action::GbaDown(Btn::A));
+    a.update(0.1);
+    assert_eq!(
+        a.sync_pcb_fallback_label().as_deref(),
+        Some(chosen.as_str()),
+        "confirming keeps the highlighted plugin name"
+    );
+
+    // Cycling back to built-in cloud removes the fallback; cancelling restores the saved plugin.
+    a.apply(Action::GbaDown(Btn::Y));
+    a.update(0.05);
+    a.apply(Action::GbaDown(Btn::Up));
+    a.update(0.05);
+    a.apply(Action::GbaDown(Btn::Up));
+    a.update(0.05);
+    assert_eq!(a.sync_pcb_fallback_label(), None);
+    a.apply(Action::GbaDown(Btn::B));
+    a.update(0.05);
+    assert_eq!(a.sync_pcb_fallback_label(), Some(chosen));
 }
 
 

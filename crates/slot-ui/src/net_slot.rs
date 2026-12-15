@@ -203,7 +203,7 @@ pub fn net_module_face(label: &str) -> CartFace {
         rect(&mut face, x + 3.0, 139.0, 14.0, 1.0, CYAN);
     }
     rect(&mut face, 72.0, 82.0, 216.0, 1.5, CYAN);
-    let tag = if label == "NET" { "LINK" } else { "MOD" };
+    let tag = if label == "NET" { "LINK" } else { "PLG" };
     let top = text_face_colored(tag, 80, 12, 76.0, 1, 8.0, [86, 228, 248]);
     blit(&mut face, &top, 90, 90);
     let light = text_face_colored(label, 190, 30, 184.0, 1, 20.0, [194, 214, 222]);

@@ -692,7 +692,7 @@ mod tests {
         // Mod management page: list, detail dialog and the compact docs card
         // that links to the standalone reference page.
         assert!(INDEX_HTML.contains("data-tab=\"mods\""));
-        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">扩展</a>"));
+        assert!(INDEX_HTML.contains("data-tab=\"mods\" data-i18n=\"web.nav.mods\">插件列表</a>"));
         assert!(INDEX_HTML.contains("data-page=\"mods\""));
         for id in [
             "modsRuntimeBanner",
@@ -726,7 +726,7 @@ mod tests {
             );
         }
         assert!(MOD_DOCS_HTML.contains("API 速查"));
-        assert!(MOD_DOCS_HTML.contains("mod 开发文档"));
+        assert!(MOD_DOCS_HTML.contains("插件开发文档"));
         assert!(MOD_DOCS_HTML.contains("LinkSlotMod"));
         assert!(MOD_DOCS_HTML.contains("复制 AI 提示词"));
         for id in ["doc-ai", "mod-ai-prompt", "mod-api-quick", "doc-web", "doc-limits"] {
@@ -999,6 +999,10 @@ mod tests {
         assert!(
             APP_JS.contains("capabilities: action.capabilities"),
             "the mod importer drops the action's capability declarations"
+        );
+        assert!(
+            APP_JS.contains("/^sync-pcb-[a-z0-9-]+\\.png$/"),
+            "the mod importer must keep mod-owned cloud-save QFP artwork"
         );
     }
 }

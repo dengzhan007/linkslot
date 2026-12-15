@@ -107,14 +107,14 @@ pub(crate) fn save_file(shared: &Shared, request: &Request) -> Response {
             let id = required_query(request, "id")?;
             let path = required_query(request, "path")?;
             if request.body.len() > slot_mods::MAX_STICKER_BYTES {
-                return Err(Response::error(413, "mod 贴纸超过 4 MiB 限制"));
+                return Err(Response::error(413, "插件贴纸超过 4 MiB 限制"));
             }
             let detail = slot_mods::save_sticker_file(&shared.root, &id, &path, &request.body)
                 .map_err(mod_error)?;
             return Ok(Response::json(200, mod_file_detail_value(&detail)));
         }
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let path = required_string(&value, "path", "文件路径")?;
         let content = value
             .get("content")
@@ -198,7 +198,7 @@ pub(crate) fn save_permissions(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let detail = slot_mods::read_mod(&shared.root, &id).map_err(mod_error)?;
         let granted: Vec<String> = match value.get("granted") {
             None => return Err(Response::error(400, "缺少 granted 参数")),
@@ -214,7 +214,7 @@ pub(crate) fn save_permissions(shared: &Shared, request: &Request) -> Response {
                     if !detail.entry.declared_capabilities.iter().any(|cap| cap == item) {
                         return Err(Response::error(
                             400,
-                            format!("mod 没有声明能力 {item:?}"),
+                            format!("插件没有声明能力 {item:?}"),
                         ));
                     }
                     out.push(item.to_string());
@@ -252,7 +252,7 @@ pub(crate) fn save_action(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let mod_id = required_string(&value, "id", "mod id")?;
+        let mod_id = required_string(&value, "id", "插件 id")?;
         let action_id = http::json_string(&value, "action_id")
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
@@ -348,7 +348,7 @@ pub(crate) fn toggle(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let enabled = value
             .get("enabled")
             .and_then(Value::as_bool)
@@ -364,7 +364,7 @@ pub(crate) fn toggle_action(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let action = required_string(&value, "action", "action id")?;
         let enabled = value
             .get("enabled")
@@ -382,7 +382,7 @@ pub(crate) fn delete_action(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let action = required_string(&value, "action", "action id")?;
         let trash = slot_mods::delete_action(&shared.root, &id, &action).map_err(mod_error)?;
         let shown = trash
@@ -399,7 +399,7 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let trash = slot_mods::delete_mod(&shared.root, &id).map_err(mod_error)?;
         let shown = trash
             .strip_prefix(&shared.root)
@@ -415,7 +415,7 @@ pub(crate) fn uninstall(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let removed = slot_mods::uninstall_mod(&shared.root, &id).map_err(mod_error)?;
         let shown = removed
             .strip_prefix(&shared.root)
@@ -468,7 +468,7 @@ pub(crate) fn check(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
         let value = json_request(request)?;
-        let id = required_string(&value, "id", "mod id")?;
+        let id = required_string(&value, "id", "插件 id")?;
         let action = http::json_string(&value, "action")
             .map(|action| action.trim().to_string())
             .filter(|action| !action.is_empty());
@@ -624,7 +624,7 @@ fn runtime_hint(supported: bool) -> Value {
         Value::Null
     } else {
         json!(
-            "设备上的 linkSlot CLI 尚未报告 mods=1：同步时不会执行 mods，语法检查不可用。请升级设备端 linkSlot 以执行 mods。"
+            "设备上的 linkSlot CLI 尚未报告 mods=1：同步时不会执行插件，语法检查不可用。请升级设备端 linkSlot。"
         )
     }
 }
@@ -787,14 +787,14 @@ fn cli_result(action: &str, result: Result<util::RunOutput, String>, supported: 
     let ok = !timed_out && code == Some(0);
     let hint = if ok {
         if action == "check" {
-            "语法检查通过：mod 可以加载。".to_string()
+            "语法检查通过：插件可以加载。".to_string()
         } else {
             "兼容存档目录连接正常。".to_string()
         }
     } else if timed_out {
         format!("{label}超时，已终止。")
     } else if looks_unsupported(&text, supported) {
-        "当前 linkSlot CLI 可能不支持 mods 功能（缺少 mods 子命令）：请升级设备端 linkSlot 后再试。"
+        "当前 linkSlot CLI 可能不支持插件功能（缺少 mods 子命令）：请升级设备端 linkSlot 后再试。"
             .to_string()
     } else {
         match code {
