@@ -21417,15 +21417,21 @@ impl App {
         path.is_file().then_some(path)
     }
 
-    /// Approved PCB finish for the currently effective GBA sync module. While the sync chooser
-    /// is open this follows its highlighted entry; otherwise it follows the saved per-game route.
-    pub fn gba_sync_chip_skin(&self) -> slot_ui::gba_picker::GbaSyncSkin {
-        let id = self
-            .sync_mods
-            .get(self.effective_sync_mod_index())
-            .filter(|choice| !choice.cloud)
-            .map(|choice| choice.mod_id.as_str());
-        slot_ui::gba_picker::GbaSyncSkin::for_mod_id(id)
+    /// Optional GBA on-PCB cloud-save chip artwork supplied by the currently effective sync mod.
+    /// While the sync chooser is open this follows its highlighted entry; otherwise it follows the
+    /// saved per-game route. Built-in cloud and mods without the asset use the neutral LS-SYNC QFP.
+    pub fn sync_pcb_skin_path(&self) -> Option<PathBuf> {
+        let idx = self.effective_sync_mod_index();
+        let choice = self.sync_mods.get(idx)?;
+        if choice.cloud {
+            return None;
+        }
+        let root = self.root.as_ref()?;
+        let path = root
+            .join("linkSlot/mods")
+            .join(&choice.mod_id)
+            .join(slot_ui::gba_picker::SYNC_PCB_GBA_FILE);
+        path.is_file().then_some(path)
     }
 
     fn open_sync_picker(&mut self) {

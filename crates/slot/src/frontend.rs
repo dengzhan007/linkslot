@@ -6346,16 +6346,24 @@ fn sync_core_picker(
         return;
     };
     let active = app.core_picker_active().unwrap_or_else(|| app.core());
-    let sync_skin = app.gba_sync_chip_skin();
+    let sync_skin_path = (current.platform == slot_store::Platform::Gba)
+        .then(|| app.sync_pcb_skin_path())
+        .flatten();
+    let sync_skin_revision = sync_pcb_skin_revision(sync_skin_path.as_deref());
     let key = format!(
-        "{}|{}|{:?}",
+        "{}|{}|{}",
         core_face_key(&current.stem, current.front.as_deref()),
         active.index(),
-        sync_skin
+        sync_skin_revision.as_deref().unwrap_or("builtin")
     );
     let ready = app.core_faces_ready();
     if *asked != Some(key.clone()) || !ready {
-        builder.request_for_sync(current.clone(), Some(active), sync_skin);
+        builder.request_for_sync(
+            current.clone(),
+            Some(active),
+            sync_skin_path.clone(),
+            sync_skin_revision.clone(),
+        );
         *asked = Some(key.clone());
         if !ready {
             *built = None;
@@ -6367,11 +6375,17 @@ fn sync_core_picker(
     if faces.stem != current.stem
         || faces.front != current.front
         || (current.platform == slot_store::Platform::Gba && faces.core != active)
-        || (current.platform == slot_store::Platform::Gba && faces.sync_skin != sync_skin)
+        || (current.platform == slot_store::Platform::Gba
+            && faces.sync_skin_revision != sync_skin_revision)
     {
         // A stale build for the previous front finished after the selection
         // changed.  Ask for the current one again rather than painting it.
-        builder.request_for_sync(current.clone(), Some(active), sync_skin);
+        builder.request_for_sync(
+            current.clone(),
+            Some(active),
+            sync_skin_path.clone(),
+            sync_skin_revision.clone(),
+        );
         *asked = Some(key);
         *built = None;
         return;
@@ -6389,6 +6403,21 @@ fn sync_core_picker(
     let lid_id = upload_rgba(compositor, lid, faces.lid.w, faces.lid.h, &faces.lid.rgba);
     app.set_core_board_faces(board_id, lid_id);
     *built = Some(key);
+}
+
+/// Version token for optional mod-owned PCB artwork. It includes the path, byte length and
+/// modification timestamp so replacing the file (including editing the mod in place) triggers a
+/// fresh board build; no mod id or artwork is compiled into the core.
+fn sync_pcb_skin_revision(path: Option<&Path>) -> Option<String> {
+    let path = path?;
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{}|{}|{modified}", path.display(), meta.len()))
 }
 
 /// Core/cart faces are keyed by the selected front as well as the ROM stem:

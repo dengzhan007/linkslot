@@ -3,7 +3,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use slot_store::{Cart, Core};
-use slot_ui::gba_picker::GbaSyncSkin;
 use slot_ui::{board_face, cart_face, padded, CartFace, TURN_PAD};
 
 pub struct BuiltFaces {
@@ -15,14 +14,16 @@ pub struct BuiltFaces {
     pub lid: CartFace,
     /// Active core used to render a GBA stage; lets the frontend reject stale build results.
     pub core: Core,
-    /// Selected GBA cloud-save QFP finish; stale builds for an earlier route are rejected too.
-    pub sync_skin: GbaSyncSkin,
+    /// Revision token of the optional mod-owned QFP artwork used by this build. `None` means the
+    /// core LS-SYNC finish. Lets the frontend reject stale builds after cycling/updating mods.
+    pub sync_skin_revision: Option<String>,
 }
 
 struct FaceRequest {
     cart: Cart,
     active: Option<Core>,
-    sync_skin: GbaSyncSkin,
+    sync_skin_path: Option<PathBuf>,
+    sync_skin_revision: Option<String>,
 }
 
 pub struct FaceBuilder {
@@ -44,13 +45,34 @@ impl FaceBuilder {
                     let FaceRequest {
                         cart,
                         active,
-                        sync_skin,
+                        sync_skin_path,
+                        sync_skin_revision,
                     } = request;
                     let active_core = active.unwrap_or(Core::Mgba);
                     let board = match cart.platform {
-                        slot_store::Platform::Gba => {
-                            slot_ui::gba_picker::stage_face_for_sync(&cart, active_core, sync_skin)
-                        }
+                        slot_store::Platform::Gba => match sync_skin_path
+                            .as_deref()
+                            .map(std::fs::read)
+                        {
+                            Some(Ok(bytes)) => slot_ui::gba_picker::stage_face_for_mod(
+                                &cart,
+                                active_core,
+                                Some(&bytes),
+                            ),
+                            Some(Err(error)) => {
+                                eprintln!(
+                                    "slot: faces: cannot read sync PCB artwork {}: {error}",
+                                    sync_skin_path
+                                        .as_deref()
+                                        .unwrap_or_else(|| std::path::Path::new(""))
+                                        .display()
+                                );
+                                slot_ui::gba_picker::stage_face_for_mod(&cart, active_core, None)
+                            }
+                            None => {
+                                slot_ui::gba_picker::stage_face_for_mod(&cart, active_core, None)
+                            }
+                        },
                         slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
                         slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face(&cart),
                         slot_store::Platform::Fc => slot_ui::fc_picker::stage_face(&cart),
@@ -68,7 +90,7 @@ impl FaceBuilder {
                         board,
                         lid: padded(&lid, TURN_PAD),
                         core: active_core,
-                        sync_skin,
+                        sync_skin_revision,
                     };
                     if outbox.send(faces).is_err() {
                         return;
@@ -86,14 +108,23 @@ impl FaceBuilder {
     }
 
     pub fn request_for(&self, cart: Cart, active: Option<Core>) {
-        self.request_for_sync(cart, active, GbaSyncSkin::LsSync);
+        self.request_for_sync(cart, active, None, None);
     }
 
-    pub fn request_for_sync(&self, cart: Cart, active: Option<Core>, sync_skin: GbaSyncSkin) {
+    /// Build a GBA stage with optional artwork owned by the currently highlighted sync mod.
+    /// `sync_skin_revision` identifies the file version (path, size and modification time).
+    pub fn request_for_sync(
+        &self,
+        cart: Cart,
+        active: Option<Core>,
+        sync_skin_path: Option<PathBuf>,
+        sync_skin_revision: Option<String>,
+    ) {
         let _ = self.requests.send(FaceRequest {
             cart,
             active,
-            sync_skin,
+            sync_skin_path,
+            sync_skin_revision,
         });
     }
 

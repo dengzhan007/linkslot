@@ -285,62 +285,61 @@ fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
 }
 
 #[test]
-fn selected_sync_mod_skins_only_resurface_the_mounted_cloud_qfp() {
-    use gba_picker::GbaSyncSkin;
+fn mod_supplied_pcb_artwork_is_generic_and_falls_back_cleanly() {
+    use gba_picker::{
+        decode_sync_pcb_gba, stage_face_for_mod, SYNC_PCB_GBA_H, SYNC_PCB_GBA_W, SYNC_PCB_GBA_X,
+        SYNC_PCB_GBA_Y,
+    };
 
-    assert_eq!(GbaSyncSkin::for_mod_id(None), GbaSyncSkin::LsSync);
-    assert_eq!(
-        GbaSyncSkin::for_mod_id(Some("gbastation-battery-sync")),
-        GbaSyncSkin::GbaStation
-    );
-    assert_eq!(
-        GbaSyncSkin::for_mod_id(Some("savedeck-battery-bridge")),
-        GbaSyncSkin::SaveDeck
-    );
-    assert_eq!(
-        GbaSyncSkin::for_mod_id(Some("ai-game-info")),
-        GbaSyncSkin::LsSync,
-        "mods without dedicated PCB artwork keep the LS-SYNC hardware finish"
-    );
-
-    let cart = cart("MATCHA");
-    let faces = [
-        GbaSyncSkin::LsSync,
-        GbaSyncSkin::GbaStation,
-        GbaSyncSkin::SaveDeck,
-    ]
-    .map(|skin| gba_picker::stage_face_for_sync(&cart, Core::Mgba, skin));
-    assert_eq!((faces[0].w, faces[0].h), (744, 418));
-    for face in &faces {
-        assert_eq!((face.w, face.h), (faces[0].w, faces[0].h));
-    }
-
-    // Only the mounted QFP interior may differ: pins, photographic bevel, other components,
-    // outer board geometry and the active core/game lettering stay identical.
-    for face in &faces[1..] {
-        let mut changed = 0;
-        for y in 0..418u32 {
-            for x in 0..744u32 {
-                let at = ((y * 744 + x) * 4) as usize;
-                let inside_qfp = (437..=556).contains(&x) && (119..=226).contains(&y);
-                if face.rgba[at..at + 4] != faces[0].rgba[at..at + 4] {
-                    assert!(
-                        inside_qfp,
-                        "skin paint leaked outside the cloud QFP at ({x},{y})"
-                    );
-                    changed += 1;
-                }
-            }
+    fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(rgba).unwrap();
         }
-        assert!(
-            changed > 4000,
-            "each approved mod finish repaints its QFP face"
-        );
+        bytes
     }
 
-    // Approved palettes: graphite-navy baseline, aubergine GBAStation, ocean-blue SaveDeck.
-    let body = |face: &slot_ui::CartFace, x: usize, y: usize| {
-        let at = (y * 744 + x) * 4;
+    let cartridge = cart("MATCHA");
+    let baseline = gba_picker::stage_face(&cartridge);
+    // No file, garbage, and wrong-sized PNGs all keep the built-in LS-SYNC finish.
+    assert!(decode_sync_pcb_gba(b"not a png").is_none());
+    let wrong = png_rgba(2, 2, &[255; 16]);
+    assert!(decode_sync_pcb_gba(&wrong).is_none());
+    assert_eq!(
+        stage_face_for_mod(&cartridge, Core::Mgba, Some(&wrong)).rgba,
+        baseline.rgba
+    );
+    assert_eq!(
+        stage_face_for_mod(&cartridge, Core::Mgba, None).rgba,
+        baseline.rgba
+    );
+
+    // Any mod may ship this cut-out: core knows only its dimensions and placement, no mod ids,
+    // colours or style names. Transparent pixels keep core art; partial alpha is preserved for
+    // the frosted lens. The active-core light and shell tint are still applied after compositing.
+    let mut rgba = vec![0u8; (SYNC_PCB_GBA_W * SYNC_PCB_GBA_H * 4) as usize];
+    for y in 2..SYNC_PCB_GBA_H - 2 {
+        for x in 2..SYNC_PCB_GBA_W - 2 {
+            let at = ((y * SYNC_PCB_GBA_W + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[21, (x / 2) as u8, (y * 2) as u8, 255]);
+        }
+    }
+    let lens = (((208 - SYNC_PCB_GBA_Y) * SYNC_PCB_GBA_W + (498 - SYNC_PCB_GBA_X)) * 4) as usize;
+    rgba[lens..lens + 4].copy_from_slice(&[128, 116, 164, 173]);
+    // Explicitly transparent interior paint must not erase the neutral core surface either.
+    let skip = (((200 - SYNC_PCB_GBA_Y) * SYNC_PCB_GBA_W + (498 - SYNC_PCB_GBA_X)) * 4) as usize;
+    rgba[skip..skip + 4].copy_from_slice(&[255, 0, 255, 0]);
+    let asset = png_rgba(SYNC_PCB_GBA_W, SYNC_PCB_GBA_H, &rgba);
+    let patch = decode_sync_pcb_gba(&asset).expect("contract-sized RGBA PNG is accepted");
+    assert_eq!((patch.w, patch.h), (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H));
+    let skinned = stage_face_for_mod(&cartridge, Core::Mgba, Some(&asset));
+
+    let sample = |face: &slot_ui::CartFace, x: u32, y: u32| {
+        let at = ((y * face.w + x) * 4) as usize;
         [
             face.rgba[at],
             face.rgba[at + 1],
@@ -348,50 +347,47 @@ fn selected_sync_mod_skins_only_resurface_the_mounted_cloud_qfp() {
             face.rgba[at + 3],
         ]
     };
-    let base = body(&faces[0], 450, 123);
-    let gba = body(&faces[1], 450, 123);
-    let save = body(&faces[2], 450, 123);
-    assert_eq!(base[3], 255);
-    assert!(
-        base[2] > base[0] + 10 && base[0] < 60,
-        "baseline stays graphite-navy"
+    assert_eq!(
+        sample(&skinned, 498, 208),
+        [128, 116, 164, 173],
+        "lens RGBA and opacity stay owned by the mod artwork"
     );
-    assert_eq!(gba[3], 255);
-    assert!(
-        gba[0] > gba[1] + 25 && gba[2] > gba[1] + 40,
-        "GBAStation surface should be aubergine violet: {gba:?}"
+    assert_eq!(
+        sample(&skinned, 498, 200),
+        sample(&baseline, 498, 200),
+        "alpha-0 paint leaves the core texture visible"
     );
-    assert_eq!(save[3], 255);
-    assert!(
-        save[2] > save[0] + 60 && save[1] > save[0] + 30,
-        "SaveDeck surface should be ocean blue: {save:?}"
+    assert_eq!(
+        sample(&skinned, 470, 160),
+        [21, 16, 80, 255],
+        "opaque mod paint replaces the QFP texel exactly"
     );
-
-    // The fixed lens keeps its shape, opacity and screen position, with only a transparent
-    // ceramic tint matching each finish. The active-core light is still lit in every case.
-    for face in &faces {
-        let lens = body(face, 498, 208);
-        assert_eq!(lens[3], 173, "lens transparency must not change with skin");
-        assert!(
-            lens[1] > 100 && lens[0] > 70,
-            "lens stays frosted clear glass: {lens:?}"
-        );
-        let active = body(face, 210, 208);
-        assert!(
-            active[3] == 255 && active[1] > active[0] + 40,
-            "active-core LED must stay shallow green and lit: {active:?}"
-        );
+    assert_eq!(
+        sample(&skinned, SYNC_PCB_GBA_X, SYNC_PCB_GBA_Y),
+        sample(&baseline, SYNC_PCB_GBA_X, SYNC_PCB_GBA_Y),
+        "outside cut-out bounds must stay core-owned"
+    );
+    let active = sample(&skinned, 210, 208);
+    assert!(
+        active[3] == 255 && active[1] > active[0] + 40,
+        "active-core LED is still lit after mod paint: {active:?}"
+    );
+    // Everything outside the advertised 118×106 rectangle stays byte-identical to the baseline.
+    for y in 0..418u32 {
+        for x in 0..744u32 {
+            if (SYNC_PCB_GBA_X..SYNC_PCB_GBA_X + SYNC_PCB_GBA_W).contains(&x)
+                && (SYNC_PCB_GBA_Y..SYNC_PCB_GBA_Y + SYNC_PCB_GBA_H).contains(&y)
+            {
+                continue;
+            }
+            let at = ((y * 744 + x) * 4) as usize;
+            assert_eq!(
+                &skinned.rgba[at..at + 4],
+                &baseline.rgba[at..at + 4],
+                "graphics outside the soldered cloud QFP are core-owned"
+            );
+        }
     }
-    let violet_lens = body(&faces[1], 498, 208);
-    let blue_lens = body(&faces[2], 498, 208);
-    assert!(
-        violet_lens[0] > violet_lens[1] + 5,
-        "GBAStation lens is violet-tinted"
-    );
-    assert!(
-        blue_lens[2] > blue_lens[0] + 40,
-        "SaveDeck lens is blue-tinted"
-    );
 }
 
 #[test]
