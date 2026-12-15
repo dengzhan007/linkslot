@@ -96,18 +96,24 @@ fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colou
     let board = ((250 * 744 + 372) * 4) as usize;
     assert_eq!(face.rgba[board + 3], 255);
     assert!(face.rgba[board + 1] > face.rgba[board] + 30);
-    // Art masks are not baked colours: off-state LED lenses are transparent; runtime lights them
-    // shallow green on both the active left core and the fixed cloud-save co-processor.
+    // Art masks are not baked colours: off-state LED lenses are transparent. In the ordinary
+    // picker only the active left core is lit; the mounted cloud-save lamp stays off until sync.
     let unlit = gba_picker::stage_face_unlit(&cart("MATCHA"), Core::Mgba);
-    let mut lit_green = 0;
+    let mut active_green = 0;
+    let mut cloud_green = 0;
     let mut magenta = 0;
     for (ys, xs) in [(198..219, 176..244), (196..219, 465..532)] {
+        let is_cloud = xs.start >= 400;
         for y in ys.clone() {
             for x in xs.clone() {
                 let at = ((y * 744 + x) * 4) as usize;
                 let lit = &face.rgba[at..at + 4];
                 if lit[1] > lit[0] + 40 && lit[1] > lit[2] + 20 && lit[0] > 70 {
-                    lit_green += 1;
+                    if is_cloud {
+                        cloud_green += 1;
+                    } else {
+                        active_green += 1;
+                    }
                 }
                 if lit[0] > 180 && lit[2] > 140 && lit[1] < 110 {
                     magenta += 1;
@@ -115,7 +121,7 @@ fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colou
             }
         }
         let c = ((ys.start + 7) * 744 + (xs.start + xs.end) / 2) * 4;
-        // Centre sample is inside both wide bars.
+        // Centre sample is inside both lens masks.
         assert_eq!(unlit.rgba[c + 3], 0, "unlit LED area must be transparent");
     }
     assert_eq!(
@@ -123,9 +129,10 @@ fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colou
         "no magenta template paint may leak into the runtime face"
     );
     assert!(
-        lit_green > 800,
-        "both runtime LEDs should be shallow green, got {lit_green} pixels"
+        active_green > 600,
+        "active core LED should be shallow green, got {active_green} pixels"
     );
+    assert_eq!(cloud_green, 0, "cloud-save lamp must normally be off");
     // The exposed cartridge interior rim/walls take the user's assigned plastic colour just like
     // the exterior lid, while the photographic PCB stays untouched.
     let mut red = cart("MATCHA");
@@ -188,7 +195,13 @@ fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
 
 #[test]
 fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
-    let face = gba_picker::stage_face(&cart("MATCHA"));
+    let off = gba_picker::stage_face(&cart("MATCHA"));
+    assert_eq!(
+        off.rgba[((208 * 744 + 498) * 4) as usize + 3],
+        0,
+        "mounted cloud-save lens is transparent/off at rest"
+    );
+    let face = gba_picker::cloud_led_solid_face();
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for y in 190..225 {
         for x in 450..545 {
@@ -210,6 +223,46 @@ fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
         (x0, y0, x1, y1),
         (469, 200, 528, 216),
         "restyling the mounted QFP must not move or resize the cloud-save LED lens"
+    );
+    // The activity animation uses the very same lens silhouette at every travel position.
+    let frames = gba_picker::cloud_led_sweep_frames();
+    assert_eq!(frames.len(), 24);
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!(
+            (frame.w, frame.h),
+            (gba_picker::CLOUD_LED_TEX_W, gba_picker::CLOUD_LED_TEX_H)
+        );
+        let mut crest = 0.0_f32;
+        let mut mass = 0.0_f32;
+        for y in 0..frame.h {
+            for x in 0..frame.w {
+                let at = ((y * frame.w + x) * 4) as usize;
+                let bright = frame.rgba[at + 1] as f32 / 255.0;
+                if frame.rgba[at + 3] == 255 && bright > 0.55 {
+                    crest += (x + gba_picker::CLOUD_LED_TEX_X) as f32 * bright;
+                    mass += bright;
+                }
+            }
+        }
+        assert!(mass > 10.0, "each activity frame has a lit moving packet");
+        if index == 0 {
+            assert!(
+                crest / mass < 482.0,
+                "first sweep packet starts near the left end"
+            );
+        }
+        if index == frames.len() - 1 {
+            assert!(
+                crest / mass > 514.0,
+                "last sweep packet reaches the right end"
+            );
+        }
+    }
+    let a = &frames[0].rgba;
+    let b = &frames[12].rgba;
+    assert_ne!(
+        a, b,
+        "the same lens carries a moving light, not static decorations"
     );
 }
 

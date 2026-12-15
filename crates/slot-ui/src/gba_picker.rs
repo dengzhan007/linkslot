@@ -24,8 +24,17 @@ const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
 const STAGE_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/stage_leds.png");
+const STAGE_LED_CLOUD_PNG: &[u8] = include_bytes!("../assets/gba/stage_led_cloud.png");
+const STAGE_LED_CLOUD_SWEEP_PNG: &[u8] = include_bytes!("../assets/gba/stage_led_cloud_sweep.png");
 const BRIGHT_EXTENSION_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_leds.png");
 const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gba/stage_shell_mask.png");
+
+/// Native texture-space lens area of the fixed cloud-save LED and its soft activity halo.
+pub const CLOUD_LED_TEX_X: u32 = 460;
+pub const CLOUD_LED_TEX_Y: u32 = 191;
+pub const CLOUD_LED_TEX_W: u32 = 78;
+pub const CLOUD_LED_TEX_H: u32 = 34;
+pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
@@ -283,6 +292,35 @@ pub fn bright_extension_face() -> CartFace {
     let mut face = bright_extension_face_unlit();
     light_mint_leds(&mut face, BRIGHT_EXTENSION_LEDS_PNG);
     face
+}
+
+/// Fully illuminated mounted cloud-save LED layer (native stage-space RGBA, transparent elsewhere).
+pub fn cloud_led_solid_face() -> CartFace {
+    decode_asset(STAGE_LED_CLOUD_PNG)
+}
+
+/// 24 pre-rendered positions of the shallow-green activity packet travelling across the fixed
+/// cloud-save lens. Each tiny RGBA face covers `CLOUD_LED_TEX_W × CLOUD_LED_TEX_H` native texels.
+pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
+    let atlas = decode_asset(STAGE_LED_CLOUD_SWEEP_PNG);
+    let fw = CLOUD_LED_TEX_W as usize;
+    let fh = CLOUD_LED_TEX_H as usize;
+    debug_assert_eq!(atlas.h as usize, fh);
+    debug_assert_eq!(atlas.w as usize, fw * CLOUD_LED_SWEEP_FRAMES);
+    (0..CLOUD_LED_SWEEP_FRAMES)
+        .map(|k| {
+            let mut rgba = Vec::with_capacity(fw * fh * 4);
+            for y in 0..fh {
+                let start = (y * atlas.w as usize + k * fw) * 4;
+                rgba.extend_from_slice(&atlas.rgba[start..start + fw * 4]);
+            }
+            CartFace {
+                rgba,
+                w: fw as u32,
+                h: fh as u32,
+            }
+        })
+        .collect()
 }
 
 fn stamp_centered_ink(

@@ -1799,6 +1799,12 @@ impl Frontend {
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
         let gba_tray = up(faces.gba_tray).0;
+        let gba_cloud_led_sweep: Vec<TexId> = faces
+            .gba_cloud_led_sweep
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
+        let gba_cloud_led_solid = up(faces.gba_cloud_led_solid).0;
         let md_tray = up(faces.md_tray).0;
         let sfc_tray = up(faces.sfc_tray).0;
         let fc_tray = up(faces.fc_tray).0;
@@ -1931,6 +1937,7 @@ impl Frontend {
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_tray_face(tray);
         app.set_gba_tray_face(gba_tray);
+        app.set_gba_cloud_led_faces(gba_cloud_led_sweep, gba_cloud_led_solid);
         app.set_md_tray_face(md_tray);
         app.set_sfc_tray_face(sfc_tray);
         app.set_fc_tray_face(fc_tray);
@@ -5855,6 +5862,9 @@ struct UiFaces {
     chip_shadow: CartFace,
     tray: UndoFace,
     gba_tray: UndoFace,
+    /// Shallow-green cloud-save LED activity animation: moving packet frames + solid lens.
+    gba_cloud_led_sweep: Vec<UndoFace>,
+    gba_cloud_led_solid: UndoFace,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
     md_tray: UndoFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
@@ -6033,6 +6043,14 @@ impl UiFaces {
             gba_tray: {
                 let ext = slot_ui::gba_picker::bright_extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            gba_cloud_led_sweep: slot_ui::gba_picker::cloud_led_sweep_frames()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
+            gba_cloud_led_solid: {
+                let f = slot_ui::gba_picker::cloud_led_solid_face();
+                slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h }
             },
             md_tray: {
                 let ext = slot_ui::md_picker::extension_face();
