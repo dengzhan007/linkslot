@@ -39,10 +39,19 @@ impl FaceBuilder {
                         slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
-                    // GBA / SFC open onto their original back shells; keep the matching untinted
-                    // original cartridge fronts (graphite GBA, classic warm-grey SFC) as the lid
-                    // instead of the shelf's assigned dye.
-                    let lid = if matches!(cart.platform, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Sfc) {
+                    // These pickers show canonical original shells inside (graphite GBA,
+                    // warm-smoke GB, grey GBC, warm-grey SFC, charcoal MD). Keep the matching
+                    // untinted original cartridge front as the lid instead of the shelf's
+                    // per-game dye, so the front plastic and opened interior always belong to
+                    // the same physical colour family.
+                    let lid = if matches!(
+                        cart.platform,
+                        slot_store::Platform::Gba
+                            | slot_store::Platform::Gb
+                            | slot_store::Platform::Gbc
+                            | slot_store::Platform::Sfc
+                            | slot_store::Platform::Md
+                    ) {
                         slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
                     } else if cart.platform == slot_store::Platform::Fc {
                         // Keep the original generated FC front face (same shape, label artwork and tilt),

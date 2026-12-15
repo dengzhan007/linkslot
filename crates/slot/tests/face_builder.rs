@@ -13,9 +13,9 @@ fn cart(stem: &str) -> Cart {
         title: stem.to_uppercase(),
         code: String::new(),
         shell: None,
-    model: Default::default(),
-    front: None,
-}
+        model: Default::default(),
+        front: None,
+    }
 }
 
 fn collect(builder: &FaceBuilder, want: usize) -> Vec<BuiltFaces> {
@@ -73,4 +73,40 @@ fn the_newest_request_of_a_burst_is_the_last_built() {
         builder.take().is_none(),
         "a build older than the newest came back after it"
     );
+}
+
+#[test]
+fn gbc_and_md_picker_lids_use_the_same_original_shell_family_as_their_opened_interiors() {
+    for (platform, stem) in [(Platform::Gbc, "Crystal"), (Platform::Md, "Sonic")] {
+        let colored = Cart {
+            platform,
+            stem: stem.into(),
+            rom: format!("Games/{}/{stem}.rom", platform.dir_name()).into(),
+            label: None,
+            code: String::new(),
+            shell: Some(slot_store::ShellChoice {
+                outline: slot_store::Outline::Auto,
+                colour: [0x24, 0x9c, 0x60],
+                finish: slot_store::ShellFinish::Solid,
+            }),
+            title: stem.to_uppercase(),
+            model: Default::default(),
+            front: None,
+        };
+        let builder = FaceBuilder::spawn();
+        builder.request(colored.clone());
+        let got = collect(&builder, 1);
+        assert_eq!(got.len(), 1, "{platform:?}: builder did not answer");
+        let original = slot_ui::original_shell_face(&colored).expect("original reference cart art");
+        assert_eq!(
+            got[0].lid.rgba,
+            slot_ui::padded(&original, TURN_PAD).rgba,
+            "{platform:?}: open lid picked up the shelf dye instead of its original interior plastic family"
+        );
+        assert_ne!(
+            got[0].lid.rgba,
+            slot_ui::padded(&slot_ui::cart_face(&colored), TURN_PAD).rgba,
+            "{platform:?}: fixture should exercise a non-neutral shelf colour"
+        );
+    }
 }
