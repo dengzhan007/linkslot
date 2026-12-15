@@ -12,7 +12,7 @@ use flate2::read::DeflateDecoder;
 pub(crate) const UPGRADE_REL: &str = "linkSlot/Config/upgrade";
 pub(crate) const STAGE_DIR: &str = "stage";
 pub(crate) const STATUS_FILE: &str = "status.json";
-const MAX_ZIP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ZIP_BYTES: usize = 128 * 1024 * 1024;
 const MAX_UNCOMPRESSED: usize = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
