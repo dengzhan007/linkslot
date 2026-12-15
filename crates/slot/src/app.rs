@@ -26620,6 +26620,17 @@ impl App {
     /// True while the sync sheet owns the screen.  The sheet prints the game
     /// title itself, so the shelf must stop drawing its own copy.
     pub fn sync_sheet_up(&self) -> bool {
+        // The bright-emerald GBA hold/opening shot darkens the shelf and owns the whole frame;
+        // its separate frontend title overlay must not float above the tinted lid or zoomed PCB.
+        if self.platform == Platform::Gba
+            && self.gba_tray_face.is_some()
+            && matches!(
+                self.shelf_sync,
+                ShelfSync::Holding { .. } | ShelfSync::Opening { .. } | ShelfSync::Unholding { .. }
+            )
+        {
+            return true;
+        }
         match &self.shelf_sync {
             ShelfSync::Running { request, .. } => {
                 request.mode == SyncRequestMode::Cloud || request.ui.is_some()
