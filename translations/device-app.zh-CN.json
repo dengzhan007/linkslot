@@ -749,7 +749,6 @@
     "device.app.core_picker.title": "核心选择",
     "device.app.sync.direction_upload": "上传",
     "device.app.sync.direction_download": "下载",
-    "device.app.menu.cpu_perf": "性能模式",
-    "device.app.menu.dpad_guard": "十字键防串键"
+    "device.app.menu.cpu_perf": "性能模式"
   }
 }

@@ -1,6 +1,6 @@
 //! The in-game menu that one press of M opens.
 //!
-//! A flat nine-row list behind `App::utility`. What is pinned here is the list
+//! A flat eight-row list behind `App::utility`. What is pinned here is the list
 //! itself — order, how it pages on a Wide panel — and what its bottom two rows
 //! actually do, since both of them end the running session.
 
@@ -69,15 +69,18 @@ fn the_menu_lists_all_in_game_rows() {
             "联机",
             "快捷键一览",
             "性能模式\t默认",
-            "十字键防串键\t默认",
             "重新开始游戏",
             "退出游戏",
         ],
         "the game menu changed shape"
     );
-    assert_eq!(rows.len(), 9, "the game menu lists every in-game row");
-    // A Wide panel draws eight rows per page, so with nine rows 退出游戏 sits
-    // on the second page; a square canvas (base + 4) fits all nine at once.
+    assert_eq!(rows.len(), 8, "the game menu lists every in-game row");
+    assert!(
+        !rows.iter().any(|row| row.starts_with("十字键防串键")),
+        "the in-game D-pad guard row was removed"
+    );
+    // A Wide panel draws eight rows per page, so all eight rows now fit on
+    // its first page; a square canvas (base + 4) also shows them all at once.
     assert_eq!(
         a.utility_rows_per_page(),
         8,

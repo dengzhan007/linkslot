@@ -457,9 +457,9 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
 
 /// The in-game menu, top to bottom.
 ///
-/// One flat list, nine rows. A Wide panel shows eight rows per page, so the
-/// last row (退出游戏) lives on the second page there; a square canvas fits all
-/// nine at once. The order is the safety rule: the three that only read (save
+/// One flat list, eight rows. A Wide panel shows all eight rows on its page;
+/// a square canvas also fits them at once. The order is the safety rule: the
+/// three that only read (save
 /// album, cheats, shortcut list) come first, then linking, then the rows that
 /// change a runtime setting or end the run. Restart and exit flush the battery
 /// save and the resume state on their way out, so the bottom of the list never
@@ -479,20 +479,18 @@ enum GameMenuRow {
     Shortcuts,
     Link,
     CpuPerf,
-    DpadGuard,
     Restart,
     Exit,
 }
 
 impl GameMenuRow {
-    const ALL: [GameMenuRow; 9] = [
+    const ALL: [GameMenuRow; 8] = [
         GameMenuRow::Album,
         GameMenuRow::Cheats,
         GameMenuRow::Guide,
         GameMenuRow::Link,
         GameMenuRow::Shortcuts,
         GameMenuRow::CpuPerf,
-        GameMenuRow::DpadGuard,
         GameMenuRow::Restart,
         GameMenuRow::Exit,
     ];
@@ -505,7 +503,6 @@ impl GameMenuRow {
             GameMenuRow::Shortcuts => slot_i18n::t(lang, "device.app.menu.shortcuts"),
             GameMenuRow::Link => slot_i18n::t(lang, "device.app.menu.link"),
             GameMenuRow::CpuPerf => slot_i18n::t(lang, "device.app.menu.cpu_perf"),
-            GameMenuRow::DpadGuard => slot_i18n::t(lang, "device.app.menu.dpad_guard"),
             GameMenuRow::Restart => slot_i18n::t(lang, "device.app.menu.restart"),
             GameMenuRow::Exit => slot_i18n::t(lang, "device.app.menu.exit"),
         }
@@ -12610,13 +12607,6 @@ impl App {
         }
     }
 
-    fn dpad_guard_label(mode: Option<slot_store::DpadGuardMode>, lang: Language) -> &'static str {
-        match mode {
-            None => slot_i18n::t(lang, "device.quick.value.follow"),
-            Some(m) => Self::dpad_guard_quick_value(m).text(lang),
-        }
-    }
-
     fn active_cart_stem(&self) -> Option<&str> {
         match &self.phase {
             Phase::Playing { cart } | Phase::Inserting { cart, .. } => Some(cart.as_str()),
@@ -12811,10 +12801,9 @@ impl App {
         GameMenuRow::ALL.to_vec()
     }
 
-    /// The game menu lists nine rows: a Wide panel pages them at eight rows per
-    /// page (退出游戏 sits on the second page), a square canvas fits them on
-    /// one page. Every other utility page keeps the six-row paging used by the
-    /// shelf and link screens.
+    /// The game menu lists eight rows, all visible on the Wide panel's eight-row
+    /// page and on a square canvas. Every other utility page keeps the six-row
+    /// paging used by the shelf and link screens.
     /// The M-key in-game menu uses utility kind 0; the same overlay also
     /// carries notices and transfer dialogs, so the frontend needs this
     /// distinction before adding the clock/battery corner.
@@ -12844,7 +12833,7 @@ impl App {
             Some((0, idx))
                 if matches!(
                     self.game_menu_rows().get(idx),
-                    Some(&GameMenuRow::CpuPerf | &GameMenuRow::DpadGuard)
+                    Some(&GameMenuRow::CpuPerf)
                 )
         )
     }
@@ -13460,22 +13449,6 @@ impl App {
             }
             return;
         }
-        if kind == 0
-            && matches!(action, Action::GbaDown(Btn::Left) | Action::GbaDown(Btn::Right))
-            && self.game_menu_rows().get(index) == Some(&GameMenuRow::DpadGuard)
-        {
-            let right = matches!(action, Action::GbaDown(Btn::Right));
-            let current = self.game_dpad_guard_override();
-            let next_mode = Self::cycle_dpad_guard_override(current, right);
-            if let (Some(root), Some(stem)) = (self.root.clone(), self.active_cart_stem().map(str::to_string)) {
-                if let Err(e) = slot_store::set_dpad_guard_game_override(&root, self.platform, &stem, next_mode) {
-                    eprintln!("slot: dpad guard override: {e}");
-                    return;
-                }
-                *self.cached_dpad_guard_override.borrow_mut() = Some((self.platform, stem, next_mode));
-            }
-            return;
-        }
         let page = self.utility_rows_per_page();
         let next = match action {
             Action::GbaDown(Btn::Up) => (index + count - 1) % count,
@@ -13506,7 +13479,7 @@ impl App {
                 Some(GameMenuRow::Guide) => self.open_guide(),
                 Some(GameMenuRow::Shortcuts) => self.utility = Some((GAME_HELP, 0)),
                 Some(GameMenuRow::Link) => self.open_link_from_menu(),
-                Some(GameMenuRow::CpuPerf | GameMenuRow::DpadGuard) => {}
+                Some(GameMenuRow::CpuPerf) => {}
                 Some(GameMenuRow::Restart) => {
                     self.utility = None;
                     self.restart_game();
@@ -13869,9 +13842,6 @@ impl App {
                                 slot_i18n::t(lang, "device.app.menu.link_off").to_string()
                             } else if *row == GameMenuRow::CpuPerf {
                                 let val = Self::perf_label(self.game_performance_override(), lang);
-                                format!("{}\t{}", row.label(lang), val)
-                            } else if *row == GameMenuRow::DpadGuard {
-                                let val = Self::dpad_guard_label(self.game_dpad_guard_override(), lang);
                                 format!("{}\t{}", row.label(lang), val)
                             } else {
                                 row.label(lang).to_string()
@@ -16213,29 +16183,6 @@ impl App {
             QuickRow::CpuPerfNeogeo => Some(Some(Platform::Neogeo)),
             _ => None,
         }
-    }
-
-    /// 游戏内 6 档循环轮播：默认 -> 关闭 -> 去抖·轻 -> 去抖·强 -> 4向·先按 -> 4向·后按 -> 默认。
-    fn cycle_dpad_guard_override(
-        mode: Option<slot_store::DpadGuardMode>,
-        right: bool,
-    ) -> Option<slot_store::DpadGuardMode> {
-        use slot_store::DpadGuardMode as M;
-        let steps: [Option<M>; 6] = [
-            None,
-            Some(M::Off),
-            Some(M::DebounceLight),
-            Some(M::DebounceStrong),
-            Some(M::FourWayFirst),
-            Some(M::FourWayLast),
-        ];
-        let i = steps.iter().position(|m| *m == mode).unwrap_or(0);
-        let j = if right {
-            (i + 1) % steps.len()
-        } else {
-            (i + steps.len() - 1) % steps.len()
-        };
-        steps[j]
     }
 
     /// 游戏内 5 档循环轮播：默认 -> 省电 -> 均衡 -> 性能 -> 满血 -> 默认。
