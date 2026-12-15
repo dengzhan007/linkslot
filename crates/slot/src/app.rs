@@ -22557,7 +22557,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
         let stage_y = gp::STAGE_Y + dy;
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
@@ -22574,17 +22573,35 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // The new art is one baked stage rather than the old morphing vector board. Keep the old
+        // continuous motion: the translucent back shell starts exactly over the closed cart on
+        // the shelf (hidden beneath its lid), then travels/resizes to its enlarged rest rect with
+        // the same lift curve. It is opaque for the whole open and close, so there is no blank
+        // hold, fade-from-black or pop while the lid is in motion.
+        let ease_lift = lift.clamp(0.0, 1.0);
+        let shell_x = shelf.x + (gp::SHELL_REST_X + dx - shelf.x) * ease_lift;
+        let shell_y = shelf.y + (gp::SHELL_REST_Y + dy - shelf.y) * ease_lift;
+        let shell_w = shelf.w + (gp::SHELL_REST_W - shelf.w) * ease_lift;
+        let shell_h = shelf.h + (gp::SHELL_REST_H - shelf.h) * ease_lift;
+        let stage_sx = shell_w / gp::SHELL_REST_W;
+        let stage_sy = shell_h / gp::SHELL_REST_H;
+        let stage_draw_x = shell_x - (gp::SHELL_REST_X - gp::STAGE_X) * stage_sx;
+        let stage_draw_y = shell_y - (gp::SHELL_REST_Y - gp::STAGE_Y) * stage_sy;
+        let stage_draw_w = gp::STAGE_W * stage_sx;
+        let stage_draw_h = gp::STAGE_H * stage_sy;
 
         if ready {
-            // main weathered PCB + navy smoked frame (also contains the neutral linkslot wordmark + RUN lamp)
+            // Full original smoke-graphite shell + remixed PCB (also carries linkslot + RUN lamp).
+            // Keep it opaque and on sub-pixel coordinates: integer-rounding per frame would make
+            // the morph visibly step, and alpha=lift made the first 160 ms completely blank.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // expansion board is independent: no wire, connector or flex tail to the main board
@@ -22771,7 +22788,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -22786,7 +22803,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }

@@ -1825,6 +1825,13 @@ fn alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
     })
 }
 
+fn turned_alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
+    out.iter().find_map(|d| match *d {
+        Draw::Turned { tex, alpha, .. } if tex == want => Some(alpha),
+        _ => None,
+    })
+}
+
 fn assert_parts_on_board(out: &[Draw], f: &PickerFaces, board: Placed, when: &str) {
     let zoom = board.w / BOARD_W as f32;
     for (i, socket) in f.sockets.iter().take(2).enumerate() {
@@ -2083,6 +2090,19 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let rest = resting_cart(&frame(&app));
     app.apply(Action::GbaDown(Btn::Start));
     let out = frame(&app);
+    let shelf = shelf_cart_at(rest, 1.0);
+    let start_sx = shelf.w / slot_ui::gba_picker::SHELL_REST_W;
+    let start_sy = shelf.h / slot_ui::gba_picker::SHELL_REST_H;
+    let start_stage = [
+        shelf.x - (slot_ui::gba_picker::SHELL_REST_X - slot_ui::gba_picker::STAGE_X) * start_sx,
+        shelf.y - (slot_ui::gba_picker::SHELL_REST_Y - slot_ui::gba_picker::STAGE_Y) * start_sy,
+        slot_ui::gba_picker::STAGE_W * start_sx,
+        slot_ui::gba_picker::STAGE_H * start_sy,
+    ];
+    let (_, stage_start) = tex_at(&out, f.board).expect("the opened shell stage is missing on frame zero");
+    assert!(near(stage_start, start_stage), "stage should start exactly over the shelf cart: {stage_start:?} vs {start_stage:?}");
+    assert_eq!(alpha_of(&out, f.board), Some(1.0), "the back shell is opaque from the first frame");
+    assert_eq!(turned_alpha_of(&out, f.lid), Some(1.0), "the lid must not start transparent");
 
     let standing = out
         .iter()
@@ -2109,7 +2129,6 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let slid = frame(&app);
     let (_, lid, turn) = turned_at(&slid, f.lid).expect("the lid vanished mid-slide");
     assert_eq!(turn, 0.0, "the lid turned while it slid");
-    let shelf = shelf_cart_at(rest, 1.0);
     let want = grown(
         Placed {
             y: shelf.y - SLIDE_UP * 0.5,
@@ -2121,12 +2140,13 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         near_px(lid, [want.x, want.y, want.w, want.h]),
         "the lid is not half way up its slide: {lid:?}"
     );
-    let (_, board) = tex_at(&slid, f.board).expect("no PCB stage texture mid-slide");
-    assert_eq!(board, [148.0, 132.0, 424.0, 260.0], "the new navy-framed PCB stage stays at its final rest rect");
+    let (_, stage_slid) = tex_at(&slid, f.board).expect("no shell/PCB stage mid-slide");
     assert!(
-        alpha_of(&slid, f.board).unwrap() <= 1.0,
-        "the baked stage should only fade in, never exceed opaque"
+        near(stage_slid, start_stage),
+        "during the slide the opaque back shell should stay seated under its moving lid: {stage_slid:?} vs {start_stage:?}"
     );
+    assert_eq!(alpha_of(&slid, f.board), Some(1.0), "the first slide must never fade to a blank screen");
+    assert_eq!(turned_alpha_of(&slid, f.lid), Some(1.0), "the lid faded while sliding");
 
     app.update(0.21);
     let lifting = frame(&app);
@@ -2139,10 +2159,17 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         lid[1] < lid_at(0.0).0.y && lid[1] > lid_at(1.0).0.y,
         "the lid is not on its way up: {lid:?}"
     );
-    let (_, board) = tex_at(&lifting, f.board).expect("no PCB stage mid-lift");
-    assert_eq!(board, [148.0, 132.0, 424.0, 260.0], "the PCB stage must not morph size while the lid lifts");
-    let a = alpha_of(&lifting, f.board).unwrap();
-    assert!(a > 0.0 && a <= 1.0, "the baked stage should fade in smoothly, got alpha {a}");
+    let (_, stage_lift) = tex_at(&lifting, f.board).expect("no shell/PCB stage mid-lift");
+    assert_eq!(alpha_of(&lifting, f.board), Some(1.0), "the stage must stay opaque while morphing");
+    assert_eq!(turned_alpha_of(&lifting, f.lid), Some(1.0), "the lid faded mid-lift");
+    assert!(
+        stage_lift[1] > start_stage[1] && stage_lift[1] < 132.0,
+        "stage is not travelling smoothly toward its enlarged rest y: {stage_lift:?}"
+    );
+    assert!(
+        stage_lift[3] > start_stage[3] && stage_lift[3] < 260.0,
+        "stage is not growing smoothly toward its rest height: {stage_lift:?}"
+    );
 }
 
 #[test]
@@ -2203,13 +2230,17 @@ fn closing_puts_the_cart_back_on_the_shelf() {
         "the lid is not turning level: {turn}"
     );
     assert!(lid[1] > lid_at(1.0).0.y, "the lid is not coming back down");
+    assert_eq!(turned_alpha_of(&partway, f.lid), Some(1.0), "the lid faded during close");
     let (_, board_mid) = tex_at(&partway, f.board).expect("the board vanished mid-close");
-    let mid_alpha = alpha_of(&partway, f.board).expect("the board lost its alpha mid-close");
+    assert_eq!(alpha_of(&partway, f.board), Some(1.0), "the closing stage must stay opaque");
     assert!(
-        mid_alpha > 0.0 && mid_alpha < 1.0,
-        "the new baked PCB stage should fade during close, got alpha {mid_alpha}"
+        board_mid[1] < 132.0 && board_mid[1] > 121.0,
+        "the back shell should be travelling smoothly back toward the shelf: {board_mid:?}"
     );
-    assert_eq!(board_mid, [148.0, 132.0, 424.0, 260.0]);
+    assert!(
+        board_mid[3] < 260.0 && board_mid[3] > 247.0,
+        "the back shell should be shrinking smoothly back into the closed cart: {board_mid:?}"
+    );
 
     let_it_close(&mut app);
     let out = frame(&app);

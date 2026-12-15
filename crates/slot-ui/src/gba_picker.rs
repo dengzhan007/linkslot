@@ -30,6 +30,13 @@ pub const STAGE_X: f32 = 148.0;
 pub const STAGE_Y: f32 = 132.0;
 pub const STAGE_W: f32 = 424.0;
 pub const STAGE_H: f32 = 260.0;
+/// Visible original-shell silhouette inside the baked stage at its 720×480 rest placement.
+/// During the opening/closing flip the whole stage is scaled so this rectangle starts over the
+/// shelf cart and morphs smoothly into rest, instead of popping or fading in over a blank screen.
+pub const SHELL_REST_X: f32 = 180.0;
+pub const SHELL_REST_Y: f32 = 150.0;
+pub const SHELL_REST_W: f32 = 360.0;
+pub const SHELL_REST_H: f32 = 212.0;
 /// Logical screen rectangle of the independent expansion board (frame included).
 pub const EXTENSION_X: f32 = 540.0;
 pub const EXTENSION_Y: f32 = 136.0;
