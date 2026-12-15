@@ -84,7 +84,7 @@ fn actual_game_title_is_engraved_per_cart_without_changing_the_static_pcb() {
 }
 
 #[test]
-fn bright_emerald_pcb_is_photographic_opaque_and_independent_of_shelf_dye() {
+fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colour() {
     let face = gba_picker::stage_face(&cart("MATCHA"));
     let shoulder = ((18 * 744 + 30) * 4) as usize;
     assert_eq!(
@@ -126,17 +126,40 @@ fn bright_emerald_pcb_is_photographic_opaque_and_independent_of_shelf_dye() {
         lit_green > 800,
         "both runtime LEDs should be shallow green, got {lit_green} pixels"
     );
-    // The bright photographic PCB is the same regardless of the shelf's assigned plastic dye.
+    // The exposed cartridge interior rim/walls take the user's assigned plastic colour just like
+    // the exterior lid, while the photographic PCB stays untouched.
     let mut red = cart("MATCHA");
     red.shell = Some(slot_store::ShellChoice {
         outline: slot_store::Outline::Auto,
         colour: [0xc2, 0x33, 0x2e],
         finish: slot_store::ShellFinish::Solid,
     });
+    let mut green = cart("MATCHA");
+    green.shell = Some(slot_store::ShellChoice {
+        outline: slot_store::Outline::Auto,
+        colour: [0x24, 0x9c, 0x60],
+        finish: slot_store::ShellFinish::Solid,
+    });
     let red_face = gba_picker::stage_face(&red);
-    assert_eq!(
+    let green_face = gba_picker::stage_face(&green);
+    let rr = &red_face.rgba[shoulder..shoulder + 3];
+    let gr = &green_face.rgba[shoulder..shoulder + 3];
+    assert!(
+        rr[0] > rr[1] + 20 && rr[0] > rr[2] + 20,
+        "red exterior should dye interior rim red: {rr:?}"
+    );
+    assert!(
+        gr[1] > gr[0] + 20 && gr[1] > gr[2] + 10,
+        "green exterior should dye interior rim green: {gr:?}"
+    );
+    assert_ne!(
         face.rgba, red_face.rgba,
-        "shelf dye must not recolour the photographic PCB"
+        "default exterior colour still applies to opened interior"
+    );
+    assert_eq!(
+        &red_face.rgba[board..board + 4],
+        &green_face.rgba[board..board + 4],
+        "cartridge dye must never recolour the photographic PCB"
     );
 }
 

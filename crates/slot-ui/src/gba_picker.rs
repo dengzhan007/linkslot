@@ -25,6 +25,7 @@ const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
 const STAGE_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/stage_leds.png");
 const BRIGHT_EXTENSION_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_leds.png");
+const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gba/stage_shell_mask.png");
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
@@ -254,6 +255,29 @@ fn light_mint_leds(face: &mut CartFace, leds: &[u8]) {
     }
 }
 
+/// Re-dye only the photographed smoky cartridge interior (rim, walls, screw boss and lower rails)
+/// with the same assigned plastic colour as the closed shelf shell / opened front lid. PCB solder
+/// mask, chips, pins and silkscreen are outside the baked mask and remain untouched.
+fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+    let mask = decode_asset(mask_png);
+    debug_assert_eq!((face.w, face.h), (mask.w, mask.h));
+    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
+        let coverage = m[3] as f32 / 255.0;
+        if coverage <= 0.0 || dst[3] == 0 {
+            continue;
+        }
+        let luma =
+            (0.2126 * dst[0] as f32 + 0.7152 * dst[1] as f32 + 0.0722 * dst[2] as f32) / 255.0;
+        // Same tone curve as `cart.rs` / `picker_shell.rs`, so the opened back and exterior front
+        // belong to the same plastic colour under dark cavity shadows and edge highlights.
+        let shade = 0.34 + 0.88 * luma;
+        for (channel, dye) in dst[..3].iter_mut().zip(colour) {
+            let tinted = (dye as f32 * shade).clamp(0.0, 255.0);
+            *channel = (*channel as f32 * (1.0 - coverage) + tinted * coverage).round() as u8;
+        }
+    }
+}
+
 /// Runtime GBA companion board: baked solder-mask/PCB detail plus shallow-green illuminated LEDs.
 pub fn bright_extension_face() -> CartFace {
     let mut face = bright_extension_face_unlit();
@@ -356,6 +380,11 @@ pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
 /// left QFP and the shallow-green hardware LEDs illuminated.
 pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
     let mut face = stage_face_unlit(cart, active);
+    tint_photographic_shell(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        STAGE_SHELL_MASK_PNG,
+    );
     light_mint_leds(&mut face, STAGE_LEDS_PNG);
     face
 }
