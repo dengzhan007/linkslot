@@ -11,8 +11,8 @@ use slot_input::{
 };
 
 use super::evdev::{
-    abs_info, analog_axis, axis_ordinal, decode, device_name, node_identity, node_map,
-    normalize_analog, pick_devices, to_raw_map, Ev, Hat, PadMap, Triggers, EVENT_BYTES,
+    abs_info_raw, axis_ordinal, decode, device_name, node_axis_map, node_identity, node_map,
+    normalize_analog, pick_devices, to_raw_map, AxisMap, Ev, Hat, PadMap, Triggers, EVENT_BYTES,
     EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
@@ -139,13 +139,21 @@ impl DeviceInput {
             let sources = self.sources.clone();
             let trace = self.trace.clone();
             let map = node_map(&self.sys, &node);
+            let axis_map = node_axis_map(&self.sys, &node, map);
             let name = node.display().to_string();
             let path = node.clone();
             let thread_source = source.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("slot-input-{name}"))
                 .spawn(move || {
-                    read_node(&path, &thread_source, &queue, trace.as_deref(), map);
+                    read_node(
+                        &path,
+                        &thread_source,
+                        &queue,
+                        trace.as_deref(),
+                        map,
+                        axis_map,
+                    );
                     known
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -287,6 +295,7 @@ fn read_node(
     queue: &Mutex<Vec<SourceEvent>>,
     trace: Option<&Trace>,
     map: PadMap,
+    axis_map: AxisMap,
 ) {
     let label = node
         .file_name()
@@ -303,10 +312,22 @@ fn read_node(
         }
     };
     let analog_info = [
-        abs_info(&file, AnalogAxis::LeftX).unwrap_or_default(),
-        abs_info(&file, AnalogAxis::LeftY).unwrap_or_default(),
-        abs_info(&file, AnalogAxis::RightX).unwrap_or_default(),
-        abs_info(&file, AnalogAxis::RightY).unwrap_or_default(),
+        axis_map
+            .raw_for(AnalogAxis::LeftX)
+            .and_then(|code| abs_info_raw(&file, code))
+            .unwrap_or_default(),
+        axis_map
+            .raw_for(AnalogAxis::LeftY)
+            .and_then(|code| abs_info_raw(&file, code))
+            .unwrap_or_default(),
+        axis_map
+            .raw_for(AnalogAxis::RightX)
+            .and_then(|code| abs_info_raw(&file, code))
+            .unwrap_or_default(),
+        axis_map
+            .raw_for(AnalogAxis::RightY)
+            .and_then(|code| abs_info_raw(&file, code))
+            .unwrap_or_default(),
     ];
     let mut buf = [0u8; EVENT_BYTES * 16];
     loop {
@@ -329,7 +350,7 @@ fn read_node(
                 crate::latency::read();
             }
             if ev.kind == EV_ABS {
-                if let Some(axis) = analog_axis(ev.code) {
+                if let Some(axis) = axis_map.analog(ev.code) {
                     let value = normalize_analog(ev.value, analog_info[axis_ordinal(axis)]);
                     events.extend(stick_dpad.feed(axis, value));
                     analog.push(SourceEvent::Analog(SourcedAnalog {
@@ -521,19 +542,64 @@ mod tests {
             stick.feed(AnalogAxis::LeftX, -(STICK_PRESS as i16)),
             [RawEvent::Up(Btn::Right), RawEvent::Down(Btn::Left)]
         );
-        assert_eq!(
-            stick.feed(AnalogAxis::LeftX, 0),
-            [RawEvent::Up(Btn::Left)]
-        );
+        assert_eq!(stick.feed(AnalogAxis::LeftX, 0), [RawEvent::Up(Btn::Left)]);
         assert_eq!(
             stick.feed(AnalogAxis::LeftY, -(STICK_PRESS as i16)),
             [RawEvent::Down(Btn::Up)]
         );
         assert!(stick.feed(AnalogAxis::RightX, 30_000).is_empty());
         assert!(stick.feed(AnalogAxis::RightY, -30_000).is_empty());
+        assert_eq!(stick.feed(AnalogAxis::LeftY, 0), [RawEvent::Up(Btn::Up)]);
+    }
+
+    #[test]
+    fn rotated_h700_axes_drive_analog_and_the_dpad_fallback() {
+        use crate::input::evdev::{AbsInfo, AxisMap, PadMap, ABS_RX, ABS_RY, ABS_RZ, ABS_Z};
+
+        let map = AxisMap::for_node(PadMap::Vendor, "3c");
+        let info = AbsInfo {
+            minimum: -4096,
+            maximum: 4096,
+            flat: 32,
+        };
+        let mut stick = StickDpad::default();
+
+        let x = map.analog(ABS_Z).expect("raw Z is the left X axis");
+        assert_eq!(x, AnalogAxis::LeftX);
+        let full = normalize_analog(4096, info);
+        assert_eq!(full, i16::MAX);
         assert_eq!(
-            stick.feed(AnalogAxis::LeftY, 0),
-            [RawEvent::Up(Btn::Up)]
+            stick.feed(x, full),
+            [RawEvent::Down(Btn::Right)],
+            "pushing the rotated left stick right must act as Right"
+        );
+        assert_eq!(
+            stick.feed(x, normalize_analog(-4096, info)),
+            [RawEvent::Up(Btn::Right), RawEvent::Down(Btn::Left)]
+        );
+        assert_eq!(
+            stick.feed(x, normalize_analog(0, info)),
+            [RawEvent::Up(Btn::Left)]
+        );
+
+        let y = map.analog(ABS_RX).expect("raw RX is the left Y axis");
+        assert_eq!(y, AnalogAxis::LeftY);
+        assert_eq!(
+            stick.feed(y, normalize_analog(4096, info)),
+            [RawEvent::Down(Btn::Down)]
+        );
+        assert_eq!(
+            stick.feed(y, normalize_analog(0, info)),
+            [RawEvent::Up(Btn::Down)]
+        );
+
+        assert_eq!(map.analog(ABS_RY), Some(AnalogAxis::RightX));
+        assert_eq!(map.analog(ABS_RZ), Some(AnalogAxis::RightY));
+        assert!(
+            stick
+                .feed(AnalogAxis::RightX, normalize_analog(4096, info))
+                .is_empty(),
+            "the right stick must not add a second D-pad direction"
         );
     }
 }

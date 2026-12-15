@@ -148,19 +148,13 @@ fn an_external_avrcp_remote_does_not_steal_a_gamepad_slot() {
     let d = input_tree();
     let sys = d.path().join("sys/class/input");
     let device = sys.join("event3/device");
-    write(
-        &d.path().join("dev/input/event3"),
-        "",
-    );
+    write(&d.path().join("dev/input/event3"), "");
     write(&device.join("name"), "客厅电视 (AVRCP)\n");
     write(&device.join("phys"), "cc:98:8b:11:22:33\n");
     // KEY_VOLUMEUP (115), not one of the gamepad key bits.
     write(&device.join("capabilities/key"), "0 8000000000000\n");
 
-    let picked = pick_devices(
-        &d.path().join("dev/input"),
-        &sys,
-    );
+    let picked = pick_devices(&d.path().join("dev/input"), &sys);
     assert!(
         !picked.iter().any(|path| path.ends_with("event3")),
         "the AVRCP node was opened as a gamepad: {picked:?}"
@@ -479,10 +473,7 @@ fn analog_triggers_become_l2_and_r2_with_hysteresis() {
         value,
     };
     let mut triggers = Triggers::default();
-    assert_eq!(
-        triggers.feed(ev(ABS_Z, 200)),
-        vec![RawEvent::Down(Btn::L2)]
-    );
+    assert_eq!(triggers.feed(ev(ABS_Z, 200)), vec![RawEvent::Down(Btn::L2)]);
     assert!(triggers.feed(ev(ABS_Z, 201)).is_empty());
     assert!(
         triggers.feed(ev(ABS_Z, 24)).is_empty(),
@@ -542,8 +533,8 @@ fn the_builtin_pad_has_one_fixed_identity() {
 
 #[test]
 fn analog_sticks_map_to_the_four_libretro_axes() {
-    use slot_input::AnalogAxis;
     use slot::input::evdev::{ABS_RX, ABS_RY, ABS_X, ABS_Y};
+    use slot_input::AnalogAxis;
 
     assert_eq!(analog_axis(ABS_X), Some(AnalogAxis::LeftX));
     assert_eq!(analog_axis(ABS_Y), Some(AnalogAxis::LeftY));
@@ -583,4 +574,153 @@ fn unsigned_pad_axes_are_centred_before_reaching_libretro() {
     assert_eq!(normalize_analog(0, signed), 0);
     assert_eq!(normalize_analog(32767, signed), i16::MAX);
     assert_eq!(normalize_analog(-32768, signed), i16::MIN);
+}
+
+#[test]
+fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
+    use slot::input::evdev::{AxisMap, PadMap, ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y, ABS_Z};
+    use slot_input::AnalogAxis;
+
+    // RG34XXSP / CubeXX-style rotated order: raw Z/RX/RY/RZ = left X/Y, right X/Y.
+    let rotated = AxisMap::for_node(PadMap::Vendor, "3c");
+    assert_eq!(rotated.analog(ABS_Z), Some(AnalogAxis::LeftX));
+    assert_eq!(rotated.analog(ABS_RX), Some(AnalogAxis::LeftY));
+    assert_eq!(rotated.analog(ABS_RY), Some(AnalogAxis::RightX));
+    assert_eq!(rotated.analog(ABS_RZ), Some(AnalogAxis::RightY));
+    assert_eq!(rotated.analog(ABS_X), None);
+    assert_eq!(rotated.raw_for(AnalogAxis::LeftX), Some(ABS_Z));
+    assert_eq!(rotated.raw_for(AnalogAxis::LeftY), Some(ABS_RX));
+    assert_eq!(rotated.raw_for(AnalogAxis::RightX), Some(ABS_RY));
+    assert_eq!(rotated.raw_for(AnalogAxis::RightY), Some(ABS_RZ));
+    assert_eq!(rotated.available_axes("3c"), 4);
+
+    // Another vendor order: raw Y/Z/RY/RZ.
+    let shifted = AxisMap::for_node(PadMap::Vendor, "36");
+    assert_eq!(shifted.analog(ABS_Y), Some(AnalogAxis::LeftX));
+    assert_eq!(shifted.analog(ABS_Z), Some(AnalogAxis::LeftY));
+    assert_eq!(shifted.analog(ABS_RY), Some(AnalogAxis::RightX));
+    assert_eq!(shifted.analog(ABS_RZ), Some(AnalogAxis::RightY));
+    assert_eq!(shifted.available_axes("36"), 4);
+
+    // An ABS-only stick node that only advertises RX/RY is still the primary stick.
+    let single = AxisMap::for_node(PadMap::Vendor, "18");
+    assert_eq!(single.analog(ABS_RX), Some(AnalogAxis::LeftX));
+    assert_eq!(single.analog(ABS_RY), Some(AnalogAxis::LeftY));
+    assert_eq!(single.analog(ABS_X), None);
+    assert_eq!(single.raw_for(AnalogAxis::LeftX), Some(ABS_RX));
+    assert_eq!(single.raw_for(AnalogAxis::RightX), None);
+    assert_eq!(single.available_axes("18"), 2);
+
+    // Only Z/RX present: a left-stick pair, not two unpaired axes.
+    let pair = AxisMap::for_node(PadMap::Vendor, "c");
+    assert_eq!(pair.analog(ABS_Z), Some(AnalogAxis::LeftX));
+    assert_eq!(pair.analog(ABS_RX), Some(AnalogAxis::LeftY));
+    assert_eq!(pair.available_axes("c"), 2);
+
+    // External pads keep the standard layout, so Z/RZ stay analog triggers.
+    let external = AxisMap::for_node(PadMap::Standard, "3f");
+    assert_eq!(external.analog(ABS_X), Some(AnalogAxis::LeftX));
+    assert_eq!(external.analog(ABS_Y), Some(AnalogAxis::LeftY));
+    assert_eq!(external.analog(ABS_RX), Some(AnalogAxis::RightX));
+    assert_eq!(external.analog(ABS_RY), Some(AnalogAxis::RightY));
+    assert_eq!(external.analog(ABS_Z), None);
+    assert_eq!(external.analog(ABS_RZ), None);
+
+    // Conventional built-in sticks remain unchanged.
+    let standard = AxisMap::for_node(PadMap::Vendor, "1b");
+    assert_eq!(standard, AxisMap::STANDARD);
+}
+
+#[test]
+fn abs_only_stick_nodes_with_nonstandard_axis_pairs_are_opened() {
+    for mask in ["3c", "36", "18", "c", "30"] {
+        let d = tempfile::tempdir().unwrap();
+        let dev = d.path().join("dev/input");
+        let sys = d.path().join("sys/class/input");
+        write(&dev.join("event0"), "");
+        write(&sys.join("event0/device/name"), "adc-joystick\n");
+        write(&sys.join("event0/device/capabilities/key"), "0\n");
+        write(&sys.join("event0/device/capabilities/abs"), mask);
+
+        assert_eq!(
+            pick_devices(&dev, &sys),
+            [dev.join("event0")],
+            "ABS-only stick node with abs mask {mask} was skipped"
+        );
+    }
+}
+
+#[test]
+fn inverted_h700_adc_ranges_are_normalized_around_their_centre() {
+    // ROCKNIX/H700 DTS uses `<4096 0>` for inverted axes; evdev reports
+    // minimum > maximum and expects userspace to flip the sign.
+    let inverted = AbsInfo {
+        minimum: 4096,
+        maximum: 0,
+        flat: 32,
+    };
+    assert_eq!(inverted.centre(), 2048);
+    assert_eq!(normalize_analog(2048, inverted), 0);
+    assert_eq!(normalize_analog(2048 - 32, inverted), 0);
+    assert_eq!(normalize_analog(4096, inverted), -i16::MAX);
+    assert_eq!(normalize_analog(0, inverted), i16::MAX);
+    assert!(normalize_analog(3072, inverted) < 0);
+    assert!(normalize_analog(1024, inverted) > 0);
+
+    // The vendor ADC driver instead reports signed ±4096 centred on zero.
+    let signed_h700 = AbsInfo {
+        minimum: -4096,
+        maximum: 4096,
+        flat: 32,
+    };
+    assert_eq!(signed_h700.centre(), 0);
+    assert_eq!(normalize_analog(0, signed_h700), 0);
+    assert_eq!(normalize_analog(4096, signed_h700), i16::MAX);
+    assert_eq!(normalize_analog(-4096, signed_h700), -i16::MAX);
+}
+
+#[test]
+fn all_abs_axes_are_named_in_the_input_trace() {
+    let line = |code: u16| {
+        slot::input::trace::event_line(
+            "event3",
+            10,
+            slot::input::evdev::Ev {
+                kind: slot::input::evdev::EV_ABS,
+                code,
+                value: 2048,
+            },
+        )
+    };
+    for (code, name) in [
+        (0x00, "abs_x"),
+        (0x01, "abs_y"),
+        (0x02, "abs_z"),
+        (0x03, "abs_rx"),
+        (0x04, "abs_ry"),
+        (0x05, "abs_rz"),
+    ] {
+        let text = line(code);
+        assert!(text.contains(name), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+    }
+    let unknown = line(0x3f);
+    assert!(unknown.contains("abs_0x3f"), "{unknown}");
+    assert!(!unknown.contains("ignored"), "{unknown}");
+}
+
+#[test]
+fn the_survey_records_abs_capabilities_for_diagnostics() {
+    let d = tempfile::tempdir().unwrap();
+    let dev = d.path().join("dev/input");
+    let sys = d.path().join("sys/class/input");
+    write(&dev.join("event3"), "");
+    write(&sys.join("event3/device/name"), "adc-joystick\n");
+    write(&sys.join("event3/device/capabilities/key"), "0\n");
+    write(&sys.join("event3/device/capabilities/abs"), "3c\n");
+
+    let lines = slot::input::trace::survey(&dev, &sys);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("opened"), "{}", lines[0]);
+    assert!(lines[0].contains("abs=[3c]"), "{}", lines[0]);
 }
