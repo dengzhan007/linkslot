@@ -5441,6 +5441,9 @@ impl App {
         }
         if let Some((from, to)) = moved {
             self.arcade_carousel_slide = Some(ArcadeCarouselSlide { from, to, t: 0.0 });
+            // 街机换板复用卡带架的切换卡带音效：只有真的换到另一块板才响，
+            // 首尾夹紧、单板机台、切机种（L1/R1 走平台切换音）都不响。
+            self.pending_cart_sfx = Some(None);
         }
     }
 
@@ -5531,6 +5534,13 @@ impl App {
         let Some(ui) = self.arcade_filter_ui.take() else {
             return;
         };
+        let before = match &self.phase {
+            Phase::Arcade { screen } => self
+                .arcade_boards
+                .get(screen.index)
+                .map(|cart| cart.stem.clone()),
+            _ => None,
+        };
         let filter = self.arcade_filter_category(ui.selected);
         let Phase::Arcade { screen } = &mut self.phase else {
             return;
@@ -5543,6 +5553,18 @@ impl App {
         let len = self.arcade_boards.len();
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.set_index(ui.card, len);
+        }
+        let after = match &self.phase {
+            Phase::Arcade { screen } => self
+                .arcade_boards
+                .get(screen.index)
+                .map(|cart| cart.stem.clone()),
+            _ => None,
+        };
+        if let (Some(before), Some(after)) = (before, after) {
+            if before != after {
+                self.pending_cart_sfx = Some(None);
+            }
         }
     }
 
@@ -36550,6 +36572,85 @@ mod arcade_key_tests {
         let mut app = cabinet_app();
         app.arcade_input(Action::GbaDown(Btn::Left));
         assert!(app.arcade_carousel_slide.is_none(), "already at index 0");
+    }
+
+    #[test]
+    fn switching_arcade_boards_queues_the_shared_cart_sfx() {
+        let mut app = cabinet_app();
+        assert_eq!(board_index(&app), 0);
+        assert!(app.take_cart_switch_sfx().is_none(), "entering the cabinet is silent");
+
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(board_index(&app), 1);
+        assert_eq!(
+            app.take_cart_switch_sfx(),
+            Some(None),
+            "moving to another board queues the configured shared cart sound"
+        );
+
+        app.arcade_input(Action::GbaDown(Btn::Left));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), Some(None), "moving back ticks too");
+
+        // Clamped at the first board: the selected board did not change.
+        app.arcade_input(Action::GbaDown(Btn::Left));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), None, "the first board stays silent");
+
+        // Walk to the last board, then try past the end.
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(app.take_cart_switch_sfx(), Some(None));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(board_index(&app), 2);
+        assert_eq!(app.take_cart_switch_sfx(), Some(None));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(board_index(&app), 2);
+        assert_eq!(app.take_cart_switch_sfx(), None, "the last board stays silent");
+    }
+
+    #[test]
+    fn a_single_board_cabinet_does_not_tick_when_it_cannot_move() {
+        let mut app = cabinet_app();
+        app.arcade_boards.truncate(1);
+        app.arcade_input(Action::GbaDown(Btn::Left));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), None);
+    }
+
+    #[test]
+    fn applying_a_different_arcade_board_ticks_but_browsing_or_cancelling_does_not() {
+        let mut app = filter_modal_app();
+
+        // Browsing the picker is only a preview of the board, so no tick yet.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        app.arcade_input(Action::GbaDown(Btn::Down));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), None);
+        app.arcade_input(Action::GbaUp(Btn::B));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), None, "cancelling keeps the board silent");
+
+        // Confirm another cart: the machine's selected board changed → tick.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaDown(Btn::Right));
+        app.arcade_input(Action::GbaUp(Btn::A));
+        assert_eq!(board_index(&app), 1);
+        assert_eq!(app.take_cart_switch_sfx(), Some(None));
+
+        // Confirming the same cart/filter again leaves the board untouched.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaUp(Btn::A));
+        assert_eq!(board_index(&app), 1);
+        assert_eq!(app.take_cart_switch_sfx(), None);
+
+        // A new filter that lands on another board ticks once on confirm.
+        app.arcade_input(Action::GbaUp(Btn::X));
+        app.arcade_input(Action::GbaDown(Btn::R1));
+        app.arcade_input(Action::GbaUp(Btn::A));
+        assert_eq!(board_index(&app), 0);
+        assert_eq!(app.take_cart_switch_sfx(), Some(None));
     }
 
     #[test]
