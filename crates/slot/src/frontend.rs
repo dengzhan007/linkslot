@@ -1813,6 +1813,11 @@ impl Frontend {
             .map(|f| up(f).0)
             .collect();
         let gba_cloud_led_solid = up(faces.gba_cloud_led_solid).0;
+        let gbc_cloud_led_sweep: Vec<TexId> = faces
+            .gbc_cloud_led_sweep
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
         let md_tray = up(faces.md_tray).0;
         let sfc_tray = up(faces.sfc_tray).0;
         let fc_tray = up(faces.fc_tray).0;
@@ -1952,6 +1957,7 @@ impl Frontend {
         app.set_core_tray_face(tray);
         app.set_gba_tray_face(gba_tray);
         app.set_gba_cloud_led_faces(gba_cloud_led_sweep, gba_cloud_led_solid);
+        app.set_gbc_cloud_led_frames(gbc_cloud_led_sweep);
         app.set_md_tray_face(md_tray);
         app.set_sfc_tray_face(sfc_tray);
         app.set_fc_tray_face(fc_tray);
@@ -5885,6 +5891,8 @@ struct UiFaces {
     /// Cloud-save LED animation: ice-blue moving packet frames + shallow-green solid lens.
     gba_cloud_led_sweep: Vec<UndoFace>,
     gba_cloud_led_solid: UndoFace,
+    /// GBC photographic cloud-save lens activity: ice-blue packet frames matching its right QFP.
+    gbc_cloud_led_sweep: Vec<UndoFace>,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
     md_tray: UndoFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
@@ -6081,6 +6089,10 @@ impl UiFaces {
                 let f = slot_ui::gba_picker::cloud_led_solid_face();
                 slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h }
             },
+            gbc_cloud_led_sweep: slot_ui::gbc_picker::cloud_led_sweep_frames()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
             md_tray: {
                 let ext = slot_ui::md_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }

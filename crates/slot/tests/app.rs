@@ -1648,6 +1648,344 @@ fn gbc_runtime_overlays_stay_attached_on_standard_and_square_canvases() {
     }
 }
 
+#[test]
+fn gbc_cloud_sync_chooser_pushes_in_on_the_photographic_cloud_qfp_and_unfolds_its_tag() {
+    use slot_ui::gbc_picker as gp;
+    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    let extension = TexId::from_raw(970);
+    let caret = TexId::from_raw(971);
+    let ring = TexId::from_raw(972);
+    let tag = TexId::from_raw(973);
+    let tag_lit = TexId::from_raw(974);
+    let gbc_frame = TexId::from_raw(975);
+    app.set_gbc_art_faces(extension, Vec::new(), gbc_frame, caret);
+    app.set_core_highlight_face(ring);
+    app.set_sync_picker_faces(tag, None, Some(tag_lit));
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(
+        app.sync_picker_open(),
+        "Y in the GBC picker opens cloud-sync routing"
+    );
+
+    // Opening frame: the chooser redraws the same photographic GBC card at its regular seat;
+    // reticle and module tag are still transparent. The regular picker remains underneath.
+    let start = frame(&app);
+    let opening_boards = tex_all(&start, f.board);
+    assert_eq!(
+        opening_boards.len(),
+        2,
+        "regular picker + rising chooser card"
+    );
+    assert!(near(
+        opening_boards.last().unwrap().1,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    assert!(alpha_of(&start, ring).unwrap().abs() < 1e-6);
+    assert!(alpha_of(&start, tag_lit).unwrap().abs() < 1e-6);
+
+    // Halfway through the 400 ms push-in: the board is actually travelling/scaling, not
+    // snapping between the regular portrait picker and a legacy floating-chip screen.
+    app.update(0.2);
+    let mid = frame(&app);
+    let mid_board = tex_all(&mid, f.board).last().unwrap().1;
+    let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
+    let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
+    let focus_x = gp::SYNC_VIEW_FOCUS_X - rel_x * gp::SYNC_VIEW_ZOOM;
+    let focus_y = gp::SYNC_VIEW_FOCUS_Y - rel_y * gp::SYNC_VIEW_ZOOM;
+    assert!(mid_board[0] > focus_x + 5.0 && mid_board[0] < gp::STAGE_X - 5.0);
+    assert!(mid_board[1] > focus_y + 5.0 && mid_board[1] < gp::STAGE_Y - 5.0);
+    assert!(
+        mid_board[2] > gp::STAGE_W + 5.0 && mid_board[2] < gp::STAGE_W * gp::SYNC_VIEW_ZOOM - 5.0
+    );
+    assert!(alpha_of(&mid, ring).unwrap() > 0.35 && alpha_of(&mid, ring).unwrap() < 0.85);
+
+    // Fully open: the photographic card frames the right-hand LS-SYNC QFP at the optical focus,
+    // with the mint reticle breathing around that chip and the lit module tag in the right margin.
+    app.update(0.2);
+    let done = frame(&app);
+    let final_board = tex_all(&done, f.board).last().unwrap().1;
+    assert!(near(
+        final_board,
+        [
+            focus_x,
+            focus_y,
+            gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
+            gp::STAGE_H * gp::SYNC_VIEW_ZOOM
+        ]
+    ));
+    assert!(final_board[1] > 0.0 && final_board[1] + final_board[3] < 386.0);
+    let elapsed = 0.4_f32;
+    let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
+    let ring_w = 132.0 + 3.0 * pulse;
+    let ring_h = ring_w * 0.80;
+    let ring_rect = tex_at(&done, ring)
+        .expect("breathing mint reticle around the photo QFP")
+        .1;
+    assert!(near(
+        ring_rect,
+        [
+            gp::SYNC_VIEW_FOCUS_X - ring_w / 2.0,
+            gp::SYNC_VIEW_FOCUS_Y - ring_h / 2.0,
+            ring_w,
+            ring_h
+        ]
+    ));
+    let ring_alpha = alpha_of(&done, ring).unwrap();
+    assert!((ring_alpha - (0.72 + 0.20 * pulse)).abs() < 1e-4);
+    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+    let tag_rect = tex_at(&done, tag_lit)
+        .expect("lit selected sync-module tag")
+        .1;
+    assert!(near(
+        tag_rect,
+        [
+            gp::SYNC_VIEW_TAG_X - 92.0,
+            gp::SYNC_VIEW_TAG_Y - tag_h / 2.0,
+            184.0,
+            tag_h
+        ]
+    ));
+    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
+    assert!(
+        final_board[0] + final_board[2] < tag_rect[0],
+        "portrait card and unfolded tag must not overlap"
+    );
+    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
+    assert!(tag_rect[1] + tag_rect[3] < 386.0);
+}
+
+#[test]
+fn gbc_cloud_sync_chooser_frames_card_reticle_tag_and_legend_on_standard_and_square_panels() {
+    use slot_ui::gbc_picker as gp;
+    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+            let f = fake_picker_faces(&mut app);
+            let ring = TexId::from_raw(990);
+            let tag_lit = TexId::from_raw(991);
+            app.set_gbc_art_faces(
+                TexId::from_raw(992),
+                Vec::new(),
+                TexId::from_raw(993),
+                TexId::from_raw(994),
+            );
+            app.set_core_highlight_face(ring);
+            app.set_sync_picker_faces(TexId::from_raw(995), None, Some(tag_lit));
+            app.apply(Action::GbaDown(Btn::Start));
+            app.update(0.5);
+            app.apply(Action::GbaDown(Btn::Y));
+            app.update(0.4);
+            assert!(app.sync_picker_open());
+            let out = frame(&app);
+            let (dx, dy) = gp::offset();
+            let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
+            let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
+            let chip_x = gp::SYNC_VIEW_FOCUS_X + dx;
+            let chip_y = gp::SYNC_VIEW_FOCUS_Y + dy;
+            let expected = [
+                chip_x - rel_x * gp::SYNC_VIEW_ZOOM,
+                chip_y - rel_y * gp::SYNC_VIEW_ZOOM,
+                gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
+                gp::STAGE_H * gp::SYNC_VIEW_ZOOM,
+            ];
+            let board = tex_all(&out, f.board).last().unwrap().1;
+            assert!(
+                near(board, expected),
+                "camera followed the wrong offset: {board:?}"
+            );
+            let legend_y = 386.0 + dy;
+            assert!(board[0] > 0.0 && board[0] + board[2] < slot_ui::out_w() as f32);
+            assert!(board[1] > 0.0 && board[1] + board[3] < legend_y);
+            let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
+            let ring_w = 132.0 + 3.0 * pulse;
+            let ring_rect = tex_at(&out, ring).unwrap().1;
+            assert!(near(
+                ring_rect,
+                [
+                    chip_x - ring_w / 2.0,
+                    chip_y - ring_w * 0.80 / 2.0,
+                    ring_w,
+                    ring_w * 0.80
+                ]
+            ));
+            let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+            let tag = tex_at(&out, tag_lit).unwrap().1;
+            assert!(near(
+                tag,
+                [
+                    gp::SYNC_VIEW_TAG_X + dx - 92.0,
+                    gp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0,
+                    184.0,
+                    tag_h
+                ]
+            ));
+            assert!(tag[0] > board[0] + board[2]);
+            assert!(tag[0] >= 0.0 && tag[0] + tag[2] <= slot_ui::out_w() as f32);
+            assert!(tag[1] > 0.0 && tag[1] + tag[3] < legend_y);
+            let cancel = tex_all(&out, f.legend[0].0)
+                .last()
+                .expect("chooser legend drawn after the dimmed regular picker")
+                .1;
+            assert!(near(cancel, [44.0, legend_y, 60.0, HINT_H as f32]));
+        });
+    }
+}
+
+#[test]
+fn gbc_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud_lens() {
+    use slot::app::ShelfSync;
+    use slot::sync_job::SYNC_HOLD_MS;
+    use slot_ui::gbc_picker as gp;
+    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    app.set_gbc_art_faces(
+        TexId::from_raw(980),
+        Vec::new(),
+        TexId::from_raw(981),
+        TexId::from_raw(982),
+    );
+    let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(1100 + i))
+        .collect();
+    app.set_gbc_cloud_led_frames(leds.clone());
+
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    // Early in the long press the photo cartridge is opening continuously. Its baked mint lens
+    // is still untouched because the animated preview window has not started yet.
+    app.update(0.2);
+    let early = frame(&app);
+    let early_board = tex_at(&early, f.board).expect("photographic GBC board during hold");
+    assert!((alpha_of(&early, f.board).unwrap() - 1.0).abs() < 1e-6);
+    assert!(!near(
+        early_board.1,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+
+    // At 1.0 s the preview is active (starts at 518 ms): the ice-blue packet frame is drawn on
+    // the right QFP's lens, mapped through the settled stage rectangle, and no legacy chip opens.
+    app.update(0.8);
+    let now = 1_000u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    const SYNC_PREVIEW_MS: u64 = 1_100;
+    let preview_start = SYNC_HOLD_MS - SYNC_PREVIEW_MS;
+    let activity = |elapsed_ms: u64| -> (f32, f32, f32) {
+        let q = ((elapsed_ms.saturating_sub(preview_start)) as f32 / SYNC_PREVIEW_MS as f32)
+            .clamp(0.0, 1.0);
+        let entry = (q / 0.04).clamp(0.0, 1.0);
+        let finish = slot_ui::ease(((q - 0.72) / 0.28).clamp(0.0, 1.0));
+        let cycles = q * 1_100.0 / 1_000.0 / 1.10;
+        (cycles, entry * (1.0 - finish), finish)
+    };
+    let (cycles, alpha, _) = activity(now);
+    let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+    let frame_at = |cycles: f32| -> usize {
+        let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+        (pos * (gp::CLOUD_LED_SWEEP_FRAMES - 1) as f32).round() as usize
+    };
+    let sweep = frame(&app);
+    let expected_index = frame_at(cycles);
+    assert_eq!((pos * 23.0).round() as usize, expected_index);
+    let (_, lens) = tex_at(&sweep, leds[expected_index]).expect("ice-blue LED frame drawn");
+    assert!(near(
+        lens,
+        [
+            gp::STAGE_X + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+            gp::STAGE_Y + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+            gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+            gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+        ]
+    ));
+    assert!((alpha_of(&sweep, leds[expected_index]).unwrap() - alpha).abs() < 1e-4);
+    assert!(
+        (alpha - 1.0).abs() < 1e-4,
+        "full ice-blue preview at {now} ms"
+    );
+    assert!(leds
+        .iter()
+        .enumerate()
+        .all(|(i, id)| i == expected_index || alpha_of(&sweep, *id).is_none()));
+    assert!(
+        tex_at(&sweep, f.board).is_some(),
+        "photo board stays behind LED overlay"
+    );
+
+    // Into the last 28%: the packet fades out over the original green photo as the preview
+    // prepares to accept. The envelope is shared with GBA, but GBC needs no full-stage overlay
+    // because its master photo already bakes the solid mint end state.
+    app.update(0.4);
+    let fade_ms = 1_400u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    let (cycles, fading, _) = activity(fade_ms);
+    let fading_index = frame_at(cycles);
+    let fading_frame = frame(&app);
+    let fading_alpha = alpha_of(&fading_frame, leds[fading_index]).expect("fading LED frame");
+    assert!((fading_alpha - fading).abs() < 1e-4);
+    assert!(
+        fading_alpha > 0.5 && fading_alpha < 0.99,
+        "alpha {fading_alpha}"
+    );
+
+    // Releasing before the threshold cancels: the frozen packet fades with the closing shell,
+    // then disappears completely back onto the original lit green photograph.
+    app.apply(Action::GbaUp(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Unholding { .. }));
+    app.update(0.16);
+    let closing = frame(&app);
+    let closing_alpha = alpha_of(&closing, leds[fading_index]).expect("fading during close");
+    assert!((closing_alpha - fading_alpha * 0.5).abs() < 1e-3);
+    app.update(0.2);
+    let idle = frame(&app);
+    assert!(leds.iter().all(|id| alpha_of(&idle, *id).is_none()));
+}
+
+#[test]
+fn gbc_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offsets() {
+    use slot_ui::gbc_picker as gp;
+    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+            let f = fake_picker_faces(&mut app);
+            app.set_gbc_art_faces(
+                TexId::from_raw(996),
+                Vec::new(),
+                TexId::from_raw(997),
+                TexId::from_raw(998),
+            );
+            let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+                .map(|i| TexId::from_raw(1300 + i))
+                .collect();
+            app.set_gbc_cloud_led_frames(leds.clone());
+            app.apply(Action::GbaDown(Btn::Y));
+            app.update(1.0);
+            let out = frame(&app);
+            let (dx, dy) = gp::offset();
+            let board = tex_at(&out, f.board).expect("opened offset photo board").1;
+            assert!(near(
+                board,
+                [gp::STAGE_X + dx, gp::STAGE_Y + dy, gp::STAGE_W, gp::STAGE_H]
+            ));
+            let led = leds
+                .iter()
+                .find_map(|id| tex_at(&out, *id).map(|(_, rect)| rect))
+                .expect("activity packet on offset canvas");
+            assert!(near(
+                led,
+                [
+                    gp::STAGE_X + dx + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+                    gp::STAGE_Y + dy + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+                    gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+                    gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+                ]
+            ));
+        });
+    }
+}
+
 fn install_armgba(root: &Path) {
     let core_dir = root.join(slot::root::SYSTEM_CORES).join("armgba");
     std::fs::create_dir_all(&core_dir).unwrap();

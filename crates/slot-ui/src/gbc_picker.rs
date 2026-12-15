@@ -15,6 +15,10 @@
 //!   while the PCB keeps its original photo pixels byte-for-byte;
 //! - the mask-ROM game title is engraved at runtime by [`stage_face`] in warm silkscreen
 //!   `MARK_INK` inside the bottom capsule.
+//! - the right QFP (`LS-SYNC 云存档`) is also the cloud-sync focal point. Its photographed
+//!   mint lens can be re-lit as a moving ice-blue activity packet for the long-press preview;
+//!   [`cloud_led_sweep_frames`] recolours only that lens and its halo, leaving labels, pins,
+//!   solder mask and the rest of the stage byte-for-byte photographic.
 //!
 //! The independent companion board on the right is the approved sage-olive photographed
 //! expansion PCB (`extension.png`, 392×856). Its two QFP bays (armGBA upper, gpSP lower) are
@@ -136,6 +140,32 @@ const TITLE_MAX_W: f32 = 250.0;
 const TITLE_MAX_H: f32 = 58.0;
 const TITLE_BASE_PX: f32 = 60.0;
 const TITLE_MIN_PX: f32 = 15.0;
+
+/// Centre of the fixed cloud-save QFP on the photographic main card, in native master texels.
+/// Used by the Y cloud-sync chooser: the camera pushes in on this chip, the breathing mint
+/// reticle orbits it and the selected sync-module tag unfolds into the right-hand margin.
+pub const SYNC_CHIP_TEX_CX: f32 = 1034.0;
+pub const SYNC_CHIP_TEX_CY: f32 = 857.0;
+pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
+pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
+
+/// GBC cloud-sync chooser camera at full lift. The portrait card closes in from the regular
+/// picker, keeping its whole silhouette above the shared bottom legend and leaving the right
+/// margin for the module tag. GBA uses its own 1.17× camera on the landscape board.
+pub const SYNC_VIEW_ZOOM: f32 = 1.32;
+pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
+pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
+pub const SYNC_VIEW_TAG_X: f32 = 584.0;
+pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
+
+/// Native photo rectangle containing the fixed cloud-save LED and its complete soft halo.
+/// Every activity frame is an opaque RGBA patch of this size: pixels outside the LED geometry
+/// are copied from the master photo so it lies seamlessly over the moving stage.
+pub const CLOUD_LED_TEX_X: u32 = 936;
+pub const CLOUD_LED_TEX_Y: u32 = 908;
+pub const CLOUD_LED_TEX_W: u32 = 192;
+pub const CLOUD_LED_TEX_H: u32 = 104;
+pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
 
 /// Which physical companion-board bay a standby core occupies: armGBA sits in the upper QFP
 /// like the approved photo, gpSP and the promoted-core fallback use the lower QFP.
@@ -427,6 +457,80 @@ pub fn extension_chip_face(core: Core) -> CartFace {
             face
         }
     }
+}
+
+/// Twenty-four pre-rendered positions of the ice-blue activity packet crossing the photographed
+/// cloud-save lens on the right QFP. Each frame is an opaque `CLOUD_LED_TEX_W × CLOUD_LED_TEX_H`
+/// photo patch: only green-lit lens/glow pixels are re-lit; every other pixel is the original
+/// master photo, so the patch overlays a moving stage without a visible rectangular boundary.
+///
+/// Unlike the pixel-art GBA atlas, this preserves the GBC photo's own fine lens shading and
+/// halo, lights the slate-blue body with a soft cyan travelling band and fades back into the
+/// original lit mint LED as the long-press preview completes.
+pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
+    let stage = decode_asset(STAGE_PNG);
+    let (w, h) = (CLOUD_LED_TEX_W, CLOUD_LED_TEX_H);
+    let mut frames = Vec::with_capacity(CLOUD_LED_SWEEP_FRAMES);
+    for frame in 0..CLOUD_LED_SWEEP_FRAMES {
+        // Runtime indexes these frames linearly by the cosine-eased packet position.
+        let progress = frame as f32 / (CLOUD_LED_SWEEP_FRAMES - 1) as f32;
+        let band_cx = 971.0 + (1105.0 - 971.0) * progress;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let tex_y = CLOUD_LED_TEX_Y + y;
+            for x in 0..w {
+                let tex_x = CLOUD_LED_TEX_X + x;
+                let at = ((tex_y * stage.w + tex_x) * 4) as usize;
+                let src = &stage.rgba[at..at + 4];
+                let (r, g, b) = (src[0], src[1], src[2]);
+                let (ri, gi, bi) = (r as i32, g as i32, b as i32);
+                let green_lamp = gi > ri + 10 && gi > bi + 5 && gi > 38;
+                if !green_lamp {
+                    rgba.extend_from_slice(src);
+                    continue;
+                }
+                let abs_x = tex_x as f32;
+                let (red, green, blue) = if gi >= 230 {
+                    // Frosted lens body: keep the photo's own horizontal shading, mapped to a
+                    // cool inactive slate-blue, then sweep an ice-cyan packet across it.
+                    let t = ((r as f32 - 155.0) / 52.0).clamp(0.0, 1.0);
+                    let base = [48.0 + 20.0 * t, 77.0 + 34.0 * t, 101.0 + 38.0 * t];
+                    let d = (abs_x - band_cx) / 12.5;
+                    let band = (-0.5 * d * d).exp();
+                    let mix = 0.96 * band;
+                    let target = [92.0, 214.0, 255.0];
+                    (
+                        base[0] + (target[0] - base[0]) * mix,
+                        base[1] + (target[1] - base[1]) * mix,
+                        base[2] + (target[2] - base[2]) * mix,
+                    )
+                } else {
+                    // Outer phosphor glow: recover its strength from the photo's original
+                    // green ramp and rebuild a restrained blue ambient halo plus a moving
+                    // brighter bloom around the travelling packet.
+                    let q = ((g as f32 - 38.0) / 217.0).clamp(0.0, 1.0);
+                    let d = (abs_x - band_cx) / 14.5;
+                    let glow_band = (-0.5 * d * d).exp();
+                    let ambient = q.powf(1.8) * 0.40;
+                    let boost = q.powf(0.8) * glow_band * 0.55;
+                    let halo = (ambient + boost).min(1.0);
+                    let background = [39.0, 43.0, 43.0];
+                    let ice = [68.0, 174.0, 255.0];
+                    (
+                        background[0] + (ice[0] - background[0]) * halo,
+                        background[1] + (ice[1] - background[1]) * halo,
+                        background[2] + (ice[2] - background[2]) * halo,
+                    )
+                };
+                rgba.push(red.clamp(0.0, 255.0).round() as u8);
+                rgba.push(green.clamp(0.0, 255.0).round() as u8);
+                rgba.push(blue.clamp(0.0, 255.0).round() as u8);
+                rgba.push(src[3]);
+            }
+        }
+        frames.push(CartFace { rgba, w, h });
+    }
+    frames
 }
 
 /// White rounded corner brackets around the focused chip (transparent centre).

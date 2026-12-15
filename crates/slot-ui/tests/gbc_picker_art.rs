@@ -336,3 +336,85 @@ fn photographic_core_patches_and_selection_chrome_have_expected_dimensions_and_i
         "white caret not blank"
     );
 }
+
+#[test]
+fn cloud_sync_led_frames_relight_only_the_photographic_lens_with_a_travelling_ice_band() {
+    let frames = gbc_picker::cloud_led_sweep_frames();
+    assert_eq!(frames.len(), gbc_picker::CLOUD_LED_SWEEP_FRAMES);
+    assert_eq!(frames.len(), 24);
+    let reference = gbc_picker::stage_face(&cart("MATCHA"));
+    let w = gbc_picker::CLOUD_LED_TEX_W;
+    let h = gbc_picker::CLOUD_LED_TEX_H;
+    let ox = gbc_picker::CLOUD_LED_TEX_X;
+    let oy = gbc_picker::CLOUD_LED_TEX_Y;
+    let original = |x: u32, y: u32| px(&reference, ox + x, oy + y);
+    // Neutral chip epoxy on the patch corner is byte-identical: only the green-lit lamp is
+    // recoloured, never the QFP moulding, QR code, revision line or surrounding PCB.
+    let corner = original(0, 0);
+    assert!(
+        corner[1] <= corner[0] + 10 || corner[1] <= corner[2] + 5 || corner[1] <= 38,
+        "test corner should be outside the lamp mask"
+    );
+    let mut peak_columns = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!((frame.w, frame.h), (w, h), "frame {index} photo patch size");
+        assert_eq!(frame.rgba.len(), (w * h * 4) as usize);
+        assert_eq!(
+            px(frame, 0, 0),
+            corner,
+            "frame {index} changed non-lamp pixels"
+        );
+        assert!(frame.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        let mut changed = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let got = px(frame, x, y);
+                let was = original(x, y);
+                if got != was {
+                    let (r, g, b) = (was[0] as i32, was[1] as i32, was[2] as i32);
+                    assert!(
+                        g > r + 10 && g > b + 5 && g > 38,
+                        "frame {index} altered a non-lamp pixel at ({x},{y}): {was:?} -> {got:?}"
+                    );
+                    changed += 1;
+                }
+            }
+        }
+        assert!(
+            changed > 12_000,
+            "frame {index} should relight the whole photographed lens/halo, only {changed} changed"
+        );
+        // Middle row of the frosted lens: the original is strongly green-lit; every animated
+        // packet position is ice-blue (B > G > R), including both dark slate and hot cyan.
+        let lens_x = 1038 - ox;
+        let lens_y = 956 - oy;
+        let was = original(lens_x, lens_y);
+        assert!(was[1] > was[2] && was[1] > was[0] && was[1] >= 230);
+        let got = px(frame, lens_x, lens_y);
+        assert!(
+            got[2] > got[1] && got[1] > got[0],
+            "frame {index} lens is not ice-blue: {got:?}"
+        );
+        let mut best = (0i32, 0u32);
+        for x in 968 - ox..=1107 - ox {
+            let p = px(frame, x, lens_y);
+            if p[1] as i32 > best.0 {
+                best = (p[1] as i32, x + ox);
+            }
+        }
+        peak_columns.push((index, best.1, best.0));
+    }
+    // The bright packet follows the linear 0..=1 positions used by runtime cosine indexing.
+    for (index, peak, level) in peak_columns {
+        if [0, 6, 12, 18, 23].contains(&index) {
+            let expected = 971.0 + (1105.0 - 971.0) * index as f32 / 23.0;
+            assert!(
+                (peak as f32 - expected).abs() <= 4.0,
+                "frame {index} highlight peaked at {peak}, expected near {expected} (G={level})"
+            );
+            assert!(level > 180, "frame {index} highlight too weak: G={level}");
+        }
+    }
+    assert_ne!(frames[0].rgba, frames[12].rgba);
+    assert_ne!(frames[12].rgba, frames[23].rgba);
+}
