@@ -2532,6 +2532,8 @@ pub struct App {
     /// v4 GBA picker: the baked independent weathered expansion-board face
     /// (navy frame + PCB + static neutral inscriptions). None until UI faces upload.
     core_tray_face: Option<TexId>,
+    /// GBA-only bright-emerald companion board; older platforms keep the weathered tray.
+    gba_tray_face: Option<TexId>,
     /// Legacy spare-strip label kept for the old vector picker helpers/tests; not drawn on v4 GBA.
     core_tray_label: Option<(TexId, u32, u32)>,
     core_highlight_face: Option<TexId>,
@@ -3701,7 +3703,8 @@ impl App {
             core_picker: None,
             core_board_face: None,
             core_lid_face: None,
-            core_tray_face: None,
+        core_tray_face: None,
+        gba_tray_face: None,
             core_tray_label: None,
             core_highlight_face: None,
             core_selection_glow: None,
@@ -21228,6 +21231,10 @@ impl App {
         self.core_tray_face = Some(tray);
     }
 
+    pub fn set_gba_tray_face(&mut self, tray: TexId) {
+        self.gba_tray_face = Some(tray);
+    }
+
     pub fn set_core_tray_label(&mut self, label: (TexId, u32, u32)) {
         self.core_tray_label = Some(label);
     }
@@ -22667,16 +22674,33 @@ impl App {
         let progress = picker.openness(now);
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
+        let bright = self.gba_tray_face.is_some();
         let (dx, dy) = gp::offset();
-        let stage_y = gp::STAGE_Y + dy;
-        let ext_x = gp::EXTENSION_X + dx;
-        let ext_y = gp::EXTENSION_Y + dy;
-        let u1x = gp::U1_CENTER_X + dx;
-        let u1y = gp::U1_CENTER_Y + dy;
-        let u2x = gp::U2_CENTER_X + dx;
-        let u2y = gp::U2_CENTER_Y + dy;
-        let ex_cx = gp::EXPANSION_CENTER_X + dx;
+        let stage_y = if bright { gp::BRIGHT_STAGE_Y } else { gp::STAGE_Y } + dy;
+        let ext_x = if bright { gp::BRIGHT_EXTENSION_X } else { gp::EXTENSION_X } + dx;
+        let ext_y = if bright { gp::BRIGHT_EXTENSION_Y } else { gp::EXTENSION_Y } + dy;
+        let ext_w = if bright { gp::BRIGHT_EXTENSION_W } else { gp::EXTENSION_W };
+        let ext_h = if bright { gp::BRIGHT_EXTENSION_H } else { gp::EXTENSION_H };
+        let u1x = if bright { gp::BRIGHT_U1_CENTER_X } else { gp::U1_CENTER_X } + dx;
+        let u1y = if bright { gp::BRIGHT_U1_CENTER_Y } else { gp::U1_CENTER_Y } + dy;
+        let u2x = if bright { gp::BRIGHT_U2_CENTER_X } else { gp::U2_CENTER_X } + dx;
+        let u2y = if bright { gp::BRIGHT_U2_CENTER_Y } else { gp::U2_CENTER_Y } + dy;
+        let ex_cx = if bright { gp::BRIGHT_EXPANSION_CENTER_X } else { gp::EXPANSION_CENTER_X } + dx;
         let standby = picker.standby();
+        let visual_bay_y = |i: usize| -> f32 {
+            if bright {
+                // The bright companion photo places armGBA at the top QFP and gpSP at the bottom.
+                let row = if standby.get(i).copied() == Some(Core::Armgba) { 0 } else { 1 };
+                gp::BRIGHT_BAY_CENTERS_Y[row]
+            } else {
+                gp::BAY_CENTERS_Y[i]
+            }
+        };
+        let (cue_half_w, cue_half_h, cue_w, cue_h_now) = if bright {
+            (gp::BRIGHT_CHIP_HALF_W, gp::BRIGHT_CHIP_HALF_H, 102.0_f32, 78.0_f32)
+        } else {
+            (gp::CHIP_W / 2.0, gp::CHIP_H / 2.0, 75.0_f32, 57.0_f32)
+        };
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let (rest, scale) = self.shelf().selected_at();
@@ -22690,20 +22714,29 @@ impl App {
         // the same lift curve. It is opaque for the whole open and close, so there is no blank
         // hold, fade-from-black or pop while the lid is in motion.
         let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
-            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
             Placed {
-                x: gp::SHELL_REST_X + dx,
-                y: gp::SHELL_REST_Y + dy,
-                w: gp::SHELL_REST_W,
-                h: gp::SHELL_REST_H,
+                x: if bright { gp::BRIGHT_STAGE_X } else { gp::STAGE_X } + dx,
+                y: if bright { gp::BRIGHT_STAGE_Y } else { gp::STAGE_Y } + dy,
+                w: if bright { gp::BRIGHT_STAGE_W } else { gp::STAGE_W },
+                h: if bright { gp::BRIGHT_STAGE_H } else { gp::STAGE_H },
+            },
+            Placed {
+                x: if bright { gp::BRIGHT_SHELL_REST_X } else { gp::SHELL_REST_X } + dx,
+                y: if bright { gp::BRIGHT_SHELL_REST_Y } else { gp::SHELL_REST_Y } + dy,
+                w: if bright { gp::BRIGHT_SHELL_REST_W } else { gp::SHELL_REST_W },
+                h: if bright { gp::BRIGHT_SHELL_REST_H } else { gp::SHELL_REST_H },
             },
             shelf,
             lift,
         );
 
         if ready {
-            let stage_rest =
-                Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H };
+            let stage_rest = Placed {
+                x: if bright { gp::BRIGHT_STAGE_X } else { gp::STAGE_X } + dx,
+                y: if bright { gp::BRIGHT_STAGE_Y } else { gp::STAGE_Y } + dy,
+                w: if bright { gp::BRIGHT_STAGE_W } else { gp::STAGE_W },
+                h: if bright { gp::BRIGHT_STAGE_H } else { gp::STAGE_H },
+            };
             let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
             let attach = |x: f32, y: f32, w: f32, h: f32| {
                 Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
@@ -22724,12 +22757,17 @@ impl App {
             }
             // expansion board is independent: no wire, connector or flex tail to the main board
             if !standby.is_empty() && reveal > 0.001 {
-                if let Some(tex) = self.core_tray_face {
+                let tray_tex = if bright {
+                    self.gba_tray_face.or(self.core_tray_face)
+                } else {
+                    self.core_tray_face
+                };
+                if let Some(tex) = tray_tex {
                     out.push(Draw::Tex {
                         x: (ext_x + (1.0 - reveal) * 8.0).round(),
                         y: ext_y.round(),
-                        w: gp::EXTENSION_W,
-                        h: gp::EXTENSION_H,
+                        w: ext_w,
+                        h: ext_h,
                         tex,
                         alpha: lift * reveal,
                     });
@@ -22753,7 +22791,7 @@ impl App {
                         });
                     }
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        let cy = visual_bay_y(i) + dy - gp::STANDBY_LIFT;
                         let gw = 100.0;
                         let gh = 76.0;
                         out.push(Draw::Tex {
@@ -22810,7 +22848,7 @@ impl App {
                         break;
                     }
                     let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
-                    let cy = gp::BAY_CENTERS_Y[i] + dy - if focused { gp::STANDBY_LIFT } else { 0.0 };
+                    let cy = visual_bay_y(i) + dy - if focused { gp::STANDBY_LIFT } else { 0.0 };
                     let Some(tex) = row.get(core.index()).copied() else {
                         continue;
                     };
@@ -22828,7 +22866,7 @@ impl App {
             if !standby.is_empty() && standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
                 if let Some(tex) = self.core_blank_chip_faces.get(Platform::Gba.index()).copied() {
                     for i in standby.len()..gp::BAY_CENTERS_Y.len() {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy;
+                        let cy = visual_bay_y(i) + dy;
                         out.push(Draw::Tex {
                             x: (ex_cx - gp::SOCKET_W / 2.0 + ext_slide).round(),
                             y: (cy - gp::SOCKET_H / 2.0).round(),
@@ -22846,10 +22884,10 @@ impl App {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
                         let [x, y, w, h] = attach(
-                            u1x - gp::CHIP_W / 2.0 - 8.0,
-                            u1y - gp::CHIP_H / 2.0 - 8.0,
-                            75.0,
-                            57.0,
+                            u1x - cue_half_w - if bright { 4.0 } else { 8.0 },
+                            u1y - cue_half_h - if bright { 4.0 } else { 8.0 },
+                            cue_w,
+                            cue_h_now,
                         );
                         out.push(Draw::Tex {
                             x,
@@ -22860,7 +22898,8 @@ impl App {
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
-                            let [x, y, w, h] = attach(u1x - 7.0, u1y - 30.2, 14.0, 8.75);
+                            let caret_dy = if bright { gp::BRIGHT_CHIP_HALF_H + 9.0 } else { 30.2 };
+                            let [x, y, w, h] = attach(u1x - 7.0, u1y - caret_dy, 14.0, 8.75);
                             out.push(Draw::Tex {
                                 x,
                                 y,
@@ -22872,12 +22911,12 @@ impl App {
                         }
                     }
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
+                        let cy = visual_bay_y(i) + dy - gp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
-                            y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
-                            w: 75.0,
-                            h: 57.0,
+                            x: (ex_cx - cue_half_w - if bright { 4.0 } else { 8.0 } + ext_slide).round(),
+                            y: (cy - cue_half_h - if bright { 4.0 } else { 8.0 }).round(),
+                            w: cue_w,
+                            h: cue_h_now,
                             tex: highlight,
                             alpha: lift * reveal * 0.96,
                         });
@@ -22885,7 +22924,7 @@ impl App {
                             // Rotate the downward caret -90° so it points right, toward the standby chip.
                             let cw = 14.0;
                             let ch = 8.75;
-                            let centre_x = ex_cx - 36.1;
+                            let centre_x = ex_cx - if bright { 49.0 } else { 36.1 };
                             out.push(Draw::Turned {
                                 x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),

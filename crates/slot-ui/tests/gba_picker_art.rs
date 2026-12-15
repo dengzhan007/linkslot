@@ -19,15 +19,15 @@ fn cart(stem: &str) -> Cart {
 #[test]
 fn baked_stage_and_expansion_assets_are_the_expected_high_density_rgba_faces() {
     let stage = gba_picker::stage_face(&cart("MATCHA"));
-    assert_eq!((stage.w, stage.h), (848, 520));
-    assert_eq!(stage.rgba.len(), (848 * 520 * 4) as usize);
-    // top-left is transparent (outside the rounded cartridge shell); board centre is opaque weathered green
+    assert_eq!((stage.w, stage.h), (744, 418));
+    assert_eq!(stage.rgba.len(), (744 * 418 * 4) as usize);
+    // top-left is transparent (outside the photographed smoky cartridge shell); PCB centre is opaque emerald
     assert_eq!(stage.rgba[3], 0);
-    let centre = ((260 * stage.w + 424) * 4) as usize;
+    let centre = ((246 * stage.w + 372) * 4) as usize;
     assert_eq!(stage.rgba[centre + 3], 255);
     assert!(
         stage.rgba[centre + 1] > stage.rgba[centre],
-        "upstream board should still read as emerald solder mask"
+        "bright-emerald PCB should read as green solder mask"
     );
 
     let ext = gba_picker::extension_face();
@@ -42,6 +42,20 @@ fn baked_stage_and_expansion_assets_are_the_expected_high_density_rgba_faces() {
     assert!(
         ext.rgba[centre + 1] > ext.rgba[centre],
         "extension is weathered emerald"
+    );
+
+    let bright = gba_picker::bright_extension_face();
+    assert_eq!((bright.w, bright.h), (300, 474));
+    assert_eq!(
+        bright.rgba[0 + 3],
+        0,
+        "outside GBA companion carrier is transparent"
+    );
+    let ext = ((35 * bright.w + 150) * 4) as usize;
+    assert_eq!(bright.rgba[ext + 3], 255);
+    assert!(
+        bright.rgba[ext + 1] > bright.rgba[ext],
+        "new companion is bright emerald"
     );
 }
 
@@ -58,67 +72,71 @@ fn actual_game_title_is_engraved_per_cart_without_changing_the_static_pcb() {
 }
 
 #[test]
-fn opened_pcb_sits_inside_original_gba_shell_geometry_and_takes_the_carts_colour() {
+fn bright_emerald_pcb_is_photographic_opaque_and_independent_of_shelf_dye() {
     let face = gba_picker::stage_face(&cart("MATCHA"));
-    // Original gba_interior silhouette extends beyond the PCB at the rounded shoulder:
-    // logical screen (190,160) → stage-local (84,56) in the 2× texture.
-    let shoulder = ((56 * 848 + 84) * 4) as usize;
+    let shoulder = ((18 * 744 + 30) * 4) as usize;
     assert_eq!(
         face.rgba[shoulder + 3],
         255,
-        "translucent shoulder shell must be present"
+        "photographed smoky shell must be opaque"
     );
-    let rgb = &face.rgba[shoulder..shoulder + 3];
+    // Bright-emerald solder mask inside the rectangular board area.
+    let board = ((250 * 744 + 372) * 4) as usize;
+    assert_eq!(face.rgba[board + 3], 255);
+    assert!(face.rgba[board + 1] > face.rgba[board] + 30);
+    // Fixed cloud-save QFP retains its native lit magenta indicator (not a mint decorative bar).
+    let mut magenta = 0;
+    for y in 198..218 {
+        for x in 465..532 {
+            let p = &face.rgba[((y * 744 + x) * 4) as usize..][..3];
+            if p[0] > 180 && p[2] > 140 && p[1] < 110 {
+                magenta += 1;
+            }
+        }
+    }
     assert!(
-        rgb[0].abs_diff(rgb[1]) <= 2 && rgb[1].abs_diff(rgb[2]) <= 8,
-        "an uncoloured cart falls back to graphite, got {rgb:?}"
+        magenta > 350,
+        "cloud-save chip should retain its lit magenta bar, got {magenta} pixels"
     );
-    // A user-assigned colour dyes the opened shell too; the PCB underneath stays untouched.
+    // The bright photographic PCB is the same regardless of the shelf's assigned plastic dye.
     let mut red = cart("MATCHA");
     red.shell = Some(slot_store::ShellChoice {
         outline: slot_store::Outline::Auto,
         colour: [0xc2, 0x33, 0x2e],
         finish: slot_store::ShellFinish::Solid,
     });
-    let mut green = cart("MATCHA");
-    green.shell = Some(slot_store::ShellChoice {
-        outline: slot_store::Outline::Auto,
-        colour: [0x24, 0x9c, 0x60],
-        finish: slot_store::ShellFinish::Solid,
-    });
-    let rf = gba_picker::stage_face(&red);
-    let gf = gba_picker::stage_face(&green);
-    let rr = &rf.rgba[shoulder..shoulder + 3];
-    let gr = &gf.rgba[shoulder..shoulder + 3];
-    assert!(
-        rr[0] > rr[1] && rr[0] > rr[2],
-        "red cart should dye the GBA back shell red, got {rr:?}"
-    );
-    assert!(
-        gr[1] > gr[0] && gr[1] > gr[2],
-        "green cart should dye the GBA back shell green, got {gr:?}"
-    );
-    assert_ne!(rr, gr);
-    // The upstream PCB still sits on top with its opaque emerald solder mask.
-    let board = ((260 * 848 + 424) * 4) as usize;
-    assert_eq!(face.rgba[board + 3], 255);
-    assert!(face.rgba[board + 1] > face.rgba[board]);
+    let red_face = gba_picker::stage_face(&red);
     assert_eq!(
-        &rf.rgba[board..board + 4],
-        &gf.rgba[board..board + 4],
-        "the PCB must not be recoloured with the plastic"
-    );
-    // The original interior's central screw bore is transparent in the shell layer; the dark UI
-    // shows through the notch, while the PCB inside still covers the centre of the cart.
-    let bore = ((76 * 848 + 424) * 4) as usize;
-    assert!(
-        face.rgba[bore + 3] < 128,
-        "bore should remain an open, dark recess"
+        face.rgba, red_face.rgba,
+        "shelf dye must not recolour the photographic PCB"
     );
 }
 
 #[test]
-fn opened_gba_lid_and_shell_share_the_carts_assigned_colour() {
+fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
+    let base = gba_picker::stage_face(&cart("MATCHA"));
+    let mgba = gba_picker::stage_face_for(&cart("MATCHA"), Core::Mgba);
+    let gpsp = gba_picker::stage_face_for(&cart("MATCHA"), Core::Gpsp);
+    let arm = gba_picker::stage_face_for(&cart("MATCHA"), Core::Armgba);
+    assert_eq!(mgba.rgba, base.rgba);
+    assert_ne!(mgba.rgba, gpsp.rgba);
+    assert_ne!(gpsp.rgba, arm.rgba);
+    assert_eq!(
+        &mgba.rgba[((250 * 744 + 400) * 4) as usize..][..4],
+        &gpsp.rgba[((250 * 744 + 400) * 4) as usize..][..4],
+        "changing active core must not alter fixed PCB pixels"
+    );
+    assert_eq!(gba_picker::fitted_cart_name("MATCHA").0, "MATCHA");
+    let (long, _) = gba_picker::fitted_cart_name("POKEMON EMERALD OVERDRIVE");
+    assert!(
+        long.ends_with('…'),
+        "very long game name must be visibly truncated: {long}"
+    );
+    assert!(long.chars().count() < "POKEMON EMERALD OVERDRIVE".chars().count());
+}
+
+#[test]
+fn opened_gba_lid_still_uses_the_carts_assigned_colour() {
     let mut colored = cart("MATCHA");
     colored.shell = Some(slot_store::ShellChoice {
         outline: slot_store::Outline::Auto,
@@ -126,19 +144,14 @@ fn opened_gba_lid_and_shell_share_the_carts_assigned_colour() {
         finish: slot_store::ShellFinish::Solid,
     });
     let lid = cart_face(&colored);
-    let opened = gba_picker::stage_face(&colored);
     assert_eq!((lid.w, lid.h), (360, 202));
     let plastic = ((30 * lid.w + 20) * 4) as usize;
     let front = &lid.rgba[plastic..plastic + 3];
     assert_eq!(lid.rgba[plastic + 3], 255);
-    let shoulder = ((56 * 848 + 84) * 4) as usize;
-    let interior = &opened.rgba[shoulder..shoulder + 3];
     assert!(
-        front[1] > front[0] && interior[1] > interior[0],
-        "both opened lid and interior should be green: front {front:?}, interior {interior:?}"
+        front[1] > front[0] + 25 && front[1] > front[2],
+        "front lid should stay green: {front:?}"
     );
-    assert!(interior[1] > interior[0] + 25 && front[1] > front[0] + 25);
-    // The canonical original helper still gives the untouched graphite reference front.
     let original = original_shell_face(&colored).expect("GBA reference art exists");
     assert!((original.rgba[plastic] as i32 - original.rgba[plastic + 1] as i32).abs() <= 2);
 }

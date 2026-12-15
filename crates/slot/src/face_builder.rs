@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use slot_store::Cart;
+use slot_store::{Cart, Core};
 use slot_ui::{board_face, cart_face, padded, CartFace, TURN_PAD};
 
 pub struct BuiltFaces {
@@ -12,26 +12,37 @@ pub struct BuiltFaces {
     pub front: Option<PathBuf>,
     pub board: CartFace,
     pub lid: CartFace,
+    /// Active core used to render a GBA stage; lets the frontend reject stale build results.
+    pub core: Core,
+}
+
+struct FaceRequest {
+    cart: Cart,
+    active: Option<Core>,
 }
 
 pub struct FaceBuilder {
-    requests: Sender<Cart>,
+    requests: Sender<FaceRequest>,
     built: Receiver<BuiltFaces>,
 }
 
 impl FaceBuilder {
     pub fn spawn() -> Self {
-        let (requests, inbox) = mpsc::channel::<Cart>();
+        let (requests, inbox) = mpsc::channel::<FaceRequest>();
         let (outbox, built) = mpsc::channel();
         let spawned = thread::Builder::new()
             .name("slot-faces".into())
             .spawn(move || {
-                while let Ok(mut cart) = inbox.recv() {
+                while let Ok(mut request) = inbox.recv() {
                     while let Ok(newer) = inbox.try_recv() {
-                        cart = newer;
+                        request = newer;
                     }
+                    let FaceRequest { cart, active } = request;
+                    let active_core = active.unwrap_or(Core::Mgba);
                     let board = match cart.platform {
-                        slot_store::Platform::Gba => slot_ui::gba_picker::stage_face(&cart),
+                        slot_store::Platform::Gba => {
+                            slot_ui::gba_picker::stage_face_for(&cart, active_core)
+                        }
                         slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
                         slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face(&cart),
                         slot_store::Platform::Fc => slot_ui::fc_picker::stage_face(&cart),
@@ -48,6 +59,7 @@ impl FaceBuilder {
                         front: cart.front.clone(),
                         board,
                         lid: padded(&lid, TURN_PAD),
+                        core: active_core,
                     };
                     if outbox.send(faces).is_err() {
                         return;
@@ -61,7 +73,11 @@ impl FaceBuilder {
     }
 
     pub fn request(&self, cart: Cart) {
-        let _ = self.requests.send(cart);
+        self.request_for(cart, None);
+    }
+
+    pub fn request_for(&self, cart: Cart, active: Option<Core>) {
+        let _ = self.requests.send(FaceRequest { cart, active });
     }
 
     pub fn take(&self) -> Option<BuiltFaces> {

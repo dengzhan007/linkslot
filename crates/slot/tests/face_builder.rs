@@ -37,8 +37,9 @@ fn a_request_comes_back_as_the_open_carts_faces() {
     let got = collect(&builder, 1);
     assert_eq!(got.len(), 1, "the worker never answered");
     assert_eq!(got[0].stem, "Metroid Fusion");
-    // GBA now opens to the baked upstream-PCB picker stage (2× logical 424×260 density).
-    assert_eq!((got[0].board.w, got[0].board.h), (848, 520));
+    // GBA now opens to the bright-emerald photographic stage (744×418 native texture).
+    assert_eq!((got[0].board.w, got[0].board.h), (744, 418));
+    assert_eq!(got[0].core, slot_store::Core::Mgba);
     assert_eq!(
         (got[0].lid.w, got[0].lid.h),
         (CART_W + 2 * TURN_PAD, CART_H + 2 * TURN_PAD)

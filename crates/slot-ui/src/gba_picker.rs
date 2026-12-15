@@ -1,6 +1,6 @@
-//! GBA core-picker PCB art: the real weathered board from upstream slot, remixed
-//! for linkSlot's single active core, fixed cloud-sync chip and independent
-//! expansion board.
+//! GBA core-picker PCB art: bright emerald photographic board with the retained
+//! single active core on the left, a fixed cloud-save co-processor and an
+//! independent bright-emerald companion board carrying the standby cores.
 //!
 //! The baked PNG assets live in `assets/gba/`.  Upstream `board.png`, `chip.png`
 //! and `socket.png` come from BrandonKowalski/slot (now slot-cfw/slot), licensed
@@ -21,12 +21,12 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
-const SHELL_PNG: &[u8] = include_bytes!("../assets/gba/shell.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
+const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
-/// Logical screen rectangle of the baked main stage at the baseline 720×480 canvas.
+/// Legacy weathered stage rectangle (still used by the shared overlay fallback / tests).
 pub const STAGE_X: f32 = 148.0;
 pub const STAGE_Y: f32 = 132.0;
 pub const STAGE_W: f32 = 424.0;
@@ -38,11 +38,38 @@ pub const SHELL_REST_X: f32 = 180.0;
 pub const SHELL_REST_Y: f32 = 150.0;
 pub const SHELL_REST_W: f32 = 360.0;
 pub const SHELL_REST_H: f32 = 212.0;
+/// Bright-emerald photographic stage at rest (744×418 texture, aspect-preserving on 720×480).
+pub const BRIGHT_STAGE_X: f32 = 156.0;
+pub const BRIGHT_STAGE_Y: f32 = 143.5;
+pub const BRIGHT_STAGE_W: f32 = 400.0;
+pub const BRIGHT_STAGE_H: f32 = 400.0 * 418.0 / 744.0;
+pub const BRIGHT_SHELL_REST_X: f32 = BRIGHT_STAGE_X + BRIGHT_STAGE_W * (11.0 / 744.0);
+pub const BRIGHT_SHELL_REST_Y: f32 = BRIGHT_STAGE_Y + BRIGHT_STAGE_H * (3.0 / 418.0);
+pub const BRIGHT_SHELL_REST_W: f32 = BRIGHT_STAGE_W * (723.0 / 744.0);
+pub const BRIGHT_SHELL_REST_H: f32 = BRIGHT_STAGE_H * (415.0 / 418.0);
 /// Logical screen rectangle of the independent expansion board (frame included).
 pub const EXTENSION_X: f32 = 540.0;
 pub const EXTENSION_Y: f32 = 136.0;
 pub const EXTENSION_W: f32 = 170.0;
 pub const EXTENSION_H: f32 = 236.0;
+/// Bright-emerald GBA-only companion board geometry (300×474 texture at rest).
+pub const BRIGHT_EXTENSION_X: f32 = 563.0;
+pub const BRIGHT_EXTENSION_Y: f32 = 139.0;
+pub const BRIGHT_EXTENSION_W: f32 = 140.0;
+pub const BRIGHT_EXTENSION_H: f32 = 221.0;
+/// Photographic module centres on the new main / companion boards.
+pub const BRIGHT_U1_CENTER_X: f32 = BRIGHT_STAGE_X + BRIGHT_STAGE_W * (209.5 / 744.0);
+pub const BRIGHT_U1_CENTER_Y: f32 = BRIGHT_STAGE_Y + BRIGHT_STAGE_H * (171.0 / 418.0);
+pub const BRIGHT_U2_CENTER_X: f32 = BRIGHT_STAGE_X + BRIGHT_STAGE_W * (498.5 / 744.0);
+pub const BRIGHT_U2_CENTER_Y: f32 = BRIGHT_STAGE_Y + BRIGHT_STAGE_H * (171.0 / 418.0);
+pub const BRIGHT_EXPANSION_CENTER_X: f32 =
+    BRIGHT_EXTENSION_X + BRIGHT_EXTENSION_W * (138.5 / 300.0);
+pub const BRIGHT_BAY_CENTERS_Y: [f32; 2] = [
+    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (158.0 / 474.0),
+    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (311.5 / 474.0),
+];
+pub const BRIGHT_CHIP_HALF_W: f32 = 47.0;
+pub const BRIGHT_CHIP_HALF_H: f32 = 34.0;
 
 /// Size of the raw upstream `assets/chip.png` / `assets/socket.png` sprites.
 pub const CHIP_W: f32 = 59.0;
@@ -209,46 +236,101 @@ pub fn extension_face() -> CartFace {
     decode_asset(EXTENSION_PNG)
 }
 
+/// Bright-emerald GBA companion board (standby modules in the v1.3.11 redesign).
+pub fn bright_extension_face() -> CartFace {
+    decode_asset(BRIGHT_EXTENSION_PNG)
+}
+
+fn stamp_centered_ink(
+    face: &mut CartFace,
+    text: &str,
+    px: f32,
+    centre_x: f32,
+    centre_y: f32,
+    colour: [u8; 3],
+) {
+    if text.is_empty() || text::label_font().is_none() {
+        return;
+    }
+    let layout = text::Layout {
+        lines: vec![text.to_string()],
+        px,
+        tracking: text::tracking(px),
+    };
+    let bw = (px * text.chars().count() as f32 * 0.92 + 12.0)
+        .ceil()
+        .max(16.0) as u32;
+    let bh = (px * 1.6 + 4.0).ceil() as u32;
+    let cov = text::coverage(bw, bh, &layout);
+    let ox = centre_x.round() as i32 - bw as i32 / 2;
+    let oy = centre_y.round() as i32 - bh as i32 / 2;
+    for y in 0..bh {
+        for x in 0..bw {
+            let mask = cov[(y * bw + x) as usize];
+            if mask == 0 {
+                continue;
+            }
+            let px_out = ox + x as i32;
+            let py_out = oy + y as i32;
+            if px_out < 0 || py_out < 0 || px_out >= face.w as i32 || py_out >= face.h as i32 {
+                continue;
+            }
+            let at = ((py_out as u32 * face.w + px_out as u32) * 4) as usize;
+            blend_ink_pixel(&mut face.rgba[at..at + 4], mask, colour, 1.0);
+        }
+    }
+}
+
+/// Width-aware cartridge-name fitting: first shrink within the capsule, then truncate by whole
+/// Unicode characters and append an ellipsis. Native texture pixels (744×418 baseline).
+pub fn fitted_cart_name(stem: &str) -> (String, f32) {
+    let title = stem.trim().to_uppercase();
+    let Some(font) = text::label_font() else {
+        return (title, 30.0);
+    };
+    let width = |s: &str, px: f32| text::line_width(font, s, px, text::tracking(px));
+    let max_w = 140.0;
+    let mut px = 30.0_f32;
+    while px >= 25.0 && width(&title, px) > max_w {
+        px -= 0.5;
+    }
+    if width(&title, px) <= max_w {
+        return (title, px);
+    }
+    let chars: Vec<char> = title.chars().collect();
+    for cut in (1..chars.len()).rev() {
+        let mut trial: String = chars[..cut].iter().collect();
+        while trial.ends_with(char::is_whitespace) {
+            trial.pop();
+        }
+        trial.push('…');
+        if width(&trial, px) <= max_w {
+            return (trial, px);
+        }
+    }
+    ("…".into(), px)
+}
+
 /// Opened GBA cartridge stage: the new upstream PCB sits inside the cart's own translucent shell
 /// rim (original upstream interior geometry recoloured from `shell_for(cart)`: rounded shoulders,
 /// top centre screw boss, side clips, lower rails), with the actual game title engraved in ROM.
 pub fn stage_face(cart: &Cart) -> CartFace {
-    let mut face = decode_asset(SHELL_PNG);
-    crate::picker_shell::tint_plastic(&mut face, crate::shell::shell_for(cart).colour, None);
-    let pcb = decode_asset(STAGE_PNG);
-    debug_assert_eq!(face.rgba.len(), pcb.rgba.len());
-    for (dst, src) in face.rgba.chunks_exact_mut(4).zip(pcb.rgba.chunks_exact(4)) {
-        let alpha = src[3] as f32 / 255.0;
-        if alpha > 0.0 {
-            over_pixel(dst, src[0], src[1], src[2], alpha);
-        }
-    }
-    let mark = crate::board::rom_marking_face(&cart.stem);
-    // Native ROM marking is 71×90 on the 360×212 board; stage.png is baked at 2× logical density.
-    const SCALE: u32 = 2;
-    // screen (180,150) sits at stage-local (32,18); ROM is local (61,48) inside the board.
-    let ox = (32 + 61) * SCALE;
-    let oy = (18 + 48) * SCALE;
-    for y in 0..mark.h {
-        for x in 0..mark.w {
-            let si = ((y * mark.w + x) * 4) as usize;
-            let sa = mark.rgba[si + 3];
-            if sa == 0 {
-                continue;
-            }
-            let (r, g, b) = (mark.rgba[si], mark.rgba[si + 1], mark.rgba[si + 2]);
-            for dy in 0..SCALE {
-                for dx in 0..SCALE {
-                    let px = ox + x * SCALE + dx;
-                    let py = oy + y * SCALE + dy;
-                    if px >= face.w || py >= face.h {
-                        continue;
-                    }
-                    let di = ((py * face.w + px) * 4) as usize;
-                    over_pixel(&mut face.rgba[di..di + 4], r, g, b, sa as f32 / 255.0);
-                }
-            }
-        }
-    }
+    stage_face_for(cart, Core::Mgba)
+}
+
+/// Same photographic stage with the active/running GBA-family core rendered inside the retained
+/// left QFP. The fixed cloud-save co-processor stays baked in the texture.
+pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
+    let mut face = decode_asset(STAGE_PNG);
+    stamp_centered_ink(
+        &mut face,
+        active.chip_text(),
+        32.0,
+        209.5,
+        171.0,
+        [178, 182, 191],
+    );
+    let (name, px) = fitted_cart_name(&cart.stem);
+    stamp_centered_ink(&mut face, &name, px, 302.5, 298.5, [228, 236, 216]);
     face
 }

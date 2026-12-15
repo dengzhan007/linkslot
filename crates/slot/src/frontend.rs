@@ -1798,6 +1798,7 @@ impl Frontend {
         let running = cart(running_face);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
+        let gba_tray = up(faces.gba_tray).0;
         let md_tray = up(faces.md_tray).0;
         let sfc_tray = up(faces.sfc_tray).0;
         let fc_tray = up(faces.fc_tray).0;
@@ -1929,6 +1930,7 @@ impl Frontend {
         });
         app.set_core_part_faces(sockets, chips, blanks, shadow);
         app.set_core_tray_face(tray);
+        app.set_gba_tray_face(gba_tray);
         app.set_md_tray_face(md_tray);
         app.set_sfc_tray_face(sfc_tray);
         app.set_fc_tray_face(fc_tray);
@@ -5852,6 +5854,7 @@ struct UiFaces {
     blank_chips: Vec<CartFace>,
     chip_shadow: CartFace,
     tray: UndoFace,
+    gba_tray: UndoFace,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
     md_tray: UndoFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
@@ -5968,7 +5971,16 @@ impl UiFaces {
                     slot_store::Core::EVERY
                         .iter()
                         .map(|c| {
-                            if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
+                            if *p == slot_store::Platform::Gba {
+                                // Bright-emerald GBA photographic boards bake their module names;
+                                // legacy overlay sprites stay allocated as transparent compatibility
+                                // slots for the shared GBA/GB/GBC picker draw list.
+                                slot_ui::CartFace {
+                                    rgba: vec![0; (59 * 41 * 4) as usize],
+                                    w: 59,
+                                    h: 41,
+                                }
+                            } else if matches!(*p, slot_store::Platform::Gb | slot_store::Platform::Gbc) {
                                 slot_ui::gb_picker::core_chip_face(*c)
                             } else if *p == slot_store::Platform::Fc {
                                 slot_ui::fc_picker::core_label_face(*c)
@@ -5986,7 +5998,13 @@ impl UiFaces {
             blank_chips: slot_store::Platform::ALL
                 .iter()
                 .map(|p| {
-                    if matches!(*p, slot_store::Platform::Gba | slot_store::Platform::Gb | slot_store::Platform::Gbc) {
+                    if *p == slot_store::Platform::Gba {
+                        slot_ui::CartFace {
+                            rgba: vec![0; (64 * 46 * 4) as usize],
+                            w: 64,
+                            h: 46,
+                        }
+                    } else if matches!(*p, slot_store::Platform::Gb | slot_store::Platform::Gbc) {
                         slot_ui::gb_picker::empty_bay_face(slot_i18n::t(
                             lang,
                             "device.app.core.empty_bay",
@@ -6010,6 +6028,10 @@ impl UiFaces {
             // GBA's old spare strip is replaced by the independent weathered expansion board.
             tray: {
                 let ext = slot_ui::gba_picker::extension_face();
+                slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
+            },
+            gba_tray: {
+                let ext = slot_ui::gba_picker::bright_extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
             md_tray: {
@@ -6305,10 +6327,15 @@ fn sync_core_picker(
         *asked = None;
         return;
     };
-    let key = core_face_key(&current.stem, current.front.as_deref());
+    let active = app.core_picker_active().unwrap_or_else(|| app.core());
+    let key = format!(
+        "{}|{}",
+        core_face_key(&current.stem, current.front.as_deref()),
+        active.index()
+    );
     let ready = app.core_faces_ready();
     if *asked != Some(key.clone()) || !ready {
-        builder.request(current.clone());
+        builder.request_for(current.clone(), Some(active));
         *asked = Some(key.clone());
         if !ready {
             *built = None;
@@ -6317,10 +6344,13 @@ fn sync_core_picker(
     let Some(faces) = builder.take() else {
         return;
     };
-    if faces.stem != current.stem || faces.front != current.front {
+    if faces.stem != current.stem
+        || faces.front != current.front
+        || (current.platform == slot_store::Platform::Gba && faces.core != active)
+    {
         // A stale build for the previous front finished after the selection
         // changed.  Ask for the current one again rather than painting it.
-        builder.request(current.clone());
+        builder.request_for(current.clone(), Some(active));
         *asked = Some(key);
         *built = None;
         return;
@@ -6389,8 +6419,13 @@ fn sync_network_chip(
         cover.as_deref(),
     );
     app.set_network_face_off(compositor.create_texture(off.w, off.h, &off.rgba));
-    // GBA red-box-2 fixed cloud-sync module: upstream dark-navy chip + neutral #F2F2F2 label.
-    let gba = slot_ui::gba_picker::sync_chip_face(&label);
+    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit magenta indicator into
+    // the stage. Keep the shared overlay slot transparent so no legacy navy chip covers it.
+    let gba = slot_ui::CartFace {
+        rgba: vec![0; (59 * 41 * 4) as usize],
+        w: 59,
+        h: 41,
+    };
     let gba_id = match *gba_tex {
         Some(id) => {
             compositor.update_texture(id, gba.w, gba.h, &gba.rgba);

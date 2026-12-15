@@ -1,5 +1,5 @@
 use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
-use slot_ui::{fc_picker, gb_picker, gba_picker, gbc_picker, md_picker, sfc_picker, CartFace};
+use slot_ui::{fc_picker, gb_picker, gbc_picker, md_picker, sfc_picker, CartFace};
 
 fn cart(platform: Platform, colour: [u8; 3]) -> Cart {
     Cart {
@@ -38,13 +38,12 @@ fn blue_dominant(p: [u8; 4]) -> bool {
 }
 
 #[test]
-fn every_opened_pcb_shell_takes_the_custom_cart_colour_while_its_pcb_stays_original() {
+fn gb_gbc_fc_sfc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_stay_original() {
     let red = [0xc2, 0x33, 0x2e];
     let blue = [0x2f, 0x5c, 0xc0];
     type FaceFn = fn(&Cart) -> CartFace;
     // (name, stage_face, outer-shell texture pixel, inner-PCB texture pixel)
-    let cases: [(&str, FaceFn, (u32, u32), (u32, u32)); 6] = [
-        ("GBA", gba_picker::stage_face, (84, 56), (424, 260)),
+    let cases: [(&str, FaceFn, (u32, u32), (u32, u32)); 5] = [
         ("GB", gb_picker::stage_face, (83, 750), (500, 500)),
         ("GBC", gbc_picker::stage_face, (33, 301), (100, 300)),
         ("FC", fc_picker::stage_face, (720, 873), (500, 500)),
