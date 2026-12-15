@@ -1788,6 +1788,14 @@ impl Frontend {
             .map(|row| row.into_iter().map(&mut cart).collect())
             .collect();
         let blanks: Vec<TexId> = faces.blank_chips.into_iter().map(&mut cart).collect();
+        let gbc_extension = cart(faces.gbc_extension);
+        let gbc_standby_chips: Vec<TexId> = faces
+            .gbc_standby_chips
+            .into_iter()
+            .map(&mut cart)
+            .collect();
+        let gbc_highlight = cart(faces.gbc_highlight);
+        let gbc_caret = cart(faces.gbc_caret);
         let shadow = cart(faces.chip_shadow);
         let highlight = cart(faces.core_highlight);
         let fc_highlight = cart(faces.fc_highlight);
@@ -1935,6 +1943,12 @@ impl Frontend {
             legend,
         });
         app.set_core_part_faces(sockets, chips, blanks, shadow);
+        app.set_gbc_art_faces(
+            gbc_extension,
+            gbc_standby_chips,
+            gbc_highlight,
+            gbc_caret,
+        );
         app.set_core_tray_face(tray);
         app.set_gba_tray_face(gba_tray);
         app.set_gba_cloud_led_faces(gba_cloud_led_sweep, gba_cloud_led_solid);
@@ -5859,6 +5873,12 @@ struct UiFaces {
     sockets: Vec<CartFace>,
     chips: Vec<Vec<CartFace>>,
     blank_chips: Vec<CartFace>,
+    /// GBC photographic companion board (clean base) and its per-core standby module sprites.
+    gbc_extension: CartFace,
+    gbc_standby_chips: Vec<CartFace>,
+    /// GBC approved selection chrome: white rounded corner brackets + caret.
+    gbc_highlight: CartFace,
+    gbc_caret: CartFace,
     chip_shadow: CartFace,
     tray: UndoFace,
     gba_tray: UndoFace,
@@ -5990,8 +6010,10 @@ impl UiFaces {
                                     w: 59,
                                     h: 41,
                                 }
-                            } else if matches!(*p, slot_store::Platform::Gb | slot_store::Platform::Gbc) {
+                            } else if *p == slot_store::Platform::Gb {
                                 slot_ui::gb_picker::core_chip_face(*c)
+                            } else if *p == slot_store::Platform::Gbc {
+                                slot_ui::gbc_picker::core_chip_face(*c)
                             } else if *p == slot_store::Platform::Fc {
                                 slot_ui::fc_picker::core_label_face(*c)
                             } else if *p == slot_store::Platform::Sfc {
@@ -6034,6 +6056,13 @@ impl UiFaces {
                     }
                 })
                 .collect(),
+            gbc_extension: slot_ui::gbc_picker::extension_face(),
+            gbc_standby_chips: slot_store::Core::EVERY
+                .iter()
+                .map(|c| slot_ui::gbc_picker::extension_chip_face(*c))
+                .collect(),
+            gbc_highlight: slot_ui::gbc_picker::selection_frame_face(),
+            gbc_caret: slot_ui::gbc_picker::selection_caret_face(),
             chip_shadow: chip_shadow_face(),
             // GBA's old spare strip is replaced by the independent weathered expansion board.
             tray: {

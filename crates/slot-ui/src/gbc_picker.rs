@@ -1,32 +1,29 @@
-//! GBC cartridge core-picker artwork — approved fourth-iteration "clean weathered" card,
-//! now paired with the shared GBA v4 companion expansion board on the right.
+//! GBC cartridge core-picker artwork — approved photographic multi-core board.
 //!
-//! `assets/gbc/stage.png` is the opened GBC cartridge at 2× the runtime 260×279.96 portrait
-//! card's density (560×603 RGBA):
-//! - the **original upstream GBC interior shell** stays untouched around the PCB (grey
-//!   weathered plastic, side grip ribs, clips, screw posts and bottom rail);
-//! - the PCB is upstream `gb_board.png` in the latest GBA weathered-emerald style,
-//!   with the useless top-left MM1134A SOIC8 removed and **all 107 small drilled
-//!   vias / edge-row holes filled back to opaque weathered solder mask** (only the
-//!   three big original structural screw-post cut-outs remain);
-//! - the old square QFP is replaced by a GBA-style navy core seat; `MBC5-5` stays as
-//!   a functional marking below it. The active chip itself is **drawn at runtime** with
-//!   the exact shared [`core_chip_face`] texture (mGBA by default, or an installed
-//!   GBA-family standby promoted by the picker), so every active choice looks right;
-//! - `CR1616` battery retainer is graphite metal, 64K SRAM / neutral subtitles and the
-//!   footer `linkslot` wordmark are baked in.
+//! `assets/gbc/stage.png` is the opened clear-shell GBC cartridge photographed at native
+//! 1443×1634 texel density, displayed at 250.8×284 logical pixels on the baseline 720×480
+//! canvas:
+//! - the real opened polycarbonate shell hugs the emerald solder-mask PCB; the white studio
+//!   backdrop has been cut to transparent, and the `MATCHA` silkscreen lettering inside the
+//!   pill has been cleaned away so the selected cart stem can be engraved at runtime;
+//! - the left QFP is the active core seat (mGBA photographed in place); the right QFP is the
+//!   fixed cloud-save co-processor (`LS-SYNC 云存档`), both with their lit mint activity pills;
+//! - `stage_shell_mask.png` marks every visible shell pixel (lid, side rims, lower rim) so the
+//!   opened shell takes `shell_for(cart).colour`, exactly like the shelf lid. In the reference
+//!   the clear cartridge stays clear; a red/blue/green custom shell dyes the plastic while the
+//!   PCB keeps its original photo pixels;
+//! - the mask-ROM game title is engraved at runtime by [`stage_face`] in warm silkscreen
+//!   `MARK_INK` inside the bottom capsule.
 //!
-//! The mask-ROM game title is **not** baked into the asset: `stage_face` engraves
-//! the real selected cart stem at runtime in neutral `MARK_INK #BDBDBD`.
-//!
-//! The independent expansion board to the right is literally GBA v4's `extension.png`
-//! with its baked-in stock labels. Installed gpSP / armGBA cores appear as standby
-//! modules on it (neutral `CHIP_INK`), unused bays show the upstream outline socket;
-//! the board is never wired to the GBC cartridge. This mirrors the GB v5 picker's shared
-//! companion-board model. GBC keeps mGBA as its default core and all existing GBC
-//! launch/save/link paths untouched.
+//! The independent companion board on the right is the approved sage-olive photographed
+//! expansion PCB (`extension.png`, 392×856). Its two QFP bays (armGBA upper, gpSP lower) are
+//! unpopulated footprints on the base plate; installed standby cores are drawn from their own
+//! photo sprites, so an empty bay shows a tinned footprint, a single installed core shows one
+//! module, and both installed reproduce the approved board pixel-for-pixel. `core_chip_face`
+//! returns the small label patch overlaid on the main board's active QFP so a promoted gpSP or
+//! armGBA relabels the photographed chip without changing any frame, pin or lamp pixel.
 
-use slot_store::Cart;
+use slot_store::{Cart, Core};
 
 use crate::art;
 use crate::board;
@@ -34,60 +31,145 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gbc/stage.png");
+const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gbc/stage_shell_mask.png");
+const CHIP_LABEL_MGBA_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_mgba.png");
+const CHIP_LABEL_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_blank.png");
+const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gbc/extension.png");
+const EXT_ARMGBA_PNG: &[u8] = include_bytes!("../assets/gbc/ext_armgba.png");
+const EXT_GPSP_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp.png");
+const EXT_GPSP_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp_blank.png");
 
 /// Baked opened-card texture dimensions and its screen rectangle on the baseline 720×480.
-/// The portrait card sits below the original front lid and to the left of the shared board:
-/// GBC card (200..460 × 140..420) + independent extension (484..654 × 158..394).
-/// Texture is drawn at half density (2×) so every neutral inscription stays crisp.
-pub const TEX_W: f32 = 560.0;
-pub const TEX_H: f32 = 603.0;
-pub const STAGE_X: f32 = 200.0;
-pub const STAGE_Y: f32 = 140.0;
-pub const STAGE_W: f32 = 260.0;
+/// Mirrors the approved 720-wide composition: main card 250.8×284 left of the 246px-tall
+/// companion board with a 58px gutter.
+pub const TEX_W: f32 = 1443.0;
+pub const TEX_H: f32 = 1634.0;
+pub const STAGE_X: f32 = 149.3;
+pub const STAGE_Y: f32 = 116.0;
+pub const STAGE_W: f32 = 250.8;
 pub const STAGE_H: f32 = STAGE_W * TEX_H / TEX_W;
 
-/// Shared GBA v4 expansion board tucked to the right of the GBC card. It is never connected.
-pub const EXTENSION_X: f32 = 484.0;
-pub const EXTENSION_Y: f32 = 158.0;
+/// Approved companion expansion board: 392×856 texture displayed 246px tall.
+pub const EXTENSION_X: f32 = 458.3;
+pub const EXTENSION_Y: f32 = 140.0;
+pub const EXTENSION_H: f32 = 246.0;
+pub const EXTENSION_W: f32 = EXTENSION_H * 392.0 / 856.0;
 pub const EXPANSION_CENTER_X: f32 = EXTENSION_X + EXTENSION_W / 2.0;
 /// Bottom hint band for the two-row GBA-family legend; sits just below the portrait card.
 pub const LEGEND_Y: f32 = 450.0;
 
-/// Active GBA-style navy module in the GBC card's core seat. Coordinates come from the approved
-/// master: native board centre (96, 128.3) plus the 8px transparent stage inset, width59×41.
-/// On the 260px-wide runtime card it renders at 46.77×32.5, sharing the raw GBA chip texture.
-pub const CORE_W: f32 = STAGE_W * 59.0 / 328.0;
-pub const CORE_H: f32 = CORE_W * 41.0 / 59.0;
-pub const CORE_CENTER_X: f32 = STAGE_X + STAGE_W * (96.0 + 8.0) / 328.0;
-pub const CORE_CENTER_Y: f32 = STAGE_Y + STAGE_H * (128.3 + 8.0) / 353.0;
-/// Uniform scale from GBA's native 59×41 selection chrome to the GBC card's active chip seat.
-pub const CORE_CHROME_SCALE: f32 = CORE_W / CHIP_W;
-
-/// Exact upstream neutral ink shared with GBA v4.
-pub const MARK_INK: [u8; 3] = crate::gba_picker::MARK_INK;
+/// Exact warm silkscreen ink sampled from the approved GBC PCB (`MATCHA` capsule).
+pub const MARK_INK: [u8; 3] = [239, 231, 212];
+/// Neutral chip lettering used for alternate active/standby core labels.
 pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
 
-/// Shared runtime hardware faces: the active/standby modules and the independent companion
-/// board are the exact same GBA v4 textures, never GBC-specific recolours.
-pub use crate::gba_picker::{core_chip_face, empty_bay_face, extension_face};
-pub use crate::gba_picker::{
-    BAY_CENTERS_Y, CHIP_H, CHIP_W, EXTENSION_H, EXTENSION_W, STANDBY_LIFT, STANDBY_REST_ALPHA,
-};
+/// Active QFP body rectangle on the approved board, in texture fractions
+/// (measured on the 1443×1634 master photo).
+pub const CORE_FX: f32 = 0.1940;
+pub const CORE_FY: f32 = 0.4070;
+pub const CORE_FW: f32 = 0.2114;
+pub const CORE_FH: f32 = 0.2111;
 
-/// Runtime ROM title face at 2× density, centred over the right-hand mask ROM's dark body.
-pub const TITLE_W: u32 = 110;
-pub const TITLE_H: u32 = 56;
-pub const TITLE_CENTER_X: u32 = 392;
-const TITLE_MAX_W: f32 = 98.0;
-const TITLE_BASE_PX: f32 = 20.75; // 12.15 × approved art scale × 0.854 → same engraving size
-const TITLE_MIN_PX: f32 = 7.0;
+pub const CORE_X: f32 = STAGE_X + STAGE_W * CORE_FX;
+pub const CORE_Y: f32 = STAGE_Y + STAGE_H * CORE_FY;
+pub const CORE_W: f32 = STAGE_W * CORE_FW;
+pub const CORE_H: f32 = STAGE_H * CORE_FH;
+pub const CORE_CENTER_X: f32 = CORE_X + CORE_W / 2.0;
+pub const CORE_CENTER_Y: f32 = CORE_Y + CORE_H / 2.0;
 
-/// Centre the whole portrait card + shared expansion-board composition on narrower 640-wide
+/// Selection frame geometry, mirroring the approved preview's rounded white corner brackets.
+/// The frame wraps the QFP pins: 26% of the body width of breathing room on every side.
+pub const CORE_PAD: f32 = CORE_W * 0.26;
+pub const CORE_BOX_X: f32 = CORE_X - CORE_PAD;
+pub const CORE_BOX_Y: f32 = CORE_Y - CORE_PAD;
+pub const CORE_BOX_W: f32 = CORE_W + CORE_PAD * 2.0;
+pub const CORE_BOX_H: f32 = CORE_H + CORE_PAD * 2.0;
+/// Stroke width of the white bracket stroke (in logical pixels).
+pub const CORE_STROKE: f32 = (CORE_W * 0.032).max(1.4);
+/// Extra logical margin baked around the bracket texture for its soft shadow.
+pub const CORE_FRAME_PAD: f32 = 3.0;
+pub const CORE_FRAME_X: f32 = CORE_BOX_X - CORE_FRAME_PAD;
+pub const CORE_FRAME_Y: f32 = CORE_BOX_Y - CORE_FRAME_PAD;
+pub const CORE_FRAME_W: f32 = CORE_BOX_W + CORE_FRAME_PAD * 2.0;
+pub const CORE_FRAME_H: f32 = CORE_BOX_H + CORE_FRAME_PAD * 2.0;
+/// Small downward caret above the selected active chip.
+pub const CARET_W: f32 = CORE_W * 0.17;
+pub const CARET_H: f32 = CORE_W * 0.10;
+pub const CARET_X: f32 = CORE_CENTER_X - CARET_W / 2.0;
+pub const CARET_Y: f32 = CORE_BOX_Y - CORE_STROKE * 0.4 - CARET_H;
+
+/// Active-core label overlay patch in stage texture pixels (248×112 around the photo label).
+/// The photographed mGBA lettering is preserved pixel-for-pixel; alternate cores reuse the
+/// cleaned epoxy patch and stamp their own neutral label.
+const LABEL_TEX_X: f32 = 296.0;
+const LABEL_TEX_Y: f32 = 792.0;
+const LABEL_TEX_W: f32 = 248.0;
+const LABEL_TEX_H: f32 = 112.0;
+pub const CORE_LABEL_W: f32 = STAGE_W * LABEL_TEX_W / TEX_W;
+pub const CORE_LABEL_H: f32 = STAGE_H * LABEL_TEX_H / TEX_H;
+pub const CORE_LABEL_X: f32 = STAGE_X + STAGE_W * LABEL_TEX_X / TEX_W;
+pub const CORE_LABEL_Y: f32 = STAGE_Y + STAGE_H * LABEL_TEX_Y / TEX_H;
+
+/// Companion-board bay geometry in texture pixels (392×856). The module sprites are opaque
+/// crops that include their framing olive PCB margin, so drawing them over the clean base
+/// reproduces the tuned photo exactly.
+pub const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] = [
+    (6.0, 108.0, 292.0, 280.0), // upper armGBA bay
+    (6.0, 420.0, 284.0, 280.0), // lower gpSP bay
+];
+/// Visible chip body rectangles (texture pixels) used to centre the standby focus bracket.
+pub const EXT_BODY_TEX: [(f32, f32, f32, f32); 2] = [
+    (42.0, 138.0, 210.0, 208.0),
+    (43.0, 454.0, 200.0, 202.0),
+];
+
+/// A focused standby module lifts by this many logical pixels.
+pub const STANDBY_LIFT: f32 = 2.4;
+/// Resting brightness of an unfocused installed standby core.
+pub const STANDBY_REST_ALPHA: f32 = 0.86;
+
+/// Runtime ROM title face at native photo density, centred inside the silkscreen capsule.
+pub const TITLE_W: u32 = 284;
+pub const TITLE_H: u32 = 72;
+pub const TITLE_CENTER_X: u32 = 675;
+pub const TITLE_CENTER_Y: u32 = 1305;
+const TITLE_MAX_W: f32 = 250.0;
+const TITLE_MAX_H: f32 = 58.0;
+const TITLE_BASE_PX: f32 = 60.0;
+const TITLE_MIN_PX: f32 = 15.0;
+
+/// Which physical companion-board bay a standby core occupies: armGBA sits in the upper QFP
+/// like the approved photo, gpSP and the promoted-core fallback use the lower QFP.
+pub fn standby_bay(core: Core) -> usize {
+    if core == Core::Armgba { 0 } else { 1 }
+}
+
+/// Screen-space rectangle of a companion-board module sprite placed in `bay` on the baseline.
+pub fn extension_bay_rect(bay: usize) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = EXT_BAY_TEX[bay.min(1)];
+    let sx = EXTENSION_W / 392.0;
+    let sy = EXTENSION_H / 856.0;
+    (EXTENSION_X + tx * sx, EXTENSION_Y + ty * sy, tw * sx, th * sy)
+}
+
+/// Screen-space bracket box around a companion-board module (slightly inset so it frames the
+/// QFP pins without spilling off the board).
+pub fn extension_bay_box(bay: usize) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = EXT_BODY_TEX[bay.min(1)];
+    let sx = EXTENSION_W / 392.0;
+    let sy = EXTENSION_H / 856.0;
+    let pad_x = tw * 0.16;
+    let pad_y = th * 0.16;
+    let (tx, ty, tw, th) = (tx - pad_x, ty - pad_y, tw + pad_x * 2.0, th + pad_y * 2.0);
+    (EXTENSION_X + tx * sx, EXTENSION_Y + ty * sy, tw * sx, th * sy)
+}
+
+/// Centre the whole portrait card + companion-board composition on narrower 640-wide
 /// canvases and taller square panels, exactly like the GB/GBA picker family.
 pub fn offset() -> (f32, f32) {
     let w = crate::out_w() as f32;
     let h = crate::out_h() as f32;
-    let span = (EXTENSION_X + EXTENSION_W) - STAGE_X; // baseline 454 px
+    let span = (EXTENSION_X + EXTENSION_W) - STAGE_X; // baseline 421.6 px
     let dx = if w >= 720.0 {
         (w - 720.0) * 0.5
     } else {
@@ -121,17 +203,39 @@ fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
     dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
-fn title_centre_y(lines: usize) -> u32 {
-    match lines {
-        0 | 1 => 371,
-        2 => 360,
-        _ => 355,
+/// Dye the opened shell plastic from the cart's actual `shell_for(cart).colour`, preserving
+/// the photo's illumination curve but leaving every protected PCB pixel untouched.
+fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+    let mask = decode_asset(mask_png);
+    debug_assert_eq!((face.w, face.h), (mask.w, mask.h));
+    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
+        let coverage = m[3] as f32 / 255.0;
+        if coverage <= 0.0 || dst[3] == 0 {
+            continue;
+        }
+        let luma =
+            (0.2126 * dst[0] as f32 + 0.7152 * dst[1] as f32 + 0.0722 * dst[2] as f32) / 255.0;
+        // Same lighting law as `picker_shell::tint_plastic`, `cart.rs` and GBA v4's
+        // `tint_photographic_shell`: lid, sides and interior back share one plastic colour.
+        let shade = 0.34 + 0.88 * luma;
+        for (channel, dye) in dst[..3].iter_mut().zip(colour) {
+            let tinted = (dye as f32 * shade).clamp(0.0, 255.0);
+            *channel = (*channel as f32 * (1.0 - coverage) + tinted * coverage).round() as u8;
+        }
     }
 }
 
-/// Dynamic mask-ROM engraving for the selected cart. Uses the existing `board::rom_marking`
-/// line splitter (cleaned uppercase stem, up to three lines) but fits the larger title area of
-/// the new GBC mask ROM. Pixel sizes are texture pixels at 2× logical density.
+fn title_centre_y(lines: usize) -> u32 {
+    match lines {
+        0 | 1 => TITLE_CENTER_Y,
+        2 => TITLE_CENTER_Y - 2,
+        _ => TITLE_CENTER_Y - 4,
+    }
+}
+
+/// Dynamic silkscreen engraving for the selected cart, inside the bottom capsule.
+/// Uses the existing `board::rom_marking` line splitter (cleaned uppercase stem, up to three
+/// lines) and fits it into `TITLE_MAX_W × TITLE_MAX_H` native photo texels.
 pub fn game_title_face(stem: &str) -> CartFace {
     let mut face = CartFace {
         rgba: vec![0; (TITLE_W * TITLE_H * 4) as usize],
@@ -146,14 +250,12 @@ pub fn game_title_face(stem: &str) -> CartFace {
         return face;
     };
     let count = lines.len() as f32;
-    let (max_px, max_w) = match lines.len() {
-        0 | 1 => (TITLE_BASE_PX, TITLE_MAX_W),
-        2 => (19.0, TITLE_MAX_W),
-        _ => (16.5, TITLE_MAX_W),
+    let (mut px, max_w, max_h) = match lines.len() {
+        0 | 1 => (TITLE_BASE_PX, TITLE_MAX_W, TITLE_MAX_H),
+        2 => (TITLE_BASE_PX * 0.72, TITLE_MAX_W, TITLE_MAX_H),
+        _ => (TITLE_BASE_PX * 0.60, TITLE_MAX_W, TITLE_MAX_H),
     };
-    let mut px = max_px;
-    // The approved engraving uses the rounded Slot face without the wide UI tracking. Zero tracking
-    // also lets longer game titles keep a larger, more legible engraving size inside the navy body.
+    // Keep the photo's clean sans tracking; zero tracking lets longer stems stay legible.
     let tracking = 0.0_f32;
     while px > TITLE_MIN_PX {
         let widest = lines
@@ -161,7 +263,7 @@ pub fn game_title_face(stem: &str) -> CartFace {
             .map(|line| text::line_width(font, line, px, tracking))
             .fold(0.0_f32, f32::max);
         let block_h = text::line_height(px) * count;
-        if widest <= max_w && block_h <= TITLE_H as f32 - 4.0 {
+        if widest <= max_w && block_h <= max_h {
             break;
         }
         px -= 0.25;
@@ -172,30 +274,7 @@ pub fn game_title_face(stem: &str) -> CartFace {
         tracking,
     };
     let cov = text::coverage(TITLE_W, TITLE_H, &layout);
-    // Very light faux-bold: grow each engraved stroke by half a logical pixel on its four sides.
-    // The preview's Slot face has a slightly heavier engraved edge than the runtime subset; this
-    // matches its visual weight without baking the title or changing the shared UI font.
-    let mut ink = cov.clone();
-    let (w, h) = (TITLE_W as i32, TITLE_H as i32);
-    for y in 0..h {
-        for x in 0..w {
-            let a = cov[(y * w + x) as usize];
-            if a == 0 {
-                continue;
-            }
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let nx = x + dx;
-                let ny = y + dy;
-                if nx >= 0 && ny >= 0 && nx < w && ny < h {
-                    let j = (ny * w + nx) as usize;
-                    if ink[j] < a {
-                        ink[j] = a;
-                    }
-                }
-            }
-        }
-    }
-    for (i, mask) in ink.into_iter().enumerate() {
+    for (i, mask) in cov.into_iter().enumerate() {
         if mask > 0 {
             face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[
                 MARK_INK[0],
@@ -208,21 +287,20 @@ pub fn game_title_face(stem: &str) -> CartFace {
     face
 }
 
-/// Final runtime face: opened original GBC moulding recoloured from `shell_for(cart)` + approved
-/// cleaned PCB with all static neutral lettering, plus the real selected game title engraved on
-/// the right-hand mask ROM. The inner PCB rectangle (45..515 × 25..564 in the 560×603 texture)
-/// is never recoloured.
+/// Final runtime stage: opened clear-shell GBC picture dyed from `shell_for(cart).colour`,
+/// with the real selected game title engraved in the silkscreen capsule. The PCB rectangle
+/// (including chips, silkscreen and gold fingers) is never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    crate::picker_shell::tint_plastic(
+    tint_photographic_shell(
         &mut face,
         crate::shell::shell_for(cart).colour,
-        Some((45, 25, 515, 564)),
+        STAGE_SHELL_MASK_PNG,
     );
     let mark = game_title_face(&cart.stem);
     let lines = board::rom_marking(&cart.stem).len() as u32;
-    let ox = TITLE_CENTER_X - TITLE_W / 2;
-    let oy = title_centre_y(lines as usize) - TITLE_H / 2;
+    let ox = TITLE_CENTER_X as i32 - TITLE_W as i32 / 2;
+    let oy = title_centre_y(lines as usize) as i32 - TITLE_H as i32 / 2;
     for y in 0..mark.h {
         for x in 0..mark.w {
             let si = ((y * mark.w + x) * 4) as usize;
@@ -230,12 +308,12 @@ pub fn stage_face(cart: &Cart) -> CartFace {
             if sa == 0 {
                 continue;
             }
-            let px = ox + x;
-            let py = oy + y;
-            if px >= face.w || py >= face.h {
+            let px = ox + x as i32;
+            let py = oy + y as i32;
+            if px < 0 || py < 0 || px >= face.w as i32 || py >= face.h as i32 {
                 continue;
             }
-            let di = ((py * face.w + px) * 4) as usize;
+            let di = ((py as u32 * face.w + px as u32) * 4) as usize;
             over_pixel(
                 &mut face.rgba[di..di + 4],
                 mark.rgba[si],
@@ -246,4 +324,145 @@ pub fn stage_face(cart: &Cart) -> CartFace {
         }
     }
     face
+}
+
+/// Stamp a centred single-line core label onto a photographic QFP body face.
+fn stamp_core_label(face: &mut CartFace, label: &str, max_px: f32, max_w: f32, max_h: f32) {
+    let Some(font) = text::label_font() else {
+        return;
+    };
+    let tracking = 0.0_f32;
+    let mut px = max_px;
+    while px > 10.0 {
+        let w = text::line_width(font, label, px, tracking);
+        let h = text::line_height(px);
+        if w <= max_w && h <= max_h {
+            break;
+        }
+        px -= 0.5;
+    }
+    let layout = text::Layout {
+        lines: vec![label.to_string()],
+        px,
+        tracking,
+    };
+    let cov = text::coverage(face.w, face.h, &layout);
+    for (i, mask) in cov.into_iter().enumerate() {
+        if mask == 0 {
+            continue;
+        }
+        let at = i * 4;
+        over_pixel(
+            &mut face.rgba[at..at + 4],
+            CHIP_INK[0],
+            CHIP_INK[1],
+            CHIP_INK[2],
+            mask as f32 / 255.0,
+        );
+    }
+}
+
+/// Active-core QFP label patch (248×112 stage texels) placed over the main board's left chip.
+/// mGBA is the photographed original (so the default picker matches the reference exactly);
+/// gpSP / armGBA reuse the cleaned dark epoxy patch and stamp their neutral label.
+pub fn core_chip_face(core: Core) -> CartFace {
+    if core == Core::Mgba {
+        return decode_asset(CHIP_LABEL_MGBA_PNG);
+    }
+    let mut face = decode_asset(CHIP_LABEL_BLANK_PNG);
+    stamp_core_label(&mut face, core.chip_text(), 60.0, 204.0, 92.0);
+    face
+}
+
+/// Clean companion expansion board with unpopulated QFP footprints in both bays.
+pub fn extension_face() -> CartFace {
+    decode_asset(EXTENSION_PNG)
+}
+
+/// Photo module sprite for one installed standby core on the companion board.
+/// armGBA and gpSP are the untouched approved photo crops; the rare promoted-mCore
+/// fallback (mGBA sitting on the standby board) stamps its label onto the cleaned module.
+pub fn extension_chip_face(core: Core) -> CartFace {
+    match core {
+        Core::Armgba => decode_asset(EXT_ARMGBA_PNG),
+        Core::Gpsp => decode_asset(EXT_GPSP_PNG),
+        _ => {
+            let mut face = decode_asset(EXT_GPSP_BLANK_PNG);
+            stamp_core_label(&mut face, core.chip_text(), 34.0, 150.0, 80.0);
+            face
+        }
+    }
+}
+
+/// White rounded corner brackets around the focused chip (transparent centre).
+/// Matches the approved mockup's selection chrome: round-capped L brackets with a soft shadow.
+pub fn selection_frame_face() -> CartFace {
+    let w = 320u32;
+    let h = (w as f32 * CORE_FRAME_H / CORE_FRAME_W).round() as u32;
+    let l = CORE_BOX_W.min(CORE_BOX_H) * 0.30;
+    let r = (l * 0.42).min(CORE_W * 0.055);
+    let (x0, y0, x1, y1) = (0.0_f32, 0.0_f32, CORE_BOX_W, CORE_BOX_H);
+    let corner = |cx: f32, cy: f32, dx: f32, dy: f32| {
+        format!(
+            "M {} {} L {} {} Q {} {} {} {} L {} {}",
+            cx + dx * l,
+            cy,
+            cx + dx * r,
+            cy,
+            cx,
+            cy,
+            cx,
+            cy + dy * r,
+            cx,
+            cy + dy * l
+        )
+    };
+    let path = [
+        corner(x0, y0, 1.0, 1.0),
+        corner(x1, y0, -1.0, 1.0),
+        corner(x0, y1, 1.0, -1.0),
+        corner(x1, y1, -1.0, -1.0),
+    ]
+    .join(" ");
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\">\
+         <path d=\"{}\" fill=\"none\" stroke=\"#000\" stroke-opacity=\".42\" stroke-width=\"{}\" \
+           stroke-linecap=\"round\" stroke-linejoin=\"round\" transform=\"translate(0 .7)\"/>\
+         <path d=\"{}\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".97\" stroke-width=\"{}\" \
+           stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
+         </svg>",
+        -CORE_FRAME_PAD,
+        -CORE_FRAME_PAD,
+        CORE_FRAME_W,
+        CORE_FRAME_H,
+        w,
+        h,
+        path,
+        CORE_STROKE + 2.2,
+        path,
+        CORE_STROKE
+    );
+    let rgba = art::render_svg(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+    CartFace { rgba, w, h }
+}
+
+/// White downward selection caret sitting above the brackets (same ink as the frame).
+pub fn selection_caret_face() -> CartFace {
+    let w = 40u32;
+    let h = (w as f32 * CARET_H / CARET_W).round().max(1.0) as u32;
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\">\
+         <polygon points=\"4 3 {bx} 3 {mx} {by}\" fill=\"#000\" fill-opacity=\".38\"/>\
+         <polygon points=\"2 1 {bx1} 1 {mx} {by1}\" fill=\"#fff\" fill-opacity=\".98\"/>\
+         </svg>",
+        w = w,
+        h = h,
+        bx = w - 4,
+        mx = w / 2,
+        by = h - 1,
+        bx1 = w - 2,
+        by1 = h,
+    );
+    let rgba = art::render_svg(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+    CartFace { rgba, w, h }
 }

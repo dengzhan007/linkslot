@@ -2536,6 +2536,12 @@ pub struct App {
     core_tray_face: Option<TexId>,
     /// GBA-only bright-emerald companion board; older platforms keep the weathered tray.
     gba_tray_face: Option<TexId>,
+    /// GBC photographic companion board base (empty QFP footprints) + standby module sprites.
+    gbc_extension_face: Option<TexId>,
+    gbc_standby_chip_faces: Vec<TexId>,
+    /// GBC approved white corner-bracket selection frame and caret.
+    gbc_highlight_face: Option<TexId>,
+    gbc_caret_face: Option<TexId>,
     /// GBA cloud-save LED animation: ice-blue moving packets and the shallow-green full lens.
     gba_cloud_led_frames: Vec<TexId>,
     gba_cloud_led_solid: Option<TexId>,
@@ -3710,6 +3716,10 @@ impl App {
             core_lid_face: None,
         core_tray_face: None,
         gba_tray_face: None,
+        gbc_extension_face: None,
+        gbc_standby_chip_faces: Vec::new(),
+        gbc_highlight_face: None,
+        gbc_caret_face: None,
         gba_cloud_led_frames: Vec::new(),
         gba_cloud_led_solid: None,
             core_tray_label: None,
@@ -21242,6 +21252,19 @@ impl App {
         self.gba_tray_face = Some(tray);
     }
 
+    pub fn set_gbc_art_faces(
+        &mut self,
+        extension: TexId,
+        standby_chips: Vec<TexId>,
+        highlight: TexId,
+        caret: TexId,
+    ) {
+        self.gbc_extension_face = Some(extension);
+        self.gbc_standby_chip_faces = standby_chips;
+        self.gbc_highlight_face = Some(highlight);
+        self.gbc_caret_face = Some(caret);
+    }
+
     pub fn set_gba_cloud_led_faces(&mut self, frames: Vec<TexId>, solid: TexId) {
         self.gba_cloud_led_frames = frames;
         self.gba_cloud_led_solid = Some(solid);
@@ -23401,25 +23424,22 @@ impl App {
         let ext_y = gp::EXTENSION_Y + dy;
         let core_x = gp::CORE_CENTER_X + dx;
         let core_y = gp::CORE_CENTER_Y + dy;
-        let ex_cx = gp::EXPANSION_CENTER_X + dx;
         let standby = picker.standby();
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
-        let k = gp::CORE_CHROME_SCALE;
         let (rest, scale) = self.shelf().selected_at();
         let shelf = self
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
-        // GBC uses the original grey interior shell filling nearly the whole portrait texture.
-        // Keep it opaque from frame zero and carry the opened card from the shelf to its rest slot.
+        // The opened transparent shell silhouette travels from the shelf lid to its rest slot.
         let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
             Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
             Placed {
-                x: gp::STAGE_X + dx + gp::STAGE_W * (6.0 / gp::TEX_W),
-                y: gp::STAGE_Y + dy + gp::STAGE_H * (8.0 / gp::TEX_H),
-                w: gp::STAGE_W * ((554.0 - 6.0) / gp::TEX_W),
-                h: gp::STAGE_H * ((598.0 - 8.0) / gp::TEX_H),
+                x: gp::STAGE_X + dx + gp::STAGE_W * (51.0 / gp::TEX_W),
+                y: gp::STAGE_Y + dy + gp::STAGE_H * (39.0 / gp::TEX_H),
+                w: gp::STAGE_W * ((1389.0 - 51.0) / gp::TEX_W),
+                h: gp::STAGE_H * ((1577.0 - 39.0) / gp::TEX_H),
             },
             shelf,
             lift,
@@ -23433,6 +23453,9 @@ impl App {
                 Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
             };
             let ext_slide = (1.0 - reveal) * 8.0;
+            // Photographic opened clear-shell cartridge + approved emerald PCB. The shell has
+            // already been dyed from the cart's actual custom colour (or stays clear) and the
+            // selected game title is already engraved in the silkscreen capsule by the builder.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
                     x: stage_draw_x,
@@ -23443,10 +23466,10 @@ impl App {
                     alpha: 1.0,
                 });
             }
-            // Shared GBA v4 companion board. GBC keeps it visible as part of its hardware
-            // identity even when no standby core pack is installed (then both bays are empty).
+            // Approved sage-olive companion board with unpopulated footprints; installed
+            // standby modules are drawn from their own photographic sprites on top.
             if reveal > 0.001 {
-                if let Some(tex) = self.core_tray_face {
+                if let Some(tex) = self.gbc_extension_face {
                     out.push(Draw::Tex {
                         x: (ext_x + (1.0 - reveal) * 8.0).round(),
                         y: ext_y.round(),
@@ -23457,49 +23480,15 @@ impl App {
                     });
                 }
             }
-
-            // Soft mint underglow behind the focused module only: active chip uses GBC scale,
-            // standby chips on the shared board keep GBA's native geometry.
-            if let Some(glow) = self.core_selection_glow {
-                match picker.gba_focus() {
-                    Some(GbaFocus::Main) => {
-                        let gw = 100.0 * k;
-                        let gh = 76.0 * k;
-                        let [x, y, w, h] = attach(core_x - gw / 2.0, core_y - gh / 2.0, gw, gh);
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex: glow,
-                            alpha: lift * 0.54,
-                        });
-                    }
-                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
-                        let gw = 100.0;
-                        let gh = 76.0;
-                        out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
-                            y: (cy - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
-                            tex: glow,
-                            alpha: lift * reveal * 0.58,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-
+            // Active core label patch over the photographed left QFP: mGBA keeps the original
+            // photo lettering, promoted gpSP / armGBA relabel the cleaned epoxy body.
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
-                // Active/running core in the GBC card's GBA-style seat (raw shared chip face).
                 if let Some(tex) = row.get(picker.active().index()).copied() {
                     let [x, y, w, h] = attach(
-                        core_x - gp::CORE_W / 2.0,
-                        core_y - gp::CORE_H / 2.0,
-                        gp::CORE_W,
-                        gp::CORE_H,
+                        gp::CORE_LABEL_X,
+                        gp::CORE_LABEL_Y,
+                        gp::CORE_LABEL_W,
+                        gp::CORE_LABEL_H,
                     );
                     out.push(Draw::Tex {
                         x,
@@ -23510,63 +23499,63 @@ impl App {
                         alpha: 1.0,
                     });
                 }
-                // Standby modules on the independent expansion board (GBA native size/texture).
-                for (i, core) in standby.iter().enumerate() {
-                    if i >= gp::BAY_CENTERS_Y.len() {
-                        break;
-                    }
-                    let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
-                    let cy = gp::BAY_CENTERS_Y[i] + dy - if focused { gp::STANDBY_LIFT } else { 0.0 };
-                    let Some(tex) = row.get(core.index()).copied() else {
-                        continue;
-                    };
-                    out.push(Draw::Tex {
-                        x: (ex_cx - gp::CHIP_W / 2.0 + ext_slide).round(),
-                        y: (cy - gp::CHIP_H / 2.0).round(),
-                        w: gp::CHIP_W,
-                        h: gp::CHIP_H,
-                        tex,
-                        alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
-                    });
-                }
             }
-            // Unused bays stay visible on the companion board as upstream outline sockets.
-            if standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
-                if let Some(row) = self.core_blank_chip_faces.get(Platform::Gbc.index()).copied() {
-                    for i in standby.len()..gp::BAY_CENTERS_Y.len() {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy;
-                        out.push(Draw::Tex {
-                            x: (ex_cx - 32.0 + ext_slide).round(),
-                            y: (cy - 23.0).round(),
-                            w: 64.0,
-                            h: 46.0,
-                            tex: row,
-                            alpha: lift * reveal * 0.92,
-                        });
-                    }
-                }
+            // Assign each installed standby core to its physical bay (armGBA upper, the rest
+            // lower) and draw the photo module sprite, lifting the focused one slightly.
+            let mut bays: [Option<usize>; 2] = [None, None];
+            let mut placement = vec![None; standby.len()];
+            for (i, core) in standby.iter().enumerate() {
+                let pref = gp::standby_bay(*core);
+                let bay = if bays[pref].is_none() {
+                    pref
+                } else if bays[1 - pref].is_none() {
+                    1 - pref
+                } else {
+                    continue;
+                };
+                bays[bay] = Some(i);
+                placement[i] = Some(bay);
+            }
+            for (i, core) in standby.iter().enumerate() {
+                let Some(bay) = placement[i] else {
+                    continue;
+                };
+                let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
+                let (bx, by, bw, bh) = gp::extension_bay_rect(bay);
+                let Some(tex) = self.gbc_standby_chip_faces.get(core.index()).copied() else {
+                    continue;
+                };
+                out.push(Draw::Tex {
+                    x: (bx + dx + ext_slide).round(),
+                    y: (by + dy - if focused { gp::STANDBY_LIFT } else { 0.0 }).round(),
+                    w: bw,
+                    h: bh,
+                    tex,
+                    alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
+                });
             }
 
-            // GBA v4 selection chrome, uniformly scaled on the card's active core and native
-            // size on the shared board's standby bays.
-            if let Some(highlight) = self.core_highlight_face {
+            // Approved white rounded corner brackets + caret around the focused module.
+            if let Some(frame) = self.gbc_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
-                        let hw = 75.0 * k;
-                        let hh = 57.0 * k;
-                        let [x, y, w, h] = attach(core_x - hw / 2.0, core_y - hh / 2.0, hw, hh);
+                        let [x, y, w, h] = attach(
+                            gp::CORE_FRAME_X,
+                            gp::CORE_FRAME_Y,
+                            gp::CORE_FRAME_W,
+                            gp::CORE_FRAME_H,
+                        );
                         out.push(Draw::Tex {
                             x,
                             y,
                             w,
                             h,
-                            tex: highlight,
-                            alpha: lift * 0.96,
+                            tex: frame,
+                            alpha: lift * 0.98,
                         });
-                        if let Some(caret) = self.core_selection_caret {
-                            let cw = 14.0 * k;
-                            let ch = 8.75 * k;
-                            let [x, y, w, h] = attach(core_x - cw / 2.0, core_y - 30.2 * k, cw, ch);
+                        if let Some(caret) = self.gbc_caret_face {
+                            let [x, y, w, h] =
+                                attach(gp::CARET_X, gp::CARET_Y, gp::CARET_W, gp::CARET_H);
                             out.push(Draw::Tex {
                                 x,
                                 y,
@@ -23578,33 +23567,37 @@ impl App {
                         }
                     }
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
-                        out.push(Draw::Tex {
-                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
-                            y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
-                            w: 75.0,
-                            h: 57.0,
-                            tex: highlight,
-                            alpha: lift * reveal * 0.96,
-                        });
-                        if let Some(caret) = self.core_selection_caret {
-                            let cw = 14.0;
-                            let ch = 8.75;
-                            let centre_x = ex_cx - 36.1;
-                            out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0 + ext_slide).round(),
-                                y: (cy - ch / 2.0).round(),
-                                w: cw,
-                                h: ch,
-                                tex: caret,
-                                alpha: lift * reveal,
-                                turn: -std::f32::consts::FRAC_PI_2,
+                        if let Some(bay) = placement[i] {
+                            let (bx, by, bw, bh) = gp::extension_bay_box(bay);
+                            out.push(Draw::Tex {
+                                x: (bx + dx + ext_slide).round(),
+                                y: (by + dy - gp::STANDBY_LIFT).round(),
+                                w: bw,
+                                h: bh,
+                                tex: frame,
+                                alpha: lift * reveal * 0.96,
                             });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = gp::CARET_W;
+                                let ch = gp::CARET_H;
+                                let centre_x = bx + bw + dx + ext_slide + ch * 0.7;
+                                let centre_y = by + bh / 2.0 + dy - gp::STANDBY_LIFT;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (centre_y - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
                         }
                     }
                     _ => {}
                 }
             }
+            let _ = (core_x, core_y);
         }
 
         // Original front lid stays the app's existing cart face, opaque from the first slide frame.
