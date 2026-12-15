@@ -55,16 +55,16 @@ pub fn ensure_mods_dir(root: &Path) -> Result<(), ModError> {
 pub fn validate_id(id: &str) -> Result<(), String> {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
-        return Err("mod id 长度必须为 1–64".to_string());
+        return Err("插件 id 长度必须为 1–64".to_string());
     }
     let first = bytes[0] as char;
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err("mod id 必须以小写字母或数字开头".to_string());
+        return Err("插件 id 必须以小写字母或数字开头".to_string());
     }
     if !bytes.iter().all(|byte| {
         byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_' || *byte == b'-'
     }) {
-        return Err("mod id 只能包含小写字母、数字、_ 和 -".to_string());
+        return Err("插件 id 只能包含小写字母、数字、_ 和 -".to_string());
     }
     Ok(())
 }

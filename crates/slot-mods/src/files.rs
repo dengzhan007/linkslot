@@ -67,11 +67,11 @@ pub fn read_ui_asset(root: &Path, id: &str, relative: &str) -> Result<Vec<u8>, M
     };
     let segments = validate_relative(relative)?;
     if segments.first().map(String::as_str) != Some("web") {
-        return Err(ModError::Invalid("只能读取 mod 的 web/ 资源".to_string()));
+        return Err(ModError::Invalid("只能读取插件的 web/ 资源".to_string()));
     }
     let asset_segments = &segments[1..];
     if asset_segments.is_empty() {
-        return Err(ModError::NotFound("mod UI 资源不存在".to_string()));
+        return Err(ModError::NotFound("插件 UI 资源不存在".to_string()));
     }
     let web_root = mod_dir.join("web");
     let target = asset_segments
@@ -165,7 +165,7 @@ pub fn read_text_file(
     }
     if meta.len() > MAX_TEXT_FILE_BYTES as u64 {
         return Err(ModError::TooLarge(format!(
-            "mod 文本文件超过 {} KiB 限制",
+            "插件文本文件超过 {} KiB 限制",
             MAX_TEXT_FILE_BYTES / 1024
         )));
     }
@@ -173,7 +173,7 @@ pub fn read_text_file(
     let bytes = std::fs::read(&path)
         .map_err(|error| ModError::Io(format!("无法读取 {}：{error}", path.display())))?;
     let content = String::from_utf8(bytes.clone())
-        .map_err(|_| ModError::Invalid("mod 文件不是 UTF-8 文本".to_string()))?;
+        .map_err(|_| ModError::Invalid("插件文件不是 UTF-8 文本".to_string()))?;
     Ok(ModFileDetail {
         path: relative.to_string(),
         content,
@@ -202,7 +202,7 @@ pub fn save_text_file(
     let bytes = content.as_bytes();
     if bytes.len() > MAX_TEXT_FILE_BYTES {
         return Err(ModError::TooLarge(format!(
-            "mod 文本文件超过 {} KiB 限制",
+            "插件文本文件超过 {} KiB 限制",
             MAX_TEXT_FILE_BYTES / 1024
         )));
     }
@@ -258,12 +258,12 @@ pub fn save_sticker_file(
 ) -> Result<ModFileDetail, ModError> {
     if bytes.len() > MAX_STICKER_BYTES {
         return Err(ModError::TooLarge(format!(
-            "mod 贴纸超过 {} MiB 限制",
+            "插件贴纸超过 {} MiB 限制",
             MAX_STICKER_BYTES / (1024 * 1024)
         )));
     }
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(ModError::Invalid("mod 贴纸必须是 PNG".to_string()));
+        return Err(ModError::Invalid("插件贴纸必须是 PNG".to_string()));
     }
     let mod_dir = safe_mod_dir(root, mod_id)?;
     let segments = validate_relative(relative)?;
@@ -299,9 +299,9 @@ fn safe_mod_dir(root: &Path, id: &str) -> Result<PathBuf, ModError> {
     path::validate_id(id).map_err(ModError::Invalid)?;
     let dir = path::mod_dir(root, id);
     let meta = std::fs::symlink_metadata(&dir)
-        .map_err(|_| ModError::NotFound(format!("mod {id} 不存在")))?;
+        .map_err(|_| ModError::NotFound(format!("插件 {id} 不存在")))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(ModError::Invalid("mod 目录无效".to_string()));
+        return Err(ModError::Invalid("插件目录无效".to_string()));
     }
     std::fs::canonicalize(&dir)
         .map_err(|error| ModError::Io(format!("无法解析 {}：{error}", dir.display())))
@@ -316,7 +316,7 @@ fn validate_relative(relative: &str) -> Result<Vec<String>, ModError> {
         return Err(ModError::Invalid("路径过长".to_string()));
     }
     if relative.starts_with('/') || relative.contains('\\') {
-        return Err(ModError::Invalid("路径必须是 mod 内的相对路径".to_string()));
+        return Err(ModError::Invalid("路径必须是插件内的相对路径".to_string()));
     }
     let mut segments = Vec::new();
     for segment in relative.split('/') {
@@ -347,7 +347,7 @@ fn ensure_inside(mod_dir: &Path, path: &Path) -> Result<(), ModError> {
     let parent = std::fs::canonicalize(parent)
         .map_err(|error| ModError::Io(format!("无法解析 {}：{error}", parent.display())))?;
     if !parent.starts_with(mod_dir) {
-        return Err(ModError::Invalid("路径越出当前 mod 目录".to_string()));
+        return Err(ModError::Invalid("路径越出当前插件目录".to_string()));
     }
     Ok(())
 }
@@ -360,12 +360,12 @@ fn regular_file(path: &Path) -> bool {
 
 fn read_asset(mod_dir: &Path, path: &Path) -> Result<Vec<u8>, ModError> {
     let meta = std::fs::symlink_metadata(path)
-        .map_err(|_| ModError::NotFound("mod UI 资源不存在".to_string()))?;
+        .map_err(|_| ModError::NotFound("插件 UI 资源不存在".to_string()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(ModError::Invalid("mod UI 资源必须是普通文件".to_string()));
+        return Err(ModError::Invalid("插件 UI 资源必须是普通文件".to_string()));
     }
     if meta.len() > MAX_UI_ASSET_BYTES as u64 {
-        return Err(ModError::TooLarge("mod UI 资源过大".to_string()));
+        return Err(ModError::TooLarge("插件 UI 资源过大".to_string()));
     }
     ensure_inside(mod_dir, path)?;
     std::fs::read(path)
@@ -404,7 +404,7 @@ fn managed_by(path: &str, editable: bool) -> Option<String> {
         return Some("只读或非文本文件".to_string());
     }
     if path.eq_ignore_ascii_case("mod.json") {
-        return Some("mod 元数据".to_string());
+        return Some("插件元数据".to_string());
     }
     if path.starts_with("actions/")
         && (path.ends_with("/action.json") || path.ends_with("/main.lua"))
@@ -412,7 +412,7 @@ fn managed_by(path: &str, editable: bool) -> Option<String> {
         return Some("动作编辑器".to_string());
     }
     if path == "web/index.html" {
-        return Some("mod UI".to_string());
+        return Some("插件 UI".to_string());
     }
     None
 }

@@ -28,7 +28,7 @@
       <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
       <a class="tab" href="#shots" data-tab="shots" data-i18n="web.nav.shots">截图</a>
       <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
-      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">扩展</a>
+      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">插件列表</a>
       <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
       <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
     </nav>
@@ -303,7 +303,7 @@
           <button class="btn ghost small" type="button" id="fileUpload" data-file-write data-i18n="web.files.upload">上传文件</button>
         </span>
       </h2>
-      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、mod 与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
+      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
       <div class="file-tools">
         <div class="search-field rom-search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
@@ -496,14 +496,14 @@
   <!-- ============================ mods ============================ -->
   <section class="page" data-page="mods" hidden>
     <div class="banner warn hidden" id="modsRuntimeBanner" role="status" data-i18n="web.mods.runtime_missing">
-      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行 mods，语法检查不可用；请升级设备端 linkSlot 以执行 mods。
+      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行插件，语法检查不可用；请升级设备端 linkSlot。
     </div>
 
     <div class="mod-tabs" id="modTabs" role="tablist">
       <button class="mod-tab active" type="button" role="tab" aria-selected="true"
               data-modtab="packs" data-i18n="web.about.packs">扩展包</button>
       <button class="mod-tab" type="button" role="tab" aria-selected="false"
-              data-modtab="mods" data-i18n="web.mods.list_title">mods 列表</button>
+              data-modtab="mods" data-i18n="web.mods.list_title">插件列表</button>
     </div>
     <div data-modpanel="packs">
     <section class="card">
@@ -529,23 +529,23 @@
     </div>
     <div data-modpanel="mods" hidden>
     <section class="card">
-      <h2><span data-i18n="web.mods.list_heading">已安装 mod</span>
+      <h2><span data-i18n="web.mods.list_heading">已安装插件</span>
         <span class="mods-toolbar">
           <button class="btn ghost small" type="button" id="refreshMods" data-i18n="web.common.refresh">刷新</button>
-          <button class="btn ghost small" type="button" id="modImport" title="导入完整 mod ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
-          <button class="btn ghost small" type="button" id="modExport" title="导出全部 mod（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
+          <button class="btn ghost small" type="button" id="modImport" title="导入完整插件 ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
+          <button class="btn ghost small" type="button" id="modExport" title="导出全部插件（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
         </span>
       </h2>
       <input id="modImportFile" type="file" accept=".zip,application/zip" hidden>
-      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">mod 必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开 mod 自己的管理页面，文件请到「文件」页浏览。mod 的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
+      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">插件必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开插件自己的管理页面，文件请到「文件」页浏览。插件的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
       <p class="muted small" id="modsSummary" data-i18n="web.common.reading">正在读取…</p>
       <div class="cache-wrap">
         <table class="mods-table">
           <thead>
-            <tr><th data-i18n="web.mods.col_name">mod 名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
+            <tr><th data-i18n="web.mods.col_name">插件名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
           </thead>
           <tbody id="modList">
-            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取 mod…</td></tr>
+            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取插件…</td></tr>
           </tbody>
         </table>
       </div>
@@ -553,13 +553,13 @@
 
     <section class="card docs-card" id="modsDocsCard">
       <div class="docs-head">
-        <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">Mod API 1.1</span></h2>
+        <h2><span data-i18n="web.mods.docs">插件开发文档</span> <span class="pill">插件 API 1.1</span></h2>
         <div class="doc-actions">
           <a class="btn primary small" href="/mod-docs" target="_blank" rel="noopener" data-i18n="web.mods.openDocs">打开开发文档</a>
           <button class="btn ghost small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
         </div>
       </div>
-      <p class="hint" data-i18n="web.mods.docsHint">面向 mod 作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
+      <p class="hint" data-i18n="web.mods.docsHint">面向插件作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
     </section>
 
     </div>
@@ -1108,7 +1108,7 @@
     <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">上传系统更新</h2>
-      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和 mods。</span></p>
+      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和插件。</span></p>
       <div class="field">
         <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
@@ -1160,7 +1160,7 @@
             <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
             <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
             <p class="hint" data-i18n="web.settings.cryptoHint">
-              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+              用于插件和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
             </p>
           </div>
           <div class="actions">
@@ -1675,7 +1675,7 @@
 <dialog id="modDetailDialog" class="modal mod-dialog" aria-labelledby="modDetailTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modDetailTitle" data-i18n="web.mod.detail">mod 详情</h2>
+      <h2 id="modDetailTitle" data-i18n="web.mod.detail">插件详情</h2>
       <p class="hint"><span class="pill dim mono" id="modDetailId" data-i18n="web.mod.unsaved">未保存</span><span class="pill dim" id="modDetailVersion"></span><span class="pill dim" id="modDetailAuthor" data-i18n="web.mod.noAuthor">无作者信息</span></p>
     </div>
     <button class="icon-btn" type="button" id="closeModDetail" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
@@ -1683,7 +1683,7 @@
   <p class="hint" id="modDetailStatus" role="status">—</p>
   <div class="row-actions">
     <button class="btn primary" type="button" id="openModUi" data-i18n="web.mod.openPage">打开管理页面</button>
-    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载 mod</button>
+    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载插件</button>
   </div>
   <div class="battery-block">
     <h3 data-i18n="web.mod.readme">简介</h3>
@@ -1692,7 +1692,7 @@
   <div class="battery-block">
     <h3 data-i18n="web.mod.permissions">权限</h3>
     <p class="hint" data-i18n="web.mod.permissionsHint">
-      mod 只能使用勾选的能力；敏感权限请确认来源后再授权。
+      插件只能使用勾选的能力；敏感权限请确认来源后再授权。
     </p>
     <div id="modPermissionList"></div>
     <div class="row-actions">
@@ -1706,12 +1706,12 @@
 <dialog id="modUiDialog" class="modal mod-ui-dialog" aria-labelledby="modUiTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modUiTitle" data-i18n="web.mod.page">mod 管理页面</h2>
-      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前 mod。</p>
+      <h2 id="modUiTitle" data-i18n="web.mod.page">插件管理页面</h2>
+      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前插件。</p>
     </div>
     <button class="icon-btn" type="button" id="closeModUi" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
   </div>
-  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="mod 管理页面" data-i18n-title="web.mod.page"></iframe>
+  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="插件管理页面" data-i18n-title="web.mod.page"></iframe>
   <p class="hint" id="modUiStatus" role="status">—</p>
 </dialog>
 

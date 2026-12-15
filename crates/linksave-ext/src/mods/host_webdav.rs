@@ -226,7 +226,7 @@ impl RemoteClients {
 
     fn find(&self, id: &str) -> Result<&RemoteProfile, String> {
         if id.trim().is_empty() {
-            return Err("未指定同步方式；请先在 mod 管理页选择 WebDAV 同步方式".to_string());
+            return Err("未指定同步方式；请先在插件管理里选择 WebDAV 同步方式".to_string());
         }
         self.profiles
             .iter()
@@ -261,7 +261,7 @@ impl RemoteClients {
     fn take_request(&self) -> Result<(), String> {
         let count = self.requests.get() + 1;
         if count > self.max_requests {
-            return Err(format!("单个 mod 的远程请求超过 {} 次", self.max_requests));
+            return Err(format!("单个插件的远程请求超过 {} 次", self.max_requests));
         }
         self.requests.set(count);
         Ok(())
@@ -271,7 +271,7 @@ impl RemoteClients {
         let total = self.bytes.get().saturating_add(amount);
         if total > self.max_total {
             return Err(format!(
-                "单个 mod 的远程传输超过 {} MiB 上限",
+                "单个插件的远程传输超过 {} MiB 上限",
                 self.max_total / (1024 * 1024)
             ));
         }

@@ -1,19 +1,19 @@
 # Management API (internal)
 
-These `/api/mods/**` endpoints back the manager page; a mod page normally uses the bridge instead. Every write needs the page's `X-Slot-Web: 1` header, and returns 409 while a game or sync is running.
+These `/api/mods/**` endpoints back the manager page; a plugin page normally uses the bridge instead. Every write needs the page's `X-Slot-Web: 1` header, and returns 409 while a game or sync is running.
 
 | Endpoint | Notes |
 |---|---|
 | `GET /api/mods` | List: version, author, action count, enabled, category, UI support. |
 | `GET /api/mods/item?id=` | Detail, action summary, declared and granted capabilities. |
-| `GET/POST /api/mods/permissions` | Read or save this mod's grants. |
+| `GET/POST /api/mods/permissions` | Read or save this plugin's grants. |
 | `GET /api/mods/docs.zip` | API, AI prompt, templates and Web Bridge docs. |
 | `GET /api/mods/files?id=` | Read-only file tree. |
 | `GET/POST /api/mods/file` | Read or save a text file through the bridge. |
 | `POST /api/mods/item` | Create or save name, version and master switch. |
-| `POST /api/mods/toggle` | Enable or disable a mod. |
+| `POST /api/mods/toggle` | Enable or disable a plugin. |
 | `POST /api/mods/delete` | Move to `mods/.trash/`. |
-| `POST /api/mods/uninstall` | Permanently remove the mod and its actions. |
+| `POST /api/mods/uninstall` | Permanently remove the plugin and its actions. |
 | `GET /api/mods/action?id=&action=` | Action source and revision. |
 | `POST /api/mods/action` | Create or save an action. |
 | `POST /api/mods/action/toggle` | Enable or disable an action. |

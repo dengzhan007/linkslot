@@ -1,4 +1,4 @@
-/* Standalone mod documentation page: language switch, live version, copy
+/* Standalone plugin documentation page: language switch, live version, copy
  * buttons and the table of contents.  Kept separate from app.js so the main
  * manager page no longer carries the developer reference. */
 (function () {
@@ -53,7 +53,7 @@
     if (en) en.hidden = lang !== 'en-US';
     var title = document.querySelector('title');
     if (title) {
-      title.textContent = lang === 'en-US' ? 'Mod docs · linkSlot' : 'mod 开发文档 · linkSlot';
+      title.textContent = lang === 'en-US' ? 'Plugin docs · linkSlot' : '插件开发文档 · linkSlot';
     }
   }
 

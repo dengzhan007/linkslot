@@ -1012,11 +1012,11 @@ fn manual_mods_show_their_own_stage_and_error_detail() {
     fake.finish(SyncOutcome {
         result: SyncResult::Error,
         error: Some("config".to_string()),
-        detail: Some("请先在 mod 管理页填写 GBAStation 地址".to_string()),
+        detail: Some("请先在插件管理里填写 GBAStation 地址".to_string()),
         ..outcome(SyncResult::Error)
     });
     a.update(0.1);
-    assert_eq!(failure_notice(&a), "请先在 mod 管理页填写 GBAStation 地址");
+    assert_eq!(failure_notice(&a), "请先在插件管理里填写 GBAStation 地址");
 }
 
 #[test]
