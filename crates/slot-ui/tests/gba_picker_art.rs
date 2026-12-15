@@ -285,6 +285,112 @@ fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
 }
 
 #[test]
+fn mod_supplied_pcb_artwork_is_generic_and_falls_back_cleanly() {
+    use gba_picker::{
+        decode_sync_pcb_gba, stage_face_for_mod, SYNC_PCB_GBA_H, SYNC_PCB_GBA_W, SYNC_PCB_GBA_X,
+        SYNC_PCB_GBA_Y,
+    };
+
+    fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(rgba).unwrap();
+        }
+        bytes
+    }
+
+    let cartridge = cart("MATCHA");
+    let baseline = gba_picker::stage_face(&cartridge);
+    // No file, garbage, and wrong-sized PNGs all keep the built-in LS-SYNC finish.
+    assert!(decode_sync_pcb_gba(b"not a png").is_none());
+    let wrong = png_rgba(2, 2, &[255; 16]);
+    assert!(decode_sync_pcb_gba(&wrong).is_none());
+    assert_eq!(
+        stage_face_for_mod(&cartridge, Core::Mgba, Some(&wrong)).rgba,
+        baseline.rgba
+    );
+    assert_eq!(
+        stage_face_for_mod(&cartridge, Core::Mgba, None).rgba,
+        baseline.rgba
+    );
+
+    // Any mod may ship this cut-out: core knows only its dimensions and placement, no mod ids,
+    // colours or style names. Transparent pixels keep core art; partial alpha is preserved for
+    // the frosted lens. The active-core light and shell tint are still applied after compositing.
+    let mut rgba = vec![0u8; (SYNC_PCB_GBA_W * SYNC_PCB_GBA_H * 4) as usize];
+    for y in 2..SYNC_PCB_GBA_H - 2 {
+        for x in 2..SYNC_PCB_GBA_W - 2 {
+            let at = ((y * SYNC_PCB_GBA_W + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[21, (x / 2) as u8, (y * 2) as u8, 255]);
+        }
+    }
+    let lens = (((208 - SYNC_PCB_GBA_Y) * SYNC_PCB_GBA_W + (498 - SYNC_PCB_GBA_X)) * 4) as usize;
+    rgba[lens..lens + 4].copy_from_slice(&[128, 116, 164, 173]);
+    // Explicitly transparent interior paint must not erase the neutral core surface either.
+    let skip = (((200 - SYNC_PCB_GBA_Y) * SYNC_PCB_GBA_W + (498 - SYNC_PCB_GBA_X)) * 4) as usize;
+    rgba[skip..skip + 4].copy_from_slice(&[255, 0, 255, 0]);
+    let asset = png_rgba(SYNC_PCB_GBA_W, SYNC_PCB_GBA_H, &rgba);
+    let patch = decode_sync_pcb_gba(&asset).expect("contract-sized RGBA PNG is accepted");
+    assert_eq!((patch.w, patch.h), (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H));
+    let skinned = stage_face_for_mod(&cartridge, Core::Mgba, Some(&asset));
+
+    let sample = |face: &slot_ui::CartFace, x: u32, y: u32| {
+        let at = ((y * face.w + x) * 4) as usize;
+        [
+            face.rgba[at],
+            face.rgba[at + 1],
+            face.rgba[at + 2],
+            face.rgba[at + 3],
+        ]
+    };
+    assert_eq!(
+        sample(&skinned, 498, 208),
+        [128, 116, 164, 173],
+        "lens RGBA and opacity stay owned by the mod artwork"
+    );
+    assert_eq!(
+        sample(&skinned, 498, 200),
+        sample(&baseline, 498, 200),
+        "alpha-0 paint leaves the core texture visible"
+    );
+    assert_eq!(
+        sample(&skinned, 470, 160),
+        [21, 16, 80, 255],
+        "opaque mod paint replaces the QFP texel exactly"
+    );
+    assert_eq!(
+        sample(&skinned, SYNC_PCB_GBA_X, SYNC_PCB_GBA_Y),
+        sample(&baseline, SYNC_PCB_GBA_X, SYNC_PCB_GBA_Y),
+        "outside cut-out bounds must stay core-owned"
+    );
+    let active = sample(&skinned, 210, 208);
+    assert!(
+        active[3] == 255 && active[1] > active[0] + 40,
+        "active-core LED is still lit after mod paint: {active:?}"
+    );
+    // Everything outside the advertised 118×106 rectangle stays byte-identical to the baseline.
+    for y in 0..418u32 {
+        for x in 0..744u32 {
+            if (SYNC_PCB_GBA_X..SYNC_PCB_GBA_X + SYNC_PCB_GBA_W).contains(&x)
+                && (SYNC_PCB_GBA_Y..SYNC_PCB_GBA_Y + SYNC_PCB_GBA_H).contains(&y)
+            {
+                continue;
+            }
+            let at = ((y * 744 + x) * 4) as usize;
+            assert_eq!(
+                &skinned.rgba[at..at + 4],
+                &baseline.rgba[at..at + 4],
+                "graphics outside the soldered cloud QFP are core-owned"
+            );
+        }
+    }
+}
+
+#[test]
 fn opened_gba_lid_still_uses_the_carts_assigned_colour() {
     let mut colored = cart("MATCHA");
     colored.shell = Some(slot_store::ShellChoice {

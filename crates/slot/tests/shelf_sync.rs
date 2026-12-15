@@ -2304,6 +2304,79 @@ fn a_manual_mod_can_ship_a_cover_for_its_network_chip() {
     );
 }
 
+#[test]
+fn pcb_skin_path_is_loaded_from_whichever_mod_is_highlighted() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let root = d.path();
+    for (id, name) in [
+        ("gbastation-battery-sync", "GBAStation"),
+        ("savedeck-battery-bridge", "SaveDeck"),
+        ("z-custom-sync", "Custom"),
+    ] {
+        install_manual_mod_as(root, id, name, 100);
+        std::fs::write(
+            root.join("linkSlot/mods").join(id).join("sync-pcb-gba.png"),
+            format!("art from {id}"),
+        )
+        .expect("mod-owned skin");
+    }
+    let (mut a, _fake) = rig(root);
+    a.apply(Action::GbaDown(Btn::Start));
+    a.update(0.5);
+    a.apply(Action::GbaDown(Btn::Y));
+    assert!(
+        a.sync_pcb_skin_path().is_none(),
+        "built-in cloud route has no mod artwork"
+    );
+    let mut cycled = Vec::new();
+    for _ in 0..3 {
+        a.apply(Action::GbaDown(Btn::Down));
+        a.update(0.05);
+        let found = a.sync_pcb_skin_path().expect("highlighted mod has no skin path");
+        let id = found
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .expect("skin path names its mod directory")
+            .to_string();
+        cycled.push(id.clone());
+        assert!(
+            found.ends_with(format!("linkSlot/mods/{id}/sync-pcb-gba.png")),
+            "wrong mod-owned artwork location for {id}: {}",
+            found.display()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&found).unwrap(),
+            format!("art from {id}"),
+            "the selected mod's own file bytes must be used"
+        );
+    }
+    cycled.sort();
+    assert_eq!(
+        cycled,
+        [
+            "gbastation-battery-sync",
+            "savedeck-battery-bridge",
+            "z-custom-sync"
+        ],
+        "cycling must visit every installed mod, including an arbitrary third-party id"
+    );
+    // Confirm on an arbitrary mod id: no built-in catalogue is consulted.
+    let chosen = a.sync_pcb_skin_path().expect("highlighted mod skin disappeared");
+    a.apply(Action::GbaDown(Btn::A));
+    a.update(0.1);
+    assert_eq!(
+        a.sync_pcb_skin_path().as_deref(),
+        Some(chosen.as_path()),
+        "confirming keeps the artwork of the highlighted mod"
+    );
+    std::fs::remove_file(&chosen).unwrap();
+    assert!(
+        a.sync_pcb_skin_path().is_none(),
+        "a mod without its optional artwork falls back to the built-in finish"
+    );
+}
+
 
 /// A delete reloads every shelf from the card (`reload_shelves`); the backing
 /// plate ids are boot textures, so the rebuilt rack must get them again.

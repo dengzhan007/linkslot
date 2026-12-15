@@ -35,6 +35,15 @@ pub const CLOUD_LED_TEX_Y: u32 = 191;
 pub const CLOUD_LED_TEX_W: u32 = 78;
 pub const CLOUD_LED_TEX_H: u32 = 34;
 pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
+
+/// Optional per-mod cut-out placed over the fixed cloud-save QFP on the GBA photographic stage.
+/// The file belongs to the mod directory; core only owns the placement and compositing contract.
+pub const SYNC_PCB_GBA_FILE: &str = "sync-pcb-gba.png";
+/// Top-left placement and native size of the `sync-pcb-gba.png` cut-out in stage texture space.
+pub const SYNC_PCB_GBA_X: u32 = 438;
+pub const SYNC_PCB_GBA_Y: u32 = 120;
+pub const SYNC_PCB_GBA_W: u32 = 118;
+pub const SYNC_PCB_GBA_H: u32 = 106;
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
@@ -398,7 +407,36 @@ pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for(cart, Core::Mgba)
 }
 
-/// Artwork-only GBA stage: LED lens positions are transparent/off, with labels baked on top.
+/// Decode a mod-owned `sync-pcb-gba.png` cut-out. The exact 118×106 RGBA canvas is the fixed QFP
+/// interior placement [`SYNC_PCB_GBA_X`], [`SYNC_PCB_GBA_Y`] on the 744×418 GBA stage. Pixels with
+/// alpha 0 leave core art untouched; non-zero pixels replace the corresponding stage texel.
+/// Semi-transparent pixels are allowed for the tinted frosted LED lens. The core still draws its
+/// own lit LED layers at the fixed hardware position, independent of this artwork.
+pub fn decode_sync_pcb_gba(bytes: &[u8]) -> Option<CartFace> {
+    let (rgba, w, h) = art::decode_bytes(bytes)?;
+    if (w, h) != (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H) {
+        return None;
+    }
+    Some(CartFace { rgba, w, h })
+}
+
+fn apply_sync_pcb_gba(face: &mut CartFace, skin: &CartFace) {
+    debug_assert_eq!((face.w, face.h), (744, 418));
+    debug_assert_eq!((skin.w, skin.h), (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H));
+    for y in 0..skin.h {
+        for x in 0..skin.w {
+            let src = ((y * skin.w + x) * 4) as usize;
+            if skin.rgba[src + 3] == 0 {
+                continue;
+            }
+            let dst = (((SYNC_PCB_GBA_Y + y) * face.w + SYNC_PCB_GBA_X + x) * 4) as usize;
+            face.rgba[dst..dst + 4].copy_from_slice(&skin.rgba[src..src + 4]);
+        }
+    }
+}
+
+/// Artwork-only GBA stage: the active-core LED window is transparent until runtime lights it;
+/// the fixed cloud-save lens carries its unlit frosted glass colour, with labels baked on top.
 pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     stamp_centered_ink(
@@ -417,7 +455,18 @@ pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
 /// Runtime photographic stage with the active/running GBA-family core rendered inside the retained
 /// left QFP and the shallow-green hardware LEDs illuminated.
 pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
+    stage_face_for_mod(cart, active, None)
+}
+
+/// Runtime photographic stage with optional artwork supplied by the active sync mod. `skin_png`
+/// is that mod's `sync-pcb-gba.png` bytes; absent, malformed or wrong-sized artwork leaves the
+/// built-in LS-SYNC QFP finish in place. Active-core stamping, game name, interior shell dye and
+/// the lit core LED are applied identically whether or not a mod skin was accepted.
+pub fn stage_face_for_mod(cart: &Cart, active: Core, skin_png: Option<&[u8]>) -> CartFace {
     let mut face = stage_face_unlit(cart, active);
+    if let Some(skin) = skin_png.and_then(decode_sync_pcb_gba) {
+        apply_sync_pcb_gba(&mut face, &skin);
+    }
     tint_photographic_shell(
         &mut face,
         crate::shell::shell_for(cart).colour,
