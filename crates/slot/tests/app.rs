@@ -2447,6 +2447,136 @@ fn the_three_core_picker_draws_through_the_swap() {
     let _ = frame(&app);
 }
 
+/// Wire the production bright-emerald GBA picker textures (fake GPU ids) into a test app.
+fn fake_bright_picker_faces(app: &mut App) -> (TexId, Vec<TexId>, TexId) {
+    use slot_ui::gba_picker as gp;
+    fake_picker_faces(app);
+    let base = TexId::from_raw(960);
+    let variants: Vec<TexId> = (0..gp::BRIGHT_TRAY_LAYOUTS.len())
+        .map(|index| TexId::from_raw(970 + index))
+        .collect();
+    let highlight = TexId::from_raw(980);
+    app.set_core_highlight_face(highlight);
+    app.set_core_selection_glow(TexId::from_raw(981));
+    app.set_core_selection_caret(TexId::from_raw(982));
+    app.set_gba_tray_face(base);
+    app.set_gba_tray_variants(variants.clone());
+    (base, variants, highlight)
+}
+
+#[test]
+fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gba_picker as gp;
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    let (base, variants, highlight) = fake_bright_picker_faces(&mut app);
+    let (dx, dy) = gp::offset();
+    let ex_cx = gp::BRIGHT_EXPANSION_CENTER_X + dx;
+    let expected_standby_ring = |bay: usize| -> [f32; 4] {
+        let cy = gp::BRIGHT_BAY_CENTERS_Y[bay] + dy - gp::STANDBY_LIFT;
+        [
+            (ex_cx - gp::BRIGHT_CHIP_HALF_W - 4.0).round(),
+            (cy - gp::BRIGHT_CHIP_HALF_H - 4.0).round(),
+            102.0,
+            78.0,
+        ]
+    };
+    let ring = |out: &[Draw]| -> [f32; 4] {
+        tex_at(out, highlight).expect("focused module has a selection ring").1
+    };
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    let out = frame(&app);
+    assert!(tex_at(&out, variants[0]).is_some(), "default: armGBA upper + gpSP lower");
+    assert!(tex_at(&out, base).is_none(), "live state selects a dedicated variant texture");
+
+    // Focus order is the picker's stable installed order: gpSP (lower), armGBA (upper), U1.
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    near(ring(&frame(&app)), expected_standby_ring(1))
+        .then_some(())
+        .expect("gpSP focus ring must sit on the physically lower bay");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    near(ring(&frame(&app)), expected_standby_ring(0))
+        .then_some(())
+        .expect("armGBA focus ring must sit on the physically upper bay");
+
+    // A confirms armGBA into U1. The outgoing mGBA takes the upper bay armGBA vacated;
+    // the second standby keeps its lower gpSP module instead of duplicating armGBA.
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
+    let out = frame(&app);
+    assert!(tex_at(&out, variants[2]).is_some(), "armGBA active: mGBA upper + gpSP lower");
+    assert!(tex_at(&out, variants[0]).is_none(), "the old baked armGBA board must not linger");
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Armgba);
+    app.update(0.6);
+
+    // Reopen: the panel is the dynamic mGBA/gpSP board, and both bays are reachable.
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    let out = frame(&app);
+    assert!(tex_at(&out, variants[2]).is_some());
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba), "arrows never live-switch");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    near(ring(&frame(&app)), expected_standby_ring(0))
+        .then_some(())
+        .expect("mGBA standby must be focusable in the upper bay that armGBA vacated");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    near(ring(&frame(&app)), expected_standby_ring(1))
+        .then_some(())
+        .expect("gpSP keeps the lower bay");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main), "focus wraps to U1");
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gba_picker as gp;
+    // Standard two-core fixture: mGBA + gpSP, no optional armGBA pack installed.
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    slot_store::write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
+    let mut app = App::boot(d.path());
+    let (_, variants, highlight) = fake_bright_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+    let out = frame(&app);
+    assert!(
+        tex_at(&out, variants[6]).is_some(),
+        "gpSP active with only mGBA installed: lower mGBA module, upper bay empty"
+    );
+    assert!(tex_at(&out, variants[0]).is_none(), "uninstalled armGBA must not be displayed");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let (dx, dy) = gp::offset();
+    let cy = gp::BRIGHT_BAY_CENTERS_Y[1] + dy - gp::STANDBY_LIFT;
+    let expected = [
+        (gp::BRIGHT_EXPANSION_CENTER_X + dx - gp::BRIGHT_CHIP_HALF_W - 4.0).round(),
+        (cy - gp::BRIGHT_CHIP_HALF_H - 4.0).round(),
+        102.0,
+        78.0,
+    ];
+    assert!(near(tex_at(&frame(&app), highlight).expect("standby ring").1, expected));
+    app.apply(Action::GbaDown(Btn::B));
+}
+
 #[test]
 fn the_selected_module_is_lifted_and_marked_while_u1_keeps_running() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);

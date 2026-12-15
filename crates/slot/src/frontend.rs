@@ -1807,6 +1807,11 @@ impl Frontend {
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
         let gba_tray = up(faces.gba_tray).0;
+        let gba_tray_variants: Vec<TexId> = faces
+            .gba_tray_variants
+            .into_iter()
+            .map(|f| up(f).0)
+            .collect();
         let gba_cloud_led_sweep: Vec<TexId> = faces
             .gba_cloud_led_sweep
             .into_iter()
@@ -1961,6 +1966,7 @@ impl Frontend {
         );
         app.set_core_tray_face(tray);
         app.set_gba_tray_face(gba_tray);
+        app.set_gba_tray_variants(gba_tray_variants);
         app.set_gba_cloud_led_faces(gba_cloud_led_sweep, gba_cloud_led_solid);
         app.set_gbc_cloud_led_frames(gbc_cloud_led_sweep);
         app.set_gb_cloud_led_frames(gb_cloud_led_sweep);
@@ -5894,6 +5900,8 @@ struct UiFaces {
     chip_shadow: CartFace,
     tray: UndoFace,
     gba_tray: UndoFace,
+    /// Bright GBA companion board for each reachable standby-bay layout.
+    gba_tray_variants: Vec<UndoFace>,
     /// Cloud-save LED animation: ice-blue moving packet frames + shallow-green solid lens.
     gba_cloud_led_sweep: Vec<UndoFace>,
     gba_cloud_led_solid: UndoFace,
@@ -6089,6 +6097,10 @@ impl UiFaces {
                 let ext = slot_ui::gba_picker::bright_extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
+            gba_tray_variants: slot_ui::gba_picker::bright_extension_face_variants()
+                .into_iter()
+                .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })
+                .collect(),
             gba_cloud_led_sweep: slot_ui::gba_picker::cloud_led_sweep_frames()
                 .into_iter()
                 .map(|f| slot_ui::UndoFace { rgba: f.rgba, w: f.w, h: f.h })

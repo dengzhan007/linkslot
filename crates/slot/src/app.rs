@@ -2533,6 +2533,8 @@ pub struct App {
     core_tray_face: Option<TexId>,
     /// GBA-only bright-emerald companion board; older platforms keep the weathered tray.
     gba_tray_face: Option<TexId>,
+    /// Bright GBA companion-board variants indexed by `gba_picker::BRIGHT_TRAY_LAYOUTS`.
+    gba_tray_variants: Vec<TexId>,
     /// GBC photographic companion board base (empty QFP footprints) + standby module sprites.
     gbc_extension_face: Option<TexId>,
     gbc_standby_chip_faces: Vec<TexId>,
@@ -3717,6 +3719,7 @@ impl App {
             core_lid_face: None,
         core_tray_face: None,
         gba_tray_face: None,
+        gba_tray_variants: Vec::new(),
         gbc_extension_face: None,
         gbc_standby_chip_faces: Vec::new(),
         gbc_highlight_face: None,
@@ -21227,6 +21230,11 @@ impl App {
         self.gba_tray_face = Some(tray);
     }
 
+    /// Bright GBA companion-board textures in `slot_ui::gba_picker::BRIGHT_TRAY_LAYOUTS` order.
+    pub fn set_gba_tray_variants(&mut self, variants: Vec<TexId>) {
+        self.gba_tray_variants = variants;
+    }
+
     pub fn set_gbc_art_faces(
         &mut self,
         extension: TexId,
@@ -22722,10 +22730,19 @@ impl App {
         let u2y = if bright { gp::BRIGHT_U2_CENTER_Y } else { gp::U2_CENTER_Y } + dy;
         let ex_cx = if bright { gp::BRIGHT_EXPANSION_CENTER_X } else { gp::EXPANSION_CENTER_X } + dx;
         let standby = picker.standby();
+        // Bright photo: armGBA keeps the upper bay, gpSP the lower bay, and the outgoing
+        // mGBA fills the bay vacated by the active core. Never infer the bay from the
+        // logical standby index alone: options order and physical placement differ.
+        let bays = gp::bright_bays(picker.active(), standby);
+        let tray_variant = if bright {
+            gp::bright_tray_variant(picker.active(), standby)
+        } else {
+            None
+        };
         let visual_bay_y = |i: usize| -> f32 {
             if bright {
-                // The bright companion photo places armGBA at the top QFP and gpSP at the bottom.
-                let row = if standby.get(i).copied() == Some(Core::Armgba) { 0 } else { 1 };
+                let core = standby.get(i).copied();
+                let row = if core.is_some() && bays.top == core { 0 } else { 1 };
                 gp::BRIGHT_BAY_CENTERS_Y[row]
             } else {
                 gp::BAY_CENTERS_Y[i]
@@ -22793,7 +22810,10 @@ impl App {
             // expansion board is independent: no wire, connector or flex tail to the main board
             if !standby.is_empty() && reveal > 0.001 {
                 let tray_tex = if bright {
-                    self.gba_tray_face.or(self.core_tray_face)
+                    tray_variant
+                        .and_then(|index| self.gba_tray_variants.get(index).copied())
+                        .or(self.gba_tray_face)
+                        .or(self.core_tray_face)
                 } else {
                     self.core_tray_face
                 };
