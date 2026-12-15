@@ -120,7 +120,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "主界面按键", "背景音乐", "平台切换音效"]
+        [
+            "外观与显示",
+            "主界面按键",
+            "背景音乐",
+            "平台切换音效",
+            "切换卡带音效",
+        ]
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),

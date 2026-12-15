@@ -2758,6 +2758,10 @@ pub struct App {
     link: Option<LinkSession>,
     sfx: Option<Sfx>,
     pending_switch_sfx: Option<&'static str>,
+    /// Shelf cartridge-switch tick due this frame.  `Some(None)` plays the
+    /// configured sound; `Some(Some(spec))` auditions a builtin chosen on the
+    /// handheld setting row.
+    pending_cart_sfx: Option<Option<&'static str>>,
     polaroids: Option<Polaroids>,
     pending: Option<(PendingUndo, Millis)>,
     legend_faces: Vec<TexId>,
@@ -2998,6 +3002,7 @@ pub struct App {
     bgm_track_name: Option<String>,
     bgm_track_value: Option<[(TexId, u32, u32); 2]>,
     switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
+    cart_sfx_value: Option<[(TexId, u32, u32); 2]>,
     bgm_list_rows: Vec<String>,
     shelf_sync: ShelfSync,
     sync_faces: SyncFaces,
@@ -3603,6 +3608,7 @@ impl App {
             bgm_track_name: None,
             bgm_track_value: None,
             switch_sfx_value: None,
+            cart_sfx_value: None,
             bgm_list_rows: Vec::new(),
             shelf_sync: ShelfSync::Idle,
             sync_faces: SyncFaces::default(),
@@ -3838,6 +3844,7 @@ impl App {
             link: None,
             sfx: None,
             pending_switch_sfx: None,
+            pending_cart_sfx: None,
             polaroids: None,
             pending: None,
             legend_faces: Vec::new(),
@@ -4992,6 +4999,7 @@ impl App {
         if self.shelf().index == before {
             return;
         }
+        self.pending_cart_sfx = Some(None);
         let Some(letter) = self.selected_stem().map(slot_store::initial) else {
             return;
         };
@@ -7724,7 +7732,10 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
-            QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmNext => None,
+            QuickRow::ShelfBgm
+            | QuickRow::ShelfSwitchSfx
+            | QuickRow::ShelfCartSfx
+            | QuickRow::BgmNext => None,
             QuickRow::BgmEnabled => Some(QuickValue::flag(self.state.bgm_enabled)),
             QuickRow::BgmMode => Some(match self.state.bgm_mode {
                 slot_store::BgmPlayMode::FolderLoop => QuickValue::BgmFolder,
@@ -10797,6 +10808,12 @@ impl App {
         self.pending_switch_sfx.take()
     }
 
+    /// See `pending_cart_sfx`: outer `Some` = a tick is due, inner `Some(spec)`
+    /// auditions that builtin directly (handheld setting switched).
+    pub fn take_cart_switch_sfx(&mut self) -> Option<Option<&'static str>> {
+        self.pending_cart_sfx.take()
+    }
+
     pub fn sfx_generation(&self) -> u64 {
         self.web.as_ref().map_or(0, |w| w.sfx_generation())
     }
@@ -10905,6 +10922,10 @@ impl App {
         self.switch_sfx_value = value;
     }
 
+    pub fn set_cart_sfx_value(&mut self, value: Option<[(TexId, u32, u32); 2]>) {
+        self.cart_sfx_value = value;
+    }
+
     pub fn switch_sfx_display_label(&self) -> String {
         let is_en = matches!(self.language(), Language::EnUs);
         crate::audio::switch_sfx::active_display_name(self.root.as_deref(), is_en)
@@ -10923,6 +10944,33 @@ impl App {
                     .unwrap_or("gba");
                 self.pending_switch_sfx = Some(target);
             }
+        }
+    }
+
+    pub fn cart_sfx_display_label(&self) -> String {
+        let is_en = matches!(self.language(), Language::EnUs);
+        crate::audio::switch_sfx::cart_switch_display_name(self.root.as_deref(), is_en)
+    }
+
+    /// Cycles 轻咔 → 轻扫 → 复古轻点 → 关闭 on the handheld and auditions the
+    /// newly chosen sound immediately (silent when it lands on 关闭).
+    fn cycle_cart_sfx(&mut self, right: bool) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        if let Ok(saved) = crate::audio::switch_sfx::cycle_cart_sfx(root, right) {
+            if let Some(spec) = crate::audio::switch_sfx::cart_sfx_spec(&saved.cart_sfx) {
+                self.pending_cart_sfx = Some(Some(spec));
+            }
+        }
+    }
+
+    /// Queue the shared cartridge-switch tick when a shelf step really moved
+    /// the selection to another cartridge.  Empty / single-cart shelves stay
+    /// silent.
+    fn cart_step_sfx(&mut self, before: usize) {
+        if self.shelf().index != before && !self.shelf().carts.is_empty() {
+            self.pending_cart_sfx = Some(None);
         }
     }
 
@@ -14418,9 +14466,15 @@ impl App {
                 }
                 Action::GbaDown(Btn::Up) => self.jump_letter(-1),
                 Action::GbaDown(Btn::Down) => self.jump_letter(1),
-                Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.shelf_mut().hold_left(now),
+                Action::ShelfLeft | Action::GbaDown(Btn::Left) => {
+                    let before = self.shelf().index;
+                    self.shelf_mut().hold_left(now);
+                    self.cart_step_sfx(before);
+                }
                 Action::ShelfRight | Action::GbaDown(Btn::Right) => {
-                    self.shelf_mut().hold_right(now)
+                    let before = self.shelf().index;
+                    self.shelf_mut().hold_right(now);
+                    self.cart_step_sfx(before);
                 }
                 Action::QuickMenu => self.open_quick_menu(),
                 Action::GbaDown(Btn::A) => self.play_held = Some(now),
@@ -15082,12 +15136,16 @@ impl App {
                 Action::ShelfLeft | Action::GbaDown(Btn::Left)
                     if stage == TransferStage::Shelf =>
                 {
-                    self.shelf_mut().hold_left(now)
+                    let before = self.shelf().index;
+                    self.shelf_mut().hold_left(now);
+                    self.cart_step_sfx(before);
                 }
                 Action::ShelfRight | Action::GbaDown(Btn::Right)
                     if stage == TransferStage::Shelf =>
                 {
-                    self.shelf_mut().hold_right(now)
+                    let before = self.shelf().index;
+                    self.shelf_mut().hold_right(now);
+                    self.cart_step_sfx(before);
                 }
                 Action::GbaDown(Btn::L1) if stage == TransferStage::Shelf => {
                     self.switch_shelf(-1)
@@ -16244,6 +16302,9 @@ impl App {
             }
             QuickRow::ShelfSwitchSfx => {
                 self.cycle_switch_sfx(true);
+            }
+            QuickRow::ShelfCartSfx => {
+                self.cycle_cart_sfx(true);
             }
             QuickRow::CpuPerfAuto => { self.phase = Phase::QuickMenu { row: QuickRow::CpuPerfGba }; }
             QuickRow::CpuPerfGba
@@ -18906,6 +18967,10 @@ impl App {
                 self.cycle_switch_sfx(right);
                 return;
             }
+            QuickRow::ShelfCartSfx => {
+                self.cycle_cart_sfx(right);
+                return;
+            }
             QuickRow::CpuPerfAuto => return,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
@@ -19500,17 +19565,22 @@ impl App {
         let mut touched = false;
         let mut fresh_launch = false;
         let mut back_to_cabinet = false;
+        let mut cart_stepped = false;
         let at = self.shelf_at;
         let arcade_launch = self.arcade_return.is_some();
         let next = match &mut self.phase {
             Phase::Shelf => {
                 if let Some(view) = &mut self.folder_view {
+                    let before = view.shelf.index;
                     view.shelf.tick(now);
                     view.shelf.update(dt);
+                    cart_stepped = view.shelf.index != before;
                 } else {
                     let shelf = &mut self.shelves[at].1;
+                    let before = shelf.index;
                     shelf.tick(now);
                     shelf.update(dt);
+                    cart_stepped = shelf.index != before;
                 }
                 None
             }
@@ -19597,6 +19667,9 @@ impl App {
             }
             _ => None,
         };
+        if cart_stepped {
+            self.pending_cart_sfx = Some(None);
+        }
         if touched {
             self.sfx = Some(match self.phase {
                 Phase::Ejecting { .. } => Sfx::Eject,
@@ -20643,6 +20716,7 @@ impl App {
                     version_value: self.quick_version_faces,
                     bgm_track_value: self.bgm_track_value,
                     switch_sfx_value: self.switch_sfx_value,
+                    cart_sfx_value: self.cart_sfx_value,
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),

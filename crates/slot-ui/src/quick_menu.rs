@@ -303,13 +303,16 @@ pub enum QuickRow {
     Controllers,
     /// 快捷键 → 截图：把整屏存成卡上的 PNG（默认 SELECT+X）。
     ShortcutScreenshot,
+    /// 主界面 → 切换卡带音效：同一卡带架内换卡时公用的提示音，可循环切换
+    /// 轻咔 / 轻扫 / 复古轻点 / 关闭。追加在所有旧行之后，旧序号不变。
+    ShelfCartSfx,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 129] = [
+    pub const ALL: [QuickRow; 130] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -433,6 +436,7 @@ impl QuickRow {
         QuickRow::Bluetooth,
         QuickRow::Controllers,
         QuickRow::ShortcutScreenshot,
+        QuickRow::ShelfCartSfx,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -482,7 +486,13 @@ impl QuickRow {
     /// discriminants, but no page can select them any more.
     pub const THEMES: &[QuickRow] = &[QuickRow::ThemeWarm];
 
-    pub const SHELF: [QuickRow; 4] = [QuickRow::ShelfLook, QuickRow::ShelfKeys, QuickRow::ShelfBgm, QuickRow::ShelfSwitchSfx];
+    pub const SHELF: [QuickRow; 5] = [
+        QuickRow::ShelfLook,
+        QuickRow::ShelfKeys,
+        QuickRow::ShelfBgm,
+        QuickRow::ShelfSwitchSfx,
+        QuickRow::ShelfCartSfx,
+    ];
 
     pub const SHELF_BGM: [QuickRow; 4] = [
         QuickRow::BgmEnabled,
@@ -675,7 +685,7 @@ impl QuickRow {
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
             | QuickRow::GbaMask | QuickRow::MdMask | QuickRow::ArcadeMask
             | QuickRow::NeogeoMask => &QuickRow::MASKS,
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => &QuickRow::SHELF,
+            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::ShelfCartSfx => &QuickRow::SHELF,
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
@@ -813,7 +823,12 @@ impl QuickRow {
     fn menu_icon(self) -> MenuIcon {
         match self {
             QuickRow::FastForward | QuickRow::ShortcutFastForward => MenuIcon::FastForward,
-            QuickRow::FastForwardSound | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmEnabled | QuickRow::BgmVolume => MenuIcon::Speaker,
+            QuickRow::FastForwardSound | QuickRow::ShelfBgm | QuickRow::BgmEnabled | QuickRow::BgmVolume => MenuIcon::Speaker,
+            // The shelf page already spends Speaker on 背景音乐: platform
+            // signatures get the console sound-chip glyph, the shared cart
+            // switch tick gets the cartridge glyph.
+            QuickRow::ShelfSwitchSfx => MenuIcon::Chip,
+            QuickRow::ShelfCartSfx => MenuIcon::Cart,
             QuickRow::BgmMode => MenuIcon::Arrows,
             QuickRow::BgmNext => MenuIcon::Next,
             QuickRow::Screen => MenuIcon::Monitor,
@@ -1004,6 +1019,7 @@ impl QuickRow {
             QuickRow::DpadGuard => "device.quick.label.dpad_guard",
             QuickRow::ShelfBgm => "device.quick.label.shelf_bgm",
             QuickRow::ShelfSwitchSfx => "device.quick.label.shelf_switch_sfx",
+            QuickRow::ShelfCartSfx => "device.quick.label.shelf_cart_sfx",
             QuickRow::BgmEnabled => "device.quick.label.bgm_enabled",
             QuickRow::BgmMode => "device.quick.label.bgm_mode",
             QuickRow::BgmVolume => "device.quick.label.bgm_volume",
@@ -1168,7 +1184,7 @@ impl QuickRow {
             | QuickRow::GbPalettes => Some(QuickRow::DisplayEffects),
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
             | QuickRow::GbaMask | QuickRow::MdMask => Some(QuickRow::Masks),
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => Some(QuickRow::Shelf),
+            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::ShelfCartSfx => Some(QuickRow::Shelf),
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
@@ -1372,6 +1388,7 @@ impl QuickRow {
                     | QuickRow::GbaBiosIntro
                     | QuickRow::DpadGuard
                     | QuickRow::ShelfSwitchSfx
+                    | QuickRow::ShelfCartSfx
                     | QuickRow::BgmEnabled
                     | QuickRow::BgmMode
                     | QuickRow::BgmVolume
@@ -2088,6 +2105,7 @@ pub struct QuickMenu<'a> {
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     pub bgm_track_value: Option<[(TexId, u32, u32); 2]>,
     pub switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
+    pub cart_sfx_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
     /// indexed by `QuickRow::index()`.
     pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
@@ -2187,6 +2205,7 @@ impl QuickMenu<'_> {
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::BgmNext => self.bgm_track_value.map(|v| v[state]),
                 QuickRow::ShelfSwitchSfx => self.switch_sfx_value.map(|v| v[state]),
+                QuickRow::ShelfCartSfx => self.cart_sfx_value.map(|v| v[state]),
                 QuickRow::ControlUp
                 | QuickRow::ControlDown
                 | QuickRow::ControlLeft

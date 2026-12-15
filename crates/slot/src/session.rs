@@ -445,13 +445,34 @@ impl Session {
         if !self.switch_sfx_cfg.enabled {
             return;
         }
+        let spec = crate::audio::switch_sfx::resolve_spec(&self.switch_sfx_cfg, None, target);
+        self.mix_switch_sound(&spec);
+    }
+
+    /// Plays the shared cartridge-switch tick.  `preview` carries the builtin
+    /// spec chosen on the handheld so the audition is immediate; ordinary shelf
+    /// steps use the persisted `cart_sfx` choice (or stay silent when `off`).
+    pub fn play_cart_switch_sfx(&mut self, preview: Option<&'static str>) {
+        self.reload_switch_sfx_if_needed();
+        let spec = match preview {
+            Some(spec) => spec.to_string(),
+            None => match crate::audio::switch_sfx::cart_sfx_spec(&self.switch_sfx_cfg.cart_sfx) {
+                Some(spec) => spec.to_string(),
+                None => return,
+            },
+        };
+        self.mix_switch_sound(&spec);
+    }
+
+    /// Mixes one platform-switch / cartridge-switch spec over the running BGM
+    /// (same cache and volume for both families of switch sounds).
+    fn mix_switch_sound(&mut self, spec: &str) {
+        if spec.is_empty() || spec == "none" {
+            return;
+        }
         let ring = self.sink.ring();
         let rate = ring.sample_rate();
         if rate == 0 {
-            return;
-        }
-        let spec = crate::audio::switch_sfx::resolve_spec(&self.switch_sfx_cfg, None, target);
-        if spec == "none" {
             return;
         }
         let cache_key = format!("{spec}@{rate}");
@@ -1886,6 +1907,9 @@ impl Session {
         }
         if let Some(target) = self.app.take_switch_sfx() {
             self.play_switch_sfx(target);
+        }
+        if let Some(preview) = self.app.take_cart_switch_sfx() {
+            self.play_cart_switch_sfx(preview);
         }
         self.sync_link();
         self.sync_core();

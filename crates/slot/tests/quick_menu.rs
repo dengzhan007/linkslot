@@ -2254,3 +2254,122 @@ fn cpu_perf_x_resets_current_platform_and_y_resets_all() {
     assert_eq!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
     assert_eq!(a.quick_value(QuickRow::CpuPerfGba).unwrap(), gba_default);
 }
+
+#[test]
+fn moving_between_cartridges_queues_the_shared_cart_sfx() {
+    let d = tmp_root_with_carts(&["Alpha", "Beta", "Gamma"]);
+    let mut a = common::boot(d.path());
+    assert_eq!(a.selected_stem(), Some("Alpha"));
+    assert!(a.take_cart_switch_sfx().is_none(), "boot is silent");
+
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(
+        a.take_cart_switch_sfx(),
+        Some(None),
+        "GBA A → GBA B queues the configured shared cart sound"
+    );
+
+    a.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(a.selected_stem(), Some("Alpha"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None), "B → A plays it too");
+
+    // Jumping by initial (Down = next letter) changes the selected cart as well.
+    a.apply(Action::GbaDown(Btn::Down));
+    assert_ne!(a.selected_stem(), Some("Alpha"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None));
+
+    // Switching to another rack is the platform-switch effect, not the cart tick.
+    a.take_switch_sfx();
+    a.apply(Action::GbaDown(Btn::R1));
+    assert_eq!(a.take_cart_switch_sfx(), None, "changing rack must not tick");
+}
+
+#[test]
+fn a_single_cart_shelf_does_not_tick_when_it_cannot_move() {
+    let d = tmp_root_with_carts(&["Solo"]);
+    let mut a = common::boot(d.path());
+    assert_eq!(a.selected_stem(), Some("Solo"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+    a.apply(Action::GbaDown(Btn::Right));
+    a.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(a.selected_stem(), Some("Solo"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+}
+
+#[test]
+fn holding_a_direction_ticks_once_per_cart_the_repeat_moves_to() {
+    let d = tmp_root_with_carts(&["Alpha", "Beta", "Gamma", "Delta"]);
+    let mut a = common::boot(d.path());
+    a.apply_at(Action::GbaDown(Btn::Right), 1_000);
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None), "the first step ticks");
+
+    // No repeat before REPEAT_DELAY_MS (400 ms): no new sound, same cart.
+    a.tick_ms(1_300);
+    a.update(1.0 / 60.0);
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+
+    // Once the hold repeats and the shelf advances, one tick is queued.
+    a.tick_ms(1_400);
+    a.update(1.0 / 60.0);
+    // Shelves are sorted by name: Alpha, Beta, Delta, Gamma.
+    assert_eq!(a.selected_stem(), Some("Delta"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None));
+
+    // Releasing stops the repeat: no tick while the same cart stays selected.
+    a.apply_at(Action::GbaUp(Btn::Right), 1_420);
+    a.tick_ms(2_000);
+    a.update(1.0 / 60.0);
+    assert_eq!(a.selected_stem(), Some("Delta"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+}
+
+#[test]
+fn cart_switch_sfx_row_cycles_and_auditions_all_three_on_the_handheld() {
+    let (d, mut a, _clock) = on_carousel();
+    let before = slot::audio::switch_sfx::read_config(d.path());
+    assert!(before.enabled);
+    assert_eq!(before.active_profile_id, "platform");
+    assert_eq!(before.cart_sfx, "cart_tick");
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+
+    open_at(&mut a, QuickRow::ShelfCartSfx);
+    assert_eq!(a.quick_menu(), Some(QuickRow::ShelfCartSfx));
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "轻扫");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_slide")));
+    assert_eq!(
+        slot::audio::switch_sfx::read_config(d.path()).cart_sfx,
+        "cart_slide"
+    );
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "复古轻点");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_blip")));
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "关闭");
+    assert_eq!(a.take_cart_switch_sfx(), None, "关闭 is silent");
+    assert_eq!(slot::audio::switch_sfx::read_config(d.path()).cart_sfx, "off");
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_tick")));
+
+    press(&mut a, Btn::Left);
+    assert_eq!(a.cart_sfx_display_label(), "关闭");
+    assert_eq!(a.take_cart_switch_sfx(), None);
+
+    // A cycles forward just like Right.
+    press(&mut a, Btn::A);
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_tick")));
+
+    let after = slot::audio::switch_sfx::read_config(d.path());
+    assert!(after.enabled, "the platform-switch master switch stays untouched");
+    assert_eq!(after.active_profile_id, "platform");
+    assert_eq!(after.volume, before.volume);
+}

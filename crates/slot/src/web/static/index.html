@@ -889,6 +889,19 @@
           <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
         </div>
         <div class="field">
+          <label for="webSfxCartSound">切换卡带音效</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxCartSound">
+              <option value="cart_tick">轻咔 · 卡带触点（50 ms）</option>
+              <option value="cart_slide">轻扫 · 滑入下一槽（102 ms）</option>
+              <option value="cart_blip">复古轻点 · C6→G6 双音（70 ms）</option>
+              <option value="off">关闭</option>
+            </select>
+            <button class="btn" type="button" id="webSfxCartPlayBtn">▶ 试听</button>
+          </div>
+          <p class="hint">同一卡带架内换卡时共用的提示音，全机种通用；与平台切换音效互相独立，共用上方「切换音效音量」。保存后掌机即时生效，也可在掌机「设置 → 主界面 → 切换卡带音效」切换。</p>
+        </div>
+        <div class="field">
           <label for="webSfxProfile">当前音效方案</label>
           <div class="sfx-profile-row">
             <select id="webSfxProfile"></select>

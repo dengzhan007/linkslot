@@ -293,6 +293,8 @@ pub struct Frontend {
     bgm_track_value_shown: Option<String>,
     switch_sfx_value_tex: Option<[(TexId, u32, u32); 2]>,
     switch_sfx_value_shown: Option<String>,
+    cart_sfx_value_tex: Option<[(TexId, u32, u32); 2]>,
+    cart_sfx_value_shown: Option<String>,
     bgm_marquee_faces: Option<[slot_ui::UndoFace; 2]>,
     bgm_marquee_since: std::time::Instant,
     bgm_marquee_shift: usize,
@@ -576,6 +578,8 @@ impl Frontend {
             bgm_track_value_shown: None,
             switch_sfx_value_tex: None,
             switch_sfx_value_shown: None,
+            cart_sfx_value_tex: None,
+            cart_sfx_value_shown: None,
             bgm_marquee_faces: None,
             bgm_marquee_since: std::time::Instant::now(),
             bgm_marquee_shift: usize::MAX,
@@ -3466,6 +3470,21 @@ impl Frontend {
                     self.switch_sfx_value_tex = Some(pair);
                     self.session.app_mut().set_switch_sfx_value(Some(pair));
                     self.switch_sfx_value_shown = Some(sfx_label);
+                }
+                let cart_label = self.session.app().cart_sfx_display_label();
+                if self.cart_sfx_value_shown.as_deref() != Some(cart_label.as_str()) {
+                    if let Some(old) = self.cart_sfx_value_tex.take() {
+                        compositor.delete_texture(old[0].0);
+                        compositor.delete_texture(old[1].0);
+                    }
+                    let f0 = quick_value_face(&cart_label, false);
+                    let f1 = quick_value_face(&cart_label, true);
+                    let t0 = compositor.create_texture(f0.w, f0.h, &f0.rgba);
+                    let t1 = compositor.create_texture(f1.w, f1.h, &f1.rgba);
+                    let pair = [(t0, f0.w, f0.h), (t1, f1.w, f1.h)];
+                    self.cart_sfx_value_tex = Some(pair);
+                    self.session.app_mut().set_cart_sfx_value(Some(pair));
+                    self.cart_sfx_value_shown = Some(cart_label);
                 }
             }
             if on_bgm_page {

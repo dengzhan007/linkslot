@@ -13092,6 +13092,12 @@
     var vol = Number(cfg.volume || 75);
     if ($('webSfxVolume')) $('webSfxVolume').value = String(vol);
     if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = vol + '%';
+    var cartSel = $('webSfxCartSound');
+    if (cartSel) {
+      var cartSound = cfg.cart_sfx || 'cart_tick';
+      cartSel.value = cartSound;
+      if (cartSel.value !== cartSound) cartSel.value = 'cart_tick';
+    }
 
     var sel = $('webSfxProfile');
     if (sel) {
@@ -13294,6 +13300,22 @@
         var v = Number($('webSfxVolume').value || 75);
         if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = v + '%';
         if (switchSfxState.config) switchSfxState.config.volume = v;
+      });
+    }
+    if ($('webSfxCartSound')) {
+      $('webSfxCartSound').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.cart_sfx = $('webSfxCartSound').value || 'cart_tick';
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已选择卡带音效，点击「保存音效设置」生效';
+      });
+    }
+    if ($('webSfxCartPlayBtn')) {
+      $('webSfxCartPlayBtn').addEventListener('click', function () {
+        var key = $('webSfxCartSound') ? $('webSfxCartSound').value : 'cart_tick';
+        var spec = key === 'cart_slide' ? 'builtin:cart_slide'
+          : key === 'cart_blip' ? 'builtin:cart_blip'
+          : key === 'cart_tick' ? 'builtin:cart_tick' : 'none';
+        sfxPlayPreview(spec);
       });
     }
     if ($('webSfxProfile')) {
