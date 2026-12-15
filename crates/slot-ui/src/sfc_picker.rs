@@ -58,6 +58,26 @@ pub const BAY_CENTERS_Y: [f32; 2] = [206.3, 275.0];
 pub const STANDBY_LIFT: f32 = 2.4;
 pub const STANDBY_REST_ALPHA: f32 = 0.86;
 
+/// Actual photographed QFP body centre after the 291×235 `chip_*.png` overlay is scaled to
+/// `CHIP_W × CHIP_H` at `U1_CENTER_X/Y`. The dark moulded body spans texels x=31..234,
+/// y=17..219 inside that overlay, so selection chrome must follow the body, not the image centre.
+pub const CORE_CENTER_X: f32 = U1_CENTER_X + (132.5 / 291.0 - 0.5) * CHIP_W;
+pub const CORE_CENTER_Y: f32 = U1_CENTER_Y + (118.0 / 235.0 - 0.5) * CHIP_H;
+/// Shared GBC white rounded brackets and white caret. The main QFP is larger than GBC's,
+/// so its native white bracket texture is scaled uniformly; the companion QFP uses the same
+/// footprint as a GBC standby module. No SFC-only mint rim, underglow or caret is generated.
+pub const WHITE_FRAME_MAIN_W: f32 = 104.0;
+pub const WHITE_FRAME_MAIN_H: f32 =
+    WHITE_FRAME_MAIN_W * crate::gbc_picker::CORE_FRAME_H / crate::gbc_picker::CORE_FRAME_W;
+pub const WHITE_FRAME_STANDBY_W: f32 = 80.0;
+pub const WHITE_FRAME_STANDBY_H: f32 =
+    WHITE_FRAME_STANDBY_W * crate::gbc_picker::CORE_FRAME_H / crate::gbc_picker::CORE_FRAME_W;
+pub const WHITE_CARET_W: f32 = crate::gbc_picker::CARET_W;
+pub const WHITE_CARET_H: f32 = crate::gbc_picker::CARET_H;
+/// Rest-space top of the white caret relative to the frame texture's top edge (GBC geometry).
+pub const WHITE_CARET_TOP_OFFSET: f32 =
+    crate::gbc_picker::CORE_FRAME_PAD - crate::gbc_picker::CORE_STROKE * 0.4 - WHITE_CARET_H;
+
 /// Exact upstream neutral inks, shared with GBA v4.
 pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
 pub const SOCKET_INK: [u8; 3] = crate::gba_picker::SOCKET_INK;

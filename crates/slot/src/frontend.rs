@@ -5929,7 +5929,7 @@ struct UiFaces {
     fc_tray: UndoFace,
     tray_label: UndoFace,
     core_highlight: CartFace,
-    /// FC thin double-mint rim sized for the large active DIP.
+    /// FC wide GBC-style white bracket frame sized for the large active DIP.
     fc_highlight: CartFace,
     core_selection_glow: CartFace,
     core_selection_caret: CartFace,

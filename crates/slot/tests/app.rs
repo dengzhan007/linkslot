@@ -2364,11 +2364,15 @@ fn gbc_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offset
 }
 
 fn install_armgba(root: &Path) {
-    let core_dir = root.join(slot::root::SYSTEM_CORES).join("armgba");
+    install_core(root, "armgba");
+}
+
+fn install_core(root: &Path, name: &str) {
+    let core_dir = root.join(slot::root::SYSTEM_CORES).join(name);
     std::fs::create_dir_all(&core_dir).unwrap();
     std::fs::write(
         core_dir.join(format!(
-            "armgba_libretro.{}",
+            "{name}_libretro.{}",
             std::env::consts::DLL_EXTENSION
         )),
         b"",
@@ -2629,6 +2633,151 @@ fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active(
     assert!(turned_at(&out, f.white_caret).is_some(), "standby uses the rotated white caret");
     assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
     assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn sfc_picker_uses_gbc_white_brackets_and_caret_on_main_and_standby() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::sfc_picker as sp;
+    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+    install_core(d.path(), "supafaust");
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    // Distinct legacy textures must never be drawn by the SFC photographic picker.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes]);
+    let out = frame(&app);
+    let (dx, dy) = sp::offset();
+    let expected_main = [
+        sp::CORE_CENTER_X + dx - sp::WHITE_FRAME_MAIN_W / 2.0,
+        sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0,
+        sp::WHITE_FRAME_MAIN_W,
+        sp::WHITE_FRAME_MAIN_H,
+    ];
+    let (_, main_frame) = tex_at(&out, white_frame).expect("GBC white frame on focused SFC main QFP");
+    assert!(near(main_frame, expected_main), "main frame {main_frame:?} vs {expected_main:?}");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above SFC main QFP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Snes));
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let ex_cx = sp::EXPANSION_CENTER_X + dx;
+    let cy = sp::BAY_CENTERS_Y[0] + dy - sp::STANDBY_LIFT;
+    let expected_standby = [
+        (ex_cx - sp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+        (cy - sp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+        sp::WHITE_FRAME_STANDBY_W,
+        sp::WHITE_FRAME_STANDBY_H,
+    ];
+    let (_, standby_frame) =
+        tex_at(&out, white_frame).expect("GBC white frame on focused SFC standby QFP");
+    assert!(
+        near(standby_frame, expected_standby),
+        "standby frame {standby_frame:?} vs {expected_standby:?}"
+    );
+    let (_, _, turn) = turned_at(&out, white_caret).expect("standby uses the rotated white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, white_caret).is_none(), "main downward caret must not remain on standby focus");
+    assert!(tex_at(&out, legacy_ring).is_none() && tex_at(&out, legacy_glow).is_none());
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn fc_picker_uses_white_gbc_brackets_and_caret_on_dip_and_standby_qfp() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::fc_picker as fp;
+    let d = common::tmp_root_with_carts(&[]);
+    let fc_dir = d.path().join("Games/FC");
+    std::fs::create_dir_all(&fc_dir).unwrap();
+    std::fs::write(fc_dir.join("MATCHA.nes"), vec![0u8; 0x200]).unwrap();
+    std::fs::write(fc_dir.join("SECOND.nes"), vec![0u8; 0x200]).unwrap();
+    install_core(d.path(), "nestopia");
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    let fc_frame = TexId::from_raw(986);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    app.set_fc_highlight_face(fc_frame);
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Nes));
+    assert_eq!(app.core_picker_standby(), vec![Core::Nestopia]);
+    let out = frame(&app);
+    let (dx, dy) = fp::offset();
+    let expected_main = [
+        fp::CORE_CX + dx - fp::FOCUS_W / 2.0,
+        fp::CORE_CY + dy - fp::FOCUS_H / 2.0,
+        fp::FOCUS_W,
+        fp::FOCUS_H,
+    ];
+    let (_, main_frame) = tex_at(&out, fc_frame).expect("white FC bracket texture on focused DIP");
+    assert!(
+        near(main_frame, expected_main),
+        "main frame {main_frame:?} vs {expected_main:?}"
+    );
+    assert!(tex_at(&out, white_frame).is_none(), "standby GBC frame must not appear on main focus");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above FC DIP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old double mint rim must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Nestopia));
+    assert_eq!(app.core_picker_active(), Some(Core::Nes));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
+    let expected_standby = [
+        (fp::STANDBY_CX + dx - fp::STANDBY_FRAME_W / 2.0).round(),
+        (cy - fp::STANDBY_FRAME_H / 2.0).round(),
+        fp::STANDBY_FRAME_W,
+        fp::STANDBY_FRAME_H,
+    ];
+    let (_, standby_frame) =
+        tex_at(&out, white_frame).expect("native GBC white frame around focused FC standby QFP");
+    assert!(
+        near(standby_frame, expected_standby),
+        "standby frame {standby_frame:?} vs {expected_standby:?}"
+    );
+    assert!(tex_at(&out, fc_frame).is_none(), "wide DIP frame must not remain on standby focus");
+    let (_, _, turn) = turned_at(&out, white_caret).expect("standby uses rotated white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none() && tex_at(&out, legacy_glow).is_none());
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main), "single standby wraps to U1");
+    assert!(tex_at(&frame(&app), fc_frame).is_some());
     app.apply(Action::GbaDown(Btn::B));
 }
 

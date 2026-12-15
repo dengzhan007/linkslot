@@ -23869,34 +23869,6 @@ impl App {
             // GBA-family cloud-sync activity: an ice-blue packet sweeps across the real GBA
             // cloud-save lens while Y is held, then fades on release.
             self.draw_sfc_cloud_led_overlay(stage_draw, out);
-            // Mint selection underglow behind only the focused module.
-            if let Some(glow) = self.core_selection_glow {
-                match picker.gba_focus() {
-                    Some(GbaFocus::Main) => {
-                        let [x, y, w, h] = attach(u1x - 50.0, u1y - 38.0, 100.0, 76.0);
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex: glow,
-                            alpha: lift * 0.54,
-                        });
-                    }
-                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = sp::BAY_CENTERS_Y[i] + dy - sp::STANDBY_LIFT;
-                        out.push(Draw::Tex {
-                            x: (ex_cx - 50.0 + ext_slide).round(),
-                            y: (cy - 38.0).round(),
-                            w: 100.0,
-                            h: 76.0,
-                            tex: glow,
-                            alpha: lift * reveal * 0.58,
-                        });
-                    }
-                    _ => {}
-                }
-            }
             if let Some(row) = self.core_chip_faces.get(Platform::Sfc.index()) {
                 // U1: sole active/running SFC core module.
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -23918,26 +23890,34 @@ impl App {
                 // U2 GBA cloud-save QFP and standby QFPs are baked into their photographic plates.
             }
             // Reserved empty bay is part of the baked photographic companion plate.
-            // Focus cues: same neutral-mint rim, soft underglow and direction caret as GBA.
-            if let Some(highlight) = self.core_highlight_face {
+            // Selection cue: the exact GB/GBC white rounded brackets and white caret, centred on
+            // the actual photographed QFP body (not the legacy overlay rectangle). Standby uses
+            // the native GBC standby-bracket footprint and a right-pointing turned caret.
+            if let Some(frame) = self.gbc_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
                         let [x, y, w, h] = attach(
-                            u1x - sp::CHIP_W / 2.0 - 8.0,
-                            u1y - sp::CHIP_H / 2.0 - 8.0,
-                            75.0,
-                            57.0,
+                            sp::CORE_CENTER_X + dx - sp::WHITE_FRAME_MAIN_W / 2.0,
+                            sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0,
+                            sp::WHITE_FRAME_MAIN_W,
+                            sp::WHITE_FRAME_MAIN_H,
                         );
                         out.push(Draw::Tex {
                             x,
                             y,
                             w,
                             h,
-                            tex: highlight,
-                            alpha: lift * 0.96,
+                            tex: frame,
+                            alpha: lift * 0.98,
                         });
-                        if let Some(caret) = self.core_selection_caret {
-                            let [x, y, w, h] = attach(u1x - 7.0, u1y - 30.2, 14.0, 8.75);
+                        if let Some(caret) = self.gbc_caret_face {
+                            let [x, y, w, h] = attach(
+                                sp::CORE_CENTER_X + dx - sp::WHITE_CARET_W / 2.0,
+                                sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0
+                                    + sp::WHITE_CARET_TOP_OFFSET,
+                                sp::WHITE_CARET_W,
+                                sp::WHITE_CARET_H,
+                            );
                             out.push(Draw::Tex {
                                 x,
                                 y,
@@ -23950,20 +23930,25 @@ impl App {
                     }
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = sp::BAY_CENTERS_Y[i] + dy - sp::STANDBY_LIFT;
+                        let frame_x = ex_cx - sp::WHITE_FRAME_STANDBY_W / 2.0 + ext_slide;
+                        let frame_y = cy - sp::WHITE_FRAME_STANDBY_H / 2.0;
                         out.push(Draw::Tex {
-                            x: (ex_cx - sp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
-                            y: (cy - sp::CHIP_H / 2.0 - 8.0).round(),
-                            w: 75.0,
-                            h: 57.0,
-                            tex: highlight,
+                            x: frame_x.round(),
+                            y: frame_y.round(),
+                            w: sp::WHITE_FRAME_STANDBY_W,
+                            h: sp::WHITE_FRAME_STANDBY_H,
+                            tex: frame,
                             alpha: lift * reveal * 0.96,
                         });
-                        if let Some(caret) = self.core_selection_caret {
-                            let (cw, ch) = (14.0, 8.75);
-                            let centre_x = ex_cx - 36.1;
+                        if let Some(caret) = self.gbc_caret_face {
+                            let cw = sp::WHITE_CARET_W;
+                            let ch = sp::WHITE_CARET_H;
+                            let centre_x =
+                                frame_x + sp::WHITE_FRAME_STANDBY_W + ch * 0.7;
+                            let centre_y = cy;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0 + ext_slide).round(),
-                                y: (cy - ch / 2.0).round(),
+                                x: (centre_x - cw / 2.0).round(),
+                                y: (centre_y - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
                                 tex: caret,
@@ -24487,42 +24472,6 @@ impl App {
                 }
             }
 
-            // Mint underglow first: focused large DIP on the cartridge, or the standby chip on the companion.
-            if let Some(glow) = self.core_selection_glow {
-                match focus {
-                    Some(GbaFocus::Main) => {
-                        let (gw, gh) = (222.0, 132.0);
-                        let [x, y, w, h] = attach(
-                            fp::CORE_CX + dx - gw / 2.0,
-                            fp::CORE_CY + dy - gh / 2.0,
-                            gw,
-                            gh,
-                        );
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex: glow,
-                            alpha: lift * 0.56,
-                        });
-                    }
-                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
-                        let (gw, gh) = (94.0, 72.0);
-                        out.push(Draw::Tex {
-                            x: (fp::STANDBY_CX + dx - gw / 2.0 + ext_slide).round(),
-                            y: (cy - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
-                            tex: glow,
-                            alpha: lift * reveal * 0.60,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-
             // Dynamic neutral ink labels over the baked packages.
             if let Some(row) = self.core_chip_faces.get(Platform::Fc.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24571,63 +24520,66 @@ impl App {
                 }
             }
 
-            // Focus cues: the approved thin double-mint rim hugging the large active DIP; the
-            // optional standby chip uses the existing shared compact rim. Both get the direction caret.
-            match focus {
-                Some(GbaFocus::Main) => {
-                    if let Some(tex) = self.fc_highlight_face {
-                        let [x, y, w, h] = attach(
-                            fp::CORE_CX + dx - fp::FOCUS_W / 2.0,
-                            fp::CORE_CY + dy - fp::FOCUS_H / 2.0,
-                            fp::FOCUS_W,
-                            fp::FOCUS_H,
-                        );
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex,
-                            alpha: lift,
-                        });
-                    }
-                    if let Some(caret) = self.core_selection_caret {
-                        let [x, y, w, h] = attach(
-                            fp::CORE_CX + dx - 7.0,
-                            fp::CORE_CY + dy - fp::CORE_HALF_H - 8.5,
-                            14.0,
-                            8.75,
-                        );
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex: caret,
-                            alpha: lift,
-                        });
-                    }
+            // Selection cue: the same white GBC rounded brackets and white caret used by
+            // GB/GBC/GBA. The wide active FC DIP gets a proportioned bracket texture; the
+            // optional companion QFP uses the native GBC standby frame with a turned caret.
+            // No FC-only mint rim, teal caret or underglow is drawn.
+            if focus == Some(GbaFocus::Main) {
+                if let Some(frame) = self.fc_highlight_face {
+                    let [x, y, w, h] = attach(
+                        fp::CORE_CX + dx - fp::FOCUS_W / 2.0,
+                        fp::CORE_CY + dy - fp::FOCUS_H / 2.0,
+                        fp::FOCUS_W,
+                        fp::FOCUS_H,
+                    );
+                    out.push(Draw::Tex {
+                        x,
+                        y,
+                        w,
+                        h,
+                        tex: frame,
+                        alpha: lift * 0.98,
+                    });
                 }
-                Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                    if let Some(highlight) = self.core_highlight_face {
-                        let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
-                        let (hw, hh) = (68.0, 50.0);
+                if let Some(caret) = self.gbc_caret_face {
+                    let [x, y, w, h] = attach(
+                        fp::CORE_CX + dx - fp::WHITE_CARET_W / 2.0,
+                        fp::CORE_CY + dy - fp::FOCUS_H / 2.0 + fp::WHITE_CARET_TOP_OFFSET,
+                        fp::WHITE_CARET_W,
+                        fp::WHITE_CARET_H,
+                    );
+                    out.push(Draw::Tex {
+                        x,
+                        y,
+                        w,
+                        h,
+                        tex: caret,
+                        alpha: lift,
+                    });
+                }
+            } else if let Some(GbaFocus::Standby(i)) = focus {
+                if i < standby.len() {
+                    let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
+                    let frame_x = fp::STANDBY_CX + dx - fp::STANDBY_FRAME_W / 2.0 + ext_slide;
+                    let frame_y = cy - fp::STANDBY_FRAME_H / 2.0;
+                    if let Some(frame) = self.gbc_highlight_face {
                         out.push(Draw::Tex {
-                            x: (fp::STANDBY_CX + dx - hw / 2.0 + ext_slide).round(),
-                            y: (cy - hh / 2.0).round(),
-                            w: hw,
-                            h: hh,
-                            tex: highlight,
+                            x: frame_x.round(),
+                            y: frame_y.round(),
+                            w: fp::STANDBY_FRAME_W,
+                            h: fp::STANDBY_FRAME_H,
+                            tex: frame,
                             alpha: lift * reveal * 0.96,
                         });
                     }
-                    if let Some(caret) = self.core_selection_caret {
-                        let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
-                        let (cw, ch) = (14.0, 8.75);
-                        let centre_x = fp::STANDBY_CX - fp::STANDBY_W / 2.0 - 5.7;
+                    if let Some(caret) = self.gbc_caret_face {
+                        let cw = fp::WHITE_CARET_W;
+                        let ch = fp::WHITE_CARET_H;
+                        let centre_x = frame_x + fp::STANDBY_FRAME_W + ch * 0.7;
+                        let centre_y = cy;
                         out.push(Draw::Turned {
-                            x: (dx + centre_x - cw / 2.0 + ext_slide).round(),
-                            y: (cy - ch / 2.0).round(),
+                            x: (centre_x - cw / 2.0).round(),
+                            y: (centre_y - ch / 2.0).round(),
                             w: cw,
                             h: ch,
                             tex: caret,
@@ -24636,7 +24588,6 @@ impl App {
                         });
                     }
                 }
-                _ => {}
             }
         }
 

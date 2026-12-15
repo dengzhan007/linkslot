@@ -585,6 +585,66 @@ pub fn selection_frame_face() -> CartFace {
     CartFace { rgba, w, h }
 }
 
+/// GBC-style white rounded corner brackets rendered for another package shape.
+///
+/// `box_w` / `box_h` are the logical extents of the white bracket path itself. The same
+/// 3 px soft-shadow margin, white ink, round caps/joins, arm length and corner radius
+/// language as [`selection_frame_face`] are kept, so wide packages (FC's large DIP) get
+/// crisp brackets instead of a distorted portrait texture. The result is rasterised at
+/// roughly 3× logical density.
+pub fn selection_frame_face_for(box_w: f32, box_h: f32, stroke: f32) -> CartFace {
+    const PAD: f32 = 3.0;
+    let frame_w = box_w + PAD * 2.0;
+    let frame_h = box_h + PAD * 2.0;
+    let w = (box_w * 3.0).round().max(16.0) as u32;
+    let h = (w as f32 * frame_h / frame_w).round().max(1.0) as u32;
+    let l = box_w.min(box_h) * 0.30;
+    let r = (l * 0.42).min(stroke * 1.72);
+    let (x0, y0, x1, y1) = (0.0_f32, 0.0_f32, box_w, box_h);
+    let corner = |cx: f32, cy: f32, dx: f32, dy: f32| {
+        format!(
+            "M {} {} L {} {} Q {} {} {} {} L {} {}",
+            cx + dx * l,
+            cy,
+            cx + dx * r,
+            cy,
+            cx,
+            cy,
+            cx,
+            cy + dy * r,
+            cx,
+            cy + dy * l
+        )
+    };
+    let path = [
+        corner(x0, y0, 1.0, 1.0),
+        corner(x1, y0, -1.0, 1.0),
+        corner(x0, y1, 1.0, -1.0),
+        corner(x1, y1, -1.0, -1.0),
+    ]
+    .join(" ");
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\">\
+         <path d=\"{}\" fill=\"none\" stroke=\"#000\" stroke-opacity=\".42\" stroke-width=\"{}\" \
+           stroke-linecap=\"round\" stroke-linejoin=\"round\" transform=\"translate(0 .7)\"/>\
+         <path d=\"{}\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".97\" stroke-width=\"{}\" \
+           stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
+         </svg>",
+        -PAD,
+        -PAD,
+        frame_w,
+        frame_h,
+        w,
+        h,
+        path,
+        stroke + 2.2,
+        path,
+        stroke
+    );
+    let rgba = art::render_svg(&svg, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+    CartFace { rgba, w, h }
+}
+
 /// White downward selection caret sitting above the brackets (same ink as the frame).
 pub fn selection_caret_face() -> CartFace {
     let w = 40u32;

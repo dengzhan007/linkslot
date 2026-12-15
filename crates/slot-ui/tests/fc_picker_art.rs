@@ -84,22 +84,32 @@ fn active_core_and_cloud_sync_labels_are_neutral_and_case_preserving() {
 }
 
 #[test]
-fn focus_rim_is_thin_transparent_ice_mint_with_no_dark_fill_over_the_dip() {
+fn focus_frame_is_the_shared_gbc_white_brackets_with_transparent_centre() {
     let face = fc_picker::highlight_face();
     assert_eq!((face.w, face.h), (fc_picker::FOCUS_TEX_W, fc_picker::FOCUS_TEX_H));
-    // centre of the face lies inside the DIP body and must stay transparent
+    assert_eq!((face.w, face.h), (504, 232), "wide DIP brackets are rasterised at 3× density");
+    // Centre of the DIP lies inside the bracket frame and stays completely transparent.
     let centre = (((face.h / 2) * face.w + face.w / 2) * 4) as usize;
     assert_eq!(face.rgba[centre + 3], 0);
-    // there are both soft teal and bright ice-mint rim pixels, and no dark ink fill
-    let mut teal = 0;
-    let mut ice = 0;
+    // Top-centre is the deliberate gap between the two upper corner brackets.
+    let gap = (((face.h / 2) * face.w + face.w / 2) * 4) as usize;
+    assert_eq!(face.rgba[gap + 3], 0);
+    let mut white = 0;
+    let mut shadow = 0;
     for p in face.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
-        assert!(p[1] > 180, "rim must be light mint, not dark");
-        if p[0] == 210 {
-            ice += 1;
-        } else {
-            teal += 1;
+        let spread = p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap();
+        assert!(spread <= 3, "GBC chrome is neutral white/black only, got {p:?}");
+        if p[3] > 200 && p[0] > 220 {
+            white += 1;
+        } else if p[0] < 40 && p[3] < 170 {
+            shadow += 1;
         }
     }
-    assert!(teal > 100 && ice > 100, "both thin rim bands must be present");
+    assert!(white > 800, "solid white bracket ink must be present, got {white} pixels");
+    assert!(shadow > 200, "soft shadow under the brackets must be present, got {shadow} pixels");
+    // Four L-shaped corners leave the middle of every edge transparent (not an old closed box).
+    for (x, y) in [(face.w / 2, 4), (face.w / 2, face.h - 5)] {
+        let at = ((y * face.w + x) * 4) as usize;
+        assert_eq!(face.rgba[at + 3], 0, "corner brackets must leave the centre of each edge open");
+    }
 }

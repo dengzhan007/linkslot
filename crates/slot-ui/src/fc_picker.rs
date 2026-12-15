@@ -65,7 +65,7 @@ pub const CLOUD_SWEEP_DEST_Y: f32 = 225.4031;
 pub const CLOUD_SWEEP_DEST_W: f32 = 41.9405;
 pub const CLOUD_SWEEP_DEST_H: f32 = 18.2963;
 
-/// Active core socket (right large DIP) in screen space, used for mint selection cues.
+/// Active core socket (right large DIP) in screen space, used to centre the selection cue.
 pub const CORE_CX: f32 = 434.014;
 pub const CORE_CY: f32 = 283.608;
 pub const CORE_HALF_W: f32 = 75.18;
@@ -83,11 +83,26 @@ pub const SOCKET_W: f32 = 56.672;
 pub const SOCKET_H: f32 = 40.733;
 pub const STANDBY_LIFT: f32 = 2.2;
 pub const STANDBY_REST_ALPHA: f32 = 0.90;
-/// Bespoke thin double-mint rim around the large active DIP (2× density, 162×66 logical).
-pub const FOCUS_TEX_W: u32 = 324;
-pub const FOCUS_TEX_H: u32 = 132;
-pub const FOCUS_W: f32 = 162.0;
-pub const FOCUS_H: f32 = 66.0;
+/// Shared GBC white rounded brackets around the focused modules.
+/// The large horizontal DIP uses a wide 168×74 bracket path inside its 174×80 logical
+/// texture (including the soft-shadow margin), rasterised at 3× density. No GBA/FC-only
+/// mint fill, rim or underglow is generated.
+pub const FOCUS_BOX_W: f32 = 168.0;
+pub const FOCUS_BOX_H: f32 = 74.0;
+pub const FOCUS_STROKE: f32 = 2.1;
+pub const FOCUS_TEX_W: u32 = 504;
+pub const FOCUS_TEX_H: u32 = 232;
+pub const FOCUS_W: f32 = 174.0;
+pub const FOCUS_H: f32 = 80.0;
+/// A focused standby QFP reuses the native GBC frame texture at its photographed seat.
+pub const STANDBY_FRAME_W: f32 = 80.0;
+pub const STANDBY_FRAME_H: f32 =
+    STANDBY_FRAME_W * crate::gbc_picker::CORE_FRAME_H / crate::gbc_picker::CORE_FRAME_W;
+pub const WHITE_CARET_W: f32 = crate::gbc_picker::CARET_W;
+pub const WHITE_CARET_H: f32 = crate::gbc_picker::CARET_H;
+/// Rest-space top of the white caret relative to the frame texture's top edge (GBC geometry).
+pub const WHITE_CARET_TOP_OFFSET: f32 =
+    crate::gbc_picker::CORE_FRAME_PAD - crate::gbc_picker::CORE_STROKE * 0.4 - WHITE_CARET_H;
 
 pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
 pub const SOCKET_INK: [u8; 3] = crate::gba_picker::SOCKET_INK;
@@ -234,43 +249,11 @@ pub fn extension_face() -> CartFace {
     decode_asset(EXTENSION_PNG)
 }
 
-fn rounded_box_distance(px: f32, py: f32, hx: f32, hy: f32, radius: f32) -> f32 {
-    let qx = px.abs() - hx + radius;
-    let qy = py.abs() - hy + radius;
-    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius
-}
-
-/// Production version of the approved focused-DIP cue: a tight translucent teal halo ring and a
-/// crisp ice/mint inner rim hugging the large navy DIP.  The broad glowing pool is drawn separately
-/// behind the labels by `selection_glow_face`; the standby module keeps the existing shared rims.
+/// GBC-style white rounded corner brackets around the large active FC DIP. The same white
+/// ink, soft shadow, round caps and short corner arms as GBC, drawn for the DIP's wide shape.
 pub fn highlight_face() -> CartFace {
-    let mut face = CartFace {
-        rgba: vec![0; (FOCUS_TEX_W * FOCUS_TEX_H * 4) as usize],
-        w: FOCUS_TEX_W,
-        h: FOCUS_TEX_H,
-    };
-    for y in 0..FOCUS_TEX_H {
-        for x in 0..FOCUS_TEX_W {
-            // texture pixels are 2× logical; measure from the face centre in logical units
-            let px = (x as f32 + 0.5) / 2.0 - FOCUS_W / 2.0;
-            let py = (y as f32 + 0.5) / 2.0 - FOCUS_H / 2.0;
-            // outer soft teal rim (about 1.05 logical px wide), hugging the body with 2px breathing room
-            let outer = rounded_box_distance(px, py, CORE_HALF_W + 2.0, CORE_HALF_H + 2.0, 5.5).abs();
-            let outer_px = outer * 2.0;
-            let a_outer = (1.05_f32 - outer + 0.5).clamp(0.0, 1.0);
-            // inner ice-mint rim (about 1.25 logical px wide), just outside the navy DIP surface
-            let inner = rounded_box_distance(px, py, CORE_HALF_W + 0.7, CORE_HALF_H + 0.7, 4.6).abs();
-            let a_inner = (1.25_f32 - inner + 0.25).clamp(0.0, 1.0);
-            let at = ((y * FOCUS_TEX_W + x) * 4) as usize;
-            if a_outer > 0.0 && outer_px < 4.0 {
-                let a = a_outer * (142.0 / 255.0);
-                face.rgba[at..at + 4].copy_from_slice(&[111, 234, 194, (a * 255.0).round() as u8]);
-            }
-            if a_inner > 0.0 {
-                let a = a_inner * (242.0 / 255.0);
-                face.rgba[at..at + 4].copy_from_slice(&[210, 255, 240, (a * 255.0).round() as u8]);
-            }
-        }
-    }
+    let face =
+        crate::gbc_picker::selection_frame_face_for(FOCUS_BOX_W, FOCUS_BOX_H, FOCUS_STROKE);
+    debug_assert_eq!((face.w, face.h), (FOCUS_TEX_W, FOCUS_TEX_H));
     face
 }
