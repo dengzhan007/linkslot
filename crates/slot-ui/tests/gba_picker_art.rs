@@ -57,6 +57,18 @@ fn baked_stage_and_expansion_assets_are_the_expected_high_density_rgba_faces() {
         bright.rgba[ext + 1] > bright.rgba[ext],
         "new companion is bright emerald"
     );
+    let led = ((170 * bright.w + 148) * 4) as usize;
+    assert!(
+        bright.rgba[led + 1] > bright.rgba[led] + 50,
+        "runtime standby LED is shallow green"
+    );
+    let off = gba_picker::bright_extension_face_unlit();
+    assert_eq!(
+        off.rgba[led + 3],
+        0,
+        "without runtime power the LED area stays transparent"
+    );
+    assert_eq!(bright.rgba[led + 3], 255, "runtime lights the LED");
 }
 
 #[test]
@@ -84,19 +96,35 @@ fn bright_emerald_pcb_is_photographic_opaque_and_independent_of_shelf_dye() {
     let board = ((250 * 744 + 372) * 4) as usize;
     assert_eq!(face.rgba[board + 3], 255);
     assert!(face.rgba[board + 1] > face.rgba[board] + 30);
-    // Fixed cloud-save QFP retains its native lit magenta indicator (not a mint decorative bar).
+    // Art masks are not baked colours: off-state LED lenses are transparent; runtime lights them
+    // shallow green on both the active left core and the fixed cloud-save co-processor.
+    let unlit = gba_picker::stage_face_unlit(&cart("MATCHA"), Core::Mgba);
+    let mut lit_green = 0;
     let mut magenta = 0;
-    for y in 198..218 {
-        for x in 465..532 {
-            let p = &face.rgba[((y * 744 + x) * 4) as usize..][..3];
-            if p[0] > 180 && p[2] > 140 && p[1] < 110 {
-                magenta += 1;
+    for (ys, xs) in [(198..219, 176..244), (196..219, 465..532)] {
+        for y in ys.clone() {
+            for x in xs.clone() {
+                let at = ((y * 744 + x) * 4) as usize;
+                let lit = &face.rgba[at..at + 4];
+                if lit[1] > lit[0] + 40 && lit[1] > lit[2] + 20 && lit[0] > 70 {
+                    lit_green += 1;
+                }
+                if lit[0] > 180 && lit[2] > 140 && lit[1] < 110 {
+                    magenta += 1;
+                }
             }
         }
+        let c = ((ys.start + 7) * 744 + (xs.start + xs.end) / 2) * 4;
+        // Centre sample is inside both wide bars.
+        assert_eq!(unlit.rgba[c + 3], 0, "unlit LED area must be transparent");
     }
+    assert_eq!(
+        magenta, 0,
+        "no magenta template paint may leak into the runtime face"
+    );
     assert!(
-        magenta > 350,
-        "cloud-save chip should retain its lit magenta bar, got {magenta} pixels"
+        lit_green > 800,
+        "both runtime LEDs should be shallow green, got {lit_green} pixels"
     );
     // The bright photographic PCB is the same regardless of the shelf's assigned plastic dye.
     let mut red = cart("MATCHA");

@@ -23,6 +23,8 @@ use crate::text;
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
+const STAGE_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/stage_leds.png");
+const BRIGHT_EXTENSION_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_leds.png");
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
@@ -63,10 +65,10 @@ pub const BRIGHT_U1_CENTER_Y: f32 = BRIGHT_STAGE_Y + BRIGHT_STAGE_H * (171.0 / 4
 pub const BRIGHT_U2_CENTER_X: f32 = BRIGHT_STAGE_X + BRIGHT_STAGE_W * (498.5 / 744.0);
 pub const BRIGHT_U2_CENTER_Y: f32 = BRIGHT_STAGE_Y + BRIGHT_STAGE_H * (171.0 / 418.0);
 pub const BRIGHT_EXPANSION_CENTER_X: f32 =
-    BRIGHT_EXTENSION_X + BRIGHT_EXTENSION_W * (138.5 / 300.0);
+    BRIGHT_EXTENSION_X + BRIGHT_EXTENSION_W * (150.0 / 300.0);
 pub const BRIGHT_BAY_CENTERS_Y: [f32; 2] = [
-    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (158.0 / 474.0),
-    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (311.5 / 474.0),
+    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (137.0 / 474.0),
+    BRIGHT_EXTENSION_Y + BRIGHT_EXTENSION_H * (305.0 / 474.0),
 ];
 pub const BRIGHT_CHIP_HALF_W: f32 = 47.0;
 pub const BRIGHT_CHIP_HALF_H: f32 = 34.0;
@@ -236,9 +238,27 @@ pub fn extension_face() -> CartFace {
     decode_asset(EXTENSION_PNG)
 }
 
-/// Bright-emerald GBA companion board (standby modules in the v1.3.11 redesign).
-pub fn bright_extension_face() -> CartFace {
+/// Bright-emerald GBA companion board with its LED positions left dark/transparent (off state).
+pub fn bright_extension_face_unlit() -> CartFace {
     decode_asset(BRIGHT_EXTENSION_PNG)
+}
+
+fn light_mint_leds(face: &mut CartFace, leds: &[u8]) {
+    let lit = decode_asset(leds);
+    debug_assert_eq!((face.w, face.h), (lit.w, lit.h));
+    for (dst, src) in face.rgba.chunks_exact_mut(4).zip(lit.rgba.chunks_exact(4)) {
+        let alpha = src[3] as f32 / 255.0;
+        if alpha > 0.0 {
+            over_pixel(dst, src[0], src[1], src[2], alpha);
+        }
+    }
+}
+
+/// Runtime GBA companion board: baked solder-mask/PCB detail plus shallow-green illuminated LEDs.
+pub fn bright_extension_face() -> CartFace {
+    let mut face = bright_extension_face_unlit();
+    light_mint_leds(&mut face, BRIGHT_EXTENSION_LEDS_PNG);
+    face
 }
 
 fn stamp_centered_ink(
@@ -311,16 +331,13 @@ pub fn fitted_cart_name(stem: &str) -> (String, f32) {
     ("…".into(), px)
 }
 
-/// Opened GBA cartridge stage: the new upstream PCB sits inside the cart's own translucent shell
-/// rim (original upstream interior geometry recoloured from `shell_for(cart)`: rounded shoulders,
-/// top centre screw boss, side clips, lower rails), with the actual game title engraved in ROM.
+/// Runtime opened GBA stage with the active core powered and its shallow-green LED lit.
 pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for(cart, Core::Mgba)
 }
 
-/// Same photographic stage with the active/running GBA-family core rendered inside the retained
-/// left QFP. The fixed cloud-save co-processor stays baked in the texture.
-pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
+/// Artwork-only GBA stage: LED lens positions are transparent/off, with labels baked on top.
+pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     stamp_centered_ink(
         &mut face,
@@ -332,5 +349,13 @@ pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
     );
     let (name, px) = fitted_cart_name(&cart.stem);
     stamp_centered_ink(&mut face, &name, px, 302.5, 298.5, [228, 236, 216]);
+    face
+}
+
+/// Runtime photographic stage with the active/running GBA-family core rendered inside the retained
+/// left QFP and the shallow-green hardware LEDs illuminated.
+pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
+    let mut face = stage_face_unlit(cart, active);
+    light_mint_leds(&mut face, STAGE_LEDS_PNG);
     face
 }
