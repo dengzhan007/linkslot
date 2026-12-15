@@ -22647,6 +22647,20 @@ impl App {
         ]
     }
 
+    /// Map a texture-local overlay (chip, label, rim, caret…) through the same affine transform
+    /// as its moving PCB stage. Physical parts therefore stay soldered to their seats throughout
+    /// the open/close morph; at rest this is the identity transform.
+    fn attached_rect(stage_draw: [f32; 4], stage_rest: Placed, rect: Placed) -> [f32; 4] {
+        let sx = stage_draw[2] / stage_rest.w.max(1.0);
+        let sy = stage_draw[3] / stage_rest.h.max(1.0);
+        [
+            stage_draw[0] + (rect.x - stage_rest.x) * sx,
+            stage_draw[1] + (rect.y - stage_rest.y) * sy,
+            rect.w * sx,
+            rect.h * sy,
+        ]
+    }
+
     fn draw_gba_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();
@@ -22688,6 +22702,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             // Full original smoke-graphite shell + remixed PCB (also carries linkslot + RUN lamp).
             // Keep it opaque and on sub-pixel coordinates: integer-rounding per frame would make
             // the morph visibly step, and alpha=lift made the first 160 ms completely blank.
@@ -22721,11 +22742,12 @@ impl App {
                     Some(GbaFocus::Main) => {
                         let gw = 100.0;
                         let gh = 76.0;
+                        let [x, y, w, h] = attach(u1x - gw / 2.0, u1y - gh / 2.0, gw, gh);
                         out.push(Draw::Tex {
-                            x: (u1x - gw / 2.0).round(),
-                            y: (u1y - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.54,
                         });
@@ -22735,7 +22757,7 @@ impl App {
                         let gw = 100.0;
                         let gh = 76.0;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0).round(),
+                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
                             y: (cy - gh / 2.0).round(),
                             w: gw,
                             h: gh,
@@ -22750,24 +22772,36 @@ impl App {
             if let Some(row) = self.core_chip_faces.get(Platform::Gba.index()) {
                 // U1: the only active/running core module, sitting in the original mGBA seat
                 if let Some(tex) = row.get(picker.active().index()).copied() {
+                    let [x, y, w, h] = attach(
+                        u1x - gp::CHIP_W / 2.0,
+                        u1y - gp::CHIP_H / 2.0,
+                        gp::CHIP_W,
+                        gp::CHIP_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u1x - gp::CHIP_W / 2.0).round(),
-                        y: (u1y - gp::CHIP_H / 2.0).round(),
-                        w: gp::CHIP_W,
-                        h: gp::CHIP_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // U2: fixed soldered-down cloud-sync chip, no focus/selection state
                 if let Some(tex) = self.gba_sync_face.or(self.network_face) {
+                    let [x, y, w, h] = attach(
+                        u2x - gp::CHIP_W / 2.0,
+                        u2y - gp::CHIP_H / 2.0,
+                        gp::CHIP_W,
+                        gp::CHIP_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u2x - gp::CHIP_W / 2.0).round(),
-                        y: (u2y - gp::CHIP_H / 2.0).round(),
-                        w: gp::CHIP_W,
-                        h: gp::CHIP_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // standby modules on the independent expansion board
@@ -22781,7 +22815,7 @@ impl App {
                         continue;
                     };
                     out.push(Draw::Tex {
-                        x: (ex_cx - gp::CHIP_W / 2.0).round(),
+                        x: (ex_cx - gp::CHIP_W / 2.0 + ext_slide).round(),
                         y: (cy - gp::CHIP_H / 2.0).round(),
                         w: gp::CHIP_W,
                         h: gp::CHIP_H,
@@ -22796,7 +22830,7 @@ impl App {
                     for i in standby.len()..gp::BAY_CENTERS_Y.len() {
                         let cy = gp::BAY_CENTERS_Y[i] + dy;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gp::SOCKET_W / 2.0).round(),
+                            x: (ex_cx - gp::SOCKET_W / 2.0 + ext_slide).round(),
                             y: (cy - gp::SOCKET_H / 2.0).round(),
                             w: gp::SOCKET_W,
                             h: gp::SOCKET_H,
@@ -22811,20 +22845,27 @@ impl App {
             if let Some(highlight) = self.core_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
+                        let [x, y, w, h] = attach(
+                            u1x - gp::CHIP_W / 2.0 - 8.0,
+                            u1y - gp::CHIP_H / 2.0 - 8.0,
+                            75.0,
+                            57.0,
+                        );
                         out.push(Draw::Tex {
-                            x: (u1x - gp::CHIP_W / 2.0 - 8.0).round(),
-                            y: (u1y - gp::CHIP_H / 2.0 - 8.0).round(),
-                            w: 75.0,
-                            h: 57.0,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: highlight,
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
+                            let [x, y, w, h] = attach(u1x - 7.0, u1y - 30.2, 14.0, 8.75);
                             out.push(Draw::Tex {
-                                x: (u1x - 7.0).round(),
-                                y: (u1y - 30.2).round(),
-                                w: 14.0,
-                                h: 8.75,
+                                x,
+                                y,
+                                w,
+                                h,
                                 tex: caret,
                                 alpha: lift,
                             });
@@ -22833,7 +22874,7 @@ impl App {
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0).round(),
+                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
                             y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
                             w: 75.0,
                             h: 57.0,
@@ -22846,7 +22887,7 @@ impl App {
                             let ch = 8.75;
                             let centre_x = ex_cx - 36.1;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0).round(),
+                                x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
@@ -23001,6 +23042,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             // Baked warm-smoke opened GB casing + inner tray + cleaned PCB, with the real game
             // title already engraved on the lower-right GB ROM package by face_builder.
             if let Some(tex) = self.core_board_face {
@@ -23034,11 +23082,12 @@ impl App {
                     Some(GbaFocus::Main) => {
                         let gw = 100.0 * k;
                         let gh = 76.0 * k;
+                        let [x, y, w, h] = attach(core_x - gw / 2.0, core_y - gh / 2.0, gw, gh);
                         out.push(Draw::Tex {
-                            x: (core_x - gw / 2.0).round(),
-                            y: (core_y - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.54,
                         });
@@ -23048,7 +23097,7 @@ impl App {
                         let gw = 100.0;
                         let gh = 76.0;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0).round(),
+                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
                             y: (cy - gh / 2.0).round(),
                             w: gw,
                             h: gh,
@@ -23064,24 +23113,36 @@ impl App {
                 // Active core: the exact GBA raw chip face, scaled to the portrait card's GBA-style
                 // horizontal seat (same silhouette, neutral CHIP_INK label and silver pins as GBA).
                 if let Some(tex) = row.get(picker.active().index()).copied() {
+                    let [x, y, w, h] = attach(
+                        core_x - gp::CORE_W / 2.0,
+                        core_y - gp::CORE_H / 2.0,
+                        gp::CORE_W,
+                        gp::CORE_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (core_x - gp::CORE_W / 2.0).round(),
-                        y: (core_y - gp::CORE_H / 2.0).round(),
-                        w: gp::CORE_W,
-                        h: gp::CORE_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // Fixed soldered cloud-sync chip, same neutral GBA chip face + tiny green lamp.
                 if let Some(tex) = self.gba_sync_face.or(self.network_face) {
+                    let [x, y, w, h] = attach(
+                        sync_x - gp::SYNC_W / 2.0,
+                        sync_y - gp::SYNC_H / 2.0,
+                        gp::SYNC_W,
+                        gp::SYNC_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (sync_x - gp::SYNC_W / 2.0).round(),
-                        y: (sync_y - gp::SYNC_H / 2.0).round(),
-                        w: gp::SYNC_W,
-                        h: gp::SYNC_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // Standby modules / empty bays on the reused GBA v4 expansion board.
@@ -23095,7 +23156,7 @@ impl App {
                         continue;
                     };
                     out.push(Draw::Tex {
-                        x: (ex_cx - gp::CHIP_W / 2.0).round(),
+                        x: (ex_cx - gp::CHIP_W / 2.0 + ext_slide).round(),
                         y: (cy - gp::CHIP_H / 2.0).round(),
                         w: gp::CHIP_W,
                         h: gp::CHIP_H,
@@ -23109,7 +23170,7 @@ impl App {
                     for i in standby.len()..gp::BAY_CENTERS_Y.len() {
                         let cy = gp::BAY_CENTERS_Y[i] + dy;
                         out.push(Draw::Tex {
-                            x: (ex_cx - 32.0).round(),
+                            x: (ex_cx - 32.0 + ext_slide).round(),
                             y: (cy - 23.0).round(),
                             w: 64.0,
                             h: 46.0,
@@ -23127,22 +23188,24 @@ impl App {
                     Some(GbaFocus::Main) => {
                         let hw = 75.0 * k;
                         let hh = 57.0 * k;
+                        let [x, y, w, h] = attach(core_x - hw / 2.0, core_y - hh / 2.0, hw, hh);
                         out.push(Draw::Tex {
-                            x: (core_x - hw / 2.0).round(),
-                            y: (core_y - hh / 2.0).round(),
-                            w: hw,
-                            h: hh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: highlight,
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
                             let cw = 14.0 * k;
                             let ch = 8.75 * k;
+                            let [x, y, w, h] = attach(core_x - cw / 2.0, core_y - 30.2 * k, cw, ch);
                             out.push(Draw::Tex {
-                                x: (core_x - cw / 2.0).round(),
-                                y: (core_y - 30.2 * k).round(),
-                                w: cw,
-                                h: ch,
+                                x,
+                                y,
+                                w,
+                                h,
                                 tex: caret,
                                 alpha: lift,
                             });
@@ -23151,7 +23214,7 @@ impl App {
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0).round(),
+                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
                             y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
                             w: 75.0,
                             h: 57.0,
@@ -23163,7 +23226,7 @@ impl App {
                             let ch = 8.75;
                             let centre_x = ex_cx - 36.1;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0).round(),
+                                x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
@@ -23312,6 +23375,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
                     x: stage_draw_x,
@@ -23344,11 +23414,12 @@ impl App {
                     Some(GbaFocus::Main) => {
                         let gw = 100.0 * k;
                         let gh = 76.0 * k;
+                        let [x, y, w, h] = attach(core_x - gw / 2.0, core_y - gh / 2.0, gw, gh);
                         out.push(Draw::Tex {
-                            x: (core_x - gw / 2.0).round(),
-                            y: (core_y - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.54,
                         });
@@ -23358,7 +23429,7 @@ impl App {
                         let gw = 100.0;
                         let gh = 76.0;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0).round(),
+                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
                             y: (cy - gh / 2.0).round(),
                             w: gw,
                             h: gh,
@@ -23373,13 +23444,19 @@ impl App {
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
                 // Active/running core in the GBC card's GBA-style seat (raw shared chip face).
                 if let Some(tex) = row.get(picker.active().index()).copied() {
+                    let [x, y, w, h] = attach(
+                        core_x - gp::CORE_W / 2.0,
+                        core_y - gp::CORE_H / 2.0,
+                        gp::CORE_W,
+                        gp::CORE_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (core_x - gp::CORE_W / 2.0).round(),
-                        y: (core_y - gp::CORE_H / 2.0).round(),
-                        w: gp::CORE_W,
-                        h: gp::CORE_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // Standby modules on the independent expansion board (GBA native size/texture).
@@ -23393,7 +23470,7 @@ impl App {
                         continue;
                     };
                     out.push(Draw::Tex {
-                        x: (ex_cx - gp::CHIP_W / 2.0).round(),
+                        x: (ex_cx - gp::CHIP_W / 2.0 + ext_slide).round(),
                         y: (cy - gp::CHIP_H / 2.0).round(),
                         w: gp::CHIP_W,
                         h: gp::CHIP_H,
@@ -23408,7 +23485,7 @@ impl App {
                     for i in standby.len()..gp::BAY_CENTERS_Y.len() {
                         let cy = gp::BAY_CENTERS_Y[i] + dy;
                         out.push(Draw::Tex {
-                            x: (ex_cx - 32.0).round(),
+                            x: (ex_cx - 32.0 + ext_slide).round(),
                             y: (cy - 23.0).round(),
                             w: 64.0,
                             h: 46.0,
@@ -23426,22 +23503,24 @@ impl App {
                     Some(GbaFocus::Main) => {
                         let hw = 75.0 * k;
                         let hh = 57.0 * k;
+                        let [x, y, w, h] = attach(core_x - hw / 2.0, core_y - hh / 2.0, hw, hh);
                         out.push(Draw::Tex {
-                            x: (core_x - hw / 2.0).round(),
-                            y: (core_y - hh / 2.0).round(),
-                            w: hw,
-                            h: hh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: highlight,
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
                             let cw = 14.0 * k;
                             let ch = 8.75 * k;
+                            let [x, y, w, h] = attach(core_x - cw / 2.0, core_y - 30.2 * k, cw, ch);
                             out.push(Draw::Tex {
-                                x: (core_x - cw / 2.0).round(),
-                                y: (core_y - 30.2 * k).round(),
-                                w: cw,
-                                h: ch,
+                                x,
+                                y,
+                                w,
+                                h,
                                 tex: caret,
                                 alpha: lift,
                             });
@@ -23450,7 +23529,7 @@ impl App {
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = gp::BAY_CENTERS_Y[i] + dy - gp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0).round(),
+                            x: (ex_cx - gp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
                             y: (cy - gp::CHIP_H / 2.0 - 8.0).round(),
                             w: 75.0,
                             h: 57.0,
@@ -23462,7 +23541,7 @@ impl App {
                             let ch = 8.75;
                             let centre_x = ex_cx - 36.1;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0).round(),
+                                x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
@@ -23613,6 +23692,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: sp::STAGE_X + dx, y: sp::STAGE_Y + dy, w: sp::STAGE_W, h: sp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             // Original warm-grey shell + opened-back mouldings + new SFC PCB + neutral linkslot + RUN lamp.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
@@ -23641,11 +23727,12 @@ impl App {
             if let Some(glow) = self.core_selection_glow {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
+                        let [x, y, w, h] = attach(u1x - 50.0, u1y - 38.0, 100.0, 76.0);
                         out.push(Draw::Tex {
-                            x: (u1x - 50.0).round(),
-                            y: (u1y - 38.0).round(),
-                            w: 100.0,
-                            h: 76.0,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.54,
                         });
@@ -23653,7 +23740,7 @@ impl App {
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = sp::BAY_CENTERS_Y[i] + dy - sp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - 50.0).round(),
+                            x: (ex_cx - 50.0 + ext_slide).round(),
                             y: (cy - 38.0).round(),
                             w: 100.0,
                             h: 76.0,
@@ -23667,24 +23754,36 @@ impl App {
             if let Some(row) = self.core_chip_faces.get(Platform::Sfc.index()) {
                 // U1: sole active/running SFC core module.
                 if let Some(tex) = row.get(picker.active().index()).copied() {
+                    let [x, y, w, h] = attach(
+                        u1x - sp::CHIP_W / 2.0,
+                        u1y - sp::CHIP_H / 2.0,
+                        sp::CHIP_W,
+                        sp::CHIP_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u1x - sp::CHIP_W / 2.0).round(),
-                        y: (u1y - sp::CHIP_H / 2.0).round(),
-                        w: sp::CHIP_W,
-                        h: sp::CHIP_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // U2: fixed soldered cloud-sync module with neutral ink + green link lamp.
                 if let Some(tex) = self.gba_sync_face.or(self.network_face) {
+                    let [x, y, w, h] = attach(
+                        u2x - sp::CHIP_W / 2.0,
+                        u2y - sp::CHIP_H / 2.0,
+                        sp::CHIP_W,
+                        sp::CHIP_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u2x - sp::CHIP_W / 2.0).round(),
-                        y: (u2y - sp::CHIP_H / 2.0).round(),
-                        w: sp::CHIP_W,
-                        h: sp::CHIP_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // Installed standby core(s) on the independent companion board.
@@ -23698,7 +23797,7 @@ impl App {
                         continue;
                     };
                     out.push(Draw::Tex {
-                        x: (ex_cx - sp::CHIP_W / 2.0).round(),
+                        x: (ex_cx - sp::CHIP_W / 2.0 + ext_slide).round(),
                         y: (cy - sp::CHIP_H / 2.0).round(),
                         w: sp::CHIP_W,
                         h: sp::CHIP_H,
@@ -23713,7 +23812,7 @@ impl App {
                     for i in standby.len()..sp::BAY_CENTERS_Y.len() {
                         let cy = sp::BAY_CENTERS_Y[i] + dy;
                         out.push(Draw::Tex {
-                            x: (ex_cx - sp::SOCKET_W / 2.0).round(),
+                            x: (ex_cx - sp::SOCKET_W / 2.0 + ext_slide).round(),
                             y: (cy - sp::SOCKET_H / 2.0).round(),
                             w: sp::SOCKET_W,
                             h: sp::SOCKET_H,
@@ -23727,20 +23826,27 @@ impl App {
             if let Some(highlight) = self.core_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
+                        let [x, y, w, h] = attach(
+                            u1x - sp::CHIP_W / 2.0 - 8.0,
+                            u1y - sp::CHIP_H / 2.0 - 8.0,
+                            75.0,
+                            57.0,
+                        );
                         out.push(Draw::Tex {
-                            x: (u1x - sp::CHIP_W / 2.0 - 8.0).round(),
-                            y: (u1y - sp::CHIP_H / 2.0 - 8.0).round(),
-                            w: 75.0,
-                            h: 57.0,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: highlight,
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
+                            let [x, y, w, h] = attach(u1x - 7.0, u1y - 30.2, 14.0, 8.75);
                             out.push(Draw::Tex {
-                                x: (u1x - 7.0).round(),
-                                y: (u1y - 30.2).round(),
-                                w: 14.0,
-                                h: 8.75,
+                                x,
+                                y,
+                                w,
+                                h,
                                 tex: caret,
                                 alpha: lift,
                             });
@@ -23749,7 +23855,7 @@ impl App {
                     Some(GbaFocus::Standby(i)) if i < standby.len() => {
                         let cy = sp::BAY_CENTERS_Y[i] + dy - sp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - sp::CHIP_W / 2.0 - 8.0).round(),
+                            x: (ex_cx - sp::CHIP_W / 2.0 - 8.0 + ext_slide).round(),
                             y: (cy - sp::CHIP_H / 2.0 - 8.0).round(),
                             w: 75.0,
                             h: 57.0,
@@ -23760,7 +23866,7 @@ impl App {
                             let (cw, ch) = (14.0, 8.75);
                             let centre_x = ex_cx - 36.1;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0).round(),
+                                x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
@@ -23918,6 +24024,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: stage_x, y: stage_y, w: mp::STAGE_W, h: mp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
                     x: stage_draw_x,
@@ -23946,11 +24059,12 @@ impl App {
                 match focus {
                     Some(GbaFocus::Main) => {
                         let (gw, gh) = (148.0, 112.5);
+                        let [x, y, w, h] = attach(u1x - gw / 2.0, u1y - gh / 2.0, gw, gh);
                         out.push(Draw::Tex {
-                            x: (u1x - gw / 2.0).round(),
-                            y: (u1y - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.54,
                         });
@@ -23959,7 +24073,7 @@ impl App {
                         let (gw, gh) = (124.0, 94.24);
                         let cy = mp::BAY_CENTERS_Y[i] + dy - mp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0).round(),
+                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
                             y: (cy - gh / 2.0).round(),
                             w: gw,
                             h: gh,
@@ -23973,24 +24087,36 @@ impl App {
             if let Some(row) = self.core_chip_faces.get(Platform::Md.index()) {
                 // U1 sole active/running core, currently always GPGX.
                 if let Some(tex) = row.get(picker.active().index()).copied() {
+                    let [x, y, w, h] = attach(
+                        u1x - mp::CORE_W / 2.0,
+                        u1y - mp::CORE_H / 2.0,
+                        mp::CORE_W,
+                        mp::CORE_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u1x - mp::CORE_W / 2.0).round(),
-                        y: (u1y - mp::CORE_H / 2.0).round(),
-                        w: mp::CORE_W,
-                        h: mp::CORE_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // U2 fixed soldered cloud-sync module with neutral label + green link lamp.
                 if let Some(tex) = self.md_sync_face {
+                    let [x, y, w, h] = attach(
+                        u2x - mp::SYNC_W / 2.0,
+                        u2y - mp::SYNC_H / 2.0,
+                        mp::SYNC_W,
+                        mp::SYNC_H,
+                    );
                     out.push(Draw::Tex {
-                        x: (u2x - mp::SYNC_W / 2.0).round(),
-                        y: (u2y - mp::SYNC_H / 2.0).round(),
-                        w: mp::SYNC_W,
-                        h: mp::SYNC_H,
+                        x,
+                        y,
+                        w,
+                        h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
                 // Future installed MD standby cores on the independent MD expansion board.
@@ -24004,7 +24130,7 @@ impl App {
                         continue;
                     };
                     out.push(Draw::Tex {
-                        x: (ex_cx - mp::BAY_W / 2.0).round(),
+                        x: (ex_cx - mp::BAY_W / 2.0 + ext_slide).round(),
                         y: (cy - mp::BAY_H / 2.0).round(),
                         w: mp::BAY_W,
                         h: mp::BAY_H,
@@ -24019,7 +24145,7 @@ impl App {
                     for i in standby.len()..mp::BAY_CENTERS_Y.len() {
                         let cy = mp::BAY_CENTERS_Y[i] + dy;
                         out.push(Draw::Tex {
-                            x: (ex_cx - mp::SOCKET_DRAW_W / 2.0).round(),
+                            x: (ex_cx - mp::SOCKET_DRAW_W / 2.0 + ext_slide).round(),
                             y: (cy - mp::SOCKET_DRAW_H / 2.0).round(),
                             w: mp::SOCKET_DRAW_W,
                             h: mp::SOCKET_DRAW_H,
@@ -24035,20 +24161,27 @@ impl App {
                 match focus {
                     Some(GbaFocus::Main) => {
                         let (hw, hh) = (112.0, 85.12);
+                        let [x, y, w, h] = attach(u1x - hw / 2.0, u1y - hh / 2.0, hw, hh);
                         out.push(Draw::Tex {
-                            x: (u1x - hw / 2.0).round(),
-                            y: (u1y - hh / 2.0).round(),
-                            w: hw,
-                            h: hh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: highlight,
                             alpha: lift * 0.96,
                         });
                         if let Some(caret) = self.core_selection_caret {
+                            let [x, y, w, h] = attach(
+                                u1x - 9.0,
+                                u1y - mp::CORE_H / 2.0 - 12.0,
+                                18.0,
+                                11.25,
+                            );
                             out.push(Draw::Tex {
-                                x: (u1x - 9.0).round(),
-                                y: (u1y - mp::CORE_H / 2.0 - 12.0).round(),
-                                w: 18.0,
-                                h: 11.25,
+                                x,
+                                y,
+                                w,
+                                h,
                                 tex: caret,
                                 alpha: lift,
                             });
@@ -24058,7 +24191,7 @@ impl App {
                         let (hw, hh) = (92.5, 70.3);
                         let cy = mp::BAY_CENTERS_Y[i] + dy - mp::STANDBY_LIFT;
                         out.push(Draw::Tex {
-                            x: (ex_cx - hw / 2.0).round(),
+                            x: (ex_cx - hw / 2.0 + ext_slide).round(),
                             y: (cy - hh / 2.0).round(),
                             w: hw,
                             h: hh,
@@ -24069,7 +24202,7 @@ impl App {
                             let (cw, ch) = (18.0, 11.25);
                             let centre_x = ex_cx - mp::BAY_W / 2.0 - 9.5;
                             out.push(Draw::Turned {
-                                x: (centre_x - cw / 2.0).round(),
+                                x: (centre_x - cw / 2.0 + ext_slide).round(),
                                 y: (cy - ch / 2.0).round(),
                                 w: cw,
                                 h: ch,
@@ -24226,6 +24359,13 @@ impl App {
         );
 
         if ready {
+            let stage_rest =
+                Placed { x: fp::STAGE_X + dx, y: fp::STAGE_Y + dy, w: fp::STAGE_W, h: fp::STAGE_H };
+            let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
+            let attach = |x: f32, y: f32, w: f32, h: f32| {
+                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+            };
+            let ext_slide = (1.0 - reveal) * 8.0;
             // Baked original back shell + interior moulding + new PCB (dynamic ROM title already in texture).
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
@@ -24256,11 +24396,17 @@ impl App {
                 match focus {
                     Some(GbaFocus::Main) => {
                         let (gw, gh) = (222.0, 132.0);
+                        let [x, y, w, h] = attach(
+                            fp::CORE_CX + dx - gw / 2.0,
+                            fp::CORE_CY + dy - gh / 2.0,
+                            gw,
+                            gh,
+                        );
                         out.push(Draw::Tex {
-                            x: (fp::CORE_CX + dx - gw / 2.0).round(),
-                            y: (fp::CORE_CY + dy - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: glow,
                             alpha: lift * 0.56,
                         });
@@ -24269,7 +24415,7 @@ impl App {
                         let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
                         let (gw, gh) = (94.0, 72.0);
                         out.push(Draw::Tex {
-                            x: (fp::STANDBY_CX + dx - gw / 2.0).round(),
+                            x: (fp::STANDBY_CX + dx - gw / 2.0 + ext_slide).round(),
                             y: (cy - gh / 2.0).round(),
                             w: gw,
                             h: gh,
@@ -24286,26 +24432,38 @@ impl App {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
                     let w = fp::CORE_LABEL_TEX_W as f32 / 2.0;
                     let h = fp::CORE_LABEL_TEX_H as f32 / 2.0;
+                    let [x, y, w, h] = attach(
+                        fp::CORE_LABEL_CX + dx - w / 2.0,
+                        fp::CORE_LABEL_CY + dy - h / 2.0,
+                        w,
+                        h,
+                    );
                     out.push(Draw::Tex {
-                        x: (fp::CORE_LABEL_CX + dx - w / 2.0).round(),
-                        y: (fp::CORE_LABEL_CY + dy - h / 2.0).round(),
+                        x,
+                        y,
                         w,
                         h,
                         tex,
-                        alpha: lift,
+                        alpha: 1.0,
                     });
                 }
             }
             if let Some(tex) = self.fc_sync_face {
                 let w = fp::SYNC_LABEL_TEX_W as f32 / 2.0;
                 let h = fp::SYNC_LABEL_TEX_H as f32 / 2.0;
+                let [x, y, w, h] = attach(
+                    fp::SYNC_LABEL_CX + dx - w / 2.0,
+                    fp::SYNC_LABEL_CY + dy - h / 2.0,
+                    w,
+                    h,
+                );
                 out.push(Draw::Tex {
-                    x: (fp::SYNC_LABEL_CX + dx - w / 2.0).round(),
-                    y: (fp::SYNC_LABEL_CY + dy - h / 2.0).round(),
+                    x,
+                    y,
                     w,
                     h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
 
@@ -24322,7 +24480,7 @@ impl App {
                             continue;
                         };
                         out.push(Draw::Tex {
-                            x: (fp::STANDBY_CX + dx - fp::STANDBY_W / 2.0).round(),
+                            x: (fp::STANDBY_CX + dx - fp::STANDBY_W / 2.0 + ext_slide).round(),
                             y: (cy - fp::STANDBY_H / 2.0).round(),
                             w: fp::STANDBY_W,
                             h: fp::STANDBY_H,
@@ -24334,7 +24492,7 @@ impl App {
                 // FC supports at most one optional standby core; the lower bay stays the original outline socket.
                 if let Some(tex) = self.core_blank_chip_faces.get(Platform::Gba.index()).copied() {
                     out.push(Draw::Tex {
-                        x: (fp::SOCKET_CX + dx - fp::SOCKET_W / 2.0).round(),
+                        x: (fp::SOCKET_CX + dx - fp::SOCKET_W / 2.0 + ext_slide).round(),
                         y: (fp::SOCKET_CY + dy - fp::SOCKET_H / 2.0).round(),
                         w: fp::SOCKET_W,
                         h: fp::SOCKET_H,
@@ -24349,21 +24507,33 @@ impl App {
             match focus {
                 Some(GbaFocus::Main) => {
                     if let Some(tex) = self.fc_highlight_face {
+                        let [x, y, w, h] = attach(
+                            fp::CORE_CX + dx - fp::FOCUS_W / 2.0,
+                            fp::CORE_CY + dy - fp::FOCUS_H / 2.0,
+                            fp::FOCUS_W,
+                            fp::FOCUS_H,
+                        );
                         out.push(Draw::Tex {
-                            x: (fp::CORE_CX + dx - fp::FOCUS_W / 2.0).round(),
-                            y: (fp::CORE_CY + dy - fp::FOCUS_H / 2.0).round(),
-                            w: fp::FOCUS_W,
-                            h: fp::FOCUS_H,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex,
                             alpha: lift,
                         });
                     }
                     if let Some(caret) = self.core_selection_caret {
+                        let [x, y, w, h] = attach(
+                            fp::CORE_CX + dx - 7.0,
+                            fp::CORE_CY + dy - fp::CORE_HALF_H - 8.5,
+                            14.0,
+                            8.75,
+                        );
                         out.push(Draw::Tex {
-                            x: (fp::CORE_CX + dx - 7.0).round(),
-                            y: (fp::CORE_CY + dy - fp::CORE_HALF_H - 8.5).round(),
-                            w: 14.0,
-                            h: 8.75,
+                            x,
+                            y,
+                            w,
+                            h,
                             tex: caret,
                             alpha: lift,
                         });
@@ -24374,7 +24544,7 @@ impl App {
                         let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
                         let (hw, hh) = (68.0, 50.0);
                         out.push(Draw::Tex {
-                            x: (fp::STANDBY_CX + dx - hw / 2.0).round(),
+                            x: (fp::STANDBY_CX + dx - hw / 2.0 + ext_slide).round(),
                             y: (cy - hh / 2.0).round(),
                             w: hw,
                             h: hh,
@@ -24387,7 +24557,7 @@ impl App {
                         let (cw, ch) = (14.0, 8.75);
                         let centre_x = fp::STANDBY_CX - fp::STANDBY_W / 2.0 - 5.7;
                         out.push(Draw::Turned {
-                            x: (dx + centre_x - cw / 2.0).round(),
+                            x: (dx + centre_x - cw / 2.0 + ext_slide).round(),
                             y: (cy - ch / 2.0).round(),
                             w: cw,
                             h: ch,

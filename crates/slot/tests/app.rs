@@ -1246,8 +1246,8 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     assert!(near(
         active,
         [
-            (gp::CORE_CENTER_X - gp::CORE_W / 2.0).round(),
-            (gp::CORE_CENTER_Y - gp::CORE_H / 2.0).round(),
+            gp::CORE_CENTER_X - gp::CORE_W / 2.0,
+            gp::CORE_CENTER_Y - gp::CORE_H / 2.0,
             gp::CORE_W,
             gp::CORE_H
         ]
@@ -1256,8 +1256,8 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     assert!(near(
         cloud,
         [
-            (gp::SYNC_CENTER_X - gp::SYNC_W / 2.0).round(),
-            (gp::SYNC_CENTER_Y - gp::SYNC_H / 2.0).round(),
+            gp::SYNC_CENTER_X - gp::SYNC_W / 2.0,
+            gp::SYNC_CENTER_Y - gp::SYNC_H / 2.0,
             gp::SYNC_W,
             gp::SYNC_H
         ]
@@ -1279,8 +1279,8 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     assert!(near(
         ring,
         [
-            (gp::CORE_CENTER_X - 37.5 * k).round(),
-            (gp::CORE_CENTER_Y - 28.5 * k).round(),
+            gp::CORE_CENTER_X - 37.5 * k,
+            gp::CORE_CENTER_Y - 28.5 * k,
             75.0 * k,
             57.0 * k
         ]
@@ -1289,8 +1289,8 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     assert!(near(
         halo,
         [
-            (gp::CORE_CENTER_X - 50.0 * k).round(),
-            (gp::CORE_CENTER_Y - 38.0 * k).round(),
+            gp::CORE_CENTER_X - 50.0 * k,
+            gp::CORE_CENTER_Y - 38.0 * k,
             100.0 * k,
             76.0 * k
         ]
@@ -1299,8 +1299,8 @@ fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
     assert!(near(
         arrow,
         [
-            (gp::CORE_CENTER_X - 7.0 * k).round(),
-            (gp::CORE_CENTER_Y - 30.2 * k).round(),
+            gp::CORE_CENTER_X - 7.0 * k,
+            gp::CORE_CENTER_Y - 30.2 * k,
             14.0 * k,
             8.75 * k
         ]
@@ -1392,8 +1392,8 @@ fn gbc_picker_always_draws_the_independent_extension_and_dynamic_gba_style_core(
     assert!(near(
         active,
         [
-            (gp::CORE_CENTER_X - gp::CORE_W / 2.0).round(),
-            (gp::CORE_CENTER_Y - gp::CORE_H / 2.0).round(),
+            gp::CORE_CENTER_X - gp::CORE_W / 2.0,
+            gp::CORE_CENTER_Y - gp::CORE_H / 2.0,
             gp::CORE_W,
             gp::CORE_H
         ]
@@ -1424,8 +1424,8 @@ fn gbc_picker_always_draws_the_independent_extension_and_dynamic_gba_style_core(
     assert!(near(
         ring,
         [
-            (gp::CORE_CENTER_X - 37.5 * k).round(),
-            (gp::CORE_CENTER_Y - 28.5 * k).round(),
+            gp::CORE_CENTER_X - 37.5 * k,
+            gp::CORE_CENTER_Y - 28.5 * k,
             75.0 * k,
             57.0 * k
         ]
@@ -1434,8 +1434,8 @@ fn gbc_picker_always_draws_the_independent_extension_and_dynamic_gba_style_core(
     assert!(near(
         halo,
         [
-            (gp::CORE_CENTER_X - 50.0 * k).round(),
-            (gp::CORE_CENTER_Y - 38.0 * k).round(),
+            gp::CORE_CENTER_X - 50.0 * k,
+            gp::CORE_CENTER_Y - 38.0 * k,
             100.0 * k,
             76.0 * k
         ]
@@ -1444,8 +1444,8 @@ fn gbc_picker_always_draws_the_independent_extension_and_dynamic_gba_style_core(
     assert!(near(
         arrow,
         [
-            (gp::CORE_CENTER_X - 7.0 * k).round(),
-            (gp::CORE_CENTER_Y - 30.2 * k).round(),
+            gp::CORE_CENTER_X - 7.0 * k,
+            gp::CORE_CENTER_Y - 30.2 * k,
             14.0 * k,
             8.75 * k
         ]
@@ -2079,7 +2079,7 @@ fn the_open_cart_rests_over_the_shelf_with_its_lid_turned() {
 
     // U1 is the one active core; gpSP is a real upstream chip on the independent expansion board.
     let u1 = tex_at(&out, f.chips[0]).expect("mGBA is not drawn in U1");
-    assert_eq!(u1.1, [332.0, 245.0, 59.0, 41.0]);
+    assert!(near(u1.1, [331.5, 245.16, 59.0, 41.0]), "U1 at {:?}", u1.1);
     assert_eq!(alpha_of(&out, f.chips[0]), Some(1.0));
     let gp = tex_at(&out, f.chips[1]).expect("gpSP is not drawn as a standby module");
     assert_eq!(gp.1, [596.0, 198.0, 59.0, 41.0]);
@@ -2136,27 +2136,34 @@ fn the_open_cart_rests_over_the_shelf_with_its_lid_turned() {
 }
 
 #[test]
-fn gba_chips_the_empty_bay_and_focus_textures_rest_on_whole_pixels() {
+fn gba_active_and_sync_chips_stay_bolted_to_the_moving_pcb() {
     let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     let f = fake_picker_faces(&mut app);
-    let highlight = TexId::from_raw(940);
-    let caret = TexId::from_raw(942);
-    app.set_core_highlight_face(highlight);
-    app.set_core_selection_caret(caret);
+    let sync = TexId::from_raw(944);
+    app.set_gba_sync_face(sync);
     app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
+    app.update(0.0805);
+    app.update(0.21);
     let out = frame(&app);
 
-    let whole = |r: [f32; 4]| r[0].fract() == 0.0 && r[1].fract() == 0.0;
-    for (name, tex) in [
-        ("U1 mGBA", f.chips[0]),
-        ("standby gpSP", f.chips[1]),
-        ("empty outline socket", f.blank),
-        ("focus rim", highlight),
-        ("top caret", caret),
+    let (_, stage) = tex_at(&out, f.board).expect("stage missing mid-lift");
+    assert!(!near(stage, [148.0, 132.0, 424.0, 260.0]), "fixture must be mid-morph");
+    let sx = stage[2] / 424.0;
+    let sy = stage[3] / 260.0;
+    // Rest rects in stage-local logical coordinates: U1 mGBA and the soldered cloud-sync chip.
+    for (name, tex, rest) in [
+        ("U1 mGBA", f.chips[0], [331.5, 245.16, 59.0, 41.0]),
+        ("U2 cloud sync", sync, [439.5, 245.16, 59.0, 41.0]),
     ] {
-        let (_, at) = tex_at(&out, tex).unwrap_or_else(|| panic!("{name} is missing"));
-        assert!(whole(at), "{name} is off the pixel grid at {at:?}");
+        let (_, actual) = tex_at(&out, tex).unwrap_or_else(|| panic!("{name} is missing mid-lift"));
+        let expected = [
+            stage[0] + (rest[0] - 148.0) * sx,
+            stage[1] + (rest[1] - 132.0) * sy,
+            rest[2] * sx,
+            rest[3] * sy,
+        ];
+        assert!(near(actual, expected), "{name} detached from PCB: {actual:?} vs {expected:?}");
+        assert_eq!(alpha_of(&out, tex), Some(1.0), "{name} must be opaque while its PCB moves");
     }
 }
 
@@ -2199,7 +2206,7 @@ fn confirming_a_standby_core_promotes_it_to_u1_and_demotes_mgba_to_the_sidecar()
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
     let out = frame(&app);
     let u1 = tex_at(&out, f.chips[1]).expect("gpSP was not drawn in U1 after confirmation");
-    assert_eq!(u1.1, [332.0, 245.0, 59.0, 41.0]);
+    assert!(near(u1.1, [331.5, 245.16, 59.0, 41.0]), "U1 at {:?}", u1.1);
     assert_eq!(alpha_of(&out, f.chips[1]), Some(1.0));
     let demoted = tex_at(&out, f.chips[0]).expect("mGBA was not placed back on the expansion board");
     assert_eq!(demoted.1, [596.0, 198.0, 59.0, 41.0]);
@@ -2524,7 +2531,7 @@ fn arrows_pressed_while_the_cart_waits_move_nothing() {
     let out = frame(&app);
     assert_eq!(
         tex_at(&out, f.chips[0]).map(|(_, r)| r),
-        Some([332.0, 245.0, 59.0, 41.0]),
+        Some([331.5, 245.16, 59.0, 41.0]),
         "mGBA should still be the active module in U1 once the cart opens"
     );
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
