@@ -6412,9 +6412,10 @@ fn sync_core_picker(
         *title_tex = Some(tex);
         *title_lang = Some(lang);
     }
-    let current = app
-        .selected_stem()
-        .and_then(|stem| app.carts().find(|cart| cart.stem == stem).cloned());
+    // Use the cart under the shelf cursor, not the first cart with the same display name:
+    // a GBA and a GBC release can share a stem (e.g. a translated multi-platform title), and the
+    // platform is what selects the photographic PCB family.
+    let current = app.selected_cart().cloned();
     let Some(current) = current else {
         *asked = None;
         return;
@@ -6426,7 +6427,11 @@ fn sync_core_picker(
     let sync_skin_revision = sync_pcb_skin_revision(sync_skin_path.as_deref());
     let key = format!(
         "{}|{}|{}",
-        core_face_key(&current.stem, current.front.as_deref()),
+        core_face_key(
+            current.platform,
+            &current.stem,
+            current.front.as_deref(),
+        ),
         active.index(),
         sync_skin_revision.as_deref().unwrap_or("builtin")
     );
@@ -6446,7 +6451,8 @@ fn sync_core_picker(
     let Some(faces) = builder.take() else {
         return;
     };
-    if faces.stem != current.stem
+    if faces.platform != current.platform
+        || faces.stem != current.stem
         || faces.front != current.front
         || (current.platform == slot_store::Platform::Gba && faces.core != active)
         || (current.platform == slot_store::Platform::Gba
@@ -6494,11 +6500,17 @@ fn sync_pcb_skin_revision(path: Option<&Path>) -> Option<String> {
     Some(format!("{}|{}|{modified}", path.display(), meta.len()))
 }
 
-/// Core/cart faces are keyed by the selected front as well as the ROM stem:
-/// the async builder may return the previous front after a selection change.
-fn core_face_key(stem: &str, front: Option<&std::path::Path>) -> String {
+/// Core/cart faces are keyed by platform, ROM stem and selected front: different platform
+/// releases can share a stem, and the async builder may return the previous front or the
+/// previous platform after a selection change.
+fn core_face_key(
+    platform: slot_store::Platform,
+    stem: &str,
+    front: Option<&std::path::Path>,
+) -> String {
     format!(
-        "{}|{}",
+        "{}|{}|{}",
+        platform.dir_name(),
         stem,
         front
             .map(|front| front.to_string_lossy().into_owned())
@@ -7169,14 +7181,23 @@ mod tests {
         let stem = "Emerald";
         let custom = std::path::Path::new("linkSlot/Fronts/GBA/Emerald/custom.png");
         assert_ne!(
-            core_face_key(stem, None),
-            core_face_key(stem, Some(custom)),
+            core_face_key(slot_store::Platform::Gba, stem, None),
+            core_face_key(slot_store::Platform::Gba, stem, Some(custom)),
             "the default shell and a custom front shared a core-face cache key"
         );
         assert_ne!(
-            core_face_key(stem, Some(custom)),
-            core_face_key(stem, Some(std::path::Path::new("linkSlot/Fronts/GBA/Emerald/other.png"))),
+            core_face_key(slot_store::Platform::Gba, stem, Some(custom)),
+            core_face_key(
+                slot_store::Platform::Gba,
+                stem,
+                Some(std::path::Path::new("linkSlot/Fronts/GBA/Emerald/other.png"))
+            ),
             "two custom fronts shared a core-face cache key"
+        );
+        assert_ne!(
+            core_face_key(slot_store::Platform::Gba, "Racer", None),
+            core_face_key(slot_store::Platform::Gbc, "Racer", None),
+            "same-named GBA and GBC cartridges shared a core-face cache key"
         );
     }
 

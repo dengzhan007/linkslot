@@ -2555,7 +2555,9 @@ pub struct App {
     core_selection_caret: Option<TexId>,
     /// Legacy running badge for the old vector picker. v4 GBA bakes the neutral RUN lamp into `stage.png`.
     core_running_face: Option<(TexId, u32, u32)>,
-    core_faces_stem: Option<String>,
+    /// Identity of the uploaded board face: `(platform, stem)`. Same-named carts on
+    /// different shelves must wait for their own artwork instead of reusing the other PCB.
+    core_faces_identity: Option<(Platform, String)>,
     core_socket_faces: Vec<TexId>,
     /// Chip faces keyed by platform, then core index.
     core_chip_faces: Vec<Vec<TexId>>,
@@ -3733,7 +3735,7 @@ impl App {
             core_selection_glow: None,
             core_selection_caret: None,
             core_running_face: None,
-            core_faces_stem: None,
+            core_faces_identity: None,
             core_socket_faces: Vec::new(),
             core_chip_faces: Vec::new(),
             core_blank_chip_faces: Vec::new(),
@@ -4867,7 +4869,7 @@ impl App {
 
     fn bump_face_generation(&mut self) {
         self.face_generation = self.face_generation.wrapping_add(1);
-        self.core_faces_stem = None;
+        self.core_faces_identity = None;
     }
 
     fn restore_folder_mode(&mut self) {
@@ -14093,11 +14095,15 @@ impl App {
         }
         self.selected_stem()
     }
+    /// Cart under the cursor on the currently shown shelf. Callers that need artwork for the
+    /// selected game must use this platform-qualified cart rather than searching every shelf
+    /// by `selected_stem()`: a GBA and a GBC release may legitimately share the same stem.
+    pub fn selected_cart(&self) -> Option<&Cart> {
+        self.shelf().carts.get(self.shelf().index)
+    }
+
     pub fn selected_stem(&self) -> Option<&str> {
-        self.shelf()
-            .carts
-            .get(self.shelf().index)
-            .map(|c| c.stem.as_str())
+        self.selected_cart().map(|cart| cart.stem.as_str())
     }
 
     pub fn battery(&self) -> Option<Battery> {
@@ -21219,7 +21225,9 @@ impl App {
     pub fn set_core_board_faces(&mut self, board: TexId, lid: TexId) {
         self.core_board_face = Some(board);
         self.core_lid_face = Some(lid);
-        self.core_faces_stem = self.selected_stem().map(str::to_string);
+        self.core_faces_identity = self
+            .selected_cart()
+            .map(|cart| (cart.platform, cart.stem.clone()));
     }
 
     pub fn set_core_tray_face(&mut self, tray: TexId) {
@@ -26694,9 +26702,11 @@ impl App {
     }
 
     pub fn core_faces_ready(&self) -> bool {
-        self.core_faces_stem
-            .as_deref()
-            .is_some_and(|stem| self.selected_stem() == Some(stem))
+        let Some((platform, stem)) = &self.core_faces_identity else {
+            return false;
+        };
+        self.selected_cart()
+            .is_some_and(|cart| cart.platform == *platform && cart.stem == *stem)
     }
 
     fn core_picker_input(&mut self, action: Action) {

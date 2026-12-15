@@ -2,11 +2,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use slot_store::{Cart, Core};
+use slot_store::{Cart, Core, Platform};
 use slot_ui::{board_face, cart_face, padded, CartFace, TURN_PAD};
 
 pub struct BuiltFaces {
     pub stem: String,
+    /// Platform whose artwork produced this board. A same-named cart on another shelf (for
+    /// example a GBA and a GBC release both called `Racer`) must never reuse or accept the
+    /// other platform's photographic PCB.
+    pub platform: Platform,
     /// The front that was current when this build started.  A result for an
     /// older front must not overwrite a newer default-shell selection.
     pub front: Option<PathBuf>,
@@ -93,6 +97,7 @@ impl FaceBuilder {
                     };
                     let faces = BuiltFaces {
                         stem: cart.stem.clone(),
+                        platform: cart.platform,
                         front: cart.front.clone(),
                         board,
                         lid: padded(&lid, TURN_PAD),
