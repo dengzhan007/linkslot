@@ -25154,6 +25154,24 @@ impl App {
         }
     }
 
+    /// Core actually selected for the highlighted cart. While the core picker is open this is
+    /// its live selection; during a shelf long-press read the cart's persisted choice instead
+    /// of the app-wide default core.
+    fn selected_runtime_core(&self) -> Core {
+        if let Some(picker) = &self.core_picker {
+            return picker.active();
+        }
+        self.shelf()
+            .carts
+            .get(self.shelf().index)
+            .and_then(|cart| {
+                self.root.as_deref().map(|root| {
+                    slot_store::core_for_platform(root, &cart.stem, cart.platform)
+                })
+            })
+            .unwrap_or(self.core)
+    }
+
     /// The Y-key foreground: the network chip grows to the centre and the
     /// player cycles its mod with up/down, confirming with A or cancelling
     /// with B.
@@ -25164,6 +25182,14 @@ impl App {
             .get(self.shelf().index)
             .map(|cart| cart.platform)
             .unwrap_or(self.platform);
+        if platform == Platform::Sfc && self.sfc_tray_face.is_some() {
+            self.draw_sfc_photo_sync_picker(picker, out);
+            return;
+        }
+        if platform == Platform::Md && self.md_tray_face.is_some() {
+            self.draw_md_photo_sync_picker(picker, out);
+            return;
+        }
         if platform == Platform::Fc && self.fc_tray_face.is_some() {
             self.draw_fc_photo_sync_picker(picker, out);
             return;
@@ -25315,7 +25341,7 @@ impl App {
         // The fixed stage carries the real photographed DIPs; the active FC core name is a
         // runtime ink layer, so it must follow the same camera transform as the board.
         if let Some(row) = self.core_chip_faces.get(Platform::Fc.index()) {
-            let active = self.core_picker.as_ref().map(|p| p.active()).unwrap_or(self.core);
+            let active = self.selected_runtime_core();
             if let Some(tex) = row.get(active.index()).copied() {
                 let lw = fp::CORE_LABEL_TEX_W as f32 / 2.0;
                 let lh = fp::CORE_LABEL_TEX_H as f32 / 2.0;
@@ -25412,6 +25438,284 @@ impl App {
                 alpha: lift,
             });
         }
+    }
+
+    /// Unfold the selected sync-module tag from the focused QFP reticle into the right margin.
+    /// Shared by the photographic SFC/MD choosers; coordinates are in baseline screen space.
+    fn draw_photo_sync_picker_tag(
+        &self,
+        lift: f32,
+        chip_cx: f32,
+        chip_cy: f32,
+        final_cx: f32,
+        final_cy: f32,
+        out: &mut Vec<Draw>,
+    ) {
+        let now = self.now();
+        let tag_w = 184.0_f32;
+        let tag_h = tag_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+        let unfold = ease(lift);
+        let cx = chip_cx + (final_cx - chip_cx) * unfold;
+        let cy = chip_cy + (final_cy - chip_cy) * unfold;
+        let tw = tag_w * (0.12 + 0.88 * unfold);
+        let th = tag_h * (0.12 + 0.88 * unfold);
+        let (swap, dir) = match self.sync_picker_swap {
+            Some(since) => (
+                ((now.saturating_sub(since) as f32 / 1000.0) / SYNC_SWAP_S).clamp(0.0, 1.0),
+                self.sync_picker_dir,
+            ),
+            None => (1.0, 1.0),
+        };
+        if swap < 1.0 {
+            if let (Some(prev), Some(cur)) = (self.sync_picker_prev, self.sync_picker_face) {
+                let give = ease(swap);
+                let slide = 16.0 * (1.0 - give);
+                out.push(Draw::Tex {
+                    x: cx - tw * (1.0 - 0.05 * give) / 2.0,
+                    y: cy - dir * slide - th * (1.0 - 0.05 * give) / 2.0,
+                    w: tw * (1.0 - 0.05 * give),
+                    h: th * (1.0 - 0.05 * give),
+                    tex: prev,
+                    alpha: lift * (1.0 - give),
+                });
+                out.push(Draw::Tex {
+                    x: cx - tw / 2.0,
+                    y: cy + dir * slide * 0.6 - th / 2.0,
+                    w: tw,
+                    h: th,
+                    tex: cur,
+                    alpha: lift * give,
+                });
+                return;
+            }
+        }
+        if let Some(tex) =
+            self.sync_picker_face_lit.or(self.sync_picker_face).or(self.network_face)
+        {
+            out.push(Draw::Tex {
+                x: cx - tw / 2.0,
+                y: cy - th / 2.0,
+                w: tw,
+                h: th,
+                tex,
+                alpha: lift,
+            });
+        }
+    }
+
+    /// Bottom B / vertical-switch / A legend used by the photographic sync choosers.
+    fn draw_photo_sync_picker_legend(&self, lift: f32, out: &mut Vec<Draw>) {
+        let faces = &self.core_legend_faces;
+        if faces.len() < 3 {
+            return;
+        }
+        let cancel = faces[0];
+        let choose = faces[2];
+        let vertical = faces.get(4).or_else(|| faces.get(1)).copied();
+        let seen = |width: u32| width.saturating_sub(HINT_EDGE) as f32;
+        out.push(Draw::Tex {
+            x: 44.0,
+            y: CORE_LEGEND_Y,
+            w: cancel.1 as f32,
+            h: HINT_H as f32,
+            tex: cancel.0,
+            alpha: lift,
+        });
+        if let Some((tex, width)) = vertical {
+            out.push(Draw::Tex {
+                x: ((slot_ui::out_w() as f32 - seen(width)) / 2.0).round(),
+                y: CORE_LEGEND_Y,
+                w: width as f32,
+                h: HINT_H as f32,
+                tex,
+                alpha: lift,
+            });
+        }
+        out.push(Draw::Tex {
+            x: (slot_ui::out_w() as f32 - seen(choose.1) - 44.0).round(),
+            y: CORE_LEGEND_Y,
+            w: choose.1 as f32,
+            h: HINT_H as f32,
+            tex: choose.0,
+            alpha: lift,
+        });
+    }
+
+    /// SFC photographic cloud-sync chooser: the already-opened tinted cartridge pushes in on its
+    /// photographed cloud-save QFP. The active core QFP follows the same camera transform, a
+    /// breathing mint reticle hugs U2, and the selected sync module's tag unfolds to the right.
+    fn draw_sfc_photo_sync_picker(&self, picker: SyncPicker, out: &mut Vec<Draw>) {
+        use slot_ui::sfc_picker as sp;
+        let now = self.now();
+        let elapsed = now.saturating_sub(picker.since) as f32 / 1000.0;
+        let lift = ease((elapsed / SYNC_PICKER_ZOOM_S).clamp(0.0, 1.0));
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.992 * lift],
+        });
+        let (dx, dy) = sp::offset();
+        let zoom = sp::SYNC_VIEW_ZOOM;
+        let rest_x = sp::STAGE_X + dx;
+        let rest_y = sp::STAGE_Y + dy;
+        let rel_x = sp::SYNC_CHIP_CENTER_X - sp::STAGE_X;
+        let rel_y = sp::SYNC_CHIP_CENTER_Y - sp::STAGE_Y;
+        let target_x = sp::SYNC_VIEW_FOCUS_X + dx;
+        let target_y = sp::SYNC_VIEW_FOCUS_Y + dy;
+        let focus_x = target_x - rel_x * zoom;
+        let focus_y = target_y - rel_y * zoom;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let sx = lerp(rest_x, focus_x, lift);
+        let sy = lerp(rest_y, focus_y, lift);
+        let z = lerp(1.0, zoom, lift);
+        let sw = sp::STAGE_W * z;
+        let sh = sp::STAGE_H * z;
+        if let Some(tex) = self.core_board_face {
+            out.push(Draw::Tex {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: sh,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        // Active-core photograph is a separate runtime layer over the tinted opened SFC board.
+        if let Some(row) = self.core_chip_faces.get(Platform::Sfc.index()) {
+            let active = self.selected_runtime_core();
+            if let Some(tex) = row.get(active.index()).copied() {
+                let rest_left = sp::U1_CENTER_X + dx - sp::CHIP_W / 2.0;
+                let rest_top = sp::U1_CENTER_Y + dy - sp::CHIP_H / 2.0;
+                out.push(Draw::Tex {
+                    x: sx + (rest_left - rest_x) * z,
+                    y: sy + (rest_top - rest_y) * z,
+                    w: sp::CHIP_W * z,
+                    h: sp::CHIP_H * z,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
+        let chip_cx = sx + rel_x * z;
+        let chip_cy = sy + rel_y * z;
+        let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
+        if let Some(ring) = self.core_highlight_face {
+            let ring_w = (106.0 + 20.0 * lift) + 3.0 * pulse * lift;
+            let ring_h = ring_w * 0.76;
+            out.push(Draw::Tex {
+                x: chip_cx - ring_w / 2.0,
+                y: chip_cy - ring_h / 2.0,
+                w: ring_w,
+                h: ring_h,
+                tex: ring,
+                alpha: lift * (0.72 + 0.20 * pulse),
+            });
+        }
+        self.draw_photo_sync_picker_tag(
+            lift,
+            chip_cx,
+            chip_cy,
+            sp::SYNC_VIEW_TAG_X + dx,
+            sp::SYNC_VIEW_TAG_Y + dy,
+            out,
+        );
+        self.draw_photo_sync_picker_legend(lift, out);
+    }
+
+    /// MD photographic cloud-sync chooser: camera pushes in on the photographed cloud QFP
+    /// mounted at U2 while the opened tinted cartridge, dynamic active-core GPGX package and
+    /// cloud QFP track the same transform. Reticle + right-hand module tag mirror GBA/GBC/GB/FC.
+    fn draw_md_photo_sync_picker(&self, picker: SyncPicker, out: &mut Vec<Draw>) {
+        use slot_ui::md_picker as mp;
+        let now = self.now();
+        let elapsed = now.saturating_sub(picker.since) as f32 / 1000.0;
+        let lift = ease((elapsed / SYNC_PICKER_ZOOM_S).clamp(0.0, 1.0));
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.992 * lift],
+        });
+        let (dx, dy) = mp::offset();
+        let zoom = mp::SYNC_VIEW_ZOOM;
+        let rest_x = mp::STAGE_X + dx;
+        let rest_y = mp::STAGE_Y + dy;
+        let rel_x = mp::U2_CENTER_X - mp::STAGE_X;
+        let rel_y = mp::U2_CENTER_Y - mp::STAGE_Y;
+        let target_x = mp::SYNC_VIEW_FOCUS_X + dx;
+        let target_y = mp::SYNC_VIEW_FOCUS_Y + dy;
+        let focus_x = target_x - rel_x * zoom;
+        let focus_y = target_y - rel_y * zoom;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let sx = lerp(rest_x, focus_x, lift);
+        let sy = lerp(rest_y, focus_y, lift);
+        let z = lerp(1.0, zoom, lift);
+        let sw = mp::STAGE_W * z;
+        let sh = mp::STAGE_H * z;
+        if let Some(tex) = self.core_board_face {
+            out.push(Draw::Tex {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: sh,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if let Some(row) = self.core_chip_faces.get(Platform::Md.index()) {
+            let active = self.selected_runtime_core();
+            if let Some(tex) = row.get(active.index()).copied() {
+                let rest_left = mp::U1_CENTER_X + dx - mp::CORE_W / 2.0;
+                let rest_top = mp::U1_CENTER_Y + dy - mp::CORE_H / 2.0;
+                out.push(Draw::Tex {
+                    x: sx + (rest_left - rest_x) * z,
+                    y: sy + (rest_top - rest_y) * z,
+                    w: mp::CORE_W * z,
+                    h: mp::CORE_H * z,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
+        if let Some(tex) = self.md_sync_face {
+            let rest_left = mp::U2_CENTER_X + dx - mp::SYNC_W / 2.0;
+            let rest_top = mp::U2_CENTER_Y + dy - mp::SYNC_H / 2.0;
+            out.push(Draw::Tex {
+                x: sx + (rest_left - rest_x) * z,
+                y: sy + (rest_top - rest_y) * z,
+                w: mp::SYNC_W * z,
+                h: mp::SYNC_H * z,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        let chip_cx = sx + rel_x * z;
+        let chip_cy = sy + rel_y * z;
+        let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
+        if let Some(ring) = self.core_highlight_face {
+            let ring_w = (104.0 + 16.0 * lift) + 3.0 * pulse * lift;
+            let ring_h = ring_w * 0.84;
+            out.push(Draw::Tex {
+                x: chip_cx - ring_w / 2.0,
+                y: chip_cy - ring_h / 2.0,
+                w: ring_w,
+                h: ring_h,
+                tex: ring,
+                alpha: lift * (0.72 + 0.20 * pulse),
+            });
+        }
+        self.draw_photo_sync_picker_tag(
+            lift,
+            chip_cx,
+            chip_cy,
+            mp::SYNC_VIEW_TAG_X + dx,
+            mp::SYNC_VIEW_TAG_Y + dy,
+            out,
+        );
+        self.draw_photo_sync_picker_legend(lift, out);
     }
 
     /// Bright-emerald GBA cloud-sync chooser. Instead of covering the board with the legacy
@@ -30394,6 +30698,10 @@ impl App {
             self.draw_md_photo_sync_pcb(index, shelf, open, out);
             return;
         }
+        if platform == Platform::Sfc && self.sfc_tray_face.is_some() {
+            self.draw_sfc_photo_sync_pcb(index, shelf, open, out);
+            return;
+        }
         if platform == Platform::Gbc && self.gbc_extension_face.is_some() {
             self.draw_gbc_photo_sync_pcb(index, shelf, open, out);
             return;
@@ -30538,7 +30846,7 @@ impl App {
         }
         if self.core_faces_ready() {
             if let Some(row) = self.core_chip_faces.get(Platform::Fc.index()) {
-                let active = self.core_picker.as_ref().map(|p| p.active()).unwrap_or(self.core);
+                let active = self.selected_runtime_core();
                 if let Some(tex) = row.get(active.index()).copied() {
                     let rx = sw / fp::STAGE_W;
                     let ry = sh / fp::STAGE_H;
@@ -30613,6 +30921,109 @@ impl App {
                     h: fp::CLOUD_LED_DEST_H * ry,
                     tex,
                     alpha: solid_alpha,
+                });
+            }
+        }
+    }
+
+    /// SFC Y-hold cloud-sync opening: reuse the same tinted photographic stage, active-core QFP
+    /// and turning lid as the SFC core picker. During the preview the photographed GBA cloud QFP
+    /// on the board carries the ice-blue packet sweep; no legacy floating navy chip is opened.
+    fn draw_sfc_photo_sync_pcb(&self, index: usize, shelf: Placed, open: f32, out: &mut Vec<Draw>) {
+        use slot_ui::sfc_picker as sp;
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.52],
+        });
+        let (dx, dy) = sp::offset();
+        let lift = lift_of(open);
+        let rest = Placed {
+            x: sp::STAGE_X + dx,
+            y: sp::STAGE_Y + dy,
+            w: sp::STAGE_W,
+            h: sp::STAGE_H,
+        };
+        let visible = Placed {
+            x: rest.x + sp::STAGE_W * (112.0 / 912.0),
+            y: rest.y + sp::STAGE_H * (20.0 / 552.0),
+            w: sp::STAGE_W * ((800.0 - 112.0) / 912.0),
+            h: sp::STAGE_H * ((502.0 - 20.0) / 552.0),
+        };
+        let [sx, sy, sw, sh] = Self::morphed_stage_rect(rest, visible, shelf, lift);
+        let stage_draw = [sx, sy, sw, sh];
+        if self.core_faces_ready() {
+            if let Some(tex) = self.core_board_face {
+                out.push(Draw::Tex {
+                    x: sx,
+                    y: sy,
+                    w: sw,
+                    h: sh,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        } else if let Some(tex) = self.shelf().face(index) {
+            out.push(Draw::Tex {
+                x: shelf.x,
+                y: shelf.y,
+                w: shelf.w,
+                h: shelf.h,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        if self.core_faces_ready() {
+            // Same active-core photograph as the SFC picker, soldered to the transformed stage.
+            let active = self.selected_runtime_core();
+            if let Some(row) = self.core_chip_faces.get(Platform::Sfc.index()) {
+                if let Some(tex) = row.get(active.index()).copied() {
+                    let chip_rest = Placed {
+                        x: sp::U1_CENTER_X + dx - sp::CHIP_W / 2.0,
+                        y: sp::U1_CENTER_Y + dy - sp::CHIP_H / 2.0,
+                        w: sp::CHIP_W,
+                        h: sp::CHIP_H,
+                    };
+                    let [x, y, w, h] = Self::attached_rect(stage_draw, rest, chip_rest);
+                    out.push(Draw::Tex {
+                        x,
+                        y,
+                        w,
+                        h,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
+            self.draw_sfc_cloud_led_overlay(stage_draw, out);
+        }
+        if let Some(tex) = self.core_chip_shadow_face {
+            let (lid, _) = lid_from_for(Platform::Sfc, shelf, open);
+            let k = lid.w / lid_at(1.0).0.w;
+            let (w, h) = (LID_SHADOW_W * k, LID_SHADOW_H * k);
+            out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + LID_SHADOW_DROP * k - h / 2.0,
+                w,
+                h,
+                tex,
+                alpha: LID_SHADOW_ALPHA * lift,
+            });
+        }
+        if self.core_faces_ready() {
+            if let Some(tex) = self.core_lid_face {
+                let (lid, turn) = lid_from_for(Platform::Sfc, shelf, open);
+                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
+                out.push(Draw::Turned {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                    tex,
+                    alpha: 1.0,
+                    turn,
                 });
             }
         }
@@ -30727,6 +31138,28 @@ impl App {
             });
         }
         if self.core_faces_ready() {
+            // Keep the real GPGX package visible over the stage's baked placeholder, exactly as
+            // the normal MD picker does throughout the Y-hold opening.
+            let active = self.selected_runtime_core();
+            if let Some(row) = self.core_chip_faces.get(Platform::Md.index()) {
+                if let Some(tex) = row.get(active.index()).copied() {
+                    let chip_rest = Placed {
+                        x: mp::U1_CENTER_X + dx - mp::CORE_W / 2.0,
+                        y: mp::U1_CENTER_Y + dy - mp::CORE_H / 2.0,
+                        w: mp::CORE_W,
+                        h: mp::CORE_H,
+                    };
+                    let [x, y, w, h] = Self::attached_rect(stage_draw, rest, chip_rest);
+                    out.push(Draw::Tex {
+                        x,
+                        y,
+                        w,
+                        h,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
             if let Some(tex) = self.md_sync_face {
                 let cloud_rest = Placed {
                     x: mp::U2_CENTER_X + dx - mp::SYNC_W / 2.0,
@@ -31042,6 +31475,17 @@ impl App {
             return;
         };
         if zoom <= 0.01 {
+            return;
+        }
+        if platform == Platform::Sfc && self.sfc_tray_face.is_some() {
+            // SFC uses the photographic hold: the opened SFC board stays in place and its
+            // photographed cloud QFP carries the ice-blue activity packet. Never open the legacy
+            // floating navy chip or info card over it.
+            return;
+        }
+        if platform == Platform::Md && self.md_tray_face.is_some() {
+            // MD mirrors GBA/SFC: the tinted opened MD board stays in place, its photographed
+            // cloud QFP drives the sweep/final lamp, and no floating navy chip is zoomed up.
             return;
         }
         if platform == Platform::Fc && self.fc_tray_face.is_some() {

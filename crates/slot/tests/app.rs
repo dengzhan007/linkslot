@@ -4840,3 +4840,212 @@ fn a_restocked_shelf_keeps_the_cart_shadow() {
         "the restocked favourites rack lost the shelf shadow"
     );
 }
+
+#[test]
+fn sfc_cloud_sync_chooser_pushes_in_on_the_photo_qfp_with_reticle_and_tag() {
+    use slot_ui::sfc_picker as sp;
+    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+    install_core(d.path(), "supafaust");
+    let (_d, mut app) = booted_on_shelf(d);
+    let f = fake_picker_faces(&mut app);
+    app.set_sfc_tray_face(TexId::from_raw(970));
+    let ring = TexId::from_raw(972);
+    let tag = TexId::from_raw(973);
+    let tag_lit = TexId::from_raw(974);
+    app.set_core_highlight_face(ring);
+    app.set_sync_picker_faces(tag, None, Some(tag_lit));
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(app.sync_picker_open(), "Y in SFC core picker opens sync routing");
+    let start = frame(&app);
+    assert_eq!(tex_all(&start, f.board).len(), 2, "regular picker + rising chooser photo");
+    assert!(alpha_of(&start, ring).unwrap().abs() < 1e-6);
+    assert!(alpha_of(&start, tag_lit).unwrap().abs() < 1e-6);
+    app.update(0.2);
+    let mid_board = tex_all(&frame(&app), f.board).last().unwrap().1;
+    let (dx, dy) = sp::offset();
+    let rel_x = sp::SYNC_CHIP_CENTER_X - sp::STAGE_X;
+    let rel_y = sp::SYNC_CHIP_CENTER_Y - sp::STAGE_Y;
+    let focus_x = sp::SYNC_VIEW_FOCUS_X + dx - rel_x * sp::SYNC_VIEW_ZOOM;
+    let focus_y = sp::SYNC_VIEW_FOCUS_Y + dy - rel_y * sp::SYNC_VIEW_ZOOM;
+    assert!(mid_board[0] > focus_x + 2.0 && mid_board[0] < sp::STAGE_X + dx - 2.0);
+    assert!(mid_board[1] > focus_y + 2.0 && mid_board[1] < sp::STAGE_Y + dy - 2.0);
+    assert!(mid_board[2] > sp::STAGE_W + 2.0 && mid_board[2] < sp::STAGE_W * sp::SYNC_VIEW_ZOOM - 2.0);
+    app.update(0.2);
+    let done = frame(&app);
+    let final_board = tex_all(&done, f.board).last().unwrap().1;
+    assert!(near(
+        final_board,
+        [focus_x, focus_y, sp::STAGE_W * sp::SYNC_VIEW_ZOOM, sp::STAGE_H * sp::SYNC_VIEW_ZOOM]
+    ));
+    let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
+    let ring_w = 126.0 + 3.0 * pulse;
+    let ring_h = ring_w * 0.76;
+    let chip_x = sp::SYNC_VIEW_FOCUS_X + dx;
+    let chip_y = sp::SYNC_VIEW_FOCUS_Y + dy;
+    let ring_rect = tex_at(&done, ring).expect("breathing reticle on SFC cloud QFP").1;
+    assert!(near(ring_rect, [chip_x - ring_w / 2.0, chip_y - ring_h / 2.0, ring_w, ring_h]));
+    assert!((alpha_of(&done, ring).unwrap() - (0.72 + 0.20 * pulse)).abs() < 1e-4);
+    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+    let tag_rect = tex_at(&done, tag_lit).expect("lit SFC sync-module tag").1;
+    assert!(near(
+        tag_rect,
+        [sp::SYNC_VIEW_TAG_X + dx - 92.0, sp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0, 184.0, tag_h]
+    ));
+    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
+    // The SFC stage texture carries transparent side padding; the visible opened shell spans
+    // texels 114..802 of 912, and must clear the right-hand tag.
+    let visible_right = final_board[0] + final_board[2] * (802.0 / 912.0);
+    assert!(visible_right < tag_rect[0], "visible SFC shell and tag must not overlap");
+    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
+    assert!(tag_rect[1] > 0.0 && tag_rect[1] + tag_rect[3] < 386.0);
+}
+
+#[test]
+fn md_cloud_sync_chooser_pushes_in_on_the_photo_qfp_with_reticle_and_tag() {
+    use slot_ui::md_picker as mp;
+    let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
+    let (_d, mut app) = booted_on_shelf(d);
+    let f = fake_picker_faces(&mut app);
+    app.set_md_tray_face(TexId::from_raw(970));
+    let md_cloud = TexId::from_raw(971);
+    app.set_md_sync_face(md_cloud);
+    let ring = TexId::from_raw(972);
+    let tag = TexId::from_raw(973);
+    let tag_lit = TexId::from_raw(974);
+    app.set_core_highlight_face(ring);
+    app.set_sync_picker_faces(tag, None, Some(tag_lit));
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(app.sync_picker_open(), "Y in MD core picker opens sync routing");
+    let start = frame(&app);
+    assert_eq!(tex_all(&start, f.board).len(), 2, "regular picker + rising chooser photo");
+    app.update(0.4);
+    let done = frame(&app);
+    let (dx, dy) = mp::offset();
+    let rel_x = mp::U2_CENTER_X - mp::STAGE_X;
+    let rel_y = mp::U2_CENTER_Y - mp::STAGE_Y;
+    let focus_x = mp::SYNC_VIEW_FOCUS_X + dx - rel_x * mp::SYNC_VIEW_ZOOM;
+    let focus_y = mp::SYNC_VIEW_FOCUS_Y + dy - rel_y * mp::SYNC_VIEW_ZOOM;
+    let final_board = tex_all(&done, f.board).last().unwrap().1;
+    assert!(near(
+        final_board,
+        [focus_x, focus_y, mp::STAGE_W * mp::SYNC_VIEW_ZOOM, mp::STAGE_H * mp::SYNC_VIEW_ZOOM]
+    ));
+    // The photographed cloud QFP overlay follows the same camera transform as the MD stage.
+    let cloud_rest_left = mp::U2_CENTER_X + dx - mp::SYNC_W / 2.0;
+    let cloud_rest_top = mp::U2_CENTER_Y + dy - mp::SYNC_H / 2.0;
+    let last_cloud = tex_all(&done, md_cloud).last().expect("zoomed MD cloud QFP").1;
+    assert!(near(
+        last_cloud,
+        [
+            focus_x + (cloud_rest_left - (mp::STAGE_X + dx)) * mp::SYNC_VIEW_ZOOM,
+            focus_y + (cloud_rest_top - (mp::STAGE_Y + dy)) * mp::SYNC_VIEW_ZOOM,
+            mp::SYNC_W * mp::SYNC_VIEW_ZOOM,
+            mp::SYNC_H * mp::SYNC_VIEW_ZOOM
+        ]
+    ));
+    let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
+    let ring_w = 120.0 + 3.0 * pulse;
+    let ring_h = ring_w * 0.84;
+    let chip_x = mp::SYNC_VIEW_FOCUS_X + dx;
+    let chip_y = mp::SYNC_VIEW_FOCUS_Y + dy;
+    let ring_rect = tex_at(&done, ring).expect("breathing reticle on MD cloud QFP").1;
+    assert!(near(ring_rect, [chip_x - ring_w / 2.0, chip_y - ring_h / 2.0, ring_w, ring_h]));
+    assert!((alpha_of(&done, ring).unwrap() - (0.72 + 0.20 * pulse)).abs() < 1e-4);
+    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+    let tag_rect = tex_at(&done, tag_lit).expect("lit MD sync-module tag").1;
+    assert!(near(
+        tag_rect,
+        [mp::SYNC_VIEW_TAG_X + dx - 92.0, mp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0, 184.0, tag_h]
+    ));
+    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
+    assert!(final_board[0] + final_board[2] < tag_rect[0], "board and tag must not overlap");
+    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
+    assert!(tag_rect[1] > 0.0 && tag_rect[1] + tag_rect[3] < 386.0);
+}
+
+#[test]
+fn sfc_and_md_long_press_use_photo_hold_led_sweep_without_legacy_floating_chip() {
+    use slot::app::ShelfSync;
+    let leds: Vec<TexId> = (0..24).map(|i| TexId::from_raw(1100 + i)).collect();
+    let solid = TexId::from_raw(1199);
+    let preview_index = |elapsed_ms: u64| -> usize {
+        let q = ((elapsed_ms.saturating_sub(518)) as f32 / 1100.0).clamp(0.0, 1.0);
+        let cycles = q * 1.1 / 1.1;
+        let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+        (pos * 23.0_f32).round() as usize
+    };
+
+    // SFC: opened tinted board stays in place, ice-blue packet maps onto its photographed QFP.
+    {
+        let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+        install_core(d.path(), "supafaust");
+        let (_d, mut app) = booted_on_shelf(d);
+        let f = fake_picker_faces(&mut app);
+        app.set_sfc_tray_face(TexId::from_raw(970));
+        let tag = TexId::from_raw(973);
+        let tag_lit = TexId::from_raw(974);
+        app.set_sync_picker_faces(tag, None, Some(tag_lit));
+        app.set_gba_cloud_led_faces(leds.clone(), solid);
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+        app.update(0.2);
+        let early = frame(&app);
+        assert!(tex_at(&early, f.board).is_some(), "photographic SFC board opens during hold");
+        assert!(tex_at(&early, tag).is_none() && tex_at(&early, tag_lit).is_none());
+        assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+        app.update(0.8);
+        let sweep = frame(&app);
+        let idx = preview_index(1000);
+        let (_, lens) = tex_at(&sweep, leds[idx]).expect("SFC ice-blue LED sweep frame during hold");
+        assert!(near(lens, [381.81, 256.33, 41.32, 18.15]));
+        assert!(tex_at(&sweep, tag).is_none() && tex_at(&sweep, tag_lit).is_none(),
+            "no legacy floating navy chip/tag over SFC photo hold");
+        assert!(tex_at(&sweep, solid).is_none(), "early preview should still be sweeping, not solid lit");
+    }
+
+    // MD: opened tinted board stays in place, ice-blue packet maps onto the photographed cloud QFP.
+    {
+        use slot_ui::gba_picker as gp;
+        use slot_ui::md_picker as mp;
+        let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
+        let (_d, mut app) = booted_on_shelf(d);
+        let f = fake_picker_faces(&mut app);
+        app.set_md_tray_face(TexId::from_raw(970));
+        app.set_md_sync_face(TexId::from_raw(971));
+        let tag = TexId::from_raw(973);
+        let tag_lit = TexId::from_raw(974);
+        app.set_sync_picker_faces(tag, None, Some(tag_lit));
+        app.set_gba_cloud_led_faces(leds.clone(), solid);
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+        app.update(0.2);
+        let early = frame(&app);
+        assert!(tex_at(&early, f.board).is_some(), "photographic MD board opens during hold");
+        assert!(tex_at(&early, tag).is_none() && tex_at(&early, tag_lit).is_none());
+        assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+        app.update(0.8);
+        let sweep = frame(&app);
+        let idx = preview_index(1000);
+        let (_, lens) = tex_at(&sweep, leds[idx]).expect("MD ice-blue LED sweep frame during hold");
+        let ux = mp::SYNC_W / 168.0;
+        let uy = mp::SYNC_H / 158.0;
+        let cx = mp::U2_CENTER_X - mp::SYNC_W / 2.0;
+        let cy = mp::U2_CENTER_Y - mp::SYNC_H / 2.0;
+        assert!(near(
+            lens,
+            [
+                cx + (gp::CLOUD_LED_TEX_X as f32 - 412.0) * ux,
+                cy + (gp::CLOUD_LED_TEX_Y as f32 - 93.0) * uy,
+                gp::CLOUD_LED_TEX_W as f32 * ux,
+                gp::CLOUD_LED_TEX_H as f32 * uy
+            ]
+        ));
+        assert!(tex_at(&sweep, tag).is_none() && tex_at(&sweep, tag_lit).is_none(),
+            "no legacy floating navy chip/tag over MD photo hold");
+        assert!(tex_at(&sweep, solid).is_none(), "early preview should still be sweeping, not solid lit");
+    }
+}
