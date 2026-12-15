@@ -34,10 +34,14 @@ const STAGE_PNG: &[u8] = include_bytes!("../assets/gb/stage.png");
 /// The warm-smoke opened card sits below the existing portrait front lid (rest y=20..140).
 pub const TEX_W: f32 = 1388.0;
 pub const TEX_H: f32 = 1500.0;
-pub const STAGE_X: f32 = 172.0;
+pub const STAGE_X: f32 = 203.0;
 pub const STAGE_Y: f32 = 140.0;
 pub const STAGE_W: f32 = 212.0;
 pub const STAGE_H: f32 = STAGE_W * TEX_H / TEX_W;
+/// The reused GBA expansion board is tucked closer to the narrower GB card so the pair reads as
+/// one composition. GBA's own extension stays at its original screen position.
+pub const EXTENSION_X: f32 = 485.0;
+pub const EXPANSION_CENTER_X: f32 = EXTENSION_X + EXTENSION_W / 2.0; // 570
 /// Bottom hint band for the two-row GBA-style legend; sits below the opened portrait card.
 pub const LEGEND_Y: f32 = 400.0;
 
@@ -50,8 +54,8 @@ pub const MARK_INK: [u8; 3] = crate::gba_picker::MARK_INK;
 /// same GBA-style chip face and the expansion board is the GBA v4 board itself).
 pub use crate::gba_picker::{core_chip_face, empty_bay_face, extension_face, sync_chip_face};
 pub use crate::gba_picker::{
-    BAY_CENTERS_Y, CHIP_H, CHIP_W, EXPANSION_CENTER_X, EXTENSION_H, EXTENSION_W, EXTENSION_X,
-    EXTENSION_Y, STANDBY_LIFT, STANDBY_REST_ALPHA,
+    BAY_CENTERS_Y, CHIP_H, CHIP_W, EXTENSION_H, EXTENSION_W, EXTENSION_Y, STANDBY_LIFT,
+    STANDBY_REST_ALPHA,
 };
 
 /// Screen-space centre and display size of the active GBA-style horizontal core chip in the GB
