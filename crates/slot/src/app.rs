@@ -23619,9 +23619,9 @@ impl App {
         let u2y = mp::U2_CENTER_Y + dy;
         let ex_cx = mp::EXPANSION_CENTER_X + dx;
         let focus = picker.gba_focus();
-        // MD opens as one continuous card (no detached lid), so the whole opaque charcoal shell
-        // glides/grows from the shelf cart to its rest rect across the full ease curve. Previously
-        // it sat invisible for the first 160 ms, then faded in at a fixed position.
+        // MD now uses the same physical flip as the other cartridges: its tinted front lid slides
+        // up first while the opened charcoal shell stays opaque underneath, then both travel to
+        // their rest positions. The stage stays opaque for the whole open/close.
         let (rest, scale) = self.shelf().selected_at();
         let shelf = self
             .selected_cart_rect()
@@ -23636,7 +23636,7 @@ impl App {
                 h: mp::STAGE_H * ((1104.0 - 24.0) / 1137.0),
             },
             shelf,
-            ease(progress),
+            lift,
         );
 
         if ready {
@@ -23804,6 +23804,52 @@ impl App {
                     _ => {}
                 }
             }
+        }
+
+        // MD's detached front lid: the same cartridge-coloured front shown on the shelf lifts
+        // away and turns above the opened shell, just like GBA/GB/GBC/SFC/FC. It is opaque for
+        // the complete animation; only its cast shadow grows in with the lift.
+        if let Some(tex) = self.core_chip_shadow_face {
+            let (lid, _) = lid_from_for(Platform::Md, shelf, progress);
+            let k = lid.w / lid_at(1.0).0.w;
+            let (w, h) = (LID_SHADOW_W * k, LID_SHADOW_H * k);
+            out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + LID_SHADOW_DROP * k - h / 2.0,
+                w,
+                h,
+                tex,
+                alpha: LID_SHADOW_ALPHA * lift,
+            });
+        }
+        if ready {
+            if let Some(tex) = self.core_lid_face {
+                let (lid, turn) = lid_from_for(Platform::Md, shelf, progress);
+                let at = grown(lid, TURN_PAD as f32 * lid.w / CART_W as f32);
+                out.push(Draw::Turned {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                    tex,
+                    alpha: 1.0,
+                    turn,
+                });
+            }
+        } else if let Some((_, Some(tex))) = self
+            .selected_stem()
+            .and_then(|stem| self.shelf().find(stem))
+        {
+            let (lid, turn) = lid_from_for(Platform::Md, shelf, progress);
+            out.push(Draw::Turned {
+                x: lid.x,
+                y: lid.y,
+                w: lid.w,
+                h: lid.h,
+                tex,
+                alpha: 1.0,
+                turn,
+            });
         }
 
         // Command hints below the cartridge. With only GPGX installed the arrows/A

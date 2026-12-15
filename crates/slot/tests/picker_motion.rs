@@ -214,7 +214,7 @@ fn fc_opening_keeps_the_lid_and_golden_shell_opaque_while_morphing() {
 }
 
 #[test]
-fn md_lidless_opening_moves_the_opaque_charcoal_card_from_the_first_slide_frame() {
+fn md_opening_has_an_opaque_detached_front_lid_and_morphs_like_every_cartridge() {
     let root = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
     let rest = [
         slot_ui::md_picker::STAGE_X,
@@ -222,5 +222,5 @@ fn md_lidless_opening_moves_the_opaque_charcoal_card_from_the_first_slide_frame(
         slot_ui::md_picker::STAGE_W,
         slot_ui::md_picker::STAGE_H,
     ];
-    check_platform("MD", root, rest, false);
+    check_platform("MD", root, rest, true);
 }
