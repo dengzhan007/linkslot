@@ -148,19 +148,53 @@ fn longer_title_wraps_and_still_fits_the_approved_mask_rom_area() {
 }
 
 #[test]
-fn gbc_offset_centres_the_portrait_card_on_wide_standard_and_tall_panels() {
+fn gbc_offset_centres_card_and_shared_board_on_wide_standard_and_tall_panels() {
     for canvas in [Canvas::WIDE, Canvas::STANDARD, Canvas::SQUARE] {
         with_canvas(canvas, || {
             let (dx, dy) = gbc_picker::offset();
-            let centre = gbc_picker::STAGE_X + dx + gbc_picker::STAGE_W / 2.0;
-            assert!((centre - slot_ui::out_w() as f32 / 2.0).abs() < 0.01);
+            let left = gbc_picker::STAGE_X + dx;
+            let right = gbc_picker::EXTENSION_X + dx + gbc_picker::EXTENSION_W;
+            let centre = (left + right) / 2.0;
+            let out_w = slot_ui::out_w() as f32;
+            if out_w >= 720.0 {
+                // Like GBA/GB, the wide baseline keeps its chosen asymmetric composition
+                // (room for the title on the left); wider panels translate it as one unit.
+                assert!((dx - (out_w - 720.0) * 0.5).abs() < 0.01);
+                assert!((centre - (427.0 + dx)).abs() < 0.01);
+            } else {
+                // On the 640-wide panel the whole card + companion-board span is centred.
+                assert!((centre - out_w / 2.0).abs() < 0.01);
+            }
             let bottom = gbc_picker::STAGE_Y + dy + gbc_picker::STAGE_H;
-            let legend = gbc_picker::legend_y(gbc_picker::STAGE_Y + dy);
+            let ext_bottom = gbc_picker::EXTENSION_Y + dy + gbc_picker::EXTENSION_H;
+            assert!(
+                right <= slot_ui::out_w() as f32 + 0.01,
+                "shared board must stay on screen"
+            );
+            assert!(ext_bottom <= slot_ui::out_h() as f32 + 0.01);
+            assert!(
+                gbc_picker::EXTENSION_X > gbc_picker::STAGE_X + gbc_picker::STAGE_W,
+                "the companion board sits independently to the right, never connected over the card"
+            );
+            let legend = gbc_picker::LEGEND_Y + dy;
             assert!(legend > bottom, "hints must sit below the copper fingers");
+            assert!(
+                legend - 26.0 > bottom,
+                "the extras row must also clear the card"
+            );
             assert!(
                 legend + 24.0 <= slot_ui::out_h() as f32 + 0.01,
                 "hints must fit the canvas"
             );
+            // The dynamic active chip sits inside the card at the designed core seat.
+            let core_x = gbc_picker::CORE_CENTER_X + dx;
+            let core_y = gbc_picker::CORE_CENTER_Y + dy;
+            assert!(core_x - gbc_picker::CORE_W / 2.0 > left);
+            assert!(
+                core_x + gbc_picker::CORE_W / 2.0 < gbc_picker::STAGE_X + dx + gbc_picker::STAGE_W
+            );
+            assert!(core_y - gbc_picker::CORE_H / 2.0 > gbc_picker::STAGE_Y + dy);
+            assert!(core_y + gbc_picker::CORE_H / 2.0 < bottom);
         });
     }
 }

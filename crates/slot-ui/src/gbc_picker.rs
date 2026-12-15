@@ -1,22 +1,30 @@
-//! GBC cartridge core-picker artwork — approved fourth-iteration "clean weathered" design.
+//! GBC cartridge core-picker artwork — approved fourth-iteration "clean weathered" card,
+//! now paired with the shared GBA v4 companion expansion board on the right.
 //!
-//! `assets/gbc/stage.png` is baked at 2× logical density from the approved layout:
+//! `assets/gbc/stage.png` is the opened GBC cartridge at 2× the runtime 260×279.96 portrait
+//! card's density (560×603 RGBA):
 //! - the **original upstream GBC interior shell** stays untouched around the PCB (grey
 //!   weathered plastic, side grip ribs, clips, screw posts and bottom rail);
 //! - the PCB is upstream `gb_board.png` in the latest GBA weathered-emerald style,
 //!   with the useless top-left MM1134A SOIC8 removed and **all 107 small drilled
 //!   vias / edge-row holes filled back to opaque weathered solder mask** (only the
 //!   three big original structural screw-post cut-outs remain);
-//! - the old square QFP is replaced by the same upstream dark-navy `chip.png` used
-//!   by the GBA picker, carrying neutral `CHIP_INK #F2F2F2` `mGBA` and the active
-//!   mint outline; `MBC5-5` stays as a functional marking below it;
-//! - `CR1616` battery retainer is graphite metal, 64K SRAM / MATCHA / subtitles are
-//!   neutral grey engravings, and the footer is the project's `linkslot` wordmark.
+//! - the old square QFP is replaced by a GBA-style navy core seat; `MBC5-5` stays as
+//!   a functional marking below it. The active chip itself is **drawn at runtime** with
+//!   the exact shared [`core_chip_face`] texture (mGBA by default, or an installed
+//!   GBA-family standby promoted by the picker), so every active choice looks right;
+//! - `CR1616` battery retainer is graphite metal, 64K SRAM / neutral subtitles and the
+//!   footer `linkslot` wordmark are baked in.
 //!
 //! The mask-ROM game title is **not** baked into the asset: `stage_face` engraves
 //! the real selected cart stem at runtime in neutral `MARK_INK #BDBDBD`.
-//! GBC currently has only one emulator core (mGBA), so this is a static information
-//! card: no standby bays, focus cycling, swap animation or expansion board.
+//!
+//! The independent expansion board to the right is literally GBA v4's `extension.png`
+//! with its baked-in stock labels. Installed gpSP / armGBA cores appear as standby
+//! modules on it (neutral `CHIP_INK`), unused bays show the upstream outline socket;
+//! the board is never wired to the GBC cartridge. This mirrors the GB v5 picker's shared
+//! companion-board model. GBC keeps mGBA as its default core and all existing GBC
+//! launch/save/link paths untouched.
 
 use slot_store::Cart;
 
@@ -27,18 +35,44 @@ use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gbc/stage.png");
 
-/// Displayed opened-GBC-card rectangle on the baseline 720×480 canvas. The portrait card sits
-/// completely below the opened front shell (which rests at y=20..140), centred between the title
-/// and the single bottom hint: 220..500 × 142..443.5. The 560×603 baked texture is drawn at
-/// exactly half density, keeping every small neutral inscription crisp on the 720×480 target.
-pub const STAGE_X: f32 = 220.0;
-pub const STAGE_Y: f32 = 142.0;
-pub const STAGE_W: f32 = 280.0;
-pub const STAGE_H: f32 = 301.5;
+/// Baked opened-card texture dimensions and its screen rectangle on the baseline 720×480.
+/// The portrait card sits below the original front lid and to the left of the shared board:
+/// GBC card (200..460 × 140..420) + independent extension (484..654 × 158..394).
+/// Texture is drawn at half density (2×) so every neutral inscription stays crisp.
+pub const TEX_W: f32 = 560.0;
+pub const TEX_H: f32 = 603.0;
+pub const STAGE_X: f32 = 200.0;
+pub const STAGE_Y: f32 = 140.0;
+pub const STAGE_W: f32 = 260.0;
+pub const STAGE_H: f32 = STAGE_W * TEX_H / TEX_W;
+
+/// Shared GBA v4 expansion board tucked to the right of the GBC card. It is never connected.
+pub const EXTENSION_X: f32 = 484.0;
+pub const EXTENSION_Y: f32 = 158.0;
+pub const EXPANSION_CENTER_X: f32 = EXTENSION_X + EXTENSION_W / 2.0;
+/// Bottom hint band for the two-row GBA-family legend; sits just below the portrait card.
+pub const LEGEND_Y: f32 = 450.0;
+
+/// Active GBA-style navy module in the GBC card's core seat. Coordinates come from the approved
+/// master: native board centre (96, 128.3) plus the 8px transparent stage inset, width59×41.
+/// On the 260px-wide runtime card it renders at 46.77×32.5, sharing the raw GBA chip texture.
+pub const CORE_W: f32 = STAGE_W * 59.0 / 328.0;
+pub const CORE_H: f32 = CORE_W * 41.0 / 59.0;
+pub const CORE_CENTER_X: f32 = STAGE_X + STAGE_W * (96.0 + 8.0) / 328.0;
+pub const CORE_CENTER_Y: f32 = STAGE_Y + STAGE_H * (128.3 + 8.0) / 353.0;
+/// Uniform scale from GBA's native 59×41 selection chrome to the GBC card's active chip seat.
+pub const CORE_CHROME_SCALE: f32 = CORE_W / CHIP_W;
 
 /// Exact upstream neutral ink shared with GBA v4.
 pub const MARK_INK: [u8; 3] = crate::gba_picker::MARK_INK;
 pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
+
+/// Shared runtime hardware faces: the active/standby modules and the independent companion
+/// board are the exact same GBA v4 textures, never GBC-specific recolours.
+pub use crate::gba_picker::{core_chip_face, empty_bay_face, extension_face};
+pub use crate::gba_picker::{
+    BAY_CENTERS_Y, CHIP_H, CHIP_W, EXTENSION_H, EXTENSION_W, STANDBY_LIFT, STANDBY_REST_ALPHA,
+};
 
 /// Runtime ROM title face at 2× density, centred over the right-hand mask ROM's dark body.
 pub const TITLE_W: u32 = 110;
@@ -48,24 +82,19 @@ const TITLE_MAX_W: f32 = 98.0;
 const TITLE_BASE_PX: f32 = 20.75; // 12.15 × approved art scale × 0.854 → same engraving size
 const TITLE_MIN_PX: f32 = 7.0;
 
-/// Centre composition on narrower 640-wide canvases and taller square panels, exactly like the
-/// GBA/GBC picker family. Only one portrait stage is shown; nothing else moves with it.
+/// Centre the whole portrait card + shared expansion-board composition on narrower 640-wide
+/// canvases and taller square panels, exactly like the GB/GBA picker family.
 pub fn offset() -> (f32, f32) {
     let w = crate::out_w() as f32;
     let h = crate::out_h() as f32;
+    let span = (EXTENSION_X + EXTENSION_W) - STAGE_X; // baseline 454 px
     let dx = if w >= 720.0 {
         (w - 720.0) * 0.5
     } else {
-        (w - STAGE_W) * 0.5 - STAGE_X
+        (w - span) * 0.5 - STAGE_X
     };
     let dy = if h > 480.0 { (h - 480.0) * 0.5 } else { 0.0 };
     (dx, dy)
-}
-
-/// Y of the bottom hint band for the portrait card. Unlike landscape pickers, GBC places its
-/// single-core legend just below the opened card, so it never covers the copper fingers.
-pub fn legend_y(stage_y: f32) -> f32 {
-    stage_y + STAGE_H + 5.0
 }
 
 fn decode_asset(bytes: &[u8]) -> CartFace {
@@ -179,8 +208,10 @@ pub fn game_title_face(stem: &str) -> CartFace {
     face
 }
 
-/// Final runtime face: opened original GBC shell + approved cleaned PCB with all static neutral
-/// lettering, plus the real selected game title engraved on the right-hand mask ROM.
+/// Final runtime face: opened original GBC moulding recoloured from `shell_for(cart)` + approved
+/// cleaned PCB with all static neutral lettering, plus the real selected game title engraved on
+/// the right-hand mask ROM. The inner PCB rectangle (45..515 × 25..564 in the 560×603 texture)
+/// is never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     crate::picker_shell::tint_plastic(
