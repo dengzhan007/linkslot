@@ -134,9 +134,9 @@ fn the_shared_gba_runtime_faces_and_geometry_keep_the_gba_selection_style() {
     );
     assert_eq!(gb_picker::EXTENSION_W, slot_ui::gba_picker::EXTENSION_W);
     let gap = gb_picker::EXTENSION_X - (gb_picker::STAGE_X + gb_picker::STAGE_W);
-    assert!(
-        (40.0..=80.0).contains(&gap),
-        "GB card and expansion should read as one compact pair: gap {gap}"
+    assert_eq!(
+        gap, 24.0,
+        "GB card and expansion should read as one compact pair"
     );
     assert_eq!(
         gb_picker::EXPANSION_CENTER_X,
@@ -144,7 +144,7 @@ fn the_shared_gba_runtime_faces_and_geometry_keep_the_gba_selection_style() {
     );
     let centre = (gb_picker::STAGE_X + gb_picker::EXTENSION_X + gb_picker::EXTENSION_W) / 2.0;
     assert!(
-        (centre - 430.0).abs() <= 2.0,
+        (centre - 425.0).abs() <= 2.0,
         "tightened GB pair should stay centred: {centre}"
     );
     // Active chip is a uniformly scaled GBA chip, and selection chrome uses the same scale.
@@ -154,6 +154,32 @@ fn the_shared_gba_runtime_faces_and_geometry_keep_the_gba_selection_style() {
         k > 0.7 && k < 0.9,
         "portrait card active chip stays near mock proportions: {k}"
     );
+}
+
+#[test]
+fn gb_opened_front_lid_is_smaller_while_gbc_keeps_its_original_lid() {
+    let shelf = slot_ui::Placed {
+        x: 180.0,
+        y: 139.0,
+        w: 240.0,
+        h: 276.0,
+    };
+    let (gb, _) = slot_ui::lid_from_for(Platform::Gb, shelf, 1.0);
+    let (gbc, _) = slot_ui::lid_from_for(Platform::Gbc, shelf, 1.0);
+    assert!(
+        gb.w < gbc.w && gb.h < gbc.h,
+        "GB lid should be visibly smaller than before"
+    );
+    assert!((gb.w - 88.0).abs() < 0.01 && (gb.h - 101.2).abs() < 0.01);
+    assert_eq!((gbc.w, gbc.h), (104.0, 120.0), "GBC artwork is untouched");
+    assert!(
+        ((gb.w / gb.h) - (240.0 / 276.0)).abs() < 0.01,
+        "GB lid keeps its portrait aspect"
+    );
+    // The smaller lid clears the PCB top and the companion board top.
+    assert!(gb.y + gb.h < gb_picker::STAGE_Y);
+    assert!(gb.y + gb.h < gb_picker::EXTENSION_Y);
+    assert!(gb.x + gb.w < gb_picker::EXTENSION_X);
 }
 
 #[test]
