@@ -1242,122 +1242,161 @@ fn gb_shared_companion_board_lists_gpsp_and_optional_armgba_and_focus_wraps() {
 }
 
 #[test]
-fn gb_picker_draws_gba_styled_chips_and_the_exact_gba_selection_chrome() {
+fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_shared_gbc_chrome() {
     use slot::core_picker::GbaFocus;
     use slot_ui::gb_picker as gp;
-    let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
     let f = fake_picker_faces(&mut app);
     let highlight = TexId::from_raw(940);
-    let glow = TexId::from_raw(941);
     let caret = TexId::from_raw(942);
-    let tray = TexId::from_raw(943);
-    let sync = TexId::from_raw(944);
-    app.set_core_highlight_face(highlight);
-    app.set_core_selection_glow(glow);
-    app.set_core_selection_caret(caret);
-    app.set_core_tray_face(tray);
-    app.set_gba_sync_face(sync);
+    let extension = TexId::from_raw(943);
+    let modules: Vec<TexId> = (0..Core::EVERY.len())
+        .map(|i| TexId::from_raw(950 + i))
+        .collect();
+    app.set_gbc_art_faces(extension, modules.clone(), highlight, caret);
     app.apply(Action::GbaDown(Btn::Start));
     app.update(0.5);
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
     let out = frame(&app);
-    let (_, stage) = tex_at(&out, f.board).expect("GB stage texture drawn");
+
+    // New full-size photographic GB plate, original lid and restored right-hand companion board.
+    let (_, stage) = tex_at(&out, f.board).expect("GB photographic stage drawn");
     assert!(near(
         stage,
         [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
     ));
-    let (_, ext) = tex_at(&out, tray).expect("reused GBA extension board drawn");
+    let (_, ext) = tex_at(&out, extension).expect("restored sage-olive expansion board drawn");
     assert!(near(
         ext,
         [
-            gp::EXTENSION_X,
-            gp::EXTENSION_Y,
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
             gp::EXTENSION_W,
             gp::EXTENSION_H
         ]
     ));
-    let (_, active) = tex_at(&out, f.chips[0]).expect("active mGBA face drawn");
-    assert!(near(
-        active,
-        [
-            gp::CORE_CENTER_X - gp::CORE_W / 2.0,
-            gp::CORE_CENTER_Y - gp::CORE_H / 2.0,
-            gp::CORE_W,
-            gp::CORE_H
-        ]
-    ));
-    let (_, cloud) = tex_at(&out, sync).expect("fixed cloud-sync face drawn");
-    assert!(near(
-        cloud,
-        [
-            gp::SYNC_CENTER_X - gp::SYNC_W / 2.0,
-            gp::SYNC_CENTER_Y - gp::SYNC_H / 2.0,
-            gp::SYNC_W,
-            gp::SYNC_H
-        ]
-    ));
-    // Standby gpSP keeps GBA's native 59×41 face on the reused extension board.
-    let (_, standby) = tex_at(&out, f.chips[1]).expect("standby gpSP face drawn");
-    assert!(near(
-        standby,
-        [
-            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0).round(),
-            (gp::BAY_CENTERS_Y[0] - gp::CHIP_H / 2.0).round(),
-            gp::CHIP_W,
-            gp::CHIP_H
-        ]
-    ));
-    // The active core's focus ring / glow / caret are GBA's own chrome, scaled by one factor.
-    let k = gp::CORE_CHROME_SCALE;
-    let (_, ring) = tex_at(&out, highlight).expect("GBA highlight face drawn for active core");
-    assert!(near(
-        ring,
-        [
-            gp::CORE_CENTER_X - 37.5 * k,
-            gp::CORE_CENTER_Y - 28.5 * k,
-            75.0 * k,
-            57.0 * k
-        ]
-    ));
-    let (_, halo) = tex_at(&out, glow).expect("GBA selection glow drawn for active core");
-    assert!(near(
-        halo,
-        [
-            gp::CORE_CENTER_X - 50.0 * k,
-            gp::CORE_CENTER_Y - 38.0 * k,
-            100.0 * k,
-            76.0 * k
-        ]
-    ));
-    let (_, arrow) = tex_at(&out, caret).expect("GBA caret drawn above active core");
-    assert!(near(
-        arrow,
-        [
-            gp::CORE_CENTER_X - 7.0 * k,
-            gp::CORE_CENTER_Y - 30.2 * k,
-            14.0 * k,
-            8.75 * k
-        ]
-    ));
+    assert!((alpha_of(&out, extension).unwrap() - 1.0).abs() < 1e-4);
 
-    // Move focus to gpSP: its highlight is exactly GBA's unscaled 75×57 box at the first bay,
-    // and the caret is the same turned GBA caret pointing right.
-    app.apply(Action::GbaDown(Btn::Right));
-    let out = frame(&app);
-    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
-    let (_, ring) = tex_at(&out, highlight).expect("GBA standby highlight drawn");
-    let bay_y = gp::BAY_CENTERS_Y[0] - gp::STANDBY_LIFT;
+    // Only the active-core label is overlaid on the baked GB motherboard. The cloud-save QFP
+    // and both core photographs are already part of the approved stage art.
+    let (_, label) = tex_at(&out, f.chips[0]).expect("active mGBA photographic label drawn");
+    assert!(near(
+        label,
+        [
+            gp::CORE_LABEL_X,
+            gp::CORE_LABEL_Y,
+            gp::CORE_LABEL_W,
+            gp::CORE_LABEL_H
+        ]
+    ));
+    // armGBA prefers the upper bay, gpSP the lower; both are installed in this fixture.
+    let (_, arm) = tex_at(&out, modules[Core::Armgba.index()]).expect("upper armGBA module drawn");
+    let (ax, ay, aw, ah) = gp::extension_bay_rect(0);
+    assert!(near(arm, [ax.round(), ay.round(), aw, ah]));
+    let (_, gpsp) = tex_at(&out, modules[Core::Gpsp.index()]).expect("lower gpSP module drawn");
+    let (gx, gy, gw, gh) = gp::extension_bay_rect(1);
+    assert!(near(gpsp, [gx.round(), gy.round(), gw, gh]));
+    assert!((alpha_of(&out, modules[Core::Armgba.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
+    assert!((alpha_of(&out, modules[Core::Gpsp.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
+    assert!(tex_at(&out, modules[Core::Mgba.index()]).is_none(), "mGBA lives on the GB motherboard, not the tray");
+
+    // GBC's own white rounded bracket and caret frame the photographic mGBA QFP full-size.
+    let (_, ring) = tex_at(&out, highlight).expect("shared GBC full-size bracket drawn");
     assert!(near(
         ring,
         [
-            (gp::EXPANSION_CENTER_X - gp::CHIP_W / 2.0 - 8.0).round(),
-            (bay_y - gp::CHIP_H / 2.0 - 8.0).round(),
-            75.0,
-            57.0
+            gp::CORE_FRAME_X,
+            gp::CORE_FRAME_Y,
+            gp::CORE_FRAME_W,
+            gp::CORE_FRAME_H
         ]
     ));
-    let (_, _, turn) = turned_at(&out, caret).expect("turned GBA caret drawn by standby");
+    let (_, arrow) = tex_at(&out, caret).expect("shared downward caret drawn above mGBA");
+    assert!(near(arrow, [gp::CARET_X, gp::CARET_Y, gp::CARET_W, gp::CARET_H]));
+
+    // Right moves focus to gpSP in the physically lower bay: it lifts and brightens, its bracket
+    // is the shared rotated caret variant, and the active main label stays painted on mGBA.
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let (_, lower) = tex_at(&out, modules[Core::Gpsp.index()]).expect("focused gpSP module drawn");
+    assert!(near(
+        lower,
+        [
+            gpsp[0],
+            (gy - gp::STANDBY_LIFT).round(),
+            gpsp[2],
+            gpsp[3]
+        ]
+    ));
+    assert!((alpha_of(&out, modules[Core::Gpsp.index()]).unwrap() - 1.0).abs() < 1e-4);
+    let (bx, by, bw, bh) = gp::extension_bay_box(1);
+    let (_, standby_ring) = tex_at(&out, highlight).expect("GBC bracket around focused gpSP");
+    assert!(near(
+        standby_ring,
+        [bx.round(), (by - gp::STANDBY_LIFT).round(), bw, bh]
+    ));
+    let (_, _, turn) = turned_at(&out, caret).expect("turned GBC caret beside focused gpSP");
     assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, f.chips[0]).is_some(), "focusing gpSP does not promote or relabel it yet");
+
+    // A for real promotes gpSP: the photographed main QFP label switches to its neutral stamp,
+    // armGBA stays upper and the outgoing mGBA now appears in the lower bay.
+    app.apply(Action::GbaDown(Btn::A));
+    app.update(0.08);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    let out = frame(&app);
+    let (_, promoted_label) = tex_at(&out, f.chips[Core::Gpsp.index()]).expect("gpSP stamps the main QFP label");
+    // The stage is already closing/morphing at this instant, so the label follows its attached
+    // rectangle rather than the settled coordinates; its new gpSP texture is already on top.
+    assert!(promoted_label[2] > 0.0 && promoted_label[3] > 0.0);
+    assert!(tex_at(&out, modules[Core::Mgba.index()]).is_some(), "outgoing mGBA returns to the lower tray bay");
+    assert!(tex_at(&out, modules[Core::Armgba.index()]).is_some(), "armGBA remains in the upper bay");
+}
+
+#[test]
+fn gb_single_mgba_still_shows_the_empty_expansion_board() {
+    use slot_ui::gb_picker as gp;
+    let (d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let _ = std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("gpsp"));
+    let f = fake_picker_faces(&mut app);
+    let highlight = TexId::from_raw(940);
+    let caret = TexId::from_raw(942);
+    let extension = TexId::from_raw(943);
+    let modules: Vec<TexId> = (0..Core::EVERY.len())
+        .map(|i| TexId::from_raw(950 + i))
+        .collect();
+    app.set_gbc_art_faces(extension, modules.clone(), highlight, caret);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert!(app.core_picker_standby().is_empty());
+    let out = frame(&app);
+    assert!(tex_at(&out, f.board).is_some());
+    let (_, ext) = tex_at(&out, extension).expect("expansion board remains visible with only mGBA");
+    assert!(near(
+        ext,
+        [
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
+            gp::EXTENSION_W,
+            gp::EXTENSION_H
+        ]
+    ));
+    assert!(modules.iter().all(|id| tex_at(&out, *id).is_none()), "bare expansion must not draw invented standby modules");
+    let (_, ring) = tex_at(&out, highlight).expect("mGBA remains selected on the main board");
+    assert!(near(
+        ring,
+        [
+            gp::CORE_FRAME_X,
+            gp::CORE_FRAME_Y,
+            gp::CORE_FRAME_W,
+            gp::CORE_FRAME_H
+        ]
+    ));
 }
 
 #[test]

@@ -31,6 +31,8 @@ MD picker artwork is original linkSlot PCB/shell art that reuses resized
 upstream chip and socket modules by Markus under GPL-3.0-or-later.  See
 licenses/slot-md-art-NOTICE.txt for the derived files and modifications.
 
-GB picker artwork is a linkSlot derivative of upstream slot artwork by Markus
-(https://github.com/MarkusMaribu), licensed GPL-3.0-or-later.  See
-licenses/slot-gb-art-NOTICE.txt for the derived files and modifications.
+GB picker artwork is a linkSlot redesign whose warm-smoke casing derives from
+upstream slot artwork by Markus (https://github.com/MarkusMaribu), licensed
+GPL-3.0-or-later.  Its photographic motherboard also incorporates GBC QFP
+sprites, gold-finger imagery and companion-board art created by the linkSlot
+contributors.  See licenses/slot-gb-art-NOTICE.txt for the files and provenance.

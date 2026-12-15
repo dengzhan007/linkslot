@@ -962,15 +962,7 @@ pub fn lid_from(shelf: Placed, progress: f32) -> (Placed, f32) {
 /// The opened cart lid, in the platform's own portrait/landscape shape.
 pub fn lid_from_for(platform: Platform, shelf: Placed, progress: f32) -> (Placed, f32) {
     let rest = match platform {
-        Platform::Gb => Placed {
-            // GB v5's tighter portrait-card + companion composition has a slightly smaller opened
-            // front lid, leaving clear air above the PCB and beside the expansion board.
-            x: 328.0,
-            y: 29.4,
-            w: 88.0,
-            h: 101.2,
-        },
-        Platform::Gbc => Placed {
+        Platform::Gb | Platform::Gbc => Placed {
             x: 320.0,
             y: 20.0,
             w: 104.0,

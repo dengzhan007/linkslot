@@ -1,100 +1,99 @@
-//! GB cartridge core-picker artwork — approved v5 warm-smoke opened-cartridge design.
+//! GB cartridge core-picker artwork — approved photographic redesign (v3).
 //!
-//! `assets/gb/stage.png` is baked from the approved design at 4× the original GB raster
-//! resolution (logic density on the 720×480 screen is set by [`STAGE_W`] / [`STAGE_H`]):
-//! - thick warm smoky translucent polycarbonate outer casing + real upstream `gb_interior`
-//!   inner tray, so the PCB visibly sits *inside* an opened cartridge;
-//! - the cleaned, weathered GB board: old top-left parts and middle-left square IC removed,
-//!   nearly every tiny drilled via filled with old-green solder mask, leaving only the two
-//!   large structural mounting holes (which reveal the moulded shell posts behind);
-//! - lower-right original vertical GB package as the ROM nameplate, with the static neutral
-//!   `GAME ROM · 32M` subtitle, neutral RUN lamp and `linkslot` wordmark baked in.
+//! `assets/gb/stage.png` is a 1388×1500 RGBA portrait plate: the original warm-smoke thick-wall
+//! GB casing surrounds a newly routed pale-sage photographic PCB. The solder mask, dense copper
+//! buses and escape fans, gold-ringed vias, fiducials, SMD parts, DMG-LS-01 / REV 5 / VDD / GND
+//! silkscreen, `linkslot` wordmark and photographed gold fingers are baked in. The mGBA QFP is
+//! upper-left and the fixed LS-SYNC cloud-save QFP is lower-right, both reusing the latest GBC
+//! photographic QFP sprites at their native size and appearance. Only these two core devices
+//! populate the GB motherboard.
 //!
-//! Dynamic layers are deliberately **not** baked into `stage.png`:
-//! - the active GBA-style horizontal core chip is drawn with the exact same
-//!   [`core_chip_face`] texture as the GBA v4 picker, scaled to the GB card;
-//! - the fixed cloud-sync chip is drawn with the same [`sync_chip_face`] as GBA U2;
-//! - the real game title is engraved at runtime by [`stage_face`] in neutral `MARK_INK`;
-//! - the independent expansion board reuses the GBA v4 extension and standby modules
-//!   unchanged — never a GB-specific sidecar.
+//! Runtime layers are deliberately separate:
+//! - [`game_title_face`] stamps the real cart stem in warm silkscreen ink inside the dark-green
+//!   `< GAME >` capsule (a blank capsule is baked into the plate);
+//! - [`core_chip_face`] overlays the photographed mGBA label or a neutral alternate-core label
+//!   without changing any pin, frame or LED pixel;
+//! - [`extension_face`] / [`extension_chip_face`] expose the current GBC sage-olive independent
+//!   companion board and its `armGBA` / `gpSP` photographic standby modules;
+//! - [`selection_frame_face`] geometry is the white rounded bracket and caret used by GBC.
 //!
-//! Upstream GB `board.png` / `interior.png` / `neutral.png` / `chip.png` and GBA `chip.png`
-//! are GPL-3.0-or-later artwork by Markus; see `licenses/slot-gb-art-NOTICE.txt`.
+//! GB keeps its own warm-smoke thick casing and diagonal two-QFP layout. The QFP pixels originate
+//! from the project's GBC photographic artwork; see `licenses/slot-gb-art-NOTICE.txt`.
 
-use slot_store::Cart;
+use slot_store::{Cart, Core};
 
 use crate::art;
 use crate::board;
 use crate::cart::CartFace;
-use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gb/stage.png");
 
-/// Baked stage texture dimensions and its screen rectangle on the baseline 720×480 canvas.
-/// The warm-smoke opened card sits below the existing portrait front lid (rest y=20..140).
+/// Native texture dimensions and baseline 720×480 screen rectangle of the opened GB cartridge.
 pub const TEX_W: f32 = 1388.0;
 pub const TEX_H: f32 = 1500.0;
-pub const STAGE_X: f32 = 222.0;
-pub const STAGE_Y: f32 = 140.0;
-pub const STAGE_W: f32 = 212.0;
+pub const STAGE_X: f32 = 165.7;
+pub const STAGE_Y: f32 = 116.0;
+pub const STAGE_W: f32 = 240.0;
 pub const STAGE_H: f32 = STAGE_W * TEX_H / TEX_W;
-/// The reused GBA expansion board is tucked closer to the narrower GB card so the pair reads as
-/// one composition. GBA's own extension stays at its original screen position.
-pub const EXTENSION_X: f32 = 458.0;
-pub const EXPANSION_CENTER_X: f32 = EXTENSION_X + EXTENSION_W / 2.0; // 543
-/// Bottom hint band for the two-row GBA-style legend; sits below the opened portrait card.
-pub const LEGEND_Y: f32 = 400.0;
 
-/// Exact GBA v4 / upstream neutral inks.
-pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
-pub const SOCKET_INK: [u8; 3] = crate::gba_picker::SOCKET_INK;
-pub const MARK_INK: [u8; 3] = crate::gba_picker::MARK_INK;
+/// Independent sage-olive companion board restored to the right of the GB card. Its plate and
+/// module sprites are identical to the latest GBC picker; only the GB composition position differs.
+pub const EXTENSION_X: f32 = 443.7;
+pub const EXTENSION_Y: f32 = 140.0;
+pub const EXTENSION_H: f32 = 246.0;
+pub const EXTENSION_W: f32 = EXTENSION_H * 392.0 / 856.0;
+pub const EXPANSION_CENTER_X: f32 = EXTENSION_X + EXTENSION_W / 2.0;
+/// Bottom band for the two-row legend.
+pub const LEGEND_Y: f32 = 447.0;
 
-/// Runtime hardware faces shared verbatim with GBA v4 (the active core is rendered with the
-/// same GBA-style chip face and the expansion board is the GBA v4 board itself).
-pub use crate::gba_picker::{core_chip_face, empty_bay_face, extension_face, sync_chip_face};
-pub use crate::gba_picker::{
-    BAY_CENTERS_Y, CHIP_H, CHIP_W, EXTENSION_H, EXTENSION_W, EXTENSION_Y, STANDBY_LIFT,
-    STANDBY_REST_ALPHA,
-};
+pub const MARK_INK: [u8; 3] = crate::gbc_picker::MARK_INK;
+pub const CHIP_INK: [u8; 3] = crate::gbc_picker::CHIP_INK;
 
-/// Screen-space centre and display size of the active GBA-style horizontal core chip in the GB
-/// stage. The design seats it at native GB-board coordinate (98, 214), 76×52.8 logical pixels,
-/// then shows the portrait card smaller than the landscape GBA board.
-pub const CORE_CENTER_X: f32 = STAGE_X + STAGE_W * ((70.0 + 98.0 * 4.0) / TEX_W);
-pub const CORE_CENTER_Y: f32 = STAGE_Y + STAGE_H * ((76.0 + 214.0 * 4.0) / TEX_H);
-pub const CORE_W: f32 = STAGE_W * (76.0 * 4.0 / TEX_W);
-pub const CORE_H: f32 = CORE_W * 41.0 / 59.0;
-/// Uniform scale from GBA's native 59×41 selection chrome to this card's active core.
-pub const CORE_CHROME_SCALE: f32 = CORE_W / CHIP_W;
+/// Active-core label patch in GB stage texels. Native GBC photo coordinates (296,792) shifted
+/// with the photographically identical mGBA QFP by its approved placement (+2,-322).
+pub const CORE_LABEL_X: f32 = STAGE_X + STAGE_W * (298.0 / TEX_W);
+pub const CORE_LABEL_Y: f32 = STAGE_Y + STAGE_H * (470.0 / TEX_H);
+pub const CORE_LABEL_W: f32 = STAGE_W * (248.0 / TEX_W);
+pub const CORE_LABEL_H: f32 = STAGE_H * (112.0 / TEX_H);
 
-/// Screen-space centre and display size of the fixed cloud-sync chip at native board coord
-/// (101, 101), 72×50 logical pixels. Same GBA `chip.png` face, neutral `云存档` + green lamp.
-pub const SYNC_CENTER_X: f32 = STAGE_X + STAGE_W * ((70.0 + 101.0 * 4.0) / TEX_W);
-pub const SYNC_CENTER_Y: f32 = STAGE_Y + STAGE_H * ((76.0 + 101.0 * 4.0) / TEX_H);
-pub const SYNC_W: f32 = STAGE_W * (72.0 * 4.0 / TEX_W);
-pub const SYNC_H: f32 = SYNC_W * 41.0 / 59.0;
+/// Runtime selection chrome around the photographed upper-left mGBA QFP, in logical pixels.
+/// Values are the native GBC bracket/caret geometry shifted with the chip and converted to the
+/// GB card's 240 px display width. The app scales the real GBC `selection_frame_face` texture to
+/// this rectangle; no GB-specific border is drawn.
+pub const CORE_FRAME_X: f32 = STAGE_X + STAGE_W * (185.0 / TEX_W);
+pub const CORE_FRAME_Y: f32 = STAGE_Y + STAGE_H * (246.0 / TEX_H);
+pub const CORE_FRAME_W: f32 = STAGE_W * (498.0 / TEX_W);
+pub const CORE_FRAME_H: f32 = STAGE_H * (538.0 / TEX_H);
+pub const CARET_X: f32 = STAGE_X + STAGE_W * (409.0 / TEX_W);
+pub const CARET_Y: f32 = STAGE_Y + STAGE_H * (229.0 / TEX_H);
+pub const CARET_W: f32 = STAGE_W * (52.0 / TEX_W);
+pub const CARET_H: f32 = STAGE_H * (31.0 / TEX_H);
 
-/// Runtime ROM-nameplate texture: title block plus the static subtitle, overlaid on the dark
-/// body of the lower-right vertical GB ROM package. Origin is in stage.png texture pixels.
-pub const TITLE_W: u32 = 176;
-pub const TITLE_H: u32 = 128;
-const TITLE_ORIGIN_X: i32 = 856;
-const TITLE_ORIGIN_Y: i32 = 865;
-const TITLE_BLOCK_H: u32 = 122;
-const TITLE_BASE_PX: f32 = 38.0;
-const TITLE_MIN_PX: f32 = 15.0;
-const TITLE_MAX_W: f32 = 156.0;
-const TITLE_MAX_BLOCK_H: f32 = 114.0;
-const SUBTITLE_PX: f32 = 18.6;
-const SUBTITLE_RGB: [u8; 3] = [150, 150, 150];
-const SUBTITLE_ALPHA: f32 = 198.0 / 255.0;
+/// One focused standby lifts by this many logical pixels; unfocused installed modules rest at
+/// the tuned photographic brightness.
+pub const STANDBY_LIFT: f32 = 2.4;
+pub const STANDBY_REST_ALPHA: f32 = 0.92;
 
-/// Centre the GB composition on narrower 640-wide panels and taller square panels, like GBA v4.
+/// Companion-board bay crops in the 392×856 extension texture (armGBA upper, gpSP lower),
+/// matching `crates/slot-ui/assets/gbc/extension.png`.
+const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] =
+    [(6.0, 108.0, 292.0, 280.0), (6.0, 420.0, 284.0, 280.0)];
+/// Visible chip body rectangles (texture pixels) used to centre a standby focus bracket.
+const EXT_BODY_TEX: [(f32, f32, f32, f32); 2] =
+    [(42.0, 138.0, 210.0, 208.0), (43.0, 454.0, 200.0, 202.0)];
+
+/// Runtime ROM title face at native photographic density.
+pub const TITLE_W: u32 = 284;
+pub const TITLE_H: u32 = 72;
+pub const TITLE_CENTER_X: u32 = 590;
+pub const TITLE_CENTER_Y: u32 = 1147;
+
+/// Centre the portrait GB card + its independent companion board on narrower 640-wide canvases
+/// and lift the whole pair on taller square panels.
 pub fn offset() -> (f32, f32) {
     let w = crate::out_w() as f32;
     let h = crate::out_h() as f32;
-    let span = (EXTENSION_X + EXTENSION_W) - STAGE_X; // baseline 538 px from card left to extension right
+    let span = (EXTENSION_X + EXTENSION_W) - STAGE_X;
     let dx = if w >= 720.0 {
         (w - 720.0) * 0.5
     } else {
@@ -128,92 +127,98 @@ fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
     dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
-/// Dynamic GB ROM nameplate: the real cart stem in neutral `MARK_INK`, plus the approved
-/// static `GAME ROM · 32M` subtitle. The engraving uses the rounded Slot label face with zero
-/// tracking and auto-shrinks to fit the narrow body of the tall GB package.
+/// Real selected game name in warm ivory silkscreen, inheriting the GBC label face so both
+/// photographic cartridges share the same typography. Empty stems leave the baked capsule blank.
 pub fn game_title_face(stem: &str) -> CartFace {
-    let mut face = CartFace {
-        rgba: vec![0; (TITLE_W * TITLE_H * 4) as usize],
-        w: TITLE_W,
-        h: TITLE_H,
-    };
-    let Some(font) = text::label_font() else {
-        return face;
-    };
-    let lines = board::rom_marking(stem);
-    if !lines.is_empty() && !lines.iter().all(|line| line.trim().is_empty()) {
-        let count = lines.len() as f32;
-        let mut px = TITLE_BASE_PX;
-        let tracking = 0.0_f32;
-        while px > TITLE_MIN_PX {
-            let widest = lines
-                .iter()
-                .map(|line| text::line_width(font, line, px, tracking))
-                .fold(0.0_f32, f32::max);
-            let block_h = text::line_height(px) * count;
-            if widest <= TITLE_MAX_W && block_h <= TITLE_MAX_BLOCK_H {
-                break;
-            }
-            px -= 0.25;
-        }
-        let layout = text::Layout {
-            lines,
-            px,
-            tracking,
-        };
-        let cov = text::coverage(TITLE_W, TITLE_BLOCK_H, &layout);
-        for (i, mask) in cov.into_iter().enumerate() {
-            if mask > 0 {
-                let at = i * 4;
-                face.rgba[at..at + 4].copy_from_slice(&[
-                    MARK_INK[0],
-                    MARK_INK[1],
-                    MARK_INK[2],
-                    mask,
-                ]);
-            }
-        }
-    }
-    // Static subtitle under the title, neutral grey at the approved strength.
-    let sub = text::Layout {
-        lines: vec!["GAME ROM · 32M".to_string()],
-        px: SUBTITLE_PX,
-        tracking: 0.0,
-    };
-    let sub_w = TITLE_W;
-    let sub_h = 31_u32;
-    let sub_cov = text::coverage(sub_w, sub_h, &sub);
-    let sub_y = 93_u32;
-    for y in 0..sub_h {
-        for x in 0..sub_w {
-            let mask = sub_cov[(y * sub_w + x) as usize];
-            if mask == 0 || y + sub_y >= TITLE_H {
-                continue;
-            }
-            let at = (((y + sub_y) * TITLE_W + x) * 4) as usize;
-            let a = (mask as f32 * SUBTITLE_ALPHA).round().clamp(0.0, 255.0) as u8;
-            face.rgba[at..at + 4].copy_from_slice(&[
-                SUBTITLE_RGB[0],
-                SUBTITLE_RGB[1],
-                SUBTITLE_RGB[2],
-                a,
-            ]);
-        }
-    }
-    face
+    crate::gbc_picker::game_title_face(stem)
 }
 
-/// Runtime stage: original opened GB moulding recoloured from `shell_for(cart)`, plus the selected
-/// game's name engraved on the lower-right vertical GB ROM package. The PCB rectangle
-/// (145..1243 × 103..1364 in this 1388×1500 texture) is preserved byte-for-byte.
+/// Active-core label: mGBA keeps its photographed pixels; promoted gpSP / armGBA restamp only the
+/// dark epoxy label area using the shared GBC photographic module.
+pub fn core_chip_face(core: Core) -> CartFace {
+    crate::gbc_picker::core_chip_face(core)
+}
+
+/// Current GBC sage-olive companion plate with bare photographed footprints.
+pub fn extension_face() -> CartFace {
+    crate::gbc_picker::extension_face()
+}
+
+/// Photographic armGBA / gpSP standby sprites, or a neutral restamped alternate label.
+pub fn extension_chip_face(core: Core) -> CartFace {
+    crate::gbc_picker::extension_chip_face(core)
+}
+
+/// Compatibility slot for the old GBA raw overlay faces; the photographic GB draw no longer uses
+/// these as its active chips or empty bays.
+pub use crate::gba_picker::empty_bay_face;
+
+/// Physical companion-board bay: armGBA prefers the upper QFP, gpSP and other promoted-core
+/// fallbacks prefer the lower QFP.
+pub fn standby_bay(core: Core) -> usize {
+    if core == Core::Armgba {
+        0
+    } else {
+        1
+    }
+}
+
+/// Screen-space rectangle of an installed standby module sprite at its bay on the baseline.
+pub fn extension_bay_rect(bay: usize) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = EXT_BAY_TEX[bay.min(1)];
+    let sx = EXTENSION_W / 392.0;
+    let sy = EXTENSION_H / 856.0;
+    (
+        EXTENSION_X + tx * sx,
+        EXTENSION_Y + ty * sy,
+        tw * sx,
+        th * sy,
+    )
+}
+
+/// Screen-space bracket rectangle around a companion-board module (same inset as GBC).
+pub fn extension_bay_box(bay: usize) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = EXT_BODY_TEX[bay.min(1)];
+    let sx = EXTENSION_W / 392.0;
+    let sy = EXTENSION_H / 856.0;
+    let pad_x = tw * 0.16;
+    let pad_y = th * 0.16;
+    let (tx, ty, tw, th) = (tx - pad_x, ty - pad_y, tw + pad_x * 2.0, th + pad_y * 2.0);
+    (
+        EXTENSION_X + tx * sx,
+        EXTENSION_Y + ty * sy,
+        tw * sx,
+        th * sy,
+    )
+}
+
+/// The baked warm-smoke shell is the native DMG identity; leave it as approved when the cart has
+/// no explicit custom choice and resolves to the default DMG grey. Explicit Clear / Glitter /
+/// coloured shells and recognised special-edition colours still dye the outer plastic.
+fn uses_baked_warm_smoke(cart: &Cart) -> bool {
+    cart.shell.is_none() && crate::shell::shell_for(cart).colour == crate::shell::DMG_SHELL.colour
+}
+
+/// Runtime GB cartridge: approved warm-smoke photograph with the real selected stem engraved in
+/// the bottom silkscreen capsule. PCB and both core QFPs are never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    crate::picker_shell::tint_plastic(
-        &mut face,
-        crate::shell::shell_for(cart).colour,
-        Some((145, 103, 1243, 1364)),
-    );
+    if !uses_baked_warm_smoke(cart) {
+        crate::picker_shell::tint_plastic(
+            &mut face,
+            crate::shell::shell_for(cart).colour,
+            Some((145, 103, 1243, 1370)),
+        );
+    }
     let mark = game_title_face(&cart.stem);
+    let lines = board::rom_marking(&cart.stem).len();
+    let centre_y = TITLE_CENTER_Y.saturating_sub(match lines {
+        0 | 1 => 0,
+        2 => 2,
+        _ => 4,
+    });
+    let ox = TITLE_CENTER_X as i32 - TITLE_W as i32 / 2;
+    let oy = centre_y as i32 - TITLE_H as i32 / 2;
     for y in 0..mark.h {
         for x in 0..mark.w {
             let si = ((y * mark.w + x) * 4) as usize;
@@ -221,8 +226,8 @@ pub fn stage_face(cart: &Cart) -> CartFace {
             if sa == 0 {
                 continue;
             }
-            let px = TITLE_ORIGIN_X + x as i32;
-            let py = TITLE_ORIGIN_Y + y as i32;
+            let px = ox + x as i32;
+            let py = oy + y as i32;
             if px < 0 || py < 0 || px >= face.w as i32 || py >= face.h as i32 {
                 continue;
             }
