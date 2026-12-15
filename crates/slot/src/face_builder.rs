@@ -80,10 +80,17 @@ impl FaceBuilder {
                         slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
-                    // The opened interior shares the cart's assigned plastic colour (stage_face
-                    // tints the shell with shell_for(cart)), so use the same tinted shell front
-                    // as the shelf instead of replacing it with an untinted canonical art face.
-                    let lid = cart_face(&cart);
+                    // Coloured/glitter GBC shells and every other platform keep the lid tinted
+                    // with the cart's assigned plastic colour. The reference clear GBC shell is
+                    // the exception: its opened card keeps the native grey-white photograph, so
+                    // the lid must also use the untinted clear front instead of a purple dye.
+                    let lid = if cart.platform == slot_store::Platform::Gbc
+                        && slot_ui::gbc_picker::uses_native_clear_shell(&cart)
+                    {
+                        slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
+                    } else {
+                        cart_face(&cart)
+                    };
                     let faces = BuiltFaces {
                         stem: cart.stem.clone(),
                         front: cart.front.clone(),

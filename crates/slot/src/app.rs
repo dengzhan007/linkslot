@@ -23423,13 +23423,14 @@ impl App {
         }
     }
 
-    /// GBC-only rendering (approved fourth iteration + shared companion board): the opened
-    /// portrait cartridge shows the original grey GBC interior, cleaned weathered PCB, neutral
-    /// inscriptions / linkslot wordmark and the real cart stem engraved at runtime. The active
-    /// GBA-style navy core is drawn with the shared `core_chip_face` (mGBA by default), while
-    /// installed GBA-family cores gpSP / armGBA wait on the exact GBA v4 expansion board to the
-    /// right. That board is independent (never wired to the cartridge); unused bays use the
-    /// upstream neutral outline socket. Arrow keys move focus, A promotes the focused standby.
+    /// GBC-only rendering (photographic multicore edition): the opened portrait cartridge shows a
+    /// photographed clear-shell GBC over an emerald PCB with mGBA / LS-SYNC markings and the real
+    /// cart stem engraved at runtime in warm silkscreen ink. The active-core patch is drawn over
+    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / armGBA when promoted.
+    /// Installed GBA-family cores wait on the independent sage-olive companion board to the right;
+    /// empty bays keep its clean photographic footprints. Arrow keys move focus, A promotes the
+    /// focused standby. Stage, label patch, selection chrome and extension share the canvas offset
+    /// so overlays stay attached on wide, 640-wide standard and square panels.
     fn draw_gbc_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gbc_picker as gp;
         let now = self.now();
@@ -23439,8 +23440,6 @@ impl App {
         let (dx, dy) = gp::offset();
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
-        let core_x = gp::CORE_CENTER_X + dx;
-        let core_y = gp::CORE_CENTER_Y + dy;
         let standby = picker.standby();
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
@@ -23467,7 +23466,16 @@ impl App {
                 Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H };
             let stage_draw = [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h];
             let attach = |x: f32, y: f32, w: f32, h: f32| {
-                Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+                Self::attached_rect(
+                    stage_draw,
+                    stage_rest,
+                    Placed {
+                        x: x + dx,
+                        y: y + dy,
+                        w,
+                        h,
+                    },
+                )
             };
             let ext_slide = (1.0 - reveal) * 8.0;
             // Photographic opened clear-shell cartridge + approved emerald PCB. The shell has
@@ -23614,7 +23622,6 @@ impl App {
                     _ => {}
                 }
             }
-            let _ = (core_x, core_y);
         }
 
         // Original front lid stays the app's existing cart face, opaque from the first slide frame.
@@ -23661,9 +23668,8 @@ impl App {
             });
         }
 
-        // Shared-board legend: arrows select the standby / A confirms; when only mGBA is installed
-        // only B 取消 is shown. Y/X and the other hints keep the same faces as the GBA picker.
-        // GBA-family two-row legend below the opened portrait card.
+        // Two-row legend below the opened portrait card. B cancels; swap/choose appear only when
+        // a standby exists. Y/X extras stay centered above with the same faces as the GBA picker.
         let faces = &self.core_legend_faces;
         let legend_y = gp::LEGEND_Y + dy;
         if faces.len() >= 3 {

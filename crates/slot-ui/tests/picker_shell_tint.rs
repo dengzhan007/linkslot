@@ -1,7 +1,7 @@
 use slot_store::{Cart, Outline, Platform, ShellChoice, ShellFinish};
 use slot_ui::{fc_picker, gb_picker, gbc_picker, md_picker, sfc_picker, CartFace};
 
-fn cart(platform: Platform, colour: [u8; 3]) -> Cart {
+fn cart_with(platform: Platform, colour: [u8; 3], finish: ShellFinish) -> Cart {
     Cart {
         platform,
         stem: "Color Test".into(),
@@ -11,12 +11,16 @@ fn cart(platform: Platform, colour: [u8; 3]) -> Cart {
         shell: Some(ShellChoice {
             outline: Outline::Auto,
             colour,
-            finish: ShellFinish::Solid,
+            finish,
         }),
         title: "COLOR TEST".into(),
         model: Default::default(),
         front: None,
     }
+}
+
+fn cart(platform: Platform, colour: [u8; 3]) -> Cart {
+    cart_with(platform, colour, ShellFinish::Solid)
 }
 
 fn px(face: &CartFace, x: u32, y: u32) -> [u8; 4] {
@@ -45,7 +49,7 @@ fn gb_gbc_fc_sfc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_s
     // (name, stage_face, outer-shell texture pixel, inner-PCB texture pixel)
     let cases: [(&str, FaceFn, (u32, u32), (u32, u32)); 5] = [
         ("GB", gb_picker::stage_face, (83, 750), (500, 500)),
-        ("GBC", gbc_picker::stage_face, (33, 301), (100, 300)),
+        ("GBC", gbc_picker::stage_face, (700, 250), (700, 500)),
         ("FC", fc_picker::stage_face, (720, 873), (500, 500)),
         ("SFC", sfc_picker::stage_face, (54, 276), (400, 300)),
         ("MD", md_picker::stage_face, (46, 568), (500, 500)),
@@ -78,6 +82,61 @@ fn gb_gbc_fc_sfc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_s
             "{name}: fixture should sample an opaque PCB pixel"
         );
     }
+}
+
+#[test]
+fn gbc_clear_shell_keeps_the_native_transparent_grey_white_photo_without_colour_cast() {
+    // Both an explicit Clear finish and the neutral default clear plastic stay as photographed,
+    // even if a stale colour value is attached to the Clear choice.
+    for choice in [
+        ShellChoice {
+            outline: Outline::Auto,
+            colour: [0xd9, 0xdb, 0xd8],
+            finish: ShellFinish::Clear,
+        },
+        ShellChoice {
+            outline: Outline::Auto,
+            colour: [0xc2, 0x33, 0x2e],
+            finish: ShellFinish::Clear,
+        },
+    ] {
+        let mut clear = cart(Platform::Gbc, [0, 0, 0]);
+        clear.shell = Some(choice);
+        assert!(gbc_picker::uses_native_clear_shell(&clear));
+        let face = gbc_picker::stage_face(&clear);
+        let shell = px(&face, 700, 250);
+        assert!(
+            (shell[0] as i32 - 198).abs() <= 4
+                && (shell[1] as i32 - 196).abs() <= 4
+                && (shell[2] as i32 - 194).abs() <= 4
+                && shell[3] == 255,
+            "clear shell should keep native grey-white photo pixels: {shell:?}"
+        );
+        assert!(
+            shell[..3].iter().max().unwrap() - shell[..3].iter().min().unwrap() <= 6,
+            "clear shell must not acquire a colour cast: {shell:?}"
+        );
+        let pcb = px(&face, 700, 500);
+        assert_eq!(pcb[3], 255);
+        assert!(pcb[1] > pcb[0] && pcb[1] > pcb[2]);
+        assert_eq!(
+            pcb,
+            [149, 175, 127, 255],
+            "PCB pixels must be byte-identical to the photo"
+        );
+    }
+    let solid_red = cart(Platform::Gbc, [0xc2, 0x33, 0x2e]);
+    assert!(!gbc_picker::uses_native_clear_shell(&solid_red));
+    let tinted = gbc_picker::stage_face(&solid_red);
+    assert!(red_dominant(px(&tinted, 700, 250)));
+    let solid_green = cart(Platform::Gbc, [0x24, 0x9c, 0x60]);
+    let green = px(&gbc_picker::stage_face(&solid_green), 700, 250);
+    assert!(
+        green[3] == 255
+            && green[1] as i32 > green[0] as i32 + 8
+            && green[1] as i32 > green[2] as i32 + 8,
+        "custom green GBC plastic was not applied to the opened shell: {green:?}"
+    );
 }
 
 #[test]

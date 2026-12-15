@@ -8,10 +8,11 @@
 //!   pill has been cleaned away so the selected cart stem can be engraved at runtime;
 //! - the left QFP is the active core seat (mGBA photographed in place); the right QFP is the
 //!   fixed cloud-save co-processor (`LS-SYNC 云存档`), both with their lit mint activity pills;
-//! - `stage_shell_mask.png` marks every visible shell pixel (lid, side rims, lower rim) so the
-//!   opened shell takes `shell_for(cart).colour`, exactly like the shelf lid. In the reference
-//!   the clear cartridge stays clear; a red/blue/green custom shell dyes the plastic while the
-//!   PCB keeps its original photo pixels;
+//! - `stage_shell_mask.png` marks every visible shell pixel (lid, side rims, lower rim) so a
+//!   coloured custom shell takes `shell_for(cart).colour`, matching the tinted front lid. An
+//!   explicit Clear finish or the neutral default clear plastic keeps the native transparent
+//!   grey-white photograph (never a violet cast); a red/blue/green custom shell dyes the plastic
+//!   while the PCB keeps its original photo pixels byte-for-byte;
 //! - the mask-ROM game title is engraved at runtime by [`stage_face`] in warm silkscreen
 //!   `MARK_INK` inside the bottom capsule.
 //!
@@ -23,7 +24,7 @@
 //! returns the small label patch overlaid on the main board's active QFP so a promoted gpSP or
 //! armGBA relabels the photographed chip without changing any frame, pin or lamp pixel.
 
-use slot_store::{Cart, Core};
+use slot_store::{Cart, Core, ShellFinish};
 
 use crate::art;
 use crate::board;
@@ -118,10 +119,8 @@ pub const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] = [
     (6.0, 420.0, 284.0, 280.0), // lower gpSP bay
 ];
 /// Visible chip body rectangles (texture pixels) used to centre the standby focus bracket.
-pub const EXT_BODY_TEX: [(f32, f32, f32, f32); 2] = [
-    (42.0, 138.0, 210.0, 208.0),
-    (43.0, 454.0, 200.0, 202.0),
-];
+pub const EXT_BODY_TEX: [(f32, f32, f32, f32); 2] =
+    [(42.0, 138.0, 210.0, 208.0), (43.0, 454.0, 200.0, 202.0)];
 
 /// A focused standby module lifts by this many logical pixels.
 pub const STANDBY_LIFT: f32 = 2.4;
@@ -141,7 +140,11 @@ const TITLE_MIN_PX: f32 = 15.0;
 /// Which physical companion-board bay a standby core occupies: armGBA sits in the upper QFP
 /// like the approved photo, gpSP and the promoted-core fallback use the lower QFP.
 pub fn standby_bay(core: Core) -> usize {
-    if core == Core::Armgba { 0 } else { 1 }
+    if core == Core::Armgba {
+        0
+    } else {
+        1
+    }
 }
 
 /// Screen-space rectangle of a companion-board module sprite placed in `bay` on the baseline.
@@ -149,7 +152,12 @@ pub fn extension_bay_rect(bay: usize) -> (f32, f32, f32, f32) {
     let (tx, ty, tw, th) = EXT_BAY_TEX[bay.min(1)];
     let sx = EXTENSION_W / 392.0;
     let sy = EXTENSION_H / 856.0;
-    (EXTENSION_X + tx * sx, EXTENSION_Y + ty * sy, tw * sx, th * sy)
+    (
+        EXTENSION_X + tx * sx,
+        EXTENSION_Y + ty * sy,
+        tw * sx,
+        th * sy,
+    )
 }
 
 /// Screen-space bracket box around a companion-board module (slightly inset so it frames the
@@ -161,7 +169,12 @@ pub fn extension_bay_box(bay: usize) -> (f32, f32, f32, f32) {
     let pad_x = tw * 0.16;
     let pad_y = th * 0.16;
     let (tx, ty, tw, th) = (tx - pad_x, ty - pad_y, tw + pad_x * 2.0, th + pad_y * 2.0);
-    (EXTENSION_X + tx * sx, EXTENSION_Y + ty * sy, tw * sx, th * sy)
+    (
+        EXTENSION_X + tx * sx,
+        EXTENSION_Y + ty * sy,
+        tw * sx,
+        th * sy,
+    )
 }
 
 /// Centre the whole portrait card + companion-board composition on narrower 640-wide
@@ -223,6 +236,26 @@ fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]
             *channel = (*channel as f32 * (1.0 - coverage) + tinted * coverage).round() as u8;
         }
     }
+}
+
+/// Whether the opened card must keep the photograph's native transparent grey-white polycarbonate.
+///
+/// The reference GBC is a clear shell: recolouring its neutral highlights with the generic
+/// translucent-purple default (`GB_CLEAR_SHELL`) would introduce a false violet cast. Explicit
+/// `Clear` choices and the neutral default clear plastic therefore stay as photographed. Solid or
+/// glitter custom colours — and genuinely coloured translucent retail shells — still dye the shell.
+pub fn uses_native_clear_shell(cart: &Cart) -> bool {
+    if let Some(choice) = cart.shell {
+        return choice.finish == ShellFinish::Clear;
+    }
+    let shell = crate::shell::shell_for(cart);
+    if shell.finish != crate::shell::Finish::Translucent {
+        return false;
+    }
+    let hi = *shell.colour.iter().max().unwrap_or(&0);
+    let lo = *shell.colour.iter().min().unwrap_or(&0);
+    // Neutral clear plastic (GB_CLEAR_SHELL / CLEAR); saturated translucent dyes keep tinting.
+    hi.saturating_sub(lo) <= 24 && hi >= 96
 }
 
 fn title_centre_y(lines: usize) -> u32 {
@@ -292,11 +325,13 @@ pub fn game_title_face(stem: &str) -> CartFace {
 /// (including chips, silkscreen and gold fingers) is never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    tint_photographic_shell(
-        &mut face,
-        crate::shell::shell_for(cart).colour,
-        STAGE_SHELL_MASK_PNG,
-    );
+    if !uses_native_clear_shell(cart) {
+        tint_photographic_shell(
+            &mut face,
+            crate::shell::shell_for(cart).colour,
+            STAGE_SHELL_MASK_PNG,
+        );
+    }
     let mark = game_title_face(&cart.stem);
     let lines = board::rom_marking(&cart.stem).len() as u32;
     let ox = TITLE_CENTER_X as i32 - TITLE_W as i32 / 2;
@@ -380,7 +415,7 @@ pub fn extension_face() -> CartFace {
 }
 
 /// Photo module sprite for one installed standby core on the companion board.
-/// armGBA and gpSP are the untouched approved photo crops; the rare promoted-mCore
+/// armGBA and gpSP are the untouched approved photo crops; the rare promoted mGBA
 /// fallback (mGBA sitting on the standby board) stamps its label onto the cleaned module.
 pub fn extension_chip_face(core: Core) -> CartFace {
     match core {
