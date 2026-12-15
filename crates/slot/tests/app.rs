@@ -2782,6 +2782,55 @@ fn fc_picker_uses_white_gbc_brackets_and_caret_on_dip_and_standby_qfp() {
 }
 
 #[test]
+fn md_picker_uses_gbc_style_white_brackets_and_caret_on_active_qfp() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::md_picker as mp;
+    let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    let md_frame = TexId::from_raw(986);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    app.set_md_highlight_face(md_frame);
+    // Distinct legacy textures must never be drawn by MD any more.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpgx));
+    assert!(app.core_picker_standby().is_empty(), "MD still exposes only GPGX");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (dx, dy) = mp::offset();
+    let expected_main = [
+        mp::U1_CENTER_X + dx - mp::FOCUS_W / 2.0,
+        mp::U1_CENTER_Y + dy - mp::FOCUS_H / 2.0,
+        mp::FOCUS_W,
+        mp::FOCUS_H,
+    ];
+    let (_, main_frame) =
+        tex_at(&out, md_frame).expect("MD GBC-style white bracket texture on focused QFP");
+    assert!(
+        near(main_frame, expected_main),
+        "MD frame {main_frame:?} vs {expected_main:?}"
+    );
+    assert!(tex_at(&out, white_frame).is_none(), "native GBC portrait frame is not stretched onto MD");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above focused MD QFP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none(), "old teal-filled caret must not be drawn");
+    assert!(turned_at(&out, legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
 fn the_selected_module_is_lifted_and_marked_while_u1_keeps_running() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     install_armgba(d.path());

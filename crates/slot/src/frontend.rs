@@ -1804,6 +1804,7 @@ impl Frontend {
         let running_face = faces.core_running;
         let (running_w, running_h) = (running_face.w, running_face.h);
         let running = cart(running_face);
+        let md_highlight = cart(faces.md_highlight);
         let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
         let tray = up(faces.tray).0;
         let gba_tray = up(faces.gba_tray).0;
@@ -1972,6 +1973,7 @@ impl Frontend {
         app.set_gbc_cloud_led_frames(gbc_cloud_led_sweep);
         app.set_gb_cloud_led_frames(gb_cloud_led_sweep);
         app.set_md_tray_face(md_tray);
+        app.set_md_highlight_face(md_highlight);
         app.set_sfc_tray_face(sfc_tray);
         app.set_sfc_tray_snes9x_face(sfc_tray_snes9x);
         app.set_fc_tray_face(fc_tray);
@@ -5922,6 +5924,8 @@ struct UiFaces {
     gb_cloud_led_sweep: Vec<UndoFace>,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).
     md_tray: UndoFace,
+    /// MD GBC-style white rounded brackets proportioned to its QFP.
+    md_highlight: CartFace,
     /// Independent SFC-CORE · EXT-2 companion PCB (graphite frame, no cable).
     sfc_tray: UndoFace,
     sfc_tray_snes9x: UndoFace,
@@ -6133,6 +6137,7 @@ impl UiFaces {
                 let ext = slot_ui::md_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }
             },
+            md_highlight: slot_ui::md_picker::highlight_face(),
             sfc_tray: {
                 let ext = slot_ui::sfc_picker::extension_face();
                 slot_ui::UndoFace { rgba: ext.rgba, w: ext.w, h: ext.h }

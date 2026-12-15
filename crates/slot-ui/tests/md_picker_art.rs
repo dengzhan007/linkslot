@@ -141,6 +141,34 @@ fn md_expansion_is_raw_weathered_green_pcb_with_no_modules_baked_in() {
 }
 
 #[test]
+fn md_focus_frame_is_the_shared_gbc_white_bracket_style() {
+    let face = md_picker::highlight_face();
+    assert_eq!((face.w, face.h), (md_picker::FOCUS_TEX_W, md_picker::FOCUS_TEX_H));
+    assert_eq!((face.w, face.h), (336, 279), "MD bracket is rasterised at 3× density");
+    let centre = (((face.h / 2) * face.w + face.w / 2) * 4) as usize;
+    assert_eq!(face.rgba[centre + 3], 0, "centre over the QFP stays transparent");
+    let mut white = 0;
+    let mut shadow = 0;
+    for p in face.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        let spread = p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap();
+        assert!(spread <= 3, "GBC chrome is neutral white/black only, got {p:?}");
+        if p[3] > 200 && p[0] > 220 {
+            white += 1;
+        } else if p[0] < 40 && p[3] < 170 {
+            shadow += 1;
+        }
+    }
+    assert!(white > 800, "solid white bracket ink must be present, got {white} pixels");
+    assert!(shadow > 200, "soft shadow under the brackets must be present, got {shadow} pixels");
+    for (x, y) in [(face.w / 2, 4), (4, face.h / 2)] {
+        let at = ((y * face.w + x) * 4) as usize;
+        assert_eq!(face.rgba[at + 3], 0, "corner brackets must leave the middle of each edge open");
+    }
+    assert!(md_picker::STANDBY_FRAME_W < md_picker::FOCUS_W);
+    assert!(md_picker::STANDBY_FRAME_H < md_picker::FOCUS_H);
+}
+
+#[test]
 fn md_picker_geometry_centres_single_and_companion_layouts_on_all_canvases() {
     let wide = with_canvas(Canvas::WIDE, md_picker::offset);
     assert_eq!(wide, (0.0, 0.0));

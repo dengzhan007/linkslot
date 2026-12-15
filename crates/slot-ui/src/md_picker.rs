@@ -78,6 +78,26 @@ pub const U1_CENTER_Y: f32 = 228.9375;
 pub const U2_CENTER_X: f32 = 500.0625;
 pub const U2_CENTER_Y: f32 = 274.5;
 
+/// Shared GBC-style white rounded brackets around the focused MD QFP.
+/// The active module is 91.125×74.25 logical including its gull-wing leads; the white
+/// bracket path wraps it at 112×92 with the same soft shadow, stroke and corner language
+/// as GBC. No MD-only mint outline, underglow or filled caret is generated.
+pub const FOCUS_BOX_W: f32 = 112.0;
+pub const FOCUS_BOX_H: f32 = 92.0;
+pub const FOCUS_STROKE: f32 = 2.0;
+pub const FOCUS_W: f32 = 118.0;
+pub const FOCUS_H: f32 = 98.0;
+pub const FOCUS_TEX_W: u32 = 336;
+pub const FOCUS_TEX_H: u32 = 279;
+/// Future standby modules are the same QFP at 74.25×60.75; keep the bracket proportions.
+pub const STANDBY_FRAME_W: f32 = FOCUS_W * BAY_W / CORE_W;
+pub const STANDBY_FRAME_H: f32 = FOCUS_H * BAY_H / CORE_H;
+pub const WHITE_CARET_W: f32 = crate::gbc_picker::CARET_W;
+pub const WHITE_CARET_H: f32 = crate::gbc_picker::CARET_H;
+/// Rest-space top of the white caret relative to the frame texture's top edge (GBC geometry).
+pub const WHITE_CARET_TOP_OFFSET: f32 =
+    crate::gbc_picker::CORE_FRAME_PAD - crate::gbc_picker::CORE_STROKE * 0.4 - WHITE_CARET_H;
+
 /// Bottom command hints sit just below the opened cartridge's charcoal shell.
 pub const LEGEND_Y: f32 = 436.0;
 
@@ -192,6 +212,14 @@ pub fn extension_face() -> CartFace {
 /// `assets/gba/stage.png` by `.planning/md_pcb_design_mockup.py::gba_cloud_cutout`.
 pub fn cloud_sync_face() -> CartFace {
     decode_asset(CLOUD_GBA_PNG)
+}
+
+/// GBC-style white rounded corner brackets around the focused MD QFP, rasterised from the
+/// shared bracket generator with shapes sized for the MD package instead of stretched GBC art.
+pub fn highlight_face() -> CartFace {
+    let face = crate::gbc_picker::selection_frame_face_for(FOCUS_BOX_W, FOCUS_BOX_H, FOCUS_STROKE);
+    debug_assert_eq!((face.w, face.h), (FOCUS_TEX_W, FOCUS_TEX_H));
+    face
 }
 
 /// Render the real cart stem into the MD ROM bay: neutral MARK_INK grey centred on
