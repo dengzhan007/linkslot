@@ -1333,7 +1333,10 @@ fn short_sync_name(mod_id: &str, full: &str) -> String {
 struct SyncModChoice {
     /// The built-in cloud route, always available, and the default.
     cloud: bool,
+    /// Compact name used by the chooser tag and floating network chip.
     name: String,
+    /// Full plugin display name as installed/listed in Web; stamped on the PCB QFP fallback.
+    full_name: String,
     mod_id: String,
     action_id: String,
     ui: Option<slot_mods::ActionUi>,
@@ -1425,9 +1428,11 @@ fn transform_intro_draws(
 }
 
 fn cloud_sync_choice(lang: Language) -> SyncModChoice {
+    let name = slot_i18n::t(lang, "device.app.shelf.cloud").to_string();
     SyncModChoice {
         cloud: true,
-        name: slot_i18n::t(lang, "device.app.shelf.cloud").to_string(),
+        name: name.clone(),
+        full_name: name,
         mod_id: String::new(),
         action_id: String::new(),
         ui: None,
@@ -2588,9 +2593,9 @@ pub struct App {
     fc_tray_face: Option<TexId>,
     /// FC upper fixed DIP: dynamic neutral cloud-sync label texture (2× logical density).
     fc_sync_face: Option<TexId>,
-    /// True when the uploaded photographic board already carries a mod-supplied cloud-save
-    /// QFP cut-out. GB/GBC's legacy LED sweep is an opaque master-photo patch; drawing it
-    /// over that custom artwork would restore the baked `云存档` pixels, so it pauses.
+    /// True when the uploaded photographic board already carries a non-default cloud-save QFP
+    /// face (mod artwork or a plugin-name fallback). GB/GBC's legacy LED sweep is an opaque
+    /// master-photo patch; drawing it over that face would restore the baked `云存档` pixels.
     sync_qfp_custom: bool,
     /// FC wide GBC-style white bracket frame sized for the active large DIP.
     fc_highlight_face: Option<TexId>,
@@ -21467,8 +21472,9 @@ impl App {
     /// Optional on-PCB cloud-save QFP artwork supplied by the currently effective sync mod.
     /// The canonical 118×106 cut-out is authored for GBA and reused (scaled where needed) on the
     /// other photographic boards. While the sync chooser is open this follows its highlighted
-    /// entry; otherwise it follows the saved per-game route. Built-in cloud and mods without the
-    /// asset keep the neutral LS-SYNC QFP baked into each board.
+    /// entry; otherwise it follows the saved per-game route. Built-in cloud keeps the neutral
+    /// LS-SYNC QFP baked into each board; a selected plugin without usable artwork uses
+    /// [`Self::sync_pcb_fallback_label`] instead.
     pub fn sync_pcb_skin_path(&self) -> Option<PathBuf> {
         let idx = self.effective_sync_mod_index();
         let choice = self.sync_mods.get(idx)?;
@@ -21481,6 +21487,23 @@ impl App {
             .join(&choice.mod_id)
             .join(slot_ui::gba_picker::SYNC_PCB_GBA_FILE);
         path.is_file().then_some(path)
+    }
+
+    /// Plugin display name for the QFP fallback when the selected sync plugin ships no chip
+    /// artwork. Built-in cloud returns `None` so the photographed default `云存档` stays intact.
+    /// Follows the picker highlight while open and the saved per-game route otherwise.
+    pub fn sync_pcb_fallback_label(&self) -> Option<String> {
+        let idx = self.effective_sync_mod_index();
+        let choice = self.sync_mods.get(idx)?;
+        if choice.cloud {
+            return None;
+        }
+        let full = choice.full_name.trim();
+        Some(if full.is_empty() {
+            choice.name.clone()
+        } else {
+            full.to_string()
+        })
     }
 
     fn open_sync_picker(&mut self) {
@@ -26842,6 +26865,7 @@ impl App {
                     choices.push(SyncModChoice {
                         cloud: false,
                         name: short_sync_name(&row.id, &row.name),
+                        full_name: row.name.trim().to_string(),
                         mod_id: row.id,
                         action_id: action.id.clone(),
                         ui: action.ui.clone(),

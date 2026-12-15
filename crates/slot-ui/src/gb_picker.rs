@@ -248,6 +248,15 @@ pub fn stage_face(cart: &Cart) -> CartFace {
 
 /// Photographic GB stage with an optional mod-supplied cloud-save QFP cut-out.
 pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
+    stage_face_for_sync(cart, skin_png, None)
+}
+
+/// Photographic GB stage with optional mod artwork, or the plugin name when it has none.
+pub fn stage_face_for_sync(
+    cart: &Cart,
+    skin_png: Option<&[u8]>,
+    fallback_label: Option<&str>,
+) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     if !uses_baked_warm_smoke(cart) {
         crate::picker_shell::tint_plastic(
@@ -287,7 +296,7 @@ pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
             );
         }
     }
-    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+    if let Some(skin) = crate::gba_picker::resolve_sync_qfp(skin_png, fallback_label) {
         crate::gba_picker::overlay_sync_qfp(
             &mut face,
             &skin,

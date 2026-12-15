@@ -227,6 +227,15 @@ pub fn stage_face(cart: &Cart) -> CartFace {
 
 /// Photographic FC stage with an optional mod-supplied cloud-save QFP cut-out.
 pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
+    stage_face_for_sync(cart, skin_png, None)
+}
+
+/// Photographic FC stage with optional mod artwork, or the plugin name when it has none.
+pub fn stage_face_for_sync(
+    cart: &Cart,
+    skin_png: Option<&[u8]>,
+    fallback_label: Option<&str>,
+) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     let mark = rom_title_face(&cart.stem);
     // Stage texture is 2× logical. Centre the title face on the ROM DIP's screen centre.
@@ -259,7 +268,7 @@ pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
         crate::shell::shell_for(cart).colour,
         STAGE_SHELL_MASK_PNG,
     );
-    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+    if let Some(skin) = crate::gba_picker::resolve_sync_qfp(skin_png, fallback_label) {
         crate::gba_picker::overlay_sync_qfp(
             &mut face,
             &skin,

@@ -2377,6 +2377,54 @@ fn pcb_skin_path_is_loaded_from_whichever_mod_is_highlighted() {
     );
 }
 
+#[test]
+fn artless_sync_plugins_offer_their_display_name_for_the_qfp_fallback() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    let root = d.path();
+    install_manual_mod_as(root, "gbastation-battery-sync", "GBAStation 电池存档同步", 100);
+    install_manual_mod_as(root, "zeta-custom-sync", "My Custom Sync", 100);
+    let (mut a, _fake) = rig(root);
+
+    // Built-in cloud is not a plugin and keeps the photographed default 云存档 face.
+    assert_eq!(a.sync_pcb_fallback_label(), None);
+
+    a.apply(Action::GbaDown(Btn::Start));
+    a.update(0.5);
+    a.apply(Action::GbaDown(Btn::Y));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        a.apply(Action::GbaDown(Btn::Down));
+        a.update(0.05);
+        seen.push(
+            a.sync_pcb_fallback_label()
+                .expect("an artless plugin must offer its name to the QFP fallback"),
+        );
+        assert!(a.sync_pcb_skin_path().is_none());
+    }
+    assert_eq!(seen, ["GBAStation 电池存档同步", "My Custom Sync"]);
+
+    let chosen = a.sync_pcb_fallback_label().unwrap();
+    a.apply(Action::GbaDown(Btn::A));
+    a.update(0.1);
+    assert_eq!(
+        a.sync_pcb_fallback_label().as_deref(),
+        Some(chosen.as_str()),
+        "confirming keeps the highlighted plugin name"
+    );
+
+    // Cycling back to built-in cloud removes the fallback; cancelling restores the saved plugin.
+    a.apply(Action::GbaDown(Btn::Y));
+    a.update(0.05);
+    a.apply(Action::GbaDown(Btn::Up));
+    a.update(0.05);
+    a.apply(Action::GbaDown(Btn::Up));
+    a.update(0.05);
+    assert_eq!(a.sync_pcb_fallback_label(), None);
+    a.apply(Action::GbaDown(Btn::B));
+    a.update(0.05);
+    assert_eq!(a.sync_pcb_fallback_label(), Some(chosen));
+}
+
 
 /// A delete reloads every shelf from the card (`reload_shelves`); the backing
 /// plate ids are boot textures, so the rebuilt rack must get them again.

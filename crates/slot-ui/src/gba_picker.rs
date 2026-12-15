@@ -575,6 +575,139 @@ pub fn decode_sync_pcb_gba(bytes: &[u8]) -> Option<CartFace> {
     Some(CartFace { rgba, w, h })
 }
 
+/// Neutral photographed-QFP fallback for a sync plugin without custom chip artwork.
+/// It starts from the same 118×106 photographed cloud-save QFP as the built-in route, replaces
+/// the baked `云存档` lettering with a clean dark epoxy nameplate, and stamps the plugin's own
+/// name there in neutral ink. The same fallback face is reused (scaled) by every photo board.
+pub fn fallback_sync_qfp_face(label: &str) -> CartFace {
+    let stage = decode_asset(STAGE_PNG);
+    let (w, h) = (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H);
+    let mut face = CartFace {
+        rgba: vec![0; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    for y in 0..h {
+        let src = (((SYNC_PCB_GBA_Y + y) * stage.w + SYNC_PCB_GBA_X) * 4) as usize;
+        let dst = ((y * w) * 4) as usize;
+        face.rgba[dst..dst + (w * 4) as usize]
+            .copy_from_slice(&stage.rgba[src..src + (w * 4) as usize]);
+    }
+    // Cover only the large baked `云存档` line. LS-SYNC, the mint cloud mark, revision code,
+    // lens and QR mark remain the photographed hardware markings around the new nameplate.
+    const PLATE_X: u32 = 4;
+    const PLATE_Y: u32 = 32;
+    const PLATE_W: u32 = 110;
+    const PLATE_H: u32 = 37;
+    const RADIUS: f32 = 4.0;
+    for y in PLATE_Y..PLATE_Y + PLATE_H {
+        for x in PLATE_X..PLATE_X + PLATE_W {
+            let cx = if x < PLATE_X + RADIUS as u32 {
+                (PLATE_X + RADIUS as u32 - x) as f32
+            } else if x >= PLATE_X + PLATE_W - RADIUS as u32 {
+                (x + 1 - (PLATE_X + PLATE_W - RADIUS as u32)) as f32
+            } else {
+                0.0
+            };
+            let cy = if y < PLATE_Y + RADIUS as u32 {
+                (PLATE_Y + RADIUS as u32 - y) as f32
+            } else if y >= PLATE_Y + PLATE_H - RADIUS as u32 {
+                (y + 1 - (PLATE_Y + PLATE_H - RADIUS as u32)) as f32
+            } else {
+                0.0
+            };
+            if cx > 0.0 && cy > 0.0 && cx * cx + cy * cy > RADIUS * RADIUS {
+                continue;
+            }
+            let t = (y - PLATE_Y) as f32 / (PLATE_H - 1) as f32;
+            let at = ((y * w + x) * 4) as usize;
+            // Epoxy tones sampled from the clean rows around the baked lettering.
+            let top = [41.0, 49.0, 62.0];
+            let bottom = [27.0, 33.0, 44.0];
+            for (channel, (&hi, &lo)) in face.rgba[at..at + 3]
+                .iter_mut()
+                .zip(top.iter().zip(bottom.iter()))
+            {
+                *channel = (hi + (lo - hi) * t).round() as u8;
+            }
+            face.rgba[at + 3] = 255;
+        }
+    }
+    ink_fallback_name(&mut face, label, PLATE_Y, PLATE_H, PLATE_W - 6);
+    face
+}
+
+/// Fit a possibly long plugin name onto the fallback nameplate: preserve original case, allow up
+/// to two lines when there is a word break, and centre the resulting block on the plate itself.
+fn ink_fallback_name(face: &mut CartFace, label: &str, plate_y: u32, plate_h: u32, max_w: u32) {
+    let Some(font) = text::label_font() else {
+        return;
+    };
+    let max_w = max_w as f32;
+    let mut px = 30.0_f32;
+    let mut fitted: Option<(f32, Vec<String>)> = None;
+    while px >= 8.0 {
+        let tracking = text::tracking(px);
+        let lines = text::wrap_lines(label, px, max_w);
+        let fits_width = !lines.is_empty()
+            && lines
+                .iter()
+                .all(|line| text::line_width(font, line, px, tracking) <= max_w);
+        let block_h = text::line_height(px) * lines.len() as f32;
+        if fits_width && lines.len() <= 2 && block_h + 2.0 <= plate_h as f32 {
+            fitted = Some((px, lines));
+            break;
+        }
+        px -= 0.5;
+    }
+    let (px, mut lines) = fitted.unwrap_or_else(|| {
+        let px = 8.0;
+        let all = text::wrap_lines(label, px, max_w);
+        let mut lines: Vec<String> = all.into_iter().take(2).collect();
+        if lines.len() == 2 {
+            lines[1].push('…');
+        }
+        (px, lines)
+    });
+    if lines.is_empty() {
+        return;
+    }
+    if lines.len() == 1 {
+        lines[0] = lines[0].trim().to_string();
+    }
+    let layout = text::Layout {
+        lines,
+        px,
+        tracking: text::tracking(px),
+    };
+    let (w, h) = (face.w, face.h);
+    let coverage = text::coverage(w, h, &layout);
+    let dy = ((plate_y as f32 + plate_h as f32 / 2.0) - h as f32 / 2.0).round() as i32;
+    for y in 0..h {
+        let src_y = y as i32 - dy;
+        if src_y < 0 || src_y >= h as i32 {
+            continue;
+        }
+        for x in 0..w {
+            let mask = coverage[(src_y as u32 * w + x) as usize];
+            let at = ((y * w + x) * 4) as usize;
+            blend_ink_pixel(&mut face.rgba[at..at + 4], mask, CHIP_INK, 1.0);
+        }
+    }
+}
+
+/// Pick the mod-supplied QFP cut-out, or stamp the plugin name when it ships no usable artwork.
+pub(crate) fn resolve_sync_qfp(
+    skin_png: Option<&[u8]>,
+    fallback_label: Option<&str>,
+) -> Option<CartFace> {
+    if let Some(skin) = skin_png.and_then(decode_sync_pcb_gba) {
+        return Some(skin);
+    }
+    let label = fallback_label?.trim();
+    (!label.is_empty()).then(|| fallback_sync_qfp_face(label))
+}
+
 fn apply_sync_pcb_gba(face: &mut CartFace, skin: &CartFace) {
     debug_assert_eq!((face.w, face.h), (744, 418));
     debug_assert_eq!((skin.w, skin.h), (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H));
@@ -671,8 +804,19 @@ pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
 /// built-in LS-SYNC QFP finish in place. Active-core stamping, game name, interior shell dye and
 /// the lit core LED are applied identically whether or not a mod skin was accepted.
 pub fn stage_face_for_mod(cart: &Cart, active: Core, skin_png: Option<&[u8]>) -> CartFace {
+    stage_face_for_sync(cart, active, skin_png, None)
+}
+
+/// Like [`stage_face_for_mod`], but a plugin without usable artwork falls back to its name on a
+/// clean QFP nameplate instead of the baked generic `云存档` face.
+pub fn stage_face_for_sync(
+    cart: &Cart,
+    active: Core,
+    skin_png: Option<&[u8]>,
+    fallback_label: Option<&str>,
+) -> CartFace {
     let mut face = stage_face_unlit(cart, active);
-    if let Some(skin) = skin_png.and_then(decode_sync_pcb_gba) {
+    if let Some(skin) = resolve_sync_qfp(skin_png, fallback_label) {
         apply_sync_pcb_gba(&mut face, &skin);
     }
     tint_photographic_shell(
