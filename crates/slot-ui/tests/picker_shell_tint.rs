@@ -83,54 +83,72 @@ fn gb_gbc_md_opened_shells_take_the_custom_cart_colour_while_their_pcbs_stay_ori
 }
 
 #[test]
-fn fc_opened_picker_keeps_the_canonical_gold_shell_for_every_cart_colour() {
+fn fc_opened_picker_uses_cart_colour_on_shell_and_rear_tray_but_keeps_pcb_and_gold_contacts() {
     let red = fc_picker::stage_face(&cart(Platform::Fc, [0xc2, 0x33, 0x2e]));
     let blue = fc_picker::stage_face(&cart(Platform::Fc, [0x2f, 0x5c, 0xc0]));
-    let shell_r = px(&red, 720, 873);
-    let shell_b = px(&blue, 720, 873);
-    assert_eq!(shell_r[3], 255);
-    assert!(
-        shell_r[0] > shell_r[1] && shell_r[1] > shell_r[2],
-        "FC v3.4 keeps the approved golden opened shell, got {shell_r:?}"
-    );
-    assert_eq!(
-        shell_r, shell_b,
-        "FC v3.4 no longer dyes its photographed opened shell by cart colour"
-    );
-    assert_eq!(
-        red.rgba, blue.rgba,
-        "the whole FC picker stage stays canonical regardless of the cart's plastic colour"
-    );
+    for (name, x, y) in [("outer shell lip", 720, 873), ("rear plastic tray", 720, 790)] {
+        let r_shell = px(&red, x, y);
+        let b_shell = px(&blue, x, y);
+        assert!(
+            red_dominant(r_shell),
+            "FC {name} did not take the red cart colour: {r_shell:?}"
+        );
+        assert!(
+            blue_dominant(b_shell),
+            "FC {name} did not take the blue cart colour: {b_shell:?}"
+        );
+        assert_ne!(r_shell, b_shell, "FC {name} ignored the per-cart plastic colour");
+    }
+    for (name, x, y) in [
+        ("emerald solder-mask PCB", 500, 500),
+        ("gold edge contacts", 720, 715),
+        ("moulded ROM/DIP body", 868, 560),
+    ] {
+        let r = px(&red, x, y);
+        let b = px(&blue, x, y);
+        assert_eq!(r, b, "FC {name} must stay byte-identical when only plastic colour changes");
+        assert_eq!(r[3], 255, "FC {name} fixture should be opaque");
+    }
     let pcb = px(&red, 500, 500);
-    assert_eq!(pcb[3], 255);
     assert!(pcb[1] > pcb[0] && pcb[1] > pcb[2], "PCB stays the original emerald photo");
+    let gold = px(&red, 720, 715);
+    assert!(gold[0] > gold[2] && gold[1] > gold[2], "gold contacts keep their original material");
 }
 
 #[test]
-fn sfc_opened_picker_keeps_the_canonical_warm_grey_shell_for_every_cart_colour() {
+fn sfc_opened_picker_uses_cart_colour_on_rim_and_clips_but_keeps_pcb_and_gold_contacts() {
     let red = sfc_picker::stage_face(&cart(Platform::Sfc, [0xc2, 0x33, 0x2e]));
     let blue = sfc_picker::stage_face(&cart(Platform::Sfc, [0x2f, 0x5c, 0xc0]));
-    let shell_r = px(&red, 125, 350);
-    let shell_b = px(&blue, 125, 350);
-    assert_eq!(shell_r[3], 255);
-    assert!(
-        shell_r[0].abs_diff(shell_r[1]) <= 12 && shell_r[1].abs_diff(shell_r[2]) <= 12,
-        "SFC keeps the approved warm-grey photographic shell, got {shell_r:?}"
-    );
-    assert_eq!(
-        shell_r, shell_b,
-        "SFC photographic shell is not dyed by the cart's plastic colour"
-    );
-    assert_eq!(
-        red.rgba, blue.rgba,
-        "the whole SFC picker stage stays canonical regardless of the cart's plastic colour"
-    );
+    for (name, x, y) in [("outer shell rim", 125, 350), ("foreground retaining clip", 130, 230)] {
+        let r_shell = px(&red, x, y);
+        let b_shell = px(&blue, x, y);
+        assert!(
+            red_dominant(r_shell),
+            "SFC {name} did not take the red cart colour: {r_shell:?}"
+        );
+        assert!(
+            blue_dominant(b_shell),
+            "SFC {name} did not take the blue cart colour: {b_shell:?}"
+        );
+        assert_ne!(r_shell, b_shell, "SFC {name} ignored the per-cart plastic colour");
+    }
+    for (name, x, y) in [
+        ("pale-sage PCB", 450, 350),
+        ("gold edge contacts", 450, 450),
+        ("photographed QFP", 250, 230),
+    ] {
+        let r = px(&red, x, y);
+        let b = px(&blue, x, y);
+        assert_eq!(r, b, "SFC {name} must stay byte-identical when only plastic colour changes");
+        assert_eq!(r[3], 255, "SFC {name} fixture should be opaque");
+    }
     let pcb = px(&red, 450, 350);
-    assert_eq!(pcb[3], 255);
     assert!(
         pcb[1] > pcb[0] && pcb[1] > pcb[2],
         "SFC PCB stays the original pale-sage photo, got {pcb:?}"
     );
+    let gold = px(&red, 450, 450);
+    assert!(gold[0] > gold[2] && gold[1] > gold[2], "gold contacts keep their original material");
 }
 
 #[test]

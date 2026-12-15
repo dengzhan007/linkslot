@@ -25,6 +25,7 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
+const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/sfc/stage_shell_mask.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/sfc/extension.png");
 const EXTENSION_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/extension_snes9x.png");
 const CHIP_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/chip_snes9x.png");
@@ -165,9 +166,9 @@ pub fn rom_title_face(stem: &str) -> CartFace {
     face
 }
 
-/// Final runtime face for the SFC picker background: the original shell and outer interior
-/// moulding recoloured from `shell_for(cart)`, with the new PCB, its neutral lettering and the
-/// actual game title untouched. Inner PCB rectangle: 83..829 × 75..480 of the 912×552 texture.
+/// Final runtime face for the SFC picker background: the original shell, rear well, foreground
+/// bosses and clips are recoloured from `shell_for(cart)`, while the photographic PCB, its
+/// neutral lettering and the actual game title remain untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     let mark = rom_title_face(&cart.stem);
@@ -197,6 +198,11 @@ pub fn stage_face(cart: &Cart) -> CartFace {
             );
         }
     }
+    crate::picker_shell::tint_photographic_shell(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        STAGE_SHELL_MASK_PNG,
+    );
     face
 }
 

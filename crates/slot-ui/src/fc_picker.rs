@@ -19,6 +19,7 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/fc/stage.png");
+const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/fc/stage_shell_mask.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/fc/extension.png");
 
 /// Full 720×480 logical stage at 2× density (the stage is transparent outside the cartridge).
@@ -210,11 +211,10 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 }
 
 /// Static baked FC cartridge interior + new PCB, with the selected game's title
-/// engraved dynamically on its left ROM DIP.
+/// engraved dynamically on its left ROM DIP. The photographed opened-back plastic follows
+/// `shell_for(cart).colour`; the PCB, chips, gold contacts and cast shadows stay untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    // The approved FC v3.4 keeps the canonical golden original Famicom shell; the front lid
-    // is rendered with the same canonical gold in face_builder, so do not dye this stage separately.
     let mark = rom_title_face(&cart.stem);
     // Stage texture is 2× logical. Centre the title face on the ROM DIP's screen centre.
     let ox = (ROM_TITLE_CX * 2.0 - mark.w as f32 / 2.0).round() as u32;
@@ -241,6 +241,11 @@ pub fn stage_face(cart: &Cart) -> CartFace {
             );
         }
     }
+    crate::picker_shell::tint_photographic_shell(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        STAGE_SHELL_MASK_PNG,
+    );
     face
 }
 

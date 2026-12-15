@@ -84,24 +84,14 @@ impl FaceBuilder {
                         slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
-                    // Coloured/glitter GBC shells and every other platform keep the lid tinted
-                    // with the cart's assigned plastic colour. The reference clear GBC shell is
-                    // the exception: its opened card keeps the native grey-white photograph, so
-                    // the lid must also use the untinted clear front instead of a purple dye.
+                    // Coloured/glitter shells and every other platform keep the lid tinted
+                    // with the cart's assigned plastic colour, matching the opened interior.
+                    // The reference clear GBC shell is the exception: its opened card keeps
+                    // the native grey-white photograph, so the lid uses the untinted clear front.
                     let lid = if cart.platform == slot_store::Platform::Gbc
                         && slot_ui::gbc_picker::uses_native_clear_shell(&cart)
                     {
                         slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
-                    } else if cart.platform == slot_store::Platform::Fc {
-                        // FC v3.4: keep the original generated front-cover artwork and silhouette,
-                        // fixed to canonical Famicom gold so it matches the golden opened back shell.
-                        let mut gold = cart.clone();
-                        gold.shell = Some(slot_store::ShellChoice {
-                            outline: slot_store::Outline::Auto,
-                            colour: [0xff, 0xae, 0x16],
-                            finish: slot_store::ShellFinish::Solid,
-                        });
-                        cart_face(&gold)
                     } else {
                         cart_face(&cart)
                     };

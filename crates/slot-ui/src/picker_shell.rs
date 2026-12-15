@@ -48,3 +48,27 @@ pub(crate) fn tint_plastic(
         }
     }
 }
+
+/// Dye the opened photographic plastic shell described by a binary mask.
+///
+/// The original photo's luminance drives the same corner-to-highlight curve as
+/// [`tint_plastic`], so the opened interior, clips and bosses share the cart's assigned
+/// plastic colour while every masked-out PCB, chip and metal pixel stays byte-identical.
+pub(crate) fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+    let (mask, mask_w, mask_h) =
+        crate::art::decode_bytes(mask_png).expect("embedded picker shell mask must decode");
+    debug_assert_eq!((face.w, face.h), (mask_w, mask_h));
+    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+        let coverage = m[3] as f32 / 255.0;
+        if coverage <= 0.0 || dst[3] == 0 {
+            continue;
+        }
+        let luma =
+            (0.2126 * dst[0] as f32 + 0.7152 * dst[1] as f32 + 0.0722 * dst[2] as f32) / 255.0;
+        let shade = 0.34 + 0.88 * luma;
+        for (channel, dye) in dst[..3].iter_mut().zip(colour) {
+            let tinted = (dye as f32 * shade).clamp(0.0, 255.0);
+            *channel = (*channel as f32 * (1.0 - coverage) + tinted * coverage).round() as u8;
+        }
+    }
+}
