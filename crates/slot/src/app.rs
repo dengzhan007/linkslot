@@ -22550,6 +22550,29 @@ impl App {
     /// GBA-only picker rendering (v4 upstream art): one active module in U1,
     /// fixed cloud-sync module in U2, independent expansion board with standby
     /// modules / upstream outline socket. Other platforms keep the legacy path.
+    /// Rect for a baked picker stage while it is travelling from the selected shelf cart to its
+    /// opened rest rect. `rest` is the full stage texture rectangle at rest and `visible` is the
+    /// opaque cartridge silhouette inside that texture. At `t == 0` the visible silhouette maps
+    /// exactly onto `shelf`; at `t == 1` the texture lands pixel-exact on `rest`. No rounding:
+    /// the GPU samples the 2×/4× art with sub-pixel positions, so quintic motion stays silky.
+    fn morphed_stage_rect(rest: Placed, visible: Placed, shelf: Placed, t: f32) -> [f32; 4] {
+        let t = t.clamp(0.0, 1.0);
+        let u0 = (visible.x - rest.x) / rest.w.max(1.0);
+        let v0 = (visible.y - rest.y) / rest.h.max(1.0);
+        let target_x = shelf.x + (visible.x - shelf.x) * t;
+        let target_y = shelf.y + (visible.y - shelf.y) * t;
+        let target_w = shelf.w + (visible.w - shelf.w) * t;
+        let target_h = shelf.h + (visible.h - shelf.h) * t;
+        let sx = target_w / visible.w.max(1.0);
+        let sy = target_h / visible.h.max(1.0);
+        [
+            target_x - u0 * rest.w * sx,
+            target_y - v0 * rest.h * sy,
+            rest.w * sx,
+            rest.h * sy,
+        ]
+    }
+
     fn draw_gba_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();
@@ -22578,17 +22601,17 @@ impl App {
         // the shelf (hidden beneath its lid), then travels/resizes to its enlarged rest rect with
         // the same lift curve. It is opaque for the whole open and close, so there is no blank
         // hold, fade-from-black or pop while the lid is in motion.
-        let ease_lift = lift.clamp(0.0, 1.0);
-        let shell_x = shelf.x + (gp::SHELL_REST_X + dx - shelf.x) * ease_lift;
-        let shell_y = shelf.y + (gp::SHELL_REST_Y + dy - shelf.y) * ease_lift;
-        let shell_w = shelf.w + (gp::SHELL_REST_W - shelf.w) * ease_lift;
-        let shell_h = shelf.h + (gp::SHELL_REST_H - shelf.h) * ease_lift;
-        let stage_sx = shell_w / gp::SHELL_REST_W;
-        let stage_sy = shell_h / gp::SHELL_REST_H;
-        let stage_draw_x = shell_x - (gp::SHELL_REST_X - gp::STAGE_X) * stage_sx;
-        let stage_draw_y = shell_y - (gp::SHELL_REST_Y - gp::STAGE_Y) * stage_sy;
-        let stage_draw_w = gp::STAGE_W * stage_sx;
-        let stage_draw_h = gp::STAGE_H * stage_sy;
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed {
+                x: gp::SHELL_REST_X + dx,
+                y: gp::SHELL_REST_Y + dy,
+                w: gp::SHELL_REST_W,
+                h: gp::SHELL_REST_H,
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Full original smoke-graphite shell + remixed PCB (also carries linkslot + RUN lamp).
@@ -22873,8 +22896,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
-        let stage_y = gp::STAGE_Y + dy;
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
         let core_x = gp::CORE_CENTER_X + dx;
@@ -22891,18 +22912,31 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // GB's warm-smoke portrait casing fills almost the whole texture. Map its visible bounds
+        // over the shelf cart during the slide, then let the opaque opened card grow into place.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed {
+                x: gp::STAGE_X + dx + gp::STAGE_W * (40.0 / gp::TEX_W),
+                y: gp::STAGE_Y + dy,
+                w: gp::STAGE_W * ((1348.0 - 40.0) / gp::TEX_W),
+                h: gp::STAGE_H,
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Baked warm-smoke opened GB casing + inner tray + cleaned PCB, with the real game
             // title already engraved on the lower-right GB ROM package by face_builder.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // The companion board is literally GBA v4's independent expansion board.
@@ -23092,10 +23126,10 @@ impl App {
                     x: at.x,
                     y: at.y,
                     w: at.w,
-                    h: at.h,
-                    tex,
-                    alpha: lift,
-                    turn,
+                h: at.h,
+                tex,
+                alpha: 1.0,
+                turn,
                 });
             }
         } else if let Some((_, Some(tex))) = self
@@ -23109,7 +23143,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -23173,23 +23207,29 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = gp::offset();
-        let stage_x = gp::STAGE_X + dx;
         let stage_y = gp::STAGE_Y + dy;
         let (rest, scale) = self.shelf().selected_at();
         let shelf = self
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // Keep the GBC card opaque from frame zero and morph it from the shelf cart to its rest rect.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            Placed { x: gp::STAGE_X + dx, y: gp::STAGE_Y + dy, w: gp::STAGE_W, h: gp::STAGE_H },
+            shelf,
+            lift,
+        );
 
         if ready {
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: gp::STAGE_W,
-                    h: gp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
         }
@@ -23218,7 +23258,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -23233,7 +23273,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -23264,7 +23304,6 @@ impl App {
         let lift = lift_of(progress);
         let ready = self.core_faces_ready();
         let (dx, dy) = sp::offset();
-        let stage_x = sp::STAGE_X + dx;
         let stage_y = sp::STAGE_Y + dy;
         let ext_x = sp::EXTENSION_X + dx;
         let ext_y = sp::EXTENSION_Y + dy;
@@ -23281,17 +23320,30 @@ impl App {
             .selected_cart_rect()
             .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
             .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        // SFC's warm-grey opened shell occupies 37..876 × 50..507 of its 912×552 stage.
+        // Keep it opaque, seated under the sliding lid, then morph it into the rest rect.
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: sp::STAGE_X + dx, y: sp::STAGE_Y + dy, w: sp::STAGE_W, h: sp::STAGE_H },
+            Placed {
+                x: sp::STAGE_X + dx + sp::STAGE_W * (37.0 / 912.0),
+                y: sp::STAGE_Y + dy + sp::STAGE_H * (50.0 / 552.0),
+                w: sp::STAGE_W * ((876.0 - 37.0) / 912.0),
+                h: sp::STAGE_H * ((507.0 - 50.0) / 552.0),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Original warm-grey shell + opened-back mouldings + new SFC PCB + neutral linkslot + RUN lamp.
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: sp::STAGE_W,
-                    h: sp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent SFC companion board; never connected to the cartridge.
@@ -23445,7 +23497,7 @@ impl App {
             }
         }
 
-        // Original SFC cartridge front remains the opened lid above the PCB.
+        // Original SFC cartridge front remains the opaque opened lid above the PCB.
         if let Some(tex) = self.core_chip_shadow_face {
             let (lid, _) = lid_from_for(Platform::Sfc, shelf, progress);
             let k = lid.w / lid_at(1.0).0.w;
@@ -23469,7 +23521,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -23484,7 +23536,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
@@ -23567,16 +23619,35 @@ impl App {
         let u2y = mp::U2_CENTER_Y + dy;
         let ex_cx = mp::EXPANSION_CENTER_X + dx;
         let focus = picker.gba_focus();
+        // MD opens as one continuous card (no detached lid), so the whole opaque charcoal shell
+        // glides/grows from the shelf cart to its rest rect across the full ease curve. Previously
+        // it sat invisible for the first 160 ms, then faded in at a fixed position.
+        let (rest, scale) = self.shelf().selected_at();
+        let shelf = self
+            .selected_cart_rect()
+            .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
+            .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed { x: stage_x, y: stage_y, w: mp::STAGE_W, h: mp::STAGE_H },
+            Placed {
+                x: stage_x + mp::STAGE_W * (24.0 / 1536.0),
+                y: stage_y + mp::STAGE_H * (24.0 / 1137.0),
+                w: mp::STAGE_W * ((1512.0 - 24.0) / 1536.0),
+                h: mp::STAGE_H * ((1104.0 - 24.0) / 1137.0),
+            },
+            shelf,
+            ease(progress),
+        );
 
         if ready {
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: stage_x.round(),
-                    y: stage_y.round(),
-                    w: mp::STAGE_W,
-                    h: mp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent MD companion: never connected to the cartridge.
@@ -23806,17 +23877,40 @@ impl App {
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let focus = picker.gba_focus();
+        // FC's golden opened shell occupies 348..1092 × 298..884 of its full-screen 1440×960
+        // transparent stage. Keep it opaque and morph those bounds from the sliding shelf cart.
+        let (rest, scale) = self.shelf().selected_at();
+        let shelf = self
+            .selected_cart_rect()
+            .map(|(_, _, (x, y, w, h))| Placed { x, y, w, h })
+            .unwrap_or_else(|| shelf_cart_at(rest, scale));
+        let [stage_draw_x, stage_draw_y, stage_draw_w, stage_draw_h] = Self::morphed_stage_rect(
+            Placed {
+                x: fp::STAGE_X + dx,
+                y: fp::STAGE_Y + dy,
+                w: fp::STAGE_W,
+                h: fp::STAGE_H,
+            },
+            Placed {
+                x: fp::STAGE_X + dx + fp::STAGE_W * (348.0 / 1440.0),
+                y: fp::STAGE_Y + dy + fp::STAGE_H * (298.0 / 960.0),
+                w: fp::STAGE_W * ((1092.0 - 348.0) / 1440.0),
+                h: fp::STAGE_H * ((884.0 - 298.0) / 960.0),
+            },
+            shelf,
+            lift,
+        );
 
         if ready {
             // Baked original back shell + interior moulding + new PCB (dynamic ROM title already in texture).
             if let Some(tex) = self.core_board_face {
                 out.push(Draw::Tex {
-                    x: (fp::STAGE_X + dx).round(),
-                    y: (fp::STAGE_Y + dy).round(),
-                    w: fp::STAGE_W,
-                    h: fp::STAGE_H,
+                    x: stage_draw_x,
+                    y: stage_draw_y,
+                    w: stage_draw_w,
+                    h: stage_draw_h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                 });
             }
             // Independent golden companion caddy; never connected, only shown when a standby core exists.
@@ -24012,7 +24106,7 @@ impl App {
                     w: at.w,
                     h: at.h,
                     tex,
-                    alpha: lift,
+                    alpha: 1.0,
                     turn,
                 });
             }
@@ -24027,7 +24121,7 @@ impl App {
                 w: lid.w,
                 h: lid.h,
                 tex,
-                alpha: lift,
+                alpha: 1.0,
                 turn,
             });
         }
