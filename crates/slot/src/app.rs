@@ -2536,7 +2536,7 @@ pub struct App {
     core_tray_face: Option<TexId>,
     /// GBA-only bright-emerald companion board; older platforms keep the weathered tray.
     gba_tray_face: Option<TexId>,
-    /// GBA cloud-save LED activity animation (moving shallow-green packets) and full lens.
+    /// GBA cloud-save LED animation: ice-blue moving packets and the shallow-green full lens.
     gba_cloud_led_frames: Vec<TexId>,
     gba_cloud_led_solid: Option<TexId>,
     /// Legacy spare-strip label kept for the old vector picker helpers/tests; not drawn on v4 GBA.
@@ -30235,9 +30235,9 @@ impl App {
     }
 
     /// Activity light on the real mounted cloud-save QFP. At rest the lens is off/transparent.
-    /// While Y is held, a shallow-green packet travels right, then left, along the fixed lens;
-    /// during the last 28% of the hold it cross-fades into a fully lit solid lamp. Once accepted
-    /// the lamp stays fully lit while the cartridge closes, then leads into card insertion.
+    /// While Y is held, an ice-blue packet travels right, then left, along the fixed lens;
+    /// during the last 28% of the hold it cross-fades into the fully lit shallow-green lamp.
+    /// Once accepted the green lamp stays solid while the cartridge closes, then inserts.
     fn draw_gba_cloud_led_overlay(&self, stage: [f32; 4], out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();

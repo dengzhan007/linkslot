@@ -5862,7 +5862,7 @@ struct UiFaces {
     chip_shadow: CartFace,
     tray: UndoFace,
     gba_tray: UndoFace,
-    /// Shallow-green cloud-save LED activity animation: moving packet frames + solid lens.
+    /// Cloud-save LED animation: ice-blue moving packet frames + shallow-green solid lens.
     gba_cloud_led_sweep: Vec<UndoFace>,
     gba_cloud_led_solid: UndoFace,
     /// Independent MD-CORE · EXP-2 companion PCB (raw weathered green board, no frame/cable).

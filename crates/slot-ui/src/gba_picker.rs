@@ -299,7 +299,7 @@ pub fn cloud_led_solid_face() -> CartFace {
     decode_asset(STAGE_LED_CLOUD_PNG)
 }
 
-/// 24 pre-rendered positions of the shallow-green activity packet travelling across the fixed
+/// 24 pre-rendered positions of the ice-blue activity packet travelling across the fixed
 /// cloud-save lens. Each tiny RGBA face covers `CLOUD_LED_TEX_W × CLOUD_LED_TEX_H` native texels.
 pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
     let atlas = decode_asset(STAGE_LED_CLOUD_SWEEP_PNG);
