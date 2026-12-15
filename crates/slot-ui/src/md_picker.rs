@@ -220,7 +220,29 @@ pub fn extension_face() -> CartFace {
 /// QFP cutout, with no redraw and no MD-specific label. The asset is generated from
 /// `assets/gba/stage.png` by `.planning/md_pcb_design_mockup.py::gba_cloud_cutout`.
 pub fn cloud_sync_face() -> CartFace {
-    decode_asset(CLOUD_GBA_PNG)
+    cloud_sync_face_with_skin(None)
+}
+
+/// QFP body rectangle inside `cloud_gba.png` (crop origin 412,93 in GBA stage space).
+const CLOUD_GBA_SKIN_X: u32 = crate::gba_picker::SYNC_PCB_GBA_X - 412;
+const CLOUD_GBA_SKIN_Y: u32 = crate::gba_picker::SYNC_PCB_GBA_Y - 93;
+
+/// MD's photographed cloud-save co-processor with an optional mod-supplied QFP cut-out.
+/// `cloud_gba.png` is a native 1:1 crop of the GBA stage, so the same 118×106 artwork
+/// drops onto it without any resampling.
+pub fn cloud_sync_face_with_skin(skin_png: Option<&[u8]>) -> CartFace {
+    let mut face = decode_asset(CLOUD_GBA_PNG);
+    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+        crate::gba_picker::overlay_sync_qfp(
+            &mut face,
+            &skin,
+            CLOUD_GBA_SKIN_X,
+            CLOUD_GBA_SKIN_Y,
+            crate::gba_picker::SYNC_PCB_GBA_W,
+            crate::gba_picker::SYNC_PCB_GBA_H,
+        );
+    }
+    face
 }
 
 /// GBC-style white rounded corner brackets around the focused MD QFP, rasterised from the

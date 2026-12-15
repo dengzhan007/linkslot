@@ -54,6 +54,12 @@ pub const U1_CENTER_X: f32 = 270.0;
 pub const U1_CENTER_Y: f32 = 242.0;
 pub const U2_CENTER_X: f32 = 403.0;
 pub const U2_CENTER_Y: f32 = 247.0;
+/// Native SFC stage rectangle of the right-hand photographed cloud-save QFP body.
+/// The selected sync mod's 118×106 cut-out is scaled into this rectangle.
+pub const SYNC_QFP_TEX_X: u32 = 503;
+pub const SYNC_QFP_TEX_Y: u32 = 194;
+pub const SYNC_QFP_TEX_W: u32 = 155;
+pub const SYNC_QFP_TEX_H: u32 = 151;
 pub const EXPANSION_CENTER_X: f32 = 623.4;
 pub const BAY_CENTERS_Y: [f32; 2] = [206.3, 275.0];
 pub const STANDBY_LIFT: f32 = 2.4;
@@ -182,6 +188,11 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 /// bosses and clips are recoloured from `shell_for(cart)`, while the photographic PCB, its
 /// neutral lettering and the actual game title remain untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
+    stage_face_for_mod(cart, None)
+}
+
+/// Photographic SFC stage with an optional mod-supplied cloud-save QFP cut-out.
+pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     let mark = rom_title_face(&cart.stem);
     // Texture-local top-left of the warm SFC capsule title, at 2× logical density.
@@ -215,6 +226,16 @@ pub fn stage_face(cart: &Cart) -> CartFace {
         crate::shell::shell_for(cart).colour,
         STAGE_SHELL_MASK_PNG,
     );
+    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+        crate::gba_picker::overlay_sync_qfp(
+            &mut face,
+            &skin,
+            SYNC_QFP_TEX_X,
+            SYNC_QFP_TEX_Y,
+            SYNC_QFP_TEX_W,
+            SYNC_QFP_TEX_H,
+        );
+    }
     face
 }
 

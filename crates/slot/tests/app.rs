@@ -1983,6 +1983,66 @@ fn gb_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud
 }
 
 #[test]
+fn custom_sync_qfp_art_pauses_the_opaque_gb_and_gbc_master_photo_lens_patches() {
+    // GB: its sweep frames are opaque patches cut from the baked 云存档 photo. With a mod's
+    // replacement QFP already painted into the board, drawing one would restore the old chip.
+    let (_d, mut gb) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let gb_faces = fake_picker_faces(&mut gb);
+    gb.set_gbc_art_faces(
+        TexId::from_raw(2100),
+        Vec::new(),
+        TexId::from_raw(2101),
+        TexId::from_raw(2102),
+    );
+    let gb_leds: Vec<TexId> = (0..slot_ui::gb_picker::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(2110 + i))
+        .collect();
+    gb.set_gb_cloud_led_frames(gb_leds.clone());
+    gb.set_sync_qfp_custom(true);
+    gb.apply(Action::GbaDown(Btn::Y));
+    gb.update(1.0);
+    let gb_frame = frame(&gb);
+    assert!(
+        tex_at(&gb_frame, gb_faces.board).is_some(),
+        "the custom-QFP GB photo board must stay on screen"
+    );
+    assert!(
+        gb_leds
+            .iter()
+            .all(|id| tex_at(&gb_frame, *id).is_none()),
+        "the opaque GB master-photo patch would paint over custom sync QFP artwork"
+    );
+
+    // GBC uses its own opaque patches at a different QFP seat, with the same protection.
+    let (_d, mut gbc) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let gbc_faces = fake_picker_faces(&mut gbc);
+    gbc.set_gbc_art_faces(
+        TexId::from_raw(2160),
+        Vec::new(),
+        TexId::from_raw(2161),
+        TexId::from_raw(2162),
+    );
+    let gbc_leds: Vec<TexId> = (0..slot_ui::gbc_picker::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(2170 + i))
+        .collect();
+    gbc.set_gbc_cloud_led_frames(gbc_leds.clone());
+    gbc.set_sync_qfp_custom(true);
+    gbc.apply(Action::GbaDown(Btn::Y));
+    gbc.update(1.0);
+    let gbc_frame = frame(&gbc);
+    assert!(
+        tex_at(&gbc_frame, gbc_faces.board).is_some(),
+        "the custom-QFP GBC photo board must stay on screen"
+    );
+    assert!(
+        gbc_leds
+            .iter()
+            .all(|id| tex_at(&gbc_frame, *id).is_none()),
+        "the opaque GBC master-photo patch would paint over custom sync QFP artwork"
+    );
+}
+
+#[test]
 fn gb_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offsets() {
     use slot_ui::gb_picker as gp;
     for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {

@@ -83,6 +83,12 @@ pub const SYNC_CHIP_TEX_CX: f32 = 986.0;
 pub const SYNC_CHIP_TEX_CY: f32 = 875.0;
 pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
 pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
+/// Native stage rectangle of the photographed cloud-save QFP body (same layout as GBC).
+/// The selected sync mod's 118×106 QFP cut-out is scaled into this rectangle.
+pub const SYNC_QFP_TEX_X: u32 = 855;
+pub const SYNC_QFP_TEX_Y: u32 = 738;
+pub const SYNC_QFP_TEX_W: u32 = 264;
+pub const SYNC_QFP_TEX_H: u32 = 277;
 
 /// GB cloud-sync chooser camera at full lift. The portrait card closes in on the photographed
 /// lower-right cloud QFP while keeping its whole silhouette above the shared bottom legend and
@@ -237,6 +243,11 @@ fn uses_baked_warm_smoke(cart: &Cart) -> bool {
 /// Runtime GB cartridge: approved warm-smoke photograph with the real selected stem engraved in
 /// the bottom silkscreen capsule. PCB and both core QFPs are never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
+    stage_face_for_mod(cart, None)
+}
+
+/// Photographic GB stage with an optional mod-supplied cloud-save QFP cut-out.
+pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     if !uses_baked_warm_smoke(cart) {
         crate::picker_shell::tint_plastic(
@@ -275,6 +286,16 @@ pub fn stage_face(cart: &Cart) -> CartFace {
                 sa as f32 / 255.0,
             );
         }
+    }
+    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+        crate::gba_picker::overlay_sync_qfp(
+            &mut face,
+            &skin,
+            SYNC_QFP_TEX_X,
+            SYNC_QFP_TEX_Y,
+            SYNC_QFP_TEX_W,
+            SYNC_QFP_TEX_H,
+        );
     }
     face
 }

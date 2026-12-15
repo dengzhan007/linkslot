@@ -1000,6 +1000,10 @@ mod tests {
             APP_JS.contains("capabilities: action.capabilities"),
             "the mod importer drops the action's capability declarations"
         );
+        assert!(
+            APP_JS.contains("/^sync-pcb-[a-z0-9-]+\\.png$/"),
+            "the mod importer must keep mod-owned cloud-save QFP artwork"
+        );
     }
 }
 

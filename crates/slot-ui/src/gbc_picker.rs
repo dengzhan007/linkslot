@@ -148,6 +148,13 @@ pub const SYNC_CHIP_TEX_CX: f32 = 1034.0;
 pub const SYNC_CHIP_TEX_CY: f32 = 857.0;
 pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
 pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
+/// Native stage rectangle occupied by the photographed right-hand cloud-save QFP body.
+/// A mod's 118×106 QFP cut-out is scaled into this rectangle so the selected sync
+/// service replaces the baked `云存档` face without disturbing its pins or frame.
+pub const SYNC_QFP_TEX_X: u32 = 903;
+pub const SYNC_QFP_TEX_Y: u32 = 720;
+pub const SYNC_QFP_TEX_W: u32 = 264;
+pub const SYNC_QFP_TEX_H: u32 = 277;
 
 /// GBC cloud-sync chooser camera at full lift. The portrait card closes in from the regular
 /// picker, keeping its whole silhouette above the shared bottom legend and leaving the right
@@ -354,6 +361,11 @@ pub fn game_title_face(stem: &str) -> CartFace {
 /// with the real selected game title engraved in the silkscreen capsule. The PCB rectangle
 /// (including chips, silkscreen and gold fingers) is never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
+    stage_face_for_mod(cart, None)
+}
+
+/// Photographic GBC stage with an optional mod-supplied cloud-save QFP cut-out.
+pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     if !uses_native_clear_shell(cart) {
         tint_photographic_shell(
@@ -387,6 +399,16 @@ pub fn stage_face(cart: &Cart) -> CartFace {
                 sa as f32 / 255.0,
             );
         }
+    }
+    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+        crate::gba_picker::overlay_sync_qfp(
+            &mut face,
+            &skin,
+            SYNC_QFP_TEX_X,
+            SYNC_QFP_TEX_Y,
+            SYNC_QFP_TEX_W,
+            SYNC_QFP_TEX_H,
+        );
     }
     face
 }

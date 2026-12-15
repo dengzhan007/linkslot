@@ -6433,7 +6433,14 @@ fn sync_core_picker(
         return;
     };
     let active = app.core_picker_active().unwrap_or_else(|| app.core());
-    let sync_skin_path = (current.platform == slot_store::Platform::Gba)
+    let sync_skin_path = matches!(
+        current.platform,
+        slot_store::Platform::Gba
+            | slot_store::Platform::Gb
+            | slot_store::Platform::Gbc
+            | slot_store::Platform::Fc
+            | slot_store::Platform::Sfc
+    )
         .then(|| app.sync_pcb_skin_path())
         .flatten();
     let sync_skin_revision = sync_pcb_skin_revision(sync_skin_path.as_deref());
@@ -6467,8 +6474,7 @@ fn sync_core_picker(
         || faces.stem != current.stem
         || faces.front != current.front
         || (current.platform == slot_store::Platform::Gba && faces.core != active)
-        || (current.platform == slot_store::Platform::Gba
-            && faces.sync_skin_revision != sync_skin_revision)
+        || faces.sync_skin_revision != sync_skin_revision
     {
         // A stale build for the previous front finished after the selection
         // changed.  Ask for the current one again rather than painting it.
@@ -6494,6 +6500,7 @@ fn sync_core_picker(
     );
     let lid_id = upload_rgba(compositor, lid, faces.lid.w, faces.lid.h, &faces.lid.rgba);
     app.set_core_board_faces(board_id, lid_id);
+    app.set_sync_qfp_custom(faces.sync_skin_revision.is_some());
     *built = Some(key);
 }
 
@@ -6541,13 +6548,16 @@ fn sync_network_chip(
 ) {
     let label = app.network_label();
     let cover = app.sync_cover_path();
+    let qfp_skin = app.sync_pcb_skin_path();
+    let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
     let key = format!(
-        "{}|{}",
+        "{}|{}|{}",
         label,
         cover
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        qfp_revision.as_deref().unwrap_or("builtin")
     );
     if shown.as_deref() == Some(key.as_str()) {
         return;
@@ -6586,8 +6596,19 @@ fn sync_network_chip(
         }
     };
     app.set_gba_sync_face(gba_id);
-    // MD directly reuses the photographed cloud-save QFP from GBA's bright-emerald stage.
-    let md = slot_ui::md_picker::cloud_sync_face();
+    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected mod ships a
+    // QFP replacement, composite it onto that cut-out instead of leaving the default 云存档.
+    let skin_bytes = qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            eprintln!(
+                "slot: faces: cannot read sync PCB artwork {}: {error}",
+                path.display()
+            );
+            None
+        }
+    });
+    let md = slot_ui::md_picker::cloud_sync_face_with_skin(skin_bytes.as_deref());
     let md_id = match *md_tex {
         Some(id) => {
             compositor.update_texture(id, md.w, md.h, &md.rgba);

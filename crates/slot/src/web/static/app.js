@@ -10759,6 +10759,7 @@
     return (
       relative === 'sticker.png' ||
       relative === 'sync-chip.png' ||
+      /^sync-pcb-[a-z0-9-]+\.png$/.test(relative) ||
       relative === 'wallpaper.png' ||
       /^slot_back_[a-z0-9]+\.png$/.test(relative) ||
       /^font\.(otf|ttf|ttc)$/.test(relative) ||

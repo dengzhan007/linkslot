@@ -53,34 +53,42 @@ impl FaceBuilder {
                         sync_skin_revision,
                     } = request;
                     let active_core = active.unwrap_or(Core::Mgba);
+                    let skin_bytes = match sync_skin_path.as_deref().map(std::fs::read) {
+                        Some(Ok(bytes)) => Some(bytes),
+                        Some(Err(error)) => {
+                            eprintln!(
+                                "slot: faces: cannot read sync PCB artwork {}: {error}",
+                                sync_skin_path
+                                    .as_deref()
+                                    .unwrap_or_else(|| std::path::Path::new(""))
+                                    .display()
+                            );
+                            None
+                        }
+                        None => None,
+                    };
                     let board = match cart.platform {
-                        slot_store::Platform::Gba => match sync_skin_path
-                            .as_deref()
-                            .map(std::fs::read)
-                        {
-                            Some(Ok(bytes)) => slot_ui::gba_picker::stage_face_for_mod(
-                                &cart,
-                                active_core,
-                                Some(&bytes),
-                            ),
-                            Some(Err(error)) => {
-                                eprintln!(
-                                    "slot: faces: cannot read sync PCB artwork {}: {error}",
-                                    sync_skin_path
-                                        .as_deref()
-                                        .unwrap_or_else(|| std::path::Path::new(""))
-                                        .display()
-                                );
-                                slot_ui::gba_picker::stage_face_for_mod(&cart, active_core, None)
-                            }
-                            None => {
-                                slot_ui::gba_picker::stage_face_for_mod(&cart, active_core, None)
-                            }
-                        },
-                        slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
-                        slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face(&cart),
-                        slot_store::Platform::Fc => slot_ui::fc_picker::stage_face(&cart),
-                        slot_store::Platform::Sfc => slot_ui::sfc_picker::stage_face(&cart),
+                        slot_store::Platform::Gba => slot_ui::gba_picker::stage_face_for_mod(
+                            &cart,
+                            active_core,
+                            skin_bytes.as_deref(),
+                        ),
+                        slot_store::Platform::Gb => slot_ui::gb_picker::stage_face_for_mod(
+                            &cart,
+                            skin_bytes.as_deref(),
+                        ),
+                        slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face_for_mod(
+                            &cart,
+                            skin_bytes.as_deref(),
+                        ),
+                        slot_store::Platform::Fc => slot_ui::fc_picker::stage_face_for_mod(
+                            &cart,
+                            skin_bytes.as_deref(),
+                        ),
+                        slot_store::Platform::Sfc => slot_ui::sfc_picker::stage_face_for_mod(
+                            &cart,
+                            skin_bytes.as_deref(),
+                        ),
                         slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
@@ -123,8 +131,9 @@ impl FaceBuilder {
         self.request_for_sync(cart, active, None, None);
     }
 
-    /// Build a GBA stage with optional artwork owned by the currently highlighted sync mod.
-    /// `sync_skin_revision` identifies the file version (path, size and modification time).
+    /// Build a photographic stage with optional cloud-save QFP artwork owned by the currently
+    /// highlighted sync mod. `sync_skin_revision` identifies the file version (path, size and
+    /// modification time).
     pub fn request_for_sync(
         &self,
         cart: Cart,

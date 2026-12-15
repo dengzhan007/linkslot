@@ -2588,6 +2588,10 @@ pub struct App {
     fc_tray_face: Option<TexId>,
     /// FC upper fixed DIP: dynamic neutral cloud-sync label texture (2× logical density).
     fc_sync_face: Option<TexId>,
+    /// True when the uploaded photographic board already carries a mod-supplied cloud-save
+    /// QFP cut-out. GB/GBC's legacy LED sweep is an opaque master-photo patch; drawing it
+    /// over that custom artwork would restore the baked `云存档` pixels, so it pauses.
+    sync_qfp_custom: bool,
     /// FC wide GBC-style white bracket frame sized for the active large DIP.
     fc_highlight_face: Option<TexId>,
     sync_picker_face: Option<TexId>,
@@ -3755,6 +3759,7 @@ impl App {
             network_face_off: None,
             gba_sync_face: None,
             md_sync_face: None,
+            sync_qfp_custom: false,
             md_tray_face: None,
             md_highlight_face: None,
             sfc_tray_face: None,
@@ -21311,6 +21316,12 @@ impl App {
         self.md_sync_face = Some(face);
     }
 
+    /// Tell the animation layer whether the current photographic board carries custom
+    /// cloud-save QFP artwork from its selected sync mod.
+    pub fn set_sync_qfp_custom(&mut self, custom: bool) {
+        self.sync_qfp_custom = custom;
+    }
+
     pub fn set_md_tray_face(&mut self, face: TexId) {
         self.md_tray_face = Some(face);
     }
@@ -21453,9 +21464,11 @@ impl App {
         path.is_file().then_some(path)
     }
 
-    /// Optional GBA on-PCB cloud-save chip artwork supplied by the currently effective sync mod.
-    /// While the sync chooser is open this follows its highlighted entry; otherwise it follows the
-    /// saved per-game route. Built-in cloud and mods without the asset use the neutral LS-SYNC QFP.
+    /// Optional on-PCB cloud-save QFP artwork supplied by the currently effective sync mod.
+    /// The canonical 118×106 cut-out is authored for GBA and reused (scaled where needed) on the
+    /// other photographic boards. While the sync chooser is open this follows its highlighted
+    /// entry; otherwise it follows the saved per-game route. Built-in cloud and mods without the
+    /// asset keep the neutral LS-SYNC QFP baked into each board.
     pub fn sync_pcb_skin_path(&self) -> Option<PathBuf> {
         let idx = self.effective_sync_mod_index();
         let choice = self.sync_mods.get(idx)?;
@@ -31705,6 +31718,11 @@ impl App {
     /// stage rectangle as the board, lid shadow and photo title throughout opening/closing.
     fn draw_gbc_cloud_led_overlay(&self, stage: [f32; 4], out: &mut Vec<Draw>) {
         use slot_ui::gbc_picker as gp;
+        // These sweep frames are opaque patches cut from the generic master photo; over a
+        // mod's cut-out they would paint the old baked 云存档 chip back during the preview.
+        if self.sync_qfp_custom {
+            return;
+        }
         let (cycles, sweep_alpha, _solid_alpha) = self.sync_cloud_led_activity();
         if sweep_alpha <= 0.001 || self.gbc_cloud_led_frames.is_empty() {
             return;
@@ -31737,6 +31755,10 @@ impl App {
     /// stage rectangle as the board, lid shadow and photo title throughout opening/closing.
     fn draw_gb_cloud_led_overlay(&self, stage: [f32; 4], out: &mut Vec<Draw>) {
         use slot_ui::gb_picker as gp;
+        // See GBC: opaque master-photo lens patches must not overwrite a mod's QFP cut-out.
+        if self.sync_qfp_custom {
+            return;
+        }
         let (cycles, sweep_alpha, _solid_alpha) = self.sync_cloud_led_activity();
         if sweep_alpha <= 0.001 || self.gb_cloud_led_frames.is_empty() {
             return;

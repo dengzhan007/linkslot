@@ -66,6 +66,14 @@ pub const CLOUD_SWEEP_DEST_Y: f32 = 225.4031;
 pub const CLOUD_SWEEP_DEST_W: f32 = 41.9405;
 pub const CLOUD_SWEEP_DEST_H: f32 = 18.2963;
 
+/// Native FC stage rectangle of the pasted GBA cloud-save QFP body (2× density).
+/// Derived from the exact GBA→FC pasting transform above (the full GBA stage maps to
+/// `CLOUD_LED_DEST_*`), so the mod's 118×106 cut-out scales uniformly by ≈1.076.
+pub const CLOUD_QFP_TEX_X: u32 = 820;
+pub const CLOUD_QFP_TEX_Y: u32 = 374;
+pub const CLOUD_QFP_TEX_W: u32 = 127;
+pub const CLOUD_QFP_TEX_H: u32 = 114;
+
 /// Active core socket (right large DIP) in screen space, used to centre the selection cue.
 pub const CORE_CX: f32 = 434.014;
 pub const CORE_CY: f32 = 283.608;
@@ -214,6 +222,11 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 /// engraved dynamically on its left ROM DIP. The photographed opened-back plastic follows
 /// `shell_for(cart).colour`; the PCB, chips, gold contacts and cast shadows stay untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
+    stage_face_for_mod(cart, None)
+}
+
+/// Photographic FC stage with an optional mod-supplied cloud-save QFP cut-out.
+pub fn stage_face_for_mod(cart: &Cart, skin_png: Option<&[u8]>) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     let mark = rom_title_face(&cart.stem);
     // Stage texture is 2× logical. Centre the title face on the ROM DIP's screen centre.
@@ -246,6 +259,16 @@ pub fn stage_face(cart: &Cart) -> CartFace {
         crate::shell::shell_for(cart).colour,
         STAGE_SHELL_MASK_PNG,
     );
+    if let Some(skin) = skin_png.and_then(crate::gba_picker::decode_sync_pcb_gba) {
+        crate::gba_picker::overlay_sync_qfp(
+            &mut face,
+            &skin,
+            CLOUD_QFP_TEX_X,
+            CLOUD_QFP_TEX_Y,
+            CLOUD_QFP_TEX_W,
+            CLOUD_QFP_TEX_H,
+        );
+    }
     face
 }
 

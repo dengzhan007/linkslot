@@ -578,14 +578,47 @@ pub fn decode_sync_pcb_gba(bytes: &[u8]) -> Option<CartFace> {
 fn apply_sync_pcb_gba(face: &mut CartFace, skin: &CartFace) {
     debug_assert_eq!((face.w, face.h), (744, 418));
     debug_assert_eq!((skin.w, skin.h), (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H));
-    for y in 0..skin.h {
-        for x in 0..skin.w {
-            let src = ((y * skin.w + x) * 4) as usize;
-            if skin.rgba[src + 3] == 0 {
+    overlay_sync_qfp(
+        face,
+        skin,
+        SYNC_PCB_GBA_X,
+        SYNC_PCB_GBA_Y,
+        SYNC_PCB_GBA_W,
+        SYNC_PCB_GBA_H,
+    );
+}
+
+/// Replace a photographed cloud-save QFP's body with one mod-supplied 118×106 cut-out.
+/// The GBA stage uses the cut-out at its native size; the other photographic boards reuse
+/// the same artwork scaled into their own QFP body rectangle, so one mod asset keeps every
+/// cartridge family in sync without per-platform copies. Alpha-zero pixels leave the baked
+/// board untouched and semi-transparent lens pixels keep their authored opacity.
+pub(crate) fn overlay_sync_qfp(
+    face: &mut CartFace,
+    skin: &CartFace,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) {
+    if w == 0 || h == 0 || x >= face.w || y >= face.h {
+        return;
+    }
+    let resized;
+    let src = if (w, h) == (skin.w, skin.h) {
+        &skin.rgba
+    } else {
+        resized = art::stretch_rgba(&skin.rgba, skin.w, skin.h, w, h);
+        &resized
+    };
+    for sy in 0..h.min(face.h - y) {
+        for sx in 0..w.min(face.w - x) {
+            let si = ((sy * w + sx) * 4) as usize;
+            if src[si + 3] == 0 {
                 continue;
             }
-            let dst = (((SYNC_PCB_GBA_Y + y) * face.w + SYNC_PCB_GBA_X + x) * 4) as usize;
-            face.rgba[dst..dst + 4].copy_from_slice(&skin.rgba[src..src + 4]);
+            let di = (((y + sy) * face.w + x + sx) * 4) as usize;
+            face.rgba[di..di + 4].copy_from_slice(&src[si..si + 4]);
         }
     }
 }
